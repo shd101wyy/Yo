@@ -7,16 +7,17 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice, t_binder_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
-{ BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
-{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ Body, Known, prov, BodyBuilder, TypeArg, BodyKey, BodyKind, LocalKind, LocalId, OriginKind, PlaceId, Step, OwnKind, Operand, OperandList, AggregateKind, CastKind, Rvalue, Callee, ClosureTrait, RuntimeFn, Stmt, SuspendKind, Provenance } :: import("../../src/yir/body.yo");
+{ OriginParamsFn, PositionPair, StoresAsked, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
-{ derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
+{ Given, derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
+{ stores_asked } :: import("../../src/evaluator/loans/report.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -190,9 +191,10 @@ _direct :: (fn(b : &mut BodyBuilder, def_sig : &TypeValue, types : ArrayList(Typ
 });
 _moved :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Move(b.place_of(l)));
 _no_params :: (fn() -> Option(OriginParamsFn))(Option(OriginParamsFn).None);
+_given :: (fn(literals : ArrayList(LiteralStores)) -> Given)(Given(origin_params : _no_params(), associated : .None, literals : literals, std_path : String.from("./std")));
 _facts_of :: (fn(b : BodyBuilder) -> String)({
   body := b.finish();
-  match(derive_facts(&body, _no_params()), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
+  match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e))
 });
 _same :: (fn(actual : String, expected : &(str, static), what : &(str, static)) -> unit)(
   if(actual != String.from(expected), {
@@ -381,6 +383,54 @@ test("§5.3 a field of a union is a step any other field overlaps, in every plac
   _s := b.push(Stmt.Read(place : below), _why());
   _same(_facts_of(b), "union step 2\nunion step 5\n", "each path's own");
 });
+test("§5.3 C2: what an operand holds is at the positions of its own type, and not at those of the reference it is read through", {
+  // `row : &(Sig, &i32)`: a struct of a number, and a reference.
+  sig := _struct("sig_b1", "Sig", "", "id", _one(&t_i32()), ArrayList(TypeValue).new(), false);
+  row := Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&sig, &_ref_ty(&t_i32())))));
+  mut(b) := _new(&t_unit());
+  h := _local(&mut b, &_ref_ty(&row));
+  x := _local(&mut b, &sig);
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  behind := _at(&mut b, h, Step.DerefRef(is_mut : false));
+  number := b.project(behind, Step.Field(i : u32(0)));
+  view := b.project(behind, Step.Field(i : u32(1)));
+  xp := b.place_of(x);
+  yp := b.place_of(y);
+  _s := b.assign(xp, Rvalue.Use(operand : Operand.Copy(number)), _why());
+  _t := b.assign(yp, Rvalue.Use(operand : Operand.Copy(view)), _why());
+  body := b.finish();
+  facts := match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
+  assert(match(&facts.carried(usize(number)), .Some(vars) => vars.is_empty(), .None => false), "a `Copy` struct of a number");
+  // Position 0 of `h` is the reference `h` itself, position 1 the `&i32`.
+  assert(match(&facts.carried(usize(view)), .Some(vars) => ((vars.len() == usize(1)) && (vars(usize(0)) == facts.position_var(h, u32(1)))), .None => false), "a reference");
+  assert(facts.carried(usize(xp)).is_none(), "a place no operand names");
+});
+test("§5.4 N4: a reborrow's loan of a reference on its way, and a bound that points at a value", {
+  // `x : &mut &mut i32`, `r : &mut i32` and `n : i32`; `s : &mut (i32, n)` and
+  // `h : & &(i32, n)` are bound to `n`.
+  mut(b) := _new(&t_unit());
+  n := _local(&mut b, &t_i32());
+  r := _local(&mut b, &_mut_ty(&t_i32()));
+  x := _local(&mut b, &_mut_ty(&_mut_ty(&t_i32())));
+  s := _local(&mut b, &_mut_ty(&t_i32()));
+  h := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  np := b.place_of(n);
+  rp := b.place_of(r);
+  mut(bound) := ArrayList(PlaceId).new();
+  bound.push(np);
+  b.add_position_bound(s, u32(0), &bound);
+  b.add_position_bound(h, u32(0), &bound);
+  _lend(&mut b, r, np, true);
+  _lend(&mut b, x, rp, true);
+  through := _at(&mut b, x, Step.DerefRef(is_mut : true));
+  value := b.project(through, Step.DerefRef(is_mut : true));
+  _lend(&mut b, s, value, true);
+  body := b.finish();
+  facts := match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => f, .Err(_) => panic("the body has no facts"));
+  assert(!facts.loans(usize(0)).of_reference && facts.loans(usize(1)).of_reference && !facts.loans(usize(2)).of_reference, "the loan of `r` alone is of a reference");
+  assert(facts.vars(usize(facts.position_var(s, u32(0)))).to_value, "`&mut (i32, n)` points at a value");
+  assert(!facts.vars(usize(facts.position_var(h, u32(0)))).to_value, "`& &(i32, n)` points at a reference");
+});
 // ---------------------------------------------------------------------------
 // `aggregate`
 // ---------------------------------------------------------------------------
@@ -432,6 +482,94 @@ test("§5.6 a literal and its slot: what `rx` holds flows into `slot`, and the l
     "L0 s0 &mut _1 -> _3.0\nL1 s1 &_2 -> _4.0\ns1 _2.0 -> _4.1\ns2 _3.0 -> s2?0\ns2 _4.0 -> s2?2\ns2 _4.1 -> s2?3\ns2 s2?2 -> s2?1\ns2 s2?3 -> s2?1\ns2 s2?0 -> _5.0\ns2 s2?1 -> _5.0\ns2 s2?2 -> _5.0\ns2 s2?3 -> _5.0\ns0 _1.0 = _3.1\ns2 _3.1 = s2?1\n",
     "the literal"
   );
+});
+/// The flows between the captures of `{ s : &mut slot, rx : &x }`, made by the
+/// node 7, when `literals` say what its body asks.
+_between :: (fn(id : &(str, static), literals : ArrayList(LiteralStores)) -> String)({
+  mut(b) := _new(&t_unit());
+  slot := _local(&mut b, &_opt(&_ref_ty(&t_i32())));
+  x := _local(&mut b, &_ref_ty(&t_i32()));
+  s := _local(&mut b, &_mut_ty(&_opt(&_ref_ty(&t_i32()))));
+  rx := _local(&mut b, &_ref_ty(&_ref_ty(&t_i32())));
+  c := _local(&mut b, &_closure_ty());
+  sp := b.place_of(slot);
+  xp := b.place_of(x);
+  _lend(&mut b, s, sp, true);
+  _lend(&mut b, rx, xp, false);
+  d := b.place_of(c);
+  ops := _ops(&mut b, &_l2(s, rx));
+  _s := b.assign(d, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : _record(id), operands : ops), prov(usize(7), &_tok()));
+  body := b.finish();
+  text := match(derive_facts(&body, &_given(literals)), .Ok(f) => facts_text(&body, &f), .Err(e) => derive_error_text(&e));
+  mut(out) := String.new();
+  if(text.contains("s2 s2?2 -> s2?1\n"), {
+    out.push_str("2>1 ");
+  });
+  if(text.contains("s2 s2?3 -> s2?1\n"), {
+    out.push_str("3>1 ");
+  });
+  assert(text.contains("s2 s2?1 -> _5.0\n") && text.contains("s2 s2?3 -> _5.0\n"), "a capture does not go into the closure");
+  out
+});
+_says :: (fn(node : usize, positions : usize, from : Option(usize)) -> LiteralStores)({
+  mut(pairs) := ArrayList(PositionPair).new();
+  match(from, .Some(a) => pairs.push(PositionPair(a : a, b : usize(1), invariant : false)), .None => ());
+  LiteralStores(node : node, asked : .Some(StoresAsked(positions : positions, pairs : pairs)))
+});
+test("§5.6 a literal makes the flows between its captures that its body asks for, and all of them when nothing says which", {
+  _same(_between("capture_f1", ArrayList(LiteralStores).new()), "2>1 3>1 ", "nothing said");
+  mut(one) := ArrayList(LiteralStores).new();
+  one.push(_says(usize(7), usize(4), .Some(usize(3))));
+  _same(_between("capture_f2", one.clone()), "3>1 ", "one pair");
+  mut(none) := ArrayList(LiteralStores).new();
+  none.push(_says(usize(7), usize(4), .None));
+  _same(_between("capture_f3", none.clone()), "", "none");
+  // Another literal's answer is not this one's.
+  mut(other) := ArrayList(LiteralStores).new();
+  other.push(_says(usize(8), usize(4), .None));
+  _same(_between("capture_f4", other), "2>1 3>1 ", "another node");
+  // A node lowered twice has two bodies.
+  one.push(_says(usize(7), usize(4), .Some(usize(2))));
+  _same(_between("capture_f5", one), "2>1 3>1 ", "two bodies");
+  none.push(LiteralStores(node : usize(7), asked : .None));
+  _same(_between("capture_f6", none), "2>1 3>1 ", "one of two has no verdict");
+  mut(shape) := ArrayList(LiteralStores).new();
+  shape.push(_says(usize(7), usize(3), .None));
+  _same(_between("capture_f7", shape), "2>1 3>1 ", "a record of another shape");
+});
+_asked_text :: (fn(body : &Body, asked : &ArrayList(Known)) -> String)(
+  match(
+    stores_asked(body, _no_params(), asked),
+    .Some(found) => {
+      pairs := found.pairs.clone();
+      mut(out) := `${found.positions}:`;
+      (mut(i) : usize) = usize(0);
+      while(i < pairs.len(), i = (i + usize(1)), {
+        out.push_str(` ${pairs(i).a}>${pairs(i).b}`.as_str());
+      });
+      out
+    },
+    .None => String.from("none")
+  )
+);
+test("§5.6 what a body asks, as positions of its capture record: the rows it relied on and what no row leaves to the literal", {
+  // The record's positions: 0 the loan of `slot`, 1 what `slot` holds, 2 the
+  // loan of `x`, 3 what `x` holds.
+  mut(b) := _new(&t_unit());
+  cap := b.add_local(LocalKind.Captures, &_record("capture_g1"), .None, &_tok());
+  s := b.add_origin(String.from("s"), OriginKind.Capture);
+  rx := b.add_origin(String.from("rx"), OriginKind.Capture);
+  x := b.add_origin(String.from("x"), OriginKind.Capture);
+  b.add_position_origin(cap, u32(1), s);
+  b.add_position_origin(cap, u32(2), rx);
+  b.add_position_origin(cap, u32(3), x);
+  b.add_known_by_literal(rx, s);
+  b.add_known_by_literal(x, s);
+  body := b.finish();
+  _same(_asked_text(&body, &ArrayList(Known).new()), "4:", "nothing asked");
+  mut(asked) := ArrayList(Known).new();
+  asked.push(Known(sub : x, sup : s, by_literal : true));
+  _same(_asked_text(&body, &asked), "4: 3>1", "one row");
 });
 test("§5.6 a borrow that no entry shows is a fault of the body", {
   mut(b) := _new(&t_unit());
@@ -681,7 +819,7 @@ test("§6.2 a call: through a `&` to a type with a cell in it, the callee may st
   _call(&mut b, r, f, &args);
   _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 s0?1 -> s0?0\ns0 s0?2 -> s0?0\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
 });
-test("§6.3 a closure call: an elided result takes the receiver's loan and what the closure holds, a spelled one the parameter's", {
+test("§6.3 a closure call: an elided result takes what the slot's parameters hold, a spelled one the parameter's, and nothing of the closure", {
   elided := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
   named := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_in(&t_i32(), "a"));
   mut(b) := _new(&t_unit());
@@ -691,7 +829,27 @@ test("§6.3 a closure call: an elided result takes the receiver's loan and what 
   recv := _moved(&b, c);
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(elided), def_sig : elided), &_l1(a));
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(named), def_sig : named), &_l1(a));
-  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _1.0 -> s0?1\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\n", "both");
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\n", "both");
+});
+test("§6.3 a closure behind a `Dyn` is called as the closure is", {
+  number := _ref_ty(&t_i32());
+  self_ := _ref_ty(&_dyn());
+  mut(b) := _new(&t_unit());
+  c := _local(&mut b, &self_);
+  a := _local(&mut b, &number);
+  r := _local(&mut b, &number);
+  recv := _moved(&b, c);
+  elided := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self a", "", _two(&self_, &number), &number));
+  named := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self a", "", _two(&self_, &number), &_ref_in(&t_i32(), "a")));
+  bare := b.add_member(String.from("Fn"), String.from("call"), &_func("", "self", "", _one(&self_), &number));
+  _call(&mut b, r, Callee.Dyn(member : elided, recv : recv), &_l1(a));
+  _call(&mut b, r, Callee.Dyn(member : named, recv : recv), &_l1(a));
+  _call(&mut b, r, Callee.Dyn(member : bare, recv : recv), &_l0());
+  _same(
+    _facts_of(b),
+    "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\ns2 _1.0 -> s2?0\ns2 _1.1 -> s2?0\ns2 s2?0 -> _3.0\n",
+    "with a parameter that lends, with a named one, with none"
+  );
 });
 test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result holds what the `Dyn` holds", {
   self_ := t_some_t(&String.from("Self"), usize(1));

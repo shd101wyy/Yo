@@ -1,9 +1,11 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25, not built.** The maintainer decided the goal and the shape; the design adviser wrote
-this plan and the ruling
-[`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md). Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to
-`BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the maintainer may want to overturn.
+**Status: DECIDED 2026-12-25; stage S0 is done.** `yo-cc` for Linux x86_64 is built and proved by
+`.github/workflows/toolchain.yml`, and nothing in `yo` uses it yet. The maintainer decided the goal and the shape; the
+design adviser wrote this plan and the ruling
+[`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
+Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
+maintainer may want to overturn.
 
 > **The maintainer, 2026-12-25:** "I dont want user to install separate C compiler." "Lets work the same way [as
 > Zig]. Please note we need support all the platforms we currently supported." "Lets bundle our own clang and linker
@@ -12,8 +14,8 @@ this plan and the ruling
 **Touches:** LLVM_BACKEND.LB-D9, LLVM_BACKEND.LB-D2, TARGET_TRIPLES.rust-triple
 
 **M** marks a figure measured for this plan or for LLVM_BACKEND on 2026-12-25 (§11 has the commands), **R** a fact
-read from the tree or from a named source, **E** an estimate that stage S0 replaces by a measurement. Nothing was
-built. Licence statements are what the texts say, not legal advice.
+read from the tree or from a named source, **E** an estimate. **S0** marks a figure measured by stage S0 (§11).
+Licence statements are what the texts say, not legal advice.
 
 ## 1. The decisions
 
@@ -55,7 +57,13 @@ runs, as it runs `clang` today.
 
 **One multicall executable, `yo-cc`.** LLVM builds it with `LLVM_TOOL_LLVM_DRIVER_BUILD=ON`: clang, lld (its ELF,
 COFF, MinGW, Mach-O and wasm drivers), `llvm-ar`, `llvm-objcopy` and `llvm-dlltool` in one file, chosen by the
-first argument (`yo-cc clang …`, `yo-cc ld.lld …`). It needs no symbolic links, so the same layout works on Windows.
+first argument (`yo-cc clang …`, `yo-cc ld.lld …`). S0 built it, and it holds them together.
+
+**It needs the linker's names beside it.** Every tool runs by its first argument, but clang starts its linker as a file
+named `ld.lld` (`ld64.lld`, `wasm-ld`, `lld-link`), which it looks for in its own directory first. With `yo-cc` alone,
+one command that compiles and links fails: "posix_spawn failed: No such file or directory" (S0). So the tree holds
+those four names as symbolic links to `yo-cc`. On Windows they are hard links that `yo` makes when it unpacks the
+archive (E: not tried); the other way is for `yo` to compile with `-c` and write the linker's line itself.
 
 Why one file and not clang and lld side by side: each of LLVM's own release binaries carries its own copy of LLVM
 (M: clang 246.0 MB and lld 145.0 MB stripped on Linux x86_64, both all-target builds). About a quarter of clang's
@@ -70,6 +78,7 @@ libstdc++ (M). macOS: links only `libSystem`, signed ad hoc. Windows: the static
 ```text
 yo-toolchain-<id>-<host triple>/
   bin/yo-cc[.exe]
+  bin/ld.lld, ld64.lld, wasm-ld, lld-link   links to yo-cc: clang looks for a linker by file name
   lib/clang/<llvm major>/include/           clang's own headers (0.6 MB packed, M)
   lib/clang/<llvm major>/lib/<target>/      compiler-rt builtins of every target; sanitizer runtimes of the host's
   sysroot/<target>/include, lib             the C library of each bundled target (§5)
@@ -106,8 +115,17 @@ release already uses (R: `release.yml`): `ubuntu-latest`, the arm64 Ubuntu runne
 driver that was just built; they do not depend on the host. The result is published as the assets of a release tag
 `toolchain-<id>` in this repository. That release is the cache: nothing is rebuilt until the pin changes.
 
-*Judgment (E):* a release build of LLVM, clang and lld with three targets takes one and a half to three hours on a
-four-core runner, inside the six-hour limit of a job. S0 measures it. No money is spent at any step.
+**Measured (S0, Linux x86_64):** 70, 97 and 114 minutes to compile and link in three runs on `ubuntu-latest` (3,343
+build steps). The longest whole job took 1 h 58 min, a third of the six-hour limit, so the job needs no split and no
+cache between runs. Actions' cache would not serve in any case: the repository's battery already fills its 10 GB. The
+build takes 4 GB of disk. The other five hosts are not measured. No money is spent at any step.
+
+**How the Linux build is made** (`scripts/toolchain/build-yo-cc.sh`, in the Alpine image that `toolchain.lock` pins):
+Alpine's clang and libstdc++, a static link, no LTO. Musl's malloc and its x86_64 `memcpy` are replaced by mimalloc and
+`scripts/musl-fastmem.c`, as in Yo's own release: `yo-cc` compiles `yo.c` at `-O2` in 205 s with them and in 243 s
+without, and in 268 s and 328 s on another runner (S0). Two builds of one
+day gave the same executable, byte for byte (S0). The image is pinned and Alpine's packages are not, so a later build
+can link another libstdc++, zlib or zstd; S1 pins them before anything is published.
 
 ## 5. The C library of each target
 
@@ -261,13 +279,16 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | --- | --- | --- |
 | Yo's own download | 11 to 18 | M |
 | clang and lld from LLVM's archives, all targets, two copies of LLVM | 46 to 104 | M |
-| `yo-cc`, three targets, one copy | about 46 | E: 246 MB of clang less a quarter, plus lld's own code, at the measured ratio of 0.23 |
+| `yo-cc`, three targets, one copy, Linux x86_64 | 26.3 (106.3 raw) | S0, `xz -9`; 40.3 with gzip |
+| the same with clang's headers and compiler-rt's x86_64 builtins | 27.0 | S0, `tar.xz`; 41.7 as `.tar.gz`, 29.5 as `.tar.zst` |
 | The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
 | Sanitizer runtimes | 0.6 to 4.8 | M |
-| **One host's toolchain** | **65 to 75** | E |
+| `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0; S1 decides: without a symbolizer a sanitizer's stack trace has no function names or lines |
+| **One host's toolchain** | **43 to 57** | E: 27 (S0) and the two rows above, as `.tar.xz` |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
-- **Not inside Yo's download.** The toolchain is four to six times Yo's size and changes about twice a year; Yo
+- **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0).
+- **Not inside Yo's download.** The toolchain is three to four times Yo's size and changes about twice a year; Yo
   changes every few days. `install.sh` and `install.ps1` fetch both. `--no-toolchain` skips it.
 - **Where it lives.** `<prefix>/lib/yo/toolchains/<id>/`, beside the releases in `<prefix>/lib/yo/<tag>/`, so every
   installed version of `yo` that pins `<id>` shares it. `yo` looks in `$YO_TOOLCHAIN_DIR`, then there, then in
@@ -293,6 +314,8 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 - **The C unit** that every LLVM build keeps (LB-D6: the runtime templates, mimalloc, the `main` wrapper, the
   getters of `c_include` names) is compiled by the same `yo-cc` in the same invocation. One invocation that mixes C,
   `.ll` and `.bc` is measured on clang 21 (R: `measurements.md` section 4).
+- **The flags for IR text.** clang 22 reads the backend's plain subset, with no triple and no data layout line, and warns
+  "overriding the module target triple" once for each `.ll` file (S0); `yo` passes `-Wno-override-module`.
 - **LTO** is ThinLTO through lld on every host, where today its spelling depends on the compiler found.
 - **A bitcode serializer** (LB-D2's fallback) becomes safe on the default path, because the reader's version is known.
 - **The flip and the bundle do not share a release on one platform.** G-L counts batteries of one compiler; changing
@@ -317,14 +340,17 @@ program of 13 lines:
 | clang, mimalloc's `static.c`, `-O0` | 2.2 s |
 | the same, `-O2` | **15.5 s** |
 
-So the runtime templates are not where the time is, and mimalloc at `-O2` is. mimalloc is given to the compiler as a
-source on every build that links it (R: `src/cli.yo`, `link_only_sources`); the object cache covers only the chunks.
+So the runtime templates are not where the time is, and mimalloc at `-O2` was. Since v0.2.95 it is compiled once for
+each C compiler and set of flags: `_mimalloc_object` (`src/cli.yo`) keeps its object in `<cache>/objects/`, keyed by the
+compiler and its version, the flags and the preprocessed source, and a later build links it.
+The 15.5 s are the loaded box's: the same compile takes 1.9 s on a free GitHub runner (S0, clang 22.1.8).
 
 **The ruling (BT-D8).**
 
 - **mimalloc: yes.** It is one C library with no option that a program sets. The download holds its object for each
-  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. Until the bundle is the default
-  on a host, the same gain comes from keying `static.c` in the object cache: a small change that needs no bundle.
+  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. The object cache gives the same
+  gain to every build but the first of each compiler and flag set; what the shipped object still saves is that first
+  compile. A sanitizer, `--cflags` or a sysroot gives another object, which the cache compiles from the source.
 - **The runtime templates: no.** They cost two to four seconds inside the program's own C. Precompiled, each
   per-program choice becomes a variant or a boundary:
   - *Sanitizers.* MSan needs every object instrumented, TSan needs the runtime's own locks instrumented, and ASan
@@ -346,7 +372,7 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
-| S0 | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | 3 days | v0.2.95 |
+| S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
 | S1 | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.97 |
 | S2 | **macOS hosts**, both architectures: the darwin set, the SDK rule for frameworks, signing, the unused include | 4 to 6 days | v0.2.98 |
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
@@ -396,21 +422,37 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - **The bundle of LLVM's own binaries, the licence texts, Zig's and Rust's downloads:** measured for LLVM_BACKEND
   (`~/Workspace/Yo-wt/coord-logs/v94/llvm/measurements.md`, section 2), not repeated.
 
+**Stage S0** (LLVM 22.1.8; runs 51737923773, 51756214344 and 51775804791 of the workflow):
+
+- `scripts/toolchain/prove-yo-cc.sh` runs `yo-cc` in containers with no C compiler, no linker, no C headers and no
+  network: `debian:stable-slim`, Alpine, and an image with no file at all. One sysroot, Alpine's musl 1.2.6 package.
+- In the first two it compiles and links C with a `.ll` file, in one command and in two, with ThinLTO and as
+  static-pie; uses `llvm-ar`, `llvm-objcopy` and `llvm-dlltool`; builds the C that yo v0.2.93 emits for a program on
+  each of the two heaps; and runs every result. In the empty image it compiles, links and runs that emitted C.
+- It builds yo v0.2.93 itself from the released `yo.c` (138 MB): 17 to 27 s at `-O0`, 205 to 268 s at `-O2`, and the yo it built
+  emits the C that the released one emits.
+- With no sysroot, it links an ELF aarch64, a WebAssembly, a PE x86_64, a PE aarch64 and a Mach-O arm64 file. The
+  Mach-O file carries an ad hoc signature without being asked. None of those five was run.
+- The executable has no `INTERP` and no `DYNAMIC` header and no undefined symbol: it needs the kernel, `/proc`
+  (mounted in every container) and, for one command that compiles and links, a directory for temporary files.
+
 **Not measured, not verified:**
 
-- No `yo-cc` was built. Its size, its build time and whether the multicall build works on Windows are S0's and S3's
-  to measure. That LLVM's multicall build holds clang and lld is from LLVM's documentation, from memory.
+- `yo-cc` was built for Linux x86_64 only. Its build time and size on the five other hosts, and whether the multicall
+  build works on Windows, are S1's to S3's to measure.
+- The oldest kernel `yo-cc` runs on. The machines had 6.18 and 7.0.
 - Zig's mechanisms (the stub objects, the on-demand builds) are from its documented behaviour; only its tree was
   read.
 - The sizes of built sysroots are estimates from Zig's sources and Alpine's and Rust's packages.
 - The Windows programs were linked and not run. Nothing was tried on a Windows host.
-- lld's Mach-O port was not run: Zig links Mach-O with its own linker. That it signs ad hoc on arm64 is from memory.
+- lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
 - No test suite ran on any bundled target; one program did.
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
 - Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried.
-- Whether mimalloc's object can be one per target for every build mode Yo has (the debug allocator, a sanitizer
-  build) was not read from `src/`.
+- mimalloc's object is not one per target for every build mode (R: `src/cli.yo`): the optimization level, `-g`, the
+  sanitizer, `-D` and `--cflags` of the program all reach `static.c`. The shipped object serves the plain optimized
+  build; the object cache serves the others.
 - The licence statements are readings of the texts.
 
 ## 12. What the maintainer may want to overturn

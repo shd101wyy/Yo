@@ -22,8 +22,7 @@
 { is_some_type } :: import("../../types/guards.yo");
 { Body, OriginId, OriginKind, TypeArg } :: import("../../yir/body.yo");
 { sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
-{ OriginParamsFn } :: import("../loans/relate.yo");
-{ derive_facts } :: import("../loans/derive.yo");
+{ Given, derive_facts } :: import("../loans/derive.yo");
 { result_origins } :: import("../loans/result.yo");
 /// Whether `ty` is a value type that hides another: `Impl(...)`.
 _is_opaque :: (fn(ty : &TypeValue, ensures(!yes || is_some_type(ty))) -> (yes : bool))(match(ty, Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false));
@@ -64,12 +63,12 @@ has_opaque_result :: (fn(body : &Body, ensures(!has || (usize(body.signature.res
 /// Note what the opaque result of `body` holds, for the calls lowered after
 /// it. Nothing for a body that has none, that no call names, or whose facts
 /// cannot be read.
-note_result :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(g_noted >= old(g_noted))) -> unit)({
+note_result :: (fn(body : &Body, given : &Given, ensures(g_noted >= old(g_noted))) -> unit)({
   function := match(&body.key.function, .Some(id) => id.clone(), .None => return(()));
   if(!has_opaque_result(body), {
     return(());
   });
-  facts := match(derive_facts(body, origin_params), .Ok(found) => found, .Err(_) => return(()));
+  facts := match(derive_facts(body, given), .Ok(found) => found, .Err(_) => return(()));
   if((usize(body.signature.result) + usize(1)) >= facts.first_position.len(), {
     return(());
   });

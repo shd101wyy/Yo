@@ -1,0 +1,21 @@
+// expect: accept
+// As capture-flow-nested, and the body puts `rz` where that one puts `rx`: nothing sends the loan of `x` into `h`.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  z := String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  mut(h) := Option(&String).Some(&z);
+  {
+    x := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+    (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut h, rx : &x, rz : &z }() => {
+      (mut(d) : Impl(FnMut() -> unit)) = ({ t : &mut s.*, r : rz }() => {
+        t.* = .Some(r);
+      });
+      d();
+      println(&rx.*.len());
+    });
+    c();
+  };
+  match(h, .Some(r) => println(`OUT: ${r.*.substring(usize(0), usize(5))}`), .None => println("none"));
+});
+export(main);

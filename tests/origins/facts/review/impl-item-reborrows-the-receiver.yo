@@ -1,0 +1,33 @@
+// expect: E0923
+// `next` may not hand out a reborrow made through its own `&mut Self` as an item over `p`: a second `next` would give the same place again.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Twice :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(i32, p)));
+impl(
+  generic(p : Origin),
+  Twice(p),
+  Iterator(
+    Item : &mut(i32, p),
+    next : (fn(self : &mut Self) -> Option(&mut(i32, p)))(.Some(&mut self.m.*))
+  )
+);
+twice :: (fn(x : &mut i32) -> Impl(Iterator(Item := &mut i32)))(Twice(x)(m : x));
+main :: (fn() -> unit)({
+  mut(x) := i32(1);
+  mut(it) := twice(&mut x);
+  a := it.next();
+  b := it.next();
+  match(
+    a,
+    .Some(r) => match(
+      b,
+      .Some(s) => {
+        r.* = i32(2);
+        println(&s.*);
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+});
+export(main);

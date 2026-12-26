@@ -45,7 +45,6 @@
   LocalKind,
   OriginKind,
   Step,
-  other_tasks_may_run,
   RegionKind,
   AccessKind,
   Access,
@@ -53,14 +52,13 @@
   Reason,
   stmt_accesses,
   LocalRole,
-  local_role
+  local_role,
+  Known
 }
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
-{ place_type, step_base } :: import("../../yir/place-type.yo");
-{ is_integer_type, is_float_type, is_bool_type } :: import("../../types/guards.yo");
-{ VarId, LoanId, Loan, VarOwner, Facts, STATIC_VAR, known_inside, Atom, Fixed, Cause, Put, Trail } :: import("./facts.yo");
+{ VarId, LoanId, Loan, VarOwner, Facts, Spared, STATIC_VAR, known_inside, ask, Atom, Fixed, Cause, Put, Trail } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
 // ---------------------------------------------------------------------------
@@ -97,29 +95,32 @@ rule_index :: (fn(rule : Rule, ensures(i < usize(18))) -> (i : usize))(
   )
 );
 /// A rule as a `[loan-facts]` line and the ablation run spell it.
-rule_name :: (fn(rule : Rule) -> &(str, static))(
-  match(
-    rule,
-    .Classes => "classes",
-    .H1 => "H1",
-    .H2 => "H2",
-    .H3 => "H3",
-    .H4 => "H4",
-    .OldSave => "old-save",
-    .C1 => "C1",
-    .C2 => "C2",
-    .N1 => "N1",
-    .N2 => "N2",
-    .N3 => "N3",
-    .N4 => "N4",
-    .Rule3 => "rule-3",
-    .Rule4 => "rule-4",
-    .G6 => "G6",
-    .C16 => "C16",
-    .Lazy => "lazy",
-    .N5 => "N5"
-  )
-);
+rule_name :: (fn(rule : Rule, ensures(name.len() > usize(0))) -> (name : &(str, static)))({
+  // `return`: issues/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md
+  return(
+    match(
+      rule,
+      .Classes => "classes",
+      .H1 => "H1",
+      .H2 => "H2",
+      .H3 => "H3",
+      .H4 => "H4",
+      .OldSave => "old-save",
+      .C1 => "C1",
+      .C2 => "C2",
+      .N1 => "N1",
+      .N2 => "N2",
+      .N3 => "N3",
+      .N4 => "N4",
+      .Rule3 => "rule-3",
+      .Rule4 => "rule-4",
+      .G6 => "G6",
+      .C16 => "C16",
+      .Lazy => "lazy",
+      .N5 => "N5"
+    )
+  );
+});
 /// Every rule, in the order of `rule_index`.
 all_rules :: (fn(ensures(rules.len() == RULE_COUNT)) -> (rules : ArrayList(Rule)))({
   mut(rules) := ArrayList(Rule).with_capacity(RULE_COUNT);
@@ -161,9 +162,10 @@ derive(Why, Clone);
 /// The codes the pass owns (§6.6).
 Code :: enum(E0910, E0911, E0912, E0923, E0942);
 derive(Code, Copy, Clone, Eq(Code));
-code_text :: (fn(code : Code) -> &(str, static))(
-  match(code, .E0910 => "E0910", .E0911 => "E0911", .E0912 => "E0912", .E0923 => "E0923", .E0942 => "E0942")
-);
+code_text :: (fn(code : Code, ensures(text.starts_with("E09"))) -> (text : &(str, static)))({
+  // `return`: issues/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md
+  return(match(code, .E0910 => "E0910", .E0911 => "E0911", .E0912 => "E0912", .E0923 => "E0923", .E0942 => "E0942"));
+});
 _code_index :: (fn(code : Code, ensures(i < usize(5))) -> (i : usize))(
   match(code, .E0910 => usize(0), .E0911 => usize(1), .E0912 => usize(2), .E0923 => usize(3), .E0942 => usize(4))
 );
@@ -195,10 +197,12 @@ Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_o
 derive(Entry, Clone);
 /// What the solver says of a body: its rejections in program order, none
 /// when the body is accepted. `solved_twice`: the lazy pass rejected the
-/// body and the flow-sensitive pass then judged it. `trail`: how the loans
-/// and origins moved, for the messages; its `puts` are empty for a body
-/// with no entry.
-Verdict :: struct(entries : ArrayList(Entry), solved_twice : bool, trail : Trail);
+/// body and the flow-sensitive pass then judged it. `asked`: in a literal's
+/// body, the rows of `Signature.known` between its captures that the body
+/// relies on and that nothing but the literal makes true (`ask`). `trail`: how
+/// the loans and origins moved, for the messages; its `puts` are empty for a
+/// body with no entry.
+Verdict :: struct(entries : ArrayList(Entry), solved_twice : bool, asked : ArrayList(Known), trail : Trail);
 derive(Verdict, Clone);
 // A rejection while the passes run: `stmt << 16 | rule << 8 | code`, so that
 // sorting the keys is program order, then §5's order.
@@ -430,18 +434,19 @@ _NONE :: u32(4294967295);
 /// Per place: `nf`, the length of its normal form (§5.3: the path up to and
 /// with its first `index` step, and without its first `deref-own` or
 /// `deref-raw` step and what follows); `raw`, its path goes through a raw
-/// pointer. Per step of `Body.steps`: `union_step`, it is a field of a
+/// pointer; `refs_past_cut`, it goes through a reference past the normal form. Per step of `Body.steps`: `union_step`, it is a field of a
 /// union.
 ///
 /// Per loan, of its whole path: `through_ref`, it crosses a `deref-ref`;
-/// `shared_first`, the first one it crosses is a `&`; `shared_cell`, it
-/// crosses a `deref-own` of an `Rc` or `Arc` (rule 4). `deref_loans` has the
+/// `shared_first`, the first one it crosses is a `&`. `deref_loans` has the
 /// locals that some `through_ref` loan is rooted at (H4), and `global_loans`
 /// says that some loan is rooted at a `global-mut` local (rule 3).
 ///
 /// Per statement: `loan_at`, the loan its `ref` makes; `flow_first`, where
 /// its flows start in `Facts.flows`; `act_first` and `act`, the loans it
 /// activates (C2); `in_loop`.
+///
+/// `by_literal`: a row of `Signature.known` is the literal's to make true.
 _Tables :: struct(
   switches : Switches,
   loan_count : u32,
@@ -457,17 +462,18 @@ _Tables :: struct(
   bounds : ArrayList(ArrayList(VarId)),
   nf : ArrayList(u32),
   raw : Bits,
+  refs_past_cut : Bits,
   union_step : Bits,
   through_ref : Bits,
   shared_first : Bits,
-  shared_cell : Bits,
   deref_loans : Bits,
   global_loans : bool,
   loan_at : ArrayList(u32),
   flow_first : ArrayList(u32),
   act_first : ArrayList(u32),
   act : ArrayList(LoanId),
-  in_loop : Bits
+  in_loop : Bits,
+  by_literal : bool
 );
 /// Why the facts cannot be the facts of this body: a count that differs, an
 /// id out of range, a table out of order. `.None` when they fit. Every
@@ -759,6 +765,7 @@ _tables :: (
   // The places.
   mut(nf) := ArrayList(u32).with_capacity(body.places.len() + usize(1));
   mut(raw) := Bits.new(body.places.len());
+  mut(refs_past_cut) := Bits.new(body.places.len());
   i = usize(0);
   while(i < body.places.len(), i = (i + usize(1)), {
     place := body.places(i);
@@ -773,7 +780,9 @@ _tables :: (
         .Index(_) => if(uncut, {
           cut = (k + u32(1));
         }),
-        .DerefRef(_) => (),
+        .DerefRef(_) => if(!uncut, {
+          refs_past_cut.set(i);
+        }),
         .DerefOwn(_) => if(uncut, {
           cut = k;
         }),
@@ -795,7 +804,6 @@ _tables :: (
   // The loans.
   mut(through_ref) := Bits.new(loan_count);
   mut(shared_first) := Bits.new(loan_count);
-  mut(shared_cell) := Bits.new(loan_count);
   mut(deref_loans) := Bits.new(body.locals.len());
   (mut(global_loans) : bool) = false;
   mut(loan_at) := ArrayList(u32).with_capacity(n + usize(1));
@@ -834,7 +842,7 @@ _tables :: (
           through_ref.set(i);
           deref_loans.set(usize(place.local));
         },
-        .DerefOwn(handle) => match(handle, .Box => (), .Rc => shared_cell.set(i), .Arc => shared_cell.set(i)),
+        .DerefOwn(_) => (),
         .DerefRaw => ()
       );
     });
@@ -885,6 +893,11 @@ _tables :: (
       });
     });
   });
+  (mut(by_literal) : bool) = false;
+  i = usize(0);
+  while(i < body.signature.known.len(), i = (i + usize(1)), {
+    by_literal = (by_literal || body.signature.known(i).by_literal);
+  });
   _Tables(
     switches : switches,
     loan_count : u32(loan_count),
@@ -900,17 +913,18 @@ _tables :: (
     bounds : bounds,
     nf : nf,
     raw : raw,
+    refs_past_cut : refs_past_cut,
     union_step : union_step,
     through_ref : through_ref,
     shared_first : shared_first,
-    shared_cell : shared_cell,
     deref_loans : deref_loans,
     global_loans : global_loans,
     loan_at : loan_at,
     flow_first : flow_first,
     act_first : act_first,
     act : act,
-    in_loop : in_loop
+    in_loop : in_loop,
+    by_literal : by_literal
   )
 });
 /// N5 (§5.4): a place that a call lends for the call alone. Each `lent` row
@@ -1030,6 +1044,11 @@ _live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensure
 /// paths that part at two fields of one union overlap as well: the access
 /// is judged as an access of the union, with `rest` the loan's steps after
 /// the union.
+///
+/// The normal form ends at a container or a handle, whose storage is one unit.
+/// What a reference in that storage points at is not part of it, so `rest` has
+/// the loan's steps past its cut too, unless the access goes through a
+/// reference past its own cut: then the two paths may meet there.
 _overlaps :: (
   fn(
     body : &Body,
@@ -1048,6 +1067,7 @@ _overlaps :: (
   });
   a := t.nf(usize(access));
   b := t.nf(usize(loan));
+  end := if(t.refs_past_cut.get(usize(access)), b, q.step_count);
   common := if(a < b, a, b);
   // Where `rest` starts: at the end of the access's path, or at the union
   // the two paths part in.
@@ -1064,7 +1084,7 @@ _overlaps :: (
     });
   });
   i = rest;
-  while(i < b, i = (i + u32(1)), {
+  while(i < end, i = (i + u32(1)), {
     apart := match(
       body.steps(usize(q.first_step + i)),
       .Field(_) => false,
@@ -1648,9 +1668,9 @@ _live_while_waiting :: (
   );
   locals
 });
-/// Rule 4, G6 and C16 at statement `s`, a `suspend` or an await that blocks
-/// (`other_tasks_may_run`), on what is live while it waits (§5.5). `at_yield`:
-/// it is a `suspend(yield)`.
+/// Rule 4, G6 and C16 at the `suspend` `s`, on what is live while it waits
+/// (§5.5). `at_yield`: it is a `suspend(yield)`. An await that blocks is a call
+/// of the run time's, so rule 3 judges it.
 _judge_suspend :: (
   fn(
     body : &Body,
@@ -1674,7 +1694,7 @@ _judge_suspend :: (
     id := usize(loans(k));
     storage := _storage(body, facts.loans(id).place);
     cond(
-      !at_yield => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
+      !at_yield => if(t.switches.has(Rule.Rule4) && (storage == _Storage.GlobalMut), {
         _note(out, s, Rule.Rule4, Code.E0911);
         if(out.keep, {
           out.because(_key(s, Rule.Rule4, Code.E0911), _held_by(t, held, &classes, &across, loans(k), .None));
@@ -1729,43 +1749,61 @@ _judge_suspend :: (
   });
 });
 /// Whether the local of `access` is still needed once the operands of its
-/// statement are read. A number or a `bool` read through a path is not: the
-/// value carries no origin, so nothing of the local is in it. A whole local
-/// that is assigned or whose storage ends is not read at all. Everything
-/// else is: an operand that may carry an origin is in the callee's hands,
-/// and a store through a path is made after the call returns.
-_needed_past_operands :: (fn(body : &Body, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
-  whole := (body.places(usize(access.place)).step_count == u32(0));
-  plain := (
-    !whole && match(
-      place_type(body, access.place),
-      .Ok(ty) => {
-        base := step_base(&ty);
-        is_integer_type(&base) || is_float_type(&base) || is_bool_type(&base)
-      },
-      .Err(_) => false
-    )
-  );
+/// statement are read. An operand's is not: the callee has the value, and what
+/// that value holds is judged by itself (`_add_carried`), unless it is not
+/// known (`Facts.carried`). A whole local that is assigned or whose storage
+/// ends is not read at all. Everything else is needed: a store through a path
+/// is made after the call returns.
+_needed_past_operands :: (fn(body : &Body, facts : &Facts, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
+  known := ((usize(access.place) < facts.carried.len()) && facts.carried(usize(access.place)).is_some());
   match(
     access.kind,
-    .Copy => !plain,
-    .Move => !plain,
-    .Read => !plain,
+    .Copy => !known,
+    .Move => !known,
+    .Read => true,
     .Index => true,
     .Ref(_) => true,
     .AddrOf => true,
-    .Assign => !whole,
+    .Assign => (body.places(usize(access.place)).step_count != u32(0)),
     .Drop(_) => true,
     .StorageDead => false
   )
 });
+/// Add to `classes` those that the operands of `s` hold: the callee has their
+/// values.
+_add_carried :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, s : StmtId, classes : &mut ArrayList(u32), requires(usize(s) < body.stmts.len()), ensures(classes.len() >= old(classes.len()))) -> unit
+)({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    if(((access.kind == AccessKind.Copy) || (access.kind == AccessKind.Move)) && (usize(access.place) < facts.carried.len()), {
+      match(
+        &facts.carried(usize(access.place)),
+        .Some(vars) => {
+          (mut(k) : usize) = usize(0);
+          while(k < vars.len(), k = (k + usize(1)), {
+            class := t.class_of(usize(vars(k)));
+            if(!classes.contains(&class), {
+              classes.push(class);
+            });
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+});
 /// The locals whose loans an activation at `s` is judged against (§5.3,
 /// C2): those live after `s` that were live before it, and those an access
 /// of `s` still needs once its operands are read. A holder whose last use
-/// is a number read through it in an earlier operand is not among them.
+/// is an operand read through it is not among them.
 _at_activation :: (
   fn(
     body : &Body,
+    facts : &Facts,
     graph : &Graph,
     live : &Liveness,
     s : StmtId,
@@ -1784,7 +1822,7 @@ _at_activation :: (
   while(a < accesses.len(), a = (a + usize(1)), {
     access := accesses(a);
     local := usize(body.places(usize(access.place)).local);
-    if((local < at.size) && _needed_past_operands(body, access), {
+    if((local < at.size) && _needed_past_operands(body, facts, access), {
       at.set(local);
     });
   });
@@ -1837,7 +1875,9 @@ _judge_before :: (
           loan := facts.loans(usize(loans(k)));
           its_own := (own_ref && (loan.stmt == s));
           strong := (loan.is_mut && !_reserved(loan, s));
-          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep, loan.place), {
+          // A `drop` that stops short of the reference the loan is through.
+          stops := (match(access.kind, .Drop(_) => true, _ => false) && facts.spared.contains(&Spared(stmt : s, loan : loans(k))));
+          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep && !stops, loan.place), {
             if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
               code := _conflict_code(body, facts, t, held, &classes, locals, s, loans(k));
               // The program wrote nothing where a scope ends: the entry is
@@ -1860,8 +1900,9 @@ _judge_before :: (
     if(t.switches.has(Rule.C2) && (first < last), {
       // An activation is a deep write of the loan's place, made once the
       // operands of `s` are read. It does not judge its own loan.
-      during := _at_activation(body, graph, live, s);
-      during_classes := _live_classes(facts, t, &during);
+      during := _at_activation(body, facts, graph, live, s);
+      mut(during_classes) := _live_classes(facts, t, &during);
+      _add_carried(body, facts, t, s, &mut during_classes);
       during_loans := _live_loans(t, held, &during_classes);
       (mut(i) : usize) = first;
       while(i < last, i = (i + usize(1)), {
@@ -1880,10 +1921,11 @@ _judge_before :: (
       });
     });
   });
-  waits := other_tasks_may_run(body, s);
-  if(waits || shape.suspends, {
-    _judge_suspend(body, graph, facts, t, live, held, s, !waits, out);
-  });
+  match(
+    &body.stmts(usize(s)),
+    .Suspend(kind, _, _, _) => _judge_suspend(body, graph, facts, t, live, held, s, match(kind.*, .Yield => true, .Await(_) => false), out),
+    _ => ()
+  );
 });
 /// Rule 3 at statement `s`: no loan rooted at a `global-mut` local is live
 /// after a `call`, whatever its callee, or after a `drop`, whose glue may
@@ -1965,8 +2007,11 @@ _refuse :: (fn(out : &mut _Notes, t : &_Tables, s : StmtId, rule : Rule, code : 
 /// beside it and is judged itself, and a module-level binding's storage is
 /// static. Into a class with a bound variable: only loans
 /// of the bound's places (N4, E0923), and a loan of what a reference points
-/// at stands for that reference's origin there too. The placeholder of
-/// `static` is inside every origin.
+/// at stands for that reference's origin there too. A reborrow holds the loan of
+/// each reference it goes through beside the one of what it points at, so a loan
+/// of a place that holds a reference is not judged where the bound position
+/// points at a value (`OriginVar.to_value`). The placeholder of `static` is
+/// inside every origin.
 _judge_put :: (
   fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, out : &mut _Notes, ensures(out.raws.len() >= old(out.raws.len()))) -> unit
 )({
@@ -2001,7 +2046,7 @@ _judge_put :: (
     (mut(k) : usize) = usize(0);
     while(k < bound.len(), k = (k + usize(1)), {
       cond(
-        is_loan => if(!t.through_ref.get(usize(atom)) && !_loan_of_bound(body, facts, bound(k), atom), {
+        is_loan => if(!t.through_ref.get(usize(atom)) && !(facts.loans(usize(atom)).of_reference && facts.vars(usize(bound(k))).to_value) && !_loan_of_bound(body, facts, bound(k), atom), {
           _refuse(out, t, s, Rule.N4, Code.E0923, atom, Fixed.Bound(v : bound(k)));
         }),
         is_static => (),
@@ -2022,6 +2067,37 @@ _judge_puts :: (
   (mut(i) : usize) = usize(0);
   while(i < puts.pairs.len(), i = (i + usize(1)), {
     _judge_put(body, facts, t, usize(puts.pairs(i) >> u64(32)), u32(puts.pairs(i) & _ATOM_MASK), s, out);
+  });
+});
+/// What statement `s` puts into the classes, `puts`, relies on what the
+/// signature grants: each placeholder in a class with a named member.
+_ask_puts :: (
+  fn(body : &Body, t : &_Tables, puts : &Held, asked : &mut ArrayList(Known), ensures(asked.len() >= old(asked.len()))) -> unit
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < puts.pairs.len(), i = (i + usize(1)), {
+    atom := u32(puts.pairs(i) & _ATOM_MASK);
+    if((atom >= t.loan_count) && (atom != t.static_atom), {
+      names := t.named.index(usize(puts.pairs(i) >> u64(32)));
+      (mut(k) : usize) = usize(0);
+      while(k < names.len(), k = (k + usize(1)), {
+        ask(body, atom - t.loan_count, names(k), asked);
+      });
+    });
+  });
+});
+/// And so does each class of two or more named origins, both ways.
+_ask_classes :: (fn(body : &Body, t : &_Tables, asked : &mut ArrayList(Known), ensures(asked.len() >= old(asked.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < t.named.len(), c = (c + usize(1)), {
+    names := t.named.index(c);
+    (mut(i) : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      (mut(k) : usize) = usize(0);
+      while(k < names.len(), k = (k + usize(1)), {
+        ask(body, names(i), names(k), asked);
+      });
+    });
   });
 });
 /// One of N1 to N4 refuses `atom` in class `class`. The placeholder of
@@ -2147,6 +2223,7 @@ _transfer :: (
     quarantine : bool,
     report : bool,
     out : &mut _Notes,
+    asked : &mut ArrayList(Known),
     requires(usize(s) < body.stmts.len()),
     ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
@@ -2198,6 +2275,9 @@ _transfer :: (
   });
   if(report, {
     _judge_puts(body, facts, t, &puts, s, out);
+    if(t.by_literal, {
+      _ask_puts(body, t, &puts, asked);
+    });
     _judge_puts(body, facts, t, &denied, s, out);
     if(out.keep, {
       (mut(i) : usize) = usize(0);
@@ -2306,6 +2386,7 @@ _sweep :: (
     quarantine : bool,
     report : bool,
     out : &mut _Notes,
+    asked : &mut ArrayList(Known),
     requires((graph.succ_first.len() == (body.stmts.len() + usize(1))) && (entry.len() == body.stmts.len()) && (reached.size == body.stmts.len())),
     ensures(!(report && changed))
   ) -> (changed : bool)
@@ -2326,7 +2407,7 @@ _sweep :: (
       if(report, {
         _judge_before(body, graph, facts, t, live, &cur, s, out);
       });
-      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, out);
+      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, out, asked);
       if(report, {
         _judge_after(body, graph, facts, t, live, &cur, s, out);
       });
@@ -2357,7 +2438,7 @@ _sweep :: (
 /// statement, to a fixpoint over the loops' back edges, and then every
 /// rule at every statement a path reaches. `quarantine`: `_transfer`.
 _solve_flow :: (
-  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, out : &mut _Notes, requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(out.raws.len() >= old(out.raws.len()))) -> unit
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, out : &mut _Notes, asked : &mut ArrayList(Known), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(out.raws.len() >= old(out.raws.len()))) -> unit
 )({
   n := body.stmts.len();
   if(n == usize(0), {
@@ -2373,9 +2454,9 @@ _solve_flow :: (
   reached.set(usize(0));
   (mut(more) : bool) = true;
   while(more, {
-    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, out);
+    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, out, asked);
   });
-  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, out);
+  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, out, asked);
 });
 /// Every rejection of `body`, from its facts and its graph
 /// (`build_graph(body)`), under `switches`. `.Err` says why the facts are
@@ -2400,15 +2481,20 @@ solve :: (
   t := _tables(body, facts, switches, &mut notes);
   _judge_lents(facts, &t, &mut notes);
   live := liveness(body, graph, LiveMode.Origins);
+  mut(asked) := ArrayList(Known).new();
+  if(t.by_literal, {
+    _ask_classes(body, &t, &mut asked);
+  });
   // A class rule that failed is a rejection already: the lazy pass, which
-  // may only accept, has nothing to say.
-  (mut(lazy) : bool) = (notes.raws.is_empty() && switches.has(Rule.Lazy));
+  // may only accept, has nothing to say. Nor has it on a body that may ask
+  // something of its literal: it puts more than the body does.
+  (mut(lazy) : bool) = (notes.raws.is_empty() && !t.by_literal && switches.has(Rule.Lazy));
   (mut(clean) : bool) = false;
   if(lazy, {
     clean = _lazy_accepts(body, graph, facts, &t, &live);
   });
   if(!clean, {
-    _solve_flow(body, graph, facts, &t, &live, false, &mut notes);
+    _solve_flow(body, graph, facts, &t, &live, false, &mut notes, &mut asked);
   });
   mut(entries) := _entries(body, &mut notes);
   (mut(n_entries) : usize) = usize(0);
@@ -2420,7 +2506,7 @@ solve :: (
   });
   if(n_entries > usize(1), {
     mut(again) := _Notes.new(false);
-    _solve_flow(body, graph, facts, &t, &live, true, &mut again);
+    _solve_flow(body, graph, facts, &t, &live, true, &mut again, &mut asked);
     rules := all_rules();
     mut(direct_notes) := _Notes.new(false);
     (mut(i) : usize) = usize(0);
@@ -2445,6 +2531,6 @@ solve :: (
   if(entries.is_empty(), {
     notes.puts.clear();
   });
-  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean), trail : Trail(class_of : t.class_of.clone(), puts : notes.puts.clone())))
+  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean), asked : asked, trail : Trail(class_of : t.class_of.clone(), puts : notes.puts.clone())))
 });
 export(Rule, RULE_COUNT, rule_index, rule_name, all_rules, Switches, Code, code_text, Why, Entry, Verdict, solve);

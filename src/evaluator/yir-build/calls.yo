@@ -1814,8 +1814,91 @@ _read_at :: (fn(declared : &TypeValue, sig : &_Sig, name : &String, ensures(read
   });
   .None
 });
+/// The type of the member `label` of the one trait of `bounds` that has it, as
+/// that trait writes it: `next : (fn(self : &mut Self) -> Option(Item))`, with
+/// `Item` the trait's own variable also where the bound says what it is.
+_written_by_bound :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensures(match(&ty, .Some(t) => is_function_type(t), .None => true))) -> (ty : Option(TypeValue)))({
+  (mut(found) : Option(TypeValue)) = .None;
+  (mut(b) : usize) = usize(0);
+  while(b < bounds.len(), b = (b + usize(1)), {
+    match(
+      &bounds(b),
+      Rc(.TraitT({ body })) => {
+        labels := body.field_labels();
+        types := body.field_types();
+        (mut(i) : usize) = usize(0);
+        while((i < labels.len()) && (i < types.len()), i = (i + usize(1)), {
+          if((labels(i) == label.*) && is_function_type(&types(i)), {
+            if(found.is_some(), {
+              return(.None);
+            });
+            found = .Some(Rc.clone(&types(i)));
+          });
+        });
+      },
+      _ => ()
+    );
+  });
+  found
+});
+/// The signature of the call `node` of a method that nothing resolved, with the
+/// type `seen`, where the receiver hides its type: `it.next()` with `it :
+/// Impl(Iterator(Item := &i32))`, whose impl the caller may not see. It is the
+/// member as the bound of a type parameter writes it (`bound_member_sig`), or
+/// as the trait of the `Impl(...)` does. The evaluator's type has the item's
+/// `&` elided, which would be a borrow of the receiver, and an item holds what
+/// the iterator holds, never the borrow that `next` is called with.
+///
+/// `.None` for a receiver that hides nothing, and for a member that has a
+/// binder of its own, spells an origin, or takes a parameter beside the
+/// receiver: a coroutine may yield what `resume` was given.
+_hidden_member :: (
+  fn(lx : &Lower, node : &AstExpr, callee : &AstExpr, seen : &TypeValue, ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))) -> (found : Option(_Written))
+)({
+  member := match(_member_of(callee), .Some(m) => m, .None => return(.None));
+  recv_ty := match(lx.info_opt(&member.recv), .Some(info) => run_time_type(&info), .None => return(.None));
+  at_bound := match(callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => bound_member_sig(&ast_expr_token(&parts(usize(1)))), Rc(.Atom(_, _)) => Option(TypeValue).None);
+  written := match(
+    at_bound,
+    .Some(t) => t,
+    .None => match(
+      &t_refine_inner(&t_slot_pointee(&recv_ty)),
+      Rc(.SomeT({ bounds })) => match(_written_by_bound(&bounds.required(), &member.label), .Some(t) => t, .None => return(.None)),
+      _ => return(.None)
+    )
+  );
+  slots := sig_params(&written);
+  insts := sig_params(seen);
+  own := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
+  labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  if((slots.len() != usize(1)) || (insts.len() != usize(1)) || (own.len() > usize(0)) || !_origins_are_bound(&written, &labels, &ArrayList(TypeArg).new()), {
+    return(.None);
+  });
+  if(!_is_taken_as(&slots(usize(0)), &insts(usize(0))), {
+    return(.None);
+  });
+  self_name := match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => n.clone(), _ => return(.None));
+  self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
+  at_call := _Sig(ty : Rc.clone(seen.*), slots : insts, result : fn_result_slot(seen));
+  mut(entries) := ArrayList(TypeArg).new();
+  binders := _binders_of(&written);
+  (mut(i) : usize) = usize(0);
+  while(i < binders.len(), i = (i + usize(1)), {
+    name := binders(i).clone();
+    known := if(name == self_name, Option(TypeValue).Some(Rc.clone(self_ty)), _read_at(&written, &at_call, &name));
+    match(
+      known,
+      .Some(ty) => entries.push(TypeArg(name : name, ty : stored_type(&ty, true))),
+      .None => if(_is_spelled(&written, &name), {
+        return(.None);
+      })
+    );
+  });
+  .Some(_Written(sig : written, type_args : entries))
+});
 /// A direct call of a function that is no function value here: an `extern`
-/// (`instance` is `.None` and `def` its symbol) or one nothing resolved.
+/// (`instance` is `.None` and `def` its symbol) or one nothing resolved, which
+/// `written` says how to read where the caller knows it (`_hidden_member`).
 _call_named :: (
   fn(
     lx : &mut Lower,
@@ -1823,6 +1906,7 @@ _call_named :: (
     declared : &TypeValue,
     def : String,
     instance : Option(String),
+    written : &Option(_Written),
     args : &ArrayList(AstExpr),
     want : Want,
     requires(lx.scopes.len() > usize(0)),
@@ -1847,8 +1931,14 @@ _call_named :: (
     true => try(_lower_args(lx, args, &sig.slots, &mut lends))
   );
   at_call := _at_operands(lx, declared, sig, &operands);
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), declared, &ArrayList(bool).new(), false));
-  f := lx.b.add_fn(_callee_name(node), def, declared, &at_call.ty, &type_args, instance);
+  f := match(
+    written,
+    .Some(w) => lx.b.add_fn(_callee_name(node), def, &w.sig, &at_call.ty, &w.type_args, instance),
+    .None => {
+      type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), declared, &ArrayList(bool).new(), false));
+      lx.b.add_fn(_callee_name(node), def, declared, &at_call.ty, &type_args, instance)
+    }
+  );
   linkage := _linkage_of(lx, declared);
   lx.b.set_fn_linkage(f, linkage);
   _emit_call(lx, node, Callee.Direct(f : f), &_futures_moved(operands, &at_call.slots), &at_call.result, &lends, want)
@@ -1928,8 +2018,8 @@ _call_dyn :: (
 /// `items` without its first.
 _tail :: (fn(generic(T : Type), items : &ArrayList(T), where(T <: Clone)) -> ArrayList(T))(items.iter().skip(usize(1)).map(item => item.clone()).collect(ArrayList(T)));
 /// A signature `fn(receiver, …) -> result` for a member whose declaration
-/// names the erased `Self`.
-_member_sig :: (fn(slots : ArrayList(TypeValue), result : &TypeValue, ensures(is_function_type(&sig))) -> (sig : TypeValue))(
+/// names the erased `Self`; `labels` name the slots, or nothing does.
+_member_sig :: (fn(labels : ArrayList(String), slots : ArrayList(TypeValue), result : &TypeValue, ensures(is_function_type(&sig))) -> (sig : TypeValue))(
   Rc.new(
     TypeValueNode.Func(
       no_types(),
@@ -1940,7 +2030,7 @@ _member_sig :: (fn(slots : ArrayList(TypeValue), result : &TypeValue, ensures(is
       Rc.new(
         FuncMeta(
           forall_labels : no_labels(),
-          param_labels : no_labels(),
+          param_labels : shared_list(labels),
           implicit_labels : no_labels(),
           result_is_comptime_only : false,
           has_variadic : false,
@@ -1977,7 +2067,7 @@ _try_dyn_member :: (
     node_ty := try(lx.type_of(node));
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&dyn_ty, false));
-    got := try(_call_dyn(lx, node, String.from("Clone"), String.from("clone"), &_member_sig(slots, &node_ty), &nodes, want));
+    got := try(_call_dyn(lx, node, String.from("Clone"), String.from("clone"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &nodes, want));
     return(.Ok(.Some(got)));
   });
   if(!dyn_type_has_vtable_slot(&dyn_ty, &member.label), {
@@ -2140,12 +2230,15 @@ _call_closure :: (
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&dyn_ty, name != "Fn"));
     params := sig_params(declared);
+    // A result may name a parameter (`Fn(x : &str) -> &(str, x)`).
+    mut(labels) := match(declared, Rc(.FnTraitT({ call_param_labels })) => call_param_labels.*.*.items.clone(), _ => ArrayList(String).new());
+    labels.insert(usize(0), String.from("self"));
     (mut(i) : usize) = usize(0);
     while(i < params.len(), i = (i + usize(1)), {
       slots.push(Rc.clone(&params(i)));
     });
     result := match(sig_result(declared), .Some(slot) => slot, .None => return(.Err(lx.fault("call-sig", `a closure's trait has no result`, node))));
-    member := _member_sig(slots, &result);
+    member := _member_sig(labels, slots, &result);
     mut(nodes) := args.clone();
     nodes.insert(usize(0), Rc.clone(callee));
     got := try(_call_dyn(lx, node, name, String.from("call"), &member, &nodes, want));
@@ -2250,7 +2343,7 @@ _call_cell :: (
   slots.push(try(lx.type_of(&args(usize(1)))));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &slots, &mut lends));
-  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(slots, &cell_ty));
+  callee := Callee.Runtime(f : if(is_atomic, RuntimeFn.AtomicCellNew, RuntimeFn.CellNew), sig : _member_sig(ArrayList(String).new(), slots, &cell_ty));
   _emit_call(lx, node, callee, &operands, &cell_ty, &lends, want)
 });
 // ---------------------------------------------------------------------------
@@ -2331,7 +2424,7 @@ lower_call :: (
     mut(slots) := ArrayList(TypeValue).new();
     slots.push(t_reference(&src_ty, false));
     slots.push(dst_ty);
-    return(_call_dyn(lx, node, String.from("Clone"), String.from("clone_into"), &_member_sig(slots, &node_ty), &args, want));
+    return(_call_dyn(lx, node, String.from("Clone"), String.from("clone_into"), &_member_sig(ArrayList(String).new(), slots, &node_ty), &args, want));
   });
   member := _member_of(&callee);
   match(
@@ -2363,7 +2456,8 @@ lower_call :: (
       recorded_ty,
       .Some(t) => {
         lx.note("call: a method with no resolved function");
-        return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &args, want));
+        by_trait := _hidden_member(lx, node, &callee, &t);
+        return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &by_trait, &args, want));
       },
       .None => ()
     );
@@ -2399,7 +2493,7 @@ lower_call :: (
         sig := try(_sig_at(lx, node, &callee_ty, &args));
         _lower_alias(lx, node, &name, args.len(), &sig.slots, &args, want)
       },
-      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(String).None, &args, want),
+      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(String).None, &Option(_Written).None, &args, want),
       // `f` that holds a C function: what it holds now is called.
       true => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
     ),

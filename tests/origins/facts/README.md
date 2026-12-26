@@ -58,6 +58,17 @@ programs the tree checker must accept; here each has a `precision` row, so the g
 generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the
 pass rejects both in the instance of the callee.
 
+The sets of 2026-12-26 are pairs of a rejecting program and its accepted twin `-pos`: `capture-raw-*` (a raw pointer
+captured by value, in an instance of a generic function, a nested closure, an `io.async`, a `gen` and a `coro`; the
+twin captures the same place by borrow), `captured-static-reference`, `reference-local-lent-as-static` (an open S1 of
+the tree checker), `two-phase-argument-read-through-a-view`, `closure-result-*` (what the result of a closure slot
+holds, LOAN_FACTS_PASS §6.3) and `impl-parameter-erased-*` (a closure behind an `Impl` parameter put into a `Dyn`,
+§6.6: the rejecting ones are E0909, which the pass does not own). `capture-flow-*` is what a closure's body puts from
+one capture into another (§5.6): by a call, by a closure inside it, under a branch, on a loop's second turn, out of a
+`match` payload, in an `io.async`, over two calls, through a captured holder's field and between two lists; the twin
+has the same captures and does not mix them. `two-phase-element-pushed-again` and `annotated-reference-of-a-reference`
+are two more pairs, for §5.3 (C2) and for the origin an annotation spells.
+
 `fn-slot-hidden-lend`, `fn-slot-elided-lend` and `closure-slot-hidden-lend` are the slot half of that S1: a
 function or a closure that lends its parameter fills a slot `Impl(Fn(x : &T) -> T)` at a `T` whose definition hides
 its origin (`-elided-`: whose type argument elides it). The tree checker accepts all three. A closure literal has no
@@ -67,13 +78,27 @@ judged by its signature: `fn-slot-hidden-copy` copies what its parameter holds a
 names its origin and the result is written over it (the tree checker refuses that one). The pass refuses the three
 functions at the call that hands them to the slot (N5) and the lending closure in its own body (N1).
 
+Five sets of 2026-12-26 are about what a value of another type holds, or gives out, at a suspension:
+
+- `gen-item-*` and `generator-item-outlives-the-list`: a generator's item is a borrow that its caller keeps while the
+  body goes on. Handing out the same place twice is refused, two elements or two fields are accepted (`-pos`).
+- `opaque-iterator-item-outlives-*`: an item of an iterator behind an `Impl(Iterator(Item := &T))` holds what the
+  iterator holds and never the borrow that `next` is called with, so it outlives the iterator (`-pos`) and not the list.
+  An impl whose item borrows its receiver is refused itself (`impl-item-reborrows-the-receiver`).
+- `rc-across-await-*`, `arc-across-await-thread-pos` and `global-across-await`: a borrow of what a counted cell holds
+  is kept across an `await` when the body owns a count of the cell; it is refused when the count is in a place that
+  another task can write (rules 3 and 4).
+- `*-element-store`, `element-part-store*`, `field-type-spells-a-part-of-its-origins` and
+  `match-binding-payload-stored-in-async`: a store that the tree checker does not relate to the container.
+- `static-list-*-of-a-local`: a container declared over `static` that is given a reference to a local (E0912).
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:
 
 | Column | Holds |
 | --- | --- |
-| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `<module>:<row>:<column> <instance>` for a body of `./src`, `./std` or a test. Never a `#<node>` |
+| `id` | the unit: `unsound/<name>`, `corpus/<id>`, `generators/<id>`, `review/<name>` for a program of a corpus; `run/src` or `run/std` for the check of a whole tree, whose bodies without a verdict are counted and whose rows are judged only where the manifest has the run. Never a `#<node>` |
 | `checker` | the checker's entry the row is about, `<code>@<module>:<row>`; `-` when it has none |
 | `pass` | the pass's entry, the same way; `ACCEPT` or `-` when it has none |
 | `kind` | one of the kinds below |

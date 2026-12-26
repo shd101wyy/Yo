@@ -1,0 +1,26 @@
+// expect: E0923
+// As unsound/outer-borrow-local-pos, but `r` leads to `ys` while the holder says `xs` (LOAN_FACTS_PASS §5.4, N4).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+W :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(ArrayList(i32), p)));
+one :: (fn() -> ArrayList(i32))({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs
+});
+grow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := i32(0);
+  while(i < i32(100), i = (i + i32(1)), {
+    xs.push(i);
+  });
+});
+main :: (fn() -> unit)({
+  mut(xs) := one();
+  mut(ys) := one();
+  mut(r) := &mut ys;
+  x := &mut r;
+  s := W(xs)(m : &mut x.*.*);
+  grow(&mut s.m.*);
+  println(&xs.len());
+});
+export(main);

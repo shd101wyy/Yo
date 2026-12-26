@@ -41,13 +41,14 @@
   Reason,
   Stmt,
   TypeArg,
+  Known,
   Linkage,
   Provenance,
   prov
 }
 :: import("../../src/yir/body.yo");
 { Graph, build_graph } :: import("../../src/yir/graph.yo");
-{ Facts, Loan, Put, Trail } :: import("../../src/evaluator/loans/facts.yo");
+{ Facts, Loan, Put, Spared, Trail } :: import("../../src/evaluator/loans/facts.yo");
 { Rule, rule_name, Switches, code_text, Entry, Verdict, solve } :: import("../../src/evaluator/loans/solve.yo");
 // ---------------------------------------------------------------------------
 // Building a body and its facts
@@ -328,7 +329,7 @@ _run :: (fn(built : &_Built, switches : Switches) -> Verdict)(
     .Err(why) => {
       println(&why);
       assert(false, "the facts of a test do not fit its body");
-      Verdict(entries : ArrayList(Entry).new(), solved_twice : false, trail : Trail(class_of : ArrayList(u32).new(), puts : ArrayList(Put).new()))
+      Verdict(entries : ArrayList(Entry).new(), solved_twice : false, asked : ArrayList(Known).new(), trail : Trail(class_of : ArrayList(u32).new(), puts : ArrayList(Put).new()))
     }
   )
 );
@@ -657,15 +658,17 @@ _two_phase :: (fn(read_in_argument : bool) -> _Built)({
   c.ret();
   c.done()
 });
-/// C2 and an operand that reads a number through a holder:
-/// `f(&mut x, h.*)`, or `f(&mut x, h)`.
+/// C2 and an operand that reads a value through a holder:
+/// `f(&mut x, h.*)`, or `f(&mut x, h)`. `carried`: the value is known to hold
+/// nothing (a number, or a reference into no local), as the derivation says of
+/// an operand (`Facts.carried`).
 ///
 /// ```text
 /// 2  h = ref(&, x)                       `h : &usize`
 /// 3  t0 = ref(&mut, x)  two-phase, until the call of row 3
 /// 3  call(f, move t0, copy h.* | copy h)
 /// ```
-_two_phase_holder :: (fn(reads_number : bool) -> _Built)({
+_two_phase_holder :: (fn(through : bool, carried : bool) -> _Built)({
   mut(c) := _C.new("two_phase_holder", BodyKind.Function, u32(0));
   x := c.local(LocalKind.Named, "x", u32(0));
   h := c.local_ref(LocalKind.Named, "h");
@@ -682,10 +685,19 @@ _two_phase_holder :: (fn(reads_number : bool) -> _Built)({
   c.at(u32(3));
   c.ref2(t0, x_, call);
   c.bind(call);
-  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(reads_number, behind, h_))));
+  c.call(.None, &_l2(_mv(t0_), Operand.Copy(place : if(through, behind, h_))));
   c.at(u32(4));
   c.ret();
-  c.done()
+  mut(built) := c.done();
+  if(carried, {
+    built.facts.carried(usize(behind)) = .Some(ArrayList(u32).new());
+  });
+  built.facts.carried(usize(h_)) = .Some({
+    mut(held) := ArrayList(u32).new();
+    held.push(built.facts.position_var(h, u32(0)));
+    held
+  });
+  built
 });
 /// `.{ a : &mut x, b : &x }`: the second operand's `ref` meets the first's
 /// loan, which only an operand temporary of the aggregate holds.
@@ -961,13 +973,13 @@ _global_twice :: (fn() -> _Built)({
   c.ret();
   c.done()
 });
-/// Rule 4, and a `suspend` as one statement. A loan through an `Rc`, of
-/// `h.*.f0`. `shape` 0: `p` holds it across the `await`; 1: `p` is read
+/// Rule 4, and a `suspend` as one statement. A loan of `h.f0`, with `h` a
+/// mutable global. `shape` 0: `p` holds it across the `await`; 1: `p` is read
 /// before it; 2: only the awaited future holds it, and its result takes it;
-/// 3: only the destination held it.
+/// 3: only the destination held it; 4: as 0, of `h.*.f0` with `h` an `Rc`.
 ///
 /// ```text
-/// 2  p = ref(&, h.*.f0)            shape 2: fut = …; shape 3: t = …
+/// 2  p = ref(&, h.f0)              shape 2: fut = …; shape 3: t = …
 /// 3  t = suspend(await, move fut)  4 in shape 1
 /// 4  read p.*                      3 in shape 1; shapes 2 and 3: read t
 /// ```
@@ -976,18 +988,20 @@ _awaits :: (fn(shape : u32) -> _Built)(_awaits_by(shape, .None));
 /// place of its `suspend`.
 _awaits_by :: (fn(shape : u32, blocks : Option(&(str, static))) -> _Built)({
   mut(c) := _C.new("awaits", if(blocks.is_some(), BodyKind.Function, BodyKind.Async), u32(0));
-  h := c.local(LocalKind.Named, "h", u32(0));
+  h := c.local(if(shape == u32(4), LocalKind.Named, LocalKind.GlobalMut), "h", u32(0));
   p := c.local(LocalKind.Named, "p", u32(1));
   fut := c.local(LocalKind.Temp, "fut", u32(1));
   t := c.local(LocalKind.Named, "t", u32(1));
   h_ := c.whole(h);
   fut_ := c.whole(fut);
   t_ := c.whole(t);
-  cell := c.project(h_, Step.DerefOwn(handle : OwnKind.Rc));
-  inner := c.field(cell, u32(0));
+  holder := if(shape == u32(4), c.project(h_, Step.DerefOwn(handle : OwnKind.Rc)), h_);
+  inner := c.field(holder, u32(0));
   p_star := c.deref(p, false);
   c.at(u32(1));
-  c.set(h);
+  if(shape == u32(4), {
+    c.set(h);
+  });
   if(shape != u32(2), {
     c.set(fut);
   });
@@ -1004,7 +1018,7 @@ _awaits_by :: (fn(shape : u32, blocks : Option(&(str, static))) -> _Built)({
   });
   c.at(u32(4));
   cond(
-    (shape == u32(0)) => {
+    ((shape == u32(0)) || (shape == u32(4))) => {
       c.read(p_star);
     },
     (shape == u32(1)) => (),
@@ -1271,6 +1285,92 @@ _made_one :: (fn(known : bool) -> _Built)({
   c.at(u32(3));
   c.ret();
   c.done()
+});
+/// What the body of a literal does with its captures `a`, `b` and `s`, each
+/// under an origin of its own; the literal can make `'a ⊆ 's`, `'b ⊆ 's`,
+/// `'s ⊆ 'a` and `'s ⊆ 'b` true.
+_Mixes :: enum(
+  /// Nothing.
+  Nothing,
+  /// `s = a`, by a local, where a branch goes one way.
+  Branch,
+  /// `s = a`, on the second turn of a loop: the local that is stored is given
+  /// `a` after the store.
+  Turn,
+  /// The local held `b` once, and is given `a` before the store.
+  Again,
+  /// `s` and `a` are made one.
+  One,
+  /// `s = a`, where the signature grants that without the literal.
+  Granted
+);
+derive(_Mixes, Copy, Clone, Eq(_Mixes));
+_mixes :: (fn(how : _Mixes) -> _Built)({
+  mut(c) := _C.new("mixes", BodyKind.Closure, u32(0));
+  on := c.local(LocalKind.Param, "on", u32(0));
+  captures := c.local(LocalKind.Captures, "captures", u32(3));
+  t := c.local(LocalKind.Named, "t", u32(1));
+  a := c.origin("a", OriginKind.Capture, captures, u32(0));
+  b := c.origin("b", OriginKind.Capture, captures, u32(1));
+  s := c.origin("s", OriginKind.Capture, captures, u32(2));
+  if(how == _Mixes.Granted, c.b.add_known(a, s), c.b.add_known_by_literal(a, s));
+  c.b.add_known_by_literal(b, s);
+  c.b.add_known_by_literal(s, a);
+  c.b.add_known_by_literal(s, b);
+  whole := c.whole(captures);
+  from_a := c.field(whole, u32(0));
+  from_b := c.field(whole, u32(1));
+  into_s := c.field(whole, u32(2));
+  yes := c.label();
+  no := c.label();
+  c.at(u32(1));
+  given := c.cp(t, if((how == _Mixes.Nothing) || (how == _Mixes.Turn) || (how == _Mixes.Again), from_b, from_a));
+  c.flow(given, _p(captures, if((how == _Mixes.Nothing) || (how == _Mixes.Turn) || (how == _Mixes.Again), u32(1), u32(0))), _p(t, u32(0)));
+  cond(
+    (how == _Mixes.Nothing) => (),
+    (how == _Mixes.One) => c.equal(given, _p(captures, u32(0)), _p(captures, u32(2))),
+    (how == _Mixes.Turn) => {
+      c.loop_open();
+      c.bind(no);
+      c.at(u32(2));
+      kept := c.mv_at(into_s, t);
+      c.flow(kept, _p(t, u32(0)), _p(captures, u32(2)));
+      c.at(u32(3));
+      next := c.cp(t, from_a);
+      c.flow(next, _p(captures, u32(0)), _p(t, u32(0)));
+      c.branch(on, no, yes);
+      c.loop_close();
+      c.bind(yes);
+    },
+    true => {
+      if(how == _Mixes.Again, {
+        c.at(u32(2));
+        next := c.cp(t, from_a);
+        c.flow(next, _p(captures, u32(0)), _p(t, u32(0)));
+      });
+      c.branch(on, yes, no);
+      c.bind(yes);
+      c.at(u32(3));
+      kept := c.mv_at(into_s, t);
+      c.flow(kept, _p(t, u32(0)), _p(captures, u32(2)));
+      c.bind(no);
+    }
+  );
+  c.at(u32(4));
+  c.ret();
+  c.done()
+});
+/// What a body asks of its literal, `sub<sup` by name.
+_asked :: (fn(built : &_Built) -> String)({
+  verdict := _run(built, Switches.all());
+  assert(verdict.entries.is_empty(), "a store the literal can make true is refused");
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < verdict.asked.len(), i = (i + usize(1)), {
+    row := verdict.asked(i);
+    text.push_str(`${built.body.signature.origins(usize(row.sub)).name}<${built.body.signature.origins(usize(row.sup)).name} `.as_str());
+  });
+  text
 });
 /// The old value's save (§5.3), with a loan the right side takes through
 /// the place being assigned (`w = { q = &w.*.f0; … }`):
@@ -2391,10 +2491,11 @@ test("loans solve: an `ensures` may read what the result borrows with `&mut`, an
   assert(_is(&_clause(CheckKind.Ensures, true, true), Switches.all(), "E0911@3:C1"), "a write inside a clause is not judged");
 });
 test("loans solve: a suspend is judged after its value is read and before its destination is stored", {
-  assert(_is(&_awaits(u32(0)), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc held across an await is not E0911");
-  assert(_accepted(&_awaits(u32(1))), "a loan through an Rc that ends before the await is refused");
+  assert(_is(&_awaits(u32(0)), Switches.all(), "E0911@3:rule-4"), "a loan of a mutable global held across an await is not E0911");
+  assert(_accepted(&_awaits(u32(1))), "a loan of a mutable global that ends before the await is refused");
   assert(_accepted(&_awaits(u32(2))), "a loan only the awaited future holds is live across its own await");
   assert(_accepted(&_awaits(u32(3))), "a loan only the destination held is live across the await that assigns it");
+  assert(_accepted(&_awaits(u32(4))), "a loan through an Rc, whose handle it freezes, is refused across an await");
 });
 // ---------------------------------------------------------------------------
 // The rules of §5
@@ -2474,11 +2575,12 @@ test("loans solve: an access through a raw pointer reads the pointer", {
 });
 test("loans solve: C2, a two-phase operand is a shared loan until its call", {
   assert(_is(&_two_phase(false), Switches.all(), "E0910@2:C2"), "`f(&mut x, &x)` is not E0910 at the call");
-  // An operand that reads a number through a holder carries no origin: the
-  // holder has ended when the call begins. The holder itself as an operand
-  // is live at the activation.
-  assert(_accepted(&_two_phase_holder(true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
-  assert(_is(&_two_phase_holder(false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
+  // An operand read through a holder whose type has no origin position
+  // carries none: the holder has ended when the call begins. One that may
+  // carry an origin, and the holder itself, are live at the activation.
+  assert(_accepted(&_two_phase_holder(true, true)), "`f(&mut x, h.*)`, the last use of `h`, is refused");
+  assert(_is(&_two_phase_holder(true, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h.*)` with a value in `h.*` of which nothing is known is not E0911 at the call");
+  assert(_is(&_two_phase_holder(false, false), Switches.all(), "E0911@3:C2"), "`f(&mut x, h)` is not E0911 at the call");
   assert(_accepted(&_two_phase(true)), "`x.push(x.len())` is refused");
   assert(_accepted(&_repoint_in_argument()), "a receiver re-pointed in an argument is refused (probe e3)");
 });
@@ -2557,14 +2659,10 @@ test("loans solve: an item is live for the rest of the body, so no place is hand
   assert(_is(&_hands_out(u32(5), false), Switches.all(), "E0911@2:C1"), "one place is handed out with &mut on every turn of a loop");
   assert(_accepted(&_hands_out(u32(6), false)) && _accepted(&_hands_out(u32(6), true)), "a shared reference through a shared capture is not handed out twice");
 });
-test("loans solve: rule 4 holds at an await that blocks as at one that suspends", {
-  assert(_is(&_awaits_by(u32(0), .Some("__yo_io_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a blocking io.await");
-  assert(_is(&_awaits_by(u32(0), .Some("__yo_join_handle_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a join handle's await");
-  assert(_is(&_awaits_by(u32(0), .Some("__yo_scoped_join_handle_await")), Switches.all(), "E0911@3:rule-4"), "a loan through an Rc is held across a scoped join handle's await");
-  assert(_accepted(&_awaits_by(u32(0), .Some("__yo_io_spawn"))), "a call that waits for nothing is judged by rule 4");
+test("loans solve: an await that blocks is a call, which rule 3 judges", {
+  assert(_is(&_awaits_by(u32(0), .Some("__yo_io_await")), Switches.all(), "E0911@3:rule-3"), "a loan of a mutable global is held across a blocking io.await");
   assert(_accepted(&_awaits_by(u32(1), .Some("__yo_io_await"))), "a loan that ends before a blocking await is refused");
-  assert(_accepted(&_awaits_by(u32(2), .Some("__yo_io_await"))), "a loan only the awaited future holds is refused at its own await");
-  assert(_accepted(&_awaits_by(u32(3), .Some("__yo_io_await"))), "a loan only the destination held is refused at the await that assigns it");
+  assert(_accepted(&_awaits_by(u32(4), .Some("__yo_io_await"))), "a loan through an Rc is refused across a blocking io.await");
 });
 test("loans solve: a reborrow through a mutable capture is held across a gen's yield (G6) and not across a coro's (C6)", {
   assert(_accepted(&_yields(u32(2), false)), "a reborrow through a mutable capture is refused across a gen's yield");
@@ -2574,4 +2672,100 @@ test("loans solve: pick is accepted, and is solved twice", {
   built := _pick();
   assert(_accepted(&built), "pick is refused");
   assert(_twice(&built), "pick is not solved twice");
+});
+test("§5.4 N4: a loan of a reference that a reborrow goes through is not what a bound position points at", {
+  // 2  t = ref(&mut, y)   where `y` is not in the bound of `t`, which is `x`
+  run := (fn(of_reference : bool, to_value : bool) -> Verdict)({
+    mut(c) := _C.new("bound", BodyKind.Function, u32(0));
+    x := c.local(LocalKind.Named, "x", u32(0));
+    y := c.local(LocalKind.Named, "y", u32(0));
+    t := c.local(LocalKind.Named, "t", u32(1));
+    x_ := c.whole(x);
+    y_ := c.whole(y);
+    mut(bound) := ArrayList(PlaceId).new();
+    bound.push(x_);
+    c.b.add_position_bound(t, u32(0), &bound);
+    c.at(u32(1));
+    c.set(x);
+    c.set(y);
+    c.at(u32(2));
+    c.ref_(t, true, y_);
+    c.at(u32(3));
+    c.ret();
+    mut(built) := c.done();
+    v := usize(built.facts.position_var(t, u32(0)));
+    built.facts.loans(usize(0)).of_reference = of_reference;
+    built.facts.vars(v).to_value = to_value;
+    _run(&built, Switches.all())
+  });
+  assert(run(true, true).entries.is_empty(), "the loan of a reference is judged where the bound points at a value");
+  assert(!run(false, true).entries.is_empty(), "a loan of a value outside the bound is accepted");
+  assert(!run(true, false).entries.is_empty(), "a loan of a reference is accepted where the bound may point at one");
+});
+test("§5.3 C1: a `drop` that stops short of the reference a loan goes through does not meet the loan", {
+  // 2  q = ref(&mut, h.f0.*)   3  drop(h, uses-origins)   4  read q.*
+  run := (fn(spared : bool) -> Verdict)({
+    mut(c) := _C.new("spared", BodyKind.Function, u32(0));
+    h := c.local(LocalKind.Param, "h", u32(1));
+    q := c.local(LocalKind.Named, "q", u32(1));
+    c.origin("h", OriginKind.Param, h, u32(0));
+    h_ := c.whole(h);
+    f := c.field(h_, u32(0));
+    behind := c.project(f, Step.DerefRef(is_mut : true));
+    q_star := c.deref(q, true);
+    c.at(u32(2));
+    c.ref_(q, true, behind);
+    c.at(u32(3));
+    s := c.drop_(h, true);
+    c.at(u32(4));
+    c.read(q_star);
+    c.ret();
+    mut(built) := c.done();
+    if(spared, {
+      built.facts.spared.push(Spared(stmt : s, loan : u32(0)));
+    });
+    _run(&built, Switches.all())
+  });
+  assert(!run(false).entries.is_empty(), "a destructor that may follow the reference meets the loan");
+  assert(run(true).entries.is_empty(), "the drop of what stands beside the reference is judged as a drop of it");
+});
+test("§5.3 a loan of what a reference in a `Box` points at is not of the `Box`", {
+  // 2  p = ref(<the place>)   3  what `last` says, of `b`   4  read p.*
+  // `last` 0: storage_dead(b)   1: assign b.*.f0.*.f1
+  run := (fn(through : bool, is_mut : bool, last : u32) -> Verdict)({
+    mut(c) := _C.new("past", BodyKind.Function, u32(0));
+    b := c.local(LocalKind.Named, "b", u32(1));
+    p := c.local(LocalKind.Named, "p", u32(1));
+    b_ := c.whole(b);
+    boxed := c.project(b_, Step.DerefOwn(handle : OwnKind.Box));
+    held := c.field(boxed, u32(0));
+    behind := c.project(held, Step.DerefRef(is_mut : is_mut));
+    part := c.field(behind, u32(1));
+    p_star := c.deref(p, is_mut);
+    c.at(u32(1));
+    c.set(b);
+    c.at(u32(2));
+    c.ref_(p, is_mut, if(through, part, held));
+    c.at(u32(3));
+    if(last == u32(0), {
+      c.dead(b);
+    }, {
+      c.set_at(part);
+    });
+    c.at(u32(4));
+    c.read(p_star);
+    c.ret();
+    _run(&c.done(), Switches.all())
+  });
+  assert(run(true, false, u32(0)).entries.is_empty(), "the end of the `Box` ends what a reference in it points at");
+  assert(!run(false, false, u32(0)).entries.is_empty(), "a loan of the `Box`'s own field outlives it");
+  assert(!run(true, true, u32(1)).entries.is_empty(), "a write through the reference in the `Box` misses a loan through it");
+});
+test("§5.6 a literal's body asks its literal for what it puts from one capture into another, and for nothing else", {
+  assert(_asked(&_mixes(_Mixes.Nothing)) == "", "a body that stores nothing asks for something");
+  assert(_asked(&_mixes(_Mixes.Branch)) == "a<s ", "a store under a branch");
+  assert(_asked(&_mixes(_Mixes.Turn)) == "b<s a<s ", "a store on the second turn of a loop");
+  assert(_asked(&_mixes(_Mixes.Again)) == "a<s ", "what the stored local held before is not stored");
+  assert(_asked(&_mixes(_Mixes.One)) == "a<s s<a ", "two captures made one");
+  assert(_asked(&_mixes(_Mixes.Granted)) == "", "what the signature grants is not the literal's");
 });

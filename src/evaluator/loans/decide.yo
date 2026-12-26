@@ -15,16 +15,20 @@
 { YoError } :: import("../../error.yo");
 { Body, Phase } :: import("../../yir/body.yo");
 { build_graph } :: import("../../yir/graph.yo");
-{ OriginParamsFn } :: import("./relate.yo");
-{ derive_error_text, derive_facts } :: import("./derive.yo");
+{ StoresAsked } :: import("./relate.yo");
+{ Given, derive_error_text, derive_facts } :: import("./derive.yo");
+{ stores_asked } :: import("./report.yo");
 { Switches, solve } :: import("./solve.yo");
 { explain } :: import("./explain.yo");
+/// What the pass decides on a body: its errors, and, for a literal's body, what
+/// it asks of its literal (`stores_asked`).
+Decision :: struct(errors : ArrayList(YoError), stores : Option(StoresAsked));
 /// The errors of `body`, none when the pass accepts it, or why the pass has
 /// no verdict on it. The body is in phase `built`. It may be open where the
 /// hidden type of an `Impl(...)` is not known, which no rule reads.
-decide :: (fn(body : &Body, origin_params : Option(OriginParamsFn), requires(body.phase == Phase.Built), ensures(match(&r, .Ok(_) => true, .Err(why) => (why.len() > usize(0))))) -> (r : Result(ArrayList(YoError), String)))({
+decide :: (fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(_) => true, .Err(why) => (why.len() > usize(0))))) -> (r : Result(Decision, String)))({
   facts := match(
-    derive_facts(body, origin_params),
+    derive_facts(body, given),
     .Ok(found) => found,
     .Err(e) => {
       return(.Err(derive_error_text(&e)));
@@ -45,6 +49,6 @@ decide :: (fn(body : &Body, origin_params : Option(OriginParamsFn), requires(bod
       errors.push(explain(body, &graph, &facts, &verdict.trail, &verdict.entries(i)));
     });
   });
-  .Ok(errors)
+  .Ok(Decision(errors : errors, stores : stores_asked(body, given.origin_params, &verdict.asked)))
 });
-export(decide);
+export(Decision, decide);

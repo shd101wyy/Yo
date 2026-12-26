@@ -15739,6 +15739,15 @@ _param_declared_slot :: (fn(v : &Variable, env : &Environment, ctx : &EvalContex
   });
   Option(TypeValue).None
 });
+/// Whether `v` is a parameter that its function declares as a reference with
+/// the `static` origin (`g : &(i32, static)`).
+param_is_static_reference :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext, ensures(!yes || is_body_parameter(v, env))) -> (yes : bool))(
+  match(
+    _param_declared_slot(v, env, ctx),
+    .Some(slot) => match(&slot, Rc(.Reference(_, _, o)) => is_static_origin(o), Rc(.ValueSlot(Rc(.Reference(_, _, o)))) => is_static_origin(o), _ => false),
+    .None => false
+  )
+);
 param_declared_origin_slot :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))(
   match(
     _param_declared_slot(v, env, ctx),
@@ -16439,8 +16448,12 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// (issues/fixed/2026-11-09-a-call-results-type-keeps-its-callees-origin-names.md).
 /// Those origins are elided in the call's type: the value's origin is
 /// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
-/// `lend_through` reads.
-elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
+/// `lend_through` reads. A method's result also names the binders of its impl
+/// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
+/// which are the callee's scope as well: `declared` is the result type of the
+/// method's own definition, `.None` for a call of no method
+/// (`_elide_declared_origins`).
+elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, declared : &Option(TypeValue), ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
   if(!type_carries_origin(&ri.ty()), {
     return(());
@@ -16470,11 +16483,112 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
     _ => return(())
   );
   (changed : bool) = false;
-  new_ty := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  mut(new_ty) := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  match(
+    declared,
+    .Some(own) => {
+      new_ty = _elide_declared_origins(&new_ty, own, &mut changed, u32(0));
+    },
+    .None => ()
+  );
   if(changed, {
     ri.set_ty(new_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(r), &ri);
   });
+});
+/// `ty`, a call's result type, with each origin elided that the callee's
+/// declared result type `declared` names itself. Read by position: what the
+/// declaration leaves to a type variable (`Option(&(T, p))` at `T := Tok(p)`)
+/// came with an argument, so its origins are the caller's, whatever their
+/// names, and stay.
+_elide_declared_origins :: (
+  fn(
+    ty : &TypeValue,
+    declared : &TypeValue,
+    changed : &mut bool,
+    depth : u32,
+    // An elision is recorded, and none recorded is forgotten.
+    ensures(changed.* || !old(changed.*))
+  ) -> TypeValue
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(Rc.clone(ty));
+  });
+  match(
+    declared,
+    Rc(.ValueSlot(ed_in)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    Rc(.RefineT(ed_in, _)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    _ => ()
+  );
+  match(
+    ty,
+    Rc(.ValueSlot(et_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&et_in.*, declared, changed, depth + u32(1)))),
+    Rc(.OriginSet(_, _)) => match(
+      t_origin_spelled_names(declared),
+      .Some(own) => if(_origin_names_any(ty, &_listed(&own)), {
+        changed.* = true;
+        t_origin_elided()
+      }, Rc.clone(ty)),
+      .None => Rc.clone(ty)
+    ),
+    Rc(.Reference(et_p, et_m, et_o)) => match(
+      declared,
+      Rc(.Reference(ed_p, _, ed_o)) => {
+        origin := recur(&et_o.*, &ed_o.*, changed, depth + u32(1));
+        inner := recur(&et_p.*, &ed_p.*, changed, depth + u32(1));
+        t_reference_with_origin(&inner, et_m.*, &origin)
+      },
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Struct(es_id, es_n, es_fl, es_ft, es_rs, es_ar, es_nt, es_ctor, es_tas, es_ns)) => match(
+      declared,
+      Rc(.Struct({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.Struct(es_id.clone(), es_n.clone(), Rc.clone(es_fl), Rc.clone(es_ft), es_rs.*, es_ar.*, es_nt.*, es_ctor.clone(), _elide_declared_origins_list(es_tas, ed_tas, changed, depth), es_ns.*)),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.EnumT(ee_id, ee_n, ee_vn, ee_vf, ee_sel, ee_vfl, ee_ds, ee_rs, ee_ar, ee_tas)) => match(
+      declared,
+      Rc(.EnumT({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.EnumT(ee_id.clone(), ee_n.clone(), Rc.clone(ee_vn), Rc.clone(ee_vf), ee_sel.clone(), Rc.clone(ee_vfl), Rc.clone(ee_ds), ee_rs.*, ee_ar.*, _elide_declared_origins_list(ee_tas, ed_tas, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Tuple(et_fl, et_ft)) => match(
+      declared,
+      Rc(.Tuple({ field_types : ed_ft })) => Rc.new(TypeValueNode.Tuple(Rc.clone(et_fl), _elide_declared_origins_list(et_ft, ed_ft, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Array(ea_el, ea_len, ea_var)) => match(
+      declared,
+      Rc(.Array({ element : ed_el })) => Rc.new(TypeValueNode.Array(recur(&ea_el.*, &ed_el.*, changed, depth + u32(1)), ea_len.*, ea_var.clone())),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.SliceT(el_el)) => match(declared, Rc(.SliceT(ed_el)) => Rc.new(TypeValueNode.SliceT(recur(&el_el.*, &ed_el.*, changed, depth + u32(1)))), _ => Rc.clone(ty)),
+    _ => Rc.clone(ty)
+  )
+});
+/// `_elide_declared_origins` of each of `tys` against the declared type at its
+/// position; `tys` itself when the lists differ in length.
+_elide_declared_origins_list :: (fn(tys : &SharedList(TypeValue), declared : &SharedList(TypeValue), changed : &mut bool, depth : u32, ensures(r.len() <= tys.len())) -> (r : SharedList(TypeValue)))({
+  if(tys.len() != declared.len(), {
+    return(Rc.clone(tys));
+  });
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    match(
+      tys.get(i),
+      .Some(t) => match(declared.get(i), .Some(d) => out.push(_elide_declared_origins(&t, &d, changed, depth + u32(1))), .None => out.push(t)),
+      .None => ()
+    );
+  });
+  shared_list(out)
+});
+/// The names `own` as an owned list.
+_listed :: (fn(own : &SharedList(String), ensures(r.len() <= own.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    match(own.get_cloned(i), .Some(n) => out.push(n), .None => ());
+  });
+  out
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
 _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed : &mut bool, depth : u32) -> TypeValue)({
@@ -20558,7 +20672,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance);
+export(RepointHidden, variable_holds_reference_value, field_read_binds_reference, note_repoint_hidden, repoint_hidden_of, reject_repoint_to_derived_result, reject_reference_assign_not_taken, param_field_reference_store_check, instance_field_origin_names, projection_call_mode_of, settle_literal_component, reject_ambiguous_reference, note_literal_name, clear_literal_name, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, cell_lend_argument, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, reference_value_root_held, origin_param_names_of, param_declared_origin_slot, param_is_static_reference, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, type_holds_closure_loans, capture_borrow_origin, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names, yield_origin_place, is_yield_origin_root, is_lent_slot_place, slot_lend_roots, root_arg_is_temporary, _pos_place_path, _ctor_param_name_at, _field_read_receiver_instance);
 export(with_declared_origins, method_call_fn_type, type_argument_is_invariant, _unlabeled_value);
 export(reference_crossed_at, place_is_behind_reference);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_register_match_held, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions, _lb_is_arrow_literal, lend_is_last_use, callable_lend_wrapper);

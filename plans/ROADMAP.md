@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-25.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-26.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -15,10 +15,10 @@ contracts on every function and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md): the kernel is in the tree, and no
 build proves with it yet).
 
-## Now: v0.2.94 to v0.2.100, then v0.3.0
+## Now: v0.2.95 to v0.2.100, then v0.3.0
 
-Last published: v0.2.93 (2026-12-24), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.93>.
+Last published: v0.2.94 (2026-12-26), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.94>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -35,8 +35,7 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.94 | **Three rules an author meets.** Raw operations need `unsafe(...)` and no file pragma grants them, a contract clause states one thing, and a package with a `spec-baseline.tsv` is held to written specs. YIR starts, off by default. | The open pieces listed below |
-| v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957). Every build checks Yo's own layout of each type against the C compiler's, the first step of the LLVM backend. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
+| v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5). KR has its own gate and holds no release |
@@ -57,35 +56,31 @@ program faster (`noalias`) is switched on before it.
 2026-12-25; [`VERDICTS-138`](verdicts/VERDICTS-138-the-bundled-toolchain.md),
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
-download that the installer fetches. Its build is measured in v0.2.95; Linux
-hosts in v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+download that the installer fetches. The executable is built and measured for
+Linux x86_64 (v0.2.95: 26 MB packed, two hours on a free runner); Linux hosts in
+v0.2.97, macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
 Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
-### v0.2.94, piece by piece
-
-Merged: one condition per clause with `yo fix --one-clause` (E0957); the
-written-spec rule (E0953) with `yo fix <path> --spec-baseline`, which ends S6c
-([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3); a receiver
-typed by a type parameter calls the parameter's own method; a top-level
-statement that nothing runs is E0410; the C integer types abort on overflow;
-the C compiler checks each used `c_include` declaration against its header
-(E0638); a failed `expect` prints its message; the first bodies lowered to YIR
-(`YO_YIR`); and fixes of S1s and S2s in origins, drops and contracts.
+### v0.2.95, piece by piece
 
 Open:
 
-- `Pragma.AllowUnsafe` and the raw-pointer flow rule are deleted, and `Io` and `Allocator` keep their pointers private: step UA-B ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3, [`VERDICTS-133`](verdicts/VERDICTS-133-raw-pointer-flow-rule.md)).
-- `Index` states its bound as a `requires`, so an index check can be proved ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) K-D14).
+- The bodies that are not lowered yet, the data of constants in YIR, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+- `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3; moved from v0.2.94).
+- `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and a sweep of the tree with it comes after the YIR branches.
+- The build of Yo's own clang and lld for Linux x86_64 ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S0).
 
-Open fixes:
+Open fixes, each an S1:
 
-- A future that a function returns holds what the function's parameters hold (S1).
-- An `Impl(Trait)` value keeps its type through every generic call (S1).
-- Two generic impls of one trait are told apart (S1), and a contracted generic function keeps its own locals (S2).
+- An `Impl(Trait)` value keeps its type through every generic call.
+- Two `::` constants with equal initializers are two objects, and the address of a part of a constant points into it.
+- The address of an argument is taken before the later arguments run.
+- A function fills an `Fn(…)` slot only with the slot's signature, and an `impl` takes its receiver by value only where the trait does or the type is `Copy`.
+- Two generic impls that match one type are refused, and a type that differs in a value parameter alone has members of its own.
 
-Beside these, and holding nothing: more of LOWERED_IR's steps 0 and 1, off by default, and the first proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) is open.
+Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) and KR (a build reports what it proved) are open.
 
 ### Rules until v0.3.0
 

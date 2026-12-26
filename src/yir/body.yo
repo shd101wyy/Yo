@@ -904,7 +904,11 @@ derive(OriginKind, Copy, Clone, Eq(OriginKind));
 NamedOrigin :: struct(name : String, kind : OriginKind);
 derive(NamedOrigin, Clone);
 /// What the signature grants between two named origins: `sub ⊆ sup`.
-Known :: struct(sub : OriginId, sup : OriginId);
+/// `by_literal`: nothing makes the row true but the literal the body belongs
+/// to, by a flow between two of its captures, and it makes it only for the
+/// pairs the body asks for (LOAN_FACTS_PASS §5.6). A row that is also granted
+/// some other way is not one.
+Known :: struct(sub : OriginId, sup : OriginId, (by_literal : bool) ?= false);
 derive(Known, Copy, Clone, Eq(Known));
 /// What an origin position of a local's type is, when it is not an ordinary
 /// variable of the loans pass: a named origin of the signature (a
@@ -1091,52 +1095,6 @@ c_object_of :: (
   });
   .None
 });
-/// Whether `symbol` is the run time's name for an await that blocks: it runs
-/// the event loop until the future is ready, and the body does not suspend.
-_is_blocking_await :: (fn(symbol : &String, ensures(!blocks || symbol.starts_with("__yo_"))) -> (blocks : bool))(
-  (symbol.* == "__yo_io_await") || (symbol.* == "__yo_join_handle_await") || (symbol.* == "__yo_scoped_join_handle_await")
-);
-/// Whether other tasks may run during statement `s`: a `suspend(await)`, or a
-/// call of the run time's that awaits without suspending the body (`io.await`
-/// outside an `io.async` body, a join handle's `await` anywhere). A task that
-/// runs meanwhile may write what is reached through a reference cell or a
-/// module-level place (LOAN_FACTS_PASS.md §5.5, rule 4). A call of a function
-/// that awaits inside is not one: the statement does not show it.
-other_tasks_may_run :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!may || match(&body.stmts(usize(s)), .Suspend(_, _, _, _) => true, .Assign(_, _) => true, _ => false))) -> (may : bool))(
-  match(
-    &body.stmts(usize(s)),
-    .Suspend(kind, _, _, _) => match(kind.*, .Await(_) => true, .Yield => false),
-    .Assign(_, rv) => match(
-      rv,
-      .Call(callee, _) => match(
-        callee,
-        .Direct(f) => match(&body.fns(usize(f.*)).linkage, .Runtime(symbol) => _is_blocking_await(symbol), .Yo => false, .CSymbol(_) => false, .CHeader(_, _) => false),
-        .Indirect(_, _) => false,
-        .Dyn(_, _) => false,
-        .Closure(_, _, _, _) => false,
-        .Runtime(_, _) => false
-      ),
-      .Use(_) => false,
-      .Ref(_, _, _) => false,
-      .AddrOf(_) => false,
-      .Aggregate(_, _, _) => false,
-      .Discriminant(_) => false,
-      .Len(_) => false,
-      .Prim(_, _, _) => false,
-      .Cast(_, _, _) => false,
-      .Opaque(_, _, _) => false
-    ),
-    .Read(_) => false,
-    .Drop(_, _, _) => false,
-    .StorageDead(_) => false,
-    .Check(_, _, _) => false,
-    .Asm(_, _, _, _) => false,
-    .Branch(_, _) => false,
-    .Jump(_) => false,
-    .Return => false,
-    .Diverge => false
-  )
-);
 /// What a local is to its body, whatever its kind has become: `Frame` keeps
 /// no trace of what the local was, and the signature does.
 LocalRole :: enum(Param, Result, Captures, Global, Owned);
@@ -1981,6 +1939,19 @@ impl(
   )({
     self.body.signature.known.push(Known(sub : sub, sup : sup));
   }),
+  /// Record `sub ⊆ sup` between two captures, which the literal makes true
+  /// where the body asks for it (`Known.by_literal`).
+  add_known_by_literal : (
+    fn(
+      self : &mut Self,
+      sub : OriginId,
+      sup : OriginId,
+      requires((usize(sub) < self.body.signature.origins.len()) && (usize(sup) < self.body.signature.origins.len())),
+      ensures(self.body.signature.known.len() == (old(self.body.signature.known.len()) + usize(1)))
+    ) -> unit
+  )({
+    self.body.signature.known.push(Known(sub : sub, sup : sup, by_literal : true));
+  }),
   /// Say that origin position `position` of local `local`'s type is the
   /// named origin `origin` (`PositionRow`).
   add_position_origin : (
@@ -2280,7 +2251,6 @@ export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
 export(DataId, DataList, DataKind, Data);
-export(other_tasks_may_run);
 export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);

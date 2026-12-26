@@ -192,6 +192,10 @@ There are three kinds of type:
   E0923.
 - **Local borrows** (decision 18): `y := &place` and `y := &mut place`, or `(y : &T) = &place` with an annotation.
   Exclusivity is by place: `a := &mut s.left; b := &mut s.right` is accepted, because sibling fields do not overlap.
+  A borrow of a mutable module-level place may not be live across a call or an `await`. One through an `Rc` or `Arc`
+  may (2026-12-26): it freezes its handle, so no handle to that payload is alone, and a payload is written only
+  through one that is. The decision first banned it across an `await`, when a payload could be written through any
+  handle.
 - **A lend of a place of reference type is a reference to the reference** (BORROW_CHECKER_COMPLETENESS §7 P3,
   extended to every place 2026-12-09). `&r`, `&h.r`, `&t.0` and `&p.*` lend that place itself when its type is
   `&T`, a `&&T` (`&mut` likewise a `&mut &T`); the referent is `&h.r.*`, and nothing coerces `&&T` to `&T`. So a

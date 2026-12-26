@@ -61,8 +61,10 @@ what was read and not run.
    `t := &mut holder` three statements later must reach `holder`'s set, and a flow made at `t`'s binding has passed
    by then. An equality costs one condition on the kill of a holder's contents (rule H3). *New in this document.*
 5. **A closure, `io.async`, `gen` or `coro` literal is related to the slot it fills, at the literal, and the slot
-   is opaque**: one origin position, in one class with every position the literal can write through. That is the
-   capture-store join of VERDICTS-37, and no fact crosses two bodies (§5.6). *New in this document.*
+   is opaque**: one origin position, which holds what every capture holds. What the literal's body puts from one
+   capture into another is a flow at the literal, so the body is solved first and hands over those pairs; that is
+   the one fact that crosses two bodies, and it is VERDICTS-37's capture-store join (§5.6). *New in this document;
+   until 2026-12-26 the literal made every pair the types allow, and nothing crossed.*
 6. **Two access depths** (storage and deep), after rustc's three. They are what tells `r` from `r.*` (class P) and
    what a kill rests on (§5.3).
 7. **An assignment's old value is a local**, saved after the right side is evaluated, and it is the assignment
@@ -427,6 +429,17 @@ once, by `relate`. There is no table of "what a payload holds".
   written it got a fresh variable and nothing else, and `s.split_whitespace().collect(ArrayList(&str))` held no loan
   of `s`. `result_unions` (`relate.yo`) is the one answer to both rows, for the body and for the call. A closure's
   capture record counts as one parameter.
+- **A type variable that a bound says is an associated type (added 2026-12-26)**: `A` in `where(I <: Iterator(Item :=
+  A))`. A function has an `A` only out of the `I` it was given, and the impl of `I` writes what that is: `Item : &(T, p)`
+  for `ArrayListIter(T, p)`. So a position of `A` holds what `I` holds at the positions the impl names there, and not
+  everything `I` holds: the item's own reference holds the loan of the list, and the `text : &(str, q)` of a token in
+  it holds `q` alone. As first written the loan of the list was in both, and `for(ts.iter().enumerate(), e =>
+  out.push(e.1.text))` was a false E0923. `associated_origins` (`relate.yo`) follows the positions, through the bounds of
+  the impl itself for an adapter of an adapter; the evaluator's registry gives the impl as it is written
+  (`associated_type_written`), never a specialization's. `result_unions` and `bound_stores` take the answer, so the body's
+  rows and the call's flows stay one. Where the impl is not known, or writes an elided origin, the position holds
+  everything as before. Rows: `element-origin-behind-a-pointer-enumerate-pos`, `review/adapters-of-adapters-item{,-pos}`,
+  `review/enumerate-item-reference-outlives-the-list`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
@@ -505,7 +518,11 @@ above. The first pass may only accept.
 ### 5.3 Places, depths and conflicts
 
 - **Normal form of a path**: cut after the first `index` step and before the first `deref-own` step. Elements of
-  one container overlap, and below an owning handle the handle is the unit (decision 18 rule 2, O9).
+  one container overlap, and below an owning handle the handle is the unit (decision 18 rule 2, O9). The cut is of
+  the storage: a `deref-ref` of the loan's path past the cut still counts in `rest` below, since what a reference in
+  a `Box` or a list points at is not in the `Box` or the list. When the access goes through a reference past its own
+  cut too, the two may meet there and only the cut paths are compared (row `field-origin-at-instance-deep-pos`,
+  `by_box`; added 2026-12-26).
 - **Overlap** of an access at place `p` with a loan of place `q`, both in normal form. If `q` is a prefix of `p`:
   always. If `p` is a proper prefix of `q`, with `rest` the steps of `q` after `p`:
 
@@ -513,6 +530,10 @@ above. The first pass may only accept.
   | --- | --- | --- |
   | storage | `assign`; `storage_dead`; a `drop` without `uses-origins` | any `deref-ref` |
   | deep | `copy`, `move`, `read`, `ref`, a two-phase activation; a `drop` with `uses-origins` | a `deref-ref(&)` |
+
+  A `drop` with `uses-origins` is deep only for a loan its destructors can reach: some type from the dropped place to
+  the first `deref-ref` of `rest` has a `Drop` that may read what the type's origins name. A field beside that way
+  that has one does not count (`Facts.spared`; row `outer-borrow-drop-sibling-pos`; added 2026-12-26).
 
   The save of an assignment's old value (`old = use(move p)`, §4.1) is deep when `old` is used afterwards or its
   drop has `uses-origins`, and a storage access otherwise: a value nobody reads and no destructor reads is only
@@ -565,9 +586,12 @@ above. The first pass may only accept.
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
   earlier operand that carries no origin (`xs.push(xs.len())`) is not. A moved operand is accessed at the `call`
   step too. No rule names "carriers". The solver judges an activation against the locals live after the call that
-  were live before it, and those an access of the call still needs once its operands are read: a number or a `bool`
-  read through a path needs its local no longer (`grow(&mut x, h.*)` with `h` a loan of `x` used last there), any
-  other operand does, and so does a store through a path, which is made when the call has returned.
+  were live before it, and against what the operands' values hold: the variables at the positions of each operand's
+  own type, and not those of the reference it is read through. So `grow(&mut x, h.*)`, with `h` a loan of `x` used
+  last there, is accepted when `h.*` is a number, and so are `self.call(self.rows(i).id)` with `id` a `Copy` struct and
+  `xs.push(xs(0))` with `xs` an `ArrayList(&T)`: the `&T` that is pushed points where the element does, not into `xs`.
+  `grow(&mut x, h)` is refused. A store through a path still needs its local, since it is made when the call has
+  returned.
 - **An `ensures` clause that runs reads only.** Its reads and `&` lends of a place are not judged against the loans of
   it: the clause runs where the body exits, before the caller has the result, so `ensures(buf.* == i32(5))` may read
   what the result holds with `&mut` (`tests/contracts-every-return.test.yo`, "a result holding a `&mut` parameter's
@@ -602,7 +626,12 @@ Checked wherever a flow or `H2` puts something into a class with a named member 
   stays, as under N2 and N3: the reference it was reborrowed through gives its own origin beside it, and that
   origin's loans and placeholders are what is judged (`put(&mut c, &xs(usize(0)))` into `c : Keep(origin(xs))`
   puts a reborrow of what `xs.index(…)` returned, whose origin holds the loan of `xs`; rows
-  `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25).
+  `spelled-holder-free-fn-store-pos`, `spelled-holder-method-store-pos`; added 2026-12-25). A reborrow through two
+  references, `&mut x.*.*` with `x = &mut r` and `r = &mut xs`, holds the loan of `r` too (R1), for as long as it
+  lives. It points at `xs` and not at `r`, so a loan of a place that holds a reference is not judged at a bound
+  position that points at a value (`OriginVar.to_value`; for the origin of a holder, `W(xs)`, every reference in its
+  fields that has it: `points_at_values`; rows `outer-borrow-local-pos` and, with another list behind
+  `r`, `review/bound-reborrow-of-another-place`; added 2026-12-26).
 
 - **N5** (added 2026-12-25, for the slot half of the S1
   `a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin`). A `lent`
@@ -652,11 +681,14 @@ flow of the same placeholder is not".)
   whatever its callee, or after a `drop` step, whose glue may run a user `Drop` that names the global. E0911.
   (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
   form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
-- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
-  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911. The same at an await that
-  blocks: `io.await` outside an `io.async` body and a join handle's `await` are calls of the run time, and it runs
-  other tasks until the value is there (`other_tasks_may_run`, `src/yir/body.yo`; ruling of 2026-12-25). What only
-  the call's destination holds is not live while it waits. A call of a function that awaits inside is not judged.
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local. E0911. An await that blocks
+  (`io.await` outside an `io.async` body, a join handle's `await`) is a call of the run time, so rule 3 judges it. What
+  only the `suspend`'s destination holds is not live while it waits. A call of a function that awaits inside is not
+  judged. A loan through an `Rc` or an `Arc` may wait (ruling of 2026-12-26; decision 18 banned it for a payload that
+  a handle could write). The loan freezes its handle, so the count stays above zero, and no other handle finds itself
+  alone: `get_mut`, `try_unwrap` and `make_mut` need a count of one, after a `Weak.upgrade` too. A handle that another
+  task can replace is one in a mutable global, which this rule refuses, or in a cell, whose closure ends the process on
+  a second access while the loan lives. Rows: `review/rc-across-await-*`, `review/arc-across-await-thread-pos`.
 - **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
   `suspend(yield)` no live loan may be rooted at a `global-mut` local, or be of the frame's storage: a place
   rooted at a local of the body, a by-value capture included, whose path crosses no `deref-ref`. In a `coro`
@@ -685,21 +717,30 @@ parameter, a field. A binding with no annotation is an error today
 (`issues/2026-11-21-an-unannotated-closure-binding-says-expected-a-function-type-got-and-names-no-type.md`), so no
 local has "the literal's type". The slot is opaque: one position `π` (§3).
 
-- **At the literal**, every capture position flows into `π`, and what the body can store goes from capture to capture:
-  a flow `N → M` for each pair of `capture_stores` (`relate.yo`). `M` is an invariant position (the pointee of a
-  `&mut` capture, anything in a cell); `N` is any other position but the own position of a `&mut`. So
-  `{ s : &mut slot, rx : &x }` sends what `rx` holds into `slot`: `slot` holds what the body can store through `s`,
-  from the literal on, whatever the body does and whenever it runs. That is VERDICTS-37's capture-store join, and it
-  needs nothing from the body. `slot = .None` after the closure's last use empties the class (H3;
-  `closure-push-capture-then-clear`).
+- **At the literal**, every capture position flows into `π`, and what the body puts from one capture into another
+  goes there too: a flow `N → M` for each pair the body asks for (below), of those `capture_stores` (`relate.yo`)
+  has. `M` is an invariant position (the pointee of a `&mut` capture, anything in a cell); `N` is any other position
+  but the own position of a `&mut`. So `{ s : &mut slot, rx : &x }() => { s.* = .Some(rx); }` sends what `rx` holds
+  into `slot`, from the literal on, whenever the body runs. That is VERDICTS-37's capture-store join. The pairs are
+  one statement's flows, so they are closed under each other: a body that puts `N` into `M` and `M` into `K` has put
+  `N` into `K` when it is called twice (`capture-flow-two-calls`). `slot = .None` after the closure's last use
+  empties the class (H3; `closure-push-capture-then-clear`).
   - Corrected 2026-12-25: the first text made `M` and `π` one class. The loan of `slot` goes into `π`, so `slot` held
     a `&mut` loan of itself and every read of it after the closure was C1 (12 rows of `tests/origins/`). The own
     position of a `&mut` capture is no source because the closure lends that place again at each call: a reference
     made through it that stayed in another capture would be alive beside the next lend.
+  - Changed 2026-12-26: until then the literal made every pair of `capture_stores` and its body asked nothing. That
+    refused right programs: `{ a, s }` with `s.r` a `&mut`, two `&mut` captures the body never mixes
+    (`capture-flow-*-pos`).
   - `M` and `π` are one class still where another path than the closure's reaches `M` (`Position.shared`): what a
     cell holds changes beside the closure, and the closure holds what is put there after the literal (§7, row 21).
-- **In the literal's body** each capture position is a named origin, and `known(N ⊆ M)` holds for the same pairs: the
-  literal has made the flow, so a store from one capture through another is not N1. A per-call
+- **In the literal's body** each capture position is a named origin. `N ⊆ M` for a pair of `capture_stores` is no
+  violation there: the body relies on it, so it is written down as asked, and the literal makes it true
+  (`Known.by_literal`, `ask`, `stores_asked`, `literal_stores`). Two captures' origins that one class joins ask both
+  ways. A body that is one literal's is solved before the body that holds it, inner before outer, and an inner
+  literal's flow between two captures of the outer one is asked of the outer literal by the same rule. When a
+  literal's body has no verdict (it is not lowered, has no facts, or is evaluated at its calls), the literal makes
+  every pair. A per-call
   parameter into a capture is N1 (E0923), and a loan of a body local into one is N2 (E0912), as O-3 has them. A
   capture into the result is judged against the origins the slot's signature gives the result (the corpus row
   `closure-returns-capture`: E0923).
@@ -750,8 +791,7 @@ twice.
 `&h.*.x` over `h : Rc(X)` is `ref(&, h.deref-own.field)`, and the normal form makes it a loan of `h`. A move,
 reassignment or drop of `h` overlaps it; another handle of the same cell does not, which is O9's argument (the
 frozen handle keeps the count above zero). A `&mut` through the handle is E0919, a type rule that stays in the
-evaluator. The only thing the path cut loses is that the loan crossed a shared cell, which rule 4 needs: a flag on
-the loan. The step pin of a re-point is an ordinary owning local (§4.1). **Expressed, with no rule of its own.**
+evaluator. The step pin of a re-point is an ordinary owning local (§4.1). **Expressed, with no rule of its own.**
 
 ### 6.2 The cell-lent shared loan
 
@@ -775,12 +815,19 @@ Decision 35's entries are operands of the literal's `aggregate` (§4.1). R-CLOSU
 `&mut` capture are `relate` on the capture record and its slot (§5.6). **Expressed, by choice 5.**
 
 R-CLOSURE-CALL is a `call` of the trait's `call` member, `self : &Self` for `Fn` and `self : &mut Self` for
-`FnMut`, read as any signature is (§4.6). Where the slot's type leaves the result's origin to O2, the result takes
-the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): the result may point at
-whatever the closure can reach, so the closure stays borrowed while the result lives, and two live results of one
-`FnMut` conflict on it (decision 37). Where the slot's type ties the result to a parameter, it takes that
-parameter's per-call origin alone (`closure-returns-capture`). The first text gave the receiver's loan to `FnMut`
-only; with a by-value capture that let `r := c(); drop(c); r` through.
+`FnMut`, read as any signature is (§4.6). An elided origin of the result is read as a named function's is (ruling of
+2026-12-26). Where a parameter of the slot can lend, which is where its type has an origin position that the slot
+itself writes (`x : &i32`, `x : Option(&i32)`; not one of a type variable, since the literal's own instance of it may
+hold nothing), the result holds what the parameters hold and nothing else: a body that returns a capture is refused
+(E0923, N1, `closure-returns-capture`), and the call takes neither what the closure holds nor its loan, so two
+results of one `FnMut` may live side by side. A closure behind a `Dyn` is called the same way: its
+`call` member is read without its receiver (`_closure_member`, `derive.yo`; row `closure-call-static-pos`). Where no parameter can lend (`Fn() -> Option(&i32)`), the result takes
+the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`π`): it may point at whatever the
+closure can reach, so the closure stays borrowed while the result lives, and two live results of one `FnMut` conflict
+on it (decision 37). The first text gave the receiver's loan to `FnMut` only; with a by-value capture that let
+`r := c(); drop(c); r` through. A position of a type variable of the result (`Fn(x : &T) -> U`) holds what the
+closure holds in both cases: the caller says what `U` is before the call. Tests: `closure-result-*` in
+`tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
@@ -816,10 +863,18 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   spelled form (`IoConv(&(i32, p))` on `IoView(p)`) is accepted. A caller through a bound sees `U` alone, so the facts
   of such a call give the result no tie to the receiver (`_is_elided_reference` in `relate.yo`); without the rule
   that would be an unsound accept. `tests/origins/impl-origin-result.test.yo` holds both programs (added 2026-12-25).
-- `Escapable`, `Send`, `Sync` (E0909); a write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
+- `Escapable`, `Send`, `Sync` (E0909), and with it one thing the pass takes from the hidden type: in an instance,
+  what a parameter `g : Impl(Tr)`, or `&Impl(Tr)`, holds is `static` when the type behind it is known and no position
+  of it is anything else (`holds_only_static`, `relate.yo`), as it is for a type parameter bound to such a type. So
+  `dyn(Box.new({ g : g.* }() => ..))` is accepted for a closure that captures nothing, a number or a raw pointer. For
+  one that captures a reference the position keeps its named origin and N3 refuses the body; E0909 refuses the program
+  at the erasure first, and the programs `impl-parameter-erased-*` of `review/` are held by it alone (2026-12-26); a
+  write through a `&` borrow (E0908) or an `Rc` (E0919); the `mut` markers
   (E0917); a `mut(G)` lent to a call (E0916); moves (E0901, E0907); the reference read rule (E0926). **The codes
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
-- Unsafe code: a place through a raw pointer.
+- Unsafe code: a place through a raw pointer. Two `&mut` made from one raw pointer, `two(&mut p.*.b, &mut p.*.b)`,
+  are the author's promise at `unsafe(...)` and are not checked, not even in one call (ruling of 2026-12-26; the tree
+  checker refused that one shape, E0910).
 - What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
   calling convention. §8.2 does not see those.
 

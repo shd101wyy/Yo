@@ -35,6 +35,7 @@ base64 :: import("std/encoding/base64");
   integrity_hex,
   get_store_dir,
   get_context_dir,
+  get_objects_dir,
   store_tree_dir,
   store_verified_marker,
   get_git_mirrors_dir,
@@ -1345,7 +1346,9 @@ GcReport :: struct(
   indexes_removed : usize,
   /// `yo context` index key dirs swept: every one the caller did not name
   /// in `context_keep` (an index is pure — rebuilt on demand).
-  context_dirs_removed : usize
+  context_dirs_removed : usize,
+  /// Compiled objects swept (`get_objects_dir`): all of them.
+  objects_removed : usize
 );
 /// The store names (hex) and remote keys one project's lock references.
 _lock_references :: (fn(lock : &LockFile, project_dir : &String, tree_names : &mut ArrayList(String), remote_keys : &mut ArrayList(String)) -> unit)({
@@ -1510,6 +1513,8 @@ gc_store :: (
     mirrors_removed := try(e.await(_sweep_dir(get_git_mirrors_dir(owned_cache_root.clone()), &mirror_strips, &remote_keys, true, e)));
     indexes_removed := try(e.await(_sweep_dir(get_index_dir(owned_cache_root.clone()), &index_strips, &remote_keys, false, e)));
     context_removed := try(e.await(_sweep_dir(get_context_dir(owned_cache_root.clone()), &no_strips, &owned_context_keep, true, e)));
+    // Every compiled object goes: a build makes the ones it needs again.
+    objects_removed := try(e.await(_sweep_dir(get_objects_dir(owned_cache_root.clone()), &no_strips, &ArrayList(String).new(), false, e)));
     try(e.await(release_store_lock(&lock, e)));
     .Ok(
       GcReport(
@@ -1519,7 +1524,8 @@ gc_store :: (
         trees_removed : trees_removed_dirs,
         mirrors_removed : mirrors_removed,
         indexes_removed : indexes_removed,
-        context_dirs_removed : context_removed
+        context_dirs_removed : context_removed,
+        objects_removed : objects_removed
       )
     )
   })
