@@ -28,7 +28,7 @@ pragma(Pragma.AllowUnsafe);
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, t_refine_inner, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_identical } :: import("../../types/compatibility.yo");
-{ is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
+{ is_some_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_enum_type, is_trait_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text } :: import("../../types/utils.yo");
 {
@@ -1083,39 +1083,67 @@ _rebind_type_args :: (fn(bindings : &ArrayList(Variable), values : &ArrayList(Ev
     bindings(i).*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(values(i)))));
   });
 });
-/// `arg_vals` as a constructor of traits takes them: a refined type argument is
-/// the type it refines, in the list and in its parameter's binding of
-/// `callee_env`. A type implements `Eq(refine(T, p))` exactly when it
-/// implements `Eq(T)`, so the two are one trait.
-_trait_constructor_args :: (
+/// The refined type arguments of a constructor's call: their parameters'
+/// bindings in `callee_env`, each argument as given and as its plain type, and
+/// the call's arguments with every one of them plain.
+_RefinedTypeArgs :: struct(
+  bindings : ArrayList(Variable),
+  given : ArrayList(EvalValue),
+  plain : ArrayList(EvalValue),
+  plain_values : ArgValues
+);
+/// `v`, a refined type, as the type it refines; `.None` for any other value.
+_plain_type_argument :: (fn(v : &Option(EvalValue), ensures(r.is_none() || v.is_some())) -> (r : Option(EvalValue)))(
+  match(v, .Some(Rc(.TypeVal(Rc(.RefineT(inner, _))))) => Option(EvalValue).Some(create_type_value(t_refine_inner(&inner.*))), _ => Option(EvalValue).None)
+);
+_refined_type_args :: (
   fn(
     function_value : &EvalValue,
-    arg_vals : ArrayList(EvalValue),
+    arg_values : &ArgValues,
+    arg_vals : &ArrayList(EvalValue),
     callee_env : &Environment,
-    ensures(taken.len() == old(arg_vals.len()))
-  ) -> (taken : ArrayList(EvalValue))
+    ensures(found.bindings.len() == found.given.len(), found.bindings.len() == found.plain.len())
+  ) -> (found : _RefinedTypeArgs)
 )({
-  params := match(function_value, Rc(.FuncVal(fv, _)) => fv.*.*.params.clone(), _ => return(arg_vals));
-  taken := ArrayList(EvalValue).with_capacity(arg_vals.len());
+  mut(found) := _RefinedTypeArgs(bindings : ArrayList(Variable).new(), given : ArrayList(EvalValue).new(), plain : ArrayList(EvalValue).new(), plain_values : arg_values.clone());
+  params := match(function_value, Rc(.FuncVal(fv, _)) => fv.*.*.params.clone(), _ => return(found));
   (i : usize) = usize(0);
-  while(i < arg_vals.len(), i = (i + usize(1)), {
+  while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
     match(
-      &arg_vals(i),
-      Rc(.TypeVal(Rc(.RefineT(inner, _)))) => {
-        plain := create_type_value(t_refine_inner(&inner.*));
-        if(i < params.len(), {
-          match(
-            get_variables_from_env(callee_env, &params(i)).last().cloned(),
-            .Some(binding) => binding.*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(plain)))),
-            .None => ()
-          );
-        });
-        taken.push(plain);
-      },
-      _ => taken.push(Rc.clone(arg_vals(i)))
+      _plain_type_argument(&Option(EvalValue).Some(Rc.clone(arg_vals(i)))),
+      .Some(plain) => match(
+        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        .Some(binding) => {
+          found.bindings.push(binding);
+          found.given.push(Rc.clone(arg_vals(i)));
+          found.plain.push(plain);
+        },
+        .None => ()
+      ),
+      .None => ()
     );
   });
-  taken
+  i = usize(0);
+  while(i < found.plain_values.forall_args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.forall_args(i).value),
+      .Some(plain) => {
+        found.plain_values.forall_args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < found.plain_values.args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.args(i).value),
+      .Some(plain) => {
+        found.plain_values.args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  found
 });
 /// Some argument of a constructor call is an origin.
 _has_origin_argument :: (
@@ -1421,9 +1449,26 @@ evaluate_comptime_fn_call :: (
       )
     );
   });
-  // `Trait` is the kind one above `Type`.
-  if(match(&return_type, Rc(.TypeUni(level)) => (level.* == usize(1)), _ => false), {
-    all_arg_vals = _trait_constructor_args(function_value, all_arg_vals, callee_env);
+  // A refinement is no part of a type built over it (types/compatibility.yo
+  // `_compat_impl`), so the struct, enum or trait that a constructor declares
+  // is the one over the plain type: `ArrayList(Pos)` is `ArrayList(i32)`, and
+  // `Eq(Pos)` is `Eq(i32)`. A type function that hands its argument on
+  // (`fn(comptime(T) : Type) -> comptime(Type)(T)`) keeps the refinement.
+  if(is_type_hierarchy_type(&return_type), {
+    mut(refined) := _refined_type_args(function_value, arg_values, &all_arg_vals, callee_env);
+    if(!refined.bindings.is_empty(), {
+      _rebind_type_args(&refined.bindings, &refined.plain);
+      over_plain := recur(function_callee_expr, function_type, function_value, &mut refined.plain_values, caller_env, callee_env, ctx);
+      declares := match(
+        &over_plain,
+        .Ok(built) => match(&built.value, Rc(.TypeVal(t)) => (is_struct_type(t) || is_enum_type(t) || is_trait_type(t)), _ => false),
+        .Err(_) => true
+      );
+      if(declares, {
+        return(over_plain);
+      });
+      _rebind_type_args(&refined.bindings, &refined.given);
+    });
   });
   if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     (dbge_args : String) = String.from("");

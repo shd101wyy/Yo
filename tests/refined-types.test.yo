@@ -91,17 +91,12 @@ test("a refinement of a refinement", {
   xs := ArrayList(Three).new();
   assert(first(&xs) == usize(0), "no element");
 });
-test("two predicates over one type are two types inside another type", {
-  comptime_expect_error({
-    count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
-    xs := ArrayList(Small).new();
-    count(&xs)
-  }, "ArrayList(refine(i32");
-  comptime_expect_error({
-    count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
-    xs := ArrayList(i32).new();
-    count(&xs)
-  }, "ArrayList(refine(i32");
+test("a type built over a refined type is the type over its plain type", {
+  count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
+  xs := ArrayList(i32).new();
+  ys := ArrayList(Small).new();
+  assert((count(&xs) == usize(0)) && (count(&ys) == usize(0)), "one type");
+  comptime_assert(Type.eq(Option(Pos), Option(i32)));
 });
 test("lists of a type and of its refinements in one program", {
   first :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Copy)) -> T)(xs(usize(0)));
@@ -135,17 +130,24 @@ test("a trait over a refined type is the trait over its type", {
   a := i32(3);
   assert(same(&a, &a), "Eq(Pos) of an i32");
 });
-test("a type function answers each refinement by itself", {
+test("a type function hands each refinement on", {
   Id :: (fn(comptime(T) : Type) -> comptime(Type))(T);
-  over_i32 :: (fn(xs : &ArrayList(Id(i32))) -> usize)(xs.len());
-  over_pos :: (fn(xs : &ArrayList(Id(Pos))) -> usize)(xs.len());
-  xs := ArrayList(i32).new();
-  ys := ArrayList(Pos).new();
-  assert((over_i32(&xs) == usize(0)) && (over_pos(&ys) == usize(0)), "each takes its own");
+  over_i32 :: (fn(x : &Id(i32)) -> i32)(x.*);
+  over_pos :: (fn(x : &Id(Pos)) -> i32)(x.*);
+  over_small :: (fn(x : &Id(Small)) -> i32)(x.*);
+  x := i32(3);
+  assert((over_i32(&x) + over_pos(&x) + over_small(&x)) == i32(9), "a call");
+  // A slot over `&i32` passes any `i32`, which `over_pos` does not take.
+  (f : fn(x : &i32) -> i32) = over_i32;
+  assert(f(&x) == i32(3), "a function over the plain type");
   comptime_expect_error({
-    zs := ArrayList(i32).new();
-    over_pos(&zs)
-  }, "ArrayList(refine(i32");
+    (g : fn(x : &i32) -> i32) = over_pos;
+    g(&x)
+  }, "refine(i32");
+  comptime_expect_error({
+    (g : fn(x : &Id(Pos)) -> i32) = over_small;
+    g(&x)
+  }, "refine(i32");
 });
 test("the first argument of `refine` is a type and the second a predicate over it", {
   comptime_expect_error({
