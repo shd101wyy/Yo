@@ -53,7 +53,7 @@
 { ExprId } :: import("../../expr.yo");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
-{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
+{ cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unit_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_shape_epoch, type_to_string } :: import("../../types/string.yo");
@@ -1576,7 +1576,7 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
 /// whose type is no reference, whatever its variables stand for: the `&mut` in
 /// `W(p) :: struct(m : &mut(ArrayList(i32), p))` for `p`. False when no reference
 /// is found, and when the types on the way are nested too deep to be read.
-points_at_values :: (fn(w : &mut TypeWalk, view : &TypeView, at : usize) -> Result(bool, ShapeError))({
+points_at_values :: (fn(w : &mut TypeWalk, view : &TypeView, at : usize, ensures(match(&r, .Ok(yes) => (!yes.* || !is_unit_type(&view.ty)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
   (found : bool) = false;
   yes := try(_all_at_values(w, view, at, usize(0), &mut found));
   .Ok(yes && found)
@@ -1616,9 +1616,9 @@ _is_or_hides_reference :: (fn(ty : &TypeValue, ensures(yes || !is_some_type(ty))
   is_some_type(&base) || match(&base, Rc(.Reference(_, _, _)) => true, _ => false)
 });
 /// `ty`, or what a slot hands by value.
-_referent_slot :: (fn(ty : &TypeValue) -> TypeValue)(match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty.*)));
+_referent_slot :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.ValueSlot(_)) => true, _ => Rc.ptr_eq(&base, ty)))) -> (base : TypeValue))(match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty.*)));
 /// The steps to each part of a struct, a tuple or an enum.
-_steps_of :: (fn(ty : &TypeValue) -> ArrayList(TypeStep))({
+_steps_of :: (fn(ty : &TypeValue, ensures(steps.is_empty() || !is_some_type(ty))) -> (steps : ArrayList(TypeStep)))({
   steps := ArrayList(TypeStep).new();
   match(
     &_referent_slot(ty),

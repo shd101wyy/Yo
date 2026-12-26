@@ -693,20 +693,6 @@ _check_item_origin :: (fn(arg : &AstExpr, arg_info : &ExprInfo, tok : &Token, f 
 // ---------------------------------------------------------------------------
 // yield(v)
 // ---------------------------------------------------------------------------
-/// `yield(&mut place)` lends `place` to be written, as `y := &mut place` does:
-/// nothing on the way to it is a `&` (E0908), an `Rc` (E0919) or a place of an
-/// atomic object, and each of its element accesses is an `index_mut`.
-_require_writable_place :: (fn(place : &AstExpr, tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
-  match(
-    shared_borrow_param_root_of_place(place, env, ctx),
-    .Some(root) => try(reject_write_through_shared_borrow_param(&root, `lend \`${ast_expr_to_string(place)}\` with \`&mut\` to a \`yield\``, tok, ctx)),
-    .None => ()
-  );
-  try(place_require_mut(place, tok, &String.from("lend `&mut` (a `yield`)"), true, true, env, ctx));
-  try(call_promote_index_places_for_write(place, env, ctx));
-  try(throw_if_mut_lend_through_atomic_object(place, env, String.from("borrow `&mut` a place in"), ctx));
-  reject_write_through_rc(place, "mut-borrow", Option(TypeValue).None, ctx)
-});
 evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
   args := match(expr, Rc(.FnCall(_, _, Rc(ya), _, _)) => ya.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
@@ -766,8 +752,20 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
     }
   );
   cur_env := expr_info_adopt_env(&info);
+  // `yield(&mut place)` lends `place` to be written, as `y := &mut place`
+  // does: nothing on the way to it is a `&` (E0908), an `Rc` (E0919) or a place
+  // of an atomic object, and each of its element accesses is an `index_mut`.
   if(lends_mut, {
-    try(_require_writable_place(&evaluated, ast_expr_token(&arg), &cur_env, ctx));
+    place_tok := ast_expr_token(&arg);
+    match(
+      shared_borrow_param_root_of_place(&evaluated, &cur_env, ctx),
+      .Some(root) => try(reject_write_through_shared_borrow_param(&root, `lend \`${ast_expr_to_string(&arg)}\` with \`&mut\` to a \`yield\``, place_tok, ctx)),
+      .None => ()
+    );
+    try(place_require_mut(&evaluated, place_tok, &String.from("lend `&mut` (a `yield`)"), true, true, &cur_env, ctx));
+    try(call_promote_index_places_for_write(&evaluated, &cur_env, ctx));
+    try(throw_if_mut_lend_through_atomic_object(&evaluated, &cur_env, String.from("borrow `&mut` a place in"), ctx));
+    try(reject_write_through_rc(&evaluated, "mut-borrow", Option(TypeValue).None, ctx));
   });
   place_ty := convert_comptime_type_to_runtime_type(&info.ty(), &cur_env);
   try(check_comptime_int_expr_fits(&evaluated, &place_ty, ctx));
