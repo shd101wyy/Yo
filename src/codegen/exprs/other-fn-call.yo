@@ -797,6 +797,14 @@ _address_before_later_operands :: (
   if(_operand_code_is_c_temp(&code) || !_is_computed_place(&place, context) || !_is_addressable_c_expr(code.clone()), {
     return(code);
   });
+  // A part of a temporary (`make()(0)`) is a part of its task slot, which owns
+  // the value. One with no slot has a C local, whose address ends at the
+  // suspension: `lent_operand` stores the part itself
+  // (issues/fixed/2026-12-27-a-part-of-a-temporary-lent-beside-a-later-operand-is-read-from-a-dead-c-local.md).
+  (place_code : String) = _sm_lent_temp_slot(&code, context).unwrap_or(code.clone());
+  if(context.in_async_state_machine.is_some() && _later_operand_suspends(operands, index) && _lent_code_is_step_local(&place, &place_code, context), {
+    return(code);
+  });
   (mut(must) : bool) = (_operand_may_write(&place, context) && _code_may_run_a_call(&code) && _later_operand_is_evaluated(operands, index, context));
   (mut(j) : usize) = (index + usize(1));
   while((j < operands.len()) && !must, j = (j + usize(1)), {
@@ -806,7 +814,7 @@ _address_before_later_operands :: (
     return(code);
   });
   fat := _operand_is_unsized_place(&place, context);
-  value := if(fat, unsized_place_fat_code(&code), `&(${code})`);
+  value := if(fat, unsized_place_fat_code(&place_code), `&(${place_code})`);
   held := if(
     context.in_async_state_machine.is_some() && _later_operand_suspends(operands, index),
     if(match(&context.sm_address_holds, .Some(h) => h.contains(ast_expr_id(arg)), .None => false), Option(String).Some(`sm->${operand_address_field(ast_expr_id(arg))}`), Option(String).None),
@@ -819,8 +827,11 @@ _address_before_later_operands :: (
       // reference field included.
       declared := if(name.starts_with("sm->"), name.clone(), `__typeof__(${value}) ${name}`);
       context.base.emitter.emit_string_line(`${indent.*}${declared} = ${value};`);
-      // `((*p))` is a fat pair read through a thin pointer (`thin_deref_code`).
-      if(code.starts_with("((*"), `((*${name}))`, `(*${name})`)
+      // `((*p))` is a fat pair read through a thin pointer (`thin_deref_code`):
+      // a place that holds a `&str` or a `&[T]` is read so whatever its code is
+      // (`xs(i).name`), since a slot of that type takes `(*p)` for `p`.
+      holds_pair := match(_operand_value_type(&place, context), .Some(t) => (t_slot_is_borrow(&t) && !type_is_sized(&t_slot_pointee(&t))), .None => false);
+      if(holds_pair || code.starts_with("((*"), `((*${name}))`, `(*${name})`)
     },
     .None => code
   )
