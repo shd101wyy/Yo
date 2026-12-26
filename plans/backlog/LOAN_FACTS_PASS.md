@@ -1095,7 +1095,10 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. **A body on which the
    pass has no verdict keeps the checker's first rejection** and is never accepted in silence (ruled 2026-12-26;
    `_no_verdict` in `yir-build/build.yo`); each is named on standard error and counted (`[yir] pass: no verdict`), and
-   `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. So items 3 to 7 wait
+   `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. A fault of the
+   builder is such a body too, so the switch runs the builder in the mode that goes on after one (`YO_YIR=survey`)
+   and not in the one that panics. `yo check` does not meet every body: codegen writes some of its own (the drop glue
+   of an `Rc` cell), so the gate of the switch runs the language tests through `yo test` with the pass deciding, once. So items 3 to 7 wait
    until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
