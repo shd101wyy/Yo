@@ -398,35 +398,6 @@ _lower_declaration :: (
 // ---------------------------------------------------------------------------
 // Destructuring
 // ---------------------------------------------------------------------------
-/// The position of `label` in `labels`.
-_label_index :: (fn(labels : &SharedList(String), label : &String, ensures(match(index, .Some(i) => (usize(i) < labels.*.len()), .None => true))) -> (index : Option(u32)))({
-  (mut(i) : usize) = usize(0);
-  while(i < labels.*.len(), i = (i + usize(1)), {
-    if(match(labels.*.get(i), .Some(l) => (l == label.*), .None => false), {
-      return(Option(u32).Some(u32(i)));
-    });
-  });
-  .None
-});
-/// The step from a value of type `source` to its part `label`: a struct's,
-/// a union's or a tuple's field, or a field of the one variant the enum's
-/// type says the value holds. A variant's fields are named by number.
-_part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Some(s) => match(s, .Field(_) => true, .Payload(_, _) => true, _ => false), .None => true))) -> (step : Option(Step)))({
-  base := step_base(source);
-  match(
-    &base,
-    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(
-      label.parse(usize),
-      .Ok(n) => match(
-        selected,
-        .Some(name) => match(_label_index(names, name), .Some(v) => .Some(Step.Payload(variant : v, i : u32(n))), .None => .None),
-        .None => .None
-      ),
-      .Err(_) => .None
-    ),
-    _ => match(field_index(&base, label), .Some(i) => .Some(Step.Field(i : i)), .None => .None)
-  )
-});
 /// The names of a destructuring and its unbound parts, one `assign` each
 /// from a part of the source `src`, in the order the evaluator recorded: a
 /// `move`, or a `copy` at a `Copy` type. A `&mut` part taken through a `&`
@@ -441,7 +412,7 @@ _bind_parts :: (
   while(i < parts.len(), i = (i + usize(1)), {
     part := parts(i).clone();
     if(part.variable_name != "_", {
-      step := match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
+      step := match(field_index(&step_base(&src_ty), &part.label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));

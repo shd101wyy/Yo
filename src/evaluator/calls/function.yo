@@ -95,7 +95,7 @@
 { instance_field_types, instance_payload_types, TYPE_WALK_MAX_DEPTH, some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, t_slot_origin_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, default_argument_self, get_func_param_comptime, register_func_param_comptime, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, _substitute_wrapper_carriers, evaluate_origin_argument, get_func_where_constraints } :: import("../types/function.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, enter_io_async_body, leave_suspendable_body, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_binding_rhs } :: import("../async/await-analysis.yo");
-{ reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, gen_type_info_of } :: import("../builtins/gen.yo");
+{ reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, recursive_instance_result, gen_type_info_of } :: import("../builtins/gen.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -189,7 +189,7 @@
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_impl_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, _evaluate_argument, bound_self_type } :: import("./helper.yo");
+{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -3424,7 +3424,7 @@ _sai_try_candidate :: (
                     .Some(.Some(now)) => match(
                       binds.get(gi).cloned(),
                       .Some(.Some(prev)) => cond(
-                        _forall_types_conflict(&prev.ty, &now) => {
+                        bound_types_conflict(&prev.ty, &now) => {
                           return(
                             .Ok(
                               _SaiOutcome.Conflict(
@@ -8765,16 +8765,6 @@ _string_at_binder_type :: (
   });
   arg_ty.clone()
 });
-/// Do two concrete bindings of one binder disagree? Only SomeT-free types are
-/// judged (a type variable binds later), and the lenient relation is used in
-/// both directions, so a literal's comptime type and the numeric type it
-/// adopts are one binding.
-_forall_types_conflict :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
-  cond(
-    ((get_all_some_types(a).len() > usize(0)) || (get_all_some_types(b).len() > usize(0))) => false,
-    true => (!are_types_compatible(a, b) && !are_types_compatible(b, a))
-  )
-);
 /// The E0601 text for a binder two arguments bind to different types.
 /// `first_from` names where the first binding came from.
 _forall_conflict_message :: (fn(label : &String, first : &TypeValue, first_from : &String, later : &TypeValue, later_arg : usize) -> String)(
@@ -9494,6 +9484,7 @@ _funcval_bind_foralls :: (
     // arguments bind to incompatible types, and the 0-based index of the
     // argument that disagreed. The caller returns them (this helper reports, it does not fail).
     fa_conflicts : &mut ArrayList(String),
+    fa_conflict_names : &mut ArrayList(String),
     fa_conflict_args : &mut ArrayList(usize),
     // Per argument: a written lend `&p` of a place whose type is a reference
     // (§7 P3 for every place). Its binder at a `&T` slot is the place's own
@@ -9567,7 +9558,8 @@ _funcval_bind_foralls :: (
               (ptn_i < declared_param_types.len()) && t_slot_is_borrow(&declared_param_types(ptn_i)) && !match(arg_lends_place.get(ptn_i).copied(), .Some(lp) => lp, .None => false),
               env
             );
-            if(_forall_types_conflict(&fa_prev.*, &later_ty), {
+            if(bound_types_conflict(&fa_prev.*, &later_ty), {
+              fa_conflict_names.push(fa_name.clone());
               fa_conflicts.push(_forall_conflict_message(fa_name.clone(), &fa_prev.*, match(fa_first_arg, .Some(i) => _forall_arg_phrase(i), .None => String.from("the explicit generic(...) argument")), &later_ty, ptn_i));
               fa_conflict_args.push(ptn_i);
             });
@@ -9628,7 +9620,8 @@ _funcval_bind_foralls :: (
             (pp_k : usize) = usize(0);
             while(pp_k < pp_found.len(), {
               pp_ty := match(pp_found.get(pp_k).cloned(), .Some(t) => t, .None => t_unit());
-              if(_forall_types_conflict(&fa_prev, &pp_ty), {
+              if(bound_types_conflict(&fa_prev, &pp_ty), {
+                fa_conflict_names.push(fa_name.clone());
                 fa_conflicts.push(_forall_conflict_message(fa_name.clone(), &fa_prev, match(fa_first_arg, .Some(i) => _forall_arg_phrase(i), .None => String.from("the explicit generic(...) argument")), &pp_ty, pp_i));
                 fa_conflict_args.push(pp_i);
               });
@@ -9694,10 +9687,12 @@ _funcval_bind_foralls :: (
                   sn_prev_len := match(se_seen_lens.get(sn_k).cloned(), .Some(l) => l, .None => String.new());
                   sn_prev_arg := match(se_seen_args.get(sn_k).copied(), .Some(i) => i, .None => usize(0));
                   if((sn_len.len() > usize(0)) && (sn_prev_len.len() > usize(0)) && (sn_len != sn_prev_len), {
+                    fa_conflict_names.push(sn_name.clone());
                     fa_conflicts.push(_forall_len_conflict_message(sn_name.clone(), &sn_prev_len, _forall_arg_phrase(sn_prev_arg), sn_len.clone(), sp_i));
                     fa_conflict_args.push(sp_i);
                   });
-                  if((sn_len.len() == usize(0)) && (sn_prev_len.len() == usize(0)) && _forall_types_conflict(&sn_prev, &sn_now), {
+                  if((sn_len.len() == usize(0)) && (sn_prev_len.len() == usize(0)) && bound_types_conflict(&sn_prev, &sn_now), {
+                    fa_conflict_names.push(sn_name.clone());
                     fa_conflicts.push(_forall_conflict_message(sn_name.clone(), &sn_prev, _forall_arg_phrase(sn_prev_arg), &sn_now, sp_i));
                     fa_conflict_args.push(sp_i);
                   });
@@ -9947,7 +9942,7 @@ _funcval_bind_foralls :: (
         });
         cx_k = (cx_k + usize(1));
       });
-      if(cx_is_bare || (get_all_some_types(&cx_dpt).len() == usize(0)), {
+      if(cx_is_bare || ((get_all_some_types(&cx_dpt).len() == usize(0)) && !_type_has_array_len_var(&cx_dpt)), {
         continue;
       });
       cx_info := match(evaled_arg_infos.get(cx_i).cloned(), .Some(i) => i, .None => new_expr_info(env, t_unit()));
@@ -9967,11 +9962,26 @@ _funcval_bind_foralls :: (
         cx_b = (cx_b + usize(1));
         match(
           _scratch_concrete_binding(&cx_env, cx_name.clone()),
-          .Some(cx_now) => if(_forall_types_conflict(&cx_prev, &cx_now), {
-            fa_conflicts.push(_forall_conflict_message(&cx_name, &cx_prev, String.from("the other arguments"), &cx_now, cx_i));
+          .Some(cx_now) => if(bound_types_conflict(&cx_prev, &cx_now), {
+            fa_conflict_names.push(cx_name.clone());
+            fa_conflicts.push(_forall_conflict_message(&cx_name, &cx_prev, String.from(cond(pre_forall_names.contains(&cx_name) => "the explicit generic(...) argument", true => "the other arguments")), &cx_now, cx_i));
             fa_conflict_args.push(cx_i);
           }),
           .None => ()
+        );
+        // A written `generic(usize(5))` against an argument of another length.
+        match(
+          (pre_forall_names.index_of(&cx_name), _scratch_len_binding(&cx_env, cx_name.clone())),
+          (.Some(cx_w), .Some(cx_len)) => match(
+            &pre_forall_vals(cx_w),
+            Rc(.IntLit(cx_raw)) => if(cx_raw.* != cx_len, {
+              fa_conflict_names.push(cx_name.clone());
+              fa_conflicts.push(_forall_len_conflict_message(&cx_name, cx_raw, String.from("the explicit generic(...) argument"), &cx_len, cx_i));
+              fa_conflict_args.push(cx_i);
+            }),
+            _ => ()
+          ),
+          _ => ()
         );
       });
     });
@@ -10030,6 +10040,7 @@ _partial_application_binders :: (
   bound_names := ArrayList(String).new();
   bound_types := ArrayList(TypeValue).new();
   conflicts := ArrayList(String).new();
+  conflict_names := ArrayList(String).new();
   conflict_args := ArrayList(usize).new();
   _funcval_bind_foralls(
     forall_names,
@@ -10051,6 +10062,7 @@ _partial_application_binders :: (
     &ArrayList(EvalValue).new(),
     &ArrayList(TypeValue).new(),
     &mut conflicts,
+    &mut conflict_names,
     &mut conflict_args,
     &ArrayList(bool).new()
   );
@@ -10594,7 +10606,7 @@ _fv_argument_is_open :: (fn(aty : &TypeValue, forall_names : &ArrayList(String),
 ///   unify with the argument: inference drops the unifier's error, so an
 ///   `&i32` there only left `A` unbound;
 /// - a parameter that IS a `generic(...)` binder took its type from the
-///   argument (`_forall_types_conflict` compares two that share one);
+///   argument (`bound_types_conflict` compares two that share one);
 /// - an argument whose own type is open is judged where its type variables
 ///   have types (a generic body's specialization); an untyped literal at a
 ///   closed type and an `Impl(...)` parameter are
@@ -11144,6 +11156,7 @@ _evaluate_funcval_runtime_call :: (
       _ => ()
     );
   });
+  unbridged_ret := Rc.clone(resolved_ret);
   // One SomeT-with-resolution level of the body type is unwrapped first,
   // as the async delegation wrappers require.
   // Not when the result is the CALLER's own unbound binder (a `-> T` callee
@@ -11680,7 +11693,17 @@ _evaluate_funcval_runtime_call :: (
             // (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
             attach_temp_variable_to_expr(expr, true, ctx);
           }),
-          .None => ()
+          // The specialization's body is still being evaluated: a recursive
+          // call at the same instance. What the bridge above read is another
+          // evaluation of the function's body (its definition's), whose
+          // future, generator or coroutine is not this instance's
+          // (issues/fixed/2026-12-22-a-recursive-generator-with-a-type-parameter-does-not-compile.md).
+          .None => if(specialization_is_pending(ctx, &spec_fid), {
+            resolved_ret = match(try(recursive_instance_result(&spec_fid, &unbridged_ret, ctx)), .Some(rb_g) => rb_g, .None => Rc.clone(unbridged_ret));
+            out_rt.set_ty(Rc.clone(resolved_ret));
+            out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
+            attach_temp_variable_to_expr(expr, true, ctx);
+          })
         ),
         _ => ()
       );
@@ -16894,34 +16917,20 @@ _evaluate_function_call_unanchored :: (
           };
           fv_args = fv_peeled;
           n_a = fv_args.len();
-          // Evaluate each supplied type argument in the CALLER env and pair it
-          // with the callee's forall label BY POSITION. `_` means "keep
-          // inferring".
-          {
-            (gi : usize) = usize(0);
-            while(gi < fv_g_args.len(), {
-              if(gi < forall_names.len(), {
-                fv_g_arg := match(fv_g_args.get(gi).cloned(), .Some(x) => x, .None => make_err_expr());
-                if(!ast_expr_is_atom_of(&fv_g_arg, "_"), {
-                  fv_g_evaled := try(evaluate_expression_raw(&fv_g_arg, env, ctx));
-                  match(
-                    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fv_g_evaled)),
-                    .Some(fv_g_info) => match(
-                      fv_g_info.value(),
-                      .Some(fv_g_val) => {
-                        fv_pre_forall_names.push(match(forall_names.get(gi).cloned(), .Some(n) => n, .None => String.from("")));
-                        fv_pre_forall_vals.push(fv_g_val);
-                        fv_pre_forall_tys.push(Rc.clone(fv_g_info.ty()));
-                      },
-                      .None => ()
-                    ),
-                    .None => ()
-                  );
-                });
-              });
-              gi = (gi + usize(1));
-            });
-          };
+          fv_written := try(
+            evaluate_written_type_args(
+              &fv_g_args,
+              &forall_names,
+              &match(&fv_callee_ty, Rc(.Func({ forall_types : fk_wts })) => Rc.clone(fk_wts), _ => no_types()),
+              env,
+              ctx
+            )
+          );
+          for(&fv_written, w => {
+            fv_pre_forall_names.push(forall_names(w.index).clone());
+            fv_pre_forall_vals.push(Rc.clone(w.value));
+            fv_pre_forall_tys.push(Rc.clone(w.ty));
+          });
         });
         fv_defaults := get_func_param_defaults(func_id_fv.clone());
         // Parallel default-value EXPRESSIONS: the omitted-default splice
@@ -18015,6 +18024,7 @@ _evaluate_function_call_unanchored :: (
         fa_bound_names := ArrayList(String).new();
         fa_bound_types := ArrayList(TypeValue).new();
         fv_forall_conflicts := ArrayList(String).new();
+        fv_forall_conflict_names := ArrayList(String).new();
         fv_forall_conflict_args := ArrayList(usize).new();
         fv_arg_lends_place := ArrayList(bool).new();
         (fv_alp_i : usize) = usize(0);
@@ -18041,6 +18051,7 @@ _evaluate_function_call_unanchored :: (
           &fv_pre_forall_vals,
           &fv_pre_forall_tys,
           &mut fv_forall_conflicts,
+          &mut fv_forall_conflict_names,
           &mut fv_forall_conflict_args,
           &fv_arg_lends_place
         );
@@ -18048,7 +18059,15 @@ _evaluate_function_call_unanchored :: (
           fc_arg := match(fv_forall_conflict_args.get(usize(0)).copied(), .Some(i) => i, .None => usize(0));
           try(_fv_blame_binder_lend(fc_arg, &fv_binder_lends, &fv_param_types, &fv_args, &evaled_arg_infos, &fv_eai_idx, &fv_param_labels, env, ctx));
           fc_tok := match(fv_args.get(fc_arg).cloned(), .Some(a) => ast_expr_token(&a), .None => ast_expr_token(expr));
-          return(.Err(dyn(Box.new(format_error_message(&fc_tok, match(fv_forall_conflicts.get(usize(0)).cloned(), .Some(m) => m, .None => String.new()))))));
+          fc_help := match(
+            forall_names.index_of(&fv_forall_conflict_names(usize(0))),
+            .Some(fc_at) => cond(
+              fv_pre_forall_names.contains(&fv_forall_conflict_names(usize(0))) => match(&fv_forall_arg_exprs, .Some(fc_all) => Option(String).Some(written_type_arg_help(fc_all, fc_at, forall_names.len())), .None => Option(String).None),
+              true => Option(String).None
+            ),
+            .None => Option(String).None
+          );
+          return(.Err(dyn(Box.new(format_error_message_with_help(&fc_tok, &fv_forall_conflicts(usize(0)), &fc_help)))));
         });
         // A binder no argument fixed, bound from the EXPECTED type instead:
         // `(x : Option(i32)) = mk()` with `mk : fn(generic(T)) -> Option(T)`
@@ -19587,7 +19606,15 @@ _evaluate_function_call_unanchored :: (
                     await_graph_note_function(&m_bfvd.*.func_id, &m_conc);
                     m_out_ty = t_with_resolution(&m_out_ty, &m_conc);
                   }),
-                  .None => ()
+                  // The method's own body is being evaluated: a recursive
+                  // call, which a `gen` or `coro` body types.
+                  .None => match(
+                    match(try(recursive_instance_result(&m_bfvd.*.func_id, &m_out_ty, ctx)), .Some(m_g) => Option(TypeValue).Some(m_g), .None => try(recursive_gen_result(&m_bfvd.*.func_id, &m_out_ty, &callee_env, ctx))),
+                    .Some(m_pending) => {
+                      m_out_ty = m_pending;
+                    },
+                    .None => ()
+                  )
                 ),
                 _ => ()
               ),

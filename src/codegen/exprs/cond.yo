@@ -16,7 +16,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_is_fn_call_of, BK_BEGIN, BK_RETURN } :: import("../../expr.yo");
-{ has_any_control_flow } :: import("../../expr-info.yo");
+{ has_any_control_flow, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
 { is_unit_type, is_pointer_type } :: import("../../types/guards.yo");
 { fn_result_is_ref } :: import("../../types/definitions.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
@@ -24,6 +24,7 @@ import("std/fmt");
 { _call_generate_expr, chain_leaf_pointer_code } :: import("./dispatch.yo");
 { generate_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("./begin.yo");
+{ emit_drops_before_exit_check } :: import("./return.yo");
 { concat_pending_drops, declare_c_var_name, get_type_string, fresh_local_name, note_line_position, push_declared_scope, scope_stack_contains } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
 { trace_scope_end } :: import("../utils/drop-trace.yo");
@@ -362,6 +363,9 @@ _emit_cond_if_head :: (fn(condition : &AstExpr, indent : &String, context : &mut
 });
 /// Generate a conditional (`cond`) expression.
 generate_cond_expression :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  if(context.return_at.is_some() && match(lookup_clause_check(expr), .Some(check) => is_exit_check_label(&check.label), .None => false), {
+    emit_drops_before_exit_check(indent, context);
+  });
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("/* \"cond\" expression is not evaluated */")));
   value_type := Rc.clone(ei.ty());
   is_unit := is_unit_type(&value_type);

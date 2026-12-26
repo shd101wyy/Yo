@@ -2,8 +2,8 @@
 
 **Severity:** S2 — a valid program passes `yo check` and fails in the C compiler; no wrong code reaches a binary. The workaround is a loop in place of the recursion.
 
-- Filed: 2026-11-29, found while probing the coroutine design ([`plans/backlog/COROUTINES.md`](../plans/backlog/COROUTINES.md) §7; VERDICTS-98 probe `p03f`, narrowed by `n2a` and `n2b`). It is a general bug.
-- Status: open.
+- Filed: 2026-11-29, found while probing the coroutine design ([`plans/backlog/COROUTINES.md`](../../plans/backlog/COROUTINES.md) §7; VERDICTS-98 probe `p03f`, narrowed by `n2a` and `n2b`). It is a general bug.
+- Status: FIXED 2026-12-26 on `v0295/recursive-generic-gen`.
 - Seen on: the v0.2.80 seed (bundled std) and a develop-built binary (`yo 0.2.80`, the tree's std), 2026-11-29.
 - No duplicate. `issues/a-trait-method-returning-option-of-self-item-under-a-where-clause-emits-an-undeclared-call.md` has the same C symptom from another cause (a where clause on the trait, no recursion, no generic impl).
 
@@ -96,12 +96,21 @@ static inline __yo_t_9443416619492274223 __yo_fs_17106423058185684495(__yo_t_118
 | Control: the same recursion in a non-generic impl | `issues/repros/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function-control-concrete.yo` | compiles; prints `2` |
 | Control: the forwarding impl written `self.*.*.next()` | VERDICTS-98 probe `p03e` | compiles; prints `3` |
 
-The second shape is a mistake a correct compiler turns into an endless recursion at run time. It is listed because it is how the bug was found, and because [`plans/backlog/GENERATORS.md`](../plans/backlog/GENERATORS.md) G-2 adds exactly this forwarding impl to std.
+The second shape is a mistake a correct compiler turns into an endless recursion at run time. It is listed because it is how the bug was found, and because [`plans/backlog/GENERATORS.md`](../../plans/backlog/GENERATORS.md) G-2 adds exactly this forwarding impl to std.
 
-## Root cause (first pass)
+## Root cause
 
-The specialised method is emitted under its specialisation's name (`__yo_fs_17106423058185684495`). The recursive call in its body is emitted against the id of the generic definition (`yo_id_3221660191985512446000000`), which is never emitted as a function. A call from a specialised generic impl method back to the same method is not routed to the specialisation being emitted. A concrete impl has one name for both and works.
+`try_to_call_function_with_arguments` (`src/evaluator/calls/helper.yo`) specialized no call whose callee is the innermost
+function being specialized, a skip older than the mint's own guard for recursion. A call of a function by its name goes
+through another arm and was not affected; a method call then recorded the generic method as its callee, whose id no C
+function has. The skip compared the method and its impl's bindings, so it also took a call at another instance of the
+method's own `generic(...)` binder for the same one.
 
-## Test
+## Fix
 
-The test lands with the fix: the reproducer as a case in `tests/` (expected `2`), and the control.
+The skip is gone. `create_specialization_at_call` decides by the instance the arguments ask for: the one being minted is
+referred to (`_specialization_in_progress`), another is minted.
+
+Regression test: `tests/generic-recursion.test.yo` (the reproducer, a wrapper over itself, and a method with a binder of
+its own that calls itself at two instances). The second shape above, `self.*.next()` written for `self.*.*.next()`,
+compiles and recurses without end at run time, as the text says.
