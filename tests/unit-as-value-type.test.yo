@@ -3,6 +3,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
 // `unit` in a C DECLARATION position — a by-value parameter, a struct field, a
 // tuple element, a generic instantiated at T = unit — used to be emitted as C
 // `void`, which is not an object type: "argument may not have 'void' type",
@@ -454,4 +455,233 @@ test("a generic tail call forwards T = unit", {
   assert(_fwd_default(&mut u) == (), "a defaulted value forwarded through a place");
   (mut(n) : i32) = i32(4);
   assert((_fwd_default(&mut n) == i32(4)) && (n == i32(0)), "the same at i32");
+});
+// A `-> &unit` function returns the address like any other reference, where
+// its body used to be emitted as a statement and the C function ended with no
+// `return`
+// (issues/fixed/2026-12-25-a-function-that-returns-a-reference-to-a-unit-emits-no-return.md).
+_unit_part :: (fn(s : &_UnitField) -> &unit)(&s.b);
+_unit_part_early :: (fn(s : &_UnitField, early : bool) -> &unit)({
+  if(early, {
+    return(&s.b);
+  });
+  note := String.from("released before the end");
+  assert(note.len() > usize(0), "a local to drop");
+  &s.b
+});
+_unit_part_mut :: (fn(s : &mut _UnitField) -> &mut unit)({
+  s.a = (s.a + i32(1));
+  &mut s.b
+});
+test("a function returns a reference to a unit", {
+  mut(s) := _UnitField(a : i32(1), b : ());
+  assert(_unit_part(&s).* == (), "an expression body");
+  assert((_unit_part_early(&s, true).* == ()) && (_unit_part_early(&s, false).* == ()), "a return and a tail");
+  _unit_part_mut(&mut s).* = ();
+  assert(s.a == i32(2), "a write through the call runs it once");
+  x := _unit_part_mut(&mut s).*;
+  assert((x == ()) && (s.a == i32(3)), "and so does a read into a local");
+});
+// A `unit` moved out of a pointer has no C value: as an argument it was the
+// `void` expression `((void)(p))`
+// (issues/fixed/2026-12-25-a-unit-read-through-a-pointer-is-a-void-c-argument.md).
+_pointer_asked :: (fn(p : *unit, asked : &mut i32) -> *unit)({
+  asked.* = (asked.* + i32(1));
+  p
+});
+test("a unit moved out of and into a pointer runs its operands once", {
+  x := i32(5);
+  p := (*unit)(unsafe(addr_of(x)));
+  assert(_takes_unit(unsafe(__yo_ptr_read(p))) == i32(7), "as an argument");
+  mut(asked) := i32(0);
+  assert(unsafe(_takes_unit(__yo_ptr_read(_pointer_asked(p, &mut asked)))) == i32(7), "a computed pointer");
+  assert(asked == i32(1), "computed once");
+  held := unsafe(__yo_ptr_read(p));
+  unsafe(__yo_ptr_write(_pointer_asked(p, &mut asked), held));
+  assert((asked == i32(2)) && (x == i32(5)), "and nothing is written");
+});
+_units :: (fn(n : usize) -> ArrayList(unit))({
+  mut(xs) := ArrayList(unit).new();
+  mut(i) := usize(0);
+  while(i < n, {
+    xs.push(());
+    i = (i + usize(1));
+  });
+  xs
+});
+test("every list operation compiles and counts at T = unit", {
+  mut(xs) := _units(usize(10));
+  mut(seen) := usize(0);
+  for(xs.iter(), _x => {
+    seen = (seen + usize(1));
+  });
+  assert(seen == usize(10), "iter");
+  assert(xs(usize(3)) == (), "an index");
+  assert(xs.clone().len() == usize(10), "clone");
+  gone := xs.drain(usize(2) .. usize(5));
+  assert((gone.len() == usize(3)) && (xs.len() == usize(7)), "drain");
+  tail := xs.split_off(usize(4));
+  assert((tail.len() == usize(3)) && (xs.len() == usize(4)), "split_off");
+  xs.truncate(usize(1));
+  assert(xs.len() == usize(1), "truncate");
+});
+// The call that names a `unit` place runs as a C statement, so the operands
+// before it have run by then, and those after it have not: each case reads the
+// calls back in the order they ran. Every operand loop does this, a method's
+// too, whose arguments used to keep the `void` expression
+// (issues/fixed/2026-12-25-a-unit-read-through-a-pointer-is-a-void-c-argument.md).
+_Log :: struct(words : RefCell(String), u : unit, n : i32);
+_said :: (fn(log : &_Log, word : &(str, static)) -> unit)(log.words.with_mut(w => w.push_str(word)));
+_order :: (fn(log : &_Log) -> String)(log.words.replace(String.new()));
+_log_int :: (fn(log : &_Log) -> i32)({
+  _said(log, "int ");
+  i32(1)
+});
+_log_text :: (fn(log : &_Log) -> String)({
+  _said(log, "text ");
+  String.from("owned")
+});
+_log_ref :: (fn(log : &_Log) -> &i32)({
+  _said(log, "ref ");
+  &log.n
+});
+_log_unit :: (fn(log : &_Log) -> &unit)({
+  _said(log, "unit ");
+  &log.u
+});
+_log_unit_mut :: (fn(log : &mut _Log) -> &mut unit)({
+  _said(log, "unit_mut ");
+  &mut log.u
+});
+_log_pointer :: (fn(log : &_Log, p : *unit) -> *unit)({
+  _said(log, "pointer ");
+  p
+});
+_int_unit :: (fn(a : i32, u : unit) -> i32)(a);
+_text_unit :: (fn(a : String, u : unit) -> usize)(a.len());
+_ref_unit :: (fn(a : &i32, u : unit) -> i32)(a.*);
+_int_unit_int :: (fn(a : i32, u : unit, b : i32) -> i32)(a + b);
+_text_unit_text :: (fn(a : String, u : unit, b : String) -> usize)(a.len() + b.len());
+_ref_unit_ref :: (fn(a : &i32, u : unit, b : &i32) -> i32)(a.* + b.*);
+_ref_lent_unit :: (fn(a : &i32, u : &unit, b : &i32) -> i32)(a.* + b.*);
+_new_log :: (fn() -> _Log)(_Log(words : RefCell(String).new(String.new()), u : (), n : i32(3)));
+test("the operands beside a unit place run once and in order", {
+  log := _new_log();
+  assert(_int_unit(_log_int(&log), _log_unit(&log).*) == i32(1), "an integer first");
+  assert(_order(&log) == "int unit ", "integer, unit");
+  assert(_text_unit(_log_text(&log), _log_unit(&log).*) == usize(5), "an owned value first");
+  assert(_order(&log) == "text unit ", "owned value, unit");
+  assert(_ref_unit(_log_ref(&log), _log_unit(&log).*) == i32(3), "a reference first");
+  assert(_order(&log) == "ref unit ", "reference, unit");
+  assert(_int_unit_int(_log_int(&log), _log_unit(&log).*, _log_int(&log)) == i32(2), "between two integers");
+  assert(_order(&log) == "int unit int ", "integer, unit, integer");
+  assert(_text_unit_text(_log_text(&log), _log_unit(&log).*, _log_text(&log)) == usize(10), "between two owned values");
+  assert(_order(&log) == "text unit text ", "owned value, unit, owned value");
+  assert(_ref_unit_ref(_log_ref(&log), _log_unit(&log).*, _log_ref(&log)) == i32(6), "between two references");
+  assert(_order(&log) == "ref unit ref ", "reference, unit, reference");
+  assert(_ref_lent_unit(_log_ref(&log), _log_unit(&log), _log_ref(&log)) == i32(6), "a lent unit between them");
+  assert(_order(&log) == "ref unit ref ", "reference, lent unit, reference");
+});
+test("the operands beside a unit read through a pointer run once and in order", {
+  log := _new_log();
+  x := i32(5);
+  p := (*unit)(unsafe(addr_of(x)));
+  assert(unsafe(_int_unit(_log_int(&log), __yo_ptr_read(_log_pointer(&log, p)))) == i32(1), "an integer first");
+  assert(_order(&log) == "int pointer ", "integer, pointer");
+  assert(unsafe(_text_unit(_log_text(&log), __yo_ptr_read(_log_pointer(&log, p)))) == usize(5), "an owned value first");
+  assert(_order(&log) == "text pointer ", "owned value, pointer");
+  assert(unsafe(_ref_unit(_log_ref(&log), __yo_ptr_read(_log_pointer(&log, p)))) == i32(3), "a reference first");
+  assert(_order(&log) == "ref pointer ", "reference, pointer");
+  unsafe(__yo_ptr_write(_log_pointer(&log, p), _log_unit(&log).*));
+  assert(_order(&log) == "pointer unit ", "a move into a pointer");
+});
+_Receiver :: struct(k : i32);
+impl(
+  _Receiver,
+  own_unit : (fn(self : Self, u : unit) -> i32)(self.k),
+  lent_unit : (fn(self : &Self, u : unit, b : i32) -> i32)(self.k + b),
+  lends_unit : (fn(self : &Self, u : &unit) -> i32)(self.k)
+);
+_log_receiver :: (fn(log : &_Log) -> _Receiver)({
+  _said(log, "receiver ");
+  _Receiver(k : i32(4))
+});
+_log_receiver_ref :: (fn(log : &_Log, r : &_Receiver) -> &(_Receiver, r))({
+  _said(log, "receiver ");
+  r
+});
+_TakesUnit :: trait(
+  with_unit : (fn(self : &Self, a : i32, u : unit) -> i32),
+  only_unit : (fn(self : &Self, u : unit) -> i32),
+  unit_of : (fn(self : &Self) -> &unit)
+);
+impl(
+  _Log,
+  _TakesUnit(
+    with_unit : ((self, a, u) -> (self.n + a)),
+    only_unit : ((self, u) -> self.n),
+    unit_of : (
+      self -> {
+        _said(self, "slot ");
+        &self.u
+      }
+    )
+  )
+);
+test("a method takes a unit place as an argument", {
+  log := _new_log();
+  r := _Receiver(k : i32(6));
+  assert(_log_receiver(&log).own_unit(_log_unit(&log).*) == i32(4), "a receiver by value");
+  assert(_order(&log) == "receiver unit ", "receiver, unit");
+  assert(_log_receiver(&log).lent_unit(_log_unit(&log).*, _log_int(&log)) == i32(5), "a lent temporary");
+  assert(_order(&log) == "receiver unit int ", "receiver, unit, integer");
+  assert(_log_receiver_ref(&log, &r).lent_unit(_log_unit(&log).*, _log_int(&log)) == i32(7), "a returned reference");
+  assert(_order(&log) == "receiver unit int ", "returned reference, unit, integer");
+  assert(r.lends_unit(_log_unit(&log)) == i32(6), "a lent unit");
+  assert(_order(&log) == "unit ", "run once");
+  assert(log.with_unit(_log_int(&log), _log_unit(&log).*) == i32(4), "a trait method");
+  assert(_order(&log) == "int unit ", "integer, unit, for a trait method");
+  b := Box.new(_log_unit(&log).*);
+  assert((b.* == ()) && (_order(&log) == "unit "), "a generic constructor");
+});
+// A `Dyn` method with a `unit` parameter had a `void` parameter in its vtable
+// slot and its wrapper, and no argument at the call
+// (issues/fixed/2026-12-25-a-dyn-method-with-a-unit-parameter-emits-a-void-c-parameter.md).
+test("a `Dyn` method and a `Dyn` closure take a unit", {
+  log := _new_log();
+  (d : &Dyn(_TakesUnit)) = dyn(&log);
+  assert(d.with_unit(_log_int(&log), ()) == i32(4), "the unit value");
+  assert(d.only_unit(()) == i32(3), "as the only argument");
+  assert(_order(&log) == "int ", "the integer ran once");
+  assert(d.with_unit(_log_int(&log), _log_unit(&log).*) == i32(4), "a unit place");
+  assert(_order(&log) == "int unit ", "integer, unit");
+  assert(d.only_unit(d.unit_of().*) == i32(3), "a slot that returns a reference to a unit");
+  assert(_order(&log) == "slot ", "run once");
+  (f : Box(Dyn(Fn(a : i32, u : unit) -> i32))) = dyn(Box.new((a : i32, u : unit) => (a + i32(1))));
+  assert(f(_log_int(&log), _log_unit(&log).*) == i32(2), "a closure");
+  assert(_order(&log) == "int unit ", "integer, unit, for a closure");
+});
+_Slots :: struct(call : (fn(log : &_Log) -> &unit));
+test("a unit place named by a call through a value", {
+  mut(log) := _new_log();
+  (f : (fn(log : &_Log) -> &unit)) = _log_unit;
+  assert(_int_unit(_log_int(&log), f(&log).*) == i32(1), "a function value");
+  assert(_order(&log) == "int unit ", "a function value runs in order");
+  slots := _Slots(call : _log_unit);
+  assert(_int_unit(_log_int(&log), slots.call(&log).*) == i32(1), "a field");
+  assert(_order(&log) == "int unit ", "a field runs in order");
+  many := Array((fn(log : &_Log) -> &unit), usize(2)).fill(_log_unit);
+  assert(_int_unit(_log_int(&log), many(usize(1))(&log).*) == i32(1), "an element");
+  assert(_order(&log) == "int unit ", "an element runs in order");
+  c := (fn(q : &_Log) -> &unit)({
+    _said(q, "closure ");
+    &q.u
+  });
+  assert(_int_unit(_log_int(&log), c(&log).*) == i32(1), "a local function");
+  assert(_order(&log) == "int closure ", "a local function runs in order");
+  (g : (fn(log : &mut _Log) -> &mut unit)) = _log_unit_mut;
+  g(&mut log).* = ();
+  assert(_order(&log) == "unit_mut ", "a write through a function value runs it once");
+  g(&mut log).* = f(&log).*;
+  assert(_order(&log) == "unit unit_mut ", "the right side, then the place");
 });

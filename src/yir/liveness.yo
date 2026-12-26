@@ -214,8 +214,8 @@ liveness :: (
   });
   live
 });
-/// The locals live across the suspension of statement `s`: after its value
-/// is read and before its destination is stored (a `suspend` is one
+/// The locals live across the suspension of statement `s`: after its operands
+/// are read and before its destination is stored (a `suspend` is one
 /// statement with a value and a destination, and the store happens when the
 /// body is entered again). For a statement that is not a `suspend`: the
 /// locals live after it.
@@ -223,60 +223,34 @@ live_across :: (
   fn(body : &Body, graph : &Graph, live : &Liveness, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(across.size == live.locals)) -> (across : Bits)
 )({
   mut(across) := live.after(graph, s);
-  // How many of the statement's accesses belong to the value: the reads of
-  // its path's indexes and the `copy` or `move` itself.
-  value_place := match(
+  suspends := match(
     &body.stmts(usize(s)),
-    .Assign(_, _) => Option(Option(PlaceId)).None,
-    .Read(_) => Option(Option(PlaceId)).None,
-    .Drop(_, _, _) => Option(Option(PlaceId)).None,
-    .StorageDead(_) => Option(Option(PlaceId)).None,
-    .Check(_, _, _) => Option(Option(PlaceId)).None,
-    .Suspend(_, _, value, _) => Option(Option(PlaceId)).Some(
-      match(
-        value,
-        .Some(operand) => match(
-          operand.*,
-          .Copy(place) => Option(PlaceId).Some(place),
-          .Move(place) => Option(PlaceId).Some(place),
-          .Const(_) => Option(PlaceId).None,
-          .Func(_) => Option(PlaceId).None,
-          .Static(_) => Option(PlaceId).None
-        ),
-        .None => Option(PlaceId).None
-      )
-    ),
-    .Asm(_, _, _, _) => Option(Option(PlaceId)).None,
-    .Branch(_, _) => Option(Option(PlaceId)).None,
-    .Jump(_) => Option(Option(PlaceId)).None,
-    .Return => Option(Option(PlaceId)).None,
-    .Diverge => Option(Option(PlaceId)).None
+    .Assign(_, _) => false,
+    .Read(_) => false,
+    .Drop(_, _, _) => false,
+    .StorageDead(_) => false,
+    .Check(_, _, _) => false,
+    .Suspend(_, _, _, _) => true,
+    .Asm(_, _, _, _) => false,
+    .Branch(_, _) => false,
+    .Jump(_) => false,
+    .Return => false,
+    .Diverge => false
   );
-  match(
-    value_place,
-    .Some(value) => {
-      mut(accesses) := ArrayList(Access).new();
-      stmt_accesses(body, s, &mut accesses);
-      (mut(of_value) : usize) = usize(0);
-      match(
-        value,
-        .Some(_) => {
-          // The value's own access is the first `copy` or `move`.
-          (mut(a) : usize) = usize(0);
-          (mut(looking) : bool) = true;
-          while(looking && (a < accesses.len()), a = (a + usize(1)), {
-            if((accesses(a).kind == AccessKind.Copy) || (accesses(a).kind == AccessKind.Move), {
-              of_value = (a + usize(1));
-              looking = false;
-            });
-          });
-        },
-        .None => ()
-      );
-      _before(body, live.mode, s, &accesses, of_value, accesses.len(), &mut across);
-    },
-    .None => ()
-  );
+  if(suspends, {
+    mut(accesses) := ArrayList(Access).new();
+    stmt_accesses(body, s, &mut accesses);
+    // What is read before the suspension ends with the last `copy` or `move`:
+    // the store in the destination has none.
+    (mut(read) : usize) = usize(0);
+    (mut(a) : usize) = usize(0);
+    while(a < accesses.len(), a = (a + usize(1)), {
+      if((accesses(a).kind == AccessKind.Copy) || (accesses(a).kind == AccessKind.Move), {
+        read = (a + usize(1));
+      });
+    });
+    _before(body, live.mode, s, &accesses, read, accesses.len(), &mut across);
+  });
   across
 });
 export(LiveMode, Liveness, old_value_save, liveness, live_across);

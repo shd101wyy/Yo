@@ -1,0 +1,204 @@
+//! A refinement `refine(T, p)` inside another type, behind a pointer and
+//! behind a reference (issues/fixed/2026-12-25-a-refinement-inside-another-type-is-not-equal-to-itself.md,
+//! issues/fixed/2026-12-25-a-function-cannot-return-a-reference-to-a-refined-type.md),
+//! what a type function makes of one
+//! (issues/fixed/2026-12-26-a-type-function-answers-a-refined-argument-with-the-instance-over-its-plain-type.md),
+//! and what `refine` takes as its arguments
+//! (issues/fixed/2026-12-25-refine-accepts-an-argument-that-is-no-type-or-no-predicate.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ Deque } :: import("std/collections/deque");
+{ BTreeMap } :: import("std/collections/btree-map");
+{ Positive } :: import("std/spec/numeric");
+Pos :: refine(i32, logic((fn(x : i32) -> bool)(x > i32(0))));
+Small :: refine(i32, logic((fn(x : i32) -> bool)(x < i32(10))));
+
+test("a list of a refined type is a parameter, and its methods are found", {
+  total :: (fn(xs : &ArrayList(Pos)) -> i32)({
+    (mut(sum) : i32) = i32(0);
+    for(xs.iter(), x => {
+      sum = (sum + x.*);
+    });
+    sum
+  });
+  count :: (fn(xs : &ArrayList(Positive(i32))) -> usize)(xs.len());
+  mut(xs) := ArrayList(Pos).new();
+  xs.push(i32(3));
+  xs.push(i32(4));
+  assert(total(&xs) == i32(7), "the sum");
+  assert(xs(usize(1)) == i32(4), "an index");
+  mut(ys) := ArrayList(Positive(i32)).new();
+  ys.push(i32(1));
+  assert(count(&ys) == usize(1), "an alias of std");
+});
+test("a map with a refined value is a parameter", {
+  value_of :: (fn(m : &HashMap(i32, Pos), key : i32) -> i32)(match(m.get(&key), .Some(v) => v.*, .None => i32(0)));
+  mut(m) := HashMap(i32, Pos).new();
+  m.insert(i32(1), i32(5));
+  assert(value_of(&m, i32(1)) == i32(5), "the value");
+});
+test("the other containers hold a refined type", {
+  has :: (fn(s : &HashSet(Pos), v : i32) -> bool)(s.contains(&v));
+  mut(s) := HashSet(Pos).new();
+  s.insert(i32(4));
+  assert(has(&s, i32(4)) && !has(&s, i32(5)), "a set");
+  mut(q) := Deque(Pos).new();
+  q.push_back(i32(1));
+  q.push_front(i32(2));
+  assert((q.pop_back() == Option(Pos).Some(i32(1))) && (q.len() == usize(1)), "a deque");
+  mut(b) := BTreeMap(Pos, Pos).new();
+  b.insert(i32(2), i32(20));
+  b.insert(i32(1), i32(10));
+  mut(sum) := i32(0);
+  for(b.iter(), e => {
+    sum = ((sum * i32(100)) + e.1.*);
+  });
+  assert(sum == i32(1020), "a map in key order");
+  boxed := Box(Pos).new(i32(7));
+  assert(boxed.* == i32(7), "a box");
+});
+test("a raw pointer to a refined type is passed, returned and moved", {
+  same :: (fn(p : *Pos) -> *Pos)(p);
+  mut(xs) := Array(Pos, usize(2)).fill(i32(8));
+  xs(usize(1)) = i32(9);
+  p := (*Pos)(unsafe(addr_of(xs)));
+  q := unsafe(same(p).add(usize(1)));
+  assert(unsafe(q.*) == i32(9), "the second element");
+  assert(unsafe(q.offset_from(p)) == isize(1), "the distance");
+});
+test("a function returns a reference to a refined type", {
+  Holder :: struct(at : Pos);
+  back :: (fn(p : &Pos) -> &Pos)(p);
+  again :: (fn(p : &Pos) -> &Pos)(&p.*);
+  field :: (fn(h : &mut Holder) -> &mut Pos)(&mut h.at);
+  read :: (fn(p : &Pos) -> i32)(p.*);
+  (x : Pos) = i32(6);
+  assert(read(&back(&x).*) == i32(6), "a parameter");
+  assert(again(&x).* == i32(6), "its place");
+  mut(h) := Holder(at : i32(1));
+  field(&mut h).* = i32(2);
+  assert(h.at == i32(2), "a field");
+  c := (fn(p : &Pos) -> &Pos)(p);
+  assert(c(&x).* == i32(6), "a function value");
+});
+test("a refinement of a refinement", {
+  Both :: refine(Pos, logic((fn(x : i32) -> bool)(x < i32(10))));
+  Three :: refine(Both, logic((fn(x : i32) -> bool)(x != i32(5))));
+  first :: (fn(xs : &ArrayList(Three)) -> usize)(xs.len());
+  xs := ArrayList(Three).new();
+  assert(first(&xs) == usize(0), "no element");
+});
+test("a type built over a refined type is the type over its plain type", {
+  count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
+  xs := ArrayList(i32).new();
+  ys := ArrayList(Small).new();
+  assert((count(&xs) == usize(0)) && (count(&ys) == usize(0)), "one type");
+  comptime_assert(Type.eq(Option(Pos), Option(i32)));
+});
+test("lists of a type and of its refinements in one program", {
+  first :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Copy)) -> T)(xs(usize(0)));
+  mut(plain) := ArrayList(i32).new();
+  mut(pos) := ArrayList(Pos).new();
+  mut(small) := ArrayList(Small).new();
+  plain.push(i32(-1));
+  pos.push(i32(2));
+  small.push(i32(-3));
+  assert((first(&plain) == i32(-1)) && (first(&pos) == i32(2)) && (first(&small) == i32(-3)), "the lists");
+  mut(m) := HashMap(i32, i32).new();
+  m.insert(i32(1), i32(-1));
+  mut(n) := HashMap(Pos, Pos).new();
+  n.insert(i32(1), i32(1));
+  assert((m.len() == usize(1)) && (n.len() == usize(1)), "the maps");
+});
+test("a tuple and an array take plain values where a part is refined", {
+  second :: (fn(t : Tuple(i32, Pos)) -> i32)(t.1);
+  last :: (fn(xs : Array(Pos, usize(2))) -> i32)(xs(usize(1)));
+  nested :: (fn(t : Tuple(i32, Tuple(Pos, i32))) -> i32)(t.1.0);
+  a := i32(3);
+  b := i32(4);
+  assert(second((a, b)) == i32(4), "a tuple");
+  assert(last([a, b]) == i32(4), "an array");
+  assert(nested((a, (b, a))) == i32(4), "a tuple in a tuple");
+  (t : Tuple(Pos, Pos)) = (a, b);
+  assert((t.0 + t.1) == i32(7), "a binding");
+});
+test("a trait over a refined type is the trait over its type", {
+  same :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(Pos))) -> bool)(a.* == b.*);
+  a := i32(3);
+  assert(same(&a, &a), "Eq(Pos) of an i32");
+});
+test("a type function hands each refinement on", {
+  Id :: (fn(comptime(T) : Type) -> comptime(Type))(T);
+  over_i32 :: (fn(x : &Id(i32)) -> i32)(x.*);
+  over_pos :: (fn(x : &Id(Pos)) -> i32)(x.*);
+  over_small :: (fn(x : &Id(Small)) -> i32)(x.*);
+  x := i32(3);
+  assert((over_i32(&x) + over_pos(&x) + over_small(&x)) == i32(9), "a call");
+  // A slot over `&i32` passes any `i32`, which `over_pos` does not take.
+  (f : (fn(x : &i32) -> i32)) = over_i32;
+  assert(f(&x) == i32(3), "a function over the plain type");
+  comptime_expect_error({
+    (g : (fn(x : &i32) -> i32)) = over_pos;
+    g(&x)
+  }, "refine(i32");
+  comptime_expect_error({
+    (g : (fn(x : &Id(Pos)) -> i32)) = over_small;
+    g(&x)
+  }, "refine(i32");
+});
+// A function over `&type_of(v)` fills a slot over `&i32` only when `v` is a
+// plain `i32`: over a refined type the slot refuses it (the test above).
+test("a value read out of a container of a refined type is a plain value", {
+  Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(at : T));
+  mut(xs) := ArrayList(Pos).new();
+  xs.push(i32(-1));
+  xs.push(i32(-2));
+  (by_index : (fn(x : &i32) -> i32)) = (fn(x : &type_of(xs(usize(0)))) -> i32)(x.*);
+  assert(by_index(&xs(usize(0))) == i32(-1), "an index");
+  (by_pop : (fn(x : &i32) -> i32)) = (fn(x : &type_of(xs.pop().unwrap())) -> i32)(x.*);
+  popped := xs.pop().unwrap();
+  assert(by_pop(&popped) == i32(-2), "a pop");
+  for(xs.iter(), x => {
+    (by_for : (fn(x : &i32) -> i32)) = (fn(x : &type_of(x.*)) -> i32)(x.*);
+    assert(by_for(x) == i32(-1), "a loop");
+  });
+  c := Cell(Pos)(at : i32(-3));
+  (by_field : (fn(x : &i32) -> i32)) = (fn(x : &type_of(c.at)) -> i32)(x.*);
+  assert(by_field(&c.at) == i32(-3), "a field of a generic struct");
+  o := Option(Pos).Some(i32(-4));
+  (by_unwrap : (fn(x : &i32) -> i32)) = (fn(x : &type_of(o.unwrap())) -> i32)(x.*);
+  assert(by_unwrap(&o.unwrap()) == i32(-4), "an option's payload");
+  match(
+    o,
+    .Some(v) => {
+      (by_match : (fn(x : &i32) -> i32)) = (fn(x : &type_of(v)) -> i32)(x.*);
+      assert(by_match(&v) == i32(-4), "a match");
+    },
+    .None => assert(false, "a payload")
+  );
+  (t : Tuple(i32, Pos)) = (i32(1), i32(-5));
+  (by_part : (fn(x : &i32) -> i32)) = (fn(x : &type_of(t.1)) -> i32)(x.*);
+  assert(by_part(&t.1) == i32(-5), "a part of a tuple");
+});
+test("the first argument of `refine` is a type and the second a predicate over it", {
+  comptime_expect_error({
+    T :: refine(i32(1));
+  }, "the first argument of refine(T, p) must be a type");
+  comptime_expect_error({
+    T :: refine(i32, true);
+  }, "the refinement predicate must be a 'logic' function over i32, and this is a value of type");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : i32, y : i32) -> bool)(x < y)));
+  }, "must have one parameter, the value it judges, and this one has 2");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : i32) -> i32)(x)));
+  }, "must return bool, and this one returns i32");
+  comptime_expect_error({
+    T :: refine(i32, logic((fn(x : bool) -> bool)(x)));
+  }, "judges a value of type bool, and the refined type is i32");
+  comptime_expect_error({
+    T :: refine(i32, (fn(x : i32) -> bool)(x > i32(0)));
+  }, "the refinement predicate must be a 'logic' function");
+});

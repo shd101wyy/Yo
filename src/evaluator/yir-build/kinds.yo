@@ -786,6 +786,51 @@ yir_kind_of_head :: (fn(head : &String, arg_count : usize, is_infix : bool, ensu
     )
   )
 });
+/// Whether a head of class `kind` runs even when the evaluator knows the
+/// node's value: the heads `generate_func_call` routes before its
+/// known-value test.
+runs_when_known :: (fn(kind : YirKind, ensures(runs || (kind != YirKind.Asm))) -> (runs : bool))(
+  match(
+    kind,
+    .Stmt(form) => match(
+      form,
+      .Block => false,
+      .Cond => false,
+      .Match => false,
+      .While => false,
+      .Consume => false,
+      .Downcast => false,
+      .PtrWrite => false,
+      .Bind => true,
+      .Declare => true,
+      .Assign => true,
+      .Return => true,
+      .And => true,
+      .Or => true,
+      .Break => true,
+      .Continue => true,
+      .Panic => true,
+      .Drop => true,
+      .DropInPlace => true,
+      .Yield => true
+    ),
+    .Runtime(_) => true,
+    .Asm => true,
+    .Aggregate(form) => match(form, .ArrayFill => true, .Captures => true, .Record => false, .Variant => false, .Tuple => false, .Array => false),
+    .Ref(form) => match(form, .ResumeArgument => true, .Shared => false, .Exclusive => false),
+    .Place(form) => match(form, .CaptureField => true, .Path => false, .StrByte => false, .PtrRead => false),
+    .Cast(cast) => match(cast, .DynErase => true, _ => false),
+    .NoStep(_) => false,
+    .NotSeen(_) => false,
+    .Const(_) => false,
+    .AddrOf(_) => false,
+    .Prim(_, _) => false,
+    .Len => false,
+    .As => false,
+    .Transparent => false,
+    .OrdinaryCall => false
+  )
+);
 export(
   YirKind,
   TrapGuard,
@@ -798,5 +843,6 @@ export(
   AggregateForm,
   StmtForm,
   UnknownHead,
-  yir_kind_of_head
+  yir_kind_of_head,
+  runs_when_known
 );

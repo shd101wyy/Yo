@@ -46,6 +46,7 @@
   expr_info_closure_function_value,
   lookup_method_callee_value,
   lookup_method_callee_type,
+  is_type_qualified_call,
   expr_info_capture_type,
   expr_info_index_method_value,
   expr_info_is_anonymous_function_definition,
@@ -81,7 +82,7 @@
   is_join_handle_await_call
 } :: import("../async/await-analysis.yo");
 { debug_knob, display_module_path } :: import("../../utils.yo");
-{ reference_field_read_type } :: import("../utils.yo");
+{ reference_field_read_type, fn_params } :: import("../utils.yo");
 { box_inner_type } :: import("../../pattern.yo");
 { RefCell } :: import("std/sync/refcell");
 /// The body a stepped generator runs: its closure's function id and body.
@@ -1195,9 +1196,45 @@ impl(
       .None => false
     )
   ),
+  /// The receiver of the call `e` of `func_expr`, a dot-call that names no type
+  /// before the dot.
+  dot_receiver : (fn(e : &AstExpr, func_expr : &AstExpr, table : &ExprInfoTable, ensures(r.is_none() || ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))))) -> (r : Option(AstExpr)))(
+    match(
+      func_expr,
+      Rc(.FnCall(_, _, Rc(dargs), _, _)) => {
+        if(!ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))) || is_type_qualified_call(ast_expr_id(e)), {
+          return(.None);
+        });
+        recv := dargs(usize(0)).clone();
+        is_type := match(expr_info_table_get(table, ast_expr_id(&recv)), .Some(ri) => is_type_value(&ri.value()), .None => false);
+        if(is_type, Option(AstExpr).None, Option(AstExpr).Some(recv))
+      },
+      Rc(.Atom(_, _)) => .None
+    )
+  ),
+  /// The written arguments `args` of a call of `fid` that fill one of its
+  /// `_msp_labels`: a `generic(...)` fills none, and a `comptime` argument none
+  /// of a specialization's.
+  labelled_args : (
+    fn(e : &AstExpr, func_expr : &AstExpr, args : &ArrayList(AstExpr), fid : &String, table : &ExprInfoTable, ensures(out.len() <= args.len())) -> (out : ArrayList(AstExpr))
+  )({
+    params := fn_params(fid);
+    n_written := args.iter().filter(a => !ast_expr_is_fn_call_of(a.*, "generic", .None)).count();
+    has_receiver := (_MsP.is_index_call(e, table) || ((n_written != params.comptime_flags.len()) && _MsP.dot_receiver(e, func_expr, table).is_some()));
+    slots := params.of_written(args, has_receiver);
+    out := ArrayList(AstExpr).with_capacity(args.len());
+    (i : usize) = usize(0);
+    while(i < args.len(), i = (i + usize(1)), {
+      if(slots(i).is_some() || (params.holds_comptime && !ast_expr_is_fn_call_of(&args(i), "generic", .None)), {
+        out.push(args(i).clone());
+      });
+    });
+    out
+  }),
   /// The call's arguments in CALLEE PARAMETER order: the receiver first for a
   /// method-form call (`xs.push(v)`, `xs(i)`), the plain list for a direct
-  /// call (`f(a)`, `Type.method(a)`). None when the arity does not line up.
+  /// call (`f(a)`, `Type.method(a)`). `args` are the call's `labelled_args`.
+  /// None when the arity does not line up.
   argv : (
     fn(
       e : &AstExpr,
@@ -1234,22 +1271,7 @@ impl(
     // that needs one (a mask hit, a returned root) stays conservative. Named
     // arguments may skip a leading default: no positional reading. More
     // arguments than the callee declares has no reading either.
-    if(ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
-      match(
-        func_expr,
-        Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
-          dargs.get(usize(0)).cloned(),
-          .Some(recv) => {
-            recv_is_type := match(expr_info_table_get(table, ast_expr_id(&recv)), .Some(ri) => is_type_value(&ri.value()), .None => false);
-            if(!recv_is_type, {
-              out.push(recv);
-            });
-          },
-          .None => ()
-        ),
-        Rc(.Atom(_, _)) => ()
-      );
-    });
+    match(_MsP.dot_receiver(e, func_expr, table), .Some(recv) => out.push(recv), .None => ());
     if((out.len() + args.len()) <= labels_len, {
       (i3 : usize) = usize(0);
       while(i3 < args.len(), {
@@ -1664,7 +1686,7 @@ impl(
             labels := _msp_labels(fid.clone());
             return(
               match(
-                _MsP.argv(e, &func_expr, &args, labels.len(), &ctx.table),
+                _MsP.argv(e, &func_expr, &_MsP.labelled_args(e, &func_expr, &args, &fid, &ctx.table), labels.len(), &ctx.table),
                 .Some(av) => match(
                   av.get(an.ret.param).cloned(),
                   // The callee returns argument j's value itself (a cast or
@@ -2382,7 +2404,7 @@ impl(
           an := _MsP.analyze(fid.clone(), &fvd.*.body, &ctx.table, &mut ctx.touched);
           labels := _msp_labels(fid.clone());
           match(
-            _MsP.argv(e, &func_expr, &args, labels.len(), &ctx.table),
+            _MsP.argv(e, &func_expr, &_MsP.labelled_args(e, &func_expr, &args, &fid, &ctx.table), labels.len(), &ctx.table),
             .None => _MsP.taint_all_args(&func_expr, &args, ctx),
             .Some(av) => {
               if(an.mask.all, {
@@ -2924,8 +2946,9 @@ impl(
           );
           an := _MsP.analyze(fid.clone(), &fvd.*.body, &ctx.table, &mut ctx.touched);
           labels := _msp_labels(fid.clone());
+          labelled := _MsP.labelled_args(e, &func_expr, &args, &fid, &ctx.table);
           match(
-            _MsP.argv(e, &func_expr, &args, labels.len(), &ctx.table),
+            _MsP.argv(e, &func_expr, &labelled, labels.len(), &ctx.table),
             .None => {
               if(!param_mutation_mask_is_empty(&an.mask), {
                 m.all = true;
@@ -3030,7 +3053,7 @@ impl(
               });
             }
           );
-          _MsP.lends_through_call(&mut m, &fid, &an.mask, e, &func_expr, &args, labels.len(), ctx);
+          _MsP.lends_through_call(&mut m, &fid, &an.mask, e, &func_expr, &labelled, labels.len(), ctx);
           _msp_mask_or(&mut m, _MsP.walk_children(&func_expr, &args, ctx));
           return(m);
         },
@@ -3368,7 +3391,7 @@ _rcw_walk :: (fn(e : &AstExpr, ctx : &mut _MspCtx, in_closure_in : bool) -> unit
         Rc(.Func({ param_types : cpts, meta : cm })) => if(cm.*.extern_name.is_none(), {
           labels := Rc.clone(cm.*.param_labels);
           match(
-            _MsP.argv(e, &func_expr, &args, labels.len(), &ctx.table),
+            _MsP.argv(e, &func_expr, &_MsP.labelled_args(e, &func_expr, &args, &cfid, &ctx.table), labels.len(), &ctx.table),
             .Some(av) => {
               (mask : Option(ParamMutationMask)) = Option(ParamMutationMask).None;
               (j : usize) = usize(0);

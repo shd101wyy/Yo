@@ -559,11 +559,12 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 - **A primary file plus companions** gets an `index.yo` that re-exports them all:
 
 ```yo
-// std/http/index.yo: http.yo (types) + client.yo + server.yo
+// std/http/index.yo: http.yo (types) + client.yo + server.yo + proxy.yo's one public type
 _http :: import("./http.yo");
 _client :: import("./client.yo");
 _server :: import("./server.yo");
-export(...(_http), ...(_client), ...(_server));
+{ ProxyConfig } :: import("./proxy.yo");
+export(...(_http), ...(_client), ...(_server), ProxyConfig);
 
 // Users write:
 { HttpRequest, fetch } :: import("std/http");

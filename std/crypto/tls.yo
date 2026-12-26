@@ -28,13 +28,14 @@
 //! unstable — the transport works on every supported target (the
 //! compiler's own downloader runs over it) and both
 //! backends verify the chain against the system trust store and check the
-//! hostname, so what is unstable is how narrow the surface is. There is
-//! exactly one entry point, `TlsStream.connect(host, port, io)`, and no
+//! hostname, so what is unstable is how narrow the surface is. The entry
+//! points are `TlsStream.connect(host, port, io)` and, for a TCP stream that
+//! is already connected, `TlsStream.connect_over(...)`, and there is no
 //! way to say anything else: no options value, so no custom CA bundle, no
 //! client certificate, no ALPN (which HTTP/2 would need), no session
 //! resumption, no "accept this self-signed certificate for a test", and no
 //! server side. Every one of those arrives as a new parameter or a new
-//! options type, which is why `connect`'s signature is not frozen.
+//! options type, which is why neither signature is frozen.
 //! Certificate REVOCATION is deliberately not checked on either backend,
 //! matching them to each other rather than to a policy. Freezing follows
 //! the first of those features, not a release count.
@@ -273,7 +274,23 @@ impl(
       );
       addr := SocketAddr.new(addrs(usize(0)), port);
       tcp := try(e.await(TcpStream.connect(addr, e)));
-      // 2. Backend objects (verify + trust store + SNI + hostname pin are
+      // 2. The session over it.
+      s := try(e.await(Self.connect_over(tcp, host_owned.as_str(), ArrayList(u8).new(), e)));
+      return(.Ok(s));
+    })
+  }),
+  /// Complete a TLS handshake over `stream`, a TCP stream that already
+  /// reaches `host`: the tunnel an HTTP proxy opened, or a protocol that turns
+  /// TLS on after its first exchange. SNI, the certificate check and the
+  /// hostname check are for `host`, as in `connect`.
+  ///
+  /// `received` is what was already read off `stream` and belongs to the TLS
+  /// session: the handshake sees those bytes first. The TLS stream owns
+  /// `stream` from here on, and a failed handshake closes it.
+  connect_over : (fn(stream : TcpStream, host : &str, received : ArrayList(u8), io : Io) -> Impl(Future(Result(TlsStream, AnyError))))({
+    host_owned := host.to_owned();
+    io.async({ tcp : stream, host_owned, received }(e : Io) => {
+      // Backend objects (verify + trust store + SNI + hostname pin are
       // configured inside __yo_tls_ssl_new).
       host_c := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
       ctx_opt := unsafe(__yo_tls_ctx_new());
@@ -290,7 +307,15 @@ impl(
       wbio := unsafe(__yo_tls_wbio(ssl));
       t := _TlsIo(_fd : tcp.fd(), _ssl : ssl, _rbio : rbio, _wbio : wbio);
       s := TlsStream(_cell : Box.new(_TlsState(_tcp : tcp, _ctx : ctx, _ssl : ssl, _rbio : rbio, _wbio : wbio, _closed : false)));
-      // 3. Handshake pump. Awaits sit ONE branch under the while — deeper
+      match(
+        received.ptr(),
+        .Some(p) => {
+          // A memory BIO takes every byte it is given.
+          _w := unsafe(__yo_tls_bio_write(rbio, (*void)(p), int(received.len())));
+        },
+        .None => ()
+      );
+      // Handshake pump. Awaits sit ONE branch under the while — deeper
       // nesting is an unsupported async shape (the closure FTTs to an abort
       // stub; see issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md).
       (mut(done) : bool) = false;

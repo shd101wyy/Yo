@@ -739,6 +739,11 @@ so `Positive(bool)` or `Positive(f64)` is E0602 at the use:
 NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
+A refinement is no part of a type built over it: `ArrayList(NonZeroI32)` is
+`ArrayList(i32)`, and `*NonZeroI32` is `*i32`. Nothing checks or counts what
+such a container holds; state it with a `requires` or an `ensures`. A function
+type keeps the refinements of its parameters and its result.
+
 Composition — `refine(refine(T, p), q)` — acts as the conjunction of
 every predicate in the chain (the type itself stays nested-distinct).
 Values are constructed through the runtime gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return
@@ -850,7 +855,8 @@ Each check has one line and one of four statuses:
 
 A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
 and has no line. Neither has a function whose body the compiler cannot hand to the prover
-yet, such as some that suspend: its checks run, and the summary does not count them.
+yet: its checks run, and the summary does not count them. The checks of a body that
+suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved.
 A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a

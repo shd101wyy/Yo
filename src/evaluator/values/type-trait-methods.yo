@@ -42,7 +42,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue } :: import("../../types/definitions.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ bump_trait_impl_epoch } :: import("../../types/utils.yo");
+{ bump_trait_impl_epoch, opaque_types_text } :: import("../../types/utils.yo");
 { set_lookup_assoc_const } :: import("../../types/substitution.yo");
 { EvalValue } :: import("../../value.yo");
 { AstExpr } :: import("../../expr.yo");
@@ -656,7 +656,7 @@ bound_method_site :: (fn(method_tok : &Token, ensures(site.len() > usize(3))) ->
 /// reaches through a bound, over the variables of the generic body the call is
 /// in. `.None` for a receiver whose type is no type parameter, and where two
 /// bounds have the member.
-bound_member_sig :: (fn(method_tok : &Token) -> Option(TypeValue))(
+bound_member_sig :: (fn(method_tok : &Token, ensures(sig.is_none() || !g_bound_member_sigs.with(m => m.is_empty()))) -> (sig : Option(TypeValue)))(
   g_bound_member_sigs.with({ site : bound_method_site(method_tok) }(m) => m.get(site.clone()).cloned()).unwrap_or(.None)
 );
 /// Record what `bound_member_sig` answers for the call at `site`.
@@ -1297,7 +1297,9 @@ _assoc_const_len_init := (fn() -> bool)({
 /// `type_arguments` but keeps the declaration-era id — so an id-only key let
 /// the first `.map(...)`'s `IterMap(MyRange, i32, F1)` answer `Item = i32`
 /// for a later `IterMap(MyRange64, i64, F2)`
-/// (issues/fixed/iterator-chain-shared-stamp-cross-item-pollution.md).
+/// (issues/fixed/iterator-chain-shared-stamp-cross-item-pollution.md). The opaque
+/// types tell `ArrayListIter(Impl(Num))` from the same type over the hidden one,
+/// whose `Item` is another.
 assoc_type_registry_key :: (fn(t : &TypeValue) -> String)({
   tid := type_id_or_empty(t);
   has_args := match(
@@ -1307,7 +1309,7 @@ assoc_type_registry_key :: (fn(t : &TypeValue) -> String)({
     _ => false
   );
   cond(
-    ((tid.len() > usize(0)) && has_args) => `${tid}#${type_key(t)}`,
+    ((tid.len() > usize(0)) && has_args) => `${tid}#${type_key(t)}#${opaque_types_text(t)}`,
     true => tid
   )
 });

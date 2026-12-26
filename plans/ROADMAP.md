@@ -40,7 +40,7 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.95 | **Every body that does not suspend is lowered to YIR**, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `--report` on `yo check`, `yo compile` and `yo build` says which checks are proved (step KR); every check still runs. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
+| v0.2.95 | **Function bodies are lowered to YIR, those that suspend too**, with none refused in std and the compiler, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `--report` on `yo check`, `yo compile` and `yo build` says which checks are proved (step KR); every check still runs. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
@@ -73,10 +73,11 @@ release.
 Merged:
 
 - `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3).
+- `yo upgrade` and the other downloads go through the proxy the environment names; `std/http` takes one with `FetchOptions.with_proxy`.
 
 Open:
 
-- The bodies that are not lowered yet, the data of constants in YIR, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+- The few test bodies that YIR still refuses, the parts of constants that hold addresses, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
 - `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and a sweep of the tree with it comes after the YIR branches.
 - The build of Yo's own clang and lld for Linux x86_64 ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S0).
 

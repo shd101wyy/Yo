@@ -635,6 +635,10 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
+精化不属于建立在它之上的类型：`ArrayList(NonZeroI32)` 就是 `ArrayList(i32)`，
+`*NonZeroI32` 就是 `*i32`。这样的容器里存放的值既不检查也不计数；请用 `requires`
+或 `ensures` 写明。函数类型保留其参数和结果的精化。
+
 组合——`refine(refine(T, p), q)`——作为链中每个谓词的合取（类型本身保持嵌套区分）。值通过
 运行时门函数构造——`check_non_zero(x)` / `check_bounded(x, lo, hi)` 返回
 `Option(Refined)`——或通过受信转换 `unchecked_non_zero(x)` / `unchecked(p, x)`（在
@@ -727,7 +731,8 @@ contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still 
 | `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
 
 函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
-函数体交给证明器的函数（例如某些会挂起的函数）也没有对应的行：它的检查仍然运行，汇总不计入它们。`logic` 函数和 `lemma`
+函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
+`coro`）的检查有对应的行，但都不会被证明。`logic` 函数和 `lemma`
 的函数体同样没有对应的行，因为它们从不运行。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是

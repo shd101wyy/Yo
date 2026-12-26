@@ -97,7 +97,7 @@
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
-{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, note_second_class_binding, reject_implicit_capture_write, local_borrow_root_variable, loans_active, LocalBorrowPlace, LocalBorrowAccess, local_borrows_active, local_borrow_place_of, access_place, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, local_borrow_access, local_borrow_access_at, call_activation_token, call_origin_operands, local_borrow_write_expr, bind, bind_join, type_holds_closure_loans, bind_join_roots_for, origin_of, param_field_reference_store_check, place_write_join, store_through_mut_join, store_via_mut_reference, store_via_targets, variable_holder_roots, deref_chain_atom, deref_chain_depth, reference_reborrow_chain, audit_origin_totality, audit_origin_totality_elided, _lend_crosses_raw_pointer, local_borrow_info_of_variable, local_borrow_mark_receiver, local_borrow_clear_receiver, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, in_compile_time_fn_body, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, byvalue_param_origin_names, _static_join_subset_check, _static_value_roots, _static_value_offense, _static_origin_reject, OriginRootPlace, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, result_chain_names, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for } :: import("../utils.yo");
+{ reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, note_second_class_binding, reject_implicit_capture_write, local_borrow_root_variable, loans_active, LocalBorrowPlace, LocalBorrowAccess, local_borrows_active, local_borrow_place_of, access_place, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, local_borrow_access, local_borrow_access_at, call_activation_token, call_origin_operands, CallParams, fn_params, local_borrow_write_expr, bind, bind_join, type_holds_closure_loans, bind_join_roots_for, origin_of, param_field_reference_store_check, place_write_join, store_through_mut_join, store_via_mut_reference, store_via_targets, variable_holder_roots, deref_chain_atom, deref_chain_depth, reference_reborrow_chain, audit_origin_totality, audit_origin_totality_elided, _lend_crosses_raw_pointer, local_borrow_info_of_variable, local_borrow_mark_receiver, local_borrow_clear_receiver, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, in_compile_time_fn_body, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, byvalue_param_origin_names, _static_join_subset_check, _static_value_roots, _static_value_offense, _static_origin_reject, OriginRootPlace, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, result_chain_names, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for } :: import("../utils.yo");
 { parse_raw_int, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -1406,6 +1406,23 @@ d3_check_pending_unresolved_callee :: (
   try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx));
   .Ok(())
 });
+_bits_by_declared :: (fn(by_slot : &ArrayList(bool), params : &CallParams, ensures(out.len() == params.comptime_flags.len())) -> (out : ArrayList(bool)))({
+  bits := ArrayList(bool).with_capacity(params.comptime_flags.len());
+  (i : usize) = usize(0);
+  while(i < params.comptime_flags.len(), i = (i + usize(1)), {
+    bits.push(match(params.slot_of_declared(i), .Some(s) => by_slot.get(s).copied().unwrap_or(false), .None => false));
+  });
+  bits
+});
+/// `by_slot`, a callee's mutation mask by its slots, by the parameters the callee
+/// declares, as `D3PendingInout.param_index` counts them. No call writes a
+/// `comptime` parameter.
+_mask_by_declared :: (fn(by_slot : ParamMutationMask, params : &CallParams, ensures(mask.all == old(by_slot.all))) -> (mask : ParamMutationMask))({
+  if(params.holds_comptime, {
+    return(by_slot);
+  });
+  ParamMutationMask(all : by_slot.all, deep : _bits_by_declared(&by_slot.deep, params), shallow : _bits_by_declared(&by_slot.shallow, params), lends_mut : _bits_by_declared(&by_slot.lends_mut, params))
+});
 /// D3 (`plans/reference/PARALLELISM_RULES.md`): an `inout` binding rooted in an
 /// atomic object is a data race iff the callee may WRITE through that
 /// parameter. `self : &mut Self` is also Yo's plain by-reference receiver
@@ -1428,6 +1445,7 @@ d3_check_pending :: (
   if((pending.len() == usize(0)) || ctx.is_in_function_call_checking_phase, {
     return(.Ok(()));
   });
+  params := fn_params(callee_fid);
   (has_borrow : bool) = false;
   (hb : usize) = usize(0);
   while(hb < pending.len(), {
@@ -1443,7 +1461,7 @@ d3_check_pending :: (
   });
   (borrow_mask : Option(ParamMutationMask)) = Option(ParamMutationMask).None;
   if(has_borrow, {
-    borrow_mask = Option(ParamMutationMask).Some(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table));
+    borrow_mask = Option(ParamMutationMask).Some(_mask_by_declared(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table), &params));
   });
   // E0908 for a borrowed value passed to an `inout` parameter the callee may
   // write. Not trusted by file: std's `String` mutators are
@@ -1479,7 +1497,7 @@ d3_check_pending :: (
   if(!needs_mask, {
     return(.Ok(()));
   });
-  mask := match(borrow_mask, .Some(bm) => bm, .None => function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table));
+  mask := match(borrow_mask, .Some(bm) => bm, .None => _mask_by_declared(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table), &params));
   (i : usize) = usize(0);
   while(i < pending.len(), {
     match(

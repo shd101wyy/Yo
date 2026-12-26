@@ -22,7 +22,8 @@
 { Path } :: import("std/path");
 { exists, write_string } :: import("std/fs/file");
 { FetchOptions, fetch_with } :: import("std/http/client");
-{ HttpMethod } :: import("std/http/http");
+{ HttpMethod, HttpResponse } :: import("std/http/http");
+{ ProxyConfig } :: import("std/http/proxy");
 { env } :: import("std/env");
 { id : process_id } :: import("std/process");
 { DateTime } :: import("std/time/datetime");
@@ -423,6 +424,18 @@ clean_version_cache :: (
     .Ok(())
   })
 });
+/// Every HTTP request `yo` makes: `fetch_with` through the proxy the
+/// environment names for `url` (`ProxyConfig.from_env`), if any. A failure
+/// names `url`.
+_fetch :: (fn(url : &String, opts : FetchOptions, io : Io) -> Impl(Future(Result(HttpResponse, AnyError))))({
+  owned_url := url.clone();
+  owned_opts := opts.with_proxy(ProxyConfig.from_env());
+  io.async({ owned_url, owned_opts }(e : Io) => match(
+    e.await(fetch_with(owned_url.as_str(), &owned_opts, e)),
+    .Ok(resp) => .Ok(resp),
+    .Err(err) => .Err(dyn(Box.new(`${owned_url}: ${err.*.to_string()}`)))
+  ))
+});
 /// Download a URL to `dest_path` via std/http (D6 PR-3). Follows redirects.
 /// Returns the final HTTP status code as a 3-digit String (e.g. "200",
 /// "404") so the caller can map statuses to messages. Like the curl
@@ -444,7 +457,7 @@ _download_file :: (
     // Release bundles are tens of MiB; give them ample headroom over the
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
-    resp := try(e.await(fetch_with(owned_url.as_str(), &opts, e)));
+    resp := try(e.await(_fetch(&owned_url, opts, e)));
     try(e.await(write_string(Path.new(owned_dest_path.as_str()), resp.body.as_str(), e)));
     .Ok(`${resp.status}`)
   })
@@ -836,7 +849,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
     opts = opts.with_header("User-Agent", "yo");
     opts = opts.with_max_redirects(usize(0));
     opts = opts.with_timeout(Duration.from_secs(timeout_secs));
-    resp := try(e.await(fetch_with(probe.as_str(), &opts, e)));
+    resp := try(e.await(_fetch(&probe, opts, e)));
     location := match(resp.get_header("Location"), .Some(l) => l, .None => String.new());
     version := match(
       version_from_release_location(&location),

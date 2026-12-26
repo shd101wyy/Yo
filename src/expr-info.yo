@@ -31,7 +31,7 @@
 { current_dir } :: import("std/env");
 { TypeValue, TypeValueNode, no_types, t_refine_inner, t_slot_pointee } :: import("./types/definitions.yo");
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
-{ get_all_some_types, resolution_chain_end } :: import("./types/utils.yo");
+{ get_all_some_types, resolution_chain_end, is_type_variable } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
 { type_to_string } :: import("./types/string.yo");
 { EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
@@ -1914,6 +1914,20 @@ record_method_callee_type :: (fn(call_id : ExprId, ty : &TypeValue) -> unit)({
 lookup_method_callee_type :: (fn(call_id : ExprId) -> Option(TypeValue))(
   g_method_callee_types.with(m => m.get(&call_id).cloned())
 );
+/// The calls among those that name a type before the dot (`Arc.make_mut(&mut b)`,
+/// `ArrayList(T).push(&mut xs, v)`): what stands there is no argument.
+(g_type_qualified_calls : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+/// Record whether the call `call_id` names a type before the dot. A generic
+/// body's call is recorded at each evaluation.
+record_type_qualified_call :: (fn(call_id : ExprId, qualified : bool, ensures(is_type_qualified_call(call_id) == qualified)) -> unit)({
+  if(qualified, {
+    record_owned_expr_id(call_id);
+    _new := g_type_qualified_calls.with_mut(s => s.insert(call_id));
+  }, {
+    _was := g_type_qualified_calls.with_mut(s => s.remove(&call_id));
+  });
+});
+is_type_qualified_call :: (fn(call_id : ExprId) -> bool)(g_type_qualified_calls.with(s => s.contains(&call_id)));
 /// The DECLARED (generic) `Func` type of a call whose callee was specialized
 /// for it (`pick(rx, ry)` over `pick :: fn(generic(T : Type), a : T, b : T) ->
 /// T`), keyed by the call's expr id. The callee node carries the
@@ -3081,7 +3095,7 @@ struct_fully_concrete_instance :: (fn(ty : &TypeValue) -> bool)({
       (fci : usize) = usize(0);
       while(fci < fc_tas.len(), {
         ta := match(fc_tas.get(fci), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        if(is_some_type(&ta) || (get_all_some_types(&ta).len() > usize(0)), {
+        if(is_type_variable(&ta) || (get_all_some_types(&ta).len() > usize(0)), {
           return(false);
         });
         fci = (fci + usize(1));
@@ -3566,7 +3580,7 @@ export(
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
-export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
+export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
@@ -3903,6 +3917,7 @@ purge_expr_side_tables :: (fn(ids : &ArrayList(usize)) -> unit)({
 });
 _purge_expr_side_tables_at :: (fn(id : usize) -> unit)({
   _t := g_method_callee_types.with_mut(m => m.remove(&id));
+  _tq := g_type_qualified_calls.with_mut(s => s.remove(&id));
   _g := g_generic_callee_types.with_mut(m => m.remove(&id));
   _b := g_io_builtin_calls.with_mut(m => m.remove(&id));
   _v := g_method_callee_values.with_mut(m => m.remove(&id));
@@ -3960,7 +3975,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
 });
 /// Total entries across those tables (the B2 plateau test's probe).
 expr_side_table_entry_count :: (fn() -> usize)(
-  g_method_callee_types.with(_c_len_8) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
+  g_method_callee_types.with(_c_len_8) + g_type_qualified_calls.with(_c_len_15) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
 export(record_module_level_init_expr, get_module_level_init_exprs);
 /// The `global_asm(...)` texts of the program, in the order they were met, each

@@ -1,0 +1,148 @@
+//! Which proxy a request goes through (`./proxy.yo`): the proxy URL, the
+//! `no_proxy` list and the environment's variables. No network. The requests
+//! themselves are in `tests/http/proxy.test.yo`.
+pragma(Pragma.SkipWasm32Emscripten); // no network stack in WASM
+pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM
+pragma(Pragma.SkipWindows); // environment names ignore case there, so `http_proxy` is `HTTP_PROXY`
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ env } :: import("std/env");
+import("std/fmt");
+{ ProxyConfig, parse_proxy, no_proxy_covers } :: import("./proxy");
+/// `host:port authorization` of a proxy URL, or its error's text.
+_read :: (fn(value : &str) -> String)(
+  match(
+    parse_proxy("HTTPS_PROXY", value),
+    .Ok(p) => `${p.address()} ${p.authorization.clone().unwrap_or(`-`)}`,
+    .Err(e) => `${e}`
+  )
+);
+_expect :: (fn(got : String, want : &str) -> unit)({
+  assert(got == want.*, `expected ${want}, got ${got}`);
+});
+/// The proxy `config` names for a request, `direct`, or the error's text.
+_route :: (fn(config : &ProxyConfig, is_https : bool, host : &str, port : u16) -> String)(
+  match(
+    config._proxy_for(is_https, host, port),
+    .Ok(found) => match(found, .Some(p) => p.address(), .None => `direct`),
+    .Err(e) => `${e}`
+  )
+);
+_clear_env :: (fn() -> unit)({
+  for("http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY".split(" "), name => {
+    assert(env.remove_var(name), "remove a variable");
+  });
+});
+test("a proxy URL: the scheme and the port are optional", {
+  _expect(_read("http://proxy.example:8080"), "proxy.example:8080 -");
+  _expect(_read("proxy.example:8080"), "proxy.example:8080 -");
+  _expect(_read("  HTTP://10.0.0.1:3128/  "), "10.0.0.1:3128 -");
+  _expect(_read("http://proxy.example"), "proxy.example:1080 -");
+  _expect(_read("http://[::1]:3128"), "[::1]:3128 -");
+});
+test("a proxy URL's credentials become Basic, percent-decoded", {
+  // base64 of `alice:secret`, `alice:p@ss:word`, `alice:`, `a:b^c@d`.
+  _expect(_read("http://alice:secret@proxy.example:8080"), "proxy.example:8080 Basic YWxpY2U6c2VjcmV0");
+  _expect(_read("alice:p%40ss%3Aword@proxy.example:8080"), "proxy.example:8080 Basic YWxpY2U6cEBzczp3b3Jk");
+  _expect(_read("http://alice@proxy.example:8080"), "proxy.example:8080 Basic YWxpY2U6");
+  // Characters a URL does not admit, and a raw `@`: the last one ends them.
+  _expect(_read("http://a:b^c@d@proxy.example:8080"), "proxy.example:8080 Basic YTpiXmNAZA==");
+});
+test("an unusable proxy URL is an error that names the setting and not the value", {
+  _expect(_read("socks://alice:secret@127.0.0.1:1080"), "Invalid proxy: HTTPS_PROXY names a proxy with the scheme socks://, and only http:// proxies are supported");
+  _expect(_read("SOCKS5h://127.0.0.1:1080"), "Invalid proxy: HTTPS_PROXY names a proxy with the scheme socks5h://, and only http:// proxies are supported");
+  _expect(_read("https://proxy.example"), "Invalid proxy: HTTPS_PROXY names a proxy with the scheme https://, and only http:// proxies are supported");
+  unreadable := "Invalid proxy: HTTPS_PROXY is not a proxy URL of the form http://[user:password@]host[:port]";
+  _expect(_read("http://"), unreadable);
+  _expect(_read("http://alice:secret@"), unreadable);
+  _expect(_read("http://proxy.example:secret"), unreadable);
+  _expect(_read("http://alice:secret@proxy.example:99999"), unreadable);
+  _expect(_read("alice:secret://x@proxy.example:1"), unreadable);
+});
+test("no_proxy: hosts and domains", {
+  assert(no_proxy_covers("example.com", "example.com", u16(443)), "the host itself");
+  assert(no_proxy_covers("example.com", "api.example.com", u16(443)), "a name under it");
+  assert(no_proxy_covers(".example.com", "api.example.com", u16(443)), "with a leading dot");
+  assert(no_proxy_covers(".example.com", "example.com", u16(443)), "a leading dot covers the domain itself");
+  assert(no_proxy_covers("Example.COM", "API.example.com", u16(443)), "case does not matter");
+  assert(no_proxy_covers("example.com", "example.com.", u16(443)), "a rooted name");
+  assert(!no_proxy_covers("example.com", "badexample.com", u16(443)), "a suffix that is not a domain");
+  assert(!no_proxy_covers("api.example.com", "example.com", u16(443)), "not the parent");
+  assert(!no_proxy_covers("example.com", "example.com.evil.net", u16(443)), "not a prefix");
+});
+test("no_proxy: the list, its ports and `*`", {
+  assert(no_proxy_covers("localhost, 10.0.0.1 ,example.com", "example.com", u16(80)), "spaces around an entry");
+  assert(!no_proxy_covers("", "example.com", u16(80)), "an empty list");
+  assert(!no_proxy_covers(" , ,.", "example.com", u16(80)), "empty entries");
+  assert(no_proxy_covers("*", "example.com", u16(80)), "every host");
+  assert(no_proxy_covers("localhost,*", "::1", u16(80)), "`*` in a list");
+  assert(no_proxy_covers("example.com:8080", "api.example.com", u16(8080)), "the port named");
+  assert(!no_proxy_covers("example.com:8080", "example.com", u16(443)), "another port");
+  assert(!no_proxy_covers("example.com:http", "example.com", u16(80)), "a port that is no number");
+});
+test("no_proxy: addresses are compared as addresses", {
+  assert(no_proxy_covers("127.0.0.1", "127.0.0.1", u16(80)), "IPv4");
+  assert(!no_proxy_covers("0.0.1", "127.0.0.1", u16(80)), "an address is not a domain");
+  assert(!no_proxy_covers(".1", "127.0.0.1", u16(80)), "nor its last number");
+  assert(no_proxy_covers("127.0.0.1:8080", "127.0.0.1", u16(8080)), "IPv4 and a port");
+  assert(!no_proxy_covers("127.0.0.1:8080", "127.0.0.1", u16(80)), "IPv4 and another port");
+  assert(no_proxy_covers("::1", "[::1]", u16(80)), "IPv6, bracketed in the URL");
+  assert(no_proxy_covers("0:0:0:0:0:0:0:1", "::1", u16(80)), "IPv6, another spelling");
+  assert(no_proxy_covers("[::1]", "::1", u16(80)), "IPv6, bracketed in the list");
+  assert(no_proxy_covers("[::1]:8080", "[::1]", u16(8080)), "IPv6 and a port");
+  assert(!no_proxy_covers("[::1]:8080", "[::1]", u16(80)), "IPv6 and another port");
+});
+test("ProxyConfig.new: one proxy for both schemes, checked at once", {
+  config := ProxyConfig.new("127.0.0.1:3128").expect("a usable proxy").with_no_proxy("internal");
+  _expect(_route(&config, true, "example.com", u16(443)), "127.0.0.1:3128");
+  _expect(_route(&config, false, "example.com", u16(80)), "127.0.0.1:3128");
+  _expect(_route(&config, true, "git.internal", u16(443)), "direct");
+  match(ProxyConfig.new("socks5://127.0.0.1:1"), .Ok(_) => assert(false, "a SOCKS proxy was accepted"), .Err(e) => _expect(`${e}`, "Invalid proxy: the proxy URL names a proxy with the scheme socks5://, and only http:// proxies are supported"));
+});
+test("from_env: each scheme reads its own variable, lower case first", {
+  _clear_env();
+  none := ProxyConfig.from_env();
+  _expect(_route(&none, true, "example.com", u16(443)), "direct");
+  _expect(_route(&none, false, "example.com", u16(80)), "direct");
+  assert(env.set_var("HTTPS_PROXY", "http://upper:1"), "set");
+  upper := ProxyConfig.from_env();
+  _expect(_route(&upper, true, "example.com", u16(443)), "upper:1");
+  _expect(_route(&upper, false, "example.com", u16(80)), "direct");
+  assert(env.set_var("https_proxy", "http://lower:2"), "set");
+  _expect(_route(ProxyConfig.from_env(), true, "example.com", u16(443)), "lower:2");
+  // The config is what the environment held when it was read.
+  _expect(_route(&upper, true, "example.com", u16(443)), "upper:1");
+  assert(env.set_var("HTTP_PROXY", "http://cgi:3"), "set");
+  _expect(_route(ProxyConfig.from_env(), false, "example.com", u16(80)), "direct");
+  assert(env.set_var("http_proxy", "http://plain:4"), "set");
+  _expect(_route(ProxyConfig.from_env(), false, "example.com", u16(80)), "plain:4");
+});
+test("from_env: all_proxy is the fallback, and an empty value is no proxy", {
+  _clear_env();
+  assert(env.set_var("ALL_PROXY", "http://upper:1"), "set");
+  _expect(_route(ProxyConfig.from_env(), true, "example.com", u16(443)), "upper:1");
+  assert(env.set_var("all_proxy", "http://lower:2"), "set");
+  config := ProxyConfig.from_env();
+  _expect(_route(&config, true, "example.com", u16(443)), "lower:2");
+  _expect(_route(&config, false, "example.com", u16(80)), "lower:2");
+  assert(env.set_var("HTTPS_PROXY", "http://own:3"), "set");
+  _expect(_route(ProxyConfig.from_env(), true, "example.com", u16(443)), "own:3");
+  assert(env.set_var("https_proxy", ""), "set");
+  off := ProxyConfig.from_env();
+  _expect(_route(&off, true, "example.com", u16(443)), "direct");
+  _expect(_route(&off, false, "example.com", u16(80)), "lower:2");
+});
+test("from_env: an unusable proxy fails only the request that needs it", {
+  _clear_env();
+  assert(env.set_var("HTTPS_PROXY", "http://127.0.0.1:3128"), "set");
+  assert(env.set_var("ALL_PROXY", "socks://127.0.0.1:3128"), "set");
+  assert(env.set_var("NO_PROXY", "localhost,127.0.0.1,::1"), "set");
+  config := ProxyConfig.from_env();
+  _expect(_route(&config, true, "example.com", u16(443)), "127.0.0.1:3128");
+  _expect(_route(&config, false, "example.com", u16(80)), "Invalid proxy: ALL_PROXY names a proxy with the scheme socks://, and only http:// proxies are supported");
+  _expect(_route(&config, false, "localhost", u16(80)), "direct");
+  _expect(_route(&config, false, "[::1]", u16(80)), "direct");
+  // An empty `no_proxy` wins over the upper case too.
+  assert(env.set_var("no_proxy", ""), "set");
+  _expect(_route(ProxyConfig.from_env(), true, "127.0.0.1", u16(443)), "127.0.0.1:3128");
+});
