@@ -1578,10 +1578,12 @@ _call_function :: (
     .None => ()
   );
   mut(lends) := _no_lends();
-  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  f := try(_enter_function(lx, node, value, &declared, &sig.ty, name));
+  lowered := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  at_call := _at_futures(lx, &run_time, sig, &lowered);
+  operands := _futures_moved(lowered, &at_call.slots);
+  f := try(_enter_function(lx, node, value, &declared, &at_call.ty, name));
   try(_fill_slots(lx, args, &operands, f));
-  _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
+  _emit_call(lx, node, Callee.Direct(f : f), &operands, &at_call.result, &lends, want)
 });
 /// The call `node`, `recur(...)`, of the function whose body is lowered.
 /// `recorded` is the type the evaluator recorded for the call. A closure's
@@ -1614,9 +1616,11 @@ _call_self :: (
   flags := _flags_at(&def, &def_ty);
   own_ty := match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty));
   at_call := _runtime_sig(&own_ty, &_flags_at(&def, &own_ty));
-  sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
+  declared_sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
   mut(lends) := _no_lends();
-  operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
+  lowered := try(_lower_args(lx, args, &declared_sig.slots, &mut lends));
+  sig := _at_futures(lx, &at_call, declared_sig, &lowered);
+  operands := _futures_moved(lowered, &sig.slots);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &def_ty, &flags, instance != def));
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
@@ -1736,6 +1740,23 @@ extern_ref :: (
 _takes_io_second :: (fn(symbol : &String, ensures(!takes || symbol.starts_with("__yo_io_"))) -> (takes : bool))(
   (symbol.* == "__yo_io_await") || (symbol.* == "__yo_io_spawn") || (symbol.* == "__yo_io_spawn_scoped")
 );
+/// Whether the futures `a` and `b` hide one capture record, whatever each says
+/// of its fields.
+_same_record :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || (_is_resolved_impl(a) && _is_resolved_impl(b)))) -> (same : bool))(
+  match(
+    _hidden_type(a),
+    .Some(.Some(Rc(.Struct({ id : x })))) => match(_hidden_type(b), .Some(.Some(Rc(.Struct({ id : y })))) => ((x.len() > usize(0)) && (x == y)), _ => false),
+    _ => false
+  )
+);
+/// `sig` over the parameter slots `slots`.
+_with_slots :: (fn(sig : &_Sig, slots : ArrayList(TypeValue), ensures((r.slots.len() == old(slots.len())) || !is_function_type(&sig.ty))) -> (r : _Sig))(
+  match(
+    &sig.ty,
+    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => _Sig(ty : Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots.clone()), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))), slots : slots, result : Rc.clone(sig.result)),
+    _ => sig.clone()
+  )
+);
 /// `sig` with the type of the operand at each slot the declaration leaves open
 /// (`fut : Impl(Future(T))`). The evaluator's type of the argument is another
 /// one where a future borrows what it captures: its record holds addresses
@@ -1757,14 +1778,34 @@ _at_operands :: (
       );
     });
   });
-  match(
-    &sig.ty,
-    Rc(.Func(foralls, _, implicits, wheres, result, meta, variadic)) => _Sig(ty : Rc.new(TypeValueNode.Func(Rc.clone(foralls), shared_list(slots.clone()), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))), slots : slots, result : Rc.clone(sig.result)),
-    _ => sig.clone()
-  )
+  _with_slots(&sig, slots)
 });
-/// `operands` with every future among them moved: a call of the run time that
-/// takes a future ends it, whatever its type says about copies.
+/// `sig` with the type of the operand at each slot of a program's function
+/// that takes a future by value, where the two differ in what the evaluator
+/// says of one capture record (`_at_operands`): the slot is open, or it hides
+/// the record the operand does. Any other difference is the validator's to
+/// refuse.
+_at_futures :: (
+  fn(lx : &Lower, declared : &TypeValue, sig : _Sig, operands : &ArrayList(Operand), ensures(r.slots.len() == old(sig.slots.len()))) -> (r : _Sig)
+)({
+  written := sig_params(declared);
+  mut(slots) := sig.slots.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < slots.len()) && (i < written.len()) && (i < operands.len()), i = (i + usize(1)), {
+    if(!t_slot_is_borrow(&slots(i)) && _hidden_type(&slots(i)).is_some() && type_implements_future(&slots(i)), {
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(t) => if((!type_has_no_open_some(&written(i)) && _is_resolved_impl(&t)) || _same_record(&slots(i), &t), {
+          slots(i) = t;
+        }),
+        .Err(_) => ()
+      );
+    });
+  });
+  _with_slots(&sig, slots)
+});
+/// `operands` with every future among them moved: a call that takes a future
+/// ends it, whatever its record's type says about copies.
 _futures_moved :: (
   fn(operands : ArrayList(Operand), slots : &ArrayList(TypeValue), ensures(moved.len() == old(operands.len()))) -> (moved : ArrayList(Operand))
 )({
