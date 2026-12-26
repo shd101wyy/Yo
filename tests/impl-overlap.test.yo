@@ -79,6 +79,24 @@ test("the receivers differ in a value argument", {
   comptime_expect_error(_N(u8, usize(2))(a : [u8(0), u8(0)]).un(), "No method \"un\"");
   comptime_expect_error(impl(generic(T : Type, K : usize), _N(T, K), _Un(un : (fn(self : &Self) -> i32)(i32(9)))), "is already implemented for type");
 });
+// No field of `_Ph` mentions `K`.
+_Ph :: (fn(comptime(T) : Type, comptime(K) : usize) -> comptime(Type))(struct(a : T));
+impl(generic(T : Type), _Ph(T, usize(3)), _Un(un : (fn(self : &Self) -> i32)(i32(3))));
+impl(generic(T : Type), _Ph(T, usize(4)), _Un(un : (fn(self : &Self) -> i32)(i32(4))));
+_Two :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+impl(generic(T : Type), _Two(_Ph(T, usize(3))), _Un(un : (fn(self : &Self) -> i32)(i32(33))));
+impl(generic(T : Type), _Two(_Ph(T, usize(4))), _Un(un : (fn(self : &Self) -> i32)(i32(44))));
+test("the receivers differ in a value argument that no field uses", {
+  a := _Ph(u8, usize(3))(a : u8(0));
+  b := _Ph(u8, usize(4))(a : u8(0));
+  assert((a.un() == i32(3)) && (b.un() == i32(4)), "each value has its own impl");
+  c := _Two(_Ph(u8, usize(3)))(a : a);
+  d := _Two(_Ph(u8, usize(4)))(a : b);
+  assert((c.un() == i32(33)) && (d.un() == i32(44)), "one level down too");
+  comptime_expect_error(_Ph(u8, usize(5))(a : u8(0)).un(), "No method \"un\"");
+  comptime_expect_error(_Two(_Ph(u8, usize(5)))(a : _Ph(u8, usize(5))(a : u8(0))).un(), "No method \"un\"");
+  comptime_expect_error(impl(generic(T : Type, K : usize), _Ph(T, K), _Un(un : (fn(self : &Self) -> i32)(i32(9)))), "is already implemented for type");
+});
 // --- Bounds --------------------------------------------------------------------
 _B1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
 _Bl :: trait(bl : (fn(self : &Self) -> i32));

@@ -26,8 +26,6 @@ This printed 1. `G(i32, usize(4))` has no `impl` of `Un`.
 
 ## Fix
 
-A receiver written with a value argument covers a type only when the fields of the two agree too (`header_values_exclude`, `src/evaluator/values/impl-header.yo`). The call above is E0610 now.
+A receiver written with a value argument covers a type only when the two instances were made with the same values, at any depth of the receiver (`header_values_exclude`, `src/evaluator/values/impl-header.yo`). The values are the ones that the constructor's instance records (`nominal_value_args`, from [the fix of two instances over different values](2026-12-26-two-instances-over-different-values-are-one-type-argument.md)), so one that no field uses is compared too. The call above is E0610 now.
 
-A value argument that no field uses is recorded nowhere in the type and is still not compared (`issues/2026-12-26-a-bound-does-not-compare-a-trait-argument-that-is-a-type-with-a-value-parameter.md` has the same root).
-
-Test: `tests/impl-overlap.test.yo`, "the receivers differ in a value argument".
+Test: `tests/impl-overlap.test.yo`, "the receivers differ in a value argument" and "the receivers differ in a value argument that no field uses".
