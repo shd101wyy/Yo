@@ -585,12 +585,20 @@ _lower_target :: (
   .Ok(place)
 });
 /// Whether something drops the old value `name` of the assignment `node`
-/// when nothing uses it: the assignment itself (the recorded drop), or a
+/// when nothing uses it: the assignment itself (the recorded drop, or for a
+/// loop's step its own list, whose drop marks the name consumed), or a
 /// block's list. `consume(p = v)` marks it consumed and nothing drops it,
 /// since `p` held no value: the assignment only stores.
 _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
   if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
     return(.Ok(true));
+  });
+  own := match(lx.info_opt(node), .Some(info) => info.deferred_drop_expressions().unwrap_or(ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(drop_target(lx, &own(i)), .Some(v) => (v.*.name == name.*), .None => false), {
+      return(.Ok(true));
+    });
   });
   v := try(_variable_named(lx, node, name));
   .Ok(v.*.consumed_at_token().is_none())
@@ -598,6 +606,17 @@ _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(ma
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
+/// Whether `value` copies what a reference leads to.
+_reads_through :: (fn(lx : &Lower, value : Operand, ensures(!through || match(value, .Copy(_) => true, _ => false))) -> (through : bool))({
+  place := match(value, .Copy(p) => lx.b.body.places(usize(p)), _ => return(false));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    if(match(lx.b.body.steps(usize(place.first_step + i)), .DerefRef(_) => true, _ => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// `p = e` (see the module's head for the order).
 ///
 /// An assignment the evaluator gives no old value (its node has no
@@ -633,9 +652,18 @@ _lower_assignment :: (
   });
   ty := try(_type_of_place(lx, place, target));
   rhs_ty := try(lx.type_of(rhs));
-  started := try(lx.start_future(value, &rhs_ty, &ty, node));
   has_value := (!is_unit_type(&ty) && !is_unit_type(&info.ty()));
   used := (has_value && (want != Want.Effect));
+  // A value read through a reference is read before the old value is taken:
+  // the reference may be to the place itself (`p := (c.n = c.bump().*)`).
+  read := if(used && old_name.is_some() && _reads_through(lx, value), {
+    t := lx.temp(&rhs_ty, &ast_expr_token(rhs));
+    out := lx.b.place_of(t);
+    at := lx.node_prov(rhs);
+    _s := lx.assign(out, Rvalue.Use(operand : value), at);
+    Operand.Copy(place : out)
+  }, value);
+  started := try(lx.start_future(read, &rhs_ty, &ty, node));
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
   match(
     &old_name,
