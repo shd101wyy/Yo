@@ -1,0 +1,23 @@
+// expect: E0911
+// A loan through an `Rc` over an await in the same body (rule 4). The task writes a cell of its
+// own, so the program is refused for its form: the statement is one that other tasks may run in.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+P :: struct(s : String);
+derive(P, Clone);
+task :: (fn(c : Rc(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ c }(_e : Io) => {
+    mut(m) := c;
+    p := Rc.make_mut(&mut m);
+    p.s = String.from("second value in a cell of its own");
+  })
+);
+drive :: (fn(c : Rc(P), io : Io) -> unit)(io.await(task(c, io)));
+main :: (fn(io : Io) -> unit)({
+  c := Rc.new(P(s : String.from("first value of the shared string")));
+  r := &c.*.s;
+  io.await(task(Rc.clone(&c), io));
+  println(r);
+});
+export(main);

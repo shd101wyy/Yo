@@ -36,8 +36,9 @@
 { println } :: import("std/fmt");
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../src/expr.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ t_array, t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible, mark_fnmut_capture_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -47,10 +48,13 @@
   TypeArg,
   FnRef,
   AggregateKind,
+  DataId,
+  DataKind,
   Phase,
   LocalKind,
   Label,
   Step,
+  OwnKind,
   Operand,
   Callee,
   ClosureTrait,
@@ -76,7 +80,21 @@
   prov,
   prov_synth,
   Access,
-  stmt_accesses
+  stmt_accesses,
+  HeaderList,
+  Linkage,
+  CObject,
+  c_object_of,
+  other_tasks_may_run,
+  judged_by_slot,
+  AsmDirection,
+  AsmWhere,
+  AsmOperand,
+  AsmPiece,
+  AsmClobber,
+  AsmOptions,
+  asm_pieces,
+  asm_of
 }
 :: import("../../src/yir/body.yo");
 { stmt_text, dump_body, function_id, clause_name, check_ids, body_hash } :: import("../../src/yir/dump.yo");
@@ -649,6 +667,212 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
 });
+/// A body that only returns and has two statics: the bytes of `"a\"b"`, and
+/// a `Pair(n : usize, s : &str)` whose second field is the address of the
+/// first static. `how` 0: right;
+/// 1: no static has a value; 2: a part is no earlier row; 3: the address is
+/// of a static the body does not have; 4: the bytes have the type `usize`;
+/// 5: the pair has one part; 6: the pair's static holds the bytes; 7: the
+/// static holds a row the body does not have.
+_known :: (fn(how : usize) -> Body)({
+  text_ty := t_reference(&t_str(), false);
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(Rc.clone(&text_ty));
+  pair := _struct("yir_v_pair", "Pair", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("known"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  bytes_static := b.add_static(String.from("s_text"), &text_ty, String.from("\"a\\\"b\""));
+  pair_static := b.add_static(String.from("s_pair"), &t_reference(&pair, false), String.from("Pair(n: 7, s: \"a\\\"b\")"));
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  if(how == usize(1), {
+    return(b.finish());
+  });
+  bytes_ty := cond((how == usize(4)) => t_usize(), true => t_str());
+  bytes := b.add_data(&bytes_ty, DataKind.Bytes(bytes : String.from("a\"b")));
+  seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
+  address := b.add_data(&text_ty, DataKind.Address(s : cond((how == usize(3)) => u32(9), true => bytes_static), path : ArrayList(u32).new()));
+  mut(items) := ArrayList(u32).new();
+  items.push(seven);
+  if(how != usize(5), {
+    items.push(cond((how == usize(2)) => u32(3), true => address));
+  });
+  parts := b.data_list(&items);
+  whole := b.add_data(&pair, DataKind.Parts(kind : AggregateKind.Struct, parts : parts));
+  b.set_static_value(bytes_static, bytes);
+  b.set_static_value(pair_static, cond((how == usize(6)) => bytes, true => whole));
+  mut(body) := b.finish();
+  if(how == usize(7), {
+    body.statics(usize(0)).value = .Some(u32(99));
+  });
+  body
+});
+test("yir validator: what a static holds is data in the body: bytes, scalars, parts and addresses, each fitting its type, printed by the dump", {
+  body := _known(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose statics hold their values is refused");
+  text := dump_body(&body);
+  assert(text.contains("  data d0  str  bytes \"a\\\"b\"\n"), "the dump does not print the bytes escaped");
+  assert(text.contains("  data d1  usize  scalar 7\n"), "the dump does not print the scalar");
+  assert(text.contains("  address s_text\n") && text.contains("  struct(d1, d2)\n"), "the dump does not print the address and the parts");
+  assert(text.contains("  static s_text  d0\n") && text.contains("  static s_pair  d3\n"), "the dump does not print what each static holds");
+  bare := _known(usize(1));
+  assert((validate(&bare, Phase.Built).len() == usize(0)) && !dump_body(&bare).contains("  data d"), "a body whose statics have no value yet is refused");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(7), how = (how + usize(1)), {
+    refused := validate(&_known(how), Phase.Built);
+    _print(&refused);
+    structural := ((how == usize(2)) || (how == usize(3)) || (how == usize(7)));
+    assert((refused.len() > usize(0)) && cond(structural => _only(&refused, "V1"), true => _only(&refused, "V4")), `a body whose known value is wrong in way ${how} is not refused under its rule`);
+  });
+});
+/// A body that only returns and has three constants: a `Pair(n : usize, s :
+/// usize)`, a number and a `()`. `how` 0: the pair has its data and the body
+/// says that its constants are valued; 1: no data, and the body does not say
+/// it; 2: no data, and it does; 3: the number has data; 4: the pair's data is
+/// a row the body does not have; 5: the pair's data is a number's.
+_valued :: (fn(how : usize) -> Body)({
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_usize());
+  pair := _struct("yir_v_numbers", "Numbers", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("valued"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  whole := b.add_const(usize(30), &pair, String.from("Numbers(a: 7, b: 7)"));
+  number := b.add_const(usize(31), &t_usize(), String.from("7"));
+  b.add_const(usize(32), &t_unit(), String.from("()"));
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  if(how != usize(1), {
+    b.value_consts();
+  });
+  if((how == usize(1)) || (how == usize(2)), {
+    return(b.finish());
+  });
+  seven := b.add_data(&t_usize(), DataKind.Scalar(text : String.from("7")));
+  mut(items) := ArrayList(u32).new();
+  items.push(seven);
+  items.push(seven);
+  parts := b.data_list(&items);
+  both := b.add_data(&pair, DataKind.Parts(kind : AggregateKind.Struct, parts : parts));
+  b.set_const_value(whole, cond((how == usize(5)) => seven, true => both));
+  if(how == usize(3), {
+    b.set_const_value(number, seven);
+  });
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.consts(usize(whole)).value = .Some(u32(99));
+  });
+  body
+});
+test("yir validator: a constant that is no scalar is data in the body, of its own type, once the body says its constants are valued", {
+  body := _valued(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose pair constant has its data is refused");
+  assert(dump_body(&body).contains("  constant Numbers(a: 7, b: 7)  d1\n"), "the dump does not print what the constant is");
+  assert(validate(&_valued(usize(1)), Phase.Built).len() == usize(0), "a constant with no data is refused in a body that does not say its constants are valued");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(5), how = (how + usize(1)), {
+    refused := validate(&_valued(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, if(how == usize(5), "V4", "V1")), `a body whose constant is wrong in way ${how} is not refused under its rule`);
+  });
+  // `_asm` has two strings, the template of its statement and one more: the
+  // template's row has it in pieces, so only the other needs data.
+  mut(block) := _asm(usize(0));
+  block.consts_valued = true;
+  templated := validate(&block, Phase.Built);
+  _print(&templated);
+  assert((templated.len() == usize(1)) && _only(&templated, "V1"), "the template of an asm statement is asked for data, or the string beside it is not");
+});
+/// A body with the static `P`, a `Pair(n : usize, xs : Array(usize, 2))`, and a
+/// static that holds the address of `P.xs(1)`. `how` 0: right; 1: the path
+/// leads to an element the array does not have; 2: it stops at the array;
+/// 3: `P` has a second row, at another type.
+_parted :: (fn(how : usize) -> Body)({
+  number := t_reference(&t_usize(), false);
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(t_array(&t_usize(), usize(2)));
+  pair := _struct("yir_v_parted", "Parted", fields, false);
+  mut(b) := BodyBuilder.new(_key(), String.from("parted"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  whole := b.add_static(String.from("P"), &t_reference(&pair, false), String.from("P"));
+  assert(b.add_static(String.from("P"), &t_reference(&pair, false), String.from("P")) == whole, "an object named twice has two rows");
+  holder := b.add_static(String.from("Q"), &t_reference(&number, false), String.from("Q"));
+  if(how == usize(3), {
+    _second := b.add_static(String.from("P"), &number, String.from("P"));
+  });
+  mut(path) := ArrayList(u32).new();
+  path.push(u32(1));
+  if(how != usize(2), path.push(cond((how == usize(1)) => u32(2), true => u32(1))));
+  address := b.add_data(&number, DataKind.Address(s : whole, path : path));
+  b.set_static_value(holder, address);
+  b.push(Stmt.Return, prov(usize(10), &_tok(u32(2), u32(1))));
+  b.finish()
+});
+test("yir validator: a static object has one row, and the address of a part of it is its row and a path", {
+  right := _parted(usize(0));
+  found := validate(&right, Phase.Built);
+  _print(&found);
+  assert(found.is_empty(), "the address of an element of a constant is refused");
+  assert(dump_body(&right).contains("  address P.1.1\n"), "the dump does not print the path");
+  assert(_only(&validate(&_parted(usize(1)), Phase.Built), "V4"), "a path to an element that is not there is accepted");
+  assert(_only(&validate(&_parted(usize(2)), Phase.Built), "V4"), "a path to a part of another type is accepted");
+  assert(_only(&validate(&_parted(usize(3)), Phase.Built), "V1"), "one object with two rows is accepted");
+});
+/// `g` holds a capture record and `n` a number. `how` 0: `g` is a literal
+/// judged by its slot; 1: no local is; 2: `n` is said to be one; 3: `g` is
+/// said twice; 4: the row names a local the body does not have.
+_slotted :: (fn(how : usize) -> Body)({
+  mut(record_fields) := ArrayList(TypeValue).new();
+  record_fields.push(t_usize());
+  record := _struct("yir_v_record", "Record", record_fields, false);
+  generated := _struct("yir_v_gen", "Gen", ArrayList(TypeValue).new(), false);
+  note_gen_struct(&String.from("yir_v_gen"));
+  mut(b) := BodyBuilder.new(_key(), String.from("slotted"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  g := b.add_local(LocalKind.Named, &generated, .Some(String.from("g")), &_tok(u32(2), u32(3)));
+  n := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("n")), &_tok(u32(3), u32(3)));
+  g_place := b.place_of(g);
+  n_place := b.place_of(n);
+  captured := b.operand_list(&_operands(Operand.Const(id : one), .None));
+  b.assign(g_place, Rvalue.Aggregate(kind : AggregateKind.Captures, ty : Rc.clone(record), operands : captured), prov(usize(40), &_tok(u32(2), u32(3))));
+  b.assign(n_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(41), &_tok(u32(3), u32(3))));
+  cond(
+    (how == usize(0)) => b.judge_by_slot(g),
+    (how == usize(2)) => b.judge_by_slot(n),
+    (how == usize(3)) => {
+      b.judge_by_slot(g);
+      b.judge_by_slot(g);
+    },
+    (how == usize(4)) => b.judge_by_slot(g),
+    true => ()
+  );
+  b.push(Stmt.StorageDead(local : n), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.StorageDead(local : g), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
+  mut(body) := b.finish();
+  if(how == usize(4), {
+    body.slot_literals(usize(0)) = u32(99);
+  });
+  body
+});
+test("yir validator: a literal that is judged by its slot is named in the body: the row is a local a captures record fills, once, and the dump prints it", {
+  body := _slotted(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that names a literal judged by its slot is refused");
+  assert(dump_body(&body).contains("  slot literal _1\n"), "the dump does not print the literal that is judged by its slot");
+  assert(judged_by_slot(&body, u32(1)) && !judged_by_slot(&body, u32(2)), "the table is read as another local's");
+  plain := _slotted(usize(1));
+  assert(validate(&plain, Phase.Built).len() == usize(0), "a body with no such literal is refused");
+  assert(!dump_body(&plain).contains("slot literal") && !judged_by_slot(&plain, u32(1)), "a body with no such literal prints one");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(4), how = (how + usize(1)), {
+    refused := validate(&_slotted(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose slot literal is wrong in way ${how} is not refused under V1`);
+  });
+});
 /// `_0 = call closure(FnOnce, recv)(copy n)` with the slot `FnOnce(n :
 /// usize) -> usize`. `written` 0: the definition writes the same slot; 1: it
 /// writes `FnOnce(n : other) -> usize`; 2: `FnOnce(n : usize, m : usize) ->
@@ -713,7 +937,8 @@ _takes :: (fn(what : Taken, moved : bool) -> Body)({
       b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : n_place)), prov(usize(11), &_tok(u32(3), u32(3))));
     },
     .Await => {
-      b.push(Stmt.Suspend(kind : SuspendKind.Await, state : Option(u32).None, value : Option(Operand).Some(taken), dest : .Some(result_place)), prov(usize(10), &_tok(u32(2), u32(3))));
+      under := b.add_const(usize(31), &t_usize(), String.from("1"));
+      b.push(Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : under)), state : Option(u32).None, value : Option(Operand).Some(taken), dest : .Some(result_place)), prov(usize(10), &_tok(u32(2), u32(3))));
     }
   );
   b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
@@ -855,6 +1080,10 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V7", "a call through FnOnce that copies its receiver", _takes(Taken.Once, false));
   _case(&mut cases, "V7", "the start of a future that copies the future's value", _takes(Taken.Start, false));
   _case(&mut cases, "V7", "an await that copies the future it polls", _takes(Taken.Await, false));
+  // V1 again: the `io` of an await.
+  mut(no_io) := _takes(Taken.Await, true);
+  no_io.stmts(usize(0)) = Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : u32(99))), state : Option(u32).None, value : Option(Operand).Some(Operand.Const(id : u32(0))), dest : .None);
+  _case(&mut cases, "V1", "an await whose io names no constant", no_io);
   // V8: dropped once (a report).
   _case(&mut cases, "V8", "a payload with drop glue that is not dropped", _walk(Break.Leak));
   _case(&mut cases, "V8", "an enum parameter whose variant nothing states", _keep());
@@ -1094,6 +1323,78 @@ test("yir validator: a closure call carries its slot as the definition writes it
   _print(&refused);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a closure call whose definition writes another number of parameters is not refused under V4");
 });
+/// `fn(n : first) -> usize`, with a second parameter `m : usize` when `two`.
+_fn_of :: (fn(first : &TypeValue, two : bool) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("n"));
+  mut(slots) := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(first));
+  if(two, {
+    labels.push(String.from("m"));
+    slots.push(t_usize());
+  });
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(slots),
+      no_types(),
+      no_types(),
+      t_usize(),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
+/// `through :: (fn(f : (fn(n : usize) -> usize), n : usize) -> usize)`, whose
+/// one statement is `_0 = call indirect(copy _1)(copy _2)`. `written` 0: the
+/// definition writes the type the value has; 1: it writes
+/// `fn(n : bool) -> usize`, as a generic body's `f : (fn(n : T) -> usize)`
+/// does at an instance; 2: it writes two parameters.
+_through :: (fn(written : usize) -> Body)({
+  own := _fn_of(&t_usize(), false);
+  def_sig := cond(
+    (written == usize(1)) => _fn_of(&t_bool(), false),
+    (written == usize(2)) => _fn_of(&t_usize(), true),
+    true => Rc.clone(&own)
+  );
+  mut(b) := BodyBuilder.new(_key(), String.from("through"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(30)));
+  f := b.add_local(LocalKind.Param, &own, .Some(String.from("f")), &_tok(u32(1), u32(11)));
+  n := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("n")), &_tok(u32(1), u32(20)));
+  f_place := b.place_of(f);
+  n_place := b.place_of(n);
+  result_place := b.place_of(u32(0));
+  args := b.operand_list(&_operands(Operand.Copy(place : n_place), .None));
+  b.assign(result_place, Rvalue.Call(callee : Callee.Indirect(target : Operand.Copy(place : f_place), def_sig : def_sig), args : args), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: a call through a function value carries its type as the definition writes it: V4 wants one number of parameters, and the dump prints the written type when it is another", {
+  same := _through(usize(0));
+  found_same := validate(&same, Phase.Built);
+  _print(&found_same);
+  assert(found_same.len() == usize(0), "an indirect call whose two types are one is refused");
+  assert(dump_body(&same).contains("call indirect(copy _1)("), "the dump prints a written type that is the value's own");
+  written := _through(usize(1));
+  found := validate(&written, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "an indirect call whose definition writes another type is refused");
+  assert(dump_body(&written).contains("call indirect(copy _1, written "), "the dump does not print the type the definition writes");
+  refused := validate(&_through(usize(2)), Phase.Built);
+  _print(&refused);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "an indirect call whose definition writes another number of parameters is not refused under V4");
+});
 /// `lends :: (fn(a : &usize) -> unit)`, whose one statement copies `a` into
 /// a temporary of type `&refine(usize, p)`, as the argument of a refined
 /// parameter is passed. With `other` the temporary is `&refine(bool, p)`.
@@ -1115,6 +1416,62 @@ test("yir validator: under V4 a reference to a refinement is the reference to wh
   assert(found.len() == usize(0), "a `&usize` stored where a `&refine(usize, p)` is expected is refused");
   refused := validate(&_refined(true), Phase.Built);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a `&usize` stored where a `&refine(bool, p)` is expected is not refused under V4");
+});
+/// `take :: (fn(a : from) -> unit)`: a temporary of type `to` gets a copy of
+/// `a`, or of what `steps` reach from it.
+_copies :: (fn(from : &TypeValue, steps : &ArrayList(Step), to : &TypeValue) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("take"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(30)));
+  a := b.add_local(LocalKind.Param, from, .Some(String.from("a")), &_tok(u32(1), u32(11)));
+  r := b.add_local(LocalKind.Temp, to, .None, &_tok(u32(2), u32(3)));
+  (mut(at) : u32) = b.place_of(a);
+  (mut(i) : usize) = usize(0);
+  while(i < steps.len(), i = (i + usize(1)), {
+    at = b.project(at, steps(i));
+  });
+  r_place := b.place_of(r);
+  b.assign(r_place, Rvalue.Use(operand : Operand.Copy(place : at)), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : r), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(12), &_tok(u32(4), u32(1))));
+  b.finish()
+});
+/// `Tuple(usize, second)`, with the names `a` and `b` for its fields or none.
+_tuple_of :: (fn(named : bool, second : &TypeValue) -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  names.push(String.from(if(named, "a", "")));
+  names.push(String.from(if(named, "b", "")));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  fields.push(Rc.clone(second));
+  Rc.new(TypeValueNode.Tuple(shared_list(names), shared_list(fields)))
+});
+test("yir validator: under V4 the labels of a tuple are names, and its fields' types are what it is", {
+  none := ArrayList(Step).new();
+  found := validate(&_copies(&_tuple_of(false, &t_bool()), &none, &_tuple_of(true, &t_bool())), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a `Tuple(usize, bool)` stored where a `Tuple(a : usize, b : bool)` is expected is refused");
+  refused := validate(&_copies(&_tuple_of(true, &t_usize()), &none, &_tuple_of(true, &t_bool())), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a tuple whose second field has another type, under the same labels, is not refused under V4");
+});
+/// The bare cell primitive over a `usize`, `__yo_cell(usize)` or its atomic
+/// twin.
+_bare_cell :: (fn(is_atomic : bool) -> TypeValue)({
+  name := String.from(if(is_atomic, BK_YO_ATOMIC_CELL, BK_YO_CELL));
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("*"));
+  mut(fields) := ArrayList(TypeValue).new();
+  fields.push(t_usize());
+  args := fields.clone();
+  Rc.new(TypeValueNode.Struct(name.clone(), name.clone(), shared_list(labels), shared_list(fields), true, is_atomic, false, name, shared_list(args), false))
+});
+test("yir validator: `deref-own` goes through a bare cell primitive to its payload, by the handle its count is", {
+  mut(steps) := ArrayList(Step).new();
+  steps.push(Step.DerefRef(is_mut : false));
+  steps.push(Step.DerefOwn(handle : OwnKind.Rc));
+  found := validate(&_copies(&t_reference(&_bare_cell(false), false), &steps, &t_usize()), Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "the payload of a `__yo_cell(usize)` is refused");
+  refused := validate(&_copies(&t_reference(&_bare_cell(true), false), &steps, &t_usize()), Phase.Built);
+  assert((refused.len() > usize(0)) && _only(&refused, "V3"), "an atomic cell read through a `deref-own(Rc)` is not refused under V3");
 });
 /// `safe :: (fn(d : &refine(usize, p), requires(forall …)) -> unit)`, which
 /// cites a lemma: the three facts the body assumes and does not check, as
@@ -1181,6 +1538,231 @@ test("yir validator: what a body assumes and does not check is three kinds of ro
   while(how <= usize(6), how = (how + usize(1)), {
     refused := validate(&_promised(how), Phase.Built);
     assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose rows are wrong in way ${how} is not refused under V1`);
+  });
+});
+/// `fn() -> unit`, an extern's of `language` when one is given.
+_extern_fn_type :: (fn(language : Option(String), symbol : &(str, static)) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      no_types(),
+      no_types(),
+      no_types(),
+      t_unit(),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : no_labels(),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : language,
+          extern_name : Option(String).Some(String.from(symbol)),
+          variadic_label : Option(String).None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+);
+/// A body that calls `fflush`, which `<stdio.h>` declares, `tick`, which the
+/// program declares as a C symbol, and `__yo_rt_note` of the run time, and
+/// that reads the C object `errno` of two headers. `how` builds it wrong in
+/// one way; 0 builds it right, and 1 is the body before its externs are
+/// named: `fflush` has no linkage yet and the body does not say they are.
+_externs :: (fn(how : usize) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("flush"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  c_sig := _extern_fn_type(.Some(String.from("c")), "fflush");
+  yo_sig := _extern_fn_type(.Some(String.from("Yo")), "__yo_rt_note");
+  own_sig := _extern_fn_type(.None, "own");
+  fflush := b.add_fn(String.from("fflush"), String.from("fflush"), &c_sig, &c_sig, &ArrayList(TypeArg).new(), if(how == usize(3), Option(String).Some(String.from("fflush")), Option(String).None));
+  tick := b.add_fn(String.from("tick"), String.from("tick"), &c_sig, &c_sig, &ArrayList(TypeArg).new(), .None);
+  note := b.add_fn(String.from("note"), String.from("__yo_rt_note"), &yo_sig, &yo_sig, &ArrayList(TypeArg).new(), .None);
+  own := b.add_fn(String.from("own"), String.from("own#1"), &own_sig, &own_sig, &ArrayList(TypeArg).new(), .Some(String.from("own#1")));
+  mut(stdio) := ArrayList(String).new();
+  stdio.push(String.from("<stdio.h>"));
+  mut(two) := ArrayList(String).new();
+  two.push(String.from("<errno.h>"));
+  two.push(String.from("<sys/errno.h>"));
+  if((how != usize(1)) && (how != usize(2)), {
+    declared := b.c_header(String.from("fflush"), &stdio);
+    b.set_fn_linkage(fflush, declared);
+  });
+  b.set_fn_linkage(tick, Linkage.CSymbol(symbol : String.from("tick")));
+  b.set_fn_linkage(note, Linkage.Runtime(symbol : String.from("__yo_rt_note")));
+  if(how == usize(4), {
+    b.set_fn_linkage(own, Linkage.CSymbol(symbol : String.from("own")));
+  });
+  errno := b.add_local(LocalKind.Global, &t_usize(), .Some(String.from("errno")), &_tok(u32(2), u32(3)));
+  seen := b.add_local(if(how == usize(7), LocalKind.Named, LocalKind.Temp), &t_usize(), .None, &_tok(u32(2), u32(3)));
+  errno_is := b.c_header(String.from("errno"), &two);
+  b.add_c_object(if(how == usize(7), seen, errno), errno_is);
+  if(how == usize(8), {
+    b.add_c_object(errno, Linkage.Runtime(symbol : String.from("__yo_errno")));
+  });
+  none := b.operand_list(&ArrayList(Operand).new());
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : fflush), args : none), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : tick), args : none), prov(usize(11), &_tok(u32(3), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : note), args : none), prov(usize(12), &_tok(u32(4), u32(3))));
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : own), args : none), prov(usize(13), &_tok(u32(5), u32(3))));
+  seen_place := b.place_of(seen);
+  errno_place := b.place_of(errno);
+  b.assign(seen_place, Rvalue.Use(operand : Operand.Copy(place : errno_place)), prov(usize(14), &_tok(u32(6), u32(3))));
+  b.push(Stmt.StorageDead(local : seen), prov(usize(14), &_tok(u32(6), u32(3))));
+  b.push(Stmt.Return, prov(usize(15), &_tok(u32(7), u32(1))));
+  if(how != usize(1), {
+    b.name_externs();
+  });
+  mut(body) := b.finish();
+  cond(
+    (how == usize(5)) => {
+      body.fns(usize(fflush)).linkage = Linkage.CHeader(spelling : String.from("fflush"), headers : HeaderList(first : u32(0), count : u32(0)));
+    },
+    (how == usize(6)) => {
+      body.fns(usize(fflush)).linkage = Linkage.CHeader(spelling : String.from("fflush"), headers : HeaderList(first : u32(2), count : u32(9)));
+    },
+    (how == usize(9)) => {
+      body.c_objects(usize(0)).linkage = Linkage.Yo;
+    },
+    (how == usize(10)) => {
+      body.c_objects(usize(0)).local = u32(99);
+    },
+    true => ()
+  );
+  body
+});
+test("yir validator: an extern is named as one in the body: a callee by its linkage, a C object by its row, and the headers that declare a name", {
+  body := _externs(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body that names its externs is refused");
+  text := dump_body(&body);
+  assert(text.contains("  extern fn fflush  c header fflush in <stdio.h>\n"), "the dump does not print the callee a header declares");
+  assert(text.contains("  extern fn tick  c symbol tick\n"), "the dump does not print the callee that is a C symbol");
+  assert(text.contains("  extern fn note  runtime __yo_rt_note\n"), "the dump does not print the callee of the run time");
+  assert(text.contains("  extern _1  c header errno in <errno.h>, <sys/errno.h>\n"), "the dump does not print the C object with its two headers");
+  assert(!text.contains("extern fn own") && !text.contains("externs not named"), "the dump prints a callee of the program as an extern");
+  assert(match(c_object_of(&body, u32(1)), .Some(.CHeader(spelling, headers)) => ((spelling == "errno") && (headers.count == u32(2))), _ => false), "`errno`'s local has no row");
+  assert(c_object_of(&body, u32(2)).is_none(), "a temporary is a C object");
+  // An extern has no instance, so V12 asks for none; the program's own callee needs one.
+  mut(instances) := HashSet(String).new();
+  instances.insert(String.from("own#1"));
+  mut(complete) := _externs(usize(0));
+  complete.complete = true;
+  assert(validate_resolved(&complete, Phase.Built, &instances).len() == usize(0), "a complete body whose externs are named is refused");
+  // Until the body says so, a callee with an extern's signature and no linkage is none yet.
+  unsaid := _externs(usize(1));
+  assert(validate(&unsaid, Phase.Built).len() == usize(0), "a body that has not named its externs yet is refused");
+  assert(dump_body(&unsaid).contains("  externs not named\n"), "the dump of a body with an extern's signature and no linkage does not say its externs are not named");
+  (mut(how) : usize) = usize(2);
+  while(how <= usize(10), how = (how + usize(1)), {
+    refused := validate(&_externs(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose externs are wrong in way ${how} is not refused under V1`);
+  });
+});
+/// The names of the three operands of `_asm`, in written order.
+_asm_names :: (fn() -> ArrayList(Option(String)))({
+  mut(names) := ArrayList(Option(String)).new();
+  names.push(Option(String).Some(String.from("sum")));
+  names.push(Option(String).Some(String.from("a")));
+  names.push(Option(String).Some(String.from("k")));
+  names
+});
+/// `sum := asm("movl {a}, {sum}", "addl ${k}, {0:e}", out("sum", reg, usize), in("a", "rax", x), const_val("k", 3), clobber("cc"), clobber_abi("C"))`
+/// as a body: the statement reads `x` and the constant and writes `sum`, and
+/// its row says the rest. `how` builds the row wrong in one way (1 leaves it
+/// out); 0 builds it right.
+_asm :: (fn(how : usize) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("add3"), BodyKind.Function, &t_usize(), &_tok(u32(1), u32(20)));
+  x := b.add_local(LocalKind.Param, &t_usize(), .Some(String.from("x")), &_tok(u32(1), u32(8)));
+  sum := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2), u32(3)));
+  template := b.add_const(usize(20), &t_str(), String.from("\"movl {a}, {sum}\", \"addl ${k}, {0:e}\""));
+  other := b.add_const(usize(21), &t_str(), String.from("\"nop\""));
+  three := b.add_const(usize(22), &t_usize(), String.from("3"));
+  x_place := b.place_of(x);
+  sum_place := b.place_of(sum);
+  result_place := b.place_of(u32(0));
+  ins := b.operand_list(&_operands(Operand.Copy(place : x_place), .Some(if(how == usize(11), Operand.Copy(place : x_place), Operand.Const(id : three)))));
+  mut(written) := ArrayList(u32).new();
+  written.push(sum_place);
+  outs := b.place_list(&written);
+  pieces := asm_pieces(&String.from("movl {a}, {sum}\naddl ${k}, {0:e}"), &_asm_names()).expect("the template of `_asm` does not parse");
+  mut(operands) := ArrayList(AsmOperand).new();
+  operands.push(AsmOperand(direction : AsmDirection.Out, name : .Some(String.from("sum")), place : AsmWhere.Class(name : String.from("reg")), input : if(how == usize(4), Option(u32).Some(u32(0)), Option(u32).None), output : .Some(u32(0))));
+  operands.push(
+    AsmOperand(
+      direction : AsmDirection.In,
+      name : .Some(String.from(if(how == usize(9), "sum", "a"))),
+      place : AsmWhere.Register(name : String.from("rax")),
+      input : cond((how == usize(3)) => Option(u32).None, (how == usize(5)) => Option(u32).Some(u32(1)), true => Option(u32).Some(u32(0))),
+      output : .None
+    )
+  );
+  if(how != usize(12), {
+    operands.push(
+      AsmOperand(
+        direction : AsmDirection.Const,
+        name : .Some(String.from("k")),
+        place : if(how == usize(6), AsmWhere.Class(name : String.from("imm")), AsmWhere.Nowhere),
+        input : .Some(if(how == usize(5), u32(0), u32(1))),
+        output : .None
+      )
+    );
+  });
+  mut(clobbers) := ArrayList(AsmClobber).new();
+  clobbers.push(AsmClobber.Name(name : String.from("cc")));
+  clobbers.push(AsmClobber.Abi(name : String.from("C")));
+  options := AsmOptions(pure : false, intel_syntax : false, noreturn : (how == usize(8)), nomem : true, readonly : false, nostack : false, preserves_flags : false);
+  b.push(Stmt.Asm(template : template, ins : ins, outs : outs, noreturn : false), prov(usize(20), &_tok(u32(2), u32(10))));
+  if(how != usize(1), {
+    b.add_asm(if(how == usize(10), other, template), pieces.clone(), operands.clone(), clobbers.clone(), options);
+  });
+  if(how == usize(2), {
+    b.add_asm(template, pieces, operands, clobbers, options);
+  });
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : sum_place)), prov(usize(23), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : sum), prov(usize(23), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(24), &_tok(u32(3), u32(1))));
+  mut(body) := b.finish();
+  if(how == usize(7), {
+    body.asms(usize(0)).pieces(usize(1)) = AsmPiece.Operand(index : u32(9), modifier : .None);
+  });
+  body
+});
+test("yir validator: an asm statement's row holds its operands, its template in pieces, its clobbers and its options, so no reader goes back to the node", {
+  // The template: a name, a position with a modifier, literal braces, and `%` and `$` as themselves.
+  mut(two) := ArrayList(Option(String)).new();
+  two.push(Option(String).None);
+  two.push(Option(String).Some(String.from("n")));
+  parsed := asm_pieces(&String.from("a {{b}} {0:w} 100% {n}"), &two).expect("a template with every kind of piece does not parse");
+  assert(parsed.len() == usize(4), "the template is not text, an operand, text, an operand");
+  assert(match(&parsed(usize(0)), .Text(text) => (text.* == "a {b} "), .Operand(_, _) => false), "`{{` and `}}` are not the braces they stand for");
+  assert(match(&parsed(usize(1)), .Operand(index, modifier) => ((index.* == u32(0)) && match(modifier, .Some(m) => (m.* == "w"), .None => false)), .Text(_) => false), "`{0:w}` is not operand 0 with the modifier `w`");
+  assert(match(&parsed(usize(2)), .Text(text) => (text.* == " 100% "), .Operand(_, _) => false), "`%` is not literal");
+  assert(match(&parsed(usize(3)), .Operand(index, modifier) => ((index.* == u32(1)) && modifier.is_none()), .Text(_) => false), "`{n}` is not the operand named `n`");
+  assert(asm_pieces(&String.from("mov {x}, {0}"), &two).is_err(), "a placeholder that names no operand parses");
+  assert(asm_pieces(&String.from("mov {0"), &two).is_err(), "a placeholder that is not closed parses");
+  assert(asm_pieces(&String.new(), &two).expect("an empty template does not parse").len() == usize(0), "an empty template has a piece");
+  body := _asm(usize(0));
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "a body whose asm statement has its row is refused");
+  assert(match(asm_of(&body, u32(0)), .Some(at) => (body.asms.index(at).operands.len() == usize(3)), .None => false), "the statement's row is not found by its template");
+  assert(asm_of(&body, u32(1)).is_none(), "a constant that is no template has a row");
+  text := dump_body(&body);
+  assert(text.contains("  asm \"movl {a}, {sum}\", \"addl ${k}, {0:e}\"\n"), "the dump does not head the block by its template");
+  assert(text.contains("    template text(movl ) {1} text(, ) {0} text(\\naddl $) {2} text(, ) {0:e}\n"), "the dump does not print the template in pieces");
+  assert(text.contains("    operand 0 out \"sum\" class reg  out 0\n"), "the dump does not print the output operand");
+  assert(text.contains("    operand 1 in \"a\" register rax  in 0\n"), "the dump does not print the input operand with its register");
+  assert(text.contains("    operand 2 const \"k\"  in 1\n"), "the dump does not print the constant operand");
+  assert(text.contains("    clobbers cc abi(C)\n") && text.contains("    options nomem\n"), "the dump does not print the clobbers and the options");
+  (mut(how) : usize) = usize(1);
+  while(how <= usize(12), how = (how + usize(1)), {
+    refused := validate(&_asm(how), Phase.Built);
+    _print(&refused);
+    assert((refused.len() > usize(0)) && _only(&refused, "V1"), `a body whose asm row is wrong in way ${how} is not refused under V1`);
   });
 });
 test("yir validator: V7 accepts a move where the statement's form takes the operand, at a type that could be copied", {
@@ -1370,6 +1952,15 @@ test("yir validator: V4 takes C's conversion between a scalar and an extern C ty
   assert(_only(&validate(&_cast_of(CastKind.Foreign, &pid, &t_unit()), Phase.Built), "V4"), "a foreign cast to a type that is no scalar is not refused under V4");
   assert(_only(&validate(&_cast_of(CastKind.IntToInt, &pid, &t_usize()), Phase.Built), "V4"), "an extern C type is taken for an integer");
 });
+test("yir validator: V4 takes `dyn(&v)` as a reference to the `Dyn` itself, and not to a reference to one", {
+  mut(traits) := ArrayList(TypeValue).new();
+  traits.push(t_trait_simple(&String.from("Tr")));
+  lent := t_reference(&t_dyn_simple(traits), false);
+  taken := validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &lent), Phase.Built);
+  _print(&taken);
+  assert(taken.len() == usize(0), "`&usize` erased to `&Dyn(Tr)` is refused");
+  assert(_only(&validate(&_cast_of(CastKind.DynErase, &t_reference(&t_usize(), false), &t_reference(&lent, false)), Phase.Built), "V4"), "`&usize` erased to `&&Dyn(Tr)` is not refused under V4");
+});
 /// The `Copy` question as the evaluator answers it for one type of this
 /// file: `Pair` is plain data and is not `Copy`.
 _pair_lacks_copy :: (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.Struct({ id : id })) => (id.* == "yir_v_pair"), _ => false));
@@ -1437,6 +2028,81 @@ test("yir validator: V8 takes a struct or an enum with a Drop impl of its own fo
     _print(&found);
     assert(found.len() == usize(0), "the drop of a value with a Drop impl of its own is refused");
     assert(report_v8(&kept).len() == usize(0), "a value with a Drop impl of its own that is dropped is a finding");
+  });
+});
+/// `stores :: (fn(p : T, q : T) -> unit)({ p = q; })` for `T` = `ty`: the old
+/// value of `p` is dropped before the store when `ends_old`, and the new one at
+/// the end.
+_stores_over :: (fn(ty : &TypeValue, ends_old : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("stores"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
+  p := b.add_local(LocalKind.Param, ty, .Some(String.from("p")), &_tok(u32(1), u32(11)));
+  q := b.add_local(LocalKind.Param, ty, .Some(String.from("q")), &_tok(u32(1), u32(16)));
+  at_p := b.place_of(p);
+  at_q := b.place_of(q);
+  if(ends_old, {
+    b.push(Stmt.Drop(place : at_p, why : DropWhy.OldValue, uses_origins : false), prov_synth(&_tok(u32(2), u32(1)), Reason.OldValue));
+  });
+  b.push(Stmt.Assign(dest : .Some(at_p), rv : Rvalue.Use(operand : Operand.Move(place : at_q))), prov(usize(39), &_tok(u32(2), u32(1))));
+  b.push(Stmt.Drop(place : at_p, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V8 names a store over a value that nothing took out", {
+  set_move_only_nominal_fn(.Some(_declares_drop));
+  note_move_only_possible();
+  leaks := report_v8(&_stores_over(&_res(), false));
+  assert((leaks.len() == usize(1)) && (leaks(usize(0)).class == "leak"), "a value that a store replaces is not one finding of class `leak`");
+  assert(report_v8(&_stores_over(&_res(), true)).len() == usize(0), "a store over a value that was dropped is a finding");
+});
+/// `ends :: (fn() -> unit)({ o := v; })`, where the storage of `o` ends with no
+/// drop. `v` is the first variant of `ty`, with no payload, or, for an
+/// `inner` type, the second variant of `ty` over the first of `inner`. It
+/// is a constant with its data (`by_const`) or a construction.
+_ends_a_variant :: (fn(ty : &TypeValue, inner : Option(TypeValue), by_const : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("ends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
+  o := b.add_local(LocalKind.Named, ty, .Some(String.from("o")), &_tok(u32(2), u32(3)));
+  at := b.place_of(o);
+  variant := AggregateKind.Variant(if(inner.is_some(), u32(1), u32(0)));
+  mut(parts) := ArrayList(DataId).new();
+  mut(operands) := ArrayList(Operand).new();
+  match(
+    &inner,
+    .Some(payload) => {
+      nothing := b.data_list(&ArrayList(DataId).new());
+      part := b.add_data(payload, DataKind.Parts(kind : AggregateKind.Variant(u32(0)), parts : nothing));
+      c := b.add_const(usize(37), payload, String.from(".None"));
+      b.set_const_value(c, part);
+      parts.push(part);
+      operands.push(Operand.Const(id : c));
+    },
+    .None => ()
+  );
+  (rv : Rvalue) = if(by_const, {
+    given := b.data_list(&parts);
+    value := b.add_data(ty, DataKind.Parts(kind : variant, parts : given));
+    c := b.add_const(usize(38), ty, String.from("v"));
+    b.set_const_value(c, value);
+    Rvalue.Use(operand : Operand.Const(id : c))
+  }, {
+    given := b.operand_list(&operands);
+    Rvalue.Aggregate(kind : variant, ty : Rc.clone(ty), operands : given)
+  });
+  b.push(Stmt.Assign(dest : .Some(at), rv : rv), prov(usize(39), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : o), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V8 knows that a variant with nothing to drop holds nothing, unless its enum has a `Drop` impl", {
+  set_move_only_nominal_fn(.Some(_declares_drop));
+  note_move_only_possible();
+  opt := _opt(&_cell());
+  (mut(i) : usize) = usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    by_const := (i == usize(0));
+    assert(report_v8(&_ends_a_variant(&opt, .None, by_const)).len() == usize(0), "a `.None` has something to drop");
+    assert(report_v8(&_ends_a_variant(&_opt(&opt), .Some(Rc.clone(opt)), by_const)).len() == usize(0), "a `.Some(.None)` has something to drop");
+    kept := report_v8(&_ends_a_variant(&_slot(), .None, by_const));
+    assert(kept.len() == usize(1), "a variant with no payload of an enum with a `Drop` impl ends with no finding");
   });
 });
 /// A closure's own type, `Impl(Fn(…))` resolved to the capture record of one
@@ -1540,6 +2206,29 @@ test("yir validator: a body's key names its function as a caller's FnRef does, a
   blank.key.function = .Some(String.new());
   unnamed := validate(&blank, Phase.Built);
   assert((unnamed.len() > usize(0)) && _only(&unnamed, "V1"), "a function id that is empty is not refused under V1");
+});
+/// A body with one call of a function the run time names `symbol`.
+_calls_runtime :: (fn(symbol : &(str, static)) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("waits"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  sig := _extern_fn_type(.Some(String.from("Yo")), symbol);
+  f := b.add_fn(String.from("await"), String.from(symbol), &sig, &sig, &ArrayList(TypeArg).new(), .None);
+  b.set_fn_linkage(f, Linkage.Runtime(symbol : String.from(symbol)));
+  none := b.operand_list(&ArrayList(Operand).new());
+  b.eval(Rvalue.Call(callee : Callee.Direct(f : f), args : none), prov(usize(10), &_tok(u32(2), u32(3))));
+  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir: other tasks may run during a suspending await and the three awaits that block, and during no other statement", {
+  awaited := _takes(Taken.Await, true);
+  assert(other_tasks_may_run(&awaited, u32(0)), "no other task may run during a suspend(await)");
+  text := stmt_text(&awaited, &awaited.stmts(usize(0)));
+  assert(text.contains("suspend(await, io "), `the await's io is not in its text: ${text}`);
+  assert(!other_tasks_may_run(&awaited, u32(1)), "another task may run during a return");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_io_await"), u32(0)), "io.await outside a task");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_join_handle_await"), u32(0)), "a join handle's await");
+  assert(other_tasks_may_run(&_calls_runtime("__yo_scoped_join_handle_await"), u32(0)), "a scoped join handle's await");
+  assert(!other_tasks_may_run(&_calls_runtime("__yo_io_spawn"), u32(0)), "a spawn");
+  assert(!other_tasks_may_run(&_takes(Taken.Start, true), u32(0)), "the start of a future");
 });
 test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
   set_type_lacks_copy_fn(_pair_lacks_copy);

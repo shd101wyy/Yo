@@ -162,6 +162,42 @@ _yields :: (fn() -> _Built)({
   locals.push(got);
   _Built(body : b.finish(), locals : locals)
 });
+/// `awaits`: an `io.async` body that reads its `io` and its future for the
+/// last time at the `await`.
+///
+/// ```text
+/// s0  io = use(const 1)
+/// s1  fut = use(const 1)
+/// s2  got = suspend(await, io copy io, move fut)
+/// s3  _0 = use(copy got)
+/// s4  return
+/// ```
+///
+/// Locals: `io`, `fut`, `got`.
+_awaits :: (fn() -> _Built)({
+  mut(b) := BodyBuilder.new(_key(), String.from("awaits"), BodyKind.Async, &t_usize(), &_tok(u32(0)));
+  io_ := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("io")), &_tok(u32(1)));
+  fut := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2)));
+  got := b.add_local(LocalKind.Temp, &t_usize(), .None, &_tok(u32(2)));
+  one := b.add_const(usize(30), &t_usize(), String.from("1"));
+  result_place := b.place_of(u32(0));
+  io_place := b.place_of(io_);
+  fut_place := b.place_of(fut);
+  got_place := b.place_of(got);
+  b.assign(io_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(40), &_tok(u32(1))));
+  b.assign(fut_place, Rvalue.Use(operand : Operand.Const(id : one)), prov(usize(41), &_tok(u32(2))));
+  b.push(
+    Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Copy(place : io_place)), state : Option(u32).None, value : Option(Operand).Some(Operand.Move(place : fut_place)), dest : .Some(got_place)),
+    prov(usize(42), &_tok(u32(2)))
+  );
+  b.assign(result_place, Rvalue.Use(operand : Operand.Copy(place : got_place)), prov(usize(43), &_tok(u32(3))));
+  b.push(Stmt.Return, prov(usize(44), &_tok(u32(4))));
+  mut(locals) := ArrayList(LocalId).new();
+  locals.push(io_);
+  locals.push(fut);
+  locals.push(got);
+  _Built(body : b.finish(), locals : locals)
+});
 test("yir liveness: a reference is live to its last read, and what it points at is not", {
   built := _reads();
   graph := build_graph(&built.body);
@@ -214,6 +250,17 @@ test("yir liveness: across a suspension, after its value is read and before its 
   assert(!across.get(usize(item)), "the yielded value, read before the suspension, is live across it");
   assert(!across.get(usize(got)), "the destination, stored after the suspension, is live across it");
   assert(live.live_before(u32(2), item) && live.live_after(&graph, u32(2), got), "the value is not live before the yield, or the destination not after it");
+  // An await reads its `io` and then its future, both before the suspension.
+  awaited := _awaits();
+  awaited_graph := build_graph(&awaited.body);
+  awaited_live := liveness(&awaited.body, &awaited_graph, LiveMode.Value);
+  awaited_across := live_across(&awaited.body, &awaited_graph, &awaited_live, u32(2));
+  (mut(i) : usize) = usize(0);
+  while(i < awaited.locals.len(), i = (i + usize(1)), {
+    l := awaited.locals(i);
+    assert(!awaited_across.get(usize(l)), `local ${i} of the await is live across it`);
+    assert(awaited_live.live_before(u32(2), l) == (i < usize(2)), `local ${i} of the await: what is read before the suspension is not what is live before it`);
+  });
   // A statement that is not a suspend: what is live after it.
   after_first := live_across(&built.body, &graph, &live, u32(0));
   assert(after_first.get(usize(kept)) && !after_first.get(usize(item)), "live_across of an assignment is not what is live after it");

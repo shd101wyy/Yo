@@ -1,0 +1,18 @@
+// expect: accept
+// The control for task-behind-call-global: the last use of `r` is before the call.
+{ println } :: import("std/fmt");
+P :: struct(n : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11)));
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_e : Io) => {
+    g = Box.new(P(n : i64(22)));
+  })
+);
+drive :: (fn(io : Io) -> unit)(io.await(task(io)));
+main :: (fn(io : Io) -> unit)({
+  r := &g.*.n;
+  x := r.*;
+  drive(io);
+  println(&x);
+});
+export(main);

@@ -1,0 +1,21 @@
+// expect: E0911
+// issues/2026-11-11-a-drop-running-inside-the-live-range-of-a-mutg-lend-is-not-a-call-for-decision-18-rule-3.md
+// The same with the write in a task that the `Drop` awaits.
+{ println } :: import("std/fmt");
+P :: struct(n : i64, pad : i64);
+(mut(g) : Box(P)) = Box.new(P(n : i64(11), pad : i64(1)));
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_e : Io) => {
+    g = Box.new(P(n : i64(22), pad : i64(2)));
+  })
+);
+D :: struct(io : Io);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(self.io.await(task(self.io)))));
+main :: (fn(io : Io) -> unit)({
+  mut(o) := Option(D).Some(D(io : io));
+  r := &g.*.n;
+  o = .None;
+  x := r.*;
+  println(&x);
+});
+export(main);

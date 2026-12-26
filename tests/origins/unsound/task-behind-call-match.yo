@@ -1,0 +1,25 @@
+// expect: E0911
+// The loan is the binding of a `match` over a module-level place.
+// The use of the loan is a copy and no call, so the refusal is of the statement between.
+{ println } :: import("std/fmt");
+P :: struct(n : i64);
+(mut(go) : Option(Box(P))) = .None;
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_e : Io) => {
+    go = .None;
+  })
+);
+drive :: (fn(io : Io) -> unit)(io.await(task(io)));
+main :: (fn(io : Io) -> unit)({
+  go = .Some(Box.new(P(n : i64(11))));
+  match(
+    &go,
+    .Some(b) => {
+      drive(io);
+      x := b.*.*.n;
+      println(&x);
+    },
+    .None => ()
+  );
+});
+export(main);

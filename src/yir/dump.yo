@@ -12,7 +12,8 @@
 //!
 //! The layout, top to bottom: the header; the key; the signature's locals;
 //! the named origins and what is known between them; `assumed`, the written
-//! clauses and the loops, when the body has any; the rejections; one
+//! clauses, the externs (a callee or a C object with its linkage), the
+//! `asm` blocks and the loops, when the body has any; the rejections; one
 //! line a local; the regions indented, each with its statement range, and
 //! one line a statement with its provenance in the last two columns (the
 //! reason, when any statement has one, and the position).
@@ -49,9 +50,15 @@
   RegionKind,
   OriginKind,
   loop_row,
-  token_position
+  token_position,
+  Linkage,
+  linkage_is_extern,
+  AsmBlock,
+  AggregateKind,
+  DataKind
 }
 :: import("./body.yo");
+{ callee_sig } :: import("./place-type.yo");
 // The name functions below have no `ensures`: a function with one cannot
 // return a `&(str, static)` literal
 // (issues/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md).
@@ -99,6 +106,7 @@ origin_kind_name :: (fn(kind : OriginKind) -> &(str, static))(
     .Declared => "declared",
     .Param => "param",
     .Result => "result",
+    .Item => "item",
     .Capture => "capture",
     .PerCall => "per-call",
     .PerResume => "per-resume",
@@ -294,6 +302,127 @@ operand_text :: (fn(body : &Body, operand : Operand, ensures(text.len() >= usize
     .Static(id) => match(body.statics.get(usize(id)), .Some(found) => `static ${found.text}`, .None => `static ?${id}`)
   )
 );
+/// An aggregate's kind as the dump prints it.
+_aggregate_kind_text :: (fn(kind : AggregateKind, ensures(text.len() >= usize(5))) -> (text : String))(
+  match(
+    kind,
+    .Struct => String.from("struct"),
+    .Variant(v) => `variant(${v})`,
+    .Tuple => String.from("tuple"),
+    .Array => String.from("array"),
+    .ArrayFill => String.from("array-fill"),
+    .Captures => String.from("captures"),
+    .Union(i) => `union(${i})`
+  )
+);
+/// A known value as the dump prints it after its type: `scalar 1`, `bytes
+/// "a\n"` with `\`, `"`, newline, carriage return and tab escaped, `struct(d0,
+/// d1)`, `fn <name>`, `address <static's id>` with `.<index>` for each step of a
+/// path into it, `zeroed`.
+_data_text :: (fn(body : &Body, kind : &DataKind, ensures(text.len() >= usize(4))) -> (text : String))(
+  match(
+    kind,
+    .Scalar(value) => `scalar ${value}`,
+    .Bytes(bytes) => {
+      inner := bytes.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+      `bytes "${inner}"`
+    },
+    .Parts(agg, parts) => {
+      mut(text) := _aggregate_kind_text(agg.*);
+      text.push_str("(");
+      (mut(k) : usize) = usize(0);
+      while(k < usize(parts.count), k = (k + usize(1)), {
+        if(k > usize(0), {
+          text.push_str(", ");
+        });
+        at := (usize(parts.first) + k);
+        text.push_str(if(at < body.data_items.len(), `d${body.data_items(at)}`, String.from("d?")).as_str());
+      });
+      text.push_str(")");
+      text
+    },
+    .Func(f) => match(body.fns.get(usize(f.*)), .Some(found) => `fn ${found.name}`, .None => `fn ?${f.*}`),
+    .Address(s, path) => {
+      mut(text) := match(body.statics.get(usize(s.*)), .Some(found) => `address ${found.id}`, .None => `address ?${s.*}`);
+      for(path.iter(), i => text.push_str(`.${i.*}`.as_str()));
+      text
+    },
+    .Zeroed => String.from("zeroed")
+  )
+);
+/// A linkage as the dump prints it: `yo`, `c symbol <name>`, `c header
+/// <spelling> in <header>, <header>`, `runtime <name>`.
+linkage_text :: (fn(body : &Body, linkage : &Linkage, ensures(text.len() >= usize(2))) -> (text : String))(
+  match(
+    linkage,
+    .Yo => String.from("yo"),
+    .CSymbol(symbol) => `c symbol ${symbol}`,
+    .CHeader(spelling, headers) => {
+      mut(text) := `c header ${spelling} in `;
+      (mut(i) : u32) = u32(0);
+      while(i < headers.count, i = (i + u32(1)), {
+        if(i > u32(0), {
+          text.push_str(", ");
+        });
+        match(body.headers.get(usize(headers.first + i)), .Some(header) => text.push_str(header.as_str()), .None => text.push_str("header?"));
+      });
+      text
+    },
+    .Runtime(symbol) => `runtime ${symbol}`
+  )
+);
+/// The rows of an `asm` block as the dump prints them under its header line:
+/// the template in pieces, one line an operand, the clobbers, the options.
+_asm_text :: (fn(block : &AsmBlock, ensures(text.starts_with("    template") && text.ends_with("\n"))) -> (text : String))({
+  mut(text) := String.from("    template");
+  (mut(i) : usize) = usize(0);
+  while(i < block.pieces.len(), i = (i + usize(1)), {
+    match(
+      &block.pieces(i),
+      .Text(literal) => text.push_str(` text(${literal.replace("\n", "\\n")})`.as_str()),
+      .Operand(index, modifier) => text.push_str(match(modifier, .Some(m) => ` {${index.*}:${m}}`, .None => ` {${index.*}}`).as_str())
+    );
+  });
+  text.push_str("\n");
+  i = usize(0);
+  while(i < block.operands.len(), i = (i + usize(1)), {
+    operand := block.operands.index(i);
+    direction := match(operand.direction, .In => "in", .Out => "out", .LateOut => "lateout", .InOut => "inout", .InLateOut => "inlateout", .Const => "const", .Sym => "sym");
+    text.push_str(`    operand ${i} ${direction}`.as_str());
+    match(&operand.name, .Some(name) => text.push_str(` "${name}"`.as_str()), .None => ());
+    match(
+      &operand.place,
+      .Class(name) => text.push_str(` class ${name}`.as_str()),
+      .Register(name) => text.push_str(` register ${name}`.as_str()),
+      .Raw(constraint) => text.push_str(` raw ${constraint}`.as_str()),
+      .Nowhere => ()
+    );
+    match(operand.input, .Some(at) => text.push_str(`  in ${at}`.as_str()), .None => ());
+    match(operand.output, .Some(at) => text.push_str(`  out ${at}`.as_str()), .None => ());
+    text.push_str("\n");
+  });
+  if(block.clobbers.len() > usize(0), {
+    text.push_str("    clobbers");
+    i = usize(0);
+    while(i < block.clobbers.len(), i = (i + usize(1)), {
+      match(&block.clobbers(i), .Name(name) => text.push_str(` ${name}`.as_str()), .Abi(name) => text.push_str(` abi(${name})`.as_str()));
+    });
+    text.push_str("\n");
+  });
+  o := block.options;
+  if(o.pure || o.intel_syntax || o.noreturn || o.nomem || o.readonly || o.nostack || o.preserves_flags, {
+    text.push_str("    options");
+    text.push_str(if(o.pure, " pure", ""));
+    text.push_str(if(o.intel_syntax, " intel_syntax", ""));
+    text.push_str(if(o.noreturn, " noreturn", ""));
+    text.push_str(if(o.nomem, " nomem", ""));
+    text.push_str(if(o.readonly, " readonly", ""));
+    text.push_str(if(o.nostack, " nostack", ""));
+    text.push_str(if(o.preserves_flags, " preserves_flags", ""));
+    text.push_str("\n");
+  });
+  text
+});
 /// The operands of a list, separated by `, `.
 _operands_text :: (fn(body : &Body, list : OperandList, ensures((list.count > u32(0)) || (text.len() == usize(0)))) -> (text : String))({
   mut(text) := String.new();
@@ -315,7 +444,14 @@ _callee_text :: (fn(body : &Body, callee : &Callee, ensures(text.len() >= usize(
   match(
     callee,
     .Direct(f) => match(body.fns.get(usize(f.*)), .Some(found) => found.name.clone(), .None => `fn?${f.*}`),
-    .Indirect(target) => `indirect(${operand_text(body, target.*)})`,
+    .Indirect(target, def_sig) => {
+      written := type_to_string_for_message(def_sig);
+      own := match(callee_sig(body, callee), .Ok(sig) => type_to_string_for_message(&sig), .Err(_) => written.clone());
+      cond(
+        (written == own) => `indirect(${operand_text(body, target.*)})`,
+        true => `indirect(${operand_text(body, target.*)}, written ${written})`
+      )
+    },
     .Dyn(member, recv) => match(
       body.members.get(usize(member.*)),
       .Some(found) => `dyn(${found.label}, ${operand_text(body, recv.*)})`,
@@ -344,17 +480,7 @@ rvalue_text :: (fn(body : &Body, rv : &Rvalue, ensures(text.len() >= usize(4))) 
     },
     .AddrOf(place) => `addr_of(${place_text(body, place.*)})`,
     .Aggregate(kind, ty, operands) => {
-      kind_text := match(
-        kind.*,
-        .Struct => String.from("struct"),
-        .Variant(v) => `variant(${v})`,
-        .Tuple => String.from("tuple"),
-        .Array => String.from("array"),
-        .ArrayFill => String.from("array-fill"),
-        .Captures => String.from("captures"),
-        .Union(i) => `union(${i})`
-      );
-      `aggregate ${kind_text} ${type_to_string_for_message(ty)}(${_operands_text(body, operands.*)})`
+      `aggregate ${_aggregate_kind_text(kind.*)} ${type_to_string_for_message(ty)}(${_operands_text(body, operands.*)})`
     },
     .Call(callee, args) => `call ${_callee_text(body, callee)}(${_operands_text(body, args.*)})`,
     .Discriminant(place) => `discriminant(${place_text(body, place.*)})`,
@@ -396,7 +522,7 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
     },
     .Suspend(kind, state, value, dest) => {
       mut(text) := match(dest, .Some(place) => `${place_text(body, place.*)} = `, .None => String.new());
-      text.push_str(match(kind.*, .Await => "suspend(await", .Yield => "suspend(yield"));
+      text.push_str(match(kind.*, .Await(io) => `suspend(await, io ${operand_text(body, io)}`, .Yield => String.from("suspend(yield")).as_str());
       match(value, .Some(operand) => text.push_str(`, ${operand_text(body, operand.*)}`.as_str()), .None => ());
       match(state, .Some(n) => text.push_str(`, state ${n.*}`.as_str()), .None => ());
       text.push_str(")");
@@ -608,6 +734,58 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
   // rows are recorded, and one that does not is the one to read twice.
   if(!body.signature.clauses_recorded, {
     text.push_str("  clauses not recorded\n");
+  });
+  // The externs: a callee that is one and each C object. A callee with an
+  // extern's signature in a body that has not named its externs is the one
+  // to read twice.
+  (mut(unnamed) : bool) = false;
+  (mut(fi) : usize) = usize(0);
+  while(fi < body.fns.len(), fi = (fi + usize(1)), {
+    callee := body.fns.index(fi);
+    if(linkage_is_extern(&callee.linkage), {
+      text.push_str(`  extern fn ${callee.name}  ${linkage_text(body, &callee.linkage)}\n`.as_str());
+    }, {
+      if(match(&callee.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false), {
+        unnamed = true;
+      });
+    });
+  });
+  (mut(oi) : usize) = usize(0);
+  while(oi < body.c_objects.len(), oi = (oi + usize(1)), {
+    object := body.c_objects.index(oi);
+    text.push_str(`  extern _${object.local}  ${linkage_text(body, &object.linkage)}\n`.as_str());
+  });
+  if(unnamed && !body.externs_named, {
+    text.push_str("  externs not named\n");
+  });
+  // The `asm` blocks: what each is beside the values and places its
+  // statement lists.
+  (mut(ai) : usize) = usize(0);
+  while(ai < body.asms.len(), ai = (ai + usize(1)), {
+    block := body.asms.index(ai);
+    text.push_str(match(body.consts.get(usize(block.template)), .Some(c) => `  asm ${c.text}\n`, .None => `  asm ?${block.template}\n`).as_str());
+    text.push_str(_asm_text(block).as_str());
+  });
+  // The known values, and the statics that hold one.
+  (mut(di) : usize) = usize(0);
+  while(di < body.data.len(), di = (di + usize(1)), {
+    datum := body.data.index(di);
+    text.push_str(`  data d${di}  ${type_to_string_for_message(&datum.ty)}  ${_data_text(body, &datum.kind)}\n`.as_str());
+  });
+  (mut(ti) : usize) = usize(0);
+  while(ti < body.statics.len(), ti = (ti + usize(1)), {
+    object := body.statics.index(ti);
+    match(&object.value, .Some(v) => text.push_str(`  static ${object.id}  d${v.*}\n`.as_str()), .None => ());
+  });
+  (mut(vci) : usize) = usize(0);
+  while(vci < body.consts.len(), vci = (vci + usize(1)), {
+    constant := body.consts.index(vci);
+    match(&constant.value, .Some(v) => text.push_str(`  constant ${constant.text}  d${v.*}\n`.as_str()), .None => ());
+  });
+  // The records of the literals that are judged by the slot each is given to.
+  (mut(si) : usize) = usize(0);
+  while(si < body.slot_literals.len(), si = (si + usize(1)), {
+    text.push_str(`  slot literal _${body.slot_literals.index(si).*}\n`.as_str());
   });
   (mut(wi) : usize) = usize(0);
   while(wi < body.loops.len(), wi = (wi + usize(1)), {
@@ -836,6 +1014,6 @@ check_ids :: (fn(body : &Body, ensures(ids.len() == body.stmts.len())) -> (ids :
 body_hash :: (fn(body : &Body, ensures(hash.len() == usize(64))) -> (hash : String))(
   sha256_hex(&dump_body(body).to_bytes())
 );
-export(dump_body, place_text, operand_text, rvalue_text, stmt_text);
+export(dump_body, place_text, operand_text, linkage_text, rvalue_text, stmt_text);
 export(body_kind_name, phase_name, local_kind_name, region_kind_name, origin_kind_name, reason_name, drop_why_name, check_kind_name, clause_kind_name, prim_op_name, cast_kind_name, runtime_fn_name);
 export(function_id, clause_name, check_ids, body_hash);
