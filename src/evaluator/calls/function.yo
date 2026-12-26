@@ -1259,38 +1259,76 @@ reject_destructor_member_read :: (fn(dot : &AstExpr, env : &Environment, ctx : &
   try(reject_bare_trait_member(dot, Option(ArrayList(AstExpr)).None, &Option(TypeValue).None, ctx));
   .Ok(())
 });
-/// `e`, of type `ty`, names a function declared `extern "c"` (by `extern(...)`
-/// or `c_include(...)`), and does not only hold one.
-_names_c_function :: (
+/// The FFI language (`"c"`, `"yo"`) of the extern function that `e`, of type
+/// `ty`, names. `.None` where `e` only holds a function value, one made from
+/// an extern function (`FuncMeta.extern_is_held`) included.
+_named_extern_language :: (
   fn(
     e : &AstExpr,
     ty : &TypeValue,
     ctx : &EvalContext,
-    ensures(!r || is_function_type(ty))
-  ) -> (r : bool)
+    ensures(r.is_none() || is_function_type(ty))
+  ) -> (r : Option(String))
 )(
-  match(ty, Rc(.Func({ meta : m })) => match(&m.*.*.is_extern, .Some(lang) => (lang.* == "c"), .None => false), _ => false) && callee_names_extern(e, ty, &ctx.expr_info_table)
+  match(
+    ty,
+    Rc(.Func({ meta : m })) => match(
+      &m.*.*.is_extern,
+      .Some(lang) => if(!m.*.*.extern_is_held && callee_names_extern(e, ty, &ctx.expr_info_table), Option(String).Some(lang.clone()), Option(String).None),
+      .None => .None
+    ),
+    _ => .None
+  )
 );
-/// E1001 for a C function made into a function value: `C.f` evaluated anywhere
-/// but as a call's callee, a `::` alias's right-hand side or `type_of`'s
-/// operand (`is_function_name`). A call through the value needs no
-/// `unsafe(...)` (only rule P asks for one), so the program answers for the C
-/// function here, where it is named. Called on every evaluated name and `.`
-/// access.
-reject_c_function_value :: (
+/// `ty`, the type of an extern function, as the type of a value made from it
+/// (`FuncMeta.extern_is_held`).
+_held_extern_type :: (
+  fn(
+    ty : &TypeValue,
+    ensures(is_function_type(&r) == is_function_type(ty))
+  ) -> (r : TypeValue)
+)(
+  match(
+    ty,
+    Rc(.Func({ forall_types : fts, param_types : pts, implicit_types : its, where_types : wts, result : ret, meta : m, variadic_types : vts })) => {
+      (meta : FuncMeta) = m.*.*.clone();
+      meta.extern_is_held = true;
+      Rc.new(TypeValueNode.Func(Rc.clone(fts), Rc.clone(pts), Rc.clone(its), Rc.clone(wts), Rc.clone(ret), Rc.new(meta), Rc.clone(vts)))
+    },
+    _ => Rc.clone(ty)
+  )
+);
+/// The name of an extern function made into a function value: `C.f` evaluated
+/// anywhere but as a call's callee, a `::` alias's right-hand side or
+/// `type_of`'s operand (`is_function_name`). A call through the value needs no
+/// `unsafe(...)` (only rule P asks for one), so making it is the raw operation:
+/// E1001 outside `unsafe(...)`. A runtime extern is judged outside std (rule
+/// D6). Called on every evaluated name and `.` access.
+judge_extern_function_value :: (
   fn(
     named : &AstExpr,
     ctx : &EvalContext,
-    // Only a C function's name is rejected.
-    ensures(r.is_ok() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)).is_some())
+    // Only the name of a function is judged.
+    ensures(r.is_ok() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)), .Some(info) => is_function_type(&info.ty()), .None => false))
   ) -> (r : Result(unit, AnyError))
 )({
-  ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)), .Some(info) => info.ty(), .None => return(.Ok(())));
-  if(!_names_c_function(named, &ty, ctx) || is_function_name(ast_expr_id(named)), {
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(named)), .Some(i) => i, .None => return(.Ok(())));
+  ty := info.ty();
+  lang := match(_named_extern_language(named, &ty, ctx), .Some(l) => l, .None => return(.Ok(())));
+  if(is_function_name(ast_expr_id(named)), {
     return(.Ok(()));
   });
   tok := ast_expr_token(named);
-  if(is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone())) || unsafe_gate(&tok, named, &String.from("making a function value of a C function"), false), {
+  is_c := (lang == "c");
+  if(!is_c && (is_std_module_path(&tok.*.module_path.*, &ctx.std_path) || _d6_is_builtin_static_member(&ty, named, ctx) || !_d6_callee_is_by_name(named, ctx)), {
+    return(.Ok(()));
+  });
+  if(is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone())) || unsafe_gate(&tok, named, &String.from("making a function value of an extern function"), false), {
+    info.set_ty(_held_extern_type(&ty));
+    if(match(info.value(), .Some(v) => is_unknown_val(&v), .None => false), {
+      info.set_value(Option(EvalValue).Some(create_unknown_val(&info.ty())));
+    });
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(named), &info);
     return(.Ok(()));
   });
   name := match(&ty, Rc(.Func({ meta : m })) => match(&m.*.*.extern_name, .Some(n) => n.clone(), .None => ast_expr_to_string(named)), _ => ast_expr_to_string(named));
@@ -1299,8 +1337,8 @@ reject_c_function_value :: (
       Box.new(
         raw_operation_error(
           &tok,
-          &`Making a function value of the extern "c" function '${name}'`,
-          &`A call through a function value needs no \`unsafe(...)\`, so the code that names the C function answers for every argument it is called with: write \`unsafe(${ast_expr_to_string(named)})\`, or pass a Yo function that checks its arguments and calls '${name}'.`
+          &`Making a function value of ${if(is_c, `the extern "c" function`, `the runtime extern`)} '${name}'`,
+          &`A call through a function value needs no \`unsafe(...)\`, so the code that names '${name}' answers for every call: write \`unsafe(${ast_expr_to_string(named)})\`, or pass a Yo function that checks its arguments and calls '${name}'.`
         )
       )
     )
@@ -15881,9 +15919,10 @@ _evaluate_function_call_unanchored :: (
   // `UnknownVal` of the extern `Func` type, not a `FuncVal`), so the gate
   // reads `callee_info_opt.ty`, not the value. A callee that holds a function
   // value is judged by rule P alone: the C function in it was made a value
-  // inside `unsafe(...)` (`reject_c_function_value`).
+  // inside `unsafe(...)` (`judge_extern_function_value`).
   callee_ty_for_gate := match(&callee_info_opt, .Some(ci) => Rc.clone(ci.ty()), .None => t_unit());
-  gate_is_extern_c := _names_c_function(&func_expr, &callee_ty_for_gate, ctx);
+  named_extern_language := _named_extern_language(&func_expr, &callee_ty_for_gate, ctx);
+  gate_is_extern_c := match(&named_extern_language, .Some(lang) => (lang.* == "c"), .None => false);
   gate_in_autogen := is_auto_generated_expansion(Option(String).Some(tok.*.module_path.*.clone()));
   // Rule D6 (`plans/reference/PARALLELISM_RULES.md`): a runtime extern (an
   // `extern` other than "c" — the `__yo_*` entry points `std/sys/externs.yo`
@@ -15894,11 +15933,7 @@ _evaluate_function_call_unanchored :: (
   // field of a MODULE (`X := import("std/sys/externs.yo"); X.__yo_...()`)
   // is a by-name call (`_d6_callee_is_by_name`). An extern "c" callee is
   // gated by the `unsafe(...)` rule below.
-  gate_is_extern_runtime := match(
-    &callee_ty_for_gate,
-    Rc(.Func({ meta : __fm_d6 })) => match(&__fm_d6.*.*.is_extern, .Some(lang) => (lang.* != "c"), .None => false),
-    _ => false
-  );
+  gate_is_extern_runtime := match(&named_extern_language, .Some(lang) => (lang.* != "c"), .None => false);
   // A runtime extern named outside std is a raw operation (VERDICTS-112): the
   // `__yo_` entry points are std's own vocabulary, judged there by their
   // signatures (rule P below).
@@ -19945,5 +19980,5 @@ _evaluate_function_call_unanchored :: (
     }
   )
 });
-export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, reject_c_function_value, check_tuple_element_lends, check_literal_element_loans);
+export(argument_origin_type, _field_own_type, _lent_roots_moved_before, check_recur_call_loans, evaluate_function_call, reject_destructor_member_read, judge_extern_function_value, check_tuple_element_lends, check_literal_element_loans);
 export(TypeParameterReceiver, TypeParameterSelf, type_parameter_self_of);
