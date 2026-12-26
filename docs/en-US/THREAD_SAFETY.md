@@ -435,7 +435,15 @@ This is used by the standard library for:
 - **`JoinHandle(T)`** — the async task handle lives on the spawner's event-loop thread
 - **`Io`** — the async runtime is per-thread
 
-Both declare `!(Send())` and `!(Sync())`. Negative impls need **no** `unsafe(...)` — they are restrictive (removing a capability), never permissive. Anyone can declare `impl(MyType, !(Send()))` freely.
+Both declare `!(Send())` and `!(Sync())`. Negative impls need **no** `unsafe(...)` — they are restrictive (removing a capability), never permissive.
+
+A negative impl stands in the module that declares the type; anywhere else it is E0641. Other modules may use the type without importing yours, so they would not know of the impl. To opt out a type of another module, hold it in a struct of your own and write the impl for that struct:
+
+```yo
+{ String } :: import("std/string");
+LocalName :: struct(text : String);
+impl(LocalName, !Send());
+```
 
 ## Field Visibility — `_`-Prefix Convention
 
