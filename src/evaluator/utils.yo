@@ -16439,8 +16439,12 @@ capture_borrow_origin :: (fn(capture_ty : &TypeValue, env : &Environment, out : 
 /// (issues/fixed/2026-11-09-a-call-results-type-keeps-its-callees-origin-names.md).
 /// Those origins are elided in the call's type: the value's origin is
 /// `origin_of`'s, R-CALL over the arguments, which `bind` registers and
-/// `lend_through` reads.
-elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
+/// `lend_through` reads. A method's result also names the binders of its impl
+/// (`impl(generic(p : Origin), Src(p), view : (fn(self : &Self) -> View(p)))`),
+/// which are the callee's scope as well: `declared` is the result type of the
+/// method's own definition, `.None` for a call of no method
+/// (`_elide_declared_origins`).
+elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, declared : &Option(TypeValue), ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
   if(!type_carries_origin(&ri.ty()), {
     return(());
@@ -16470,11 +16474,112 @@ elide_callee_origin_names :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalConte
     _ => return(())
   );
   (changed : bool) = false;
-  new_ty := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  mut(new_ty) := _elide_origin_names(&ri.ty(), &scope, &mut changed, u32(0));
+  match(
+    declared,
+    .Some(own) => {
+      new_ty = _elide_declared_origins(&new_ty, own, &mut changed, u32(0));
+    },
+    .None => ()
+  );
   if(changed, {
     ri.set_ty(new_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(r), &ri);
   });
+});
+/// `ty`, a call's result type, with each origin elided that the callee's
+/// declared result type `declared` names itself. Read by position: what the
+/// declaration leaves to a type variable (`Option(&(T, p))` at `T := Tok(p)`)
+/// came with an argument, so its origins are the caller's, whatever their
+/// names, and stay.
+_elide_declared_origins :: (
+  fn(
+    ty : &TypeValue,
+    declared : &TypeValue,
+    changed : &mut bool,
+    depth : u32,
+    // An elision is recorded, and none recorded is forgotten.
+    ensures(changed.* || !old(changed.*))
+  ) -> TypeValue
+)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(Rc.clone(ty));
+  });
+  match(
+    declared,
+    Rc(.ValueSlot(ed_in)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    Rc(.RefineT(ed_in, _)) => return(recur(ty, &ed_in.*, changed, depth + u32(1))),
+    _ => ()
+  );
+  match(
+    ty,
+    Rc(.ValueSlot(et_in)) => Rc.new(TypeValueNode.ValueSlot(recur(&et_in.*, declared, changed, depth + u32(1)))),
+    Rc(.OriginSet(_, _)) => match(
+      t_origin_spelled_names(declared),
+      .Some(own) => if(_origin_names_any(ty, &_listed(&own)), {
+        changed.* = true;
+        t_origin_elided()
+      }, Rc.clone(ty)),
+      .None => Rc.clone(ty)
+    ),
+    Rc(.Reference(et_p, et_m, et_o)) => match(
+      declared,
+      Rc(.Reference(ed_p, _, ed_o)) => {
+        origin := recur(&et_o.*, &ed_o.*, changed, depth + u32(1));
+        inner := recur(&et_p.*, &ed_p.*, changed, depth + u32(1));
+        t_reference_with_origin(&inner, et_m.*, &origin)
+      },
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Struct(es_id, es_n, es_fl, es_ft, es_rs, es_ar, es_nt, es_ctor, es_tas, es_ns)) => match(
+      declared,
+      Rc(.Struct({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.Struct(es_id.clone(), es_n.clone(), Rc.clone(es_fl), Rc.clone(es_ft), es_rs.*, es_ar.*, es_nt.*, es_ctor.clone(), _elide_declared_origins_list(es_tas, ed_tas, changed, depth), es_ns.*)),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.EnumT(ee_id, ee_n, ee_vn, ee_vf, ee_sel, ee_vfl, ee_ds, ee_rs, ee_ar, ee_tas)) => match(
+      declared,
+      Rc(.EnumT({ type_arguments : ed_tas })) => Rc.new(TypeValueNode.EnumT(ee_id.clone(), ee_n.clone(), Rc.clone(ee_vn), Rc.clone(ee_vf), ee_sel.clone(), Rc.clone(ee_vfl), Rc.clone(ee_ds), ee_rs.*, ee_ar.*, _elide_declared_origins_list(ee_tas, ed_tas, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Tuple(et_fl, et_ft)) => match(
+      declared,
+      Rc(.Tuple({ field_types : ed_ft })) => Rc.new(TypeValueNode.Tuple(Rc.clone(et_fl), _elide_declared_origins_list(et_ft, ed_ft, changed, depth))),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.Array(ea_el, ea_len, ea_var)) => match(
+      declared,
+      Rc(.Array({ element : ed_el })) => Rc.new(TypeValueNode.Array(recur(&ea_el.*, &ed_el.*, changed, depth + u32(1)), ea_len.*, ea_var.clone())),
+      _ => Rc.clone(ty)
+    ),
+    Rc(.SliceT(el_el)) => match(declared, Rc(.SliceT(ed_el)) => Rc.new(TypeValueNode.SliceT(recur(&el_el.*, &ed_el.*, changed, depth + u32(1)))), _ => Rc.clone(ty)),
+    _ => Rc.clone(ty)
+  )
+});
+/// `_elide_declared_origins` of each of `tys` against the declared type at its
+/// position; `tys` itself when the lists differ in length.
+_elide_declared_origins_list :: (fn(tys : &SharedList(TypeValue), declared : &SharedList(TypeValue), changed : &mut bool, depth : u32, ensures(r.len() <= tys.len())) -> (r : SharedList(TypeValue)))({
+  if(tys.len() != declared.len(), {
+    return(Rc.clone(tys));
+  });
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    match(
+      tys.get(i),
+      .Some(t) => match(declared.get(i), .Some(d) => out.push(_elide_declared_origins(&t, &d, changed, depth + u32(1))), .None => out.push(t)),
+      .None => ()
+    );
+  });
+  shared_list(out)
+});
+/// The names `own` as an owned list.
+_listed :: (fn(own : &SharedList(String), ensures(r.len() <= own.len())) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    match(own.get_cloned(i), .Some(n) => out.push(n), .None => ());
+  });
+  out
 });
 /// `ty` with every origin naming one of `names` elided (`changed` records it).
 _elide_origin_names :: (fn(ty : &TypeValue, names : &ArrayList(String), changed : &mut bool, depth : u32) -> TypeValue)({

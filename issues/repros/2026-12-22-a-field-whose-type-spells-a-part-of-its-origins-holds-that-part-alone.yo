@@ -1,0 +1,24 @@
+// expect: E0911
+// `dst` spells the inner reference's origin and elides its own: a store through it lands in `h`.
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n == i32(99), {
+    __yo_panic("x");
+  })
+);
+Slot :: (fn(comptime(z) : Origin) -> comptime(Type))(struct(dst : &mut&(T, z)));
+_put :: (fn(generic(p : Origin), s : Slot(p), v : &(T, p)) -> unit)({
+  s.dst.* = v;
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(1), m : i32(0));
+  mut(h) := &base;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    r := &xs;
+    _put(Slot((base, xs))(dst : &mut h), r);
+  };
+  v__ := h;
+  _see(v__);
+});
+export(main);
