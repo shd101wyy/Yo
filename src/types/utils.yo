@@ -681,11 +681,16 @@ derive(CaptureMode, Clone, Copy, Eq(CaptureMode));
 (g_capture_modes : RefCell(HashMap(String, CaptureMode))) = RefCell(HashMap(String, CaptureMode)).new(HashMap(String, CaptureMode).new());
 /// Record the mode of field `label` of the capture struct `struct_id`, where the
 /// struct is made (`create_capture_type_and_value`). The id is keyed by the
-/// literal's position, and the literal's text says each mode, so every
-/// evaluation of it records the same one: the first is kept.
+/// literal's position, and the literal's text says whether a field is a borrow,
+/// so every evaluation of it agrees on that and the first is kept. Not every
+/// evaluation knows that a copied reference is `static`: the compile-time
+/// analysis of a body binds its parameters without their declared slots. One
+/// that knows it settles it.
 register_capture_mode :: (fn(struct_id : &String, label : &String, mode : CaptureMode, ensures(capture_mode(struct_id, label).is_some())) -> unit)({
   key := `${struct_id}|${label}`;
-  if(!g_capture_modes.with({ &key }(m) => m.contains_key(key)), {
+  says_static := match(mode, .Borrowed(_, is_static) => is_static, .ByValue => false);
+  settled := match(capture_mode(struct_id, label), .Some(.Borrowed(_, is_static)) => (is_static || !says_static), .Some(.ByValue) => true, .None => false);
+  if(!settled, {
     g_capture_modes.with_mut({ key, mode }(m) => m.insert(key, mode));
   });
 });
