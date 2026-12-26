@@ -46,6 +46,7 @@
   expr_info_closure_function_value,
   lookup_method_callee_value,
   lookup_method_callee_type,
+  is_type_qualified_call,
   expr_info_capture_type,
   expr_info_index_method_value,
   expr_info_is_anonymous_function_definition,
@@ -1195,12 +1196,13 @@ impl(
       .None => false
     )
   ),
-  /// The receiver of a dot-call, when it is not a type.
-  dot_receiver : (fn(func_expr : &AstExpr, table : &ExprInfoTable, ensures(r.is_none() || ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))))) -> (r : Option(AstExpr)))(
+  /// The receiver of the call `e` of `func_expr`, a dot-call that names no type
+  /// before the dot.
+  dot_receiver : (fn(e : &AstExpr, func_expr : &AstExpr, table : &ExprInfoTable, ensures(r.is_none() || ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))))) -> (r : Option(AstExpr)))(
     match(
       func_expr,
       Rc(.FnCall(_, _, Rc(dargs), _, _)) => {
-        if(!ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
+        if(!ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))) || is_type_qualified_call(ast_expr_id(e)), {
           return(.None);
         });
         recv := dargs(usize(0)).clone();
@@ -1218,7 +1220,7 @@ impl(
   )({
     params := fn_params(fid);
     n_written := args.iter().filter(a => !ast_expr_is_fn_call_of(a.*, "generic", .None)).count();
-    has_receiver := (_MsP.is_index_call(e, table) || ((n_written != params.comptime_flags.len()) && _MsP.dot_receiver(func_expr, table).is_some()));
+    has_receiver := (_MsP.is_index_call(e, table) || ((n_written != params.comptime_flags.len()) && _MsP.dot_receiver(e, func_expr, table).is_some()));
     slots := params.of_written(args, has_receiver);
     out := ArrayList(AstExpr).with_capacity(args.len());
     (i : usize) = usize(0);
@@ -1269,7 +1271,7 @@ impl(
     // that needs one (a mask hit, a returned root) stays conservative. Named
     // arguments may skip a leading default: no positional reading. More
     // arguments than the callee declares has no reading either.
-    match(_MsP.dot_receiver(func_expr, table), .Some(recv) => out.push(recv), .None => ());
+    match(_MsP.dot_receiver(e, func_expr, table), .Some(recv) => out.push(recv), .None => ());
     if((out.len() + args.len()) <= labels_len, {
       (i3 : usize) = usize(0);
       while(i3 < args.len(), {

@@ -63,5 +63,9 @@ The summary of what a function writes is by the slots of the specialization. `fn
 the summary's own walk (`src/evaluator/effects/mutation-summary.yo`) drops the arguments without a slot in `labelled_args` before
 it lines the rest up.
 
+A call that names a type before the dot has no receiver, also when the type is a constructor without its arguments
+(`Arc.make_mut(&mut b)`). The dispatch of the call records which one it is (`record_type_qualified_call`), and
+`method_call_receiver` answers from that.
+
 Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin, and "a callee does not write an Arc's payload beside a comptime argument" in
 `tests/arc.test.yo`.

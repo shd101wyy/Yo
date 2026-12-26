@@ -300,6 +300,30 @@ test("Arc.get_mut's result borrows the handle exclusively", {
     _n := r.a;
   });
 });
+_arc_mod :: import("std/collections/array-list");
+_ArcAlias :: Arc;
+test("a type before the dot is no receiver", {
+  mut(a) := Arc.new(_ArcPair(a : i32(1), b : i32(2)));
+  Arc.make_mut(&mut a).a = i32(3);
+  _ArcAlias.make_mut(&mut a).b = i32(4);
+  Arc(_ArcPair).make_mut(&mut a).b = i32(5);
+  match(
+    Arc.get_mut(&mut a),
+    .Some(p) => {
+      p.a = i32(6);
+    },
+    .None => ()
+  );
+  assert((a.*.a == i32(6)) && (a.*.b == i32(5)), "an Arc, through its type");
+  mut(r) := Rc.new(i32(1));
+  Rc.make_mut(&mut r).* = i32(2);
+  assert(r.* == i32(2), "an Rc, through its type");
+  mut(xs) := ArrayList(i32).new();
+  ArrayList(i32).push(&mut xs, i32(1));
+  _arc_mod.ArrayList(i32).push(&mut xs, i32(2));
+  _arc_mod.ArrayList.push(&mut xs, i32(3));
+  assert(xs.len() == usize(3), "a list, through its type and through its module");
+});
 _arc_fill_type :: (fn(comptime(U) : Type, n : usize, b : &mut ArrayList(i32)) -> unit)({
   while(b.len() < n, b.push(i32(1)));
 });

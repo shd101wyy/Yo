@@ -60,7 +60,7 @@
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, unsafe_gate, raw_operation_error, is_trait_impl_member_body, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, record_type_qualified_call, is_type_qualified_call, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_lowering, lookup_lowering, bound_call_subject, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, lookup_trait_type_args, lookup_trait_value_args, lookup_trait_instance, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_lowered_to, some_resolution, function_body_result, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, note_reference_slot_lend, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -6104,7 +6104,7 @@ _future_call_labels :: (
   known := (labels.len() > usize(0));
   // A field that holds a function value, called as `s.f(args)`, has no receiver.
   passes_receiver := (
-    ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))) &&
+    ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))) && !is_type_qualified_call(ast_expr_id(call)) &&
       (!known || (labels.len() == (args.len() + usize(1))) || method_call_receiver(call, ctx).is_some())
   );
   filled := call_params(call, callee_ty, ctx).of_written(&args, passes_receiver);
@@ -7118,7 +7118,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
   if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)), .Some(fl_ci) => match(fl_ci.value(), .Some(Rc(.TypeVal(fl_t))) => is_function_type(&fl_t), _ => false), .None => false), {
     return(out);
   });
-  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))), {
+  if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && !is_type_qualified_call(ast_expr_id(call)), {
     match(
       method_call_fn_type(call),
       .Some(m_ft) => match(
@@ -19370,6 +19370,7 @@ _evaluate_function_call_unanchored :: (
           // type; writing it into the `.`/2 callee node's
           // ExprInfo instead is destructive (regressed std 151→15).
           record_method_callee_type(ast_expr_id(expr), &method_info.method_ty);
+          record_type_qualified_call(ast_expr_id(expr), method_info.is_static);
           // Rule P (VERDICTS-112) for a method call: the receiver is the
           // method's first parameter, so `p.add(n)` on a `*T` passes a raw
           // pointer as any call that names it does (`_rule_p_takes_raw_pointer`).
