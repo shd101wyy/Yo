@@ -8,14 +8,17 @@ here, and puts anything longer in the linked doc.
 
 Memory-safe without a collector or region lifetimes, proves contracts at
 compile time and removes the checks it proved (a check it cannot prove still
-runs), compiles to readable C11, designed for the LLM era. Yo takes Rust's ownership
+runs), compiles to native code through LLVM with a C backend beside it,
+designed for the LLM era. Yo takes Rust's ownership
 model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts on every function and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
 run is checked at run time: the kernel is in the tree, and no build proves with
 it yet. Builds report what they proved from v0.2.98 (step KR), remove it on
-request from v0.2.99 (KE), and by default not before v0.3.2 (S6b).
+request from v0.2.99 (KE), and by default not before v0.3.2 (S6b). Every program
+is still built through C: LLVM becomes the default on Linux and macOS in
+v0.2.100, and the C backend stays maintained.
 
 ## Now: v0.2.95 to v0.2.100, then v0.3.0
 
@@ -42,7 +45,7 @@ v0.2.100; "G-L" is its gate for one platform
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5). KR has its own gate and holds no release |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
+| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
 | v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
 | v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
 
