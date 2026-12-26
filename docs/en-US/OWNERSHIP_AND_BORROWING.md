@@ -255,6 +255,8 @@ export(main);
 ```
 
 - A `Drop` type is move-only and never `Copy`.
+- The impl stands in the module that declares the type; anywhere else it is
+  E0641. A struct of your own that holds the value takes the impl instead.
 - `drop` takes `self : &mut Self`: it may take a field out or reset it, and
   the fields that drop after it see what it left.
 - `drop(x)` ends a value before its scope does: the prelude function moves

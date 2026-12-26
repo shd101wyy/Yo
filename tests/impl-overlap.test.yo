@@ -141,6 +141,20 @@ test("two bounds on one receiver: the call is an error on a type that meets both
   comptime_expect_error(b.pick(), "is ambiguous");
   assert(_pick(&a) == i32(1), "a generic body, at an instance that meets one bound");
 });
+// --- Traits without members ------------------------------------------------------
+_Tag :: trait(id := "impl_overlap_Tag");
+impl(i32, _Tag());
+_K :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+impl(generic(T : Type), where(T <: _Tag), _K(T), tag : (fn(self : &Self) -> i32)(i32(1)));
+impl(generic(T : Type), _K(Option(T)), tag : (fn(self : &Self) -> i32)(i32(2)));
+_S :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+impl(generic(T : Type), where(T <: Send), _S(T), tag : (fn(self : &Self) -> i32)(i32(1)));
+test("a trait without members holds where an impl says so; `Send` holds without one", {
+  a := _K(i32)(a : i32(0));
+  b := _K(Option(i32))(a : .None);
+  assert((a.tag() == i32(1)) && (b.tag() == i32(2)), "no `Option(X)` is a `_Tag`");
+  comptime_expect_error(impl(generic(T : Type), _S(Option(T)), tag : (fn(self : &Self) -> i32)(i32(2))), "Method \"tag\" is already defined for the type \"_S(Option(_))\"");
+});
 // --- A negative impl below the pair ---------------------------------------------
 _Sh :: trait(sh : (fn(self : &Self) -> i32));
 _NS :: struct(v : i32);
