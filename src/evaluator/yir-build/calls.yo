@@ -114,7 +114,7 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -408,7 +408,7 @@ _lower_ref_arg :: (
   pointee := t_slot_pointee(slot);
   is_mut := t_slot_is_mut_ref(slot);
   if(!is_mut, {
-    match(static_lend(lx, &arg, &pointee), .Some(object) => return(.Ok(object)), .None => ());
+    match(try(static_lend(lx, &arg, &pointee)), .Some(object) => return(.Ok(object)), .None => ());
   });
   // The argument is a reference already, unless the slot lends a reference.
   if(t_slot_is_borrow(&arg_ty) && !_same_type(&arg_ty, &pointee), {
@@ -1474,6 +1474,26 @@ function_ref :: (
   name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
   _enter_function(lx, node, value, &declared, &sig, name)
 });
+/// The function a known value of the function type `ty` is, as an entry of
+/// the body's table: a part of a constant, which no node of the body names
+/// (`static-data.yo`). Its name in the dump is the position of its body.
+/// `.None` for a closure, whose body needs its captures.
+function_row :: (
+  fn(lx : &mut Lower, value : &EvalValue, ty : &TypeValue, ensures(match(&r, .Ok(.Some(f)) => (usize(f.*) < lx.b.body.fns.len()), _ => true))) -> (r : Result(Option(FnRefId), Stop))
+)({
+  fid := _func_id_of(value);
+  if((fid.len() == usize(0)) || is_closure_fn(&fid), {
+    return(.Ok(.None));
+  });
+  registered := get_func_type(&fid);
+  declared := if(is_function_type(&registered), registered, Rc.clone(ty.*));
+  run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
+  // A type variable left open is closed by the type the part has.
+  sig := if(type_has_no_open_some(&run_time), run_time, Rc.clone(ty.*));
+  name := match(value, Rc(.FuncVal(data, _)) => token_position(&ast_expr_token(&data.*.*.body)), _ => String.new());
+  at := Rc.clone(lx.spec.root);
+  .Ok(.Some(try(_enter_function(lx, &at, value, &declared, &sig, name))))
+});
 /// The run-time signature `sig` of the instance `value`, with each slot the
 /// definition writes `&T` for a binder `T` bound to an unsized type over that
 /// type. An instance made for a string literal or a `&str` at such a slot has
@@ -2410,4 +2430,4 @@ lower_call :: (
     }
   )
 });
-export(function_ref, extern_ref, lower_call);
+export(function_ref, function_row, extern_ref, lower_call);
