@@ -65,7 +65,8 @@
 { dump_body } :: import("../../yir/dump.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ borrow_facts_on, pass_decides, loan_errors_add, loan_body_set_pass } :: import("../loans/rejections.yo");
+{ borrow_facts_on, pass_decides, loan_errors_add, loan_body_set_pass, loan_body_checker_error } :: import("../loans/rejections.yo");
+{ YoError } :: import("../../error.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
@@ -1190,7 +1191,7 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (get_all_so
 /// none: an open body is judged at each of its instances.
 _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejects : bool, detail : &Option(String), ensures(g_counted > old(g_counted))) -> unit)({
   if(pass_decides(), {
-    _no_verdict(root, &text);
+    _no_verdict(root, loans, &text);
     return(());
   });
   word := cond(
@@ -1209,11 +1210,22 @@ _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejec
     });
   });
 });
-/// The pass decides and has no verdict on the body rooted at `root`: said on
-/// stderr, since the checker's rejections of the body were dropped.
-_no_verdict :: (fn(root : &AstExpr, why : &String, ensures(g_counted > old(g_counted))) -> unit)({
+/// The pass decides and has no verdict on the body rooted at `root`. The
+/// checker's first rejection of the body is then its error, and the line on
+/// stderr says that the pass gave none.
+_no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensures(g_counted > old(g_counted))) -> unit)({
   _count(String.from("pass: no verdict"));
-  eprintln(`[loan-facts] no verdict on ${_key_text(root)}: ${why}`);
+  refused := match(loans, .Some(instance) => loan_body_checker_error(ast_expr_id(root), instance), .None => Option(YoError).None);
+  eprintln(`[loan-facts] no verdict on ${_key_text(root)}: ${why}${if(refused.is_some(), " (the checker refuses it)", "")}`);
+  match(
+    refused,
+    .Some(err) => {
+      mut(errors) := ArrayList(YoError).new();
+      errors.push(err);
+      loan_errors_add(errors);
+    },
+    .None => ()
+  );
 });
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
@@ -1290,6 +1302,25 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
   });
   false
 });
+/// The loans pass on the lowered body rooted at `root`, under
+/// `YO_BORROW_FACTS`: its errors are kept for the body when it decides, and
+/// else its half of the body's line is given (`_give_half`).
+_judge_loans :: (fn(root : &AstExpr, loans : &Option(String), body : &Body, requires(body.phase == Phase.Built), ensures(g_counted >= old(g_counted))) -> unit)({
+  if(!borrow_facts_on() && !pass_decides(), {
+    return(());
+  });
+  note_result(body, .Some(ctor_origin_param_names));
+  if(pass_decides(), {
+    match(
+      decide(body, .Some(ctor_origin_param_names)),
+      .Ok(errors) => loan_errors_add(errors),
+      .Err(why) => _no_verdict(root, loans, &why)
+    );
+    return(());
+  });
+  half := report_body(body, .Some(ctor_origin_param_names));
+  _give_half(root, loans, half.text.clone(), half.rejects, &half.detail);
+});
 /// Lower the body `spec` describes, validate it and count it; then, unless
 /// it is a trial, the literal bodies its walk reached, each as a body of its
 /// own. Under `YO_BORROW_FACTS` the loans pass judges each (`report_body`),
@@ -1351,8 +1382,14 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             .None => ()
           );
           _count_none(spec, open_by);
+          // The body is complete: what is not known is the hidden type of an
+          // `Impl(...)`, which the pass never looks into (an opaque position).
           if(borrow_facts_on(), {
-            _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
+            if(_validated(&built.body, &spec.root).is_some(), {
+              _judge_loans(&spec.root, loans, &built.body);
+            }, {
+              _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
+            });
           });
         },
         ((g_level == u8(1)) && !_holds_a_loan(&built.body) && !has_opaque_result(&built.body)) => _count(String.from("skipped: no loan")),
@@ -1362,28 +1399,14 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             .Some(found) => found,
             .None => {
               _count_none(spec, String.from("refused"));
-            if(borrow_facts_on(), {
-              _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
-            });
+              if(borrow_facts_on(), {
+                _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
+              });
               return(());
             }
           );
           _count(String.from("lowered"));
-          if(borrow_facts_on() || pass_decides(), {
-            note_result(&built.body, .Some(ctor_origin_param_names));
-          });
-          cond(
-            pass_decides() => match(
-              decide(&built.body, .Some(ctor_origin_param_names)),
-              .Ok(errors) => loan_errors_add(errors),
-              .Err(why) => _no_verdict(&spec.root, &why)
-            ),
-            borrow_facts_on() => {
-              half := report_body(&built.body, .Some(ctor_origin_param_names));
-              _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
-            },
-            true => ()
-          );
+          _judge_loans(&spec.root, loans, &built.body);
           if(g_drop_lines, {
             eprint(&drop_lines(&built.body));
           });

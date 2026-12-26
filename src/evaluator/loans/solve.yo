@@ -1396,6 +1396,31 @@ _reader_of :: (
   });
   .None
 });
+/// The first statement after `s` that reads a temporary which is live at `s`
+/// and belongs to one of the classes `holders`.
+_first_reader :: (
+  fn(body : &Body, t : &_Tables, holders : &ArrayList(u32), live : &Bits, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(reader, .Some(r) => ((r > s) && (usize(r) < body.stmts.len())), .None => true))) -> (reader : Option(StmtId))
+)({
+  (mut(first) : Option(StmtId)) = .None;
+  (mut(h) : usize) = usize(0);
+  while(h < holders.len(), h = (h + usize(1)), {
+    members := t.members.index(usize(holders(h)));
+    (mut(m) : usize) = usize(0);
+    while(m < members.len(), m = (m + usize(1)), {
+      local := members(m);
+      if(live.get(usize(local)) && (body.locals(usize(local)).kind == LocalKind.Temp), {
+        match(
+          _reader_of(body, local, s),
+          .Some(r) => if(match(first, .Some(f) => (r < f), .None => true), {
+            first = .Some(r);
+          }),
+          .None => ()
+        );
+      });
+    });
+  });
+  first
+});
 /// The operand temporary `temp` holds a loan because a binding of the program
 /// does: it is a copy of the binding (`f(&mut xs, q)`), or lends again what
 /// the binding refers to. The loan was made at statement `made`; one that the
@@ -1496,7 +1521,13 @@ _conflict_code :: (
         return(Code.E0910);
       });
     });
-    next := match(shape.fills, .Some(temp) => _reader_of(body, temp, cur), .None => Option(StmtId).None);
+    // A statement of a block that is itself an operand fills none: the call
+    // or literal is the one that reads the temporary that holds the loan.
+    next := match(
+      shape.fills,
+      .Some(temp) => _reader_of(body, temp, cur),
+      .None => if(cur == s, _first_reader(body, t, &holders, locals, s), Option(StmtId).None)
+    );
     match(
       next,
       .Some(reader) => {

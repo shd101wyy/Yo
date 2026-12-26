@@ -119,9 +119,9 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
   of a `comptime_expect_error` (`skipped: expected error`; 3 in the std survey of 2026-12-25); a body with a local
   whose type is an `Impl(...)` that is not known yet, because the body binds the result of its own recursive call
-  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass gives no verdict on
-  it, so before the pass decides (B4), and before the C is printed from YIR, each such body is lowered once its
-  hidden type is known.
+  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass judges it (since
+  2026-12-26; no rule of it reads a hidden type), and before the C is printed from YIR, each such body is lowered
+  once its hidden type is known.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
@@ -846,7 +846,7 @@ another source first. The tests are the ones that hold the rule.
 | a write through a `&` local borrow (`local_borrow_require_writable`) | a table row to know that the root is a local borrow, and its declaration for the note | the root's slot type (`local_borrow_root_is_shared_reference` decides already) and `Variable.token` |
 | a write through a `&` payload (`_check_capture_borrow_write`) | `g_ref_payload_sources` | the same table: it is filled by `match`, not by the checker |
 | **a borrowing future's origin**: the call's type names the parameters its result holds (`_stamp_future_origin`), and the rules of the async runtime read that type | `return_check` (`_note_fn_future_result_roots`, by `origin_of`) and `g_future_roots` | the pass does not read the stamp: it has its own answer, `FnRef.result_holds` (§4.6), which is in the tree before the switch (§8.5 item 1). The stamp stays for the checks of the async runtime (`_check_future_call_lends` and those beside it, O8), and takes its names from the same note once `origin_of` goes. Tests: `result-holds-*` in `tests/origins/facts/review/` |
-| a closure or a future that outlives what it borrows, when it leaves a block or is bound outside it (`note_second_class_binding`, `reject_second_class_result_outliving`) | `origin_of` | E0909 becomes the pass's E0911 (the end of the storage) and E0912 (a return): the same question for a holder of any type. The type-level rows of E0909 above stay |
+| a closure or a future that outlives what it borrows, when it leaves a block, is bound outside it or is put into a specialized slot (`note_second_class_binding`, `reject_second_class_result_outliving`, the slot's row in `calls/function.yo`; all through `raise_outlives_violation`) | `origin_of` | E0909 becomes the pass's E0911 (the end of the storage), E0912 (a return) and E0923 (a slot): the same question for a holder of any type. The type-level rows of E0909 above stay |
 | a module-level place borrowed across a `yield` (`_check_live_across`) | `local_borrows_live_at` | the pass's G6, so E0916 becomes E0942 at a `yield` |
 | a projection call that borrows no argument (`_bind_projection_result`) | the roots of the binding | E0951 from the signature and the arguments' modes, which the function has without the roots |
 | the owning local of a re-point into an `Rc` cell (**`step_pin`**, a real local that codegen and YIR emit) | `LocalBorrowRange.has_repoint` and `LocalBorrowInfo.step_pin` | stays: a look-ahead for a re-point of the name alone, and `lookup_local_borrow_step_pin`. The other pin, `HANDLE_PIN_PREFIX` (rule P), is the checker's and goes |
@@ -1101,8 +1101,12 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
    the tree checker changes.
 2. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
-   `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. A body with no verdict is
-   an internal compiler error (`E_INTERNAL_COMPILER_ERROR`), never an accept. With it: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
+   `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. **A body on which the
+   pass has no verdict keeps the checker's first rejection** and is never accepted in silence (ruled 2026-12-26;
+   `_no_verdict` in `yir-build/build.yo`); each is named on standard error and counted (`[yir] pass: no verdict`), and
+   `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. So items 3 to 7 wait
+   until every row there is 0; from then on such a body is an internal compiler error
+   (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,

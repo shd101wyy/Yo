@@ -26,6 +26,12 @@
 #     --sum <log>…     run nothing: add up the `[yir]` lines of these logs
 #                      (the logs scripts/yir-facts-gate.sh keeps under $OUT,
 #                      which are the programs of tests/origins)
+#     --pass           the loans pass decides (YO_BORROW_FACTS=errors): the
+#                      bodies it has no verdict on, `[yir] pass: no verdict`,
+#                      are as many as tests/origins/facts/NO-VERDICT.tsv says
+#                      for the leg. More is a body the pass lost, fewer is a
+#                      row to lower. The tree checker decides those bodies
+#                      (LOAN_FACTS_PASS §8.5), and it goes when every row is 0
 #     --report         print the counts and exit 0 whatever they are
 #   OUT=<dir>          keep each leg's log there
 #   MODE=<value>       the knob's value (default survey)
@@ -42,10 +48,13 @@ MODE=${MODE:-survey}
 legs=()
 logs=()
 report=0
+pass=0
+baseline=tests/origins/facts/NO-VERDICT.tsv
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) legs+=("${2:-}"); shift 2 ;;
     --report) report=1; shift ;;
+    --pass) pass=1; export YO_BORROW_FACTS=errors; shift ;;
     --sum)
       shift
       while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do
@@ -148,6 +157,27 @@ sum_logs() { # <name> <list file>
   return "${PIPESTATUS[2]}"
 }
 
+# The bodies of the leg $1 with no verdict of the pass, in its log $2, are as
+# many as the baseline says.
+check_no_verdict() { # <leg> <log>
+  local want have
+  want=$(awk -F '\t' -v leg="$1" '$1 == leg { print $2 }' "$baseline")
+  if ! [[ "$want" =~ ^[0-9]+$ ]]; then
+    echo "  FAIL $1: $baseline has no row for it"
+    return 1
+  fi
+  have=$(LC_ALL=C awk '/^\[yir\] pass: no verdict: [0-9]+$/ { n += $NF } END { print n + 0 }' "$2")
+  printf '  %-52s %9d\n' "no verdict of the pass (baseline $want)" "$have"
+  [ "$have" -eq "$want" ] && return 0
+  if [ "$have" -lt "$want" ]; then
+    echo "  FAIL $1: $have bodies without a verdict and $baseline says $want: lower the row"
+    return 1
+  fi
+  echo "  FAIL $1: $have bodies without a verdict and $baseline says $want; by reason:"
+  LC_ALL=C sed -n 's/^\[loan-facts\] no verdict on [^ ]*: //p' "$2" | sed 's/ (the checker refuses it)$//' | sort | uniq -c | sort -rn | head -20 | sed 's/^/    /'
+  return 1
+}
+
 if [ -n "${OUT:-}" ]; then
   mkdir -p "$OUT"
 else
@@ -175,6 +205,7 @@ for leg in "${legs[@]}"; do
   leg_rc=$?
   echo "$log" >"$OUT/$leg.list"
   sum_logs "$leg" "$OUT/$leg.list" || rc=1
+  [ "$pass" -eq 1 ] && { check_no_verdict "$leg" "$log" || rc=1; }
   if [ "$leg_rc" -ne 0 ]; then
     echo "  FAIL $leg: the command ended with $leg_rc under YO_YIR=$MODE; its last lines:"
     grep -v '^\[yir\] ' "$log" | tail -5 | sed 's/^/    /'

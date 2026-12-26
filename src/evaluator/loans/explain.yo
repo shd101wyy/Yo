@@ -52,29 +52,29 @@
 :: import("../../yir/body.yo");
 { Bits, Graph } :: import("../../yir/graph.yo");
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
-{ Facts, VarId, LoanId, Atom, Fixed, Cause, Trail } :: import("./facts.yo");
+{ Facts, VarId, LoanId, Atom, Fixed, Cause, Trail, STATIC_VAR } :: import("./facts.yo");
 { Rule, Code, Entry } :: import("./solve.yo");
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
 /// The name the program gave local `l`: `_` for `_ := v`, `.None` for a
 /// local that no source name has. A binding the parser or the evaluator made
-/// has no name of the program's, and its token is the source's: `_`, or the
-/// `for` of the loop it serves.
+/// has no name of the program's.
 _name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
   local := body.locals.index(usize(l));
   match(
     &local.name,
     .Some(n) => cond((n.starts_with("__yo_") || (n.len() == usize(0)) || _is_cursor(body, l)) => .None, true => .Some(n.clone())),
-    .None => if((local.kind == LocalKind.Named) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
+    .None => if(((local.kind == LocalKind.Named) || (local.kind == LocalKind.Hidden)) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
   )
 });
 /// `l` is a hidden binding of a `for` loop: its cursor, which holds the
 /// loop's borrow of what it walks, or the item it has just been given. The
-/// parser names them (`for_iter_var<n>`) and declares them at the `for`.
-_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || (body.locals(usize(l)).kind == LocalKind.Named))) -> (cursor : bool))({
+/// parser names them (`for_iter_var<n>`), so no token of the source has the
+/// name.
+_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_some())) -> (cursor : bool))({
   local := body.locals.index(usize(l));
-  (local.kind == LocalKind.Named) && (local.decl.*.value.* == "for")
+  !local.decl.*.written && match(&local.name, .Some(n) => (n.starts_with("for_iter_var") || n.starts_with("for_temp_var")), .None => false)
 });
 /// The callee of statement `s` by its name, when `s` evaluates a call: `push`
 /// for `xs.push(v)`.
@@ -119,6 +119,32 @@ _maker :: (fn(body : &Body, l : LocalId, ensures(match(s, .Some(at) => (usize(at
 _is_reference_local :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (usize(l) < body.locals.len()))) -> (is : bool))(
   match(&step_base(&body.locals(usize(l)).ty), Rc(.Reference(_, _, _)) => true, _ => false)
 );
+/// Local `l` has no name and is the function's result, moved out whole: what a
+/// contract checks before the return.
+_is_returned :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!returned || (body.stmts.len() > usize(0)))) -> (returned : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    moved := match(
+      &body.stmts(i),
+      .Assign(dest, rv) => match(
+        dest,
+        .Some(d) => (
+          (body.places(usize(d.*)).step_count == u32(0)) && (local_role(body, body.places(usize(d.*)).local) == LocalRole.Result) && match(
+            rv,
+            .Use(value) => match(value.*, .Move(p) => ((body.places(usize(p)).local == l) && (body.places(usize(p)).step_count == u32(0))), _ => false),
+            _ => false
+          )
+        ),
+        .None => false
+      ),
+      _ => false
+    );
+    if(moved, {
+      return(true);
+    });
+  });
+  false
+});
 /// Local `l` in a sentence: its name in backquotes, or what it is. A value
 /// with no name is named by the call that made it, and a reference with no
 /// name by the place it borrows.
@@ -143,6 +169,9 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
     },
     _ => ()
   );
+  if(_is_returned(body, l), {
+    return(String.from("the result"));
+  });
   match(
     _maker(body, l),
     .Some(s) => match(
@@ -403,6 +432,25 @@ derive(_Holder, Copy, Clone);
 _filled :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(l, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (l : Option(LocalId)))(
   match(&body.stmts(usize(s)), .Assign(dest, _) => match(dest, .Some(d) => if(body.places(usize(d.*)).step_count == u32(0), Option(LocalId).Some(body.places(usize(d.*)).local), Option(LocalId).None), .None => .None), _ => .None)
 );
+/// The named reference that the temporary `l` is a copy of (`r` handed to a
+/// call or a literal), or that it lends on (`&r.*`).
+_same_reference :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(r, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (r : Option(LocalId)))({
+  from := match(
+    _maker(body, l),
+    .Some(m) => match(
+      &body.stmts(usize(m)),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(value) => match(value.*, .Copy(p) => if(body.places(usize(p)).step_count == u32(0), Option(LocalId).Some(body.places(usize(p)).local), Option(LocalId).None), _ => .None),
+        .Ref(_, p, _) => if(body.places(usize(p.*)).step_count == u32(1), Option(LocalId).Some(body.places(usize(p.*)).local), .None),
+        _ => .None
+      ),
+      _ => Option(LocalId).None
+    ),
+    .None => Option(LocalId).None
+  );
+  match(from, .Some(r) => if(_name(body, r).is_some() && _is_reference_local(body, r), from, .None), .None => .None)
+});
 /// Which of `holders` a message names at statement `s`: a binding of the
 /// program before a value with no name, and of two bindings the one used
 /// first. A value with no name that is only on its way to a binding (`h =
@@ -414,6 +462,17 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
   while(i < holders.len(), i = (i + usize(1)), {
     mut(l) := holders(i);
     mut(use) := _next_use(body, graph, l, s);
+    // An operand that copies a named reference, or lends it on: the binding
+    // is what holds the borrow, and the operand's call or literal its use.
+    if(_name(body, l).is_none() && !_is_cursor(body, l), {
+      match(
+        _same_reference(body, l),
+        .Some(r) => {
+          l = r;
+        },
+        .None => ()
+      );
+    });
     (mut(hops) : usize) = usize(0);
     while(_name(body, l).is_none() && !_is_cursor(body, l) && (hops < usize(8)), hops = (hops + usize(1)), {
       onward := match(use, .Some(u) => _filled(body, u.stmt), .None => Option(LocalId).None);
@@ -933,9 +992,12 @@ _conflict :: (
   _note_way(&mut d, body, facts, trail, loan, holder.local, s);
   _note_use(&mut d, body, &holder, s, ", so it is live at the access");
   _note_elided_result(&mut d, body, facts, trail, loan, holder.local, s);
+  by_drop := match(holder.use, .Some(u) => u.by_drop, .None => false);
   d.repair(
     cond(
       _is_cursor(body, holder.local) => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or walk positions (\`for(${_place(body, l.place)}.indices(), i => ...)\`) and read \`${_place(body, l.place)}(i)\` where it is needed`,
+      (by_drop && (who == "`_`")) => String.from("`_ := v` drops its value at the end of the block: make the access after the block, or give the value a name and consume it before the access"),
+      (by_drop && _name(body, holder.local).is_some()) => `${who} is live to its own \`drop\`, at the end of its block: \`drop\` it before the access, or make the access after the block`,
       l.is_mut => `make the access after the last use of ${who}, or make it through ${who}`,
       (_put_into(facts, trail, Atom.Loan(id : loan), holder.local, s) == Option(StmtId).Some(l.stmt)) => `make the access after the last use of ${who}, or take ${who} with \`&mut\` and write through it`,
       true => `make the access after the last use of ${who}, or give ${who} a value of its own (\`.clone()\`), which borrows nothing`
@@ -971,8 +1033,10 @@ _across :: (
     },
     (entry.rule == Rule.Rule4) => {
       why := if(is_global, "is a `mut` module-level place", "passes through a reference cell (`Rc` or `Arc`)");
-      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and the place it borrows, ${held}, ${why}: another task can reach that place while this one is suspended.`);
-      r4.repair(String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)"));
+      place := if(held.starts_with("`"), `the place it borrows, ${held}, ${why}`, `the place it borrows ${why}`);
+      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and ${place}: another task can reach that place while this one is suspended.`);
+      by_loop := match(chosen, .Some(h) => _is_cursor(body, h.local), .None => false);
+      r4.repair(if(by_loop, String.from("make the `await` outside the loop, or walk a place the task owns (a local value)"), String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)")));
       r4
     },
     true => {
@@ -1150,9 +1214,176 @@ _held :: (fn(body : &Body, facts : &Facts, what : Atom, ensures(text.len() > usi
     .Origin(id) => _origin(body, id)
   )
 );
+/// The first statement whose equalities make a position of local `l` one with
+/// the variable `v`.
+_join_of :: (fn(body : &Body, facts : &Facts, l : LocalId, v : VarId, requires((usize(l) + usize(1)) < facts.first_position.len()), ensures(match(at, .Some(s) => (usize(s) < body.stmts.len()), .None => true))) -> (at : Option(StmtId)))({
+  mut(reached) := Bits.new(facts.vars.len());
+  (mut(k) : usize) = usize(facts.first_position(usize(l)));
+  while(k < usize(facts.first_position(usize(l) + usize(1))), k = (k + usize(1)), {
+    reached.set(usize(facts.position_vars(k)));
+  });
+  // The equalities are in the order of the statements; what one of them joins
+  // may reach back through an earlier one.
+  (mut(last) : usize) = usize(0);
+  while(last < facts.equalities.len(), last = (last + usize(1)), {
+    (mut(changed) : bool) = true;
+    while(changed, {
+      changed = false;
+      (mut(i) : usize) = usize(0);
+      while(i <= last, i = (i + usize(1)), {
+        e := facts.equalities(i);
+        if(reached.get(usize(e.a)) != reached.get(usize(e.b)), {
+          reached.set(usize(e.a));
+          reached.set(usize(e.b));
+          changed = true;
+        });
+      });
+    });
+    if(reached.get(usize(v)), {
+      at := facts.equalities(last).stmt;
+      return(if(usize(at) < body.stmts.len(), Option(StmtId).Some(at), .None));
+    });
+  });
+  .None
+});
+/// The binding behind operand `p` of a call: `h` of `h.push(v)`, which the
+/// call takes as `&mut h`.
+_behind :: (fn(body : &Body, p : PlaceId, requires(usize(p) < body.places.len()), ensures(match(l, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (l : Option(LocalId)))({
+  (mut(at) : LocalId) = body.places(usize(p)).local;
+  (mut(hops) : usize) = usize(0);
+  while(hops < usize(4), hops = (hops + usize(1)), {
+    if(_name(body, at).is_some(), {
+      return(.Some(at));
+    });
+    from := match(
+      _maker(body, at),
+      .Some(m) => match(
+        &body.stmts(usize(m)),
+        .Assign(_, rv) => match(
+          rv,
+          .Use(value) => match(value.*, .Copy(q) => Option(PlaceId).Some(q), .Move(q) => Option(PlaceId).Some(q), _ => .None),
+          .Ref(_, q, _) => Option(PlaceId).Some(q.*),
+          _ => .None
+        ),
+        _ => Option(PlaceId).None
+      ),
+      .None => Option(PlaceId).None
+    );
+    match(
+      from,
+      .Some(q) => {
+        at = body.places(usize(q)).local;
+      },
+      .None => {
+        return(.None);
+      }
+    );
+  });
+  .None
+});
+/// The bindings that statement `s` can store into: the one it writes, and the
+/// ones behind the operands of its call.
+_stored_into :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(holders.len() <= body.locals.len())) -> (holders : ArrayList(LocalId)))({
+  mut(found) := ArrayList(LocalId).new();
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, _) => match(dest, .Some(p) => match(_behind(body, p.*), .Some(l) => found.push(l), .None => ()), .None => ()),
+    _ => ()
+  );
+  mut(operands) := ArrayList(Operand).new();
+  match(&body.stmts(usize(s)), .Assign(_, rv) => match(rv, .Call(_, _) => rvalue_operands(body, rv, &mut operands), _ => ()), _ => ());
+  (mut(i) : usize) = usize(0);
+  while(i < operands.len(), i = (i + usize(1)), {
+    place := match(operands(i), .Copy(p) => Option(PlaceId).Some(p), .Move(p) => Option(PlaceId).Some(p), _ => .None);
+    match(
+      place,
+      .Some(p) => match(
+        _behind(body, p),
+        .Some(l) => if(!found.contains(&l) && (found.len() < body.locals.len()), {
+          found.push(l);
+        }),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  found
+});
+/// The type of binding `l` says `static` at one of its positions.
+_declared_static :: (fn(body : &Body, facts : &Facts, l : LocalId, ensures(!is || (usize(l) < body.locals.len()))) -> (is : bool))({
+  if((usize(l) >= body.locals.len()) || ((usize(l) + usize(1)) >= facts.first_position.len()), {
+    return(false);
+  });
+  // A module-level binding is `static` whatever its type says.
+  if(local_role(body, l) == LocalRole.Global, {
+    return(false);
+  });
+  (mut(k) : usize) = usize(facts.first_position(usize(l)));
+  while(k < usize(facts.first_position(usize(l) + usize(1))), k = (k + usize(1)), {
+    if(facts.position_vars(k) == STATIC_VAR, {
+      return(true);
+    });
+  });
+  false
+});
+/// Why the store of statement `s` is held to `static`: `holder` is the binding
+/// it fills, and `over` the one whose written type says `static`. They differ
+/// when a call, `join`, made the two one.
+_StaticStore :: struct(holder : LocalId, over : LocalId, join : Option(StmtId));
+_static_store :: (fn(body : &Body, facts : &Facts, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(&found, .Some(f) => (usize(f.over) < body.locals.len()), .None => true))) -> (found : Option(_StaticStore)))({
+  holders := _stored_into(body, s);
+  (mut(i) : usize) = usize(0);
+  while(i < holders.len(), i = (i + usize(1)), {
+    if(_declared_static(body, facts, holders(i)), {
+      return(.Some(_StaticStore(holder : holders(i), over : holders(i), join : .None)));
+    });
+  });
+  i = usize(0);
+  while(i < holders.len(), i = (i + usize(1)), {
+    joined := if((usize(holders(i)) + usize(1)) < facts.first_position.len(), _join_of(body, facts, holders(i), STATIC_VAR), Option(StmtId).None);
+    match(
+      joined,
+      .Some(at) => {
+        others := _stored_into(body, at);
+        (mut(k) : usize) = usize(0);
+        while(k < others.len(), k = (k + usize(1)), {
+          if(_declared_static(body, facts, others(k)), {
+            return(.Some(_StaticStore(holder : holders(i), over : others(k), join : .Some(at))));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  .None
+});
+/// N3 where a binding's written type says `static`: `held` goes into it, and
+/// `why` says what `held` refers to.
+_into_static :: (fn(body : &Body, at : &Token, store : &_StaticStore, held : &String, why : &String, requires((usize(store.over) < body.locals.len()) && (usize(store.holder) < body.locals.len())), ensures(d.help.is_some())) -> (d : _Draft))({
+  holder := _who(body, store.holder);
+  over := _who(body, store.over);
+  written := type_to_string_for_message(&body.locals(usize(store.over)).ty);
+  joins := match(
+    store.join,
+    .Some(j) => {
+      f := match(_callee_name(body, j), .Some(n) => `\`${n}\``, .None => String.from("a call"));
+      `${f} makes ${holder} one with ${over}, and `
+    },
+    .None => String.new()
+  );
+  mut(d) := _Draft.new(at, `Cannot store ${held} in ${holder}: ${joins}${over} is declared over \`static\` (\`${written}\`), so it may hold only references that live as long as the program, while ${why}.`);
+  match(
+    store.join,
+    .Some(j) => d.note(&_at(body, j), `${holder} is made one with ${over} here:`),
+    .None => ()
+  );
+  d.note(&_in_program(body, &body.locals(usize(store.over)).decl), `${over} is declared here:`);
+  d.repair(`write the type of ${over} without \`static\`, or store an owned value (\`.clone()\`) or a reference to an immutable module-level binding (\`&G\`)`);
+  d
+});
 /// E0912: a loan of the frame's own storage goes where it outlives the frame.
 _escapes :: (
-  fn(body : &Body, facts : &Facts, entry : &Entry, loan : LoanId, requires((usize(entry.stmt) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
+  fn(body : &Body, facts : &Facts, entry : &Entry, loan : LoanId, by : Fixed, requires((usize(entry.stmt) < body.stmts.len()) && (usize(loan) < facts.loans.len())), ensures(d.help.is_some())) -> (d : _Draft)
 )({
   l := facts.loans(usize(loan));
   root := body.places(usize(l.place)).local;
@@ -1168,14 +1399,24 @@ _escapes :: (
     _name(body, root).is_none() => `${who} is a temporary, dropped before the reference is read`,
     true => `${who} is a local of this function, whose storage ends with the call`
   );
-  sink := _sink(body, entry.stmt);
   at := _at(body, entry.stmt);
+  is_static := match(by, .Static => true, _ => false);
+  if(is_static, {
+    match(
+      _static_store(body, facts, entry.stmt),
+      .Some(store) => {
+        return(_into_static(body, &at, &store, &`a reference to ${held}`, &why));
+      },
+      .None => ()
+    );
+  });
+  sink := _sink(body, entry.stmt);
   mut(d) := match(
     &sink,
-    .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and a result may point only into what the caller passed in.`),
+    .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and ${if(is_static, "this result is declared over `static`: it may hold only references that live as long as the program", "a result may point only into what the caller passed in")}.`),
     .Place(p) => if(local_role(body, body.places(usize(p.*)).local) == LocalRole.Global, _Draft.new(&at, `Cannot store a reference to ${held} in the module-level \`${_place(body, p.*)}\`, which lives as long as the program, while ${why}.`), _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place belongs to the caller and outlives this call, while ${why}.`)),
     .Capture(p) => _Draft.new(&at, `Cannot store a reference to ${held} into \`${_place(body, p.*)}\`: the capture outlives this call, while ${why}.`),
-    .Call(f) => _Draft.new(&at, `Cannot let \`${f}\` keep a reference to ${held}: what it stores it in outlives this call, while ${why}.`),
+    .Call(f) => _Draft.new(&at, if(is_static, `Cannot give \`${f}\` a reference to ${held}: the place it goes to is declared over \`static\`, so it takes only references that live as long as the program, while ${why}.`, `Cannot let \`${f}\` keep a reference to ${held}: what it stores it in outlives this call, while ${why}.`)),
     .Binding(b) => _Draft.new(&at, `Cannot keep a reference to ${held} in ${_who(body, b.*)}: its type says it outlives this call, while ${why}.`)
   );
   made := _at(body, l.stmt);
@@ -1188,7 +1429,9 @@ _escapes :: (
       ((role == LocalRole.Param) && whole && is_ref) => `return ${who} itself, the reference, or take the parameter as a reference to a reference and pass that on`,
       ((role == LocalRole.Param) && is_result) => `take it by reference, \`${_name(body, root).unwrap_or(String.from("x"))} : &T\`, and name it in the result's origin (\`-> &(T, ${_name(body, root).unwrap_or(String.from("x"))})\`), or return an owned value`,
       match(&sink, .Place(p) => (local_role(body, body.places(usize(p.*)).local) == LocalRole.Global), _ => false) => String.from("store an owned value (`.clone()`), or a reference to an immutable module-level binding (`&G`), which lives as long"),
+      (is_result && is_static) => String.from("return an owned value (move it out, or `.clone()` what the reference points at), or a reference to an immutable module-level binding (`&G`)"),
       is_result => String.from("return an owned value (move it out, or `.clone()` what the reference points at), or build the result over a place that a parameter refers to"),
+      is_static => String.from("pass an owned value (`.clone()`), or a reference to an immutable module-level binding (`&G`), which lives as long"),
       true => String.from("store an owned value instead (`.clone()`), or a reference the caller passed in")
     )
   );
@@ -1238,34 +1481,7 @@ _made_one_with :: (fn(body : &Body, facts : &Facts, sink : &_Sink, by : Fixed, e
   if((other == mine) || ((usize(mine) + usize(1)) >= facts.first_position.len()), {
     return(.None);
   });
-  mut(reached) := Bits.new(facts.vars.len());
-  (mut(k) : usize) = usize(facts.first_position(usize(mine)));
-  while(k < usize(facts.first_position(usize(mine) + usize(1))), k = (k + usize(1)), {
-    reached.set(usize(facts.position_vars(k)));
-  });
-  // The equalities are in the order of the statements; what one of them joins
-  // may reach back through an earlier one.
-  (mut(last) : usize) = usize(0);
-  while(last < facts.equalities.len(), last = (last + usize(1)), {
-    (mut(changed) : bool) = true;
-    while(changed, {
-      changed = false;
-      (mut(i) : usize) = usize(0);
-      while(i <= last, i = (i + usize(1)), {
-        e := facts.equalities(i);
-        if(reached.get(usize(e.a)) != reached.get(usize(e.b)), {
-          reached.set(usize(e.a));
-          reached.set(usize(e.b));
-          changed = true;
-        });
-      });
-    });
-    if(reached.get(usize(v)), {
-      at := facts.equalities(last).stmt;
-      return(if(usize(at) < body.stmts.len(), Option(_Join).Some(_Join(stmt : at, other : other)), .None));
-    });
-  });
-  .None
+  match(_join_of(body, facts, mine, v), .Some(at) => .Some(_Join(stmt : at, other : other)), .None => .None)
 });
 /// The place of the closure's captures that statement `s` reads, through the
 /// values with no name that lead to it: `c.*` of `.Some(&c.*)`.
@@ -1509,7 +1725,7 @@ explain :: (
         ),
         .Refused(what, by) => match(
           what.*,
-          .Loan(id) => if(entry.code == Code.E0912, _escapes(body, facts, &at, id), _mismatch(body, facts, &at, what.*, by.*)),
+          .Loan(id) => if(entry.code == Code.E0912, _escapes(body, facts, &at, id, by.*), _mismatch(body, facts, &at, what.*, by.*)),
           .Origin(_) => _mismatch(body, facts, &at, what.*, by.*)
         ),
         .Joined(a, b) => _joined(body, facts, &at, a.*, b.*),
