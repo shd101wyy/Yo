@@ -20,7 +20,8 @@ export(main);
 `YO_BORROW_FACTS=1 YO_YIR=survey yo check tmp/fixme.yo --std-path ./std`:
 
 ```text
-[yir] unlowered (call): body tmp/fixme.yo:2:30 at tmp/fixme.yo:2:43
+[yir] unlowered (call): body tmp/fixme.yo:2:43#182983 at tmp/fixme.yo:2:43
+[loan-facts] tmp/fixme.yo:2:30#182984 instance=- checker=ACCEPT pass=skip:unlowered
 ```
 
 A cast to `&(X, static)` is unlowered the same way. `unsafe.cast` of a raw pointer and of a `&Rc(T)` is lowered.
