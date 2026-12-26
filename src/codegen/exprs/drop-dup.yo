@@ -601,7 +601,7 @@ has_pending_emittable_drop :: (fn(expr : &AstExpr, context : &FunctionGeneration
         while((i < drops.len()) && !found, {
           match(
             drops.get(i).cloned(),
-            .Some(d) => if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
+            .Some(d) => if(!context.drop_is_done(ast_expr_id(&d)) && !is_deferred_drop_for_closure_capture(&d, &context.current_closure_captures, context.current_closure_capture_frame_level, sm_owns_fnonce_captures(context), &context.base), {
               emittable := if(
                 _drop_target_is_parameter(&d, context),
                 true,
@@ -673,7 +673,7 @@ generate_deferred_drop_expressions :: (
               // removal-on-emit would break. Checked BEFORE the gates below
               // so an already-emitted drop also leaves their state (the
               // short-circuit set) untouched.
-              if(!context.emitted_deferred_drop_ids.contains(ast_expr_id(&drop_expr)), {
+              if(!context.drop_is_done(ast_expr_id(&drop_expr)), {
                 param_target := if(skip_param_drops || only_param_drops, _drop_target_is_parameter(&drop_expr, context), false);
                 // On the function-level passes of a single-expression body
                 // (`split_fnonce_post_call`), an `FnOnce` callee's post-call
