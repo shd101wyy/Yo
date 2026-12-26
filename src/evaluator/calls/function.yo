@@ -303,6 +303,16 @@ _is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
   });
   is_some_type(&cur)
 });
+/// A receiver that the check of a generic body types by a type parameter. An
+/// opaque value (`h : Impl(Tr)`) is not one: a parameter bound to its type makes
+/// a specialization like any other type's.
+_is_type_variable_receiver :: (fn(t : &TypeValue, ensures(!r || _is_type_parameter_receiver(t))) -> (r : bool))({
+  (cur : TypeValue) = Rc.clone(t);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  is_type_variable(&cur)
+});
 /// A receiver whose type is a trait object (`Dyn(Tr)`), or a reference to one.
 _is_dyn_receiver :: (fn(t : &TypeValue) -> bool)({
   (cur : TypeValue) = Rc.clone(t);
@@ -2532,9 +2542,11 @@ _find_receiver_method_of :: (
   );
   // A type-parameter receiver records the traits its bounds supply the
   // method from; a concrete receiver at a site where one was recorded is a
-  // specialization's, and takes its candidates from those traits.
+  // specialization's, and takes its candidates from those traits. So does an
+  // opaque one, and it leaves the record alone
+  // (issues/fixed/2026-12-27-a-generic-call-with-an-opaque-value-changes-the-impl-later-calls-run.md).
   bound_site := bound_method_site(&method_tok);
-  recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
+  recv_is_type_param := (!is_static && _is_type_variable_receiver(&receiver_type));
   clause_traits := if(recv_is_type_param, ArrayList(String).new(), _clause_traits_of_self(&method_name, &lookup_ty, env, ctx));
   (bound_traits : ArrayList(String)) = cond(
     (is_static || recv_is_type_param) => ArrayList(String).new(),
@@ -2567,7 +2579,7 @@ _find_receiver_method_of :: (
   });
   // GCM-4: one trait member answers the call through a bound or a trait
   // object, so the verifier proves the call against the member's contract.
-  if(recv_is_type_param || (!is_static && _is_dyn_receiver(&receiver_type)), {
+  if(!is_static && (_is_type_parameter_receiver(&receiver_type) || _is_dyn_receiver(&receiver_type)), {
     if(hits.len() == usize(1), {
       match(
         hits.get(usize(0)),
