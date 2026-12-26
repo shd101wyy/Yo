@@ -275,6 +275,8 @@ AssocTypeCheckResult :: struct(
 // ---------------------------------------------------------------------------
 // Helper: extract trait ID
 // ---------------------------------------------------------------------------
+/// The auto-derived marker traits, in the order `_marker_name_of` tries them.
+MARKER_TRAITS :: ["Send", "Sync", "Comptime", "Acyclic", "Runtime"];
 /// Extract the nominal ID string from a trait TypeValue.
 /// Only `TraitT` has an explicit `id` field; `FnTraitT`/`FutureTraitT` use
 /// their `base_name` as a key (they cannot be the `Comptime`/`Runtime` traits).
@@ -288,26 +290,14 @@ _marker_name_of :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
   if(tid.is_empty(), {
     return(String.from(""));
   });
-  markers := ArrayList(String).new();
-  markers.push(String.from("Send"));
-  markers.push(String.from("Sync"));
-  markers.push(String.from("Comptime"));
-  markers.push(String.from("Acyclic"));
-  markers.push(String.from("Runtime"));
   (i : usize) = usize(0);
-  (found : String) = String.from("");
-  while((i < markers.len()) && found.is_empty(), {
-    marker := match(markers.get(i).cloned(), .Some(m) => m, .None => String.from(""));
-    match(
-      get_trait_type_from_env(env, marker.clone()),
-      .Some(mt) => if(_trait_type_id(&mt) == tid, {
-        found = marker.clone();
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
+  while(i < MARKER_TRAITS.len(), i = (i + usize(1)), {
+    marker := String.from(MARKER_TRAITS(i));
+    if(match(get_trait_type_from_env(env, &marker), .Some(mt) => (_trait_type_id(&mt) == tid), .None => false), {
+      return(marker);
+    });
   });
-  found
+  String.new()
 });
 /// True when `trait_type` is one of the two thread markers, `Send` (may be
 /// moved to another thread) or `Sync` (copies may be read from several
