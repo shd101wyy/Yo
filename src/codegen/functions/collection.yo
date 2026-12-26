@@ -21,7 +21,7 @@
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations } :: import("../../function-value.yo");
-{ type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
 { canonical_module_path, debug_knob } :: import("../../utils.yo");
@@ -1165,10 +1165,14 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
                     if(unsize_reference_mode(ast_expr_id(expr)).is_none(), {
                       match(
                         unique_box_payload_type(&vty),
-                        .Some(bxp) => if(!is_some_type(&bxp), {
-                          bx_key := `${type_key(bxp.clone())}_${type_key(&arm_dyn_ty)}${dyn_impl_key_suffix(true, &bxp)}`;
-                          context.register_dyn_impl(&bx_key, DynImplEntry(dyn_type : Rc.clone(&arm_dyn_ty), concrete_type : Rc.clone(bxp), data_type : Rc.clone(bxp), trait_values : tvs.clone(), payload_convention : true));
-                        }),
+                        .Some(bxt) => {
+                          // An opaque payload's impls are its hidden type's.
+                          bxp := if(is_opaque_value_type(&bxt), resolution_chain_end(&bxt), bxt);
+                          if(!is_some_type(&bxp), {
+                            bx_key := `${type_key(bxp.clone())}_${type_key(&arm_dyn_ty)}${dyn_impl_key_suffix(true, &bxp)}`;
+                            context.register_dyn_impl(&bx_key, DynImplEntry(dyn_type : Rc.clone(&arm_dyn_ty), concrete_type : Rc.clone(bxp), data_type : Rc.clone(bxp), trait_values : tvs.clone(), payload_convention : true));
+                          });
+                        },
                         .None => ()
                       );
                     });

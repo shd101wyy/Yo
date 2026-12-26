@@ -1206,6 +1206,23 @@ _is_nullable_payload_type :: (fn(t : &TypeValue) -> bool)(
     true => false
   )
 );
+/// The type an `Impl(Trait)` value hides, which it is laid out as; `t` itself
+/// for any other type, and for a future, whose C value is its own.
+_hidden_value_type :: (fn(t : &TypeValue, ensures(is_some_type(t) || !is_some_type(&hidden))) -> (hidden : TypeValue))(
+  match(
+    t,
+    Rc(.SomeT({ name, bounds, resolution : .Some(inner) })) => {
+      (is_future : bool) = false;
+      for(bounds.required(), b => {
+        is_future = (
+          is_future || match(&b, Rc(.FutureTraitT({ output : _ })) => true, _ => false)
+        );
+      });
+      if((name.* == "Impl") && !is_future, recur(&inner.*), Rc.clone(t))
+    },
+    _ => Rc.clone(t)
+  )
+);
 /// The payload of an enum with the nullable-pointer SHAPE, `.None` for any
 /// other enum. The shape is exactly two variants: one fieldless and one
 /// carrying a single field that is a raw pointer or a (non-atomic)
@@ -1246,7 +1263,7 @@ _nullable_shape_payload :: (fn(t : &TypeValue) -> Option(TypeValue))(
             });
           },
           (fc == usize(1)) => {
-            child := match(fields.get(usize(0)), .Some(c) => c, .None => return(.None));
+            child := match(fields.get(usize(0)), .Some(c) => _hidden_value_type(&c), .None => return(.None));
             cond(
               _is_nullable_payload_type(&child) => {
                 match(

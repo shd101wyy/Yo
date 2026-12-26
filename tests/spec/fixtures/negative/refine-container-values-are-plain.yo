@@ -1,0 +1,50 @@
+// A refinement is no part of a type built over it: an `ArrayList(Pos)` is an
+// `ArrayList(i32)`, and nothing judged what went into it. So a value that
+// comes out of one is no proof: each `by_…` owes `want`'s refinement at its
+// call (`refine#1`) as for any other `i32`, and none of them has it.
+// `checked` has it from its own test.
+{ ArrayList } :: import("std/collections/array-list");
+
+positive :: logic((fn(x : i32) -> bool)(x > i32(0)));
+
+Pos :: refine(i32, positive);
+
+Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(at : T));
+
+Plain :: struct(at : Pos);
+
+want :: (fn(x : &Pos, ensures(r > i32(0))) -> (r : i32))(x.*);
+
+by_index :: (fn(xs : &ArrayList(Pos), requires(xs.len() > usize(0))) -> (r : i32))({
+  v := xs(usize(0));
+  want(&v)
+});
+
+by_pop :: (fn(xs : &mut ArrayList(Pos)) -> (r : i32))(
+  match(xs.pop(), .Some(v) => want(&v), .None => i32(1))
+);
+
+by_for :: (fn(xs : &ArrayList(Pos)) -> (r : i32))({
+  (mut(n) : i32) = i32(0);
+  for(xs.iter(), v => {
+    n = want(v);
+  });
+  n
+});
+
+by_generic_field :: (fn(c : &Cell(Pos)) -> (r : i32))(want(&c.at));
+
+by_field :: (fn(p : &Plain) -> (r : i32))(want(&p.at));
+
+by_option :: (fn(o : Option(Pos)) -> (r : i32))(match(o, .Some(v) => want(&v), .None => i32(1)));
+
+by_part :: (fn(t : Tuple(i32, Pos)) -> (r : i32))(want(&t.1));
+
+by_call :: (fn(f : (fn(n : i32) -> Pos)) -> (r : i32))({
+  v := f(i32(1));
+  want(&v)
+});
+
+checked :: (fn(o : Option(Pos)) -> (r : i32))(
+  match(o, .Some(v) => if(v > i32(0), want(&v), i32(1)), .None => i32(1))
+);

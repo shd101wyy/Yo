@@ -5,6 +5,8 @@
 /// Negative impls do NOT require pragma (they're restrictive, not permissive).
 /// Negative impls are only allowed for marker traits (no methods).
 { Thread } :: import("std/thread");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 // Positive: negative Send impl makes a Send type non-Send.
 MySendStruct :: struct(value : i32);
 impl(MySendStruct, !Send());
@@ -91,3 +93,24 @@ test("a negative impl below its use", {
 impl(LateNeg, !Send);
 impl(LateSync, !Sync);
 impl(LateNode, !Send);
+// Of a type of another module, and of a type that no module declares, E0641
+// (plans/reference/TRAIT_COHERENCE.md, rule 2). Between modules:
+// tests/cli-cases/check-negative-impl-of-an-imported-type.
+_Text :: String;
+_Own :: struct(inner : String);
+impl(_Own, !Send);
+_Pair :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T, b : T));
+impl(_Pair(i32), !Sync);
+impl(generic(T : Type), _Pair(T), !Send);
+test("a negative impl and a `Drop` impl stand in the module of their type", {
+  comptime_expect_error(impl(String, !Send), "stands in the module that declares the type, and `String` is declared in");
+  comptime_expect_error(impl(_Text, !Sync), "stands in the module that declares the type");
+  comptime_expect_error(impl(ArrayList(i32), !Send), "stands in the module that declares the type");
+  comptime_expect_error(impl(generic(T : Type), ArrayList(T), !Send), "stands in the module that declares the type");
+  comptime_expect_error(impl(generic(T : Type), T, !Send), "no module declares `T`");
+  comptime_expect_error(impl(i32, !Send), "no module declares `i32`");
+  comptime_expect_error(impl(Tuple(i32, i32), !Send), "no module declares");
+  comptime_expect_error(impl(String, Drop(drop : (fn(self : &mut Self) -> unit)(()))), "An impl of `Drop` stands in the module that declares the type");
+  comptime_assert(Type.impls(String, Send) && Type.impls(ArrayList(i32), Send), "a refused impl changes nothing");
+  comptime_assert(!Type.impls(_Own, Send) && !Type.impls(_Pair(i32), Sync) && !Type.impls(_Pair(u8), Send) && Type.impls(_Pair(u8), Sync), "own types may opt out");
+});
