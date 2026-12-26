@@ -1,6 +1,6 @@
 # `see(&a.into_b(), n)` is E0910: the lend of a consuming method's result is taken for a lend of the receiver
 
-**Severity:** S3
+**Severity:** S2
 
 A right program is refused. Found on v0.2.94 with `see(&handle.await(), n)`, where `handle` is a `JoinHandle`.
 
