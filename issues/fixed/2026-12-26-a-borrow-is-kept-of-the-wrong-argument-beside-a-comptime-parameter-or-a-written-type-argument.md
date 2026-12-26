@@ -27,6 +27,12 @@ export(main);
 It compiles and prints `another string that takes its place`. Expected: E0911 at `c = …`, as without `comptime(U)`. The same
 for `comptime(N) : usize`, and for `hg(generic(u16), &d, &c)` with `hg : fn(generic(U : Type), a : &String, b : &String) -> H(b)`.
 
+The checks of a call's own arguments miss for the same reason:
+
+- a store that the callee makes through a `&mut` parameter, `put(generic(u16), &mut o, &y)`: `o` holds `&y` after `y` is dropped;
+- a `static` parameter, `keep(generic(u16), &y)`: a reference to a local is taken;
+- a list passed bare to a `&mut` parameter beside a reference to one of its elements, `two(u16, &xs(usize(0)), xs)`.
+
 The other direction is a false error: with a type that is a parameter of the caller, `rf2(V, &d, &c)` with
 `rf2 : fn(comptime(U) : Type, a : &C, b : &C) -> &(C, b)` is E0951 ("the projection borrows no argument").
 
@@ -40,9 +46,9 @@ not, and the shift goes the other way.
 ## Fix
 
 `CallParams` (`src/evaluator/utils.yo`) says which slot each argument of a call fills, from the `comptime` flags of the declared
-signature. A receiver fills the first parameter, a written `generic(...)` none, and a `comptime` argument is no place. The three
-walks that counted for themselves ask it: `projection_call_root_args`, `_origin_carrying_roots_shallow` and
-`call_origin_operands`. `generic_result_binder_modes` gives one mode per slot of the callee's type at the call, where it gave none
-beside a `comptime` parameter.
+signature. A receiver fills the first parameter, a written `generic(...)` none, and a `comptime` argument is no place. Every
+reader that counted for itself asks it: `projection_call_root_args`, `_origin_carrying_roots_shallow`, `call_origin_operands` and
+`generic_result_binder_modes` there, and `_written_argument_slots`, `_lend_through_args` and `_lend_through_spec_slots`
+(`src/evaluator/calls/function.yo`).
 
 Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin.
