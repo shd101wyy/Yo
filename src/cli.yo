@@ -2241,6 +2241,210 @@ _run_fix_one_clause :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, 
   });
   .Ok(())
 });
+// ── A variant's ignored payload, `.V(..)` (VERDICTS-88) ──
+/// A variant pattern `yo fix --rest-patterns` rewrites: the byte its variant
+/// name starts at, the name, and how many `_` it lists.
+_RpSite :: struct(start : usize, name : String, fields : usize);
+derive(_RpSite, Clone);
+/// Whether `args` are two or more `_`.
+_rp_all_wildcards :: (fn(args : &ArrayList(AstExpr), ensures(!r || (args.len() >= usize(2)))) -> (r : bool))({
+  if(args.len() < usize(2), {
+    return(false);
+  });
+  (all : bool) = true;
+  for(args, a => {
+    if(!ast_expr_is_atom_of(a, "_"), {
+      all = false;
+    });
+  });
+  all
+});
+/// The sites in `p`, which stands where a pattern does: a variant pattern
+/// whose sub-patterns are all `_`, at any depth. A guard, `(p && (g))`, is a
+/// pattern and then an expression.
+_rp_pattern :: (fn(p : &AstExpr, sites : &mut ArrayList(_RpSite), ensures(sites.len() >= old(sites.len()))) -> unit)(
+  match(
+    p,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(p, "&&", Option(usize).Some(usize(2))) => {
+        recur(&args(usize(0)), sites);
+        _rp_walk(&args(usize(1)), sites);
+      },
+      (ast_expr_is_fn_call_of(&head.*, BF_DOT, Option(usize).Some(usize(1))) && _rp_all_wildcards(args)) => match(
+        &head.*,
+        Rc(.FnCall(_, _, Rc(dot_args), _, _)) => {
+          name := ast_expr_token(&dot_args(usize(0)));
+          sites.push(_RpSite(start : usize(name.*.byte_offset), name : name.*.value.*.clone(), fields : args.len()));
+        },
+        Rc(.Atom(..)) => ()
+      ),
+      true => for(args, a => {
+        recur(a, sites);
+      })
+    ),
+    Rc(.Atom(..)) => ()
+  )
+);
+/// The sites in the expression `e`: in the arm patterns of every `match` it
+/// holds. A `.V(_, _)` outside a pattern is not one.
+_rp_walk :: (fn(e : &AstExpr, sites : &mut ArrayList(_RpSite), ensures(sites.len() >= old(sites.len()))) -> unit)(
+  match(
+    e,
+    Rc(.FnCall(_, head, Rc(args), _, _)) => {
+      is_match := ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None);
+      recur(&head.*, sites);
+      // The first argument of a `match` is its scrutinee, the others arms.
+      (i : usize) = usize(0);
+      for(args, a => {
+        match(
+          a,
+          Rc(.FnCall(_, _, Rc(arm), _, _)) => cond(
+            (is_match && (i > usize(0)) && ast_expr_is_fn_call_of(a, "=>", Option(usize).Some(usize(2)))) => {
+              _rp_pattern(&arm(usize(0)), sites);
+              recur(&arm(usize(1)), sites);
+            },
+            true => recur(a, sites)
+          ),
+          Rc(.Atom(..)) => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    Rc(.Atom(..)) => ()
+  )
+);
+/// Whether the group opened at token `open` holds nothing but `_`, commas and
+/// parentheses.
+_rp_only_wildcards :: (
+  fn(toks : &ArrayList(_GbTok), open : usize, ensures(!r || (toks(open).close > open))) -> (r : bool)
+)({
+  close := toks(open).close;
+  if((close == _GB_NONE) || (close <= open), {
+    return(false);
+  });
+  (i : usize) = (open + usize(1));
+  while(i < close, i = (i + usize(1)), {
+    k := toks(i).kind;
+    if(!((toks(i).text == "_") || (k == TokenKind.Comma) || (k == TokenKind.LParen) || (k == TokenKind.RParen)), {
+      return(false);
+    });
+  });
+  true
+});
+/// The edits that write each of `sites` as `.V(..)`, each announced in
+/// `notes`, in the order of the source. A group that holds a comment is left
+/// as it is and reported in `left`: the rewrite would delete the comment.
+_rp_edits :: (
+  fn(
+    src : &String,
+    toks : &ArrayList(_GbTok),
+    sites : &ArrayList(_RpSite),
+    file : &String,
+    edits : &mut ArrayList(_LcEdit),
+    notes : &mut ArrayList(String),
+    left : &mut ArrayList(String),
+    ensures(
+      (edits.len() >= old(edits.len()))
+      && (left.len() >= old(left.len()))
+      && ((notes.len() == old(notes.len())) || (edits.len() > old(edits.len())))
+    )
+  ) -> unit
+)({
+  by_start := HashMap(usize, _RpSite).new();
+  for(sites, s => {
+    _old := by_start.insert(s.start, s.clone());
+  });
+  (i : usize) = usize(1);
+  while((i + usize(1)) < toks.len(), i = (i + usize(1)), {
+    name := toks(i).clone();
+    open := (i + usize(1));
+    match(
+      by_start.get(&name.start),
+      .Some(s) => if((s.name == name.text) && (toks(i - usize(1)).kind == TokenKind.Dot) && (toks(open).kind == TokenKind.LParen) && _rp_only_wildcards(toks, open), {
+        dot := toks(i - usize(1)).clone();
+        where_ := `${file.*}:${(dot.row + u32(1)).to_string()}:${(dot.col + u32(1)).to_string()}`;
+        from := (toks(open).start + usize(1));
+        to := toks(toks(open).close).start;
+        written := String.from("_");
+        (n : usize) = usize(1);
+        while(n < s.fields, n = (n + usize(1)), {
+          written.push_str(", _");
+        });
+        // Only `_`, commas, parentheses and white space are left, so a `/`
+        // opens a comment.
+        if(src.substring(from, to).contains("/"), {
+          left.push(`fix: ${where_}: \`.${s.name}(${written})\` holds a comment; left as it is, write \`.${s.name}(..)\` by hand`);
+        }, {
+          edits.push(_LcEdit(start : from, end : to, text : String.from("..")));
+          notes.push(`fix: ${where_}: \`.${s.name}(${written})\` becomes \`.${s.name}(..)\``);
+        });
+      }),
+      .None => ()
+    );
+  });
+});
+/// `yo fix <path>... --rest-patterns`: a variant pattern whose sub-patterns
+/// are all `_`, two or more, becomes `.V(..)`, which does not stop compiling
+/// when the variant gains a field. The patterns are found by the parser, in
+/// the arms of every `match`, and evaluation is not needed, so a file that
+/// does not evaluate is rewritten too. Nothing else changes: not `.V(_)`, a
+/// pattern that names or binds a field, a tuple, a struct or `Box(_)`. Every
+/// rewritten file is formatted.
+_run_fix_rest_patterns :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, ensures(r.is_ok() || !files.is_empty())) -> (r : Result(unit, AnyError)))({
+  (total : usize) = usize(0);
+  (n_files : usize) = usize(0);
+  for(files, file_ref => {
+    file := file_ref.*.clone();
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
+    // Not `parse`: its desugaring rewrites calls, and the positions are the
+    // source's.
+    parsed := match(
+      Parser.new(&src, &file),
+      .Ok(p) => match(p.get_program(), .Ok(prog) => Option(ArrayList(AstExpr)).Some(prog), .Err(_) => Option(ArrayList(AstExpr)).None),
+      .Err(_) => Option(ArrayList(AstExpr)).None
+    );
+    // The tokens a template's interpolations hold are read as code.
+    lexed := match(tokenize_with_interpolations(&src, &file), .Ok(all) => gb_tokens(&all), .Err(_) => Option(ArrayList(_GbTok)).None);
+    match(
+      parsed,
+      .None => println(`fix: ${file} does not parse; left as it is`),
+      .Some(prog) => match(
+        lexed,
+        .None => println(`fix: ${file} does not lex; left as it is`),
+        .Some(toks) => {
+          sites := ArrayList(_RpSite).new();
+          for(&prog, e => {
+            _rp_walk(e, &mut sites);
+          });
+          edits := ArrayList(_LcEdit).new();
+          notes := ArrayList(String).new();
+          left := ArrayList(String).new();
+          _rp_edits(&src, &toks, &sites, &file, &mut edits, &mut notes, &mut left);
+          for(&notes, n => println(n));
+          for(&left, l => println(l));
+          if(notes.len() > usize(0), {
+            total = (total + notes.len());
+            n_files = (n_files + usize(1));
+            if(!dry_run, {
+              try(io.await(rewrite_file(file.as_str(), _lc_apply(&src, &mut edits).as_str(), io)));
+              fmt_argv := ArrayList(String).new();
+              fmt_argv.push(String.from("yo"));
+              fmt_argv.push(String.from("fmt"));
+              fmt_argv.push(file.clone());
+              try(run_fmt(&fmt_argv, io));
+            });
+          });
+        }
+      )
+    );
+  });
+  cond(
+    (total == usize(0)) => println(`fix: no repairs applied`),
+    dry_run => println(`fix: dry run — would rewrite ${total.to_string()} variant pattern(s) in ${n_files.to_string()} file(s)`),
+    true => println(`fix: rewrote ${total.to_string()} variant pattern(s) to \`.V(..)\` in ${n_files.to_string()} file(s)`)
+  );
+  .Ok(())
+});
 /// `parse`, or `.None` when the file does not parse.
 _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr)))({
   Option(ArrayList(AstExpr)).Some(match(parse(src, file), .Ok(v) => v, .Err(_err) => return(Option(ArrayList(AstExpr)).None)))
@@ -3006,7 +3210,7 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
@@ -3017,6 +3221,7 @@ run_fix :: (
   (loop_clauses : bool) = false;
   (one_clause : bool) = false;
   (spec_baseline : bool) = false;
+  (rest_patterns : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -3063,6 +3268,10 @@ run_fix :: (
         spec_baseline = true;
         ai = (ai + usize(1));
       },
+      (a == "--rest-patterns") => {
+        rest_patterns = true;
+        ai = (ai + usize(1));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -3073,7 +3282,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -3163,6 +3372,12 @@ run_fix :: (
   // several, by their tokens too.
   if(one_clause, {
     try(_run_fix_one_clause(&files, dry_run, io));
+    return(.Ok(()));
+  });
+  // `--rest-patterns` writes `.V(..)` for a variant pattern whose
+  // sub-patterns are all `_` (VERDICTS-88).
+  if(rest_patterns, {
+    try(_run_fix_rest_patterns(&files, dry_run, io));
     return(.Ok(()));
   });
   // `--generic-bounds` writes the bounds E0634 asks for
@@ -12886,6 +13101,13 @@ Options:
                             every function that has no written spec. A file:
                             remove the lines that name no such function; a
                             line is never added
+  --rest-patterns           Write .V(..) for a variant pattern whose
+                            sub-patterns are all _, two or more, so a new
+                            field of V leaves it compiling. .V(_), a
+                            pattern that names or binds a field, and one
+                            with a comment inside (which is reported) stay.
+                            Evaluates nothing, so a file that does not
+                            evaluate is rewritten too
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -12899,7 +13121,8 @@ Examples:
   $ yo fix . --sink
   $ yo fix ./tests --loop-clauses
   $ yo fix . --one-clause
-  $ yo fix . --spec-baseline`,
+  $ yo fix . --spec-baseline
+  $ yo fix ./src --rest-patterns`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -12943,6 +13166,11 @@ Examples:
                             规约检查（E0953）的文件。尚无该文件：列出每个
                             没有书面规约的函数。已有该文件：删除不指向这类
                             函数的行；从不添加行
+  --rest-patterns           子模式全是 _ 且不少于两个的变体模式写成
+                            .V(..)，这样 V 增加字段后仍能编译。.V(_)、
+                            指名或绑定了字段的模式，以及内部带注释的模式
+                            （会报告）保持原样。不做任何求值，因此不能求值
+                            的文件也会被改写
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -12955,7 +13183,8 @@ Examples:
   $ yo fix . --sink
   $ yo fix ./tests --loop-clauses
   $ yo fix . --one-clause
-  $ yo fix . --spec-baseline`
+  $ yo fix . --spec-baseline
+  $ yo fix ./src --rest-patterns`
       )
     ),
     "check" => Option(String).Some(
