@@ -154,9 +154,6 @@ test("yir build, roots: a constant of a C header is the C object, bound by an im
 test("yir build, roots: a constant of an aggregate or a string is data in the body, and a scalar is its text", {
   assert(_matches_golden("const-data", io), "const-data differs from its golden");
 });
-// One id is one object: the generic function's constant has an id for each
-// instance, which the literal written in the function names too, and two
-// constants with equal data have two.
 test("yir build, roots: a static's id says which object it is", {
   assert(_matches_golden("object-ids", io), "object-ids differs from its golden");
 });
@@ -168,4 +165,27 @@ test("yir build, roots: a constant and a part of it lent in one body are one sta
   rest := run.dumps.substring(from + usize(1), run.dumps.len());
   body := match(rest.find("\nbody "), .Some(end) => rest.substring(usize(0), end), .None => rest);
   assert(body.split("\n  static ").count() == usize(2), "the body has another number of static rows than one");
+});
+// The function's own body and its literal's name the constant, in each of the
+// two instances: four rows, and an id for each instance.
+test("yir build, roots: a constant of a generic function is one object for each instance, for a literal in it too", {
+  run := _run("object-instances", io);
+  println(`---- object-instances ----\n${run.dumps}---- end ----`);
+  assert(run.ok && run.faults.is_empty(), "the program does not lower");
+  lines := run.dumps.split("\n").map(piece => piece.to_owned()).collect(ArrayList(String));
+  (mut(rows) : usize) = usize(0);
+  mut(ids) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < lines.len(), i = (i + usize(1)), {
+    if(lines(i).starts_with("  static table@"), {
+      rows = (rows + usize(1));
+      // `  static <id>  d<n>`
+      id := match(lines(i).rfind("  d"), .Some(end) => lines(i).substring(usize(0), end), .None => lines(i).clone());
+      if(!ids.contains(&id), {
+        ids.push(id);
+      });
+    });
+  });
+  assert(rows == usize(4), "the constant has another number of rows than four");
+  assert(ids.len() == usize(2), "the constant has another number of ids than two");
 });
