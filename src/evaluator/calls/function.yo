@@ -5833,22 +5833,14 @@ _note_future_producing_call :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &
   _resolve_future_borrow_modes(&mut bs, expr, &op_callee, ctx);
   if((bs.len() == usize(0)) && some_resolution(&info.ty()).is_none() && _callee_is_opaque_function_value(expr, &op_callee, ctx), {
     // The callee's parameter labels name the assumed borrows.
-    labels := match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&op_callee)),
-      .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : om })) => Rc.clone(om.*.*.param_labels), _ => no_labels()),
-      .None => no_labels()
-    );
+    labels := _future_call_labels(expr, &_callee_node_type(&op_callee, ctx), ctx);
     tok := ast_expr_token(expr);
-    // A field holding a function value called as `s.f(args)` has no
-    // receiver parameter; a method's labels start with `self`
-    // (`_check_future_call_lends` reads them the same way).
-    syn_offset := if(ast_expr_is_fn_call_of(&op_callee, BF_DOT, Option(usize).Some(usize(2))) && (labels.len() == (op_args.len() + usize(1))), usize(1), usize(0));
     (ai : usize) = usize(0);
     while(ai < op_args.len(), ai = (ai + usize(1)), {
       lent := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
       lent_mut := ast_expr_is_fn_call_of(&lent, "&mut", Option(usize).Some(usize(1)));
       if(lent_mut || ast_expr_is_fn_call_of(&lent, "&", Option(usize).Some(usize(1))), {
-        label := match(labels.get(ai + syn_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
+        label := labels.args(ai).clone();
         bs.push(
           CaptureBorrow(
             label : label.clone(),
@@ -5915,13 +5907,13 @@ _note_future_producing_call :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &
   // Operands first: two operands reaching one place is decision 38 B's
   // overlap, which the general later-argument rule would otherwise report as
   // a two-phase conflict.
-  try(_check_future_operand_lends(&op_callee, &op_args, &bs, env, ctx));
-  try(_check_future_call_argument_conflicts(&op_callee, &op_args, &bs, ctx));
-  try(_check_future_call_global_lends(&op_callee, &op_args, &bs, ctx));
+  try(_check_future_operand_lends(expr, &op_callee, &op_args, &bs, env, ctx));
+  try(_check_future_call_argument_conflicts(expr, &op_callee, &op_args, &bs, ctx));
+  try(_check_future_call_global_lends(expr, &op_callee, &op_args, &bs, ctx));
   // The caller's places the future holds, with the mode each was lent in:
   // a binding of it freezes them, and the return rule judges them.
   lends := ArrayList(_FutureLend).new();
-  _future_call_lends_into(&op_callee, &op_args, &bs, expr, env, ctx, &mut lends);
+  _future_call_lends_into(expr, &op_callee, &op_args, &bs, expr, env, ctx, &mut lends);
   roots := ArrayList(FutureRoot).new();
   (li : usize) = usize(0);
   while(li < lends.len(), li = (li + usize(1)), {
@@ -6033,8 +6025,6 @@ _callee_future_result_origins :: (fn(call : &AstExpr, callee : &AstExpr, result 
 /// rejected (2026-10-14, the maintainer: the async `Mutex` follows Rust's
 /// `Arc<Mutex<T>>` and `lock(&self)`).
 _check_future_call_lends :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
-  (labels : SharedList(String)) = no_labels();
-  (self_ty : Option(TypeValue)) = Option(TypeValue).None;
   // A method call's `.` callee node carries no function type: dispatch
   // records the resolved method's type under the call's id
   // (`record_method_callee_type`). Without it `self_ty` was unknown, so a
@@ -6046,29 +6036,16 @@ _check_future_call_lends :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args :
     .Some(ci) => if(is_function_type(&ci.ty()), Option(TypeValue).Some(Rc.clone(ci.ty())), lookup_method_callee_type(ast_expr_id(call))),
     .None => lookup_method_callee_type(ast_expr_id(call))
   );
-  match(
-    callee_fn_ty,
-    .Some(cft) => match(
-      cft,
-      Rc(.Func({ param_types : opt, meta : om })) => {
-        labels = Rc.clone(om.*.param_labels);
-        self_ty = slot_pointee_at(&opt, usize(0));
-      },
-      _ => ()
-    ),
-    .None => ()
-  );
+  self_ty := match(&callee_fn_ty, .Some(cft) => slot_pointee_at(&fn_param_slots(cft), usize(0)), .None => Option(TypeValue).None);
+  labels := _future_call_labels(call, &callee_fn_ty, ctx);
   // A method call `recv.m(args)`: the receiver is the first parameter, lent
   // without a marker (an auto-deref is explicit by now: `k.m(io)` on an
   // `Rc(T)` whose `Self` is `T` reads `k.*.m(io)`). A method value's type
   // carries no labels; its receiver is `self`, and its other arguments are
   // each checked.
-  labels_known := (labels.len() > usize(0));
-  (arg_offset : usize) = usize(0);
-  if(ast_expr_is_fn_call_of(op_callee, BF_DOT, Option(usize).Some(usize(2))) && (!labels_known || (labels.len() == (op_args.len() + usize(1)))), {
-    arg_offset = usize(1);
+  if(labels.receiver.is_some(), {
     recv := match(op_callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
-    self_label := match(labels.get(usize(0)), .Some(l) => l, .None => String.from("self"));
+    self_label := labels.receiver.clone().unwrap();
     recv_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(ri) => Rc.clone(ri.ty()), .None => Rc.new(TypeValueNode.Unit));
     recv_is_cell := is_counted_handle_type(&recv_ty);
     self_is_cell := match(self_ty, .Some(st) => is_counted_handle_type(&st), .None => false);
@@ -6088,23 +6065,56 @@ _check_future_call_lends :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args :
   });
   (ai : usize) = usize(0);
   while(ai < op_args.len(), ai = (ai + usize(1)), {
-    label := match(labels.get(ai + arg_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
+    label := labels.args(ai).clone();
     lent := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
-    if((!labels_known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
+    if((!labels.known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
       place := match(Rc.clone(lent), Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get(usize(0)).cloned(), .Some(p) => p, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
-      lent_mut := (ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1))) || (labels_known && _borrow_rooted_is_mut(bs, &label)));
+      lent_mut := (ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1))) || (labels.known && _borrow_rooted_is_mut(bs, &label)));
       place_hops := place_cell_hops(&place, ctx);
       try(_check_future_lend_hops(&place, &label, &place_hops, lent_mut, ctx));
     });
   });
   .Ok(())
 });
-/// `1` when `recv.m(args)` passes its receiver as the callee's first
-/// parameter, read the way `_check_future_call_lends` reads it (a method
-/// value's type carries no labels, and its receiver is `self`); else `0`.
-_future_call_receiver_offset :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), labels : &ArrayList(String)) -> usize)(
-  if(ast_expr_is_fn_call_of(op_callee, BF_DOT, Option(usize).Some(usize(2))) && ((labels.len() == usize(0)) || (labels.len() == (op_args.len() + usize(1)))), usize(1), usize(0))
+/// The function type of the callee node `callee`, when it has one.
+_callee_node_type :: (fn(callee : &AstExpr, ctx : &EvalContext, ensures(match(&r, .Some(t) => is_function_type(t), .None => true))) -> (r : Option(TypeValue)))(
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(callee)), .Some(ci) => if(is_function_type(&ci.ty()), .Some(ci.ty()), .None), .None => .None)
 );
+/// The callee's parameters that a call making a future fills, by name: a
+/// future's borrows are named by them.
+_FutureCallLabels :: struct(
+  /// Whether the callee's type says the names. A method value's may not, and
+  /// then its receiver is `self` and its other arguments are each checked.
+  known : bool,
+  /// The receiver's, when the call passes one as the first parameter.
+  receiver : Option(String),
+  /// One per written argument; a type argument and a `comptime` one, which
+  /// fill no parameter of the call, have a name no parameter has.
+  args : ArrayList(String)
+);
+_future_call_labels :: (
+  fn(call : &AstExpr, callee_ty : &Option(TypeValue), ctx : &EvalContext, ensures(match(call, Rc(.FnCall(_, _, Rc(args), _, _)) => (r.args.len() == args.len()), _ => r.args.is_empty()))) -> (r : _FutureCallLabels)
+)({
+  (callee, args) := match(call, Rc(.FnCall(_, c, Rc(a), _, _)) => (Rc.clone(c), a.clone()), Rc(.Atom(_, _)) => return(_FutureCallLabels(known : false, receiver : .None, args : ArrayList(String).new())));
+  labels := match(callee_ty, .Some(Rc(.Func({ meta : m }))) => Rc.clone(m.*.*.param_labels), _ => no_labels());
+  known := (labels.len() > usize(0));
+  // A field that holds a function value, called as `s.f(args)`, has no receiver.
+  passes_receiver := (
+    ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))) &&
+      (!known || (labels.len() == (args.len() + usize(1))) || method_call_receiver(call, ctx).is_some())
+  );
+  filled := call_params(call, callee_ty, ctx).of_written(&args, passes_receiver);
+  names := ArrayList(String).with_capacity(args.len());
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    names.push(match(filled(i), .Some(p) => labels.get(p), .None => Option(String).None).unwrap_or(_unlabeled_argument_name(i)));
+  });
+  _FutureCallLabels(
+    known : known,
+    receiver : if(passes_receiver, Option(String).Some(labels.get(usize(0)).unwrap_or(String.from("self"))), Option(String).None),
+    args : names
+  )
+});
 /// §3.13 A2 within one call's argument list. The future a call makes holds
 /// the places its arguments lend from the moment each argument is evaluated:
 /// the receiver first, then the arguments in order. A later argument that
@@ -6112,16 +6122,10 @@ _future_call_receiver_offset :: (fn(op_callee : &AstExpr, op_args : &ArrayList(A
 /// future holding a moved, replaced or aliased place (decision 28's argument
 /// exclusivity, extended over the future's life, as the receiver rule extends
 /// it over `io.await`'s).
-_check_future_call_argument_conflicts :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
-  labels := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(op_callee)),
-    .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : om })) => Rc.clone(om.*.*.param_labels), _ => no_labels()),
-    .None => no_labels()
-  );
-  labels_known := (labels.len() > usize(0));
-  arg_offset := _future_call_receiver_offset(op_callee, op_args, &labels.*.items);
-  if(arg_offset == usize(1), {
-    self_label := match(labels.get(usize(0)), .Some(l) => l, .None => String.from("self"));
+_check_future_call_argument_conflicts :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
+  labels := _future_call_labels(call, &_callee_node_type(op_callee, ctx), ctx);
+  if(labels.receiver.is_some(), {
+    self_label := labels.receiver.clone().unwrap();
     if(_borrows_root_named(bs, &self_label), {
       recv := match(op_callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => return(.Ok(()))), Rc(.Atom(_, _)) => return(.Ok(())));
       try(_check_lent_place_untouched_after(&recv, &recv, op_args, usize(0), ctx));
@@ -6129,9 +6133,9 @@ _check_future_call_argument_conflicts :: (fn(op_callee : &AstExpr, op_args : &Ar
   });
   (ai : usize) = usize(0);
   while(ai < op_args.len(), ai = (ai + usize(1)), {
-    label := match(labels.get(ai + arg_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
+    label := labels.args(ai).clone();
     lent := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
-    if((!labels_known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
+    if((!labels.known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
       place := match(Rc.clone(lent), Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get(usize(0)).cloned(), .Some(p) => p, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
       try(_check_lent_place_untouched_after(&place, &lent, op_args, ai + usize(1), ctx));
     });
@@ -6192,7 +6196,7 @@ _future_lends_into :: (fn(e : &AstExpr, via : &AstExpr, env : &Environment, ctx 
       },
       true => match(
         Rc.clone(leaf),
-        Rc(.FnCall(_, leaf_callee, Rc(leaf_args), _, _)) => _future_call_lends_into(&leaf_callee, &leaf_args, &leaf_bs, via, env, ctx, out),
+        Rc(.FnCall(_, leaf_callee, Rc(leaf_args), _, _)) => _future_call_lends_into(&leaf, &leaf_callee, &leaf_args, &leaf_bs, via, env, ctx, out),
         // A bound borrowing future: the places its binding froze.
         Rc(.Atom(_, _)) => {
           tok := ast_expr_token(&leaf);
@@ -6242,17 +6246,11 @@ _future_lend_held_into :: (
 /// `_future_lends_into` for one call `leaf_callee(leaf_args)` whose future
 /// carries `leaf_bs`.
 _future_call_lends_into :: (
-  fn(leaf_callee : &AstExpr, leaf_args : &ArrayList(AstExpr), leaf_bs : &ArrayList(CaptureBorrow), via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend)) -> unit
+  fn(call : &AstExpr, leaf_callee : &AstExpr, leaf_args : &ArrayList(AstExpr), leaf_bs : &ArrayList(CaptureBorrow), via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend)) -> unit
 )({
-  labels := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(leaf_callee)),
-    .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : om })) => Rc.clone(om.*.*.param_labels), _ => no_labels()),
-    .None => no_labels()
-  );
-  labels_known := (labels.len() > usize(0));
-  arg_offset := _future_call_receiver_offset(leaf_callee, leaf_args, &labels.*.items);
-  if(arg_offset == usize(1), {
-    self_label := match(labels.get(usize(0)), .Some(l) => l, .None => String.from("self"));
+  labels := _future_call_labels(call, &_callee_node_type(leaf_callee, ctx), ctx);
+  if(labels.receiver.is_some(), {
+    self_label := labels.receiver.clone().unwrap();
     if(_borrows_root_named(leaf_bs, &self_label), {
       recv := match(leaf_callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
       match(
@@ -6265,8 +6263,8 @@ _future_call_lends_into :: (
   });
   (ai : usize) = usize(0);
   while(ai < leaf_args.len(), ai = (ai + usize(1)), {
-    label := match(labels.get(ai + arg_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
-    if(!labels_known || _borrows_root_named(leaf_bs, &label), {
+    label := labels.args(ai).clone();
+    if(!labels.known || _borrows_root_named(leaf_bs, &label), {
       lent := match(leaf_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
       match(
         _lent_argument_place(&lent),
@@ -6285,7 +6283,7 @@ _future_call_lends_into :: (
           // A reference binding passed bare (`fwd(w, io)` with `w : &W` a
           // parameter of the caller): its read is typed as the pointee, and
           // the place it lends is the binding's own, as a receiver's is.
-          if((out.len() == before) && labels_known && ast_expr_is_atom(&lent) && match(get_variables_from_env(env, ast_expr_token(&lent).*.value.*.clone()).last().cloned(), .Some(lrv) => variable_is_reference_binding(&lrv), .None => false), {
+          if((out.len() == before) && labels.known && ast_expr_is_atom(&lent) && match(get_variables_from_env(env, ast_expr_token(&lent).*.value.*.clone()).last().cloned(), .Some(lrv) => variable_is_reference_binding(&lrv), .None => false), {
             match(
               _lent_place_of(&lent, ctx),
               .Some(rbp) => out.push(_FutureLend(place : rbp, is_mut : _borrows_root_named_mut(leaf_bs, &label), via : via.clone(), text : String.new())),
@@ -6298,7 +6296,7 @@ _future_call_lends_into :: (
           // over its own root arguments (`origin_of`), so the future holds
           // them as a bound reference's would be
           // (issues/fixed/2026-11-23-a-call-result-reference-argument-to-a-future-making-call-gives-the-future-no-origin.md).
-          if((out.len() == before) && labels_known && (is_computed_reference_operand(&lent, ctx) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lent)), .Some(lti) => (type_carries_origin(&lti.ty()) && !is_future_value_type(&lti.ty())), .None => false)), {
+          if((out.len() == before) && labels.known && (is_computed_reference_operand(&lent, ctx) || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lent)), .Some(lti) => (type_carries_origin(&lti.ty()) && !is_future_value_type(&lti.ty())), .None => false)), {
             _push_future_lend_roots(&origin_of(&lent, env, ctx), true, &lent, via, out);
           });
         }
@@ -6315,20 +6313,15 @@ _future_call_lends_into :: (
 /// - a later argument may not move, overwrite or lend `&mut` a place an
 ///   operand lends (the two-phase rule, `_check_future_call_argument_conflicts`).
 /// An operand's own lends were checked where it was made.
-_check_future_operand_lends :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  labels := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(op_callee)),
-    .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : om })) => Rc.clone(om.*.*.param_labels), _ => no_labels()),
-    .None => no_labels()
-  );
-  arg_offset := _future_call_receiver_offset(op_callee, op_args, &labels.*.items);
+_check_future_operand_lends :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  labels := _future_call_labels(call, &_callee_node_type(op_callee, ctx), ctx);
   // The lends of each argument, and whether it is a future operand.
   lends := ArrayList(ArrayList(_FutureLend)).new();
   is_operand := ArrayList(bool).new();
   (any_operand : bool) = false;
   (ai : usize) = usize(0);
   while(ai < op_args.len(), ai = (ai + usize(1)), {
-    label := match(labels.get(ai + arg_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
+    label := labels.args(ai).clone();
     lent := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
     arg_lends := ArrayList(_FutureLend).new();
     (operand : bool) = false;
@@ -6431,16 +6424,10 @@ _lent_place_string :: (fn(lp : &_LentPlace) -> String)({
 /// freely; a place in the storage behind an unmarked handle global is judged
 /// by rules A and B at the call that makes the future
 /// (`_check_call_global_lends`).
-_check_future_call_global_lends :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
-  labels := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(op_callee)),
-    .Some(ci) => match(&ci.ty(), Rc(.Func({ meta : om })) => Rc.clone(om.*.*.param_labels), _ => no_labels()),
-    .None => no_labels()
-  );
-  labels_known := (labels.len() > usize(0));
-  arg_offset := _future_call_receiver_offset(op_callee, op_args, &labels.*.items);
-  if(arg_offset == usize(1), {
-    self_label := match(labels.get(usize(0)), .Some(l) => l, .None => String.from("self"));
+_check_future_call_global_lends :: (fn(call : &AstExpr, op_callee : &AstExpr, op_args : &ArrayList(AstExpr), bs : &ArrayList(CaptureBorrow), ctx : &EvalContext) -> Result(unit, AnyError))({
+  labels := _future_call_labels(call, &_callee_node_type(op_callee, ctx), ctx);
+  if(labels.receiver.is_some(), {
+    self_label := labels.receiver.clone().unwrap();
     if(_borrows_root_named(bs, &self_label), {
       recv := match(op_callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => return(.Ok(()))), Rc(.Atom(_, _)) => return(.Ok(())));
       try(_reject_global_lend_to_future(&recv, ctx));
@@ -6448,9 +6435,9 @@ _check_future_call_global_lends :: (fn(op_callee : &AstExpr, op_args : &ArrayLis
   });
   (ai : usize) = usize(0);
   while(ai < op_args.len(), ai = (ai + usize(1)), {
-    label := match(labels.get(ai + arg_offset), .Some(l) => l, .None => _unlabeled_argument_name(ai));
+    label := labels.args(ai).clone();
     lent := match(op_args.get(ai).cloned(), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
-    if((!labels_known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
+    if((!labels.known || _borrows_root_named(bs, &label)) && (ast_expr_is_fn_call_of(&lent, "&", .Some(usize(1))) || ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1)))), {
       place := match(lent, Rc(.FnCall(_, _, Rc(m_args), _, _)) => match(m_args.get(usize(0)).cloned(), .Some(p) => p, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
       try(_reject_global_lend_to_future(&place, ctx));
     });
@@ -7132,7 +7119,7 @@ _call_lends :: (fn(call : &AstExpr, ctx : &EvalContext) -> ArrayList(_CallLend))
       method_call_fn_type(call),
       .Some(m_ft) => match(
         m_ft,
-        Rc(.Func({ param_types : mpt })) => if(((op_args.len() + usize(1)) <= mpt.len()) && !match(mpt.get(usize(0)), .Some(mp0) => t_slot_is_by_value(&mp0), .None => true), {
+        Rc(.Func({ param_types : mpt })) => if((((op_args.len() + usize(1)) <= mpt.len()) || method_call_receiver(call, ctx).is_some()) && !match(mpt.get(usize(0)), .Some(mp0) => t_slot_is_by_value(&mp0), .None => true), {
           recv := match(Rc.clone(op_callee), Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get(usize(0)).cloned(), .Some(r) => r, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
           recv_mut := match(mpt.get(usize(0)), .Some(mp0) => t_slot_is_mut_ref(&mp0), .None => false);
           out.push(

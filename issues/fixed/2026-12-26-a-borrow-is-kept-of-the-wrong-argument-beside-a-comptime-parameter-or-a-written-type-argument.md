@@ -31,7 +31,9 @@ The checks of a call's own arguments miss for the same reason:
 
 - a store that the callee makes through a `&mut` parameter, `put(generic(u16), &mut o, &y)`: `o` holds `&y` after `y` is dropped;
 - a `static` parameter, `keep(generic(u16), &y)`: a reference to a local is taken;
-- a list passed bare to a `&mut` parameter beside a reference to one of its elements, `two(u16, &xs(usize(0)), xs)`.
+- a list passed bare to a `&mut` parameter beside a reference to one of its elements, `two(u16, &xs(usize(0)), xs)`;
+- the receiver of such a method, `l.grow(u16, &l.xs(usize(0)))` with `self : &mut Self`;
+- a future, `f := work(u16, &x, io)`: `x` may be freed before `f` is awaited.
 
 The other direction is a false error: with a type that is a parameter of the caller, `rf2(V, &d, &c)` with
 `rf2 : fn(comptime(U) : Type, a : &C, b : &C) -> &(C, b)` is E0951 ("the projection borrows no argument").
@@ -48,7 +50,8 @@ not, and the shift goes the other way.
 `CallParams` (`src/evaluator/utils.yo`) says which slot each argument of a call fills, from the `comptime` flags of the declared
 signature. A receiver fills the first parameter, a written `generic(...)` none, and a `comptime` argument is no place. Every
 reader that counted for itself asks it: `projection_call_root_args`, `_origin_carrying_roots_shallow`, `call_origin_operands` and
-`generic_result_binder_modes` there, and `_written_argument_slots`, `_lend_through_args` and `_lend_through_spec_slots`
-(`src/evaluator/calls/function.yo`).
+`generic_result_binder_modes` there, and `_written_argument_slots`, `_lend_through_args`, `_lend_through_spec_slots`
+and `_future_call_labels` (`src/evaluator/calls/function.yo`), and `_arg_slot` (`src/evaluator/builtins/gen.yo`). `_call_lends`
+takes the receiver as lent whatever the number of written arguments.
 
 Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin.
