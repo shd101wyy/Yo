@@ -216,12 +216,12 @@ _num_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(_) => true, 
   )
 });
 /// The operand `i` of `list`.
-_at :: (fn(body : &Body, list : OperandList, i : u32, requires(i < list.count)) -> Operand)(body.operands(usize(list.first + i)));
+_at :: (fn(body : &Body, list : OperandList, i : u32, requires(i < list.count), ensures(operand == body.operands(usize(list.first + i)))) -> (operand : Operand))(body.operands(usize(list.first + i)));
 _no_meaning :: (fn(op : PrimOp, ty : &TypeValue, ensures(u.why == Why.Form)) -> (u : Unprinted))(
   _form(`an operator of ${prim_arity(op)} operands has no meaning at ${type_to_string_for_message(ty)}`)
 );
 /// The bytes between two elements behind the pointer type `ty`.
-_stride :: (fn(p : &Printer, ty : &TypeValue) -> Result(usize, Unprinted))(
+_stride :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(usize, Unprinted)))(
   .Ok(try(layout_at(p, &_pointee(&step_base(ty)))).size)
 );
 /// `a op b` for the operators that take two values of one type and give one.
@@ -441,7 +441,12 @@ prim :: (fn(p : &mut Printer, body : &Body, op : PrimOp, ty : &TypeValue, list :
 // ---------------------------------------------------------------------------
 /// How many elements the array at the tail of `ty` has: an array itself, or a
 /// struct whose last field is one.
-_tail_count :: (fn(ty : &TypeValue) -> Option(usize))(
+_tail_count :: (
+  fn(
+    ty : &TypeValue,
+    ensures(n.is_none() || match(step_base(ty), Rc(.Array(_, _, _)) => true, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (n : Option(usize))
+)(
   match(
     step_base(ty),
     Rc(.Array(_, count, _)) => .Some(count),
