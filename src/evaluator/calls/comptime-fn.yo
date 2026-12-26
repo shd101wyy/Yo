@@ -12,7 +12,6 @@
 //!   - No AST cloning needed (Yo uses ExprInfoTable — AST re-evaluation is safe).
 //!   - TypeValue is a pure enum: no display-name or FuncVal back-patching.
 //!   - SomeType id comparison uses `SomeT.id` for exact identity.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -161,7 +160,8 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
 //   - Otherwise: use standard type compatibility.
 // For non-TypeVal arguments: use eval_value_eq.
 // ---------------------------------------------------------------------------
-/// TRUE when `ty` still carries a GENUINELY ABSTRACT `SomeT` anywhere inside it.
+/// The ids of the GENUINELY ABSTRACT `SomeT`s that `ty` still carries anywhere
+/// inside it, in the order they occur.
 ///
 /// `get_all_some_types` (types/utils.yo) is the DEEP walk — it recurses through
 /// `Pointer`/`Struct`/`Func`/… where `type_contains_some_type` only looks at the
@@ -170,26 +170,7 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
 /// reason: an `extern(...)` opaque and a `SomeT` that already carries a resolved
 /// concrete are CONCRETE, and counting them as abstract splits one memo entry
 /// into two (the era hazard `_ctfe_types_era_equal` exists to avoid).
-_has_abstract_some :: (fn(ty : &TypeValue) -> bool)({
-  somes := get_all_some_types(ty);
-  (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < somes.len()) && !found, {
-    match(
-      somes.get(i).cloned(),
-      .Some(Rc(.SomeT({ resolution : has_rc }))) => if(has_rc.is_none(), {
-        found = true;
-      }),
-      .Some(_) => (),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
-});
-/// The ids of the unresolved type variables `ty` mentions, in the order they
-/// occur.
-_abstract_some_ids :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || _has_abstract_some(ty))) -> (r : ArrayList(String)))({
+_abstract_some_ids :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || match(ty, Rc(.Unit) => false, _ => true))) -> (r : ArrayList(String)))({
   ids := ArrayList(String).new();
   for(
     get_all_some_types(ty),
@@ -203,10 +184,6 @@ _abstract_some_ids :: (fn(ty : &TypeValue, ensures((r.len() == usize(0)) || _has
   );
   ids
 });
-/// Whether two types mention different unresolved type variables.
-_ctfe_type_variables_differ :: (fn(aty : &TypeValue, bty : &TypeValue, ensures(!r || _has_abstract_some(aty) || _has_abstract_some(bty))) -> (r : bool))(
-  _abstract_some_ids(aty) != _abstract_some_ids(bty)
-);
 /// ERA-equivalence for CTFE cache identity (depth-bounded): two type values
 /// are the SAME instantiation when their ids match — or when they are ERA
 /// INSTANCES of one instantiation: same constructor fid AND (for structs)
@@ -352,8 +329,8 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
 _ctfe_arg_facts :: (fn(av : &EvalValue) -> CtfeArgFacts)(
   match(
     av,
-    Rc(.TypeVal(caf_t)) => CtfeArgFacts(marks : static_origin_marks_text(caf_t), abstract_some : _has_abstract_some(caf_t)),
-    _ => CtfeArgFacts(marks : String.new(), abstract_some : false)
+    Rc(.TypeVal(caf_t)) => CtfeArgFacts(marks : static_origin_marks_text(caf_t), abstract_some_ids : _abstract_some_ids(caf_t)),
+    _ => CtfeArgFacts(marks : String.new(), abstract_some_ids : ArrayList(String).new())
   )
 );
 /// `_ctfe_arg_facts` of each argument.
@@ -365,16 +342,15 @@ _ctfe_args_facts :: (fn(args : &ArrayList(EvalValue)) -> ArrayList(CtfeArgFacts)
   out
 });
 /// What a memo lookup already knows about the two type arguments it
-/// compares: whether their static-origin marks differ, and whether each
-/// carries an abstract `SomeT`. `known` is false for a caller that has not
-/// walked them; the comparison then walks them itself.
+/// compares: whether their static-origin marks differ, and whether their
+/// abstract `SomeT`s do. `known` is false for a caller that has not walked
+/// them; the comparison then walks them itself.
 CtfePre :: struct(
   known : bool,
   marks_differ : bool,
-  cached_abstract : bool,
-  given_abstract : bool
+  variables_differ : bool
 );
-_ctfe_pre_unknown :: (fn() -> CtfePre)(CtfePre(known : false, marks_differ : false, cached_abstract : false, given_abstract : false));
+_ctfe_pre_unknown :: (fn() -> CtfePre)(CtfePre(known : false, marks_differ : false, variables_differ : false));
 /// Whether the two types' static-origin marks differ (`static_origin_marks_differ`),
 /// read from `pre` when it knows.
 _ctfe_marks_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
@@ -386,16 +362,17 @@ _ctfe_marks_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) ->
   });
   pre.marks_differ
 });
-/// Whether exactly one of the two types carries an abstract `SomeT`
-/// (`_has_abstract_some`), read from `pre` when it knows.
-_ctfe_abstract_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre) -> bool)({
+/// Whether the two types mention different unresolved type variables
+/// (`_abstract_some_ids`; only one of them mentioning any counts), read from
+/// `pre` when it knows.
+_ctfe_type_variables_differ :: (fn(aty : &TypeValue, bty : &TypeValue, pre : &CtfePre, ensures(!pre.known || (r == pre.variables_differ))) -> (r : bool))({
   if(!pre.known, {
-    return(_has_abstract_some(aty) != _has_abstract_some(bty));
+    return(_abstract_some_ids(aty) != _abstract_some_ids(bty));
   });
-  if(ctfe_memo_check_enabled() && ((pre.cached_abstract != _has_abstract_some(aty)) || (pre.given_abstract != _has_abstract_some(bty))), {
-    panic(`YO_DEBUG_CTFE_MEMO_CHECK: a remembered abstract-SomeT bit of ${type_to_string(aty)} or ${type_to_string(bty)} differs from a fresh walk`);
+  if(ctfe_memo_check_enabled() && (pre.variables_differ != (_abstract_some_ids(aty) != _abstract_some_ids(bty))), {
+    panic(`YO_DEBUG_CTFE_MEMO_CHECK: the remembered type variables of ${type_to_string(aty)} or ${type_to_string(bty)} differ from a fresh walk`);
   });
-  pre.cached_abstract != pre.given_abstract
+  pre.variables_differ
 });
 _ctfe_args_equal :: (
   fn(
@@ -492,14 +469,14 @@ _ctfe_args_equal_with :: (
           // `std/libc/stdio` creates) — so `ArrayList(T)._ptr : ?(*(T))`
           // at `T = Dyn(Trait)` bound to a payload that was not `*(Dyn(Trait))`,
           // and `_ptr.add(self._length)` in `push` had no `.add` to resolve.
-          // `_has_abstract_some` is the DEEP walk, and a `DynT` contributes no
+          // `_abstract_some_ids` is the DEEP walk, and a `DynT` contributes no
           // SomeTs at all — which is the whole distinction.
           // issues/fixed/an-extern-opaque-type-unifies-with-every-dyn.md
-          _ctfe_abstract_differ(&aty, &bty, pre) => false,
+          //
           // Two type variables are one only by id, inside a type as at its top:
           // `are_types_compatible_exact` takes two of one name for one, so the
           // first module to write `Option(*T)` gave every other `T` its own.
-          _ctfe_type_variables_differ(&aty, &bty) => false,
+          _ctfe_type_variables_differ(&aty, &bty, pre) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
             are_types_compatible_exact(&aty, &bty),
@@ -587,7 +564,7 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
       // fact. Under YO_DEBUG_CTFE_MEMO_CHECK the remembered facts are compared
       // with a fresh walk for every entry, so that mode keeps the one comparison.
       if(!ctfe_memo_check_enabled(), {
-        pre_s := CtfePre(known : true, marks_differ : false, cached_abstract : false, given_abstract : false);
+        pre_s := CtfePre(known : true, marks_differ : false, variables_differ : false);
         if(!_ctfe_args_equal_with(&cached_av, &given_av, &pre_s), {
           return(false);
         });
@@ -598,7 +575,7 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
         xs(bi).caches(ci).arg_facts.get(ami),
         .Some(cf) => match(
           gfs.get(ami),
-          .Some(gf) => CtfePre(known : true, marks_differ : !(cf.marks == gf.marks), cached_abstract : cf.abstract_some, given_abstract : gf.abstract_some),
+          .Some(gf) => CtfePre(known : true, marks_differ : !(cf.marks == gf.marks), variables_differ : (cf.abstract_some_ids != gf.abstract_some_ids)),
           .None => _ctfe_pre_unknown()
         ),
         .None => _ctfe_pre_unknown()

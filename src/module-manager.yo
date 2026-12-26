@@ -12,9 +12,6 @@
 //! module cache lives in `evaluator/module-loader.yo`, so state that would
 //! otherwise be instance fields lives here as module-level globals
 //! (plans/archive/P1_CLI_PARITY.md §7).
-// `resolve_std_path` reads `YO_STD` through libc `getenv`, which needs a raw
-// `*(char)` — same reason `cli.yo` carries this pragma.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { AnyError } :: import("std/error");
 { eprintln } :: import("std/fmt");
@@ -72,7 +69,7 @@ env_mod :: import("std/env");
 } :: import("./evaluator/context.yo");
 { register_evaluate_expression, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
-{ note_std_root } :: import("./evaluator/memory-safety.yo");
+{ note_std_root, forget_used_unsafe_regions_of, forget_trait_member_bodies_of } :: import("./evaluator/memory-safety.yo");
 {
   resolve_module_path_ex,
   _build_module_val_from_env,
@@ -827,6 +824,12 @@ mm_invalidate_document :: (fn(fs_path : &String) -> ArrayList(String))({
         purge_gen_types_owned_by(&owner);
         purge_trait_defaults_owned_by(owner.clone());
         purge_type_intern_owned_by(&owner);
+        // An entry module's tokens spell its path without the `file://`.
+        plain := owner.replace(String.from("file://"), "");
+        forget_used_unsafe_regions_of(&owner);
+        forget_used_unsafe_regions_of(&plain);
+        forget_trait_member_bodies_of(&owner);
+        forget_trait_member_bodies_of(&plain);
       },
       .None => ()
     );
@@ -1680,6 +1683,7 @@ mm_revalidate_apply :: (
   failures := ArrayList(String).new();
   fallbacks := ArrayList(String).new();
   (revalidated : usize) = usize(0);
+  forget_used_unsafe_regions_of(&plan.module_key);
   // Group the closure keys per module; the changed module's grafted defs are
   // the indexes of plan.changed.
   indexes_by_module := HashMap(String, ArrayList(usize)).new();
