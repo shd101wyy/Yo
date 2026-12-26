@@ -306,7 +306,7 @@ export(main);
   `.Rect()`, `.Empty(..)`: E0626.
 - A missing case is E0607, an arm that never runs E0608. A bare name binds
   unless it is a `::` constant.
-- `e.field` needs a one-variant enum (E0411); else use `match`.
+- `e.field` needs a one-variant enum (E0411); else `match`.
 
 ## Closures
 
