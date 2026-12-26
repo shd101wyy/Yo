@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a written refinement is neither checked nor counted as unchecked, and which one is kept depends on the order of the program.
 
-**Status:** FIXED (v0.2.95). Test: `tests/refined-types.test.yo`, "a type function answers each refinement by itself" and "lists of a type and of its refinements in one program".
+**Status:** FIXED (v0.2.95). Tests: `tests/refined-types.test.yo`, "a type function hands each refinement on", and `tests/cli-cases/check-counts-a-refinement-behind-a-type-function`.
 
 ## Reproducer
 
@@ -25,17 +25,12 @@ contracts: 1 clause(s) unchecked — nothing checks them at run time, and no com
   fn@main.yo:3 refine#0
 ```
 
-`ArrayList(Pos)` after `ArrayList(i32)` was the type `ArrayList(i32)` for the same reason.
-
 ## Cause
 
 The memo of a type function's calls (`src/evaluator/calls/comptime-fn.yo`) compared its arguments with `are_types_compatible_exact`, which takes the outermost refinement off both sides first. `Wrap(Pos)` was the call `Wrap(i32)`, which had an answer.
 
-The cache of specialized functions had the same comparison (`eval_value_eq`, `src/value.yo`): `first(&pos)` of an `ArrayList(Pos)` took the specialization of `first(&plain)`.
+The cache of specialized functions had the same comparison (`eval_value_eq`, `src/value.yo`).
 
 ## Fix
 
-The memo and the cache compare with `are_types_identical` (`src/types/compatibility.yo`), which reads the refinements. Two consequences are part of the fix:
-
-- A tuple and an array hold values in place, so a refinement of a part flows as one of the whole value does: `(a, b)` is a `Tuple(i32, Pos)`. `HashMap(i32, Pos).insert` writes such a tuple.
-- A constructor of traits takes the type under a refinement: `Eq(Pos)` is `Eq(i32)`. A type implements the one exactly when it implements the other.
+The memo and the cache compare with `are_types_identical` (`src/types/compatibility.yo`): the same types, with the same refinements on them. A type function that hands its argument on keeps the refinement of each call.

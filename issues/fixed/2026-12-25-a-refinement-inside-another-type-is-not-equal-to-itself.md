@@ -37,8 +37,11 @@ The second error has another source. A binding erases the refinement of its type
 
 ## Fix
 
-- Two refinements inside another type are one type when the predicate and the refined type are the same. `ArrayList(R)` and `ArrayList(i32)` stay two types.
-- Behind a pointer or a reference the refinement is erased, as it is at a binding: `*(R)` is `*(i32)`. `type_key` spells the two alike, so a type that holds such a pointer has one C type.
+A refinement rides a function's signature and is no part of any other type (`docs/en-US/FORMAL_VERIFICATION.md`, "Refinement types").
+
+- `_compat_impl` takes the refinements off both sides at every level, not only at the outermost, and `type_key` spells a refinement as the type it refines. So `*(R)` is `*(i32)`, and `(a, b)` is a `Tuple(i32, R)`.
+- The struct, enum or trait that a type constructor declares over `R` is the one over the plain type: `ArrayList(Positive(i32))` is `ArrayList(i32)`, `Eq(R)` is `Eq(i32)` (`evaluate_comptime_fn_call`, `src/evaluator/calls/comptime-fn.yo`). A first version kept the two apart. Every binding in a generic body has the plain type, so `HashMap(i32, R).insert`, `Box(R).new` and `HashSet(R).insert` were rejected inside std, one after the other.
+- A function type is the exception, and is compared as before: a function over `R` does not take what a slot over `i32` passes (`_refinement_flows`).
 - `t_refine_inner` takes every refinement off, not only the outermost of `refine(refine(T, p), q)`.
-- `type_key` spells a refinement by its predicate's whole id. It used the last eight characters, of which only two differ between two predicates, so two containers could share a key.
-- A tuple and an array hold their parts as values, so a plain value is taken where a part is refined: `(a, b)` is a `Tuple(i32, Pos)`.
+
+What an `ArrayList(R)` holds is judged nowhere: no command reads the refinement of an element, and none did before.
