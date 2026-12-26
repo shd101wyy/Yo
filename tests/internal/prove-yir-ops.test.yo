@@ -1,0 +1,454 @@
+//! Net N6 of plans/backlog/PROOF_KERNEL.md §11.6: the table that says what an
+//! operator of a lowered body means to the prover (`src/verifier/yir/ops.yo`)
+//! against the C the emitter prints for the same operator.
+//!
+//! This file IS the generated program: each operator is applied here, at run
+//! time, to the edge values of every integer type, so what it gives is what
+//! the emitted C gives. The term the table has for the operator over the same
+//! literals must equal that result, and Z3 says whether it does. A row the
+//! emitted program cannot run (a zero divisor, `MIN / -1`, a count outside
+//! the width) has no answer in C, and the `check` before the operator keeps
+//! it away.
+//!
+//! Without `YO_TEST_Z3=1` the rows are built and not judged.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ CastKind, PrimOp } :: import("../../src/yir/body.yo");
+{ VcTerm, new_vc_query, vc_and } :: import("../../src/verifier/terms.yo");
+{ Scalar, app2, bool_term, bv_term, cast_term, prim_term } :: import("../../src/verifier/yir/ops.yo");
+{ VcOp } :: import("../../src/verifier/terms.yo");
+{ default_encode_options, encode_script, encode_term } :: import("../../src/verifier/encode.yo");
+// Not `driver.yo`: it imports the evaluator, and this file needs none of it.
+{ discover_z3, parse_z3_sexprs, run_z3_script, z3_check_sat_of, z3_error_before_verdict } :: import("../../src/verifier/z3.yo");
+/// The rows of one type: "the term equals what the program computed".
+_Rows :: struct(all : ArrayList(VcTerm), missing : ArrayList(String));
+_new_rows :: (fn(ensures(r.all.len() == usize(0))) -> (r : _Rows))(_Rows(all : ArrayList(VcTerm).new(), missing : ArrayList(String).new()));
+_mask :: (fn(x : u64, width : usize, requires(width > usize(0)), ensures((width >= usize(64)) == (width >= usize(64)))) -> (r : u64))(
+  if(width >= usize(64), x, x & ((u64(1) << u32(width)) - u64(1)))
+);
+_literal :: (fn(bits : u64, s : Scalar, ensures(match(s, .Truth => true, .Int(_, _) => true))) -> (t : VcTerm))(
+  match(s, .Truth => bool_term(bits != u64(0)), .Int(width, _) => bv_term(_mask(bits, width), width))
+);
+impl(
+  _Rows,
+  _row : (fn(self : &mut Self, what : String, term : Option(VcTerm), result : &VcTerm, ensures((self.all.len() + self.missing.len()) > usize(0))) -> unit)({
+    match(
+      term,
+      // `app2` and not `eq_term`: the solver is the judge of two literals too.
+      .Some(t) => self.all.push(app2(VcOp.EqOp, &t, result)),
+      .None => self.missing.push(what)
+    );
+  }),
+  one : (fn(self : &mut Self, op : PrimOp, a : u64, s : Scalar, r : u64, rs : Scalar, ensures((self.all.len() + self.missing.len()) > usize(0))) -> unit)({
+    args := ArrayList(VcTerm).from([_literal(a, s),]);
+    kinds := ArrayList(Scalar).from([s,]);
+    self._row(`a unary operator over ${encode_term(&args(usize(0)))}`, prim_term(op, &args, &kinds), &_literal(r, rs));
+  }),
+  two : (fn(self : &mut Self, op : PrimOp, a : u64, b : u64, s : Scalar, sb : Scalar, r : u64, rs : Scalar, ensures((self.all.len() + self.missing.len()) > usize(0))) -> unit)({
+    args := ArrayList(VcTerm).from([_literal(a, s), _literal(b, sb)]);
+    kinds := ArrayList(Scalar).from([s, sb]);
+    self._row(`a binary operator over ${encode_term(&args(usize(0)))} and ${encode_term(&args(usize(1)))}`, prim_term(op, &args, &kinds), &_literal(r, rs));
+  }),
+  cast : (fn(self : &mut Self, kind : CastKind, a : u64, from : Scalar, r : u64, to : Scalar, ensures((self.all.len() + self.missing.len()) > usize(0))) -> unit)({
+    self._row(`a cast of ${encode_term(&_literal(a, from))}`, cast_term(kind, &_literal(a, from), from, to), &_literal(r, to));
+  })
+);
+_bit :: (fn(b : bool, ensures(r == u64(1) == b)) -> (r : u64))(if(b, u64(1), u64(0)));
+/// Z3 proves every row. Prints the first rows it does not.
+_judge :: (fn(name : &str, rows : &_Rows) -> bool)({
+  println(`${name}: ${rows.all.len()} rows`);
+  if(rows.missing.len() > usize(0), {
+    println(`${name}: the table has no row for ${rows.missing(usize(0))}`);
+    return(false);
+  });
+  if(rows.all.is_empty() || !match(env.var("YO_TEST_Z3"), .Ok(v) => (v == "1"), .Err(_) => false), {
+    return(!rows.all.is_empty());
+  });
+  binary := match(discover_z3(), .Some(p) => p, .None => String.new());
+  assert(binary.len() > usize(0), "YO_TEST_Z3=1 needs a solver: set YO_Z3_PATH or install the pinned z3 into the solver cache");
+  if(_proves(&binary, &vc_and(&rows.all)), {
+    return(true);
+  });
+  (mut(shown) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while((i < rows.all.len()) && (shown < usize(5)), i = (i + usize(1)), {
+    if(!_proves(&binary, &rows.all(i)), {
+      println(`${name}: the program computed otherwise: ${encode_term(&rows.all(i))}`);
+      shown = (shown + usize(1));
+    });
+  });
+  false
+});
+_proves :: (fn(binary : &String, goal : &VcTerm) -> bool)({
+  mut(q) := new_vc_query(&`ops`);
+  q.goal = Rc.clone(goal);
+  reply := match(run_z3_script(binary, &encode_script(&q, default_encode_options())), .Ok(r) => r, .Err(_) => return(false));
+  forms := parse_z3_sexprs(&reply);
+  z3_error_before_verdict(&forms).is_none() && match(z3_check_sat_of(&forms), .Some(verdict) => (verdict == "unsat"), .None => false)
+});
+/// The values where an operator of `T` changes its behaviour; `one` is 1.
+_edges :: (fn(generic(T : Type), one : T, where(T <: Integer), ensures(xs.len() > usize(8))) -> (xs : ArrayList(T)))({
+  two := T.from_int_literal(2);
+  mut(xs) := ArrayList(T).new();
+  xs.push(T.MIN);
+  xs.push(T.MIN + one);
+  xs.push(T.MIN / two);
+  xs.push((T.MIN / two) + one);
+  xs.push(T.from_int_literal(0).wrapping_sub(one));
+  xs.push(T.from_int_literal(0));
+  xs.push(one);
+  xs.push(two);
+  xs.push(T.from_int_literal(7));
+  xs.push(T.MAX / two);
+  xs.push((T.MAX / two) + one);
+  xs.push(T.MAX - one);
+  xs.push(T.MAX);
+  xs
+});
+/// Every operator over every pair of edge values of `T`; `bits` gives a
+/// value's bits, sign-extended or not.
+_operators :: (
+  fn(generic(T : Type), xs : &ArrayList(T), signed : bool, bits : Impl(Fn(x : T) -> u64), where(T <: Integer)) -> (rows : _Rows)
+)({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(T.BITS), signed : signed);
+  t := Scalar.Truth;
+  minus_one := T.from_int_literal(0).wrapping_sub(T.from_int_literal(1));
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    a := xs(i);
+    rows.one(PrimOp.BitNot, bits(a), s, bits(~a), s);
+    (mut(k) : usize) = usize(0);
+    while(k < xs.len(), k = (k + usize(1)), {
+      b := xs(k);
+      x := bits(a);
+      y := bits(b);
+      rows.two(PrimOp.Add, x, y, s, s, bits(a.wrapping_add(b)), s);
+      rows.two(PrimOp.Sub, x, y, s, s, bits(a.wrapping_sub(b)), s);
+      rows.two(PrimOp.Mul, x, y, s, s, bits(a.wrapping_mul(b)), s);
+      rows.two(PrimOp.AddFits, x, y, s, s, _bit(a.checked_add(b).is_some()), t);
+      rows.two(PrimOp.SubFits, x, y, s, s, _bit(a.checked_sub(b).is_some()), t);
+      rows.two(PrimOp.MulFits, x, y, s, s, _bit(a.checked_mul(b).is_some()), t);
+      if((b != T.from_int_literal(0)) && !(signed && (a == T.MIN) && (b == minus_one)), {
+        rows.two(PrimOp.Div, x, y, s, s, bits(a / b), s);
+        rows.two(PrimOp.Rem, x, y, s, s, bits(a % b), s);
+      });
+      rows.two(PrimOp.Eq, x, y, s, s, _bit(a == b), t);
+      rows.two(PrimOp.Ne, x, y, s, s, _bit(a != b), t);
+      rows.two(PrimOp.Lt, x, y, s, s, _bit(a < b), t);
+      rows.two(PrimOp.Le, x, y, s, s, _bit(a <= b), t);
+      rows.two(PrimOp.Gt, x, y, s, s, _bit(a > b), t);
+      rows.two(PrimOp.Ge, x, y, s, s, _bit(a >= b), t);
+      rows.two(PrimOp.BitAnd, x, y, s, s, bits(a & b), s);
+      rows.two(PrimOp.BitOr, x, y, s, s, bits(a | b), s);
+      rows.two(PrimOp.BitXor, x, y, s, s, bits(a ^ b), s);
+    });
+    count := Scalar.Int(width : usize(32), signed : false);
+    (mut(n) : u32) = u32(0);
+    while(n < T.BITS, n = (n + u32(1)), {
+      rows.two(PrimOp.Shl, bits(a), u64(n), s, count, bits(a << n), s);
+      rows.two(PrimOp.Shr, bits(a), u64(n), s, count, bits(a >> n), s);
+    });
+  });
+  rows
+});
+/// `-x`, which only a signed type has.
+_negations :: (
+  fn(generic(T : Type), xs : &ArrayList(T), bits : Impl(Fn(x : T) -> u64), where(T <: (Integer, SignedInteger))) -> (rows : _Rows)
+)({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(T.BITS), signed : true);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    if(xs(i) != T.MIN, {
+      rows.one(PrimOp.Neg, bits(xs(i)), s, bits(-xs(i)), s);
+    });
+  });
+  rows
+});
+/// A shift whose count has another type than `u32`.
+_mixed_counts :: (fn() -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  a := Scalar.Int(width : usize(8), signed : true);
+  xs := _edges(i8(1));
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    (mut(n) : u64) = u64(0);
+    while(n < u64(8), n = (n + u64(1)), {
+      rows.two(PrimOp.Shl, u64(xs(i)), n, a, Scalar.Int(width : usize(64), signed : false), u64(xs(i) << u32(n)), a);
+      rows.two(PrimOp.Shr, u64(xs(i)), n, a, Scalar.Int(width : usize(64), signed : true), u64(xs(i) >> u32(n)), a);
+    });
+  });
+  rows
+});
+/// Every operator over the two `bool`s.
+_truths :: (fn() -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  t := Scalar.Truth;
+  xs := ArrayList(bool).from([false, true]);
+  for(&xs, pa => {
+    a := pa.*;
+    rows.one(PrimOp.Not, _bit(a), t, _bit(!a), t);
+    for(&xs, pb => {
+      b := pb.*;
+      rows.two(PrimOp.Eq, _bit(a), _bit(b), t, t, _bit(a == b), t);
+      rows.two(PrimOp.Ne, _bit(a), _bit(b), t, t, _bit(a != b), t);
+      rows.two(PrimOp.BitAnd, _bit(a), _bit(b), t, t, _bit(a && b), t);
+      rows.two(PrimOp.BitOr, _bit(a), _bit(b), t, t, _bit(a || b), t);
+      rows.two(PrimOp.BitXor, _bit(a), _bit(b), t, t, _bit(a != b), t);
+    });
+  });
+  rows
+});
+/// `i8` converted to every integer type.
+_casts_i8 :: (fn(xs : &ArrayList(i8)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(8), signed : true);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `i16` converted to every integer type.
+_casts_i16 :: (fn(xs : &ArrayList(i16)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(16), signed : true);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `i32` converted to every integer type.
+_casts_i32 :: (fn(xs : &ArrayList(i32)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(32), signed : true);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `i64` converted to every integer type.
+_casts_i64 :: (fn(xs : &ArrayList(i64)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(64), signed : true);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `isize` converted to every integer type.
+_casts_isize :: (fn(xs : &ArrayList(isize)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(isize.BITS), signed : true);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `u8` converted to every integer type.
+_casts_u8 :: (fn(xs : &ArrayList(u8)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(8), signed : false);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `u16` converted to every integer type.
+_casts_u16 :: (fn(xs : &ArrayList(u16)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(16), signed : false);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `u32` converted to every integer type.
+_casts_u32 :: (fn(xs : &ArrayList(u32)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(32), signed : false);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `u64` converted to every integer type.
+_casts_u64 :: (fn(xs : &ArrayList(u64)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(64), signed : false);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+/// `usize` converted to every integer type.
+_casts_usize :: (fn(xs : &ArrayList(usize)) -> (rows : _Rows))({
+  mut(rows) := _new_rows();
+  s := Scalar.Int(width : usize(usize.BITS), signed : false);
+  for(xs, p => {
+    x := p.*;
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i8(x)), Scalar.Int(width : usize(8), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i16(x)), Scalar.Int(width : usize(16), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i32(x)), Scalar.Int(width : usize(32), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(i64(x)), Scalar.Int(width : usize(64), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(isize(x)), Scalar.Int(width : usize(isize.BITS), signed : true));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u8(x)), Scalar.Int(width : usize(8), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u16(x)), Scalar.Int(width : usize(16), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u32(x)), Scalar.Int(width : usize(32), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(u64(x)), Scalar.Int(width : usize(64), signed : false));
+    rows.cast(CastKind.IntToInt, u64(x), s, u64(usize(x)), Scalar.Int(width : usize(usize.BITS), signed : false));
+  });
+  rows
+});
+test("yir operators: `i8` as the emitted C has it", {
+  xs := _edges(i8(1));
+  assert(_judge("i8", &_operators(&xs, true, x => u64(x))), "operators");
+  assert(_judge("i8, negated", &_negations(&xs, x => u64(x))), "negation");
+  assert(_judge("i8, converted", &_casts_i8(&xs)), "conversions");
+});
+test("yir operators: `i16` as the emitted C has it", {
+  xs := _edges(i16(1));
+  assert(_judge("i16", &_operators(&xs, true, x => u64(x))), "operators");
+  assert(_judge("i16, negated", &_negations(&xs, x => u64(x))), "negation");
+  assert(_judge("i16, converted", &_casts_i16(&xs)), "conversions");
+});
+test("yir operators: `i32` as the emitted C has it", {
+  xs := _edges(i32(1));
+  assert(_judge("i32", &_operators(&xs, true, x => u64(x))), "operators");
+  assert(_judge("i32, negated", &_negations(&xs, x => u64(x))), "negation");
+  assert(_judge("i32, converted", &_casts_i32(&xs)), "conversions");
+});
+test("yir operators: `i64` as the emitted C has it", {
+  xs := _edges(i64(1));
+  assert(_judge("i64", &_operators(&xs, true, x => u64(x))), "operators");
+  assert(_judge("i64, negated", &_negations(&xs, x => u64(x))), "negation");
+  assert(_judge("i64, converted", &_casts_i64(&xs)), "conversions");
+});
+test("yir operators: `isize` as the emitted C has it", {
+  xs := _edges(isize(1));
+  assert(_judge("isize", &_operators(&xs, true, x => u64(x))), "operators");
+  assert(_judge("isize, negated", &_negations(&xs, x => u64(x))), "negation");
+  assert(_judge("isize, converted", &_casts_isize(&xs)), "conversions");
+});
+test("yir operators: `u8` as the emitted C has it", {
+  xs := _edges(u8(1));
+  assert(_judge("u8", &_operators(&xs, false, x => u64(x))), "operators");
+  assert(_judge("u8, converted", &_casts_u8(&xs)), "conversions");
+});
+test("yir operators: `u16` as the emitted C has it", {
+  xs := _edges(u16(1));
+  assert(_judge("u16", &_operators(&xs, false, x => u64(x))), "operators");
+  assert(_judge("u16, converted", &_casts_u16(&xs)), "conversions");
+});
+test("yir operators: `u32` as the emitted C has it", {
+  xs := _edges(u32(1));
+  assert(_judge("u32", &_operators(&xs, false, x => u64(x))), "operators");
+  assert(_judge("u32, converted", &_casts_u32(&xs)), "conversions");
+});
+test("yir operators: `u64` as the emitted C has it", {
+  xs := _edges(u64(1));
+  assert(_judge("u64", &_operators(&xs, false, x => u64(x))), "operators");
+  assert(_judge("u64, converted", &_casts_u64(&xs)), "conversions");
+});
+test("yir operators: `usize` as the emitted C has it", {
+  xs := _edges(usize(1));
+  assert(_judge("usize", &_operators(&xs, false, x => u64(x))), "operators");
+  assert(_judge("usize, converted", &_casts_usize(&xs)), "conversions");
+});
+test("yir operators: `bool`, and a shift count of another type", {
+  assert(_judge("bool", &_truths()), "bool");
+  assert(_judge("shift counts", &_mixed_counts()), "shift counts");
+});

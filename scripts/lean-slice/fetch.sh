@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fetches the slice that `export.sh` writes, without a Lean toolchain:
+# Fetches the full export that `export.sh` writes, without a Lean toolchain:
 #
 #   scripts/lean-slice/fetch.sh <out.ndjson>
 #
-# The release `lean-slice` holds one asset for each slice, named by the start of the
-# export's sha256, so a commit finds the slice it was written against. The export must
+# The release `lean-slice` holds one asset for each export, named by the start of its
+# sha256, so a commit finds the one it was written against. The export must
 # have the whole sha256 that `lia.sha256` records.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,7 @@ url=https://github.com/shd101wyy/Yo/releases/download/lean-slice/$asset
 packed=$(mktemp)
 trap 'rm -f "$packed"' EXIT
 curl -fsSL --retry 3 --retry-all-errors -o "$packed" "$url" || {
-  echo "cannot fetch $url: a new slice is published with \`gh release upload lean-slice $asset\`" >&2
+  echo "cannot fetch $url: a new export is published with \`gh release upload lean-slice $asset\`" >&2
   exit 1
 }
 gzip -dc "$packed" > "$out"

@@ -2,6 +2,7 @@
 //! judged in the environment of the ones before it and added when it passes.
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { KernelError, Verdict } :: import("./error.yo");
 { NONE } :: import("./tables.yo");
 { Store, ANONYMOUS, EMPTY } :: import("./store.yo");
@@ -23,6 +24,7 @@
 { check_quot } :: import("./quot.yo");
 { Native, dotted } :: import("./native.yo");
 { states_its_name } :: import("./axioms.yo");
+{ first_difference } :: import("./compare.yo");
 /// One part of a name as text: in `«»` unless it can be read in no other way.
 /// A part may hold any text, a dot, a line break or `none` among them, and a
 /// report must not be able to say what a name says.
@@ -233,12 +235,13 @@ _Checked :: struct(ck : Checker, rep : Report);
 /// parts with dots between them, or is `.None` for any. A part with a dot in it,
 /// or a number, cannot be listed: such an axiom is not one a list can mean.
 check_export :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.line == usize(0)) || !src.is_empty())) -> (r : Report))({
-  { ck : _, rep } := _check(src, allowed);
+  { ck : _, rep } := _check(Store.new(), src, allowed);
   rep
 });
-_check :: (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
+/// `st` may hold terms already: the export's are the same ones where they are equal.
+_check :: (fn(st : Store, src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures((r.rep.line == usize(0)) || !src.is_empty())) -> (r : _Checked))({
   mut(rep) := Report.new();
-  mut(ck) := Checker.new(Store.new());
+  mut(ck) := Checker.new(st);
   nat := Native.new(&mut ck);
   // Names are compared part by part, and these outlive every check.
   (mut(names) : Option(ArrayList(u32))) = .None;
@@ -304,7 +307,7 @@ impl(
   /// Checks the export `src` as `check_export` does, and keeps it when it is
   /// accepted. Otherwise the answer is what was found.
   open : (fn(src : &ArrayList(u8), allowed : &Option(ArrayList(String)), ensures(match(&r, .Ok(s) => (s.rep.verdict() == Verdict.Accepted), .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
-    { ck, rep } := _check(src, allowed);
+    { ck, rep } := _check(Store.new(), src, allowed);
     if(rep.verdict() == Verdict.Accepted, .Ok(Self(ck : ck, rep : rep)), .Err(rep))
   }),
   /// Judges whether `proof` proves the proposition `prop`, as a theorem of the
@@ -322,6 +325,35 @@ impl(
     });
     ty := try(self.ck.check(proof));
     if(try(self.ck.def_eq(ty, prop)), .Ok(()), .Err(.DeclTypeMismatch))
+  }),
+  /// Checks the export `src` and compares it with this one: `.None` when each of its
+  /// constants is this session's constant of that name, with the same type, value and
+  /// data, else the first that is not. `stated` lists the theorems of this session that
+  /// `src` may state without a proof, as axioms. Nothing of `src` is kept.
+  difference : (fn(self : &mut Self, src : &ArrayList(u8), stated : &ArrayList(String), ensures(match(&r, .Some(why) => (why.len() > usize(0)), .None => !src.is_empty()))) -> (r : Option(String)))({
+    m := self.ck.st.mark();
+    st := replace(&mut self.ck.st, Store.new());
+    any := Option(ArrayList(String)).None;
+    { ck : part, rep } := _check(st, src, &any);
+    mut(other) := part;
+    out := if(rep.verdict() != Verdict.Accepted, {
+      why := match(&rep.error, .Some(e) => `${e}`, .None => `it has 'unsafe' declarations`);
+      Option(String).Some(`it is not accepted: line ${rep.line}, ${rep.decl}: ${why}`)
+    }, {
+      mut(names) := ArrayList(u32).new();
+      for(stated, s => {
+        id := dotted(&mut other.st, s.as_str());
+        names.push(id);
+      });
+      match(
+        first_difference(&other.env, &self.ck.env, &names),
+        .Some(d) => Option(String).Some(`${name_text(&other.st, d.name)} ${d.what}`),
+        .None => .None
+      )
+    });
+    self.ck.st = replace(&mut other.st, Store.new());
+    self.ck.st.release(m);
+    out
   }),
   /// How many judgements the last `judge` took: the same on every machine.
   steps : (fn(self : &Self, ensures(r == self.ck._steps)) -> (r : u64))(self.ck._steps)

@@ -1,0 +1,71 @@
+//! Whether one checked environment is part of another. The two share a store, so
+//! types and values are the same exactly when their ids are.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ NONE } :: import("./tables.yo");
+{
+  Env,
+  Const,
+  Rec,
+  C_AXIOM,
+  C_DEF,
+  C_THEOREM,
+  C_INDUCTIVE,
+  C_CTOR,
+  C_REC,
+  C_QUOT
+} :: import("./env.yo");
+/// The constant that differs, by name, and in what.
+Difference :: struct(name : u32, what : String);
+/// Whether two recursors are the same, their rules included.
+_same_rec :: (fn(part : &Env, a : Rec, full : &Env, b : Rec, ensures(!r || (a.num_rules == b.num_rules))) -> (r : bool))({
+  // The rules of the two are at different places of their tables.
+  (mut(moved) : Rec) = a;
+  moved.rule_from = b.rule_from;
+  if(moved != b, {
+    return(false);
+  });
+  (mut(i) : u32) = u32(0);
+  while(i < a.num_rules, i = (i + u32(1)), {
+    if(part.rules(usize(a.rule_from + i)) != full.rules(usize(b.rule_from + i)), {
+      return(false);
+    });
+  });
+  true
+});
+/// In what the constant `a` of `part` differs from the constant `b` of `full`.
+_differs :: (fn(part : &Env, a : Const, full : &Env, b : Const, stated : bool, ensures(r.is_some() || (a.ty == b.ty))) -> (r : Option(String)))(
+  cond(
+    (a.params != b.params) => .Some(`has other universe parameters`),
+    (a.ty != b.ty) => .Some(`states something else`),
+    // A theorem without its proof. Any other axiom is one of the full export.
+    (stated && (a.kind == C_AXIOM)) => if(b.kind == C_THEOREM, .None, .Some(`is no theorem`)),
+    (a.kind != b.kind) => .Some(if(a.kind == C_AXIOM, `is stated as an axiom and is not one of the theorems listed`, `is another kind of constant`)),
+    (a.value != b.value) => .Some(if(a.kind == C_DEF, `is defined as something else`, `has another value`)),
+    (a.hint != b.hint) => .Some(`unfolds differently`),
+    (a.kind == C_INDUCTIVE) => if(part.inductives(usize(a.data)) == full.inductives(usize(b.data)), .None, .Some(`is another inductive type`)),
+    (a.kind == C_CTOR) => if(part.ctors(usize(a.data)) == full.ctors(usize(b.data)), .None, .Some(`is another constructor`)),
+    (a.kind == C_REC) => if(_same_rec(part, part.recs(usize(a.data)), full, full.recs(usize(b.data))), .None, .Some(`is another recursor`)),
+    (a.kind == C_QUOT) => if(a.data == b.data, .None, .Some(`is another constant of 'Quot'`)),
+    true => .None
+  )
+);
+/// The first constant of `part` that is not the constant of that name in `full`.
+/// `stated` are the names of the theorems that `part` may state without a proof.
+first_difference :: (fn(part : &Env, full : &Env, stated : &ArrayList(u32), ensures(r.is_none() || !part.consts.is_empty())) -> (r : Option(Difference)))({
+  for(&part.consts, c => {
+    i := full.find(c.name);
+    if(i == NONE, {
+      return(.Some(Difference(name : c.name, what : `is not in the full export`)));
+    });
+    match(
+      _differs(part, c.*, full, full.consts(usize(i)), stated.contains(&c.name)),
+      .Some(what) => {
+        return(.Some(Difference(name : c.name, what : what)));
+      },
+      .None => ()
+    );
+  });
+  .None
+});
+export(Difference, first_difference);

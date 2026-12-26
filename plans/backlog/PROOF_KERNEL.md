@@ -116,9 +116,10 @@ proof steps Yo has or plans: a `lemma` call, `assert_by`, `calc`.
 
 **Lean's own definitions, and who needs Lean installed.** A proposition about `BitVec` or `List` names Lean
 core's declarations, so the kernel needs them in its environment. `yo` ships them: a slice of Lean core's export,
-made when a release is built, checked by the kernel once and kept in the cache as a checked environment. So
+in std. *Amended 2026-12-25 (K-D15, §11.7): there is no cached environment.* Each process checks the slice's
+definitions again, and its theorems are statements whose proofs CI's kernel checked. So
 proving a Yo program needs no Lean on the author's machine: the walk, the search and the kernel are all in `yo`.
-Lean is needed in three places, none of them a user's build: the release pipeline, which exports that slice; K3's
+Lean is needed in three places, none of them a user's build: whoever changes the slice, which is then in the tree; K3's
 job, which exports Mathlib (§10); and an author who writes new mathematics in Lean to cite it (§8, question 3).
 
 **Until then.** A clause that can run is asserted at run time. A clause that cannot run (a `forall`, an
@@ -333,7 +334,7 @@ undecided. KS's code is kept: it is the first of K4's encoder and of K5's passes
 release, KS goes first.
 
 **KS as built (branch `v0294/ks-spike`, 2026-12-25).** `src/verifier/lean/` takes a `VcQuery` and nothing of the walk:
-`Prover.open(slice)`, then `prove(&query, limits)`, which answers `Proved(prop, term)` or `NotProved` with "not
+`Prover.shipped(path)`, then `prove(&query, limits)`, which answers `Proved(prop, term)` or `NotProved` with "not
 encoded", "open" or "refused". Internal tests alone reach it; no command changes.
 
 - *Proof by reflection.* The search writes a certificate (case splits, cuts, and sums of facts with integer factors). A
@@ -351,7 +352,7 @@ encoded", "open" or "refused". Internal tests alone reach it; no command changes
 - *The pass*: simplex over exact fractions, a wrap as an integer unknown, and cuts from the lattice of the bounds that a
   solution meets (a parity conflict has no other end). Limits are counts of cases, pivots, nodes read, kernel steps and
   terms.
-- *The slice* is 21.7 MB of export, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
+- *The full export* is 21.7 MB, 3.4 MB with gzip: 2,240 theorems, 1,202 definitions, 110 inductive types.
   `scripts/lean-slice/export.sh` makes it from a pinned Lean 4.38.0-rc1 and compares its sha256 with the recorded one. Opening
   it took about 13 s on a loaded machine, since every theorem is checked: lane KL's first number. `emit.yo` lists the 45
   names of Lean core that propositions and terms name (`CORE_NAMES`).
@@ -508,7 +509,8 @@ version, time and memory on the same pinned export, measured in K3's job and pub
 6. **How large is the slice of Lean core that `yo` ships, and is it checked on every machine?**
    *Recommendation:* only the declarations the encoder and the passes name, with what they depend on; checked
    once per installed version and cached by its hash, so a wrong slice is refused where it is used and not only
-   where it was made.
+   where it was made. *Decided 2026-12-25 (K-D15): 1.2 MB; its definitions are checked in every process, its 32
+   theorems are taken by the file's sha256, and nothing is cached.*
 
 7. **What do the asserts cost, and does every build keep every one?** K0 publishes what can be counted without
    a timing: the assert sites in the compiler's own C by kind of clause, and the size of the C and of the binary
@@ -646,12 +648,13 @@ this section is the later one; the rows it amends say so.
 | K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *Asked of the maintainer on 2026-12-24 and not answered yet: it reverses their decision, so until they answer nothing is built on it, and K4 is weeks away* |
 | K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
 | K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
+| K-D15 | **A theorem of the slice is taken as a statement, by the file's sha256** (2026-12-25, coordinator, on lane KL's numbers). The compiler proves on a slice of Lean core whose definitions it checks in every process and whose 32 theorems it takes without their proofs. CI checks those proofs with the same commit's kernel and compares the two (§11.7). There is no cache of a checked environment: a user could write to it |
 
 ### 11.2 The stages
 
 | Step | What a user sees | Gate | Target |
 | --- | --- | --- | --- |
-| **KY** | Nothing. `src/verifier/yir/` turns each complete YIR body into obligations, one per `check`. Reached by internal tests only | Under Z3 (`YO_TEST_Z3=1`): no negative fixture of `tests/spec` has every check proved, and every valid fixture `vc.yo` proves is proved, or is listed with the fact KY lacks. The count over std's lowered bodies is published per kind of check and per reason for "not attempted" | about 2027-01-05, internal |
+| **KY** | Nothing. `src/verifier/yir/` turns each complete YIR body into obligations, one per `check`. Reached by internal tests only | Under Z3 (`YO_TEST_Z3=1`): no negative fixture of `tests/spec` has every check proved, and every valid fixture `vc.yo` proves is proved, or is listed with the fact KY lacks. The count over std's lowered bodies is published per kind of check and per reason for "not attempted" | done 2026-12-25, internal: under Z3, 2,146 of the 3,566 checks in std's lowered bodies are proved, 1,513 of them through no contracted callee's body |
 | **KR** | **The builds report.** `yo check`, `yo compile` and `yo build` end with one line, for example `contracts: 1,840 checks, 412 proved, 1,428 checked at run time; 57 clauses unchecked`. `yo check --report` (with `--format json` and `--explain <fn>`, K-D7's names) lists every check of the package with one status: `proved`, `runs`, `cannot run`. The binary is the same as without it. `yo test` proves nothing and keeps every check. A check whose obligation has a counter-example is not an error: the generator over-approximates, so `--explain` shows it as a counter-example of the obligation | Nets N1 to N6 of §11.6 hold; the proved set of `./std` and of `./src` has the same hash on the Linux box, the Mac and CI, cold and warm; cost published (cold, warm, memory), not a gate | v0.2.98; v0.2.97 if KY and KS both land by about 2027-01-10 |
 | **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | KR's gate has held on ten consecutive develop batteries with no proved check failing; nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
 | **KE2** | **A proved `requires` is skipped by the call.** A function with a running `requires` is printed with a checked and an unchecked entry. A direct call whose `requires` are all proved under §11.5 calls the unchecked one. A function value, a `dyn` table, a closure, an exported symbol and every C caller name the checked one | KE's, and twin fixtures for each kind of indirect call | v0.3.1 |
@@ -755,6 +758,25 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | A target of another width | proved per target | `usize` is 32 bits on wasm32 |
 | A `yo test` build | nothing is erased, whatever the setting | §11.6, N4 |
 
+> **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
+> with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
+> (Y2). That is sound, since what it reads is what runs, and it is not modular: a caller's proof can break when a
+> contracted callee's body changes and its contract does not. So until Y2 lands each query names the contracted
+> callees whose bodies it was read through (`CheckAnswer.Query.through`), counts are given with and without those
+> verdicts, and **no build erases a check on such a verdict**. From Y2 on a contracted callee gives its `requires`
+> and its `ensures` and nothing else, as the tables above say.
+>
+> A model of a query refutes nothing while the query leaves out something of the run, so each query also names what
+> it leaves out (`lost`), and the generator's answer is then "open" and not "refuted". Three facts
+> have no statement in the form: the promise of a refined parameter, a `requires` that does not run, and the fact of a
+> cited lemma. Each is a row of Y4's clause table with `runs == false`, and a query names each such row of its function
+> and of every callee it was read through; a body whose table is incomplete (`Signature.clauses_recorded` is false)
+> says so instead. "Refuted" then says that some values of the parameters' types fail the check, and **not
+> that the program can fail**: an invariant that a module keeps of its private fields is written in no clause, so no
+> row can name it. `std/crypto/sha256.yo` writes `h._buf(h._buflen)`, and its bounds check is refuted because nothing
+> says that `_buflen` stays below 64. KR therefore reports such a check as one that runs, with the values as a hint of
+> the `requires` that is missing, and never as a bug.
+
 ### 11.6 The nets against a wrong "proved"
 
 | # | Net | Catches a fault in | From |
@@ -780,8 +802,19 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
   for SMT-LIB; the Lean encoder needs the same property), the prover's version and the target. Value: the verdict
   and the term. A hit is checked again by the kernel. The cache lives with the build cache and `yo cache clean`
   empties it.
-- **The slice of Lean core** (§8, question 6) is shipped in the release, checked once per installed version and
-  kept as a checked environment. Its size and its load time are the first thing lane KL measures.
+- **The slice of Lean core** (§8, question 6; lane KL, 2026-12-25). Opening the full export took 12.3 s, 9.7 s of it for the
+  proofs of 2,240 theorems, and no small group of them takes most of it. A proof term meets none of those proofs. So std ships
+  `spec/lean-slice.ndjson`: the 347 definitions and 54 inductive types that a term computes with, and 32 theorems as
+  statements. It opens in 0.1 to 0.2 s, and all 2,630 distinct obligations of std got the same verdict on it, in the same steps.
+- **What is trusted (K-D15).** The kernel and the generator of obligations with its encoder, as before, and now also that a statement in the
+  slice is the statement of a theorem whose proof the kernel checked. Three things carry that. CI's `verify` job, leg `lean`, has the
+  commit's own kernel check the full export with Lean's three axioms, and compares every constant of the slice with
+  it (kind, universe parameters, type, value, reducibility, constructors, recursor and its rules). The compiler
+  holds the sha256 of the slice that was compared and hashes the bytes it reads, and `Session.open` refuses an
+  axiom that is not on the list of 32. A release needs that leg green on its commit. The generator
+  (`scripts/lean-slice/reduce.py`), Lean and the exporter are not trusted.
+- **Without the right file nothing is proved, and nothing fails.** When the slice is missing, of another version or edited, `Prover.shipped`
+  answers the reason. Every check stays in the binary, and KR's line prints the reason.
 - **What is published at KR**: `check ./std` and `check ./src`, cold and warm, time and memory, against the same
   commands with proving off. *Not measured today.* It is not a gate (D16's ruling). The gate is the equality of
   the proved set between machines and between a cold and a warm run.
@@ -810,7 +843,7 @@ feeds.
 | **KS** (running) | VC IR to a Lean proposition, the linear pass, the term checked in memory | `src/verifier/lean/` | `origin/develop` | nothing |
 | **KY** | The generator, the operator table with its differential (N6), the fixture comparison under Z3 (N2) | `src/verifier/yir/`, `tests/internal/prove-yir*.test.yo` | `origin/v0294/yir-combined`, rebased onto develop when step 1 merges | Y4 and Y5 for the call rule and loops; it starts on straight-line bodies without them |
 | **YC** | Y1 to Y6 | `src/yir/body.yo`, `validate.yo`, `dump.yo`, `src/evaluator/yir-build/lowered.yo`, `control.yo` | inside the campaign's `lowered` lane | the interface's author |
-| **KL** | The slice of Lean core: the pinned export, the closure of the names the encoder and the passes use, the checked environment in the cache, its size and load time | `scripts/lean-slice/`, `src/kernel/`, the release workflow | KS's first list of names | KS's vertical slice |
+| **KL** | The slice of Lean core: the pinned export, the closure of the names the encoder and the passes use, the way it is opened, its size and load time | `scripts/lean-slice/`, `src/kernel/`, the release workflow | KS's first list of names | KS's vertical slice |
 | **KD** | The driver in the three commands: the cache, the summary line, `--report`, the determinism job; then the erasure pass and its oracles (N7, N8) | `src/verifier/driver.yo` (a new entry beside the old one), `src/cli.yo`, `src/build-runner.yo`, `src/yir/erase.yo`, `tests/cli-cases/` | develop, when KY has fixture obligations and KS a checked term | both; the erasure pass waits for Y2, Y3 and the emitter of v0.2.98 |
 
 What does not delay v0.2.95 to v0.2.99: KY and KS write no YIR and no lowering record (LOWERED_IR's Z4); YC is

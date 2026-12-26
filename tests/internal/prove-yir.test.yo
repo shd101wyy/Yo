@@ -1,0 +1,28 @@
+//! The generator of proof obligations over lowered bodies
+//! (`src/verifier/yir/gen.yo`, plans/backlog/PROOF_KERNEL.md §11.3), judged
+//! by Z3 (net N2 of §11.6).
+//!
+//! Each program of `tests/prove-yir/` is evaluated in this process with the
+//! YIR builder on, and every `check` of its bodies but a `requires` is asked
+//! of Z3 (`prove-yir-judge.yo`). The program says what must come out, on the line of the check:
+//!
+//! - no comment: every check of the line is proved;
+//! - `// wrong`: some run fails a check of the line, so one is not proved.
+//!   This is the gate of the generator's soundness;
+//! - `// open`: the checks hold, and the generator lacks a fact for one. A
+//!   line that is proved by now fails, so that the comment goes.
+//!
+//! `YO_TEST_Z3=1` runs the solver. Without it the test still builds every
+//! obligation, and fails when a body is not lowered or not attempted.
+//! `YO_PROVE_YIR_SHOW=1` prints each query that is not proved.
+{ assert } :: import("std/assert");
+{ Bodies } :: import("../../src/verifier/yir/gen.yo");
+{ judge_program } :: import("./prove-yir-judge.yo");
+test("prove yir: every check of the marked programs comes out as its line says", {
+  mut(bodies) := Bodies.new();
+  straight := judge_program(&`tests/prove-yir/straight.yo`, &mut bodies, io);
+  loops := judge_program(&`tests/prove-yir/loops.yo`, &mut bodies, io);
+  calls := judge_program(&`tests/prove-yir/calls.yo`, &mut bodies, io);
+  raw := judge_program(&`tests/prove-yir/raw.yo`, &mut bodies, io);
+  assert(straight && loops && calls && raw, "a program came out otherwise");
+});
