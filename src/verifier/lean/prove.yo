@@ -27,6 +27,8 @@
 { Graph } :: import("./graph.yo");
 { SLICE_SHA256, stated_theorems } :: import("./slice.yo");
 { Limits, default_limits, Search } :: import("./search.yo");
+{ eprintln } :: import("std/fmt");
+{ Instant } :: import("std/time/instant");
 { state, prove_term } :: import("./emit.yo");
 /// The axioms the full export may rest on: Lean's own three.
 slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
@@ -141,23 +143,32 @@ impl(
     self._try(g.inline(), limits, &mut spent)
   }),
   _try : (fn(self : &mut Self, g : Graph, limits : Limits, spent : &mut Effort, ensures(spent.cases >= old(spent.cases))) -> (r : Outcome))({
+    t0 := Instant.now();
     self.session.ck.st.release(self._base);
     spent.nodes = g.nodes.len();
     spent.dropped = g.dropped;
     said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
+    t1 := t0.elapsed().as_micros();
     mut(search) := Search.new(g, limits);
     found := search.run();
+    t2 := t0.elapsed().as_micros();
     spent.cases = (spent.cases + search.cases);
     spent.pivots = (spent.pivots + search.pivots());
     match(
       found,
-      .None => .NotProved(.Open(search.why.clone()), spent.*),
+      .None => {
+        eprintln(`KRTRY\tnone\t${t1}\t${t2 - t1}\t0\t0\t0\t0\t${spent.nodes}\t${search.cases}\t${search.pivots()}`);
+        .NotProved(.Open(search.why.clone()), spent.*)
+      },
       .Some(cert) => {
         term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
         spent.terms = (self.session.ck.st.term_count() - self._base.terms);
+        t3 := t0.elapsed().as_micros();
         self.session.ck.max_steps = limits.steps;
         self.session.ck.max_terms = (self._base.terms + limits.terms);
         verdict := self.session.judge(said.prop, term);
+        t4 := t0.elapsed().as_micros();
+        eprintln(`KRTRY\t${verdict.is_ok()}\t${t1}\t${t2 - t1}\t${t3 - t2}\t${t4 - t3}\t${self.session.steps()}\t${spent.terms}\t${spent.nodes}\t${search.cases}\t${search.pivots()}\t${self.session.ck.st.term_count() - self._base.terms}`);
         spent.steps = (spent.steps + self.session.steps());
         match(verdict, .Ok(_) => .Proved(said.prop, term, spent.*), .Err(e) => .NotProved(if(e.verdict() == Verdict.NotJudged, .Open(`${e}`), .Refused(e)), spent.*))
       }
