@@ -165,7 +165,7 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
+{ origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
@@ -2519,7 +2519,7 @@ try_match_generic_impl :: (
             .Some(dar_fv) => match(
               dar_fv,
               Rc(.TypeVal(dar_tvb)) => {
-                dar_res := substitute(&mut dar_s, &dar_tvb);
+                dar_res := substitute(&mut dar_s, &_associated_type_for_callers(entry, &dar_tvb));
                 if((get_all_some_types(&dar_res).len() == usize(0)) && !is_some_type(&dar_res), {
                   if(get_type_trait_methods_by_name(dar_tid.clone(), dar_lbl.clone()).len() == usize(0), {
                     register_type_trait_method(
@@ -4891,6 +4891,30 @@ find_associated_type_from_generic_impls :: (
     env : &Environment
   ) -> Option(TypeValue)
 )(_find_associated_type_in_impls(concrete_type, property_name, Option(String).None, env));
+/// The associated type `written` of the impl `entry`, as a caller may read it:
+/// the impl's own origin binders (`Item : &(T, p)` in `impl(generic(T : Type,
+/// p : Origin), ArrayListIter(T, p), …)`) under a spelling no source can write
+/// (`#`), because a registry match binds no origin (a type key erases them) and
+/// a caller's own `p` is another origin
+/// (issues/fixed/2026-12-25-a-method-results-origin-is-read-as-the-callers-own-binder-of-the-same-name.md).
+/// Called before the type arguments go in, whose origins are the caller's.
+_associated_type_for_callers :: (fn(entry : &GenericImplEntry, written : &TypeValue, ensures(!is_static_origin(written) || is_static_origin(&r))) -> (r : TypeValue))({
+  binders := ArrayList(String).new();
+  origin_param_names_of(&entry.receiver_type_pattern, &mut binders, u32(0));
+  mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
+  for(&binders, n => {
+    if(n.* != "static", {
+      hidden := ArrayList(String).new();
+      hidden.push(`${n.*}#@`);
+      map.names.push(n.clone());
+      map.origins.push(t_origin_named(&shared_list(hidden)));
+    });
+  });
+  if(map.names.is_empty(), {
+    return(Rc.clone(written));
+  });
+  _with_origins_mapped(written, &map, u32(0)).unwrap_or(Rc.clone(written))
+});
 /// `find_associated_type_from_generic_impls`, among the impls of the trait
 /// whose base key is `trait_key` only when one is given.
 _find_associated_type_in_impls :: (
@@ -4982,7 +5006,7 @@ _find_associated_type_in_impls :: (
                         sb_i = (sb_i + usize(1));
                       });
                       subst_set_self(&mut spec_s, &entry.receiver_type_pattern, &resolved);
-                      found = Option(TypeValue).Some(substitute(&mut spec_s, &tvb));
+                      found = Option(TypeValue).Some(substitute(&mut spec_s, &_associated_type_for_callers(&entry, &tvb)));
                     },
                     _ => ()
                   ),
