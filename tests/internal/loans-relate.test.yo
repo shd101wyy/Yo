@@ -650,6 +650,16 @@ test("§3 recursive types: a type of two origins holds itself with each at its p
   known := t_with_resolution(&t_some_t(&String.from("recur_nd"), usize(0)), &n);
   mut(again) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   _same(_part_in(&mut again, &spelled(&known), TypeStep.Field(at : usize(2))), "[0 ][1 ]", "and through its variable");
+  // The type is registered when its body ends, before the call says who made it.
+  made := (fn(ctor : &(str, static)) -> TypeValue)({
+    mut(fields) := _two(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "q"));
+    fields.push(_opt(&_box(&_empty_struct_shell("rec_early"))));
+    _struct("rec_early", "Nd", ctor, "a b next", fields, _two(&_origin("x"), &_origin("y")), false)
+  });
+  register_struct_final(&String.from("rec_early"), &made(""));
+  stamp_struct_final_type_arguments(&String.from("rec_early"), &shared_list(_two(&_origin("x"), &_origin("y"))));
+  mut(early) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
+  _same(_part_in(&mut early, &made("ctor_rec_early"), TypeStep.Field(at : usize(2))), "[0 ][1 ]", "and as it was registered");
 });
 test("§3 recursive types: what a type elides below itself is its own, and two walks of a cycle answer alike", {
   // `Fa :: struct(b : Box(Fb))`, `Fb :: struct(r : &i32, a : Option(Box(Fa)), m : &mut &bool)`.

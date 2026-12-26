@@ -237,7 +237,25 @@ def parse_line(line):
             body.skip = value
         else:
             return ("bad", line)
+    name_generated(body)
     return ("body", body)
+
+
+def name_generated(body):
+    """Give the generated entries of a body that is itself generated the other side's module.
+
+    The key of such a body (a `Drop` impl's `drop`, say) names no module, so
+    `parse_entry` leaves its entries at `auto-generated:<row>`; the other side
+    may name the same row of the program.
+    """
+    for mine, theirs in ((body.checker, body.passed), (body.passed, body.checker)):
+        for entry in mine:
+            module, _, row = entry.line.rpartition(":")
+            if module != GENERATED:
+                continue
+            named = {e.line for e in theirs if e.code == entry.code and e.line.rpartition(":")[2] == row and e.line != entry.line}
+            if len(named) == 1:
+                entry.line = named.pop()
 
 
 def is_trial(body, instanced):
@@ -475,7 +493,10 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     paired_lines = {e.line for e in checker if e.key() in passed_keys}
     left_c = [e for e in checker if e.key() not in passed_keys]
     left_p = [e for e in passed if e.key() not in checker_keys]
-    first_c = checker[0] if checker else None
+    # A body the pass has no verdict on has no first to compare: its entries need
+    # their `no-verdict` row.
+    judged = dedupe([e for body in bodies if not body.pass_state.startswith("skip:") for e in body.checker]) or checker
+    first_c = judged[0] if judged else None
     first_p = passed[0] if passed else None
 
     # A left-over entry on a line where its own side has a paired entry needs no row,
@@ -697,6 +718,8 @@ def self_test():
         ("last-line", "E0911", "[loan-facts] o.yo:1:1#7 instance=- checker=E0911@o.yo:4:8 pass=-\n[loan-facts] o.yo:1:1#9 instance=- checker=E0911@o.yo:4:8 pass=E0911@o.yo:4:1:C1"),
         ("generated", "E0923", "[loan-facts] r.yo:1:1#7 instance=- checker=E0923@r.yo:14:11 pass=E0923@auto-generated:14:5:N1"),
         ("generated-checker", "E0911", "[loan-facts] rg.yo:1:1#7 instance=- checker=E0911@auto-generated:14:11 pass=E0911@rg.yo:14:5:C1"),
+        # The body itself is generated: the other side's entry names the module.
+        ("generated-body", "E0911", "[loan-facts] auto-generated:15:7#7 instance=- checker=E0911@auto-generated:15:7 pass=E0911@rh.yo:15:7:C1"),
         # No count of the lowering in the log: the pass was not reached.
         ("silent", "accept", ""),
         # A body of the program that was not lowered and that the checker accepted has no `[loan-facts]` line.
@@ -711,6 +734,7 @@ def self_test():
         ("trial-alone", "E0911", "[loan-facts] tc.yo:1:1#7 instance=- checker=E0911@tc.yo:2:3 pass=skip:open skip=abstract"),
         ("open-alone", "E0911", "[loan-facts] td.yo:1:1#7 instance=- checker=E0911@td.yo:2:3 pass=skip:open"),
         ("no-verdict-row", "E0911", "[loan-facts] te.yo:1:1#7 instance=- checker=E0911@te.yo:2:3 pass=skip:open"),
+        ("no-verdict-first", "E0923", "[loan-facts] tf.yo:1:1#7 instance=- checker=E0923@tf.yo:2:3 pass=skip:unlowered\n[loan-facts] tf.yo:4:1#9 instance=- checker=E0923@tf.yo:5:3 pass=E0923@tf.yo:5:3:N3"),
         ("skipped-own-lined", "accept", "[loan-facts] u.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered"),
     ]
     ledger = "\n".join([
@@ -728,6 +752,7 @@ def self_test():
         "dead-outside\tE0911@dead.yo:8\t-\tdesign\tdead-after:dead.yo:4\t",
         "dead-not-listed\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
         "no-verdict-row\tE0911@te.yo:2\t-\tno-verdict\tan `Impl` that is not known yet\t",
+        "no-verdict-first\tE0923@tf.yo:2\t-\tno-verdict\ta cast the lowering refuses\t",
         "run/src\t-\tE0912@v.yo:9\tpass-bug\tthe source is right\t",
         "run/std\t-\tE0912@w.yo:9\tpass-bug\tnot in this manifest\t",
     ]) + "\n"
@@ -806,9 +831,9 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 4, "agree:reject": 10, "explained": 8, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 4, "agree:reject": 11, "explained": 9, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1,
-        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 3, "no-verdict-elsewhere:skip:unlowered": 2,
+        "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 4, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,
     }
     for name, count in wanted_counts.items():

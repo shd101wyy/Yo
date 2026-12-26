@@ -130,7 +130,8 @@ the caller right, the rustc twin that reports the callee alone, and the repaired
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
 - **An entry at `auto-generated:<row>:<column>`**, of either side, in a body of another module is read as that
   module's `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
-  generated token with the source's row and column.
+  generated token with the source's row and column. In a body that is itself generated (a `Drop` impl's `drop`) it is
+  read as the row of the module that the other side's entry of that code and row names.
 - **The definition-time trial of a generic body** (`pass=skip:open` or `pass=skip:unlowered` with `skip=abstract`, or
   `pass=skip:open` beside an instance at the same position that has a verdict). §2 does not lower a trial: its
   instances are judged. The run counts it (`trial`). What the checker says of the trial is an entry like any other:

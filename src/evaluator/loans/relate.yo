@@ -932,6 +932,8 @@ _Frame :: struct(
   of_instance : bool,
   /// The instance's own key; empty when a type is read for itself.
   key : String,
+  /// The id of the struct declaration the instance is of (`_declared_id`).
+  id : String,
   args : ArrayList(Rc(_Node)),
   /// Where each argument's positions start, and at the end their number.
   starts : ArrayList(usize),
@@ -943,7 +945,7 @@ _Frame :: struct(
   unrecorded : bool
 );
 _no_frame :: (fn(ensures(!f.of_instance)) -> (f : _Frame))(
-  _Frame(of_instance : false, key : String.new(), args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
+  _Frame(of_instance : false, key : String.new(), id : String.new(), args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
 );
 _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => (f.starts.len() == (f.args.len() + usize(1))), .Err(_) => true))) -> (r : Result(_Frame, ShapeError)))({
   starts := ArrayList(usize).new();
@@ -960,7 +962,7 @@ _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => 
   starts.push(slots.len());
   made := match(&n.*.*.ty, Rc(.Struct({ constructor_func_id })) => !constructor_func_id.is_empty(), _ => false);
   params := match(&w.origin_params, .Some(f) => f(&n.*.*.ty), .None => ArrayList(String).new());
-  .Ok(_Frame(of_instance : true, key : n.*.*.key.clone(), args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
+  .Ok(_Frame(of_instance : true, key : n.*.*.key.clone(), id : _declared_id(&n.*.*.ty), args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
 });
 /// `k` in a key, whose order as text is the order of the numbers.
 _ordinal :: (fn(k : usize, ensures(!text.is_empty())) -> (text : String))(
@@ -1115,12 +1117,32 @@ _match_arguments :: (fn(f : &_Frame, n : &Rc(_Node), slots : &mut ArrayList(_Slo
     });
   });
 });
+/// The id of the struct `t`, which each instance of a constructor has its own
+/// of; empty for another type.
+_declared_id :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.Struct({ id : own })) => (declared == own.*), _ => declared.is_empty()))
+  ) -> (declared : String)
+)(match(t, Rc(.Struct({ id : own })) => own.clone(), _ => String.new()));
+/// The struct `t` as its declaration left it: the constructor whose call made it
+/// is not said yet.
+_before_its_constructor :: (
+  fn(
+    t : &TypeValue,
+    ensures(!r || match(t, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (r : bool)
+)(match(t, Rc(.Struct({ constructor_func_id })) => constructor_func_id.is_empty(), _ => false));
 /// `n` is the frame's own type where one of its fields holds it (`recur(p, q)` in
 /// `Nd(p, q)`): a copy with no arguments of its own, made while the type was
 /// being defined (`_arguments_of`), or the finished type that a variable for it
 /// is resolved to. Another instance has another key, whose text is as long as
-/// what it holds, so a field with this one is a recursion.
-_is_frame_type :: (fn(f : &_Frame, n : &Rc(_Node), ensures(!r || (n.*.*.head == _Head.Nominal))) -> (r : bool))((n.*.*.head == _Head.Nominal) && (n.*.*.key == f.key));
+/// what it holds, so a field with this one is a recursion. The type registered
+/// before the constructor's call ended has a key by its id, which is the
+/// frame's.
+_is_frame_type :: (fn(f : &_Frame, n : &Rc(_Node), ensures(!r || (n.*.*.head == _Head.Nominal))) -> (r : bool))(
+  (n.*.*.head == _Head.Nominal) && ((n.*.*.key == f.key) || (!f.id.is_empty() && _before_its_constructor(&n.*.*.ty) && (_declared_id(&n.*.*.ty) == f.id)))
+);
 /// A type holds itself over its own arguments, each at its place (E0958 refuses
 /// any other origin there), so each position of an argument is the frame's own.
 _match_itself :: (fn(f : &_Frame, slots : &mut ArrayList(_Slot), ensures(slots.len() == old(slots.len()))) -> unit)({
