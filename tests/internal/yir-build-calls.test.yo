@@ -139,6 +139,8 @@ _WRAPPERS :: "plus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn
 _CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\nPAIR :: (\"de\", i32(1));\npart :: (fn() -> usize)({\n  size(PAIR.0)\n});\nNamed :: struct(name : &(str, static), n : i32);\nNAMED :: Named(name : \"fg\", n : i32(1));\nfield :: (fn() -> usize)({\n  size(NAMED.name)\n});\nnumber :: (fn() -> i32)({\n  peek(&NAMED.n)\n});\nTABLE :: [\"hi\", \"jk\"];\nelement :: (fn() -> usize)({\n  size(TABLE(1))\n});\nreceiver :: (fn() -> usize)({\n  NAMED.name.len()\n});\n";
 /// A generic callee names its type arguments, a static method, a method of a std generic with a default.
 _INSTANCES :: "same :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  n\n});\nuse_same :: (fn(n : i32) -> i32)({\n  same(n, n)\n});\nCounter :: struct(n : i32);\nimpl(\n  Counter,\n  twice : (fn(n : i32) -> i32)({\n    n\n  })\n);\nuse_static :: (fn(n : i32) -> i32)({\n  Counter.twice(n)\n});\ncell :: (fn(n : i32) -> Rc(i32))({\n  Rc.new(n)\n});\nspin :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  recur(x, n)\n});\nuse_spin :: (fn(n : i32) -> i32)({\n  spin(n, n)\n});\nshown :: (fn(comptime(name) : comptime_str, comptime(U) : Type, v : &U) -> usize)({\n  usize(1)\n});\nuse_shown :: (fn(n : i32) -> usize)({\n  shown(\"a\", i32, &n)\n});\nflip :: (fn(n : u32) -> u32)({\n  ~n\n});\nequal :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(T))) -> bool)({\n  T.(==)(a, b)\n});\nuse_equal :: (fn(n : i32) -> bool)({\n  equal(&n, &n)\n});\n";
+/// A function of a module value (`json.decode(T, s)`): the module is no receiver.
+_MODULE :: "Tools :: impl({\n  sized :: (fn(comptime(T) : Type, n : i32) -> usize)(size_of(T));\n  export(sized);\n});\nWide :: struct(b : u64);\nuse_module :: (fn(n : i32) -> usize)(Tools.sized(Wide, n));\n";
 /// A C function that headers declare, one that is only a linker's symbol, and a variable that holds the one and then the other.
 _EXTERNS :: "C :: c_include(\"<stdlib.h>\", abs : (fn(n : i32) -> i32));\nextern(\"c\", toupper : (fn(n : i32) -> i32));\nthrough_header :: (fn(n : i32) -> i32)(unsafe(C.abs(n)));\nthrough_symbol :: (fn(n : i32) -> i32)(unsafe(toupper(n)));\nheld :: (fn(n : i32) -> i32)({\n  mut(f) := toupper;\n  f = C.abs;\n  unsafe(f(n))\n});\nKey :: struct(code : i32);\nimpl(Key, upper : toupper);\nthrough_member :: (fn(n : i32) -> i32)(unsafe(Key.upper(n)));\nHook :: struct(run : (fn(n : i32) -> i32));\nthrough_field :: (fn(h : &Hook, n : i32) -> i32)((h.run)(n));\n";
 /// A trait's default that a member of the impl calls, so that it is registered while the impl is evaluated.
@@ -284,6 +286,14 @@ test("yir build, calls: a binder that no argument and no capture says is read of
   // The impl is generic over an origin alone, so the default captures no `Self`.
   assert(run.callees.contains(" calls has : fn(self : &Self) -> bool, Self := Single("), "a default called from inside its impl has no `Self`");
   assert(run.callees.contains("use_type_size calls type_size : ") && run.callees.contains("T := Wide;"), "a type parameter left to its default has no type");
+});
+test("yir build, calls: a function of a module value is given the type written for it", {
+  run := _lower("module", _MODULE, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  assert(run.callees.contains("use_module calls sized : ") && run.callees.contains("T := Wide;"), "the module was taken for a receiver, and the type for a value");
 });
 test("yir build, calls: a C function says where its code is, the headers that declare it or a linker's symbol", {
   run := _lower("externs", _EXTERNS, YirMode.All, io);

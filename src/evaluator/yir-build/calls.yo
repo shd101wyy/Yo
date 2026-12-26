@@ -86,7 +86,7 @@
   scope_variables
 } :: import("../../expr-info.yo");
 { closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
-{ EvalValue, EvalValueNode, is_func_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
@@ -784,10 +784,11 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
     return(.None);
   });
   (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(_, _)) => return(.None));
-  // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does.
+  // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does, and
+  // `json.decode(T, s)` has none: `json` is a module.
   has_receiver := match(
     _member_of(&callee),
-    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => match(info.value(), .Some(v) => !is_type_val(&v), .None => true), .None => true),
+    .Some(member) => match(lx.info_opt(&member.recv), .Some(info) => match(info.value(), .Some(v) => (!is_type_val(&v) && !is_module_val(&v)), .None => true), .None => true),
     .None => false
   );
   (mut(found) : Option(AstExpr)) = Option(AstExpr).None;
