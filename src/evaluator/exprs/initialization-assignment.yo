@@ -529,7 +529,7 @@ _evaluate_inout_local_binding :: (
     });
     return(.Ok(try(_bind_projection_result(expr, &name_expr, &ast_rewritten_node(&evaluated_rhs), is_compile_time_only, env, ctx, .None, annotation_origin.clone()))));
   });
-  // Outside privileged code a `*` hop is legal only as the deref of a handle
+  // Outside `unsafe(...)` a `*` hop is legal only as the deref of a handle
   // whose payload is read-only through it (an `Rc` or an `Arc`,
   // `handle_payload_is_read_only`; decision 43, REFERENCES_AND_ORIGINS.md O9):
   // `&h.*.x` has the handle's place as its origin, so the borrow is rooted
@@ -539,7 +539,7 @@ _evaluate_inout_local_binding :: (
   // legal too, written or not (`_forwarding_admitted_steps`: `&b.*.x`
   // through a `Box`, `&n.*.*.next` through a `&mut Box`), so spelling it
   // does not change the verdict. Any other dereference has no owner the
-  // borrow could keep alive: a raw pointer's, which only privileged code
+  // borrow could keep alive: a raw pointer's, which only `unsafe(...)`
   // reaches through (`place_has_deref`).
   // The reference fields a `*` hop reads through (row 12): the binding also
   // borrows the places they refer to.
@@ -615,8 +615,8 @@ _evaluate_inout_local_binding :: (
     });
   };
   // Decision 47 step 2: `y := &mut place` lends the place exclusively, so the
-  // binding at its root needs `mut(name)`. A place through a dereference in
-  // privileged code has no such binding (its root is the pointer), but the
+  // binding at its root needs `mut(name)`. A place through a raw pointer
+  // has no such binding (its root is the pointer), but the
   // memory-safety rules still judge its root: `&mut r.*` of a `&` reference
   // binding is E0908 there too (A47).
   if(is_mut, {

@@ -549,11 +549,10 @@ but each face is written against its own interface.
 `AllocOps` impl, one method per vtable entry on `state : *Self`, and a door builds the `Allocator`:
 `Allocator.from(&STATE)` for a module-level `Sync` state (checked: a local is E0923), `Allocator.from_raw(p)` for
 any other (the lifetime contract below). Nobody writes the table; each implementor gets one static table in the
-doors' generic body. The implementor's file needs `pragma(Pragma.AllowUnsafe)` because the receiver is a raw
+doors' generic body. The implementor writes `unsafe(...)` because the receiver is a raw
 pointer and its writes are raw. A caller of `Allocator.from` does not. Checked 2026-12-04 against the tree's std:
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { AllocOps, GlobalAllocator } :: import("std/allocator");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
 { ArrayList } :: import("std/collections/array-list");

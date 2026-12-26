@@ -723,6 +723,8 @@ area :: (fn(s : Shape) -> i32)(
 - **Prefer the curly form** `.Variant({ field1, field2 : alias })`: adding a field never shifts positions.
   `{ a }` binds `a`; `{ a : x }` renames; `{ a : _ }` asserts the field and ignores it; partial lists are
   fine; a bare `{ _ }` is rejected (`tests/match-curly.test.yo`).
+- **Code in this repository writes `.V(..)` in an arm that ignores a variant's whole payload**, never
+  `.V(_, _)` (`yo fix <path> --rest-patterns` rewrites it); `.V(_)` for one field and `.V(x, _)` stay.
 - **A variant pattern has parentheses exactly when the variant has fields** (VERDICTS-88): `.Empty`;
   `.Rect(w, h)` / `.Rect(w : p)` / `.Rect({ w })`; `.Rect(..)` matches any payload and binds nothing (`..`
   written alone). A bare `.Rect` on a variant with fields, `.Rect()`, `.Rect({})` and `.Empty(..)` /
@@ -1258,7 +1260,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   out over its own storage does it in a function on `state : *Self`, so the caller writes the `unsafe(...)`.
 - A borrow through a pointer wraps the borrow: `r := unsafe(&p.*)`, `(r : &T) = unsafe(&p.*)`, a
   projection's `unsafe(&p.*)` result (the desugar peels the wrap, `peeled_unsafe_wrap_of`, `src/expr.yo`).
-- `pragma(Pragma.AllowUnsafe);` is accepted and ignored. `yo fix <path> --unsafe-wraps` adds the missing
+- No file-level flag decides anything here: a leftover `pragma(Pragma.AllowUnsafe);` is E0402, and `yo fix`
+  deletes it. `yo fix <path> --unsafe-wraps` adds the missing
   wraps and removes the empty ones; `yo unsafe-report <dir>` lists the functions holding a wrap, and
   `unsafe-baseline.tsv` (`yo unsafe-report <dir> --write-baseline`) caps each module's count in `yo build`.
 - **`addr_of` of a `&T` parameter** (`self : &Self` included), or of a place inside it, is E0921: the
