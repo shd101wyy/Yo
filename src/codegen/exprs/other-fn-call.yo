@@ -12,10 +12,11 @@
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
 { is_reference_struct_type, is_reference_enum_type, is_pointer_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type } :: import("../../types/guards.yo");
 { type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, SlotTakes, slot_takes, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
-{ Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
+{ Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment, variable_undone_moves } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
-{ sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
+{ sm_local_field_name, sm_temp_slot_of, sm_move_flag_of, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
+{ is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { declare_c_var_name, handle_word_label, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
 { t_unit, t_ptr } :: import("../../types/creators.yo");
@@ -340,7 +341,9 @@ _store_temp_var_to_state_machine_if_needed :: (fn(temp_var : &String, indent : &
       // drops it twice. Any other Future temp (an `io.spawn` argument) is an
       // owner like every temp: its scope-end drop reads the slot.
       if(type_implements_future(&cv.base.ty) && is_await_consumed_temp(temp_var.clone()), return(()));
-      context.base.emitter.emit_string_line(`${indent}sm->${sm_local_field_name(cv.base.id.to_string())} = ${sanitize_for_c_identifier(temp_var.clone(), false)};`);
+      slot := `sm->${sm_local_field_name(cv.base.id.to_string())}`;
+      context.base.emitter.emit_string_line(`${indent}${slot} = ${sanitize_for_c_identifier(temp_var.clone(), false)};`);
+      match(sm_move_flag_of(&slot), .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`), .None => ());
     }
   );
 });
@@ -643,6 +646,8 @@ _unit_operand_code :: (fn(arg : &AstExpr, code : &String, indent : &String, cont
 ///   is not copied into a C local, which does not survive the suspension: it is
 ///   held in its task slot instead (`collect_operand_holds`, exprs/async.yo)
 ///   (issues/fixed/2026-10-25-an-operand-before-an-await-in-a-later-operand-is-read-after-the-resume.md);
+/// - (state machine) an owning temporary such an operand moves: it is read in its own
+///   task slot, which owns it until the consumer runs (`_sm_moved_arg_temp`);
 /// - a value whose type has no C spelling here (an unresolved `SomeType`).
 sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(AstExpr), index : usize, is_ptr : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   n := operands.len();
@@ -659,6 +664,7 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
     return(code);
   });
   ei := match(context.base.get_expr_info(arg), .Some(e) => e, .None => return(code));
+  match(_sm_moved_arg_temp(arg, &code, &ei, context), .Some(read) => return(read), .None => ());
   if(_operand_code_is_settled(arg, &code, &ei) || _operand_is_constant_enum_ctor(arg, &ei, context), {
     // A settled code is safe to read after the later operands, except a
     // temp the operand's own generation declared inside a state machine: a
@@ -849,6 +855,53 @@ capture_list_entry_codes :: (
   codes
 });
 export(capture_list_entry_codes);
+/// The read of operand `code` when it is the task slot of an owning temporary
+/// that waits there for a later operand's suspension
+/// (`is_arg_temp_across_suspension`) and that its consumer takes by value; else
+/// `.None`. The slot owns the value until the line that holds the read has
+/// run: an abort before it drops the value, and the marker sets the slot's
+/// move flag after it, as `_sm_consuming_read` (exprs/atom.yo) does for a
+/// name. A copy in an operand hold left the value in both, and the abort
+/// dropped it again after its consumer had
+/// (issues/fixed/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md).
+_sm_moved_arg_temp :: (fn(arg : &AstExpr, code : &String, ei : &ExprInfo, context : &mut FunctionGenerationContext, ensures(r.is_none() || code.starts_with("sm->"))) -> (r : Option(String)))({
+  if(!code.starts_with("sm->"), {
+    return(.None);
+  });
+  temp := match(&ei.variable_name(), .Some(n) => n.clone(), .None => return(.None));
+  if(!is_arg_temp_across_suspension(&temp), {
+    return(.None);
+  });
+  slot := match(&context.state_machine_variables, .Some(smv) => sm_temp_slot_of(&temp, smv), .None => Option(String).None);
+  if(!match(&slot, .Some(s) => (s.* == code.*), .None => false), {
+    return(.None);
+  });
+  // A name moves at its own read (`_sm_consuming_read`).
+  if(!is_any_temp_variable_name(&temp) || !match(scope_variables(ast_expr_id(arg), &ei.env(), &temp).last(), .Some(v) => _temp_is_moved(v), .None => false), {
+    return(.None);
+  });
+  // No flag: the temporary owns nothing.
+  flag := match(sm_move_flag_of(code), .Some(f) => f, .None => return(.None));
+  marker := `/*yo_mv:${fresh_local_name(String.from("m"), &context.base.current_function_name)}*/`;
+  context.base.emitter.defer_move_zero(&marker, &`${flag} = 1;  // moved out: the slot's value is its new owner's`);
+  .Some(`${code.*} ${marker}`)
+});
+/// The program moves the temporary `v`. One that is only lent (an operand of
+/// `==`, a `&Self` receiver) is moved by nothing but its scheduled drop, which
+/// is generated code.
+_temp_is_moved :: (fn(v : &Variable, ensures(!r || v.*.*.consumed_at_token().is_some() || (variable_undone_moves(v).len() > usize(0)))) -> (r : bool))({
+  if(match(v.*.*.consumed_at_token(), .Some(t) => !t.*.module_path.*.starts_with("auto-generated://"), .None => false), {
+    return(true);
+  });
+  moves := variable_undone_moves(v);
+  (mut(i) : usize) = usize(0);
+  while(i < moves.len(), i = (i + usize(1)), {
+    if(!moves(i).arm_drop && !moves(i).moved_at.*.module_path.*.starts_with("auto-generated://"), {
+      return(true);
+    });
+  });
+  false
+});
 /// A later operand than `index` holds an `await` or a `yield`.
 _later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({
   (k : usize) = (index + usize(1));
