@@ -106,6 +106,7 @@
   OriginId,
   OriginKind,
   StaticId,
+  ConstId,
   Known,
   PositionOrigin,
   Access,
@@ -248,6 +249,9 @@ BuildFn :: (fn(spec : &BodySpec, infos : &ExprInfoTable) -> Result(Body, Stop));
 /// record carries the drops an exit through the region owes.
 Scope :: struct(region : RegionId, kind : RegionKind, node : AstExpr, locals : ArrayList(LocalId));
 derive(Scope, Clone);
+/// A constant of the body and the known value it was made from.
+ConstValue :: struct(id : ConstId, value : EvalValue);
+derive(ConstValue, Clone);
 /// An enclosing loop: `depth` is the number of open scopes outside the
 /// loop's body arm (`Lower.depth` when the body arm was about to open), so
 /// that `break` and `continue` leave every scope deeper than it. `break_to`
@@ -372,6 +376,10 @@ Lower :: struct(
   /// (`enter_static`). `fill_statics` writes them as data when the walk is
   /// done.
   static_values : ArrayList(EvalValue),
+  /// The value of each constant that was made from one (`enter_const`):
+  /// `fill_constants` writes the ones that need data when the walk is done,
+  /// at the type the constant has then.
+  const_values : ArrayList(ConstValue),
   /// What `positions(T)` has learnt of the types of this body's locals.
   types : TypeWalk,
   /// The named origins that are found by name: a declared origin parameter,
@@ -665,6 +673,7 @@ impl(
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
       static_values : ArrayList(EvalValue).new(),
+      const_values : ArrayList(ConstValue).new(),
       types : type_walk_new(.Some(ctor_origin_param_names)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
@@ -2809,6 +2818,23 @@ impl(
     s := self.b.add_static(id, ty, text);
     if(self.b.body.statics.len() > rows, self.static_values.push(Rc.clone(value.*)));
     s
+  }),
+  /// Enter the known value `value` of `node` as a constant of type `ty`;
+  /// `text` is what the dump prints for it. The slot it is stored in may
+  /// still give it its type.
+  enter_const : (
+    fn(
+      self : &mut Self,
+      node : ExprId,
+      ty : &TypeValue,
+      text : String,
+      value : &EvalValue,
+      ensures((usize(id) == old(self.b.body.consts.len())) && (self.const_values.len() == (old(self.const_values.len()) + usize(1))))
+    ) -> (id : ConstId)
+  )({
+    entered := self.b.add_const(node, ty, text);
+    self.const_values.push(ConstValue(id : entered, value : Rc.clone(value.*)));
+    entered
   }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).

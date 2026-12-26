@@ -104,7 +104,8 @@
 { has_drop_glue, operand_type, place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AddrForm, ConstForm, PlaceForm, RefForm, StmtForm, TrapGuard, YirKind } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
-{ local_of_variable, lower_ref } :: import("./places.yo");
+{ constant_place, local_of_variable, lower_ref } :: import("./places.yo");
+{ EvalValue } :: import("../../value.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -1649,4 +1650,16 @@ lower_builtin :: (
   operands := try(lower_operands(lx, &args));
   apply_builtin(lx, node, kind, &operands, want)
 });
-export(lower_builtin, apply_builtin, check_bounds);
+/// A known raw pointer that says which place of which constant it is the
+/// address of (`addr_of(C)`, `addr_of(A(1))`, a constant that holds one): the
+/// `addr_of` of that place. Its bits are no constant of the program.
+lower_constant_address :: (
+  fn(lx : &mut Lower, node : &AstExpr, value : &EvalValue, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(Lowered), Stop)
+)({
+  at := match(value, Rc(.PtrVal(_, _, _, .Some(target))) => Rc.clone(target), _ => return(.Ok(.None)));
+  node_ty := step_base(&try(lx.type_of(node)));
+  pointee := match(&node_ty, Rc(.Pointer(to)) => Rc.clone(to), _ => return(.Ok(.None)));
+  place := try(constant_place(lx, &at.*, &pointee, node));
+  .Ok(.Some(try(_deliver_address(lx, node, place, want))))
+});
+export(lower_builtin, lower_constant_address, apply_builtin, check_bounds);

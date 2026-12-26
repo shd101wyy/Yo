@@ -1,19 +1,37 @@
-// Which object each static is: one id is one object, whoever names it in the
-// module. Two constants with equal data are two objects, a part is a place
-// inside its constant's object, and an untyped number is one object for each
-// type it is lent at.
+pragma(Pragma.AllowUnsafe);
+// Which object each static is: one id is one object, whoever names it. A
+// `::` of a generic function is one object for each instance, and a literal
+// written in the function names the same one.
 _FIRST :: i32(9);
 _SECOND :: i32(9);
+Pair :: struct(own : *usize, from_literal : *usize);
+At :: struct(n : i32, p : *i32);
+first :: (fn() -> *i32)(unsafe(addr_of(_FIRST)));
+first_again :: (fn() -> *i32)(unsafe(addr_of(_FIRST)));
+second :: (fn() -> *i32)(unsafe(addr_of(_SECOND)));
+lent :: (fn() -> Option(&(i32, static)))(.Some(&_FIRST));
+held :: (fn() -> At)(At(n : i32(1), p : unsafe(addr_of(_FIRST))));
+_call :: (fn(f : Impl(Fn(k : i32) -> *usize)) -> *usize)(f(i32(0)));
+_table_of :: (fn(generic(T : Type), _x : T) -> Pair)({
+  table :: size_of(T);
+  Pair(own : unsafe(addr_of(table)), from_literal : unsafe(_call(_k => unsafe(addr_of(table)))))
+});
+small :: (fn() -> Pair)(_table_of(i32(1)));
+large :: (fn() -> Pair)(_table_of(i64(1)));
+// A part is a place inside its constant's object, and an untyped number is one
+// object for each type it is lent at.
 _ROW :: (i32(1), i32(2));
-_LIST :: Array(i32, usize(2))(i32(1), i32(2));
 _UNTYPED :: 3;
 _narrow :: (fn(x : &i32) -> i32)(x.*);
 _wide :: (fn(x : &i64) -> i64)(x.*);
-_both :: (fn(whole : &Tuple(i32, i32), x : &i32) -> i32)(whole.0 + x.*);
-first :: (fn() -> i32)(_narrow(&_FIRST));
-second :: (fn() -> i32)(_narrow(&_SECOND));
 part :: (fn() -> i32)(_narrow(&_ROW.1));
-element :: (fn() -> i32)(_narrow(&_LIST(usize(1))));
 untyped :: (fn() -> i64)(_wide(&_UNTYPED) + i64(_narrow(&_UNTYPED)));
 // The whole and a part of it in one body: one static.
+_both :: (fn(whole : &Tuple(i32, i32), x : &i32) -> i32)(whole.0 + x.*);
 together :: (fn() -> i32)(_both(&_ROW, &_ROW.1));
+// The address of a part inside another constant is a path into the object.
+_LIST :: Array(i32, usize(2))(i32(1), i32(2));
+_LENT_PART :: Option(&(i32, static)).Some(&_ROW.1);
+_TO_ELEMENT :: At(n : i32(0), p : unsafe(addr_of(_LIST(usize(1)))));
+lent_part :: (fn() -> Option(&(i32, static)))(_LENT_PART);
+to_element :: (fn() -> At)(_TO_ELEMENT);

@@ -72,9 +72,9 @@
 { lower_match } :: import("./match.yo");
 { lower_call, extern_ref } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
-{ lower_builtin } :: import("./builtins.yo");
+{ lower_builtin, lower_constant_address } :: import("./builtins.yo");
 { lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
-{ fill_statics } :: import("./static-data.yo");
+{ fill_constants, fill_statics } :: import("./static-data.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -419,12 +419,21 @@ _any_refers :: (fn(body : &Body, vs : &ArrayList(EvalValue), base : &TypeValue, 
 /// address its own node records. So is a block, a `cond` or a `match`, whose
 /// value one of its parts makes. In any other form the body is counted
 /// `unlowered: (known value that holds a reference)`.
-_lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
+_lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
   is_fn := match(info.value(), .Some(v) => is_func_val(&v), .None => false);
   if(is_fn || is_static_address(&info), {
     return(lower_root_operand(lx, node, reach, want));
   });
+  // Asked for as a place: the constant's own object, or the part of it.
+  if(match(want, .Place => true, _ => false), {
+    match(try(static_place(lx, node)), .Some(object) => return(.Ok(Lowered.At(place : object))), .None => ());
+  });
+  match(
+    info.value(),
+    .Some(v) => match(try(lower_constant_address(lx, node, &v, want)), .Some(address) => return(.Ok(address)), .None => ()),
+    .None => ()
+  );
   ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
   refers := match(info.value(), .Some(v) => (_has_pointer(&v) || _refers_below(&lx.b.body, &v, &ty, true)), .None => false);
   if(refers && _holds_borrow(lx, &ty), {
@@ -644,10 +653,6 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
     info.source_variable(),
     .Some(v) => {
       if(!lx.has_local(&v) && node_is_constant(lx, node), {
-        // Asked for as a place: the constant's own object.
-        if(match(want, .Place => true, _ => false), {
-          match(try(static_place(lx, node, &v)), .Some(object) => return(.Ok(Lowered.At(place : object))), .None => ());
-        });
         return(_lower_known(lx, node, Reach.Atom, want));
       });
       lower_identifier(lx, node)
@@ -967,6 +972,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
+  try(fill_constants(lx));
   try(fill_statics(lx));
   .Ok(true)
 });

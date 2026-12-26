@@ -35,9 +35,10 @@
 { t_str } :: import("../../types/creators.yo");
 { is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ LocalKind, Operand, token_position } :: import("../../yir/body.yo");
+{ constant_place_of } :: import("../../constant-object.yo");
+{ LocalKind, Operand, Rvalue, token_position } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
-{ static_lend } :: import("./places.yo");
+{ constant_object, constant_place } :: import("./places.yo");
 { function_ref } :: import("./calls.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, stored_type } :: import("./walk.yo");
@@ -288,7 +289,7 @@ lower_root_operand :: (
     lx : &mut Lower,
     node : &AstExpr,
     _reach : Reach,
-    _want : Want,
+    want : Want,
     requires(lx.scopes.len() > usize(0)),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
@@ -303,12 +304,26 @@ lower_root_operand :: (
     return(.Err(lx.fault("static", `the address of a static object is a \`&T\``, node)));
   });
   static_ty := t_reference_with_origin(&t_slot_pointee(&ty), false, &t_origin_static());
-  // A string's bytes are what its text is: nothing can write them. `&C` and
-  // `C` at a slot for a reference are the object that `node` names.
-  if(!is_str_lit(&value), {
-    match(try(static_lend(lx, &_says(node), &t_slot_pointee(&ty))), .Some(address) => return(.Ok(Lowered.Value(operand : address))), .None => ());
+  // A string's bytes are what its text is: nothing can write them.
+  if(is_str_lit(&value), {
+    return(.Ok(Lowered.Value(operand : Operand.Static(id : lx.enter_static(static_text(&value), &static_ty, static_text(&value), &value)))));
   });
-  id := if(is_str_lit(&value), static_text(&value), token_position(&ast_expr_token(node)));
+  // `&C` and `C` at a slot for a reference: the object that `node` names.
+  match(
+    constant_place_of(&_says(node), &lx.infos),
+    .Some(at) => {
+      pointee := t_slot_pointee(&ty);
+      if(at.*.steps.is_empty(), {
+        match(constant_object(lx, &at.*, &pointee), .Some(address) => return(.Ok(Lowered.Value(operand : address))), .None => ());
+      });
+      place := try(constant_place(lx, &at.*, &pointee, node));
+      return(lx.deliver_rvalue(node, Rvalue.Ref(is_mut : false, place : place, activation : .None), want));
+    },
+    .None => ()
+  );
+  // An object that no constant names: the node's own, in each instance.
+  lx.note("static: an address of no named constant");
+  id := `${token_position(&ast_expr_token(node))} ${lx.spec.instance}`;
   .Ok(Lowered.Value(operand : Operand.Static(id : lx.enter_static(id, &static_ty, static_text(&value), &value))))
 });
 export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, static_text, lower_root_operand);

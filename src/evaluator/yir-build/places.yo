@@ -15,24 +15,24 @@
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BF_ADDRESS_OF, BF_DOT } :: import("../../expr.yo");
+{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BF_ADDRESS_OF } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types, extern_c_global_c_name } :: import("../../expr-info.yo");
-{ parse_raw_int } :: import("../../utils.yo");
-{ t_usize } :: import("../../types/creators.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ TypeValue, t_reference, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, fn_result_is_ref, fn_result_is_mut_ref } :: import("../../types/definitions.yo");
 { fn_trait_call_func_type, type_needs_drop } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalValue, is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
+{ EvalValue, ConstantPlace, is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
+{ constant_object_id, constant_root_type, constant_place_of } :: import("../../constant-object.yo");
+{ t_usize } :: import("../../types/creators.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { Body, LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
 /// `c_include` declared (`stdout`, `errno`, `SIZE_MAX`,
 /// `memory_order_release`): the registry holds every type declared under
@@ -197,78 +197,38 @@ lower_const :: (
   fn(lx : &mut Lower, node : &AstExpr, ensures(match(&r, .Ok(got) => match(got, .Value(_) => true, _ => false), .Err(_) => true))) -> (r : Result(Lowered, Stop))
 )({
   info := try(lx.info(node));
-  text := match(info.value(), .Some(v) => value_to_string(&v), .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
+  value := match(info.value(), .Some(v) => v, .None => return(.Err(lx.fault("no-value", `a constant was asked of a node with no known value`, node))));
   ty := match(expr_info_converted_runtime_type(&info), .Some(converted) => converted, .None => info.ty());
-  .Ok(Lowered.Value(operand : Operand.Const(id : lx.b.add_const(ast_expr_id(node), &stored_type(&ty, false), text))))
+  .Ok(Lowered.Value(operand : Operand.Const(id : lx.enter_const(ast_expr_id(node), &stored_type(&ty, false), value_to_string(&value), &value))))
 });
-/// A constant and the way to a part of it: the variable and the node that name
-/// the constant, and for each step the type it goes into and the index of the
-/// field or the element.
-_ConstantPart :: struct(v : Variable, root : AstExpr, into : ArrayList(TypeValue), steps : ArrayList(u32));
-/// The constant or the part of one that `node` is: a `::` binding, a field of
-/// one (`P.b.n`) or an element at a known index (`A(1)`). `.None` for anything
-/// else: a value that is not known, a variable of the body, a call.
-_constant_part :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&part, .Some(p) => (p.into.len() == p.steps.len()), .None => true))) -> (part : Option(_ConstantPart)))({
-  info := match(lx.info_opt(node), .Some(i) => i, .None => return(.None));
-  if(match(info.value(), .Some(v) => is_unknown_val(&v), .None => true), {
-    return(.None);
-  });
-  args := match(
-    node,
-    Rc(.Atom(_, _)) => return(match(info.source_variable(), .Some(v) => if(lx.has_local(&v), Option(_ConstantPart).None, .Some(_ConstantPart(v : v, root : Rc.clone(node.*), into : ArrayList(TypeValue).new(), steps : ArrayList(u32).new()))), .None => .None)),
-    Rc(.FnCall(_, _, Rc(given), _, _)) => given.clone()
-  );
-  is_member := ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2)));
-  if(!is_member && (args.len() != usize(1)), {
-    return(.None);
-  });
-  of := match(node, Rc(.FnCall(_, callee, _, _, _)) => if(is_member, Rc.clone(args(usize(0))), Rc.clone(callee)), Rc(.Atom(_, _)) => return(.None));
-  of_ty := match(lx.info_opt(&of), .Some(oi) => step_base(&run_time_type(&oi)), .None => return(.None));
-  (index : Option(u32)) = cond(
-    is_member => field_index(&of_ty, &head_of(&args(usize(1)))),
-    is_array_type(&of_ty) => match(lx.info_opt(&args(usize(0))), .Some(at) => match(at.value(), .Some(Rc(.IntLit(raw))) => match(parse_raw_int(&raw), .Some(n) => Option(u32).Some(u32(n)), .None => .None), _ => .None), .None => .None),
-    true => .None
-  );
-  at := match(index, .Some(i) => i, .None => return(.None));
-  mut(part) := match(recur(lx, &of), .Some(p) => p, .None => return(.None));
-  part.into.push(of_ty);
-  part.steps.push(at);
-  .Some(part)
+/// The address of the whole object that the place `at` of a constant lies in,
+/// when that place has the type `ty`: one id (`constant_object_id`) is one
+/// object of the program. `.None` for a constant with no value.
+constant_object :: (fn(lx : &mut Lower, at : &ConstantPlace, ty : &TypeValue, ensures(match(&address, .Some(.Static(_)) => true, .None => true, _ => false))) -> (address : Option(Operand)))({
+  value := match(at.root.get(usize(0)), .Some(v) => v, .None => return(.None));
+  id := constant_object_id(at, ty);
+  .Some(Operand.Static(id : lx.enter_static(id, &t_reference(&constant_root_type(at, ty), false), value_to_string(&value), &value)))
 });
-/// Whether `ty` is the type of an untyped number, or of an array of them.
-_is_untyped_number :: (fn(ty : &TypeValue, ensures(!untyped || !is_function_type(ty))) -> (untyped : bool))(
-  match(ty, Rc(.Array(element, _, _)) => recur(&element.*), _ => (is_comptime_int_type(ty) || is_comptime_float_type(ty)))
-);
-/// The address of the whole object of the constant `v`, which holds `value` as
-/// a `ty`: one id is one object of the program. An untyped number is one
-/// object for each type it is lent at, so its id ends in that type.
-_constant_object :: (fn(lx : &mut Lower, v : &Variable, value : &EvalValue, ty : &TypeValue, ensures(match(address, .Static(_) => true, _ => false))) -> (address : Operand))({
-  id := if(_is_untyped_number(&variable_value_type(v)), `${var_key(v)} as ${type_key(&step_base(ty))}`, var_key(v));
-  Operand.Static(id : lx.enter_static(id, &t_reference(ty, false), value_to_string(value), value))
-});
-/// The place of a part of a constant: the constant's object and the way into
-/// it. An element's index is known, so nothing checks it.
-_constant_place :: (
-  fn(lx : &mut Lower, part : &_ConstantPart, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && !part.into.is_empty()), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
+/// The place `at` of a constant, whose type is `ty`: the constant's object
+/// and the way into it (`P.b.n`, `A(1)`). A part has no object of its own.
+constant_place :: (
+  fn(lx : &mut Lower, at : &ConstantPlace, ty : &TypeValue, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
 )({
-  root := try(lx.info(&part.root));
-  value := match(root.value(), .Some(v) => v, .None => return(.Err(lx.fault("no-value", `the constant \`${part.v.*.name}\` has no value`, node))));
-  whole := Rc.clone(part.into(usize(0)));
-  object := _constant_object(lx, &part.v, &value, &whole);
-  t := lx.temp(&t_reference(&whole, false), &ast_expr_token(node));
+  object := match(constant_object(lx, at, ty), .Some(address) => address, .None => return(.Err(lx.fault("no-value", `the constant \`${at.object}\` has no value`, node))));
+  t := lx.temp(&t_reference(&constant_root_type(at, ty), false), &ast_expr_token(node));
   _s := lx.assign(lx.b.place_of(t), Rvalue.Use(operand : object), lx.node_prov(node));
   (mut(place) : PlaceId) = lx.b.project(lx.b.place_of(t), Step.DerefRef(is_mut : false));
   (mut(i) : usize) = usize(0);
-  while(i < part.steps.len(), i = (i + usize(1)), {
-    index := part.steps(i);
+  while(i < at.steps.len(), i = (i + usize(1)), {
+    index := at.steps(i).index;
     step := cond(
-      is_array_type(&part.into(i)) => {
+      is_array_type(&step_base(&at.steps(i).aggregate)) => {
         n := lx.temp(&t_usize(), &ast_expr_token(node));
         number := lx.b.add_const(ast_expr_id(node), &t_usize(), index.to_string());
         _n := lx.assign(lx.b.place_of(n), Rvalue.Use(operand : Operand.Const(id : number)), lx.node_prov(node));
         Step.Index(at : n)
       },
-      true => Step.Field(i : index)
+      true => Step.Field(i : u32(index))
     );
     place = lx.b.project(place, step);
   });
@@ -279,9 +239,8 @@ _constant_place :: (
 /// constant has one object, whether the borrow is the slot's (`f(LIMIT)`) or
 /// written (`f(&LIMIT)`), and the borrow of a part is a loan of that object
 /// (`&P.b.n`), valid for the whole program. An untyped number takes the
-/// slot's type. `.None` for anything else (`_constant_part`), a function, a
-/// type with drop glue, and the text a constant refers to. The C emitter asks
-/// the same
+/// slot's type. `.None` for anything else (`constant_place_of`), a function,
+/// and a type with drop glue. The C emitter asks the same
 /// (`_lent_constant_address`, `src/codegen/exprs/other-fn-call.yo`).
 static_lend :: (
   fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(Operand), Stop)
@@ -294,57 +253,43 @@ static_lend :: (
     ),
     Rc(.Atom(_, _)) => Rc.clone(arg.*)
   );
-  part := match(_constant_part(lx, &named), .Some(p) => p, .None => return(.Ok(.None)));
+  at := match(constant_place_of(&named, &lx.infos), .Some(found) => found, .None => return(.Ok(.None)));
   info := match(lx.info_opt(&named), .Some(i) => i, .None => return(.Ok(.None)));
-  value := match(info.value(), .Some(v) => v, .None => return(.Ok(.None)));
   ty := run_time_type(&info);
   fits := (is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || (type_key(&step_base(&ty)) == type_key(&step_base(pointee))));
   if(!fits || is_function_type(&ty) || type_needs_drop(&ty) || type_needs_drop(pointee), {
     return(.Ok(.None));
   });
-  if(part.steps.is_empty(), {
-    return(.Ok(.Some(_constant_object(lx, &part.v, &value, pointee))));
+  if(at.*.steps.is_empty(), {
+    return(.Ok(constant_object(lx, &at.*, pointee)));
   });
-  // A `str` has no size, so the constant holds a reference to it, which is the
-  // address: the caller names that text. Any other reference in a constant says
-  // whose object it is, which nothing here records: such a part is refused.
-  if(is_unsized_str_type(&ty), {
-    return(.Ok(.None));
-  });
-  place := try(_constant_place(lx, &part, arg));
+  place := try(constant_place(lx, &at.*, pointee, arg));
   t := lx.temp(&t_reference(pointee, false), &ast_expr_token(arg));
   held := lx.b.place_of(t);
   _s := lx.assign(held, Rvalue.Ref(is_mut : false, place : place, activation : .None), lx.node_prov(arg));
   .Ok(.Some(Operand.Copy(place : held)))
 });
-/// The place of the `::` constant `node` names: a constant has one object,
-/// of static storage, and where a place is asked of it (the collection of
-/// `&C(i)`, the scrutinee of `match(&C, …)`, a receiver that is lent) that
-/// object is the place, as the calls and aggregates families write
-/// `static C` for a bare `&C` at a reference slot. A copy of the constant
-/// in a temporary would make each loan of it the frame's. The place is
-/// `t.*` with `t = use(static C)`. `.None` for a constant still typed at
-/// compile time (an untyped number takes its slot's type, which a place
-/// does not have), a function, a type, and a type with drop glue
-/// (`has_drop_glue`, the form's own question: a plain struct that is not
-/// `Copy` owns nothing and is a static object like any other): those stay
-/// values (`_lower_known`).
+/// The place of the constant, or of the part of one, that `node` names (`C`,
+/// `m.C`, `P.b`, `A(1)`): a constant has one object, of static storage, and
+/// where a place is asked of it (the collection of `&C(i)`, the scrutinee of
+/// `match(&C, …)`, a receiver that is lent) that object is the place, as the
+/// calls and aggregates families write `static C` for a bare `&C` at a
+/// reference slot. A copy of the constant in a temporary would make each loan
+/// of it the frame's. `.None` for a constant still typed at compile time (an
+/// untyped number takes its slot's type, which a place does not have), a
+/// reference, a function, a type, and a type with drop glue (`has_drop_glue`,
+/// the form's own question: a plain struct that is not `Copy` owns nothing and
+/// is a static object like any other): those stay values (`_lower_known`).
 static_place :: (
-  fn(lx : &mut Lower, node : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(PlaceId), Stop)
+  fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(PlaceId), Stop)
 )({
   info := try(lx.info(node));
   ty := run_time_type(&info);
-  value := match(info.value(), .Some(known) => known, .None => return(.Ok(.None)));
-  if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || has_drop_glue(&ty), {
+  if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty) || is_type_value(&info.value()) || is_function_type(&ty) || t_slot_is_borrow(&ty) || has_drop_glue(&ty), {
     return(.Ok(.None));
   });
-  ref_ty := t_reference(&ty, false);
-  object := _constant_object(lx, v, &value, &ty);
-  t := lx.temp(&ref_ty, &ast_expr_token(node));
-  _s := lx.assign(lx.b.place_of(t), Rvalue.Use(operand : object), lx.node_prov(node));
-  place := lx.b.project(lx.b.place_of(t), Step.DerefRef(is_mut : false));
-  try(check_place_type(lx, place, node));
-  .Ok(.Some(place))
+  at := match(constant_place_of(node, &lx.infos), .Some(found) => found, .None => return(.Ok(.None)));
+  .Ok(.Some(try(constant_place(lx, &at.*, &ty, node))))
 });
 /// An identifier: the place of its local, in the reading the records give
 /// the node (the module's head). An identifier whose variable has no local
@@ -731,4 +676,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, payload_step, lower_path, lower_capture_field, lower_ref);
+export(constant_object, constant_place, local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, payload_step, lower_path, lower_capture_field, lower_ref);

@@ -1,5 +1,6 @@
-//! What the statics of a body hold, as data (`Body.data`, `Static.value`;
-//! LOWERED_IR §5.1): with it a reader writes the object from the body alone.
+//! What the statics of a body hold and what its constants are, as data
+//! (`Body.data`, `Static.value`, `Const.value`; LOWERED_IR §5.1): with it a
+//! reader writes them from the body alone.
 //!
 //! The places that enter a static (`Lower.enter_static`: a string literal
 //! and an addressed constant in `roots.yo`, a constant at a reference slot in
@@ -10,29 +11,35 @@
 //!
 //! A value that has no row, or that does not fit its type, leaves the static
 //! without data: the run's report counts it (`static without data: …`) and a
-//! reader that needs the object refuses the body. Nothing is guessed.
+//! reader that needs the object refuses the body. A constant is filled the
+//! same way (`Lower.enter_const`, `fill_constants`) at the type it has when
+//! the walk is done, and rule V1 refuses the body of one that has none
+//! (`constant without data: …`). Nothing is guessed.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ EvalValue, ValueCell, value_to_string } :: import("../../value.yo");
+{ EvalValue, ValueCell, ConstantPlace, is_ptr_val, value_to_string } :: import("../../value.yo");
 { TypeValue, SharedList, t_reference_with_origin, t_origin_static, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_str } :: import("../../types/creators.yo");
-{ is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
+{ is_integer_type, is_float_type, is_bool_type, is_unit_type, is_str_type } :: import("../../types/guards.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ AggregateKind, DataId, DataKind, StaticId } :: import("../../yir/body.yo");
+{ AggregateKind, DataId, DataKind } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
+{ const_needs_data } :: import("../../yir/validate.yo");
 { Lower, Stop } :: import("./walk.yo");
 { variant_index } :: import("./aggregates.yo");
 { function_row } :: import("./calls.yo");
 { static_text } :: import("./roots.yo");
+{ constant_object } :: import("./places.yo");
 /// What the walk made of a value: its row, or why it has none.
 _Row :: enum(Made(id : DataId), Missing(why : &(str, static)));
-_MISFIT :: "static without data: a value that does not fit its type";
+_MISFIT :: "a value that does not fit its type";
 /// How many addresses `value` is behind: a string is one, as `&str` is.
 _value_depth :: (fn(value : &EvalValue, ensures(match(value, Rc(.PtrVal(..)) => (depth > usize(0)), _ => true))) -> (depth : usize))(
   match(
     value,
     Rc(.StrLit(_)) => usize(1),
-    Rc(.PtrVal(..)) => match(_target_of(value), .Some(target) => (recur(&target) + usize(1)), .None => usize(1)),
+    Rc(.PtrVal(..) | .LentVal(_, _)) => match(_target_of(value), .Some(target) => (recur(&target) + usize(1)), .None => usize(1)),
     _ => usize(0)
   )
 );
@@ -43,9 +50,10 @@ _type_depth :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || (depth == usize
 });
 /// What the known address `value` is of: an element or a field of the
 /// aggregate it points into, or the whole value.
-_target_of :: (fn(value : &EvalValue, ensures(target.is_none() || match(value, Rc(.PtrVal(..)) => true, _ => false))) -> (target : Option(EvalValue)))(
+_target_of :: (fn(value : &EvalValue, ensures(target.is_none() || match(value, Rc(.PtrVal(..) | .LentVal(_, _)) => true, _ => false))) -> (target : Option(EvalValue)))(
   match(
     value,
+    Rc(.LentVal(target, _)) => .Some(Rc.clone(target)),
     Rc(.PtrVal(cell, index, into, _)) => match(
       cell.get(usize(0)),
       .Some(whole) => if(into.is_none(), .Some(whole), match(&whole, Rc(.ArrayVal(parts)) => parts.get(index.*), _ => .None)),
@@ -108,11 +116,38 @@ _parts :: (
   list := lx.b.data_list(&rows);
   .Ok(.Made(id : lx.b.add_data(ty, DataKind.Parts(kind : kind, parts : list))))
 });
+/// The address, at the type `ty`, of the place `at` of a constant, a
+/// `pointee`: the static of that constant's object and the path into it. A
+/// value that does not say whose address it is, is refused: an object made up
+/// for it would be another one.
+_address_of :: (
+  fn(lx : &mut Lower, at : &Option(Rc(ConstantPlace)), pointee : &TypeValue, ty : &TypeValue, ensures(match(&r, .Ok(.Made(id)) => (usize(id.*) < lx.b.body.data.len()), _ => true))) -> (r : Result(_Row, Stop))
+)({
+  place := match(at, .Some(found) => Rc.clone(found), .None => return(.Err(lx.fault("static-value", String.from("a constant holds an address and does not say of which object"), &lx.spec.root))));
+  mut(path) := ArrayList(u32).new();
+  for(place.*.steps.iter(), step => path.push(u32(step.*.index)));
+  match(
+    constant_object(lx, &place.*, pointee),
+    .Some(.Static(s)) => .Ok(.Made(id : lx.b.add_data(ty, DataKind.Address(s : s, path : path)))),
+    _ => .Ok(.Missing(why : "the address of a constant with no value"))
+  )
+});
 /// The rows of `value` at the type `ty`; the last one is the value itself.
 _datum :: (
   fn(lx : &mut Lower, value : &EvalValue, ty : &TypeValue, ensures(match(&r, .Ok(.Made(id)) => (usize(id.*) < lx.b.body.data.len()), _ => true))) -> (r : Result(_Row, Stop))
 )({
   base := step_base(ty);
+  // A borrow inside a constant: the object it is of, which the value says.
+  // A string's bytes are written below.
+  match(
+    &base,
+    Rc(.Reference(pointee, _, _)) => if(!is_str_type(&step_base(pointee)) && type_is_sized(pointee), {
+      return(_address_of(lx, &match(value, Rc(.LentVal(_, at)) => .Some(Rc.clone(at)), Rc(.PtrVal(_, _, _, at)) => at.clone(), _ => .None), pointee, ty));
+    }),
+    _ => ()
+  );
+  // Read at the type of what is lent.
+  match(value, Rc(.LentVal(target, _)) => return(recur(lx, target, ty)), _ => ());
   match(
     value,
     Rc(.IntLit(raw)) => .Ok(_scalar(lx, raw.clone(), ty, is_integer_type(&base) || is_float_type(&base))),
@@ -127,7 +162,7 @@ _datum :: (
     ),
     Rc(.StrLit(raw)) => match(
       &base,
-      Rc(.Str) => .Ok(.Made(id : lx.b.add_data(ty, DataKind.Bytes(bytes : str_lit_unquote_bytes(raw))))),
+      Rc(.Str | .ComptimeString) => .Ok(.Made(id : lx.b.add_data(ty, DataKind.Bytes(bytes : str_lit_unquote_bytes(raw))))),
       // A second object: the string's bytes, named as a literal of the same
       // text is. `fill_statics` reaches it after this one.
       Rc(.Reference(pointee, _, _)) => match(
@@ -182,20 +217,59 @@ _datum :: (
       Rc(.Func({ result : _ })) => match(
         try(function_row(lx, value, &base)),
         .Some(f) => .Ok(.Made(id : lx.b.add_data(ty, DataKind.Func(f : f)))),
-        .None => .Ok(.Missing(why : "static without data: a closure"))
+        .None => .Ok(.Missing(why : "a closure"))
       ),
       _ => .Ok(.Missing(why : _MISFIT))
     ),
-    // The value does not say which constant it is the address of, and a
-    // copy of the target would be another object.
-    Rc(.PtrVal(..)) => .Err(lx.fault("static-value", String.from("a constant holds the address of another, which has no static of the body"), &lx.spec.root)),
-    Rc(.UnknownVal(_, _)) => .Ok(.Missing(why : "static without data: a value that is not known")),
-    Rc(.TraitVal(_, _, _)) => .Ok(.Missing(why : "static without data: a trait object")),
-    _ => .Ok(.Missing(why : "static without data: a compile-time value"))
+    Rc(.PtrVal(_, _, _, at)) => match(&base, Rc(.Pointer(pointee)) => _address_of(lx, at, pointee, ty), _ => .Ok(.Missing(why : _MISFIT))),
+    Rc(.UnknownVal(_, _)) => .Ok(.Missing(why : "a value that is not known")),
+    Rc(.TraitVal(_, _, _)) => .Ok(.Missing(why : "a trait object")),
+    _ => .Ok(.Missing(why : "a compile-time value"))
   )
 });
 /// The types of a list, in order.
 _types_in :: (fn(list : &SharedList(TypeValue), ensures(types.len() == list.len())) -> (types : ArrayList(TypeValue)))(list.*.*.items.clone());
+/// The rows of `value` at `ty`, or `.None` and an event of the run's report
+/// that says why `what` has none.
+_known :: (
+  fn(lx : &mut Lower, value : &EvalValue, ty : &TypeValue, what : &str, ensures(match(&r, .Ok(.Some(id)) => (usize(id.*) < lx.b.body.data.len()), _ => true))) -> (r : Result(Option(DataId), Stop))
+)({
+  rows := lx.b.body.data.len();
+  items := lx.b.body.data_items.len();
+  statics := lx.b.body.statics.len();
+  match(
+    try(_datum(lx, &_object(value, ty), ty)),
+    .Made(id) => .Ok(.Some(id)),
+    .Missing(why) => {
+      // The parts that had a row are no one's now.
+      lx.b.body.data.truncate(rows);
+      lx.b.body.data_items.truncate(items);
+      lx.b.body.statics.truncate(statics);
+      lx.static_values.truncate(statics);
+      lx.events.push(`${what} without data: ${why}`);
+      .Ok(.None)
+    }
+  )
+});
+/// Give every constant of a struct, a tuple, an array, an enum or a string
+/// its value (`Const.value`), at the type its slot gave it: the ones rule V1
+/// asks it of (`const_needs_data`). The bytes of its strings are statics, so
+/// this comes before `fill_statics`.
+fill_constants :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
+  (mut(i) : usize) = usize(0);
+  while(i < lx.const_values.len(), i = (i + usize(1)), {
+    id := lx.const_values(i).id;
+    ty := Rc.clone(lx.b.body.consts(usize(id)).ty);
+    value := Rc.clone(lx.const_values(i).value);
+    // The address of another constant has no text a reader could use: the
+    // same fault as inside a struct.
+    if(const_needs_data(&ty) || (is_ptr_val(&value) && match(&step_base(&ty), Rc(.Pointer(_)) => true, _ => false)), {
+      match(try(_known(lx, &value, &ty, "constant")), .Some(held) => lx.b.set_const_value(id, held), .None => ());
+    });
+  });
+  lx.b.value_consts();
+  .Ok(())
+});
 /// Give every static of the body its value (`Static.value`), when the walk
 /// has entered them all. The bytes of a string inside a constant are a
 /// static of their own, entered here and filled in its turn.
@@ -203,23 +277,9 @@ fill_statics :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() == old(lx.b.b
   (mut(s) : usize) = usize(0);
   while(s < lx.b.body.statics.len(), s = (s + usize(1)), {
     pointee := t_slot_pointee(&step_base(&lx.b.body.statics(s).ty));
-    value := _object(&lx.static_values(s), &pointee);
-    rows := lx.b.body.data.len();
-    items := lx.b.body.data_items.len();
-    statics := lx.b.body.statics.len();
-    match(
-      try(_datum(lx, &value, &pointee)),
-      .Made(id) => lx.b.set_static_value(u32(s), id),
-      .Missing(why) => {
-        // The parts that had a row are no one's now.
-        lx.b.body.data.truncate(rows);
-        lx.b.body.data_items.truncate(items);
-        lx.b.body.statics.truncate(statics);
-        lx.static_values.truncate(statics);
-        lx.note(why);
-      }
-    );
+    value := Rc.clone(lx.static_values(s));
+    match(try(_known(lx, &value, &pointee, "static")), .Some(held) => lx.b.set_static_value(u32(s), held), .None => ());
   });
   .Ok(())
 });
-export(fill_statics);
+export(fill_constants, fill_statics);
