@@ -125,6 +125,15 @@ _reference_value_rhs :: (fn(rhs : &AstExpr, code : String, context : &FunctionGe
     _ => code
   )
 );
+/// The frame slot `slot` was just stored, and it owns its new value: a move out
+/// of the old one is cleared.
+_clear_flag_of_stored_slot :: (fn(slot : &String, slot_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
+  match(
+    sm_move_flag_of(slot.clone(), sm_owns_fnonce_captures(context) && type_contains_rc_cell_or_move_only(slot_type)),
+    .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`),
+    .None => ()
+  )
+);
 generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("")));
   // Compile-time-only assignment (e.g. `p.* = v` where `p` is comptime).
@@ -268,6 +277,10 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     .None => ()
   );
   saves_old_value := save_line.is_some();
+  // A local of a task or generator is a field of its frame, declared with the
+  // struct: its first store is a store, never a C declaration
+  // (issues/fixed/2026-12-27-a-typed-array-binding-in-a-task-reads-as-zeros.md).
+  is_sm_var := match(&context.in_async_state_machine, .Some(_) => lhs_code.starts_with("sm->"), .None => false);
   // Array assignment uses direct struct copy; everything else is scalar.
   if(is_array_type(&lhs_type), {
     mut(rhs_code) := _call_generate_expr(&rhs, indent.clone(), context);
@@ -306,7 +319,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       },
       .None => ()
     );
-    if(is_init, {
+    if(is_init && !is_sm_var, {
       vt := get_variable_type_string(&lhs_type, _call_generate_expr(&lhs, indent.clone(), context), &mut context.base);
       mut(line) := indent.clone();
       line.push_str(vt.as_str());
@@ -322,6 +335,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
     });
+    if(is_sm_var, _clear_flag_of_stored_slot(&lhs_code, &lhs_type, indent, context));
   }, {
     mut(rhs_code) := _reference_value_rhs(&rhs, _call_generate_expr(&rhs, indent.clone(), context), context);
     // DEGRADED assignment when the RHS render failed to transpile: splicing
@@ -360,7 +374,6 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     );
     if(!is_unit_type(&lhs_type), {
       c_type_string := get_type_string(&lhs_type, &mut context.base);
-      is_sm_var := match(&context.in_async_state_machine, .Some(_) => lhs_code.starts_with("sm->"), .None => false);
       line := indent.clone();
       if(is_init && !is_sm_var, {
         line.push_str(c_type_string.as_str());
@@ -376,8 +389,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       line.push_str(if(is_future_iface, `((${c_type_string})(${rhs_started}))`, rhs_code).as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
-      // The slot owns its new value: clear a move out of the old one.
-      if(is_sm_var, match(sm_move_flag_of(lhs_code.clone(), sm_owns_fnonce_captures(context) && type_contains_rc_cell_or_move_only(&lhs_type)), .Some(flag) => context.base.emitter.emit_string_line(`${indent.clone()}${flag} = 0;`), .None => ()));
+      if(is_sm_var, _clear_flag_of_stored_slot(&lhs_code, &lhs_type, indent, context));
     }, {
       // A unit place stores nothing, but its right side still RUNS: a
       // generator that returns its statement (`m = __yo_incr_rc(c)` renders
