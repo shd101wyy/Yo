@@ -232,9 +232,9 @@ _lent_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
       }
     );
     m := Option(Counted).Some(_counted(i32(100), &live)).peek_at(io.await(_soon(i32(3), io)));
-    k := ((i32(0) + _counted(i32(1000), &live).peek(io.await(_soon(i32(1), io)))) + _counted(i32(2), &live).consume(io.await(_soon(i32(1), io))));
+    k := (i32(0) + _counted(i32(1000), &live).peek(io.await(_soon(i32(1), io))) + _counted(i32(2), &live).consume(io.await(_soon(i32(1), io))));
     io.await(yield_now(io));
-    cond(same => i32(0), true => ((n + m) + k))
+    cond(same => i32(0), true => (n + m + k))
   })
 );
 test("a value lent beside an awaited argument is dropped by an abort", {
@@ -258,14 +258,14 @@ _made :: (fn(n : i32, live : Live, io : Io) -> Impl(Future(Counted)))(
     _counted(n, &live)
   })
 );
-_see_joined :: (fn(c : &Option(Counted), n : i32) -> i32)(match(c, .Some(v) => (v.n + n), .None => i32(0)));
+_take_joined :: (fn(c : Option(Counted), n : i32) -> i32)(match(c, .Some(v) => (v.n + n), .None => i32(0)));
 /// The result of an await waits in the frame too, lent and by value.
 _awaited_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     a := _see(&io.await(_made(i32(1), live.clone(), io)), io.await(_soon(i32(1), io)));
     b := _take(io.await(_made(i32(10), live.clone(), io)), io.await(_soon(i32(1), io)));
     joined := io.spawn(_made(i32(100), live.clone(), io));
-    c := _see_joined(&joined.await(), io.await(_soon(i32(1), io)));
+    c := _take_joined(joined.await(), io.await(_soon(i32(1), io)));
     io.await(yield_now(io));
     a + b + c
   })
