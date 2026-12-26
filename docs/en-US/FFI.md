@@ -260,6 +260,11 @@ Arithmetic (methods, require `unsafe(...)`):
 - `p.sub(n)` : Go back by `n` elements
 - `p.offset_from(q)` : Signed element distance (`isize`)
 
+An element is `size_of(T)` bytes, on every target:
+
+- On a pointee whose size is 0, `*unit` for one, `add` and `sub` give the pointer back (the count is still evaluated), and `offset_from` panics, because no count of elements separates two addresses.
+- `*void`, a pointer to an opaque extern type (`FILE : Type` in a `c_include`) and a pointer to an unsized type (`*[T]`, `*str`) have no size to count in: all three methods are a compile-time error (E0639). Cast first: `(*u8)(p).add(n)` counts in bytes.
+
 Comparison (ordinary operators via `Eq`/`Ord` on `*(T)`, safe):
 
 - `==` / `!=` : Address equality / inequality
