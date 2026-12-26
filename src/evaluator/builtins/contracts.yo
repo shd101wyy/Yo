@@ -744,7 +744,7 @@ _is_lemma_id :: (fn(func_id : &String) -> bool)(
 );
 /// Whether `func_id` (or the generic it specializes) is a `logic` function or
 /// a `lemma`.
-_is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
+is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
   cond(
     is_erased_fn(func_id) => true,
     true => match(
@@ -762,7 +762,7 @@ _is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
 own_spec_context_of :: (fn(func_id : &String) -> SpecContext)(
   cond(
     is_lemma_fn(func_id) => SpecContext.Proof,
-    _is_erased_fn_or_base(func_id) => SpecContext.Spec,
+    is_erased_fn_or_base(func_id) => SpecContext.Spec,
     true => SpecContext.Exec
   )
 );
@@ -1123,7 +1123,7 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String) -> Result(uni
 check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   is_statement := match(ctx.ghost_statement_call, .Some(sid) => (sid == ast_expr_id(call)), .None => false);
   in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body).copied());
-  is_ghost := (_is_erased_fn_or_base(func_id) || in_definition.is_some());
+  is_ghost := (is_erased_fn_or_base(func_id) || in_definition.is_some());
   is_lemma := (is_lemma_fn(func_id) || match(in_definition, .Some(b) => b, .None => false));
   name := _callee_text(call);
   if(is_statement && !is_lemma, {
@@ -3757,7 +3757,7 @@ _observer_callee_violation :: (
   fn(table : &ExprInfoTable, call : &AstExpr, fvd : &Rc(FuncValData), method : &String, receiver : &Option(AstExpr), st : &mut _ObsWalk) -> Option(_ObserverViolation)
 )({
   fid := fvd.*.*.func_id.clone();
-  if(_is_erased_fn_or_base(&fid), {
+  if(is_erased_fn_or_base(&fid), {
     return(Option(_ObserverViolation).None);
   });
   // The receiver's type says whether this is a read of the list model; where
@@ -6975,6 +6975,7 @@ export(
   register_erased_fn,
   erased_fn_def_of,
   is_erased_fn,
+  is_erased_fn_or_base,
   is_lemma_fn,
   own_spec_context_of,
   erased_fn_report_head,

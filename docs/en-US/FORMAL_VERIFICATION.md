@@ -848,6 +848,7 @@ Each check has one line and one of four statuses:
 A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
 and has no line. Neither has a function whose body the compiler cannot hand to the prover
 yet, such as some that suspend: its checks run, and the summary does not count them.
+A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a
