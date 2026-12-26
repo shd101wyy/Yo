@@ -37,10 +37,23 @@ error: gen Send
 
 `needs_send(&g)` checks clean. A `coro` at `R = i64` with an `i64` capture behaves the same.
 
-## Root cause (partial)
+## Root cause
 
-`Type.impls` (`evaluate_yo_type_impls`, `src/evaluator/builtins/type-fns.yo`) answers through `type_implements_trait_bool` on the value's type. The bound check reaches the auto-trait judgment over the generated frame (captures and crossing locals, C7/G7); the reflection path does not. Whether `type_of(g)` yields the opaque `Impl(Iterator(...))` or the generated struct was not established.
+The two answers came from two different questions, and the bound's was the wrong
+one. `type_of(g)` is the opaque `Impl(Iterator(...))`. `Type.impls` asked the
+opaque type itself, which lists `Iterator` alone, so `Send` was `false`. The
+bound check skipped every type that is a `SomeT`, an opaque value type included,
+so `needs_send` accepted any generator
+([a `Send` bound is not checked on an opaque value](2026-12-25-a-send-bound-is-not-checked-on-an-opaque-value.md)).
+
+## Fix
+
+A marker trait of an opaque value type is answered by the hidden type, for the
+query and for the bound (`src/evaluator/trait-checking.yo`).
 
 ## Tests
 
-The CV-1a test in `tests/coroutines.test.yo` ("a coroutine whose clauses read a borrowed argument stays Send") asserts through a `where(T <: Send)` bound until this is fixed; the fix adds the `Type.impls` form beside it.
+`tests/coroutines.test.yo`, "the checks of a coroutine's clauses add no frame
+field: it stays Send (CV-1a)", asks both ways and gets one answer. The coroutine
+the test used before holds a `&World` across its `yield`, which is not `Send`
+(COROUTINES C7); that passed only because the bound was not checked.

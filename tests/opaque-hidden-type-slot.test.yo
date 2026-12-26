@@ -1,0 +1,148 @@
+// An `Impl(Trait)` value is refused where the type it hides is written, so a
+// caller never depends on that type
+// (issues/fixed/2026-12-24-an-opaque-value-is-accepted-where-its-hidden-type-is-written.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i32));
+C :: struct(n : i32);
+impl(C, Num(get : (fn(self : &Self) -> i32)(self.n)));
+impl(i32, Num(get : (fn(self : &Self) -> i32)(self.*)));
+mk :: (fn(n : i32) -> Impl(Num))(C(n : n));
+word :: (fn() -> Impl(Num))(i32(7));
+own :: (fn(xs : ArrayList(i32)) -> Impl(Iterator(Item := i32)))(xs.into_iter());
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
+by_ref :: (fn(c : &C) -> i32)(c.n);
+by_mut :: (fn(c : &mut C) -> i32)(c.n);
+by_value :: (fn(c : C) -> i32)(c.n);
+held :: (fn(h : &H(C)) -> i32)(h.v.n);
+listed :: (fn(xs : &ArrayList(C)) -> usize)(xs.len());
+same :: (fn(generic(T : Type), a : T, b : T) -> T)({
+  _ := b;
+  a
+});
+any :: (fn(x : &Impl(Num)) -> i32)(x.get());
+bounded :: (fn(generic(T : Type), x : T, where(T <: Num)) -> i32)(x.get());
+W :: struct(c : C);
+test("a parameter of the hidden type", {
+  mut(o) := mk(i32(1));
+  comptime_expect_error(by_ref(&o), "Impl(Num)");
+  comptime_expect_error(by_mut(&mut o), "Impl(Num)");
+  comptime_expect_error(by_value(mk(i32(1))), "Impl(Num)");
+  h := hold(mk(i32(1)));
+  comptime_expect_error(held(&h), "Impl(Num)");
+  comptime_expect_error(by_ref(&h.v), "Impl(Num)");
+  mut(xs) := ArrayList(type_of(mk(i32(0)))).new();
+  xs.push(mk(i32(3)));
+  comptime_expect_error(listed(&xs), "Impl(Num)");
+  assert((o.get() == i32(1)) && (h.v.get() == i32(1)) && (xs.len() == usize(1)), "each is still usable");
+});
+test("a binding, a field, an element and an assignment", {
+  comptime_expect_error({
+    (c : C) = mk(i32(1));
+  }, "Impl(Num)");
+  comptime_expect_error({
+    (n : i32) = word();
+  }, "Impl(Num)");
+  comptime_expect_error(W(c : mk(i32(1))), "Impl(Num)");
+  comptime_expect_error({
+    mut(cs) := ArrayList(C).new();
+    cs.push(mk(i32(1)));
+  }, "Impl(Num)");
+  comptime_expect_error({
+    mut(c) := C(n : i32(1));
+    c = mk(i32(2));
+  }, "Impl(Num)");
+  comptime_expect_error(word() + i32(1), "Impl(Num)");
+});
+test("a value of the hidden type is no `Impl(Num)` of `mk`", {
+  mut(o) := mk(i32(1));
+  comptime_expect_error({
+    o = C(n : i32(2));
+  }, "Impl(Num)");
+  comptime_expect_error(same(mk(i32(1)), C(n : i32(2))), "Impl(Num)");
+  o = mk(i32(3));
+  assert(o.get() == i32(3), "another value of `mk` is");
+});
+test("a result of the hidden type", {
+  comptime_expect_error({
+    leak :: (fn() -> C)(mk(i32(1)));
+    leak();
+  }, "Impl(Num)");
+  comptime_expect_error({
+    leak2 :: (fn(c : bool) -> C)(if(c, C(n : i32(1)), mk(i32(1))));
+    leak2(true);
+  }, "Impl(Num)");
+});
+test("where the trait is asked for", {
+  o := mk(i32(1));
+  assert(any(&o) == i32(1), "an `Impl(Num)` parameter");
+  assert(bounded(o) == i32(1), "a bound");
+  assert(same(mk(i32(4)), mk(i32(5))).get() == i32(4), "two values of one function");
+  assert(any(&word()) == i32(7), "a hidden scalar");
+  (d : Box(Dyn(Num))) = dyn(Box.new(mk(i32(6))));
+  assert(d.*.get() == i32(6), "a `Dyn(Num)`");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(8));
+  assert(own(xs).next().unwrap() == i32(8), "an iterator");
+});
+Tag :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : usize));
+Mark :: (fn(comptime(T) : Type) -> comptime(Type))(enum(Off, On(n : usize)));
+Grid :: (fn(comptime(N) : usize) -> comptime(Type))(struct(n : usize));
+marked :: (fn(generic(T : Type), m : &Mark(T)) -> usize)(match(m, .Off => usize(0), .On(n) => n.*));
+on_value :: (fn(generic(T : Type), v : T, f : Impl(Fn(x : T) -> i32)) -> i32)(f(v));
+on_held :: (fn(generic(T : Type), v : T, f : Impl(Fn(x : &H(T)) -> i32)) -> i32)(f(&H(T)(v : v)));
+on_tag_i32 :: (fn(f : Impl(Fn(x : Tag(i32)) -> usize)) -> usize)(f(Tag(i32)(n : usize(3))));
+on_mark_i32 :: (fn(f : Impl(Fn(x : Mark(i32)) -> usize)) -> usize)(f(Mark(i32).On(usize(3))));
+on_grid_3 :: (fn(f : Impl(Fn(x : Grid(usize(3))) -> usize)) -> usize)(f(Grid(usize(3))(n : usize(3))));
+on_array_3 :: (fn(f : Impl(Fn(x : Array(u8, usize(3))) -> usize)) -> usize)(f(Array(u8, usize(3)).fill(u8(1))));
+// These three take the function and do not call it: a call through a slot over a
+// phantom `T` does not compile yet
+// (issues/2026-12-25-a-closure-parameter-over-a-phantom-type-variable-emits-c-that-does-not-compile.md).
+// A slot of `Array(u8, N)` is not here, since its function literal does not compile at all
+// (issues/2026-12-26-a-closure-parameter-over-an-array-of-a-generic-length-emits-c-that-does-not-compile.md).
+takes_tag :: (fn(generic(T : Type), f : Impl(Fn(x : Tag(T)) -> usize), v : T) -> usize)({
+  _f := f;
+  _v := v;
+  usize(3)
+});
+takes_mark :: (fn(generic(T : Type), f : Impl(Fn(x : Mark(T)) -> usize), v : T) -> usize)({
+  _f := f;
+  _v := v;
+  usize(3)
+});
+takes_grid :: (fn(generic(N : usize), f : Impl(Fn(x : Grid(N)) -> usize), v : Array(u8, N)) -> usize)({
+  _f := f;
+  _v := v;
+  usize(3)
+});
+in_generic :: (fn(generic(U : Type), u : U) -> usize)({
+  _u := u;
+  on_tag_i32((x : Tag(U)) => x.n) + on_mark_i32((x : Mark(U)) => marked(&x))
+});
+in_generic_length :: (fn(generic(N : usize), a : Array(u8, N)) -> usize)({
+  _a := a;
+  on_grid_3((x : Grid(N)) => x.n) + on_array_3((x : Array(u8, N)) => usize(x(usize(0))))
+});
+test("a function literal's parameter type at a slot of the opaque type", {
+  comptime_expect_error(on_value(mk(i32(1)), (x : C) => x.n), "Impl(Num)");
+  comptime_expect_error(on_held(mk(i32(1)), (x : &H(C)) => x.v.n), "&H(C)");
+  assert(on_value(C(n : i32(2)), (x : C) => x.n) == i32(2), "a slot of `C` itself");
+  assert(on_value(mk(i32(3)), x => x.get()) == i32(3), "no type written");
+});
+test("a function literal's parameter type at a slot that is not known yet", {
+  assert(takes_tag((x : Tag(i32)) => x.n, i32(1)) == usize(3), "a `T` that no field mentions");
+  assert(takes_mark((x : Mark(i32)) => marked(&x), i32(1)) == usize(3), "a `T` that no payload mentions");
+  assert(takes_grid((x : Grid(usize(3))) => x.n, Array(u8, usize(3)).fill(u8(1))) == usize(3), "a value that no field mentions");
+});
+test("a function literal's parameter type written with the variables of a generic body", {
+  assert(in_generic(i32(1)) == usize(6), "a type");
+  assert(in_generic_length(Array(u8, usize(3)).fill(u8(1))) == usize(4), "a length");
+});
+test("a function literal's parameter type that differs in an argument no field mentions", {
+  comptime_expect_error(on_tag_i32((x : Tag(u8)) => x.n), "Tag(i32)");
+  comptime_expect_error(on_mark_i32((x : Mark(u8)) => marked(&x)), "Mark(i32)");
+  comptime_expect_error(on_grid_3((x : Grid(usize(4))) => x.n), "Grid(3)");
+  comptime_expect_error(on_array_3((x : Array(u8, usize(4))) => usize(3)), "Array(u8, 3)");
+});

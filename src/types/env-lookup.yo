@@ -23,6 +23,7 @@
   is_u8_type,
   is_char_type
 } :: import("./guards.yo");
+{ is_opaque_value_type, is_type_variable } :: import("./utils.yo");
 { type_to_string } :: import("./string.yo");
 { EvalValue } :: import("../value.yo");
 { Environment, Variable, get_variables_from_env, variable_bound_some_id } :: import("../env.yo");
@@ -363,6 +364,12 @@ _do_chain_resolve :: (fn(env : &Environment, start : &TypeValue, visited_ids : &
                               }
                             );
                           },
+                          // An opaque value type is what the variable is bound
+                          // to: its name `Impl` names no binding of its own.
+                          is_opaque_value_type(&resolved_tv) => {
+                            result = resolved_tv;
+                            done = true;
+                          },
                           // Another SomeT → follow chain
                           is_some_type(&resolved_tv) => {
                             current = resolved_tv;
@@ -529,12 +536,10 @@ _chain_resolve :: (fn(env : &Environment, start : &TypeValue, visited_ids : &mut
 /// Get the concrete type that a `SomeType` (generic type variable) resolves to
 /// in the given environment. Follows SomeType → SomeType chains until a
 /// concrete type or an unbound SomeType is reached. Handles cycles via an
-/// ID-based visited set.
-///
-///
+/// ID-based visited set. An opaque value type is no variable and is itself.
 get_value_of_some_type_from_env :: (fn(env : &Environment, some_type : &TypeValue) -> TypeValue)(
   cond(
-    !is_some_type(some_type) => Rc.clone(some_type),
+    !is_type_variable(some_type) => Rc.clone(some_type),
     true => {
       visited_ids := ArrayList(String).new();
       _chain_resolve(env, some_type, &mut visited_ids)

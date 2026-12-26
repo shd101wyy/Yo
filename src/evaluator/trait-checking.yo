@@ -52,6 +52,7 @@
 {
   type_implements_runtime_builtin,
   get_all_some_types,
+  is_opaque_value_type,
   type_mentions_some_type,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -1804,6 +1805,20 @@ _trait_or_supertrait_is :: (fn(bound : &TypeValue, wanted : &TypeValue, depth : 
   );
   false
 });
+/// The type variable `t` carries the negative bound `!(trait_type)`.
+_bounds_deny_trait :: (fn(t : &TypeValue, trait_type : &TypeValue, ensures(!denied || is_some_type(t))) -> (denied : bool))(
+  match(
+    t,
+    Rc(.SomeT({ bounds })) => {
+      (denied : bool) = false;
+      for(bounds.negative(), n => {
+        denied = (denied || (_trait_type_id(&n) == _trait_type_id(trait_type)));
+      });
+      denied
+    },
+    _ => false
+  )
+);
 // ---------------------------------------------------------------------------
 // type_implements_trait
 // ---------------------------------------------------------------------------
@@ -1857,9 +1872,11 @@ type_implements_trait :: (
   // value knows (`function_value_marker`); as a type, the wrapper keeps the
   // SomeT rule below
   // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
+  // An opaque value type is no function: every marker, `Send` and `Sync` too,
+  // is a fact about the hidden type's fields, which its bounds do not list.
   if(is_bound_closure_identity(&target), {
     cim := _marker_name_of(trait_type, env);
-    if((cim == "Runtime") || (cim == "Comptime") || (cim == "Acyclic"), {
+    if((cim == "Runtime") || (cim == "Comptime") || (cim == "Acyclic") || (!cim.is_empty() && is_opaque_value_type(&target) && !_bounds_deny_trait(&target, trait_type)), {
       return(type_implements_trait(resolve_cell_chain(&target), trait_type, env));
     });
   });
@@ -2496,6 +2513,10 @@ type_implements_trait :: (
   if(is_some_type(&target), {
     resolved := get_value_of_some_type_from_env(env, &target);
     if(is_some_type(&resolved), {
+      // A variable bound to an opaque type is that type.
+      if(is_opaque_value_type(&resolved) && !is_opaque_value_type(&target), {
+        return(recur(&resolved, trait_type, env));
+      });
       return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
     });
     target = resolved;
@@ -3691,7 +3712,9 @@ impl_param_unmet_trait :: (fn(param_type : &TypeValue, arg_type : &TypeValue, en
     Rc(.SomeT({ name : ip_nm, bounds : ip_req_bnd })) => {
       ip_req := ip_req_bnd.required();
       cond(
-        ((ip_nm.* != "Impl") || (get_all_some_types(arg_type).len() > usize(0))) => Option(TypeValue).None,
+        // A parameter typed by an opaque value type (the `Self` of a member
+        // called through it) names that type, and its argument is compared.
+        ((ip_nm.* != "Impl") || is_opaque_value_type(param_type) || (get_all_some_types(arg_type).len() > usize(0))) => Option(TypeValue).None,
         true => {
           (ip_miss : Option(TypeValue)) = Option(TypeValue).None;
           (ip_i : usize) = usize(0);
