@@ -275,12 +275,33 @@ _constant_place :: (
   try(check_place_type(lx, place, node));
   .Ok(place)
 });
+/// Whether the way to `part`, a node of type `ty`, goes through a reference
+/// that the constant holds: the node of a field or an element that is a
+/// reference has the type of what it refers to (`PAIR.0` with a `&str` in it is
+/// a `str`). What such a node names is not in the constant's object.
+_is_behind_a_reference :: (fn(lx : &Lower, part : &_ConstantPart, ty : &TypeValue, requires(part.into.len() == part.steps.len()), ensures(!behind || !part.steps.is_empty())) -> (behind : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < part.steps.len(), i = (i + usize(1)), {
+    held := match(
+      &part.into(i),
+      Rc(.Array(element, _, _)) => ref_depth(element),
+      _ => match(step_type(&lx.b.body, &part.into(i), Step.Field(i : part.steps(i))), .Ok(field) => ref_depth(&field), .Err(_) => usize(0))
+    );
+    next := (i + usize(1));
+    seen := if(next < part.into.len(), ref_depth(&part.into(next)), ref_depth(ty));
+    if(held > seen, {
+      return(true);
+    });
+  });
+  false
+});
 /// The address of the constant that `arg` lends at a slot over `pointee`: a
 /// constant has one object, whether the borrow is the slot's (`f(LIMIT)`) or
 /// written (`f(&LIMIT)`), and the borrow of a part is a loan of that object
 /// (`&P.b.n`), valid for the whole program. An untyped number takes the
-/// slot's type. `.None` for anything else (`_constant_part`), a function, and
-/// a type with drop glue. The C emitter asks the same
+/// slot's type. `.None` for anything else (`_constant_part`), a function, a
+/// type with drop glue, and what a reference in the constant refers to, whose
+/// address is that reference. The C emitter asks the same
 /// (`_lent_constant_address`, `src/codegen/exprs/other-fn-call.yo`).
 static_lend :: (
   fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(Operand), Stop)
@@ -303,6 +324,9 @@ static_lend :: (
   });
   if(part.steps.is_empty(), {
     return(.Ok(.Some(_constant_object(lx, &part.v, &value, pointee))));
+  });
+  if(_is_behind_a_reference(lx, &part, &ty), {
+    return(.Ok(.None));
   });
   place := try(_constant_place(lx, &part, arg));
   t := lx.temp(&t_reference(pointee, false), &ast_expr_token(arg));
