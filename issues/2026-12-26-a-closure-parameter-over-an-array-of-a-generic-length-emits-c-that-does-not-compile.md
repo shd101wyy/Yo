@@ -42,5 +42,5 @@ error with the closure's position.
 
 ## Test
 
-The reproducer, compiled and run. `tests/opaque-hidden-type-slot.test.yo` ("a function literal's parameter type at a slot that is
-not known yet") asks only for the type of such a call; it can call it once this is fixed.
+The reproducer, compiled and run. The same slot belongs in `tests/opaque-hidden-type-slot.test.yo` ("a function literal's
+parameter type at a slot that is not known yet") once this is fixed.

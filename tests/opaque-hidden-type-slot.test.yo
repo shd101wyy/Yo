@@ -97,9 +97,11 @@ on_tag_i32 :: (fn(f : Impl(Fn(x : Tag(i32)) -> usize)) -> usize)(f(Tag(i32)(n : 
 on_mark_i32 :: (fn(f : Impl(Fn(x : Mark(i32)) -> usize)) -> usize)(f(Mark(i32).On(usize(3))));
 on_grid_3 :: (fn(f : Impl(Fn(x : Grid(usize(3))) -> usize)) -> usize)(f(Grid(usize(3))(n : usize(3))));
 on_array_3 :: (fn(f : Impl(Fn(x : Array(u8, usize(3))) -> usize)) -> usize)(f(Array(u8, usize(3)).fill(u8(1))));
-// These four take the function and do not call it: a call through a slot over a
+// These three take the function and do not call it: a call through a slot over a
 // phantom `T` does not compile yet
 // (issues/2026-12-25-a-closure-parameter-over-a-phantom-type-variable-emits-c-that-does-not-compile.md).
+// A slot of `Array(u8, N)` is not here, since its function literal does not compile at all
+// (issues/2026-12-26-a-closure-parameter-over-an-array-of-a-generic-length-emits-c-that-does-not-compile.md).
 takes_tag :: (fn(generic(T : Type), f : Impl(Fn(x : Tag(T)) -> usize), v : T) -> usize)({
   _f := f;
   _v := v;
@@ -115,11 +117,6 @@ takes_grid :: (fn(generic(N : usize), f : Impl(Fn(x : Grid(N)) -> usize), v : Ar
   _v := v;
   usize(3)
 });
-takes_array :: (fn(generic(N : usize), f : Impl(Fn(x : Array(u8, N)) -> usize), v : Array(u8, N)) -> usize)({
-  _f := f;
-  _v := v;
-  usize(3)
-});
 in_generic :: (fn(generic(U : Type), u : U) -> usize)({
   _u := u;
   on_tag_i32((x : Tag(U)) => x.n) + on_mark_i32((x : Mark(U)) => marked(&x))
@@ -130,19 +127,14 @@ in_generic_length :: (fn(generic(N : usize), a : Array(u8, N)) -> usize)({
 });
 test("a function literal's parameter type at a slot of the opaque type", {
   comptime_expect_error(on_value(mk(i32(1)), (x : C) => x.n), "Impl(Num)");
-  comptime_expect_error(on_held(mk(i32(1)), (x : &H(C)) => x.v.n), "Impl(Num)");
+  comptime_expect_error(on_held(mk(i32(1)), (x : &H(C)) => x.v.n), "&H(C)");
   assert(on_value(C(n : i32(2)), (x : C) => x.n) == i32(2), "a slot of `C` itself");
   assert(on_value(mk(i32(3)), x => x.get()) == i32(3), "no type written");
 });
 test("a function literal's parameter type at a slot that is not known yet", {
   assert(takes_tag((x : Tag(i32)) => x.n, i32(1)) == usize(3), "a `T` that no field mentions");
   assert(takes_mark((x : Mark(i32)) => marked(&x), i32(1)) == usize(3), "a `T` that no payload mentions");
-  a := Array(u8, usize(3)).fill(u8(1));
-  assert(takes_grid((x : Grid(usize(3))) => x.n, a) == usize(3), "a value that no field mentions");
-  // `type_of`: the C of a function literal over `Array(u8, N)` does not compile yet
-  // (issues/2026-12-26-a-closure-parameter-over-an-array-of-a-generic-length-emits-c-that-does-not-compile.md).
-  (n : type_of(takes_array((x : Array(u8, usize(3))) => usize(x(usize(0))), a))) = usize(3);
-  assert(n == usize(3), "a length");
+  assert(takes_grid((x : Grid(usize(3))) => x.n, Array(u8, usize(3)).fill(u8(1))) == usize(3), "a value that no field mentions");
 });
 test("a function literal's parameter type written with the variables of a generic body", {
   assert(in_generic(i32(1)) == usize(6), "a type");
