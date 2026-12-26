@@ -41,5 +41,5 @@ The same omission leaves an element access on `index` where `xs` is a `&mut`: `y
 
 ## Fix
 
-`_require_writable_place`: the checks a `y := &mut place` makes, and the promotion of its element accesses to
-`index_mut`.
+`evaluate_yield` makes the checks that `y := &mut place` makes, and its element accesses become `index_mut`.
+Tests: `tests/origins/unsound/yield-mut-*.yo`.
