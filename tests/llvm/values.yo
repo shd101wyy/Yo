@@ -252,6 +252,24 @@ static_tiny :: (fn(n : i64) -> i64)(
   )
 );
 static_zeros :: (fn(n : i64) -> i64)(match(&_ZEROS, all => (all.*(usize(n & i64(1))) + n)));
+Inner :: struct(a : u8, n : i32, list : Array(i16, usize(3)));
+Outer :: struct(b : Inner, last : i64);
+Links :: struct(whole : &(i32, static), field : &(i32, static), raw : *i64, n : i16);
+_SEVEN :: i32(7);
+_NEST :: Outer(b : Inner(a : u8(1), n : i32(-20), list : [i16(3), i16(4), i16(5)]), last : i64(600));
+_LAST :: i64(600);
+_LINKS :: Links(whole : &_SEVEN, field : &_NEST.b.n, raw : unsafe(addr_of(_LAST)), n : i16(8));
+static_links :: (fn(n : i64) -> i64)(
+  match(
+    &_LINKS,
+    l => {
+      sum := (i64(l.whole.*) + i64(l.field.*) + (unsafe(l.raw.*) + i64(l.n)));
+      same := (unsafe(addr_of(_LAST)) == l.raw);
+      (sum * n) + if(same, i64(100000), i64(0))
+    }
+  )
+);
+static_part :: (fn(n : i64) -> i64)(match(&_NEST.b.list, all => (i64(all.*(usize(n & i64(1)))) + i64(_NEST.b.n))));
 /// What a case is called, and the function.
 Case :: struct(name : &(str, static), run : (fn(n : i64) -> i64));
 derive(Case, Copy, Clone);
@@ -285,7 +303,9 @@ cases :: (fn() -> ArrayList(Case))(
       Case(name : "static_shape", run : static_shape),
       Case(name : "static_option", run : static_option),
       Case(name : "static_tiny", run : static_tiny),
-      Case(name : "static_zeros", run : static_zeros)
+      Case(name : "static_zeros", run : static_zeros),
+      Case(name : "static_links", run : static_links),
+      Case(name : "static_part", run : static_part)
     ]
   )
 );
