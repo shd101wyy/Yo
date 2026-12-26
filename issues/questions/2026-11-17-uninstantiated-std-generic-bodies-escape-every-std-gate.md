@@ -21,3 +21,19 @@ Do the probe check mode, and land a hand-written probe test now as its seed.
 1. **Now.** Add the probe test file for the integer batteries, the refine and numeric gates and the collection methods. These are the families this incident hit. Add it to Tier 1's selection whenever a change touches std's reading or typing rules.
 2. **Next.** Add `yo check --probe-generics`, run it in the `check ./std` CI step, and retire the hand list once it covers the same functions.
 3. The contract model stays the long-term answer in its own question. The probe mode remains useful under it for comptime-reflective generics, which the contract model exempts.
+
+## Seen again 2026-12-26: a package's own generics, and `yo fix`
+
+With the v0.2.94 compiler, `yo check` accepts both of these files:
+
+```yo ignore
+bump :: (fn(generic(F : Type), x : F, p : *(i32)) -> i32)(p.*);
+```
+
+```yo ignore
+bump :: (fn(generic(F : Type), x : F) -> i32)("no");
+```
+
+The first is E1001 once something calls it, and so is the same function without `generic(...)`. A method of a generic `impl` behaves the same.
+
+`yo fix --unsafe-wraps` has the same blind spot, because it wraps what the check reports. In markdown-it-yo, `yo fix ./src --unsafe-wraps` left seven raw reads in the generic `Ruler`, whose methods only the tests call. `yo check ./src` passed, and the tests did not compile. `yo fix . --unsafe-wraps`, which reads the tests too, wrapped them all.

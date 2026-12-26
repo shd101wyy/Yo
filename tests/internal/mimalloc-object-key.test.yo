@@ -1,0 +1,45 @@
+//! The bundled mimalloc's object is shared by every program through
+//! `<cache>/objects/<key>.o` (`src/cli.yo`, `_mimalloc_object`). These rows pin
+//! what the key holds: anything that changes the object gives another name, and
+//! what only the linker reads does not reach the key at all. The hit and the
+//! misses of a real build are the CLI case `mimalloc-object-cache`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ _is_link_only_flag, _mimalloc_object_key } :: import("../../src/cli.yo");
+_flags :: (fn(a : &(str, static), b : &(str, static)) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(String.from(a));
+  out.push(String.from(b));
+  out
+});
+_key :: (fn(cc : &(str, static), flags : &ArrayList(String), cwd : &(str, static), text : &(str, static)) -> String)(
+  _mimalloc_object_key(String.from(cc), flags, String.from(cwd), String.from(text).to_bytes())
+);
+test("the key of a mimalloc object names every input", {
+  flags := _flags("-O2", "--target=x86_64-unknown-linux-gnu");
+  base := _key("clang\nclang version 21.1.7", &flags, "/a", "int x;");
+  assert(base == _key("clang\nclang version 21.1.7", &flags, "/a", "int x;"), "the same inputs give the same key");
+  assert(base != _key("gcc\ngcc 14.3.0", &flags, "/a", "int x;"), "another compiler");
+  assert(base != _key("clang\nclang version 22.1.8", &flags, "/a", "int x;"), "another compiler version");
+  assert(base != _key("clang\nclang version 21.1.7", &flags, "/a", "int y;"), "another source text");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O0", "--target=x86_64-unknown-linux-gnu"), "/a", "int x;"), "another optimization level");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O2", "--target=aarch64-unknown-linux-gnu"), "/a", "int x;"), "another target");
+  assert(base != _key("clang\nclang version 21.1.7", _flags("-O2", "-fsanitize=address"), "/a", "int x;"), "a sanitizer");
+  assert(base == _key("clang\nclang version 21.1.7", &flags, "/b", "int x;"), "another directory, with no debug information");
+});
+test("a debug object records the directory it was compiled in", {
+  flags := _flags("-O0", "-g");
+  assert(_key("clang", &flags, "/a", "int x;") != _key("clang", &flags, "/b", "int x;"), "another directory");
+});
+test("flags that only the linker reads stay out of the object's compile", {
+  assert(_is_link_only_flag(String.from("-L/usr/lib")), "-L");
+  assert(_is_link_only_flag(String.from("-lssl")), "-l");
+  assert(_is_link_only_flag(String.from("-s")), "-s");
+  assert(_is_link_only_flag(String.from("-shared")), "-shared");
+  assert(_is_link_only_flag(String.from("-Wl,-rpath,/x")), "-Wl,");
+  assert(!_is_link_only_flag(String.from("-static")), "-static decides clang's position independence");
+  assert(!_is_link_only_flag(String.from("-std=c11")), "-std");
+  assert(!_is_link_only_flag(String.from("-fsanitize=address")), "-fsanitize");
+  assert(!_is_link_only_flag(String.from("cc")), "zig's subcommand");
+});
