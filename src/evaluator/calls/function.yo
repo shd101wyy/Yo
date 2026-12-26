@@ -564,12 +564,36 @@ _trait_args_named_in :: (fn(tids : &ArrayList(String), env : &Environment, ensur
   });
   all
 });
+/// The type `sig` of a trait's member with `receiver`, a type parameter, in the
+/// receiver's slot: `Self` there has the parameter's bounds. `next : (fn(self :
+/// &mut Self) -> Option(A))`, called on an `I <: Iterator(Item := A)`, then says
+/// what the `A` is of (`associated_origins`, `loans/relate.yo`).
+_received_as_bounded :: (fn(sig : &TypeValue, receiver : &Option(TypeValue), ensures(!is_function_type(sig) || is_function_type(&r))) -> (r : TypeValue))({
+  bounds := match(receiver, .Some(Rc(.SomeT({ bounds : b }))) => Rc.clone(b), _ => return(Rc.clone(sig.*)));
+  match(
+    sig,
+    Rc(.Func(forall_types, param_types, implicit_types, where_types, result, meta, variadic_types)) => {
+      mut(params) := param_types.*.*.items.clone();
+      slot := match(params.get(usize(0)), .Some(p) => Rc.clone(p), .None => return(Rc.clone(sig.*)));
+      own := match(
+        &t_slot_pointee(&slot),
+        Rc(.SomeT(id, name, level, parent, _, kind, concrete)) => if(name.* == "Self", Rc.new(TypeValueNode.SomeT(id.clone(), name.clone(), level.*, Rc.clone(parent), bounds, kind.clone(), concrete.clone())), return(Rc.clone(sig.*))),
+        _ => return(Rc.clone(sig.*))
+      );
+      params(usize(0)) = t_slot_with_pointee(&slot, &own);
+      Rc.new(
+        TypeValueNode.Func(Rc.clone(forall_types), shared_list(params), Rc.clone(implicit_types), Rc.clone(where_types), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic_types))
+      )
+    },
+    _ => Rc.clone(sig.*)
+  )
+});
 /// Record the traits of `hits` at `site`.
 _record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry), env : &Environment) -> unit)({
   tids := _traits_of_hits(hits);
   if(tids.len() > usize(0), {
     of_site := site.clone();
-    sig := if(hits.len() == usize(1), hits.get(usize(0)).map(h => Rc.clone(h.ty)), Option(TypeValue).None);
+    sig := if(hits.len() == usize(1), hits.get(usize(0)).map(h => _received_as_bounded(&h.ty, &h.self_type)), Option(TypeValue).None);
     note_bound_member_sig(of_site, sig);
   });
   if(tids.len() > usize(0), {

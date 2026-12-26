@@ -217,8 +217,8 @@ walks two types of one shape and emits a flow per covariant pair and an equality
 capture record to the opaque slot it fills sends every capture position into the one position, by a flow or, for
 an invariant capture position, an equality (§5.6). Invariant (O3 step 3): under a `&mut` pointee, under an
 `UnsafeCell` payload (so every std cell), in a function type's parameter position, and a constructor's origin
-parameter whose fields place it so. A type's reference to itself carries no arguments, so until `recur` with other
-origin arguments is refused, each origin there may be any of the constructor's (added 2026-12-24). Two types of
+parameter whose fields place it so. A type's reference to itself carries no arguments, and it is the type over its
+own origins, each at its place: `recur` with any other is E0958 (2026-12-26). Two types of
 different shapes that no named rule relates **abort the builder**: the evaluator typed a node
 wrongly, and an empty relation would hide it.
 

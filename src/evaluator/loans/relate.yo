@@ -930,6 +930,8 @@ derive(_Slot, Clone);
 /// is read for itself.
 _Frame :: struct(
   of_instance : bool,
+  /// The instance's own key; empty when a type is read for itself.
+  key : String,
   args : ArrayList(Rc(_Node)),
   /// Where each argument's positions start, and at the end their number.
   starts : ArrayList(usize),
@@ -941,7 +943,7 @@ _Frame :: struct(
   unrecorded : bool
 );
 _no_frame :: (fn(ensures(!f.of_instance)) -> (f : _Frame))(
-  _Frame(of_instance : false, args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
+  _Frame(of_instance : false, key : String.new(), args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
 );
 _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => (f.starts.len() == (f.args.len() + usize(1))), .Err(_) => true))) -> (r : Result(_Frame, ShapeError)))({
   starts := ArrayList(usize).new();
@@ -958,7 +960,7 @@ _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => 
   starts.push(slots.len());
   made := match(&n.*.*.ty, Rc(.Struct({ constructor_func_id })) => !constructor_func_id.is_empty(), _ => false);
   params := match(&w.origin_params, .Some(f) => f(&n.*.*.ty), .None => ArrayList(String).new());
-  .Ok(_Frame(of_instance : true, args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
+  .Ok(_Frame(of_instance : true, key : n.*.*.key.clone(), args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
 });
 /// `k` in a key, whose order as text is the order of the numbers.
 _ordinal :: (fn(k : usize, ensures(!text.is_empty())) -> (text : String))(
@@ -1057,7 +1059,10 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
     });
     match(w.instances(at).fixed, .Some(placed) => out.push(_last_slot(n, &t_origin_static(), placed, &n.*.*.ty, String.from("static"))), .None => ());
   });
-  if(frame.of_instance, _match_arguments(frame, n, &mut out));
+  if(frame.of_instance, {
+    _match_arguments(frame, n, &mut out);
+    if(_is_own_shell(frame, n), _match_itself(frame, &mut out));
+  });
   match(
     &n.*.*.variable,
     .Some(is_) => {
@@ -1107,6 +1112,27 @@ _match_arguments :: (fn(f : &_Frame, n : &Rc(_Node), slots : &mut ArrayList(_Slo
         });
       });
       first = false;
+    });
+  });
+});
+/// `n` is the frame's own type where one of its fields holds it (`recur(p, q)` in
+/// `Nd(p, q)`): a copy made while the type was being defined, with no arguments
+/// of its own (`_arguments_of`).
+_is_own_shell :: (fn(f : &_Frame, n : &Rc(_Node), ensures(!r || (n.*.*.head == _Head.Nominal))) -> (r : bool))(
+  (n.*.*.head == _Head.Nominal) && (n.*.*.key == f.key) && !n.*.*.within.stale && match(n.*.*.children.get(usize(0)), .Some(c) => c.*.*.within.stale, .None => false)
+);
+/// A type holds itself over its own arguments, each at its place (E0958 refuses
+/// any other origin there), so each position of an argument is the frame's own.
+_match_itself :: (fn(f : &_Frame, slots : &mut ArrayList(_Slot), ensures(slots.len() == old(slots.len()))) -> unit)({
+  (j : usize) = usize(0);
+  (o : usize) = usize(0);
+  while((o < slots.len()) && (j < f.slots.len()), o = (o + usize(1)), {
+    if(!slots(o).behind_pointer, {
+      slots(o).from.clear();
+      slots(o).from.push(j);
+      slots(o).outer.clear();
+      slots(o).outer.push(j);
+      j = (j + usize(1));
     });
   });
 });
