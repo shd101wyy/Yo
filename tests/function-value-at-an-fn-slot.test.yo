@@ -1,0 +1,109 @@
+//! A function value or a closure fills an `Impl(Fn(...))` or a
+//! `Dyn(Fn(...))` slot only when its signature is the slot's: the slot is
+//! called with the slot's parameters, and its result is read at the slot's
+//! type (issues/fixed/2026-12-25-a-function-value-of-another-signature-fills-an-impl-fn-or-dyn-fn-slot.md).
+{ assert } :: import("std/assert");
+Meters :: struct(v : i32);
+Feet :: struct(v : i32);
+low :: (fn(x : u8) -> i32)(i32(x));
+flag :: (fn(x : bool) -> i32)(if(x, i32(1), i32(0)));
+narrow :: (fn(x : i32) -> u8)(u8(1));
+whole :: (fn(x : i32) -> i32)(x + i32(1));
+on_feet :: (fn(m : &Feet) -> i32)(m.v);
+on_meters :: (fn(m : &Meters) -> i32)(m.v);
+grow :: (fn(m : &mut Meters) -> i32)({
+  m.v = (m.v + i32(1));
+  m.v
+});
+ap :: (fn(f : Impl(Fn(x : i32) -> i32)) -> i32)(f(i32(300)));
+ap_plain :: (fn(f : (fn(x : i32) -> i32)) -> i32)(f(i32(300)));
+ap_once :: (fn(f : Impl(FnOnce(x : i32) -> i32)) -> i32)(f(i32(300)));
+ap_mut :: (fn(f : &mut Impl(FnMut(x : i32) -> i32)) -> i32)(f.*(i32(300)));
+ap_ref :: (fn(f : Impl(Fn(m : &Meters) -> i32)) -> i32)({
+  m := Meters(v : i32(3));
+  f(&m)
+});
+ap_ref_mut :: (fn(f : Impl(Fn(m : &mut Meters) -> i32)) -> i32)({
+  (mut(m) : Meters) = Meters(v : i32(3));
+  f(&mut m)
+});
+// The slot's parameter is a type variable solved by another argument.
+ap_of :: (fn(generic(A : Type), x : A, f : Impl(Fn(x : A) -> i32)) -> i32)(f(x));
+Host :: struct(k : i32);
+impl(Host, ap : (fn(self : &Self, f : Impl(Fn(x : i32) -> i32)) -> i32)(f(self.k)));
+comptime_expect_error(ap(low), "Incompatible types");
+comptime_expect_error(ap(flag), "Incompatible types");
+comptime_expect_error(ap(narrow), "Incompatible types");
+comptime_expect_error(ap_once(low), "Incompatible types");
+comptime_expect_error(ap_ref(on_feet), "Incompatible types");
+comptime_expect_error({
+  h := Host(k : i32(300));
+  h.ap(low);
+}, "Incompatible types");
+comptime_expect_error(ap_of(i32(300), low), "Incompatible types");
+// The parameter type a closure literal writes is the slot's.
+comptime_expect_error(ap((x : u8) => i32(x)), "Incompatible types");
+comptime_expect_error(ap_ref((m : &Feet) => m.v), "Incompatible types");
+comptime_expect_error(ap_ref((m : Meters) => m.v), "Incompatible types");
+comptime_expect_error(ap_ref((m : &mut Meters) => m.v), "Incompatible types");
+comptime_expect_error({
+  h := Host(k : i32(300));
+  h.ap((x : u8) => i32(x));
+}, "Incompatible types");
+comptime_expect_error(ap_of(i32(300), (x : u8) => i32(x)), "Incompatible types");
+comptime_expect_error(ap_plain((x : u8) -> i32(x)), "Incompatible types");
+comptime_expect_error({
+  (k : Impl(Fn(x : i32) -> i32)) = ((x : u8) => i32(x));
+  k(i32(300));
+}, "Incompatible types");
+comptime_expect_error(Option(i32).Some(i32(300)).map((x : u8) => i32(x)), "Incompatible types");
+// An impl member's slot is the trait's declaration of it.
+Speak :: trait(speak : (fn(self : &Self) -> i32));
+comptime_expect_error(impl(Feet, Speak(speak : ((self : Self) -> self.v))), "Incompatible types");
+comptime_expect_error(impl(Host, Speak(speak : ((self : &Meters) -> self.v))), "Incompatible types");
+impl(Meters, Speak(speak : ((self : &Self) -> self.v)));
+// A `Dyn` of a closure: the vtable entry is called at the slot's signature.
+comptime_expect_error({
+  (k : Impl(Fn(x : f64) -> i64)) = (x => i64(1));
+  (d : &Dyn(Fn(x : i64) -> i64)) = dyn(&k);
+  d.*(i64(7));
+}, "Incompatible types");
+comptime_expect_error({
+  (k : Impl(Fn(m : &Feet) -> i32)) = (m => m.v);
+  (d : &Dyn(Fn(m : &Meters) -> i32)) = dyn(&k);
+  m := Meters(v : i32(3));
+  d.*(&m);
+}, "Incompatible types");
+test("a function of the slot's signature fills it", {
+  assert(ap(whole) == i32(301), "a named function");
+  assert(ap_once(whole) == i32(301), "a named function, called once");
+  assert(ap_ref(on_meters) == i32(3), "a named function of a reference");
+  assert(ap_ref_mut(grow) == i32(4), "a named function of a `&mut`");
+  assert(Host(k : i32(1)).ap(whole) == i32(2), "a method's slot");
+  assert(ap_of(u8(9), low) == i32(9), "a slot over a type variable");
+});
+test("a closure literal writes the slot's parameter type or none", {
+  assert(ap((x : i32) => x) == i32(300), "written");
+  assert(ap(x => x) == i32(300), "left out");
+  assert(ap_plain((x : i32) -> x) == i32(300), "a function literal");
+  assert(ap_once((x : i32) => x) == i32(300), "called once");
+  n := i32(1);
+  assert(ap({ n }(x : i32) => (x + n)) == i32(301), "with a capture");
+  assert(ap_ref((m : &Meters) => m.v) == i32(3), "a reference");
+  assert(
+    ap_ref_mut((m : &mut Meters) => {
+      m.v = (m.v + i32(2));
+      m.v
+    }) == i32(5),
+    "a `&mut`"
+  );
+  assert(ap_of(u8(9), (x : u8) => i32(x)) == i32(9), "a type variable");
+  assert(Meters(v : i32(6)).speak() == i32(6), "an impl member");
+  m := Meters(v : i32(8));
+  assert(ap_of(&m, (x : &Meters) => x.v) == i32(8), "a type variable that is a reference");
+});
+test("a `Dyn` of a closure of the slot's signature", {
+  (k : Impl(Fn(x : i64) -> i64)) = (x => (x + i64(1)));
+  (d : &Dyn(Fn(x : i64) -> i64)) = dyn(&k);
+  assert(d.*(i64(7)) == i64(8), "called through the vtable");
+});

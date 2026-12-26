@@ -322,7 +322,7 @@ There are three kinds of type:
   `String`, a collection or a `Box` of `Send` values is `Send`, because the move hands over the only owner. `Sync` means
   shared references to it may be read from several threads: a uniquely owned buffer is `Sync` when its elements are,
   so `Arc(String)` is legal read-only sharing. There is no isolation walk. Raw pointers are neither `Send` nor `Sync`
-  unless a type opts in under `pragma(Pragma.AllowUnsafe)`.
+  unless a type opts in with `unsafe(impl(T, Send()))`.
 - **Async is single-threaded per thread.** A started task never migrates, so a task's captures need no `Send` unless it
   is spawned onto another thread.
 - **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`; a
@@ -382,17 +382,16 @@ There are three kinds of type:
 
 ## 9. Unsafe files and the compiler side
 
-- **`pragma(Pragma.AllowUnsafe)` gates raw memory** (decision 6, MEMORY_SAFETY). The heap cell primitive, raw pointer
-  reads and writes, and `unsafe(...)` blocks are usable only in a file that declares the pragma. Safe code cannot name
-  the cell.
+- **`unsafe(...)` gates raw memory** (decision 6, MEMORY_SAFETY). The heap cell primitive and raw pointer
+  reads and writes are usable only inside `unsafe(...)`. Safe code cannot name the cell.
 - **`__yo_` is the compiler's namespace** (VERDICTS-72). A name that starts with `__yo_` may not be bound by source text
   outside the std tree (`extern` and `c_include` members, `::`, `:=`, parameters, pattern bindings, import renames):
-  E0407. `pragma(Pragma.AllowUnsafe)` does not unlock it. Calling a builtin by name is unaffected.
+  E0407. Calling a builtin by name is unaffected.
 - **What the compiler knows about ownership** is three things: a move, a destructor call where an owner's life ends, and
   how to derive drop glue from a type's fields. It inserts no reference-count operation anywhere: `Rc`/`Arc` count in
   their `Clone` and `Drop` impls, which are ordinary prelude code over the cell's runtime externs (VERDICTS-70).
-- **The compiler's drop is `__yo_drop`**, accepted only in code the compiler synthesizes. It is rejected in an
-  `AllowUnsafe` file, in the prelude, in a user macro and in a derive rule's code string; the help names `drop(x)` and
+- **The compiler's drop is `__yo_drop`**, accepted only in code the compiler synthesizes. It is rejected in
+  every source file, the prelude included; the help names `drop(x)` and
   `unsafe(drop_in_place(p))`. `drop_in_place` runs on the intrinsic `__yo_drop_in_place`, and a type's drop glue is
   the emitted C method `__yo_drop_glue`. (A derive rule's code string still launders the unsafe, private-member and
   `__yo_` binder gates: `issues/fixed/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md`.)
@@ -442,7 +441,7 @@ There are three kinds of type:
 | 3 | explicit copies are `Clone` | §1 |
 | 4 | superseded by 46 | — |
 | 5 | `Arc` reads are a borrowed place; sharing needs `Sync` | §5 |
-| 6 | the heap cell is usable only in `AllowUnsafe` files | §9 |
+| 6 | the heap cell is usable only inside `unsafe(...)` | §9 |
 | 7 | `Dyn(Trait)` ownership is its pointer's (as amended by 49) | §6 |
 | 8 | `Send` is a move, `Sync` is sharing | §7 |
 | 9 | superseded: `std/imm` was deleted | — |

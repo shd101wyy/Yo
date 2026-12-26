@@ -134,7 +134,7 @@ _DYNS :: "Shape :: trait(\n  area : (fn(self : &Self, scale : i32) -> i32),\n  g
 /// A read and the two borrows through `Index` and `IndexMut`, on a list.
 _INDEX :: "{ ArrayList } :: import(\"std/collections/array-list\");\nread_at :: (fn(xs : &ArrayList(i32), i : usize) -> i32)({\n  xs(i)\n});\nlend_at :: (fn(xs : &ArrayList(i32), i : usize) -> &i32)({\n  &xs(i)\n});\nlend_mut_at :: (fn(xs : &mut ArrayList(i32), i : usize) -> &mut i32)({\n  &mut xs(i)\n});\n";
 /// A wrapper of a builtin operator, an array's element, a cast by another name, `!`, `~` and `-` on a primitive and `!` on a user type.
-_WRAPPERS :: "pragma(Pragma.AllowUnsafe);\nplus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
+_WRAPPERS :: "plus :: (fn(a : i32, b : i32) -> i32)({\n  a + b\n});\nless :: (fn(a : &i32, b : i32) -> bool)({\n  a.* < b\n});\nelement :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)({\n  xs(i)\n});\nthrough_cast :: (fn(p : *u8) -> *i32)({\n  unsafe(unsafe.cast(&p, *i32))\n});\nnegate :: (fn(b : bool) -> bool)({\n  !b\n});\ndiffers :: (fn(a : i32, b : i32) -> bool)({\n  !(a == b)\n});\nFlip :: struct(b : bool);\nimpl(Flip, LogicalNot((!) : (self -> self.b)));\nflipped :: (fn(f : Flip) -> bool)({\n  !f\n});\ninverse :: (fn(n : u32) -> u32)({\n  ~n\n});\nminus :: (fn(n : i32) -> i32)({\n  -n\n});\n";
 /// A compile-time string, a `::` constant and a number at `&T` slots.
 _CONSTANTS :: "LIMIT :: i32(7);\npeek :: (fn(n : &i32) -> i32)({\n  n.*\n});\nsize :: (fn(s : &str) -> usize)({\n  usize(1)\n});\ntext :: (fn() -> usize)({\n  size(\"abc\")\n});\nnamed :: (fn() -> i32)({\n  peek(LIMIT)\n});\nborrowed :: (fn() -> i32)({\n  peek(&LIMIT)\n});\nliteral :: (fn() -> i32)({\n  peek(3)\n});\nmeasured :: (fn(generic(T : ?Sized), v : &T) -> usize)({\n  usize(1)\n});\nliteral_at_binder :: (fn() -> usize)({\n  measured(\"abc\")\n});\nreference_at_binder :: (fn(s : &str) -> usize)({\n  measured(s)\n});\nPAIR :: (\"de\", i32(1));\npart :: (fn() -> usize)({\n  size(PAIR.0)\n});\n";
 /// A generic callee names its type arguments, a static method, a method of a std generic with a default.
@@ -143,6 +143,7 @@ _INSTANCES :: "same :: (fn(generic(T : Type), x : T, n : i32) -> i32)({\n  n\n})
 _EXTERNS :: "pragma(Pragma.AllowUnsafe);\nC :: c_include(\"<stdlib.h>\", abs : (fn(n : i32) -> i32));\nextern(\"c\", toupper : (fn(n : i32) -> i32));\nthrough_header :: (fn(n : i32) -> i32)(unsafe(C.abs(n)));\nthrough_symbol :: (fn(n : i32) -> i32)(unsafe(toupper(n)));\nheld :: (fn(n : i32) -> i32)({\n  mut(f) := toupper;\n  f = C.abs;\n  unsafe(f(n))\n});\nKey :: struct(code : i32);\nimpl(Key, upper : toupper);\nthrough_member :: (fn(n : i32) -> i32)(unsafe(Key.upper(n)));\nHook :: struct(run : (fn(n : i32) -> i32));\nthrough_field :: (fn(h : &Hook, n : i32) -> i32)((h.run)(n));\n";
 /// A trait's default that a member of the impl calls, so that it is registered while the impl is evaluated.
 _DEFAULTS :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nForced :: struct(v : i32);\nimpl(Forced, Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v, i32(0)))));\nuse_forced :: (fn(f : &Forced) -> bool)(f.has());\n";
+_UNBOUND :: "Look :: trait((has : (fn(self : &Self) -> bool)) ?= (self -> true), at : (fn(self : &Self) -> i32));\nSingle :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));\nimpl(generic(p : Origin), Single(p), Look(at : (fn(self : &Self) -> i32)(if(self.has(), self.v.*, i32(0)))));\nWide :: struct(b : u64);\nimpl(Wide, type_size : (fn(self : &Self, (comptime(T) : Type) ?= Self) -> usize)({\n  self;\n  size_of(T)\n}));\nuse_type_size :: (fn(w : &Wide) -> usize)(w.type_size());\n";
 /// `next` on a value that hides its type: a list's own iterator, whose impl has an origin binder, and a generator.
 _HIDDEN_RECEIVER :: "{ ArrayList } :: import(\"std/collections/array-list\");\neach :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(xs.iter());\nof_list :: (fn(xs : &ArrayList(i32)) -> bool)({\n  mut(it) := each(xs);\n  it.next().is_some()\n});\nmade :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := &i32)))(gen({ xs }() => {\n  yield(&xs(usize(0)));\n}));\nof_generator :: (fn(xs : &ArrayList(i32)) -> bool)({\n  mut(it) := made(xs);\n  it.next().is_some()\n});\n";
 /// A trait's method: called on a concrete type, through a bound, through a bound that names an associated type, and on a local of the type the bound's variable has.
@@ -285,6 +286,16 @@ test("yir build, calls: a trait's default that a sibling member forced first, wh
   assert(run.ok, "the program has a diagnostic");
   assert(clean, "a body was refused");
   assert(run.callees.contains("use_forced calls has : fn(self : &Self) -> bool, Self := Forced;"), "a default registered from inside its impl is not read as `Look.has`");
+});
+test("yir build, calls: a binder that no argument and no capture says is read off the instance or the parameter's default", {
+  run := _lower("unbound", _UNBOUND, YirMode.All, io);
+  clean := _no_fault(&run);
+  println(&run.callees);
+  assert(run.ok, "the program has a diagnostic");
+  assert(clean, "a body was refused");
+  // The impl is generic over an origin alone, so the default captures no `Self`.
+  assert(run.callees.contains(" calls has : fn(self : &Self) -> bool, Self := Single("), "a default called from inside its impl has no `Self`");
+  assert(run.callees.contains("use_type_size calls type_size : ") && run.callees.contains("T := Wide;"), "a type parameter left to its default has no type");
 });
 test("yir build, calls: a C function says where its code is, the headers that declare it or a linker's symbol", {
   run := _lower("externs", _EXTERNS, YirMode.All, io);

@@ -10,7 +10,6 @@
 //! Also in this file:
 //!   * `generate_deferred_drop_expressions` — generates __yo_drop calls for RC vars
 //!   * `validate_function_return_type` — checks return type SomeTs are resolvable
-pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -136,6 +135,7 @@ pragma(Pragma.AllowUnsafe);
   fn_constrained_param_requires_callable,
   fn_argument_not_callable_message,
   function_value_slot_mismatch,
+  is_slot_typed_literal,
   raise_function_value_origin_mismatch,
   impl_param_unmet_trait,
   impl_argument_unmet_trait_message,
@@ -160,6 +160,7 @@ pragma(Pragma.AllowUnsafe);
   shared_values,
   value_cell_new
 } :: import("../../value.yo");
+{ constant_identity_text } :: import("../../constant-object.yo");
 {
   EvalContext,
   FuncCallResult,
@@ -227,7 +228,7 @@ pragma(Pragma.AllowUnsafe);
   are_types_compatible_exact
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
-{ register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
+{ note_open_instance, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
 {
   evaluate_function_parameter_type_again,
@@ -257,7 +258,7 @@ pragma(Pragma.AllowUnsafe);
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, with_notes_at, YoError, note_diagnostic_of_token, primary_diagnostic_code } :: import("../../error.yo");
 { is_std_module_path, unsafe_region_admits } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, Diagnostic, Span } :: import("../../diagnostics.yo");
+{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_CANNOT_INFER, E_SPECIALIZATION_DEPTH, E_COMPTIME_REQUIRES_FALSE, E_ARGUMENT_COUNT_MISMATCH, E_TYPE_MISMATCH, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   get_closure_body_type,
@@ -2030,7 +2031,7 @@ check_argument_for_parameter :: (
   // `fn(s : String)` passed for an `imm(s)` slot would drop what its caller
   // only lent (issues/fixed/a-function-argument-is-not-checked-against-a-function-typed-parameter.md).
   match(
-    function_value_slot_mismatch(resolved_pt, &lowered),
+    function_value_slot_mismatch(resolved_pt, &lowered, is_slot_typed_literal(&_unlabeled_argument(arg_expr))),
     .Some(fv_note) => try(_arg_rule_throw_types(arg_tok, `Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(&lowered)}${fv_note}`, resolved_pt, &lowered, ctx)),
     .None => ()
   );
@@ -2845,7 +2846,8 @@ sanitize_for_sig :: (fn(s : &String) -> String)({
 ///
 /// For type values, returns the type string.
 /// For function values, returns `fn_<func_id>`.
-/// For other values, falls back to value_to_string.
+/// For other values, falls back to value_to_string, with the constants a
+/// pointer or a reference in the value names.
 ///
 value_to_signature_string :: (fn(value : &EvalValue) -> String)(
   match(
@@ -2864,7 +2866,7 @@ value_to_signature_string :: (fn(value : &EvalValue) -> String)(
     // issues/fixed/yo-self-specialization-signature-type-identity.md.)
     Rc(.TypeVal(t)) => _type_signature_string(&t.*),
     Rc(.FuncVal(__fvd2, _)) => `fn_${__fvd2.*.*.func_id}`,
-    _ => value_to_string(value)
+    _ => `${value_to_string(value)}${constant_identity_text(value)}`
   )
 );
 /// A type's specialization signature, `<type_to_string>_id_<type_key>`. Both
@@ -3873,6 +3875,12 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
     .None => Option(TypeValue).None
   )
 );
+/// Whether the specialization `specialized_func_id` is being minted: its body
+/// is under evaluation somewhere up the specializing stack, so nothing of the
+/// body has a type yet.
+specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &String, ensures(ctx.currently_specializing_function_stack.is_some() || !pending)) -> (pending : bool))(
+  match(&ctx.currently_specializing_function_stack, .Some(stk) => stk.iter().any({ specialized_func_id : &specialized_func_id.* }(si) => (si.specialized_func_id == specialized_func_id.*)), .None => false)
+);
 /// A reference VALUE passed to a borrow slot whose declared pointee names no
 /// binder and is not itself a reference (`name : &str` given a `&str` or a
 /// string literal) is the reference itself, not a place lent to the slot:
@@ -3921,6 +3929,30 @@ _in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_ty
       Option(TypeValue).Some(Rc.new(TypeValueNode.Func(no_types(), shared_list(ip_slots), Rc.clone(ip_it), Rc.clone(ip_wt), t_slot_with_pointee(&ip_res.*, ret), Rc.new(ip_m), no_types())))
     }, Option(TypeValue).None),
     _ => Option(TypeValue).None
+  )
+);
+/// `fn_ty` without the parameters `is_comptime` marks, which are no parameters
+/// of the C function: a call passes the others, and reads the slot of each by
+/// its place among them
+/// (issues/fixed/2026-12-26-a-recursion-past-a-comptime-parameter-lends-its-arguments-at-the-wrong-slots.md).
+_runtime_signature :: (fn(fn_ty : &TypeValue, is_comptime : &ArrayList(bool), ensures(is_function_type(&r) == is_function_type(fn_ty))) -> (r : TypeValue))(
+  match(
+    fn_ty,
+    Rc(.Func(rs_forall, rs_params, rs_implicit, rs_where, rs_result, rs_meta, rs_variadic)) => {
+      slots := ArrayList(TypeValue).new();
+      labels := ArrayList(String).new();
+      (mut(i) : usize) = usize(0);
+      while(i < rs_params.len(), i = (i + usize(1)), {
+        if(!match(is_comptime.get(i).copied(), .Some(flag) => flag, .None => false), {
+          match(rs_params.get(i), .Some(slot) => slots.push(slot), .None => ());
+          match(rs_meta.*.*.param_labels.get_cloned(i), .Some(label) => labels.push(label), .None => ());
+        });
+      });
+      mut(meta) := rs_meta.*.*.clone();
+      meta.param_labels = shared_list(labels);
+      Rc.new(TypeValueNode.Func(Rc.clone(rs_forall), shared_list(slots), Rc.clone(rs_implicit), Rc.clone(rs_where), Rc.clone(rs_result), Rc.new(meta), Rc.clone(rs_variadic)))
+    },
+    _ => Rc.clone(fn_ty)
   )
 );
 /// Per parameter, whether the specialization's body reads a `&T` one through a
@@ -3982,23 +4014,25 @@ _build_forward_ref_funcval :: (
     func_val,
     .Some(fv) => match(
       fv,
-      Rc(.FuncVal(__fvm1, _)) => Rc.new(
-        EvalValueNode.FuncVal(
-          Rc.new(
-            FuncValData(
-              forall_names : __fvm1.*.*.forall_names.clone(),
-              params : __fvm1.*.*.params.clone(),
-              param_type_names : __fvm1.*.*.param_type_names.clone(),
-              evidence_params : __fvm1.*.*.evidence_params.clone(),
-              body : make_err_expr(),
-              cap_names : ArrayList(String).new(),
-              cap_tys : ArrayList(TypeValue).new(),
-              func_id : specialized_func_id.clone()
-            )
-          ),
-          no_values()
+      Rc(.FuncVal(__fvm1, _)) => {
+        Rc.new(
+          EvalValueNode.FuncVal(
+            Rc.new(
+              FuncValData(
+                forall_names : __fvm1.*.*.forall_names.clone(),
+                params : __fvm1.*.*.params.clone(),
+                param_type_names : __fvm1.*.*.param_type_names.clone(),
+                evidence_params : __fvm1.*.*.evidence_params.clone(),
+                body : make_err_expr(),
+                cap_names : ArrayList(String).new(),
+                cap_tys : ArrayList(TypeValue).new(),
+                func_id : specialized_func_id.clone()
+              )
+            ),
+            no_values()
+          )
         )
-      ),
+      },
       _ => Rc.new(EvalValueNode.UnitVal)
     ),
     .None => Rc.new(EvalValueNode.UnitVal)
@@ -4785,7 +4819,7 @@ create_specialized_function_inline :: (
                 if(!is_function_type(&get_func_type(&specialized_func_id)), {
                   match(
                     _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
-                    .Some(ip_ty) => register_func_type(&specialized_func_id, &ip_ty),
+                    .Some(ip_ty) => register_func_type(&specialized_func_id, &_runtime_signature(&ip_ty, &spec_param_ct_flags)),
                     .None => ()
                   );
                 });
@@ -5211,14 +5245,15 @@ create_specialized_function_inline :: (
               .None => ()
             );
           });
+          note_open_instance(&specialized_func_id, &func_id);
           prev_spec := ctx.currently_specializing_function.clone();
           // Push onto the FULL specializing stack BEFORE moving the originals into
           // the single slot. The stack catches MUTUAL recursion (f→g→f) that the
           // single slot — overwritten by the inner sibling g — cannot; without it the
           // unified stage-2 self-compile re-specializes the compiler's own mutually
-          // recursive call graph forever and overflows the stack. Stack
-          // entries need only the id/return-type fields (EvalValue has no clone, and
-          // `original_func_value` is never read off the stack); popped below.
+          // recursive call graph forever and overflows the stack. The guards
+          // read the ids and the return type of an entry, and
+          // `note_constant_instance` its function's body; popped below.
           // Taken out and stored back below (the push).
           spec_stack := match(
             replace(&mut ctx.currently_specializing_function_stack, Option(ArrayList(SpecializingFunctionInfo)).None),
@@ -5236,7 +5271,7 @@ create_specialized_function_inline :: (
               original_func_id : func_id.clone(),
               specialized_func_id : specialized_func_id.clone(),
               specialized_return_type : spec_ret_ty.clone(),
-              original_func_value : Rc.new(EvalValueNode.UnitVal),
+              original_func_value : Rc.clone(original_func_val.*),
               impl_bindings_sig : push_bindings_sig.clone()
             )
           );
@@ -8467,6 +8502,9 @@ _check_forall_bindings_after_arg :: (
     arg_index : usize,
     param_labels : &ArrayList(String),
     seen : &mut ArrayList(ForallBindingSeen),
+    written : &ArrayList(WrittenTypeArg),
+    written_exprs : &ArrayList(AstExpr),
+    is_method_call : bool,
     tok : &Token
   ) -> Result(unit, AnyError)
 )({
@@ -8480,6 +8518,19 @@ _check_forall_bindings_after_arg :: (
       continue;
     });
     now := match(now_ty, .Some(t) => Rc.clone(t), .None => t_usize());
+    // A type argument written for this binder is its first binding.
+    (wi : usize) = usize(0);
+    while(wi < written.len(), wi = (wi + usize(1)), {
+      if(forall_labels(written(wi).index) == label, {
+        now_val := match(&now_len, .Some(nl) => Rc.new(EvalValueNode.IntLit(nl.clone())), .None => create_type_value(&now));
+        source := if(is_method_call && (arg_index == usize(0)), String.from("the receiver"), `argument ${arg_index + usize(1)} (${param_labels(arg_index)})`);
+        match(
+          written_type_arg_conflict(&written(wi), written_exprs, &label, forall_labels.len(), &now_val, &source),
+          .Some(conflict) => return(.Err(dyn(Box.new(conflict)))),
+          .None => ()
+        );
+      });
+    });
     (si : usize) = usize(0);
     (found : bool) = false;
     while((si < seen.len()) && !found, {
@@ -8534,6 +8585,135 @@ _check_forall_bindings_after_arg :: (
     });
   });
   .Ok(())
+});
+/// One type argument written at a call, `f(generic(_, bool), x)`: `bool`, for
+/// the binder at `index`, and what it evaluates to.
+WrittenTypeArg :: struct(index : usize, expr : AstExpr, value : EvalValue, ty : TypeValue);
+/// Do two concrete bindings of one binder disagree? Only SomeT-free types are
+/// judged (a type variable binds later), and the lenient relation is used in
+/// both directions, so a literal's comptime type and the numeric type it
+/// adopts are one binding.
+bound_types_conflict :: (fn(a : &TypeValue, b : &TypeValue, ensures(!conflict || (get_all_some_types(a).is_empty() && get_all_some_types(b).is_empty()))) -> (conflict : bool))(
+  cond(
+    ((get_all_some_types(a).len() > usize(0)) || (get_all_some_types(b).len() > usize(0))) => false,
+    true => (!are_types_compatible(a, b) && !are_types_compatible(b, a))
+  )
+);
+/// The type arguments written at a call, `args` of its `generic(...)`,
+/// evaluated in the caller's `env` and paired by position with the callee's
+/// `binders`, whose kinds are `kinds`. `_` leaves its binder to inference and
+/// is not in the result. More arguments than binders, and a value where a
+/// type stands, are errors: no written argument is dropped.
+evaluate_written_type_args :: (
+  fn(
+    args : &ArrayList(AstExpr),
+    binders : &ArrayList(String),
+    kinds : &SharedList(TypeValue),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(written) => (written.len() <= args.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(WrittenTypeArg), AnyError))
+)({
+  out := ArrayList(WrittenTypeArg).new();
+  if(args.len() > binders.len(), {
+    declared := if(binders.is_empty(), String.from("it declares none"), `it declares ${binders.len()}: \`${binders.join("`, `")}\``);
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(ast_expr_token(&args(binders.len())), `This call writes ${args.len()} type argument${cond((args.len() == usize(1)) => "", true => "s")}, and the function has no type parameter for this one: ${declared}.`),
+              E_ARGUMENT_COUNT_MISMATCH
+            )
+          )
+        )
+      )
+    );
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(!ast_expr_is_atom_of(&args(i), "_"), {
+      evaluated := try(evaluate_expression_raw(&args(i), env, ctx));
+      wants_type := match(kinds.get(i), .Some(k) => is_type_kind(&k), .None => true);
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+        .Some(info) => {
+          is_type := (match(info.value(), .Some(Rc(.TypeVal(_))) => true, _ => false) || is_type_kind(&info.ty()));
+          if(wants_type && !is_type, {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message(ast_expr_token(&args(i)), `The type parameter \`${binders(i)}\` takes a type, and \`${ast_expr_to_string(&args(i))}\` is a value of type ${type_to_string(&info.ty())}.`),
+                      E_TYPE_MISMATCH
+                    )
+                  )
+                )
+              )
+            );
+          });
+          match(info.value(), .Some(v) => out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : v, ty : info.ty())), .None => ());
+        },
+        .None => ()
+      );
+    });
+  });
+  .Ok(out)
+});
+/// The help of an error about the type argument written at `index` of `all`:
+/// the same call with `_` in its place. With fewer arguments than binders, the
+/// ones from `index` on may have been meant one place on.
+written_type_arg_help :: (fn(all : &ArrayList(AstExpr), index : usize, n_binders : usize, ensures(!r.is_empty())) -> (r : String))({
+  mut(texts) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    if(i == index, {
+      texts.push(String.from("_"));
+    });
+    if((i != index) || (all.len() < n_binders), {
+      texts.push(ast_expr_to_string(&all(i)));
+    });
+  });
+  `type arguments stand for the parameters in order, and \`_\` leaves one to be inferred: \`generic(${texts.join(", ")})\``
+});
+/// E0601 when the written type argument `written` and what `source` ("the
+/// receiver", "an argument") fixes for the binder `name`, `inferred`, disagree.
+written_type_arg_conflict :: (
+  fn(
+    written : &WrittenTypeArg,
+    all : &ArrayList(AstExpr),
+    name : &String,
+    n_binders : usize,
+    inferred : &EvalValue,
+    source : &String,
+    ensures(match(&conflict, .Some(e) => (e.diagnostics.len() > usize(0)), .None => true))
+  ) -> (conflict : Option(YoError))
+)({
+  texts := match(
+    &written.value,
+    Rc(.TypeVal(a)) => match(
+      inferred,
+      Rc(.TypeVal(b)) => if(bound_types_conflict(a, b), (type_to_string(a), type_to_string(b)), return(Option(YoError).None)),
+      _ => return(Option(YoError).None)
+    ),
+    Rc(.IntLit(a)) => match(
+      inferred,
+      Rc(.IntLit(b)) => if(a.* != b.*, (a.clone(), b.clone()), return(Option(YoError).None)),
+      _ => return(Option(YoError).None)
+    ),
+    _ => return(Option(YoError).None)
+  );
+  .Some(
+    with_code(
+      format_error_message_with_help(
+        ast_expr_token(&written.expr),
+        &`The type parameter \`${name.*}\` is written \`${texts.0}\`, and ${source.*} makes it \`${texts.1}\`.`,
+        Option(String).Some(written_type_arg_help(all, written.index, n_binders))
+      ),
+      E_INCOMPATIBLE_TYPES
+    )
+  )
 });
 /// The result of a call through an `Impl(Fn(...) -> R)` callee whose declared
 /// `R` is still open (an inner `Impl(Fn() -> i32)`, a `generic` `G`): the
@@ -9136,6 +9316,8 @@ try_to_call_function_with_arguments :: (
       //         them from an explicit generic(…) argument).
       // ----------------------------------------------------------------
       n_forall := fl.len();
+      written_exprs := match(&forall_args_opt, .Some(fas) => fas.clone(), .None => ArrayList(AstExpr).new());
+      written_type_args := try(evaluate_written_type_args(&written_exprs, &fl.*.items, ft, caller_env, ctx));
       // Self-bound markers: callee_env is built FRESH (the flattened `Func`
       // TypeValue carries no definition env), so the definition env's
       // self-binding markers —
@@ -9439,36 +9621,13 @@ try_to_call_function_with_arguments :: (
             }
           );
         });
-        // If caller supplied explicit generic(…) args, try to resolve.
-        match(
-          forall_args_opt.clone(),
-          .Some(fas) => {
-            match(
-              fas.get(fpi).cloned(),
-              .Some(fa) => {
-                if(!ast_expr_is_atom_of(&fa, "_"), {
-                  evaled_fa := try(evaluate_expression_raw(&fa, caller_env, ctx));
-                  fa_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_fa));
-                  match(
-                    fa_info_opt,
-                    .Some(fa_info) => {
-                      match(
-                        fa_info.value(),
-                        .Some(v) => {
-                          forall_val = v;
-                        },
-                        .None => ()
-                      );
-                    },
-                    .None => ()
-                  );
-                });
-              },
-              .None => ()
-            );
-          },
-          .None => ()
-        );
+        // The type argument written for this binder.
+        (w_i : usize) = usize(0);
+        while(w_i < written_type_args.len(), w_i = (w_i + usize(1)), {
+          if(written_type_args(w_i).index == fpi, {
+            forall_val = Rc.clone(written_type_args(w_i).value);
+          });
+        });
         add_variable_to_env(
           &callee_env,
           &flabel,
@@ -10173,7 +10332,7 @@ try_to_call_function_with_arguments :: (
         });
         callee_env_m = Rc.clone(pr.callee_env);
         caller_env_m = Rc.clone(pr.caller_env);
-        try(_check_forall_bindings_after_arg(&fl.*.items, &callee_env_m, pi, &pl.*.items, &mut forall_seen, ast_expr_token(&parg)));
+        try(_check_forall_bindings_after_arg(&fl.*.items, &callee_env_m, pi, &pl.*.items, &mut forall_seen, &written_type_args, &written_exprs, is_method_call, ast_expr_token(&parg)));
         // A reference value that filled its slot is recorded as the place
         // it refers to, as a lent place is: a specialization's `self` and
         // `Self` are the referent's (`r.gen(u)` with `r : &P` held by value
@@ -10413,6 +10572,28 @@ try_to_call_function_with_arguments :: (
           );
         });
         fpi2 = (fpi2 + usize(1));
+      });
+      // A written type argument is a claim about its binder: what the receiver
+      // and the arguments then fixed must agree with it.
+      (wa_i : usize) = usize(0);
+      while(wa_i < written_type_args.len(), wa_i = (wa_i + usize(1)), {
+        wa_name := fl.*.items(written_type_args(wa_i).index).clone();
+        match(
+          forall_arg_labels.index_of(&wa_name),
+          .Some(wa_at) => match(
+            &forall_arg_vals(wa_at).value,
+            .Some(wa_now) => {
+              wa_of_receiver := (is_method_call && (pt.len() > usize(0)) && type_mentions_some_type_named(&t_slot_pointee(&pt.*.*.items(usize(0))), &wa_name));
+              match(
+                written_type_arg_conflict(&written_type_args(wa_i), &written_exprs, &wa_name, n_forall, wa_now, &String.from(cond(wa_of_receiver => "the receiver", true => "an argument"))),
+                .Some(wa_err) => return(.Err(dyn(Box.new(wa_err)))),
+                .None => ()
+              );
+            },
+            .None => ()
+          ),
+          .None => ()
+        );
       });
       // ----------------------------------------------------------------
       // Step 8b: Re-apply where-clause constraints now that parameters are
@@ -11158,14 +11339,12 @@ try_to_call_function_with_arguments :: (
           ),
           String.new()
         );
-        // Direct self-recursion (callee is the innermost specialization, SAME
-        // instantiation): left to the existing skip + `recur` machinery
-        // (unchanged behavior).
-        is_recursive_spec := match(
-          &ctx.currently_specializing_function,
-          .Some(spec_info) => ((spec_info.original_func_id == callee_fid_g) && (spec_info.impl_bindings_sig == callee_bindings_sig)),
-          .None => false
-        );
+        // Direct recursion (the callee is the innermost specialization) is the
+        // mint's to answer, below: it refers to the specialization being minted
+        // when the arguments ask for that one (`_specialization_in_progress`),
+        // and mints another when they do not
+        // (issues/fixed/2026-11-29-a-generic-trait-impl-method-that-calls-itself-emits-an-undeclared-c-function.md).
+        // `recur` does not come here (`skip_specialization`).
         // MUTUAL recursion (callee is being specialized higher up, not innermost):
         // forward-reference the in-progress specialization instead of re-specializing
         // it (which never terminates and overflows the stack in the unified stage-2
@@ -11186,7 +11365,7 @@ try_to_call_function_with_arguments :: (
           }),
           .None => ()
         );
-        if(!is_recursive_spec && !mutual_is_some && is_concrete_fv, {
+        if(!mutual_is_some && is_concrete_fv, {
           fv2 := match(func_val, .Some(v) => Rc.clone(v.*), .None => Rc.new(EvalValueNode.UnitVal));
           if(spec_func_val.is_none(), {
             try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
@@ -11272,13 +11451,14 @@ try_to_call_function_with_arguments :: (
   )
 });
 export(_evaluate_argument, bound_self_type);
+export(WrittenTypeArg, bound_types_conflict, evaluate_written_type_args, written_type_arg_help, written_type_arg_conflict);
 export(try_to_call_function_with_arguments, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder);
 export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
 export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
-export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
+export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
 export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);

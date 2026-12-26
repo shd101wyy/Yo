@@ -71,7 +71,7 @@
   is_unit_type
 } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ get_size_of_type, pointer_operand_pointee, type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { Arch, get_current_target, is_target_linux, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
 {
@@ -550,6 +550,23 @@ _guard :: (
   );
   .Ok(())
 });
+/// The check before a `ptr-diff` whose pointee has the size 0: the distance is
+/// a division by that size, so it always fails. Any other pointee needs none.
+_check_distance :: (
+  fn(lx : &mut Lower, node : &AstExpr, operands : &ArrayList(Operand), requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+)({
+  from := try(_nth(lx, node, operands, usize(0)));
+  from_ty := try(_operand_ty(lx, from, node));
+  pointee := match(pointer_operand_pointee(&from_ty), .Some(p) => p, .None => return(.Ok(())));
+  if(match(get_size_of_type(&pointee), .Some(bits) => (bits != usize(0)), .None => true), {
+    return(.Ok(()));
+  });
+  size := Operand.Const(id : lx.b.add_const_of(ConstKind.SizeOf(of : Rc.clone(pointee)), ast_expr_id(node), &t_usize(), `size_of(${type_to_string(&pointee)})`));
+  zero := _number(lx, node, &t_usize(), String.from("0"));
+  counts := _prim2(lx, node, PrimOp.Ne, &t_bool(), size, zero);
+  _check(lx, node, CheckKind.DivZero, counts, String.from("pointer distance over a zero-sized type"), .None);
+  .Ok(())
+});
 /// Whether `op` compares its two operands.
 _compares :: (fn(op : PrimOp, ensures(!compares || (op != PrimOp.Add))) -> (compares : bool))(
   (op == PrimOp.Eq) || (op == PrimOp.Ne) || (op == PrimOp.Lt) || (op == PrimOp.Le) || (op == PrimOp.Gt) || (op == PrimOp.Ge)
@@ -620,6 +637,9 @@ _apply_operator :: (
     _type_const(lx, operands(k), &slot);
   });
   try(_guard(lx, node, op, guard, &operands, &ty));
+  if(op == PrimOp.PtrDiff, {
+    try(_check_distance(lx, node, &operands));
+  });
   list := lx.b.operand_list(&operands);
   lx.deliver_rvalue(node, Rvalue.Prim(op : op, ty : ty, operands : list), want)
 });
@@ -1396,9 +1416,8 @@ _asm_out :: (
 /// clobbers and the options. The value is the output that no variable takes,
 /// a tuple of them when there are more.
 ///
-/// Of two `asm_options(…)` parts the last one holds, as in the evaluator,
-/// which types the `asm` by that one's `noreturn`
-/// (issues/2026-12-25-a-second-asm-options-part-discards-the-first.md).
+/// It has one `asm_options(…)` part at most: the evaluator refuses a second
+/// (E0967).
 _lower_asm :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({

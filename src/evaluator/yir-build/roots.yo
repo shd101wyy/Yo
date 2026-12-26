@@ -27,7 +27,7 @@
 //!   The entry it names is built where a direct call's is (`function_ref` in
 //!   `calls.yo`).
 { String } :: import("std/string");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BF_ADDRESS_OF, BK_BEGIN, BK_COLON, BK_COND } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_text, ast_expr_token, BK_BEGIN, BK_COLON, BK_COND } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_converted_runtime_type, expr_info_table_get, expr_info_is_compile_time_only_assignment, get_module_level_init_exprs, is_mut_global, scope_variables } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_str_lit, is_unknown_val, value_to_string } :: import("../../value.yo");
@@ -37,9 +37,10 @@
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { LocalKind, Operand, token_position } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
+{ static_lend } :: import("./places.yo");
 { function_ref } :: import("./calls.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, stored_type, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_value, stored_type } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // The statements of a module
 // ---------------------------------------------------------------------------
@@ -236,7 +237,7 @@ declare_test_io :: (
 /// `value` on one line, as the dump prints a static object: a string
 /// literal quoted with its escapes, anything else as diagnostics print it.
 /// The raw text of a literal's value has the quotes and no escapes.
-_static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
+static_text :: (fn(value : &EvalValue, ensures(!is_str_lit(value) || (text.len() >= usize(2)))) -> (text : String))({
   raw := value_to_string(value);
   if(!is_str_lit(value), {
     return(raw);
@@ -278,20 +279,6 @@ _says :: (fn(node : &AstExpr, ensures(!ast_expr_is_fn_call_of(&says, BK_BEGIN, .
   });
   at
 });
-/// The name of the static object `node` is the address of: for a named
-/// constant its variable's key, so that every lend of `C` in a body names
-/// one object, for a string literal its text, and otherwise the node's
-/// position.
-_static_id :: (fn(lx : &Lower, node : &AstExpr, value : &EvalValue, ensures(id.len() > usize(0))) -> (id : String))({
-  says := _says(node);
-  object := if(ast_expr_is_fn_call_of(&says, BF_ADDRESS_OF, .Some(usize(1))), match(_arg_of(&says, usize(0)), .Some(o) => o, .None => says), says);
-  named := match(lx.info_opt(&object), .Some(info) => info.source_variable(), .None => Option(Variable).None);
-  cond(
-    named.is_some() => match(&named, .Some(v) => var_key(v), .None => token_position(&ast_expr_token(node))),
-    is_str_lit(value) => _static_text(value),
-    true => token_position(&ast_expr_token(node))
-  )
-});
 /// The family's entry (`walk.yo`'s `FamilyFn`). The dispatch calls it with
 /// `Reach.Atom` or `Reach.Head(_)`: a node whose known value is a function
 /// (the operand `fn`) or the address of a static object, as a string
@@ -302,6 +289,7 @@ lower_root_operand :: (
     node : &AstExpr,
     _reach : Reach,
     _want : Want,
+    requires(lx.scopes.len() > usize(0)),
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
@@ -315,7 +303,12 @@ lower_root_operand :: (
     return(.Err(lx.fault("static", `the address of a static object is a \`&T\``, node)));
   });
   static_ty := t_reference_with_origin(&t_slot_pointee(&ty), false, &t_origin_static());
-  id := _static_id(lx, node, &value);
-  .Ok(Lowered.Value(operand : Operand.Static(id : lx.b.add_static(id, &static_ty, _static_text(&value)))))
+  // A string's bytes are what its text is: nothing can write them. `&C` and
+  // `C` at a slot for a reference are the object that `node` names.
+  if(!is_str_lit(&value), {
+    match(try(static_lend(lx, &_says(node), &t_slot_pointee(&ty))), .Some(address) => return(.Ok(Lowered.Value(operand : address))), .None => ());
+  });
+  id := if(is_str_lit(&value), static_text(&value), token_position(&ast_expr_token(node)));
+  .Ok(Lowered.Value(operand : Operand.Static(id : lx.enter_static(id, &static_ty, static_text(&value), &value))))
 });
-export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand);
+export(ModuleStatement, module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, static_text, lower_root_operand);

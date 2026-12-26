@@ -47,9 +47,6 @@
   BK_TUPLE,
   BK_FN,
   BK_UNSAFE_FN,
-  BK_FN_TRAIT,
-  BK_FN_ONCE_TRAIT,
-  BK_FN_MUT_TRAIT,
   BF_COMPTIME_ASSERT,
   BF_PANIC,
   BF_RUNTIME,
@@ -64,7 +61,7 @@
   ast_expr_is_atom_and_operator,
   is_builtin_call_head_name,
   BF_UNSAFE,
-  is_function_boundary_arrow,
+  is_function_literal,
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
   alloc_global_expr_id,
@@ -4397,6 +4394,19 @@ register_specialized_base :: (fn(spec_id : &String, base_id : &String) -> unit)(
 specialized_base_of :: (fn(id : &String) -> Option(String))(
   g_specialized_base.with({ id : &id.* }(m) => m.get(id).cloned())
 );
+/// A specialization whose body is or was evaluated → the id it is minted from.
+/// `g_specialized_base` has it only once that body is done, and a body is
+/// lowered to YIR before then.
+(g_open_instance_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+note_open_instance :: (fn(spec_id : &String, base_id : &String, ensures(open_instance_base_of(spec_id).is_some())) -> unit)({
+  spec_id_owned := spec_id.clone();
+  base_id_owned := base_id.clone();
+  _ := g_open_instance_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
+});
+_instance_count :: (fn(bases : &HashMap(String, String), ensures(n == bases.len())) -> (n : usize))(bases.len());
+open_instance_base_of :: (fn(id : &String, ensures(found.is_none() || (g_open_instance_base.with(_instance_count) > usize(0)))) -> (found : Option(String)))(
+  g_open_instance_base.with({ id : &id.* }(m) => m.get(id).cloned())
+);
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an `assumed()` FuncVal id
 /// → its report id (`fn@<module>:<row>`, the `VerifyTask.fn_id` spelling).
 /// Written for every `assumed()` definition in every module, so a caller's
@@ -5380,7 +5390,7 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
     e,
     Rc(.Atom(_, _)) => usize(0),
     Rc(.FnCall(_, sr_f, Rc(sr_args), _, _)) => {
-      if(_is_function_literal(e), {
+      if(is_function_literal(e), {
         return(usize(0));
       });
       (stripped : usize) = recur(&sr_f.*, proved);
@@ -5854,30 +5864,6 @@ ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, ta
 // `ensures`. The tail is checked by the wrapper's binding; each `return(v)`
 // becomes `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`.
 // ---------------------------------------------------------------------------
-/// A function or closure literal, whose `return`s are its own:
-/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
-/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
-/// `fn(...)` (also `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
-_is_function_literal :: (fn(e : &AstExpr) -> bool)(
-  is_function_boundary_arrow(e) || match(
-    e,
-    Rc(.FnCall(_, lit_f, _, _, _)) => (
-      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
-        &lit_f.*,
-        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
-          lit_fa.get(usize(0)).cloned(),
-          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
-            hv := lit_ht.*.value.*.clone();
-            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
-          },
-          _ => false
-        ),
-        Rc(.Atom(_, _)) => false
-      )
-    ),
-    Rc(.Atom(_, _)) => false
-  )
-);
 /// `e`, a part of a contract clause spliced into a body, evaluated there in the
 /// scope the clause was declared in: `__yo_clause_scope("<id>", e)`
 /// (`evaluate_clause_scope`). `e` itself when `scope` is `.None`.
@@ -6258,7 +6244,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
       );
       Option(AstExpr).Some(_checked_return(e, checked_arg, s))
     },
-    _is_function_literal(e) => Option(AstExpr).None,
+    is_function_literal(e) => Option(AstExpr).None,
     true => match(
       e,
       Rc(.FnCall(cr_id, cr_f, Rc(cr_args), cr_infix, cr_tok)) => {
@@ -6960,6 +6946,8 @@ export(
   call_default_arg,
   register_specialized_base,
   specialized_base_of,
+  note_open_instance,
+  open_instance_base_of,
   record_assumed_fn_site,
   record_contracted_fn_site,
   contracted_fn_site,

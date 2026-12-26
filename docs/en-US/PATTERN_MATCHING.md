@@ -103,9 +103,18 @@ with fields is matched with parentheses:
 | `.Rect(w : p)`, `.Rect({ w, h : p })` | names the fields it needs; the others match anything |
 | `.Rect(..)` | matches the variant whatever its payload and binds nothing |
 
-`..` is written alone in the parentheses. `.Rect(_, _)` also matches every
-`Rect`, and unlike `.Rect(..)` it stops compiling when `Rect` gains a field. A
-bare `.Rect` on a variant with fields, parentheses on a variant without
+`..` is written alone in the parentheses. `.Rect(_, _)` matches the same values
+as `.Rect(..)`, and the two treat the payload alike. They differ when `Rect`
+gains a field: `.Rect(..)` still compiles, `.Rect(_, _)` is an error at every
+arm that writes it. So write `.V(..)` in an arm that looks at none of the
+payload, and write a `_` per field only where a new field has to bring you back
+to the arm. `_` is also how a positional pattern skips some fields and binds
+others (`.Rect(w, _)`), and a variant with one field is as often written
+`.Some(_)` as `.Some(..)`. `yo fix <path> --rest-patterns` writes `.V(..)` for
+every variant pattern that lists two or more `_` and nothing else
+([Repairs and `yo fix`](./ERROR_DIAGNOSTICS.md#repairs-and-yo-fix)).
+
+A bare `.Rect` on a variant with fields, parentheses on a variant without
 fields, and an empty list (`.Rect()`, `.Rect({})`) are errors (E0626) that
 `yo fix` repairs. A `..` anywhere else (`.Rect(w, ..)`, `(1, ..)`,
 `Point(x : 0, ..)`) is E0609: a positional list writes `_` for each element

@@ -45,4 +45,4 @@ Two rules refuse it, the second hidden by the first.
 
 ## State
 
-The second is fixed: the address of a place (`is_projection_result_value`) is read as the reference it is. A raw pointer the program holds is still E0601 (`tests/origins/facts/review/coro-raw-pointer-returned.yo`). The first stays open until B4. Close this when `coro-captured-reference-returned-pos.yo` compiles and prints `4`.
+The second is fixed: where every result position names a reference (`_ends_in_references`), its address is read as the reference it is. A raw pointer the program holds is still E0601 (`tests/origins/facts/review/coro-raw-pointer-returned.yo`). The first stays open until B4. Close this when `coro-captured-reference-returned-pos.yo` compiles and prints `4`.

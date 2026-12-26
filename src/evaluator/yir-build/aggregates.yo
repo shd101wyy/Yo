@@ -47,7 +47,7 @@
 //! which the `roots` lane lowers.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
 {
   ExprInfo,
   CaptureFieldInit,
@@ -68,6 +68,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { CaptureMode, capture_mode, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
+{ is_io_async_body_literal } :: import("../../expr-traversal.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { GenTypeInfo, gen_type_info_of } :: import("../shared/gen-types.yo");
 { TypeField, get_struct_fields, is_capture_field_binding } :: import("../types/field.yo");
@@ -244,7 +245,7 @@ _reference_operand :: (
     // A `::` constant that is lent has one address, `&LIMIT` written or not.
     if(!is_mut, {
       match(
-        static_lend(lx, &node, &pointee),
+        try(static_lend(lx, &node, &pointee)),
         .Some(object) => {
           return(.Ok(object));
         },
@@ -412,6 +413,34 @@ _ctor_parts :: (
   });
   .Ok(_Parts(nodes : nodes, fields : fields, defaults : defaults))
 });
+/// The component `node` as the evaluator records it: `X` for an `&X` that has
+/// no record of its own, since the evaluator reads the operator with the slot.
+_as_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures((ast_expr_id(&part) == ast_expr_id(node)) || ast_expr_is_fn_call_of(node, BF_ADDRESS_OF, Option(usize).Some(usize(1))))) -> (part : AstExpr))(
+  if(lx.info_opt(node).is_none() && ast_expr_is_fn_call_of(node, BF_ADDRESS_OF, Option(usize).Some(usize(1))), Rc.clone(&_args_of(node)(usize(0))), Rc.clone(node.*))
+);
+/// The arguments of the constructor call `node` in field order: what the
+/// evaluator recorded, and for a construction that it knows the value of and
+/// recorded none (`.Some(&LIMIT)`), what is written, when that fills each of the
+/// `count` fields.
+_recorded_fields :: (fn(lx : &Lower, node : &AstExpr, labels : &ArrayList(String), count : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+  recorded := _recorded(lx, node);
+  written := _args_of(node);
+  if(recorded.is_ok() || (written.len() != count), {
+    return(recorded);
+  });
+  mut(in_order) := ArrayList(AstExpr).with_capacity(count);
+  (mut(f) : usize) = usize(0);
+  while(f < count, f = (f + usize(1)), {
+    (mut(i) : usize) = usize(0);
+    while(i < count, i = (i + usize(1)), {
+      label := _label_of(&written(i));
+      if(match(&label, .Some(name) => (_index_of(labels, name) == Option(usize).Some(f)), .None => (i == f)), {
+        in_order.push(_as_recorded(lx, &if(label.is_some(), Rc.clone(&_args_of(&written(i))(usize(1))), Rc.clone(&written(i)))));
+      });
+    });
+  });
+  if(in_order.len() == count, Result(ArrayList(AstExpr), Stop).Ok(in_order), recorded)
+});
 /// The operands of `parts` in field order, each evaluated at its written
 /// position and typed by its field (`slots`).
 _operands_of :: (
@@ -495,7 +524,7 @@ _recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true,
 });
 /// The index of the variant `name` (with or without its leading `.`) of the
 /// enum `base`.
-_variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
+variant_index :: (fn(base : &TypeValue, name : &String, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
   clean := if(name.starts_with("."), name.substring(usize(1), name.len()), name.clone());
   names := match(base, Rc(.EnumT({ variant_names : ns })) => Rc.clone(ns), _ => return(Option(u32).None));
   match(_index_of(&names.*.items, &clean), .Some(i) => Option(u32).Some(u32(i)), .None => Option(u32).None)
@@ -516,7 +545,7 @@ _built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue, ensures(i
     _selected(&info.ty()).is_some() => _selected(&info.ty()),
     true => by_callee
   );
-  match(&name, .Some(n) => _variant_index(base, n), .None => Option(u32).None)
+  match(&name, .Some(n) => variant_index(base, n), .None => Option(u32).None)
 });
 /// The type a constructor call builds: the call's own when it is the
 /// callee's struct over the closures its fields received, else the callee's.
@@ -597,7 +626,7 @@ _lower_ctor :: (
       if(is_ref.*, {
         return(.Err(lx.unlowered(node)));
       });
-      recorded := try(_recorded(lx, node));
+      recorded := try(_recorded_fields(lx, node, &labels.*.*.items, fts.len()));
       declared := match(get_struct_fields(id), .Some(list) => list, .None => ArrayList(TypeField).new());
       parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded, &declared));
       _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
@@ -609,7 +638,7 @@ _lower_ctor :: (
       v := match(_built_variant(lx, node, &ty), .Some(i) => i, .None => return(.Err(lx.fault("aggregate-variant", `the constructor names no variant of \`${type_to_string(&ty)}\``, node))));
       slots := match(vfs.get(usize(v)), .Some(types) => types.*.items.clone(), .None => ArrayList(TypeValue).new());
       labels := match(vls.get(usize(v)), .Some(names) => names.*.items.clone(), .None => ArrayList(String).new());
-      recorded := try(_recorded(lx, node));
+      recorded := try(_recorded_fields(lx, node, &labels, slots.len()));
       parts := try(_ctor_parts(lx, node, &labels, &recorded, &ArrayList(TypeField).new()));
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
@@ -994,14 +1023,15 @@ _lower_captures :: (
   )
 );
 /// `io.async(…)`, `gen(…)` and `coro(…)`: the closure they are made of is
-/// the component the evaluator recorded.
+/// the component the evaluator recorded. A future that holds a function or a
+/// closure value and calls it (`io.async(f)`) has no form yet.
 _lower_made_of :: (
   fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   recorded := try(_recorded(lx, node));
   match(
     recorded.get(usize(0)).cloned(),
-    .Some(literal) => _lower_literal(lx, node, &literal, kind, want),
+    .Some(literal) => if((kind == BodyKind.Async) && !is_io_async_body_literal(&literal), .Err(lx.unlowered_as(node, "io.async(a function value)")), _lower_literal(lx, node, &literal, kind, want)),
     .None => .Err(lx.fault("aggregate-record", `the evaluator recorded no closure for \`${ast_expr_token(node).*.value.*}\``, node))
   )
 });
@@ -1149,8 +1179,8 @@ _lower_downcast :: (
   subject := Rc.clone(&args(usize(0)));
   target := match(try(lx.info(&args(usize(1)))).value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Err(lx.fault("shape", `a \`downcast\` names no type`, node))));
   mode := downcast_reference_mode(ast_expr_id(node));
-  hit := match(_variant_index(&ty, &String.from(if(mode.is_some(), "Some", "Ok"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
-  miss := match(_variant_index(&ty, &String.from(if(mode.is_some(), "None", "Err"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  hit := match(variant_index(&ty, &String.from(if(mode.is_some(), "Some", "Ok"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
+  miss := match(variant_index(&ty, &String.from(if(mode.is_some(), "None", "Err"))), .Some(v) => v, .None => return(.Err(lx.unlowered(node))));
   payload_ty := match(
     &ty,
     Rc(.EnumT({ variant_fields : vfs })) => match(vfs.get(usize(hit)), .Some(fields) => fields.get(usize(0)), .None => Option(TypeValue).None),
@@ -1267,4 +1297,4 @@ lower_aggregate :: (
     .Await => .Err(lx.unlowered(node))
   )
 );
-export(lower_aggregate, literal_function);
+export(lower_aggregate, literal_function, variant_index);

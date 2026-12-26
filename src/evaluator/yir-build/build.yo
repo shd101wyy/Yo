@@ -68,7 +68,7 @@
 { borrow_facts_on, loan_body_set_pass } :: import("../loans/rejections.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { associated_type_written } :: import("../values/impl.yo");
-{ YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
+{ YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
@@ -79,6 +79,7 @@
 { lower_aggregate } :: import("./aggregates.yo");
 { lower_builtin } :: import("./builtins.yo");
 { lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
+{ fill_statics } :: import("./static-data.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
@@ -342,7 +343,7 @@ _holds_borrow :: (fn(lx : &mut Lower, ty : &TypeValue, ensures(lx.b.body.stmts.l
 _has_pointer :: (fn(v : &EvalValue, ensures(!has || !is_unknown_val(v))) -> (has : bool))(
   match(
     v,
-    Rc(.PtrVal(_, _, _)) => true,
+    Rc(.PtrVal(..)) => true,
     Rc(.EnumVal(_, fields)) => _any_pointer(&fields.*.*.items),
     Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_any_pointer),
     Rc(.TupleVal(fields)) => fields.*.*.with(_any_pointer),
@@ -423,7 +424,8 @@ _any_refers :: (fn(body : &Body, vs : &ArrayList(EvalValue), base : &TypeValue, 
 /// constant: what it refers to is a temporary of this body, which a
 /// constant cannot say. A construction (`.Some(&C)`, `W(r : &F)`) says it: it
 /// is lowered as one whose value nobody knows, and each `&` in it is the
-/// address its own node records. In any other form the body is counted
+/// address its own node records. So is a block, a `cond` or a `match`, whose
+/// value one of its parts makes. In any other form the body is counted
 /// `unlowered: (known value that holds a reference)`.
 _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   info := try(lx.info(node));
@@ -436,7 +438,9 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
   if(refers && _holds_borrow(lx, &ty), {
     match(
       reach,
-      .Head(kind) => match(kind, .Aggregate(_) => return(_route(lx, node, kind, want)), _ => ()),
+      .Head(kind) => if(match(kind, .Aggregate(_) => true, .Stmt(form) => ((form == StmtForm.Match) || (form == StmtForm.Cond) || (form == StmtForm.Block)), _ => false), {
+        return(_route(lx, node, kind, want));
+      }),
       .ValueCallee => if(_constructs(lx, node), {
         return(lower_aggregate(lx, node, Reach.TypeCallee, want));
       }),
@@ -446,51 +450,6 @@ _lower_known :: (fn(lx : &mut Lower, node : &AstExpr, reach : Reach, want : Want
   });
   lower_const(lx, node)
 });
-/// Whether a head of class `kind` runs even when the evaluator knows the
-/// node's value: the heads `generate_func_call` routes before its
-/// known-value test.
-_runs_when_known :: (fn(kind : YirKind, ensures(runs || (kind != YirKind.Asm))) -> (runs : bool))(
-  match(
-    kind,
-    .Stmt(form) => match(
-      form,
-      .Block => false,
-      .Cond => false,
-      .Match => false,
-      .While => false,
-      .Consume => false,
-      .Downcast => false,
-      .PtrWrite => false,
-      .Bind => true,
-      .Declare => true,
-      .Assign => true,
-      .Return => true,
-      .And => true,
-      .Or => true,
-      .Break => true,
-      .Continue => true,
-      .Panic => true,
-      .Drop => true,
-      .DropInPlace => true,
-      .Yield => true
-    ),
-    .Runtime(_) => true,
-    .Asm => true,
-    .Aggregate(form) => match(form, .ArrayFill => true, .Captures => true, .Record => false, .Variant => false, .Tuple => false, .Array => false),
-    .Ref(form) => match(form, .ResumeArgument => true, .Shared => false, .Exclusive => false),
-    .Place(form) => match(form, .CaptureField => true, .Path => false, .StrByte => false, .PtrRead => false),
-    .Cast(cast) => match(cast, .DynErase => true, _ => false),
-    .NoStep(_) => false,
-    .NotSeen(_) => false,
-    .Const(_) => false,
-    .AddrOf(_) => false,
-    .Prim(_, _) => false,
-    .Len => false,
-    .As => false,
-    .Transparent => false,
-    .OrdinaryCall => false
-  )
-);
 /// Route a node by the class of its head to its family's entry.
 _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
   reach := Reach.Head(kind : kind);
@@ -641,7 +600,7 @@ lower_node :: (
   // 4. A head that runs whatever the evaluator knows of its value.
   match(
     kind_opt,
-    .Some(kind) => if(_runs_when_known(kind), {
+    .Some(kind) => if(runs_when_known(kind), {
       return(_route(lx, node, kind, want));
     }),
     .None => ()
@@ -1021,6 +980,7 @@ _walk :: (fn(lx : &mut Lower, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stm
   // The body's own `return` is the root's: no reason stands for it.
   at_end := lx.node_prov(&root);
   _s := lx.ret(at_end);
+  try(fill_statics(lx));
   .Ok(true)
 });
 /// Lower the body `spec` describes: `walk.yo`'s `build`, for the `roots`
