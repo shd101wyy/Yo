@@ -36,6 +36,7 @@
   BK_ANON_STRUCT,
   BK_COLON,
   BK_ASSIGN,
+  BK_INIT_ASSIGN,
   BK_IMPL_LOWER,
   BK_COMPTIME,
   BK_IMPORT,
@@ -1419,6 +1420,7 @@ _vh_pdf_variable :: (fn(l : &PendingDefLive) -> Option(Variable))(l.variable.clo
 _vh_pdf_src_hash :: (fn(l : &PendingDefLive) -> u64)(l.src_hash);
 _vh_mwd_be_begin_exprs_len :: (fn(xs : &ArrayList(AstExpr)) -> usize)(xs.len());
 _vh_mwd_be_begin_exprs_snapshot :: (fn(xs : &ArrayList(AstExpr)) -> ArrayList(AstExpr))(xs.clone());
+_vh_mwd_reached :: (fn(i : &usize) -> usize)(i.*);
 _vh_mwd_ctx_has_ctx :: (fn(c : &Option(EvalContext)) -> bool)(c.is_some());
 _vh_mwd_ctx_copy :: (fn(c : &Option(EvalContext)) -> Option(EvalContext))(match(c, .Some(wc) => Option(EvalContext).Some(copy_eval_context(&wc.*)), .None => Option(EvalContext).None));
 _vh_mwd_ctx_expr_info_table :: (fn(c : &Option(EvalContext)) -> Option(ExprInfoTable))(match(c, .Some(wc) => Option(ExprInfoTable).Some(wc.expr_info_table.clone()), .None => Option(ExprInfoTable).None));
@@ -1551,10 +1553,17 @@ ModuleWalkData :: struct(
   ctx : RefCell(Option(EvalContext)),
   defs : ArrayList(PendingDef),
   /// index in begin_exprs → its entry (the walker's per-statement check).
-  by_index : HashMap(usize, PendingDef)
+  by_index : HashMap(usize, PendingDef),
+  /// The statement that the walker is at; those above it have run or are in
+  /// `defs`.
+  reached : RefCell(usize)
 );
 impl(
   ModuleWalkData,
+  reached_index : (fn(self : &Self) -> usize)(self.reached.with(_vh_mwd_reached)),
+  set_reached : (fn(self : &Self, i : usize) -> unit)({
+    ___old := self.reached.replace(i);
+  }),
   begin_exprs_len : (fn(self : &Self) -> usize)(self.begin_exprs.with(_vh_mwd_be_begin_exprs_len)),
   begin_expr_at : (fn(self : &Self, i : usize) -> Option(AstExpr))(self.begin_exprs.with(xs => xs.get(i).cloned())),
   /// A copy of the statement list (the AST nodes are shared handles).
@@ -2515,7 +2524,7 @@ pending_answers_waited :: (fn(ensures(n == g_pending_answers_waited)) -> (n : us
 /// An outer module that does not declare the type is parked on an import, so
 /// its impls cannot be evaluated yet (see `_force_pending_impls_pass`): they
 /// stay recorded, for the questions that are asked once it runs again. So does
-/// an impl whose receiver is a name that a running import has not bound yet.
+/// an impl of an imported type that stands below an import still to run.
 _register_pending_answers :: (
   fn(
     heads : &RefCell(HashMap(String, bool)),
@@ -2545,7 +2554,7 @@ _register_pending_answers :: (
       named := (def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == head.name) || def.*.name.is_empty()) && answers(&def.*.expr()));
       cond(
         !named => (),
-        (!reachable || (another && _names_own_type(&def)) || !_receiver_is_bound(&walk, &def)) => {
+        (!reachable || (another && _names_own_type(&def)) || ((another || declared.is_none()) && _stands_below_an_open_binding(&walk, &def))) => {
           left = true;
         },
         in_definition => {
@@ -2558,8 +2567,11 @@ _register_pending_answers :: (
       );
     });
   });
-  if(waits, {
+  // One that is left may change the answer later too.
+  if(waits || left, {
     g_pending_answers_waited = (g_pending_answers_waited + usize(1));
+  });
+  if(waits, {
     return(PendingAnswer.Waits);
   });
   if(!left, {
@@ -2642,44 +2654,25 @@ _names_own_type :: (fn(def : &PendingDef, ensures(!r || !def.*.*.name.is_empty()
     .None => false
   )
 });
-/// The name that a written type starts with: `B` of `&B.P(i32)`. Empty when it
-/// starts with none.
-_written_root :: (fn(e : &AstExpr, ensures(ast_expr_is_fn_call(e) || ast_expr_is_atom_and_operator(e) || (r == ast_expr_token(e).*.value.*))) -> (r : String))(
-  match(
-    e,
-    Rc(.FnCall(_, callee, Rc(args), _, _)) => if((_is_reference_impl_receiver(e) || ast_expr_is_fn_call_of(e, BF_DOT, .None)) && !args.is_empty(), recur(&args(usize(0))), recur(&callee.*)),
-    Rc(.Atom(..)) => if(ast_expr_is_atom_and_operator(e), String.new(), ast_expr_token(e).*.value.*.clone())
-  )
-);
-/// Whether the receiver of the pending impl or derive `def` can be evaluated in
-/// `walk` now: a name that an import binds cannot be before the import has run.
-_receiver_is_bound :: (fn(walk : &ModuleWalk, def : &PendingDef, ensures(r || ast_expr_is_fn_call(&def.*.*.expr()))) -> (r : bool))({
-  e := def.*.*.expr();
-  target := if(def.*.*.is_derive(), _derive_target(&e), _impl_receiver(&e));
-  (root : String) = match(&target, .Some(written) => _written_root(written), .None => String.new());
-  // Through the aliases that are not evaluated yet, `Q :: B.P`.
-  seen := ArrayList(String).new();
-  while(!root.is_empty() && !seen.contains(&root), {
-    (next : Option(String)) = Option(String).None;
-    declared := _find_def_by_name(&walk.*.*.defs, &root, false);
-    match(
-      &declared,
-      .Some(d) => {
-        alias := d.*.*.expr();
-        match(
-          &alias,
-          Rc(.FnCall(_, _, Rc(sides), _, _)) => if(match(d.*.*.state(), .Unforced => true, _ => false) && ast_expr_is_fn_call_of(&alias, BK_CONST, .Some(usize(2))) && (ast_expr_is_atom(&sides(usize(1))) || ast_expr_is_fn_call_of(&sides(usize(1)), BF_DOT, .None)), {
-            next = Option(String).Some(_written_root(&sides(usize(1))));
-          }),
-          Rc(.Atom(..)) => ()
-        );
-      },
-      .None => return(find_variable_in_env(&module_walk_force_env(walk), &root).is_some())
+/// Whether a statement above the pending impl or derive `def` is still to bind a
+/// name in `walk`: an import, or a binding that runs in its place. The impl may
+/// be written with that name, so it cannot be evaluated before.
+_stands_below_an_open_binding :: (fn(walk : &ModuleWalk, def : &PendingDef, ensures(!r || (walk.*.*.reached_index() < def.*.*.index))) -> (r : bool))({
+  running := walk.*.*.reached_index();
+  for(running .. def.*.*.index, i => {
+    ordered := !walk.*.*.by_index.contains_key(&i);
+    binds := match(
+      walk.*.*.begin_expr_at(i),
+      // The binding that runs now binds a name of its own, which an impl may
+      // only use if the statement is an import.
+      .Some(e) => (ast_expr_is_fn_call_of(&e, BK_CONST, .Some(usize(2))) || ((i > running) && (ast_expr_is_fn_call_of(&e, BK_INIT_ASSIGN, .Some(usize(2))) || ast_expr_is_fn_call_of(&e, BK_ASSIGN, .Some(usize(2)))))),
+      .None => false
     );
-    seen.push(root.clone());
-    root = next.unwrap_or(String.new());
+    if(ordered && binds, {
+      return(true);
+    });
   });
-  true
+  false
 });
 /// Whether any move-only impl head is pending: lets a caller skip naming the
 /// type.
@@ -3208,7 +3201,8 @@ begin_module_walk :: (
       module_frame : module_frame,
       ctx : RefCell(Option(EvalContext)).new(Option(EvalContext).Some(copy_eval_context(ctx))),
       defs : defs.clone(),
-      by_index : by_index
+      by_index : by_index,
+      reached : RefCell(usize).new(usize(0))
     )
   );
   // Phase 3 (§6): record each definition's source hash as of THIS walk. A
