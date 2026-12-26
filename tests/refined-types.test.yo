@@ -1,6 +1,8 @@
 //! A refinement `refine(T, p)` inside another type, behind a pointer and
 //! behind a reference (issues/fixed/2026-12-25-a-refinement-inside-another-type-is-not-equal-to-itself.md,
 //! issues/fixed/2026-12-25-a-function-cannot-return-a-reference-to-a-refined-type.md),
+//! what a type function makes of one
+//! (issues/fixed/2026-12-26-a-type-function-answers-a-refined-argument-with-the-instance-over-its-plain-type.md),
 //! and what `refine` takes as its arguments
 //! (issues/fixed/2026-12-25-refine-accepts-an-argument-that-is-no-type-or-no-predicate.md).
 pragma(Pragma.AllowUnsafe);
@@ -99,6 +101,50 @@ test("two predicates over one type are two types inside another type", {
     count :: (fn(xs : &ArrayList(Pos)) -> usize)(xs.len());
     xs := ArrayList(i32).new();
     count(&xs)
+  }, "ArrayList(refine(i32");
+});
+test("lists of a type and of its refinements in one program", {
+  first :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Copy)) -> T)(xs(usize(0)));
+  mut(plain) := ArrayList(i32).new();
+  mut(pos) := ArrayList(Pos).new();
+  mut(small) := ArrayList(Small).new();
+  plain.push(i32(-1));
+  pos.push(i32(2));
+  small.push(i32(-3));
+  assert((first(&plain) == i32(-1)) && (first(&pos) == i32(2)) && (first(&small) == i32(-3)), "the lists");
+  mut(m) := HashMap(i32, i32).new();
+  m.insert(i32(1), i32(-1));
+  mut(n) := HashMap(Pos, Pos).new();
+  n.insert(i32(1), i32(1));
+  assert((m.len() == usize(1)) && (n.len() == usize(1)), "the maps");
+});
+test("a tuple and an array take plain values where a part is refined", {
+  second :: (fn(t : Tuple(i32, Pos)) -> i32)(t.1);
+  last :: (fn(xs : Array(Pos, usize(2))) -> i32)(xs(usize(1)));
+  nested :: (fn(t : Tuple(i32, Tuple(Pos, i32))) -> i32)(t.1.0);
+  a := i32(3);
+  b := i32(4);
+  assert(second((a, b)) == i32(4), "a tuple");
+  assert(last([a, b]) == i32(4), "an array");
+  assert(nested((a, (b, a))) == i32(4), "a tuple in a tuple");
+  (t : Tuple(Pos, Pos)) = (a, b);
+  assert((t.0 + t.1) == i32(7), "a binding");
+});
+test("a trait over a refined type is the trait over its type", {
+  same :: (fn(generic(T : Type), a : &T, b : &T, where(T <: Eq(Pos))) -> bool)(a.* == b.*);
+  a := i32(3);
+  assert(same(&a, &a), "Eq(Pos) of an i32");
+});
+test("a type function answers each refinement by itself", {
+  Id :: (fn(comptime(T) : Type) -> comptime(Type))(T);
+  over_i32 :: (fn(xs : &ArrayList(Id(i32))) -> usize)(xs.len());
+  over_pos :: (fn(xs : &ArrayList(Id(Pos))) -> usize)(xs.len());
+  xs := ArrayList(i32).new();
+  ys := ArrayList(Pos).new();
+  assert((over_i32(&xs) == usize(0)) && (over_pos(&ys) == usize(0)), "each takes its own");
+  comptime_expect_error({
+    zs := ArrayList(i32).new();
+    over_pos(&zs)
   }, "ArrayList(refine(i32");
 });
 test("the first argument of `refine` is a type and the second a predicate over it", {

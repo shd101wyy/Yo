@@ -11,7 +11,7 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, fn_trait_base_serves } :: import("./definitions.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
@@ -321,6 +321,47 @@ _flow_erased :: (fn(source : &TypeValue, target : &TypeValue, mode : _CompatMode
   if(_is_identity_mode(mode) || _is_refined(target), Rc.clone(source), t_refine_inner(source))
 );
 _is_refined :: (fn(t : &TypeValue, ensures(!r || !match(t, Rc(.Unit) => true, _ => false))) -> (r : bool))(match(t, Rc(.RefineT(_, _)) => true, _ => false));
+/// Whether a value of `t` holds a refined value in place: a tuple's component
+/// or an array's element, at any depth.
+_has_refined_part :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.Tuple(_, parts)) => {
+      (i : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        if(match(parts.get(i), .Some(part) => (_is_refined(&part) || recur(&part)), .None => false), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Array(element, _, _)) => (_is_refined(&element.*) || recur(&element.*)),
+    _ => false
+  )
+);
+/// `t` as the type of a value that flows: the refinement of the value is taken
+/// off, and so is that of each value it holds in place. `(k, v)` is a
+/// `Tuple(i32, Pos)` as `v` is a `Pos`. A type argument is no such value:
+/// `ArrayList(Pos)` keeps its refinement, and is not an `ArrayList(i32)`.
+_value_erased :: (fn(t : &TypeValue, ensures(!_is_refined(&r) && !_has_refined_part(&r))) -> (r : TypeValue))({
+  whole := t_refine_inner(t);
+  if(!_has_refined_part(&whole), {
+    return(whole);
+  });
+  match(
+    &whole,
+    Rc(.Tuple(labels, parts)) => {
+      erased := ArrayList(TypeValue).with_capacity(parts.len());
+      (i : usize) = usize(0);
+      while(i < parts.len(), i = (i + usize(1)), {
+        match(parts.get(i), .Some(part) => erased.push(recur(&part)), .None => ());
+      });
+      Rc.new(TypeValueNode.Tuple(Rc.clone(labels), shared_list(erased)))
+    },
+    Rc(.Array(element, length, length_var)) => Rc.new(TypeValueNode.Array(recur(&element.*), length.*, length_var.clone())),
+    _ => Rc.clone(whole)
+  )
+});
 /// The mode a position that compares exactly (a pointee, a variant payload)
 /// uses: identity stays identity, flow becomes invariant.
 _exact_mode :: (fn(mode : _CompatMode) -> _CompatMode)(
@@ -1732,8 +1773,8 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
   // it fired from every child comparison a container makes — the one flow
   // coercion that composed
   // (issues/fixed/the-extern-opaque-scalar-coercion-composes-into-compound-types.md).
-  (a_top : TypeValue) = t_refine_inner(actual);
-  (e_top : TypeValue) = t_refine_inner(expected);
+  (a_top : TypeValue) = _value_erased(actual);
+  (e_top : TypeValue) = _value_erased(expected);
   if(match(&e_top, Rc(.ExternOpaqueT(_, _)) => true, _ => false), {
     if(is_numeric_type(&a_top) || is_bool_type(&a_top) || is_c_compatible_type(&a_top) || is_comptime_int_type(&a_top) || is_comptime_float_type(&a_top), {
       return(true);
@@ -1747,6 +1788,13 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
 are_types_compatible_exact :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Identity, ArrayList(String).new())
 );
+/// `are_types_compatible_exact` with the refinements read, the outermost one
+/// too: `refine(T, p)` is identical to itself alone. For a key that decides
+/// which types a call builds: a type constructor's memo answered `F(Pos)` with
+/// `F(i32)`, and the predicate was gone.
+are_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
+  _compat_impl(actual, expected, _CompatMode.Identity, ArrayList(String).new())
+);
 /// Flow without representation-changing coercions, the relation a pointee
 /// uses: a `Dyn` satisfies a SomeT's bounds. For a receiver matched against a
 /// method's `*(Self)`.
@@ -1756,4 +1804,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);

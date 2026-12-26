@@ -41,3 +41,4 @@ The second error has another source. A binding erases the refinement of its type
 - Behind a pointer or a reference the refinement is erased, as it is at a binding: `*(R)` is `*(i32)`. `type_key` spells the two alike, so a type that holds such a pointer has one C type.
 - `t_refine_inner` takes every refinement off, not only the outermost of `refine(refine(T, p), q)`.
 - `type_key` spells a refinement by its predicate's whole id. It used the last eight characters, of which only two differ between two predicates, so two containers could share a key.
+- A tuple and an array hold their parts as values, so a plain value is taken where a part is refined: `(a, b)` is a `Tuple(i32, Pos)`.
