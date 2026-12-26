@@ -113,7 +113,7 @@
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
-{ stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
+{ stable_func_id, debug_knob, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { EvalValue, EvalValueNode, FuncValData, is_func_val, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
@@ -165,6 +165,8 @@
   move_only_impls_pending,
   force_pending_trait_impls_for_type_name,
   type_head_name_for_impl_forcing,
+  type_head_of,
+  declaring_module,
   note_reference_impl_head,
   note_reference_impl_method,
   note_reference_blanket_method,
@@ -175,7 +177,7 @@
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -2304,7 +2306,7 @@ try_match_generic_impl :: (
             // (issues/fixed/2026-11-19-derive-clone-of-a-deref-field-fails-when-the-payloads-clone-is-derived-later.md).
             if(!wcj_impl && wcj_enforced && (get_all_some_types(&wcj_bound).len() == usize(0)), {
               match(
-                force_pending_trait_impls_for_type_name(type_head_name_for_impl_forcing(&wcj_bound), type_head_name_for_impl_forcing(&wcj_trait)),
+                force_pending_trait_impls_for_type_name(type_head_of(&wcj_bound), type_head_name_for_impl_forcing(&wcj_trait)),
                 .Forced => {
                   wcj_impl = wcj_f(&wcj_bound, &wcj_trait, &match_env);
                 },
@@ -3142,6 +3144,45 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
     );
   });
   .Ok(())
+});
+/// A negative impl and a `Drop` impl (`trait_ty`, at `tok`) stand in the module
+/// that declares the type. Another module may have asked `P <: Send`, or ended
+/// the life of a `P`, before an importer's impl is evaluated, and which one is
+/// first depends on the order of the imports
+/// (plans/reference/TRAIT_COHERENCE.md, rule 2). An instance of a type
+/// constructor belongs to the constructor's module. A type that no module
+/// declares (`i32`, a tuple, a bare `T`) has these impls in the prelude alone.
+_throw_if_outside_its_types_module :: (
+  fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, negative : bool, tok : &Token, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || negative || _resolved_trait_is(trait_ty, "Drop", env))) ->
+    (r : Result(unit, AnyError))
+)({
+  if(!negative && !_resolved_trait_is(trait_ty, "Drop", env), {
+    return(.Ok(()));
+  });
+  here := &tok.*.*.module_path.*;
+  home := declaring_module(receiver_ty);
+  stands_there := match(&home, .Some(m) => (canonical_module_path(m) == canonical_module_path(here)), .None => is_prelude_or_generated_file(Option(String).Some(here.clone()), ctx.std_path.clone()));
+  if(stands_there, {
+    return(.Ok(()));
+  });
+  shown := type_to_string(receiver_ty);
+  trait_name := match(trait_ty, Rc(.TraitT({ name })) => name.clone(), _ => type_to_string(trait_ty));
+  what := if(negative, `A negative impl, \`!(${trait_name})\`,`, `An impl of \`${trait_name}\``);
+  where_ := match(&home, .Some(m) => `the module that declares the type, and \`${shown}\` is declared in ${display_module_path(m)}`, .None => `the module that declares the type, and no module declares \`${shown}\``);
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `${what} stands in ${where_}. Other modules may have used the type without this impl already.`,
+            &Option(String).Some(String.from("declare a struct of your own that holds the value, `Mine :: struct(inner : ...)`, and write the impl for it"))
+          ),
+          E_IMPL_OUTSIDE_ITS_MODULE
+        )
+      )
+    )
+  )
 });
 /// Is the resolved trait `trait_ty` the trait `name` resolves to in `env`?
 /// Compared by trait key, so an alias (`S :: Send`) is the trait it names.
@@ -9541,6 +9582,7 @@ evaluate_module_value :: (
         match(
           try(_try_lookup_trait_type(&neg_head, &forall_env, ctx)),
           .Some(neg_trait_ty) => {
+            try(_throw_if_outside_its_types_module(&receiver_type_pattern, &neg_trait_ty, true, ast_expr_token(&mf_expr), &forall_env, ctx));
             neg_entry := GenericImplEntry(
               get_trait_key(&neg_trait_ty),
               forall_names.clone(),
@@ -9810,6 +9852,7 @@ evaluate_module_value :: (
           // 11. where_constraint_traits
           _impl_site_string(ast_expr_token(expr)) // 12. site
         );
+        try(_throw_if_outside_its_types_module(&receiver_type_pattern, &g_entry.trait_type, false, ast_expr_token(&mf_expr), &forall_env, ctx));
         try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr)));
         register_generic_impl(&g_entry);
         note_generic_move_only_impl(&g_entry);
@@ -10185,6 +10228,7 @@ evaluate_module_value :: (
                   )
                 );
               });
+              try(_throw_if_outside_its_types_module(&receiver_ty, &neg_trait_ty, true, ast_expr_token(&field_expr), &local_env, ctx));
               if(receiver_type_id != "", {
                 register_negative_impl(receiver_type_id.clone(), get_trait_key(&neg_trait_ty));
               });
@@ -10257,6 +10301,8 @@ evaluate_module_value :: (
                 ),
                 .None => ()
               );
+              // Before the site is recorded: a refused impl is no first impl.
+              try(_throw_if_outside_its_types_module(&receiver_ty, &ctt.*, false, ast_expr_token(&field_expr), &local_env, ctx));
               // Coherence (plans/reference/TRAIT_COHERENCE.md rules 1–2): a
               // second impl of this trait instantiation for this type —
               // here, in an imported module or in the prelude — is an error.
@@ -10669,7 +10715,7 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // The head is named only when some move-only impl is pending: naming it
   // allocates, and this runs for every move-only question.
   match(
-    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), PendingAnswer.None),
+    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_of(ty)), PendingAnswer.None),
     .Registered => _clear_move_only_memo(),
     // The impl waits for the type's own definition: its statement answers.
     .Waits => return(String.from("Drop")),
@@ -10826,7 +10872,7 @@ generic_instantiation_declares_drop :: (fn(ty : &TypeValue) -> bool)({
   // The head is named only when some move-only impl is pending: naming it
   // allocates, and this runs for every move-only question.
   match(
-    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), PendingAnswer.None),
+    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_of(ty)), PendingAnswer.None),
     .Registered => _clear_move_only_memo(),
     // The impl waits for the type's own definition: its statement answers.
     .Waits => return(true),
