@@ -4,8 +4,8 @@
 
 **Fixed:** 2026-12-26, v0.2.95.
 
-Found on v0.2.94 while fixing `issues/fixed/2026-12-26-the-end-of-a-task-drops-a-temporary-that-was-never-stored.md`:
-the temporary that is never stored there comes from the first of the two evaluations.
+Found on v0.2.94 while fixing the drop, at the end of a task, of a temporary that was never stored: that temporary comes from the
+first of the two evaluations.
 
 ## Reproducer
 
