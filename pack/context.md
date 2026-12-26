@@ -507,7 +507,8 @@ export(main);
 
 Any file may hold `*(T)`. A raw operation goes in `unsafe(...)` with a
 `// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
-`C.f` as value, a call whose parameter exposes `*(T)` (no `_` field). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+`C.f` as value, a call whose parameter exposes `*(T)` (no `_` field).
+`unsafe(p.* = i32(1))`; if empty, E1002 (`--doc FFI`).
 - `c_include` types match the header (E0638).
 - Raw pointers are untracked: a handle to others' storage holds
   `_owner : &Owner`.
