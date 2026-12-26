@@ -110,7 +110,7 @@
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { unsafe_claim_gate, defer_unsafe_wrap_judgment, raw_operation_error, is_std_module, check_rule_t, note_trait_impl_members, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
-{ Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
+{ Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
@@ -5949,8 +5949,10 @@ _substitute_self_in_method_ty :: (
   while(ssi < self_somes.len(), {
     match(
       self_somes.get(ssi).cloned(),
-      .Some(Rc(.SomeT(_, ss_n, ss_lvl, _, _, _, _))) => if(ss_n == "Self", {
+      .Some(Rc(.SomeT(ss_id, ss_n, ss_lvl, _, _, _, _))) => if(ss_n == "Self", {
         subst_add(&mut s, String.from("Self"), ss_lvl, self_concrete.clone());
+        // Not the `Self` of a trait that bounds a variable in `method_ty`.
+        subst_limit_to(&mut s, &ss_id);
         any_self = true;
       }),
       .Some(_) => (),

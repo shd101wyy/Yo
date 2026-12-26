@@ -1,0 +1,65 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap, HashMapError } :: import("std/collections/hash-map");
+{ DefaultHasher, DEFAULT_KEY_0, DEFAULT_KEY_1 } :: import("std/hash");
+OrderedMap :: (
+  fn(
+    comptime(K) : Type,
+    comptime(V) : Type,
+    where(K <: (Eq(K), Hash))
+  ) -> comptime(Type)
+)(
+  struct(
+    _entries : ArrayList(Tuple(K, V)),
+    _index : HashMap(u64, ArrayList(usize))
+  )
+);
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash)),
+  OrderedMap(K, V),
+  len : (fn(self : &Self) -> usize)(self._entries.len()),
+  _entries_ptr : (fn(self : &Self) -> *Tuple(K, V))(
+    match(
+      self._entries.ptr(),
+      .Some(p) => p,
+      .None => __yo_panic("OrderedMap: the entry list has no buffer")
+    )
+  ),
+  _hash_key : (fn(self : &Self, key : &K) -> u64)({
+    mut(h) := DefaultHasher.new_with_keys(DEFAULT_KEY_0, DEFAULT_KEY_1);
+    key.hash(&mut h);
+    h.finish()
+  }),
+  _find_pos : (fn(self : &Self, key : &K) -> Option(usize))({
+    self._find_among(&self._index(u64(0)), key)
+  }),
+  _find_among : (fn(self : &Self, positions : &ArrayList(usize), key : &K) -> Option(usize))({
+    ep := unsafe(self._entries_ptr().add(usize(0)));
+    cond((unsafe(ep.*.0) == key.*) => .Some(usize(0)), true => .None)
+  }),
+  get : (fn(self : &Self, key : &K) -> Option(&(V, self)))(
+    match(
+      self._find_pos(key),
+      .Some(pos) => .Some(&self._entries(pos).1),
+      .None => .None
+    )
+  ),
+  clear : (fn(self : &mut Self) -> unit)({
+  })
+);
+OrderedMapIter :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin, where(K <: (Eq(K), Hash))) -> comptime(Type))(
+  struct(
+    _coll : &(OrderedMap(K, V), p),
+    _index : usize
+  )
+);
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash)),
+  OrderedMap(K, V),
+  Eq(OrderedMap(K, V))(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)(
+      cond(!(lhs.len() == rhs.len()) => false, true => match(rhs.get(&lhs._entries(usize(0)).0), .Some(rv) => (lhs._entries(usize(0)).1 == lhs._entries(usize(0)).1), .None => false))
+    )
+  )
+);
