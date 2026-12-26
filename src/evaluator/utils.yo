@@ -173,7 +173,7 @@
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
+{ is_type_variable, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -16426,7 +16426,54 @@ value_origin_names :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) 
 /// see a value that borrows.
 note_opaque_call_result :: (fn(call : &AstExpr, r : &AstExpr, ctx : &EvalContext) -> unit)({
   ri := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(r)), .Some(i) => i, .None => return(()));
-  match(projection_call_callee_type(call, ctx), .Some(ft) => note_opaque_result_origins(&ft, &ri.ty()), .None => ());
+  ft := match(projection_call_callee_type(call, ctx), .Some(t) => t, .None => return(()));
+  results := opaque_results(&ft, &ri.ty());
+  if(results.len() > usize(0), {
+    given := _types_given_to_call(call, ctx);
+    // A receiver may be typed by its parameter alone (`v.clone()`).
+    slots := fn_param_slots(&ft);
+    (i : usize) = usize(0);
+    while(i < slots.len(), i = (i + usize(1)), {
+      match(slots.get(i), .Some(s) => given.push(s), .None => ());
+    });
+    note_opaque_result_origins(&results, &given);
+  });
+});
+/// The types the call `written` was given: those of its arguments, and those it
+/// was passed as values, an argument (`f(generic(T), x)`) or a static call's
+/// type (`ArrayList(T).new()`).
+_types_given_to_call :: (fn(written : &AstExpr, ctx : &EvalContext, ensures(!ast_expr_is_atom(written) || (types.len() == usize(0)))) -> (types : ArrayList(TypeValue)))({
+  nodes := ArrayList(AstExpr).new();
+  match(
+    ast_transparent_node(written),
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      for(&args, a => nodes.push(Rc.clone(a)));
+      match(callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => for(&parts, p => nodes.push(Rc.clone(p))), _ => ());
+    },
+    _ => ()
+  );
+  out := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < nodes.len(), i = (i + usize(1)), {
+    node := nodes(i).clone();
+    if(ast_expr_is_fn_call_of(&node, "generic", .None), {
+      match(&node, Rc(.FnCall(_, _, Rc(parts), _, _)) => for(&parts, p => nodes.push(Rc.clone(p))), _ => ());
+    });
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&node)),
+      .Some(info) => {
+        out.push(Rc.clone(info.ty()));
+        // In a specialized body, what the type parameter stands for here.
+        place := t_slot_pointee(&info.ty());
+        if(is_type_variable(&place), {
+          out.push(get_value_of_some_type_from_env(&info.env(), &place));
+        });
+        match(info.value(), .Some(Rc(.TypeVal(t))) => out.push(Rc.clone(t)), _ => ());
+      },
+      .None => ()
+    );
+  });
+  out
 });
 /// GENERATORS G7 where a generator is written: its value holds what its
 /// closure's captures borrow, by the rules of a borrowing future (the

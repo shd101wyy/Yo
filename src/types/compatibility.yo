@@ -14,7 +14,7 @@
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, trial_flag_get, type_binding_name, nominal_values_differ } :: import("./creators.yo");
 { is_int_type, is_float_type, is_some_type, is_dyn_type, is_never_type, is_numeric_type, is_bool_type } :: import("./guards.yo");
 { type_to_string } :: import("./string.yo");
-{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity } :: import("./utils.yo");
+{ type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type, is_type_variable } :: import("./utils.yo");
 { TypeTag } :: import("./tags.yo");
 { RefCell } :: import("std/sync/refcell");
 {
@@ -537,6 +537,15 @@ _compat_impl :: (
     });
     return(true);
   });
+  // --- Opaque value type vs concrete -----------------------------------------
+  // `Impl(Num)` and the type `C` it hides are one C type and two Yo types: a
+  // slot that names `C` takes no `Impl(Num)`, nor the other way round. Only a
+  // comparison that asks for the C type reads the resolution (`Identity`,
+  // which keys the specialization caches)
+  // (issues/fixed/2026-12-24-an-opaque-value-is-accepted-where-its-hidden-type-is-written.md).
+  if(!identity && (is_some_type(actual) != is_some_type(expected)) && (is_opaque_value_type(actual) || is_opaque_value_type(expected)), {
+    return(false);
+  });
   // A bound that mentions the SomeT itself (`A <: Add(A)`) is skipped here: it
   // can be judged only with its trait constructor re-applied at the candidate
   // (`Add(i32)` is a different trait value from `Add(A)`), which the call's
@@ -557,7 +566,10 @@ _compat_impl :: (
   // type with expected type", and an arm typed by a free generic result refused to
   // unify with a concrete sibling arm — both def-time body-eval halts (stage-2
   // "Failed to transpile" holes).
-  if(!require_exact && is_some_type(expected) && !is_some_type(actual), {
+  // An opaque value type is a type of its own here, as a concrete one is
+  // (`&Impl(Num)` against the `&Self` of a bound's member).
+  both_opaque := (is_opaque_value_type(actual) && is_opaque_value_type(expected));
+  if(!require_exact && is_type_variable(expected) && !is_type_variable(actual), {
     // A BOUND CLOSURE IDENTITY is one type, not an open bound (a closure's
     // `(k : Impl(Fn() -> i32))` wrapper resolved to its capture struct), so
     // the concrete actual is judged against that RESOLUTION — the hop the
@@ -632,7 +644,7 @@ _compat_impl :: (
   // both route here). require_exact passes through,
   // so the pointer-children exact recursion also benefits. Reads the SomeT's
   // own `resolution`, then the id-keyed registry.
-  if(is_some_type(actual) && !is_some_type(expected), {
+  if(!both_opaque && is_some_type(actual) && !is_type_variable(expected), {
     match(
       actual,
       Rc(.SomeT({ resolution : a_res_cell })) => {
@@ -687,7 +699,7 @@ _compat_impl :: (
   // SomeT in the EXPECTED slot (e.g. helper.yo Step 8's self-param check:
   // expected = `Impl(RetI32)` receiver arg... or the roles reversed). A
   // resolved SomeT stands for its concrete either way.
-  if(is_some_type(expected) && !is_some_type(actual), {
+  if(!both_opaque && is_some_type(expected) && !is_type_variable(actual), {
     match(
       expected,
       Rc(.SomeT({ resolution : e_res_cell })) => {

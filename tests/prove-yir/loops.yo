@@ -1,0 +1,153 @@
+// Loops: at the head of a loop all that a turn may write is unknown, and
+// what no turn writes is still known. The marks are those of straight.yo.
+{ ArrayList } :: import("std/collections/array-list");
+kept_across :: (fn(n : usize, ensures(r == i32(4))) -> (r : i32))({
+  kept := i32(4);
+  mut(i) := usize(0);
+  while(i < n, {
+    i = i.wrapping_add(usize(1));
+  });
+  kept
+});
+exit_condition :: (fn(n : usize, ensures(r >= n)) -> (r : usize))({
+  mut(i) := usize(0);
+  while(i < n, {
+    i = i.wrapping_add(usize(1));
+  });
+  i
+});
+// The step cannot overflow: the loop's own condition holds in its body.
+bounded_step :: (fn(n : usize) -> usize)({
+  mut(i) := usize(0);
+  while(i < n, {
+    i = (i + usize(1));
+  });
+  i
+});
+stale_counter_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n, {
+    i = i.wrapping_add(usize(1));
+  });
+  i
+});
+// The write comes after the check in the text and before it in the next turn.
+written_later_wrong :: (fn(n : usize) -> i32)({
+  mut(d) := i32(1);
+  mut(q) := i32(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    q = i32(7).wrapping_sub(i32(8) / d); // wrong
+    d = d.wrapping_sub(i32(1));
+  });
+  q
+});
+// The write goes through a reference made before the loop.
+through_reference_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(0);
+  p := &mut x;
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    p.* = i32(3);
+  });
+  x
+});
+through_parameter_wrong :: (
+  fn(
+    p : &mut i32,
+    n : usize,
+    ensures(p.* == old(p.*)) // wrong
+  ) -> unit
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    p.* = i32(3);
+  });
+});
+parameter_untouched :: (
+  fn(
+    p : &mut i32,
+    n : usize,
+    ensures(p.* == old(p.*))
+  ) -> unit
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {});
+});
+// Two loops, one in the other.
+inner_write_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < i, k = k.wrapping_add(usize(1)), {
+      x = i32(1);
+    });
+  });
+  x
+});
+// `break` leaves with what the turn wrote; the condition says nothing then.
+broken_out_wrong :: (
+  fn(
+    n : usize,
+    ensures(r >= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n, {
+    if(i == usize(3), {
+      break;
+    });
+    i = i.wrapping_add(usize(1));
+  });
+  i
+});
+skipped_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == i32(0)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(i == usize(2), {
+      x = i32(5);
+      continue;
+    });
+    x = i32(0);
+  });
+  x
+});
+// An invariant that no statement carries yet (YIR's Y5).
+total :: (
+  fn(
+    n : u32,
+    requires(n < u32(1000)),
+    ensures(r == n) // open
+  ) -> (r : u32)
+)({
+  mut(i) := u32(0);
+  mut(s) := u32(0);
+  while(i < n, i = (i + u32(1)), invariant((s == i) && (i <= n)), {
+    s = (s + u32(1)); // open
+  });
+  s
+});
+main :: (fn() -> unit)({});
+export(main);
