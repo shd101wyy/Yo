@@ -1,0 +1,75 @@
+// The right operand of an overloaded operator is evaluated once when it has
+// the parameter's type without it
+// (issues/fixed/2026-12-26-the-right-operand-of-an-overloaded-operator-is-evaluated-twice.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_f :: (fn(a : i32, b : i32) -> i32)(a + b);
+// Forty levels. Each used to double the time of the check, so the file did not
+// end within the limit of a test run.
+test("nesting on the right costs one evaluation per level", {
+  x := i32(1);
+  plain := (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + x))))))))))))))))))))))))))))))))))))))));
+  assert(plain == i32(41), "operators only");
+  called := (x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x, x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x));
+  assert(called == i32(41), "a call around each operand");
+});
+_Big :: struct(n : i32, log : String);
+impl(_Big, Add(_Big)(Output : _Big, (+) : (fn(lhs : Self, rhs : _Big) -> _Big)(_Big(n : (lhs.n + rhs.n), log : lhs.log.clone()))));
+impl(_Big, Add(i32)(Output : _Big, (+) : (fn(lhs : Self, rhs : i32) -> _Big)(_Big(n : (lhs.n + rhs), log : lhs.log.clone()))));
+_big :: (fn(n : i32) -> _Big)(_Big(n : n, log : String.from("a text that lives on the heap")));
+_n_of :: (fn(b : &_Big) -> i32)(b.n);
+_eat :: (fn(b : _Big) -> i32)(b.n);
+test("the left operand moves before the right one is read", {
+  comptime_expect_error({
+    a := _big(i32(1));
+    a + _n_of(&a)
+  }, "use of moved value");
+  comptime_expect_error({
+    a := _big(i32(1));
+    a + _eat(a)
+  }, "use of moved value");
+  comptime_expect_error({
+    a := _big(i32(1));
+    a + a
+  }, "use of moved value");
+  a := _big(i32(1));
+  b := _big(i32(2));
+  c := _big(i32(3));
+  d := (a + (b + (c + _eat(_big(i32(4))))));
+  assert(d.n == i32(10), "each operand moves once");
+});
+test("a move in the right operand counts once and stays", {
+  comptime_expect_error({
+    a := _big(i32(1));
+    s := (i32(1) + (i32(1) + _eat(a)));
+    s + _eat(a)
+  }, "use of moved value");
+  a := _big(i32(5));
+  assert((i32(1) + (i32(1) + _eat(a))) == i32(7), "nested");
+});
+test("an operand that takes its type from the parameter", {
+  x := usize(3);
+  o := Option(i32).Some(i32(4));
+  assert((x + 4) == 7, "a literal");
+  assert((x + cond((x == 3) => 1, true => 2)) == 4, "a literal in each arm");
+  assert(o == .Some(4), "a variant");
+  assert((x + (x + (x + 1))) == 10, "a literal below");
+  s := String.from("ab");
+  assert(s == "ab", "a string literal picks its overload");
+  assert(s == String.from("ab"), "a string picks the other");
+});
+test("the right operand runs once", {
+  mut(n) := i32(0);
+  x := i32(10);
+  y := (
+    x + {
+      n = (n + i32(1));
+      x + {
+        n = (n + i32(1));
+        n
+      }
+    }
+  );
+  assert(y == i32(22), "the value");
+  assert(n == i32(2), "the count");
+});

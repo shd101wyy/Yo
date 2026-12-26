@@ -86,6 +86,9 @@
   generate_variable_id,
   open_move_log,
   undo_move_log,
+  keep_move_log,
+  move_log_has_moves,
+  MoveLog,
   closure_param_slot_trait,
   new_environment,
   variable_value_type,
@@ -189,7 +192,7 @@
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_blanket_providers, find_generic_impl_method_entries } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
+{ settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -11913,6 +11916,32 @@ _probe_operand_type :: (
     .None => ()
   );
 });
+/// Whether the evaluation that read the type of an operator's right operand
+/// `snd` is the operand's evaluation for the call too, so that nesting on the
+/// right does not double the work at each level
+/// (issues/fixed/2026-12-26-the-right-operand-of-an-overloaded-operator-is-evaluated-twice.md).
+///
+/// The call evaluates an operand against its parameter's type `param`. That
+/// gives what was found without it when the operand has exactly that type; a
+/// literal and a `.Variant` do not. And it evaluates the operand after the left
+/// one is passed: a binding that both name, moved by either, needs that order.
+_operand_evaluation_stands :: (
+  fn(fst : &AstExpr, fst_may_move : bool, snd : &AstExpr, param : &TypeValue, moves : &MoveLog, env : &Environment, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(snd)).is_some())) -> (r : bool)
+)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(snd)),
+    .Some(si) => (are_types_compatible_exact(&si.ty(), param) && !((fst_may_move || move_log_has_moves(moves)) && _name_one_binding(fst, snd, env))),
+    .None => false
+  )
+);
+/// Whether `a` and `b` name one binding that exists at run time.
+_name_one_binding :: (fn(a : &AstExpr, b : &AstExpr, env : &Environment) -> bool)({
+  of_a := ArrayList(String).new();
+  _collect_atom_names_into(a, &mut of_a);
+  of_b := ArrayList(String).new();
+  _collect_atom_names_into(b, &mut of_b);
+  of_a.iter().any({ of_b : &of_b, env }(n) => (of_b.contains(n) && match(get_variables_from_env(env, n).last(), .Some(v) => !v.*.*.is_compile_time_only(), .None => false)))
+});
 /// The async builtins codegen lowers at their call (`io.async`, `io.await`,
 /// `io.spawn`, `io.spawn_scoped`, the join handles' `await`, the
 /// box): each call records its extern name as the call's io-builtin marker.
@@ -15117,9 +15146,9 @@ _evaluate_function_call_unanchored :: (
     ctx.expected_type = saved_et.clone();
     // Evaluated once here to pick the overload; argument matching below must
     // reuse that (see `mark_node_preevaluated`). Unmarked after the call. The
-    // SECOND operand is only probed (`_try_eval_operand_type`, no expected
-    // type) and is NOT marked: a literal `0` there must still be evaluated
-    // against the parameter type to become `usize`.
+    // SECOND operand is marked only when it has the parameter's type already
+    // (`_operand_evaluation_stands`): a literal `0` there must still be
+    // evaluated against the parameter type to become `usize`.
     mark_node_preevaluated(ast_expr_id(&first_arg));
     first_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_first));
     // Resolve a recursive enum's `Self` shell before the operator lookup, for
@@ -15267,11 +15296,13 @@ _evaluate_function_call_unanchored :: (
       // operand's type; a single candidate keeps index 0 (no behavior
       // change).
       (chosen_idx : usize) = usize(0);
+      (snd_stands : bool) = false;
       if((op_methods.len() > usize(1)) && (args.len() >= usize(2)), {
         snd_arg := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
         snd_saved := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
         snd_ty_holder := ArrayList(TypeValue).new();
-        _try_eval_operand_type(&snd_arg, env, ctx, &mut snd_ty_holder);
+        snd_moves := open_move_log(env);
+        _probe_operand_type(&snd_arg, env, ctx, &mut snd_ty_holder);
         ctx.expected_type = snd_saved;
         // Only refine when the 2nd operand evaluated to a concrete type; a
         // shorthand operand left `snd_ty_holder` empty → keep the first overload.
@@ -15293,9 +15324,16 @@ _evaluate_function_call_unanchored :: (
               });
               osi = (osi + usize(1));
             });
+            chosen_slots := match(op_methods.get(chosen_idx), .Some(m) => match(&m.ty, Rc(.Func({ param_types : cpt })) => Rc.clone(cpt), _ => no_types()), .None => no_types());
+            fst_may_move := (!is_primitive_type(&receiver_ty) && match(chosen_slots.get(usize(0)), .Some(s0) => !t_slot_is_borrow(&s0), .None => true));
+            snd_stands = (osel && match(slot_pointee_at(&chosen_slots, usize(1)), .Some(p1) => _operand_evaluation_stands(&first_arg, fst_may_move, &snd_arg, &p1, &snd_moves, env, ctx), .None => false));
           },
           .None => ()
         );
+        if(snd_stands, {
+          keep_move_log(&snd_moves);
+          mark_node_preevaluated(ast_expr_id(&snd_arg));
+        }, undo_move_log(&snd_moves));
       });
       first_m := match(
         op_methods.get(chosen_idx).cloned(),
@@ -15352,6 +15390,7 @@ _evaluate_function_call_unanchored :: (
         &mut op_call_out
       );
       unmark_node_preevaluated(ast_expr_id(&first_arg));
+      if(snd_stands, match(args.get(usize(1)), .Some(snd) => unmark_node_preevaluated(ast_expr_id(snd)), .None => ()));
       ctx.self_type = saved_op_self;
       ctx.expected_type = saved_op_et;
       match(
