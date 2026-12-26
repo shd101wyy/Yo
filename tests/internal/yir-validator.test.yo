@@ -1994,6 +1994,30 @@ test("yir validator: V8 takes a struct or an enum with a Drop impl of its own fo
     assert(report_v8(&kept).len() == usize(0), "a value with a Drop impl of its own that is dropped is a finding");
   });
 });
+/// `stores :: (fn(p : T, q : T) -> unit)({ p = q; })` for `T` = `ty`: the old
+/// value of `p` is dropped before the store when `ends_old`, and the new one at
+/// the end.
+_stores_over :: (fn(ty : &TypeValue, ends_old : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("stores"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
+  p := b.add_local(LocalKind.Param, ty, .Some(String.from("p")), &_tok(u32(1), u32(11)));
+  q := b.add_local(LocalKind.Param, ty, .Some(String.from("q")), &_tok(u32(1), u32(16)));
+  at_p := b.place_of(p);
+  at_q := b.place_of(q);
+  if(ends_old, {
+    b.push(Stmt.Drop(place : at_p, why : DropWhy.OldValue, uses_origins : false), prov_synth(&_tok(u32(2), u32(1)), Reason.OldValue));
+  });
+  b.push(Stmt.Assign(dest : .Some(at_p), rv : Rvalue.Use(operand : Operand.Move(place : at_q))), prov(usize(39), &_tok(u32(2), u32(1))));
+  b.push(Stmt.Drop(place : at_p, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V8 names a store over a value that nothing took out", {
+  set_move_only_nominal_fn(.Some(_declares_drop));
+  note_move_only_possible();
+  leaks := report_v8(&_stores_over(&_res(), false));
+  assert((leaks.len() == usize(1)) && (leaks(usize(0)).class == "leak"), "a value that a store replaces is not one finding of class `leak`");
+  assert(report_v8(&_stores_over(&_res(), true)).len() == usize(0), "a store over a value that was dropped is a finding");
+});
 /// A closure's own type, `Impl(Fn(…))` resolved to the capture record of one
 /// literal, whose captures are `captures`.
 _closure_of :: (fn(captures : ArrayList(TypeValue)) -> TypeValue)(_impl_slot(.Some(_struct("capture_yir_v", "capture", captures, false))));
