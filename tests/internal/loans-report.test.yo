@@ -19,7 +19,7 @@
 { println } :: import("std/fmt");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { t_reference } :: import("../../src/types/definitions.yo");
-{ t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
+{ t_usize, t_unit } :: import("../../src/types/creators.yo");
 { Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
 { OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
 { Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
@@ -48,8 +48,6 @@ Shape :: enum(
   DeadCode,
   /// Accepted, with a read after the `return` on the `return`'s own line.
   MixedLine,
-  /// A local whose type is a type variable.
-  OpenType,
   /// The first statement is an `opaque` rvalue.
   NotLowered
 );
@@ -60,9 +58,6 @@ _two :: (fn(shape : Shape) -> Body)({
   x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(7)));
   p := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("p")), &_tok(u32(3), u32(3)));
   q := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("q")), &_tok(u32(4), u32(3)));
-  if(shape == Shape.OpenType, {
-    _open := b.add_local(LocalKind.Named, &t_some_t(&String.from("T"), usize(0)), .Some(String.from("t")), &_tok(u32(2), u32(3)));
-  });
   zero := b.add_const(usize(20), &t_usize(), String.from("0"));
   x_place := b.place_of(x);
   p_place := b.place_of(p);
@@ -132,9 +127,6 @@ test("loans report: a line is unreached only when every statement of it is", {
   _is(&_half(Shape.MixedLine, Switches.all()), "pass=ACCEPT", false, "line 6 holds the `return`, which a path reaches, and a read after it, which none does");
 });
 test("loans report: a body the pass cannot judge says why in one word, and keeps the whole reason", {
-  open := _half(Shape.OpenType, Switches.all());
-  _is(&open, "pass=skip:open", false, "a body with a type variable");
-  assert(open.detail.is_none(), "an open body needs no further reason");
   opaque := _half(Shape.NotLowered, Switches.all());
   _is(&opaque, "pass=skip:facts:unlowered", false, "a body with an opaque rvalue");
   assert(opaque.detail.is_some(), "a body with no facts keeps the derivation's reason");

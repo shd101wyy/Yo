@@ -16,8 +16,10 @@
 //! `YO_BORROW_FACTS=errors` lets the pass decide: a rejection whose code it
 //! owns is dropped, whoever expects it, and the errors of the pass
 //! (`decide.yo`) end the body's evaluation in its place (`loan_errors_take`).
-//! No `[loan-facts]` line is printed. It is the switch of B4, there to compare
-//! the two sides' messages before the checker goes.
+//! A body on which the pass has no verdict keeps the checker's: its first
+//! rejection is raised (`loan_body_checker_error`), and a line says that the
+//! pass is missing. No other `[loan-facts]` line is printed. It is the switch
+//! of B4, there to compare the two sides' messages before the checker goes.
 //!
 //! This directory imports nothing of the evaluator.
 { String } :: import("std/string");
@@ -53,7 +55,7 @@ loan_errors_add :: (fn(errors : ArrayList(YoError)) -> unit)(
 );
 /// The first error kept since the last call, and forget the others: a body
 /// ends with one error, as it does under the checker.
-loan_errors_take :: (fn(ensures(g_loan_errors.with(xs => xs.is_empty()))) -> (first : Option(YoError)))({
+loan_errors_take :: (fn(ensures(first.is_none() || pass_decides()), ensures(g_loan_errors.with(xs => xs.is_empty()))) -> (first : Option(YoError)))({
   first_error := g_loan_errors.with(xs => xs.get(usize(0)).cloned());
   g_loan_errors.with_mut(xs => xs.clear());
   first_error
@@ -63,8 +65,9 @@ loan_errors_take :: (fn(ensures(g_loan_errors.with(xs => xs.is_empty()))) -> (fi
 _pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
   (code.* == E_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_ESCAPES) || (code.* == E_ORIGIN_MISMATCH) || (code.* == E_LIVE_ACROSS_YIELD)
 );
-/// One rejection of the checker: its code and the token it names.
-LoanRejection :: struct(code : String, at : Span);
+/// One rejection of the checker: its code, the token it names and the error
+/// it is raised with.
+LoanRejection :: struct(code : String, at : Span, err : YoError);
 derive(LoanRejection, Clone);
 /// Whether the pass gives a verdict on a body.
 LoanBodyKind :: enum(
@@ -201,6 +204,36 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
   });
   false
 });
+/// What the checker refused first in the body rooted at `root` in `instance`:
+/// the body's error where the pass decides and has no verdict on it, so that
+/// such a body is never accepted in silence.
+loan_body_checker_error :: (fn(root : ExprId, instance : &String, ensures(err.is_none() || g_borrow_facts)) -> (err : Option(YoError)))({
+  if(!g_borrow_facts, {
+    return(.None);
+  });
+  ended := g_ended_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance));
+  if(ended.is_some(), {
+    return(ended);
+  });
+  g_open_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance))
+});
+_first_error_in :: (fn(bodies : &ArrayList(_LoanBody), root : ExprId, instance : &String, ensures(err.is_none() || !bodies.is_empty())) -> (err : Option(YoError)))({
+  (i : usize) = bodies.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(_is_rooted_at(&bodies(i), root) && (bodies(i).instance == instance.*), {
+      return(match(bodies(i).rejections.get(usize(0)), .Some(r) => .Some(r.err.clone()), .None => .None));
+    });
+  });
+  .None
+});
+/// The evaluator drops `err` because the pass asks the same question of the
+/// body being evaluated: it is kept in case the pass has no verdict there.
+note_dropped_rejection :: (fn(err : &YoError, in_trial : bool) -> unit)(
+  if(_in_recorded_body(), {
+    match(_first_rejection(err), .Some(r) => _record_rejection(r, in_trial), .None => ());
+  })
+);
 /// Print the lines of the bodies that ended, once no body is open: a nested
 /// literal's facts are built when the body around it ends. A body whose line
 /// is out gets it again when a check after its end added a rejection
@@ -244,7 +277,7 @@ _body_line :: (fn(body : &_LoanBody, ensures(line.starts_with("[loan-facts] ")))
 _first_rejection :: (fn(err : &YoError, ensures(first.is_none() || !err.diagnostics.is_empty())) -> (first : Option(LoanRejection)))(
   match(
     err.diagnostics.get(usize(0)).cloned(),
-    .Some(d) => match(d.code.clone(), .Some(code) => .Some(LoanRejection(code : code, at : d.span.clone())), .None => .None),
+    .Some(d) => match(d.code.clone(), .Some(code) => .Some(LoanRejection(code : code, at : d.span.clone(), err : err.clone())), .None => .None),
     .None => .None
   )
 );
@@ -333,4 +366,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(borrow_facts_on, pass_decides, loan_errors_add, loan_errors_take, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(borrow_facts_on, pass_decides, loan_errors_add, loan_errors_take, loan_body_checker_error, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);

@@ -83,9 +83,6 @@
 { Rule, rule_name, all_rules, Switches, code_text, Entry, solve } :: import("./solve.yo");
 /// Why the pass has no verdict on a body.
 Skip :: enum(
-  /// A type of the body names an open type variable: a definition-time
-  /// trial. The pass judges the specializations.
-  Open,
   /// The body is not in phase `built`: the facts are derived from what the
   /// builder made.
   NotBuilt,
@@ -162,9 +159,6 @@ _same_entries :: (fn(a : &ArrayList(Entry), b : &ArrayList(Entry), ensures(!same
 judge :: (
   fn(body : &Body, origin_params : Option(OriginParamsFn), switches : Switches, ablate : bool, ensures(match(&j, .Judged(entries, _, needs) => ((entries.is_empty() || (body.stmts.len() > usize(0))) && (ablate || needs.is_empty())), .Skipped(_) => true))) -> (j : Judgement)
 )({
-  if(!body.closed, {
-    return(.Skipped(why : Skip.Open));
-  });
   if(body.phase != Phase.Built, {
     return(.Skipped(why : Skip.NotBuilt));
   });
@@ -267,7 +261,6 @@ pass_half :: (fn(j : &Judgement, ensures(half.text.starts_with("pass=") && (!hal
     },
     .Skipped(why) => match(
       why,
-      .Open => PassHalf(text : String.from("pass=skip:open"), rejects : false, detail : .None),
       .NotBuilt => PassHalf(text : String.from("pass=skip:phase"), rejects : false, detail : .None),
       .Facts(word, text) => PassHalf(text : `pass=skip:facts:${word}`, rejects : false, detail : .Some(text.clone())),
       .Misfit(text) => PassHalf(text : String.from("pass=skip:misfit"), rejects : false, detail : .Some(text.clone()))
@@ -328,7 +321,7 @@ shown_facts :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures
 /// prints the facts of each closed body of that name first (`*`: of every
 /// body), which is how a verdict is traced to the facts it came from.
 report_body :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(half.text.starts_with("pass="))) -> (half : PassHalf))({
-  if(body.closed && (body.phase == Phase.Built) && ((g_show == String.from("*")) || (!g_show.is_empty() && (g_show == body.name))), {
+  if((body.phase == Phase.Built) && ((g_show == String.from("*")) || (!g_show.is_empty() && (g_show == body.name))), {
     eprint(&shown_facts(body, origin_params));
   });
   match(
