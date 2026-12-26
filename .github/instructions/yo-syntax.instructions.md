@@ -723,6 +723,8 @@ area :: (fn(s : Shape) -> i32)(
 - **Prefer the curly form** `.Variant({ field1, field2 : alias })`: adding a field never shifts positions.
   `{ a }` binds `a`; `{ a : x }` renames; `{ a : _ }` asserts the field and ignores it; partial lists are
   fine; a bare `{ _ }` is rejected (`tests/match-curly.test.yo`).
+- **Code in this repository writes `.V(..)` in an arm that ignores a variant's whole payload**, never
+  `.V(_, _)` (`yo fix <path> --rest-patterns` rewrites it); `.V(_)` for one field and `.V(x, _)` stay.
 - **A variant pattern has parentheses exactly when the variant has fields** (VERDICTS-88): `.Empty`;
   `.Rect(w, h)` / `.Rect(w : p)` / `.Rect({ w })`; `.Rect(..)` matches any payload and binds nothing (`..`
   written alone). A bare `.Rect` on a variant with fields, `.Rect()`, `.Rect({})` and `.Empty(..)` /
