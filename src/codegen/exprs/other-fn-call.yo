@@ -677,10 +677,6 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
     });
     return(code);
   });
-  // So is a part of such a temp (`make().f`).
-  if(context.in_async_state_machine.is_some() && _code_is_part_of_c_temp(&code), {
-    match(_hold_across_later_suspension(arg, &code, operands, index, indent, context), .Some(slot) => return(slot), .None => ());
-  });
   root := _operand_local_root(arg, &code, context);
   // A code that still runs a call does so before anything a later operand
   // reads or runs.
@@ -945,11 +941,6 @@ _hold_across_later_suspension :: (fn(arg : &AstExpr, code : &String, operands : 
 _operand_code_is_c_temp :: (fn(code : &String) -> bool)(
   _is_c_identifier(code) && (_looks_like_minted_temp(code) || is_any_temp_variable_name(code) || code.starts_with("__yo_seq_") || code.starts_with("__capture_"))
 );
-/// `code` is a field path of a temp a generation declared as a C local.
-_code_is_part_of_c_temp :: (fn(code : &String, ensures(!r || (code.len() > usize(1)))) -> (r : bool))({
-  root_len := _scan_ident(code, usize(0));
-  (root_len > usize(0)) && (root_len < code.len()) && (code.byte_at(root_len) == u8(46)) && _operand_code_is_c_temp(&_byte_slice(code, usize(0), root_len))
-});
 /// The type of operand `arg`'s value, or `.None` when it is never copied (a
 /// unit or never value, or a type with no C spelling here, an unresolved
 /// `SomeType`).
@@ -1694,7 +1685,10 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
       )
     );
     if(fat_arg, {
-      out.push(unsized_place_fat_code(&c));
+      // A pair in a temporary is read from the temporary's task slot, as a value
+      // and an address are below.
+      pair := unsized_place_fat_code(&c);
+      out.push(_sm_lent_temp_slot(&pair, context).unwrap_or(pair));
       i = (i + usize(1));
       continue;
     });

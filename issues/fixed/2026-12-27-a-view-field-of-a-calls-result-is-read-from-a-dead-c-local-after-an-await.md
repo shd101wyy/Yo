@@ -10,21 +10,18 @@ len_and :: (fn(s : &str, k : usize) -> usize)(s.len() + k);
 len_and(make().f, io.await(one_later(io)))   // 1 or a random number; 5 is right
 ```
 
-A field of another type gets a temporary of its own, and the elements of a
-tuple, an array or a constructor are copied first: both were right.
-
 ## Cause
 
-An operand that a later one's `await` separates from its use is held in the
-task's frame. `sequence_operand` (`src/codegen/exprs/other-fn-call.yo`) did so
-for a temporary of the operand (`tmp`) and for a value a later operand can
-write. The code of `make().f` is `tmp.f`, neither of the two: it was left in
-place, and after the resume `tmp` is a C local that nobody has set.
+The result of `make()` is a temporary of the task, and a later operand's `await`
+separates it from its use, so it is stored in the task's frame as well as in a C
+local. `_apply_ref_amp` (`src/codegen/exprs/other-fn-call.yo`) reads such a
+temporary from the frame when it passes a value or an address. The third branch,
+for a view (`&str`, `&[T]`, `&Dyn(T)`: a pointer and a length or a table), named
+the C local. After the resume nobody has set it.
 
 ## Fix
 
-A field path of such a temporary is held as the temporary is
-(`_code_is_part_of_c_temp`).
+That branch asks `_sm_lent_temp_slot` too.
 
 Test: `tests/task-array-places.test.yo`. Found by a grid of operand programs
 compared with v0.2.94.
