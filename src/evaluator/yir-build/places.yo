@@ -15,7 +15,7 @@
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BF_ADDRESS_OF, BF_DOT } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types, extern_c_global_c_name } :: import("../../expr-info.yo");
 { parse_raw_int } :: import("../../utils.yo");
@@ -279,8 +279,9 @@ _constant_place :: (
 /// constant has one object, whether the borrow is the slot's (`f(LIMIT)`) or
 /// written (`f(&LIMIT)`), and the borrow of a part is a loan of that object
 /// (`&P.b.n`), valid for the whole program. An untyped number takes the
-/// slot's type. `.None` for anything else (`_constant_part`), a function, and
-/// a type with drop glue. The C emitter asks the same
+/// slot's type. `.None` for anything else (`_constant_part`), a function, a
+/// type with drop glue, and the text a constant refers to. The C emitter asks
+/// the same
 /// (`_lent_constant_address`, `src/codegen/exprs/other-fn-call.yo`).
 static_lend :: (
   fn(lx : &mut Lower, arg : &AstExpr, pointee : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Option(Operand), Stop)
@@ -303,6 +304,12 @@ static_lend :: (
   });
   if(part.steps.is_empty(), {
     return(.Ok(.Some(_constant_object(lx, &part.v, &value, pointee))));
+  });
+  // A `str` has no size, so the constant holds a reference to it, which is the
+  // address: the caller names that text. Any other reference in a constant says
+  // whose object it is, which nothing here records: such a part is refused.
+  if(is_unsized_str_type(&ty), {
+    return(.Ok(.None));
   });
   place := try(_constant_place(lx, &part, arg));
   t := lx.temp(&t_reference(pointee, false), &ast_expr_token(arg));
