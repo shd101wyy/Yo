@@ -133,6 +133,7 @@ json :: import("std/encoding/json");
   E_GLOBAL_ALLOCATOR_BY_VALUE,
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
+  E_ASM_FORM,
   E_RAW_OPERATION_OUTSIDE_UNSAFE,
   E_EMPTY_UNSAFE,
   E_UNSAFE_IN_POINTER_TRAIT_IMPL,
@@ -1463,6 +1464,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "// main.yo, an executable that build.yo links to a Yo library\n{ System } :: import(\"std/heap/system\");\nglobal_allocator :: System;\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "On `System`, the program and the library share the C library's heap.",
       "使用 `System` 时，程序和库共享 C 库的堆。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ASM_FORM,
+      "an `asm` part the block would not do as written",
+      "代码块无法按所写执行的 `asm` 部分",
+      "An operand has an argument after its value, the `asm` has a second `asm_options(…)` or two flags that contradict, or `clobber_abi` is not `\"C\"`.",
+      "某个操作数在其值之后还有参数，`asm` 有第二个 `asm_options(…)` 或两个相互矛盾的标志，或者 `clobber_abi` 的参数不是 `\"C\"`。",
+      "Everything written in an `asm` reaches the instructions. The value of an operand is its last argument (`in(name?, place, value)`, `const_val(name?, value)`), so an argument after it is never read. One `asm_options(…)` lists every flag of the block; `pure` and `volatile`, and `att_syntax` and `intel_syntax`, say opposite things, so only one of each pair can be given. `clobber(…)` parts add up. `clobber_abi(\"C\")` names the C calling convention, whose register list is known for x86-64 and arm64; on 32-bit x86 and arm, list the registers with `clobber(…)`.",
+      "`asm` 中写下的每一项都会作用到指令上。操作数的值是它的最后一个参数（`in(name?, place, value)`、`const_val(name?, value)`），其后的参数永远不会被读取。一个 `asm_options(…)` 列出该代码块的全部标志；`pure` 与 `volatile`、`att_syntax` 与 `intel_syntax` 含义相反，每对只能给出一个。多个 `clobber(…)` 会累加。`clobber_abi(\"C\")` 指 C 调用约定，其寄存器列表仅在 x86-64 和 arm64 上已知；在 32 位 x86 和 arm 上请用 `clobber(…)` 列出寄存器。",
+      "f :: (fn() -> unit)({\n  unsafe(asm(\"nop\", asm_options(nomem), asm_options(nostack)));\n});\nexport(f);\n",
+      "f :: (fn() -> unit)({\n  unsafe(asm(\"nop\", asm_options(nomem, nostack)));\n});\nexport(f);\n",
+      "One `asm_options(…)` holds both flags.",
+      "一个 `asm_options(…)` 同时包含这两个标志。"
     )
   );
   out.push(
