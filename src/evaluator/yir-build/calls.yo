@@ -108,7 +108,7 @@
 { type_key } :: import("../../types/type-key.yo");
 // The one list of the builtins codegen emits inline: what makes a wrapper.
 { is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
-{ call_default_arg, forward_reference_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
+{ call_default_arg, open_instance_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
 { bound_member_sig, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { type_implements_future } :: import("../trait-checking.yo");
@@ -121,7 +121,7 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value, var_key } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value } :: import("./walk.yo");
 { field_index, static_lend } :: import("./places.yo");
 // ---------------------------------------------------------------------------
 // Types
@@ -921,10 +921,10 @@ _type_args_of :: (
     is_value := match(&bound, .Some(v) => (!is_type_val(v) && !is_unknown_val(v)), .None => false);
     if(!is_value, {
       known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
-      // The default of a trait's member, in an impl generic over an origin
-      // alone, captures no `Self`: the instance's own type says it.
       open := cond(
         known.is_some() => Option(TypeValue).None,
+        // The default of a trait's member, in an impl generic over an origin
+        // alone, captures no `Self`: the instance's own type says it.
         resolved => _read_off_instance(declared, callee, &name),
         true => _open_type(declared, &name)
       );
@@ -1386,7 +1386,7 @@ _enter_function :: (
   );
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
-  def_flags := get_func_param_comptime(&def);
+  def_flags := _flags_at(&def, &def_ty);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &def_ty, &def_flags, base.is_some()));
   .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
 });
@@ -1514,7 +1514,7 @@ _flags_at :: (fn(fid : &String, declared : &TypeValue, ensures(is_function_type(
   if(!own.is_empty(), {
     return(own);
   });
-  base := match(forward_reference_base_of(fid), .Some(b) => b, .None => return(own));
+  base := match(open_instance_base_of(fid), .Some(b) => b, .None => return(own));
   theirs := get_func_param_comptime(&base);
   if(is_function_type(declared) && (sig_params(declared).len() == theirs.len()), theirs, own)
 });
@@ -1591,8 +1591,9 @@ _call_self :: (
     is_function_type(&registered) => registered,
     true => match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty))
   );
-  flags := get_func_param_comptime(&def);
-  at_call := _runtime_sig(&match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty)), &flags);
+  flags := _flags_at(&def, &def_ty);
+  own_ty := match(&recorded, .Some(t) => Rc.clone(t), .None => Rc.clone(lx.spec.fn_ty));
+  at_call := _runtime_sig(&own_ty, &_flags_at(&def, &own_ty));
   sig := try(_sig_at(lx, node, &_own_sig(lx, &at_call), args));
   mut(lends) := _no_lends();
   operands := try(_lower_args(lx, args, &sig.slots, &mut lends));
