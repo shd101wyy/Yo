@@ -22,7 +22,7 @@
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
-{ CheckKind } :: import("../yir/body.yo");
+{ Callee, CheckKind, Rvalue, Stmt } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
@@ -35,10 +35,12 @@ json :: import("std/encoding/json");
 /// `Proved`: the kernel accepted a proof, and the check runs all the same.
 /// `Runs`: the check runs, and `CheckRow.why` says why it is not proved.
 /// `CannotRun`: nothing checks the clause at run time.
-CheckStatus :: enum(Proved, Runs, CannotRun);
+/// `Empty`: a `requires` that is true whatever the arguments are. It says
+/// nothing of the call, so it counts neither as proved nor as not proved.
+CheckStatus :: enum(Proved, Runs, CannotRun, Empty);
 derive(CheckStatus, Copy, Clone, Eq(CheckStatus));
 status_text :: (fn(s : CheckStatus, ensures(r.len() > usize(0))) -> (r : String))(
-  match(s, .Proved => `proved`, .Runs => `runs`, .CannotRun => `cannot run`)
+  match(s, .Proved => `proved`, .Runs => `runs`, .CannotRun => `cannot run`, .Empty => `nothing to prove`)
 );
 /// One check of the package, in one instance of its function.
 CheckRow :: struct(
@@ -324,16 +326,69 @@ derive(Proofs, Clone);
 _instance_type :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))(
   match(text.find(" "), .Some(n) => text.substring(n + usize(1), text.len()), .None => String.new())
 );
-_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, c : &CheckObligation, requires(b < bodies.all.len()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
+/// Which of the `requires` of the body `n` are true whatever the arguments
+/// are, in their order: the kernel accepts a proof of the clause that uses
+/// no fact at all, not even an earlier `requires`.
+_empty_requires :: (fn(judge : &mut _Judge, bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(r.len() <= bodies.all(n).stmts.len())) -> (r : ArrayList(bool)))({
+  mut(out) := ArrayList(bool).new();
+  body := bodies.all.index(n);
+  mut(owes) := false;
+  for(&body.stmts, s => match(s, .Check(kind, _, _) => if(kind.* == CheckKind.Requires, {
+    owes = true;
+  }), _ => ()));
+  if(!owes, {
+    return(out);
+  });
+  found := body_obligations(bodies, n);
+  for(&found.checks, c => if((c.kind == CheckKind.Requires) && c.callee.is_none(), {
+    out.push(
+      match(
+        &c.answer,
+        .Query(q, _, _) => {
+          mut(alone) := q.clone();
+          alone.assumptions.clear();
+          match(Graph.of(&alone), .Ok(g) => {
+            key := sha256_hex(&g.text().into_bytes());
+            judge.ask(g, &key).proved
+          }, .Err(_) => false)
+        },
+        _ => false
+      )
+    );
+  }));
+  out
+});
+/// The body that the call at statement `at` of the body `b` enters, when it
+/// is known.
+_callee_at :: (fn(bodies : &Bodies, b : usize, at : usize, requires((b < bodies.all.len()) && (at < bodies.all(b).stmts.len())), ensures(match(r, .Some(n) => (n < bodies.all.len()), .None => true))) -> (r : Option(usize)))({
+  body := bodies.all.index(b);
+  match(
+    &body.stmts(at),
+    .Assign(_, .Call(.Direct(f), _)) => match(body.fns(usize(f.*)).instance.clone(), .Some(id) => bodies.find(&id), .None => Option(usize).None),
+    _ => Option(usize).None
+  )
+});
+/// What is known of the `requires` that are true for every argument.
+_Empties :: struct(of : HashMap(usize, ArrayList(bool)));
+impl(
+  _Empties,
+  has : (fn(self : &mut Self, judge : &mut _Judge, bodies : &Bodies, n : usize, k : usize, requires(n < bodies.all.len()), ensures(self.of.len() >= old(self.of.len()))) -> (r : bool))({
+    if(!self.of.contains_key(&n), {
+      _ := self.of.insert(n, _empty_requires(judge, bodies, n));
+    });
+    match(self.of.get(&n), .Some(es) => es.get(k).copied().unwrap_or(false), .None => false)
+  })
+);
+_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, c : &CheckObligation, requires(b < bodies.all.len()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
   instance := _instance_type(&bodies.all(b).key.instance);
   kind := kind_text(c.kind);
   mut(key) := String.new();
   mut(by) := ArrayList(String).new();
   mut(unknown) := ArrayList(String).new();
-  verdict := if(
-    (c.kind == CheckKind.Requires) && c.callee.is_none(),
-    _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
-    match(
+  verdict := cond(
+    empty => _Verdict(proved : false, why : `the clause is true whatever the arguments are`),
+    ((c.kind == CheckKind.Requires) && c.callee.is_none()) => _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
+    true => match(
       &c.answer,
       .Unreached => _Verdict(proved : false, why : `no path was followed to it`),
       .NotAttempted(why) => _Verdict(proved : false, why : `not tried: the prover does not know ${_gap_text(why)}`),
@@ -360,7 +415,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     instance : instance.clone(),
     kind : kind.clone(),
     callee : c.callee.clone(),
-    status : if(verdict.proved, CheckStatus.Proved, CheckStatus.Runs),
+    status : cond(empty => CheckStatus.Empty, verdict.proved => CheckStatus.Proved, true => CheckStatus.Runs),
     why : verdict.why.clone(),
     unknown : unknown,
     through : by,
@@ -382,17 +437,39 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   // A body that was evaluated twice has its checks twice.
   mut(seen) := HashSet(String).new();
   names := _names_of(bodies, which);
+  mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
   for(which.indices(), k => {
     found := body_obligations(bodies, which(k));
+    // How many `requires` of its own, and of the call at statement `at`, came before.
+    mut(own) := usize(0);
+    mut(at) := usize(0);
+    mut(owed) := usize(0);
     for(found.checks.indices(), nth => {
-      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), &found.checks(nth));
+      mut(empty) := false;
+      if(found.checks(nth).kind == CheckKind.Requires, {
+        s := usize(found.checks(nth).stmt);
+        if(found.checks(nth).callee.is_none(), {
+          empty = empties.has(&mut judge, bodies, which(k), own);
+          own = (own + usize(1));
+        }, {
+          if(s != at, {
+            at = s;
+            owed = usize(0);
+          });
+          match(_callee_at(bodies, which(k), s), .Some(n) => {
+            empty = empties.has(&mut judge, bodies, n, owed);
+          }, .None => ());
+          owed = (owed + usize(1));
+        });
+      });
+      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found.checks(nth));
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
   Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone())
 });
-proved_count :: (fn(rows : &ArrayList(CheckRow), ensures(r <= rows.len())) -> (r : usize))(
-  rows.iter().filter(row => (row.status == CheckStatus.Proved)).count()
+_count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= rows.len())) -> (r : usize))(
+  rows.iter().filter({ status }(row) => (row.status == status)).count()
 );
 /// The name of the set of proved checks: the first 8 digits of the sha256 of
 /// their ids, sorted. Two machines that prove the same checks print the same.
@@ -431,9 +508,13 @@ unchecked_rows :: (fn(ids : &ArrayList(String), ensures(r.len() == ids.len())) -
   rows
 });
 /// The line a command ends with: how many checks the package has, how many
-/// are proved and the name of that set, and how many clauses nothing checks.
+/// are proved and the name of that set, how many are not, how many ask nothing,
+/// and how many clauses nothing checks.
 proofs_summary :: (fn(p : &Proofs, unchecked : usize, ensures(r.starts_with("contracts: "))) -> (r : String))({
-  mut(out) := `contracts: ${p.rows.len()} check(s), ${proved_count(&p.rows)} proved (set ${proved_set(&p.rows)}); every check still runs`;
+  mut(out) := `contracts: ${p.rows.len()} check(s): ${_count(&p.rows, CheckStatus.Proved)} proved (set ${proved_set(&p.rows)}), ${_count(&p.rows, CheckStatus.Runs)} not proved`;
+  empty := _count(&p.rows, CheckStatus.Empty);
+  if(empty > usize(0), out.push_str(`, ${empty} with nothing to prove`.as_str()));
+  out.push_str("; every check still runs");
   if(unchecked > usize(0), out.push_str(`; ${unchecked} clause(s) unchecked`.as_str()));
   if(!p.closed.is_empty(), out.push_str(`; nothing could be proved: ${p.closed}`.as_str()));
   out
@@ -513,7 +594,8 @@ rows_json :: (fn(p : &Proofs, rows : &ArrayList(CheckRow), unchecked : usize, en
   mut(keys) := ArrayList(String).new();
   mut(vals) := ArrayList(JsonValue).new();
   _field(&mut keys, &mut vals, "checks", JsonValue.Int(value : i64(p.rows.len())));
-  _field(&mut keys, &mut vals, "proved", JsonValue.Int(value : i64(proved_count(&p.rows))));
+  _field(&mut keys, &mut vals, "proved", JsonValue.Int(value : i64(_count(&p.rows, CheckStatus.Proved))));
+  _field(&mut keys, &mut vals, "nothing_to_prove", JsonValue.Int(value : i64(_count(&p.rows, CheckStatus.Empty))));
   _field(&mut keys, &mut vals, "set", JsonValue.Str(value : proved_set(&p.rows)));
   _field(&mut keys, &mut vals, "unchecked", JsonValue.Int(value : i64(unchecked)));
   _field(&mut keys, &mut vals, "not_proving", if(p.closed.is_empty(), JsonValue.Null, JsonValue.Str(value : p.closed.clone())));
@@ -619,7 +701,7 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
       instance : cells(usize(4)).clone(),
       kind : cells(usize(5)).clone(),
       callee : if(cells(usize(6)).is_empty(), Option(String).None, Option(String).Some(cells(usize(6)).clone())),
-      status : if(cells(usize(1)) == status_text(CheckStatus.Proved), CheckStatus.Proved, CheckStatus.Runs),
+      status : cond((cells(usize(1)) == status_text(CheckStatus.Proved)) => CheckStatus.Proved, (cells(usize(1)) == status_text(CheckStatus.Empty)) => CheckStatus.Empty, true => CheckStatus.Runs),
       why : cells(usize(7)).clone(),
       unknown : _cell_items(&cells(usize(8))),
       through : _cell_items(&cells(usize(9))),
@@ -644,7 +726,7 @@ proved_places :: (fn(p : &Proofs, ensures(r.len() <= p.rows.len())) -> (r : Hash
   );
   for(
     &p.rows,
-    row => if(row.status != CheckStatus.Proved, {
+    row => if(row.status == CheckStatus.Runs, {
       _ := proved.remove(&_canonical_place(&row.at));
     })
   );
@@ -682,7 +764,7 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ens
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
   Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new())
 );
-export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_count, proved_set);
+export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_set);
 export(proofs_summary, report_text);
 export(proofs_lines, read_proofs_line, no_proofs);
 export(proved_places, proved_check_that_failed);

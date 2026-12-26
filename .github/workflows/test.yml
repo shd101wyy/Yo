@@ -128,7 +128,7 @@ env:
   # firing was rejected by GH013 — RELEASE_PAT lacked the fine-grained
   # "Workflows: read and write" permission, which any push touching
   # .github/workflows/ requires (issues/fixed/release-seed-bump-needs-workflow-scope-pat.md).
-  SEED_VERSION: v0.2.93
+  SEED_VERSION: v0.2.94
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -1054,6 +1054,13 @@ jobs:
         run: |
           bash scripts/check-doc-imports.sh
 
+      # The layout engine (src/layout/) against clang for every supported
+      # target, over one corpus program; the suite checks it on this one.
+      - name: Layout engine on every target (check-layout)
+        shell: bash
+        run: |
+          bash scripts/check-layout.sh "$S1"
+
       # The compiler's own build runner (self-application) on a scratch
       # project: stage 2 is the generation whose C the tree's codegen emitted
       # (issues/fixed/build-smoke-hangs-registry-perturbation.md).
@@ -1103,6 +1110,10 @@ jobs:
 
       - name: Run tests
         shell: bash
+        env:
+          # Every program's C asserts the layout the engine computed for each
+          # type it declares (src/codegen/types/layout-check.yo).
+          YO_LAYOUT_CHECK: "1"
         run: |
           chmod +x /tmp/yo-test-stage2/yo-candidate
           S1=/tmp/yo-test-stage2/yo-candidate
@@ -1680,7 +1691,6 @@ jobs:
       - name: Compile the probe on the host (io_uring present)
         run: |
           cat > /tmp/probe.yo <<'EOF'
-          pragma(Pragma.AllowUnsafe);
           { sleep } :: import("std/sys/timer");
           { write_string } :: import("std/fs/file");
           { String } :: import("std/string");

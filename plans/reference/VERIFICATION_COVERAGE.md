@@ -100,8 +100,8 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | BND-1 | can | An index into an `Array(T, N)` is in bounds | `requires(i >= i32(2)), requires(i <= i32(9))` | guard: `cli/fixed-array-oob-panics` | proved: `valid/worked-example-array-index.yo#pick`, `prove-yir/straight.yo#stored` | proved: `valid/worked-example-array-index.yo#pick` | KR | |
-| BND-2 | can | An index into an `ArrayList` is in bounds | `requires(i < xs.len())` | guard: not tested | proved: `valid/dml-list-get.yo#get` | proved: `valid/dml-list-get.yo#get`, `valid/dml-list-get.yo#sum2` | no plan | The check is an `if` and a panic inside std, which the builds' prover will not see as a check ([decided 2026-12-24](../../issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md): `Index` states `requires(self.has_index(&idx))` since v0.2.94, PROOF_KERNEL K-D14, and std's own types keep the default `true`; until their bodies change this row stands) |
-| BND-3 | can | A byte read of a string is in bounds | `requires(!s.is_empty())` | guard: `cli/str-bytes-oob-panics` | proved: `valid/verify-strings.yo#last_byte` | proved: `valid/verify-strings.yo#last_byte` | no plan | As BND-2 |
+| BND-2 | can | An index into an `ArrayList` is in bounds | `requires(i < xs.len())` | guard: `cli/std-containers-state-their-bound` | proved: `valid/dml-list-get.yo#get` | proved: `valid/dml-list-get.yo#get`, `valid/dml-list-get.yo#sum2` | KR | The bound is the `requires` of `index`, through the observer `has_index` (PROOF_KERNEL K-D14). `[T]`, `Deque`, `String` and `JsonValue` by position state theirs the same way; a map by key does not |
+| BND-3 | can | A byte read of a string is in bounds | `requires(!s.is_empty())` | guard: `cli/std-containers-state-their-bound` | proved: `valid/verify-strings.yo#last_byte` | proved: `valid/verify-strings.yo#last_byte` | KR | As BND-2; `byte_at` states `requires(index < self.len())` |
 | STR-1 | can | Length, equality and joining of strings | `ensures(r.len() == (usize(7) + name.len()))` | runs: `cli/a-requires-reports-its-message` | runs: `valid/verify-strings.yo#greeting`, `valid/verify-strings.yo#same_bytes` | proved: `valid/verify-strings.yo#greeting`, `valid/verify-strings.yo#same_bytes` | K5 | |
 | STR-2 | not yet | Order (`<`), searching, `starts_with` | `ensures(r.starts_with("a"))` | runs: not tested | none | refused: `internal/verifier-list-len.test.yo#strings: an unchecked byte read` | S7 | |
 
@@ -234,7 +234,6 @@ uses. A line leaves this table when a file in the tree shows it.
 | BIT-3 | Today, CI | CI: `&`, bitwise or and `^` were each proved |
 | FLT-1 | Today, CI | CI: refused, a float parameter is outside its subset |
 | FLT-2 | CI | Refused, as FLT-1 |
-| BND-2 | Today | `ArrayList: index out of bounds` stopped the program |
 | STR-2 | Today | `starts_with` and `<` as expected |
 | OPT-5 | CI | Not settled: that release refused the program for another reason (E0611) |
 | OPT-6 | Today, CI | CI: refused, a struct parameter is outside its subset |

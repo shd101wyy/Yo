@@ -4,7 +4,6 @@
 //!   - Simple atom LHS:           x = rhs
 //!   - Typed binding LHS:         (x : T) = rhs
 //!   - Property / index LHS:      x.a = rhs, arr(0) = rhs
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -53,6 +52,8 @@ pragma(Pragma.AllowUnsafe);
   update_existing_variable,
   env_adopt,
   UndoneMove,
+  SourceExtent,
+  variable_move_extent,
   variable_record_undone_move,
   variable_has_undone_move,
   make_variable,
@@ -1445,8 +1446,8 @@ d3_check_pending :: (
     borrow_mask = Option(ParamMutationMask).Some(function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table));
   });
   // E0908 for a borrowed value passed to an `inout` parameter the callee may
-  // write. Not trusted by file: std's `String` mutators live in pragma'd
-  // files and are exactly the writes this rejects. A mask the analysis cannot
+  // write. Not trusted by file: std's `String` mutators are
+  // unsafe functions and are exactly the writes this rejects. A mask the analysis cannot
   // resolve (`all`) counts as a write, as it does for D3: `push_str` writes
   // through `ArrayList`'s raw pointers, which the analysis does not follow.
   try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid, ctx));
@@ -3241,7 +3242,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
       .Some(moved_at) => {
         revived_at := _last_token_of(&rhs, ast_expr_token(&lhs_resolved));
         if((moved_at.*.module_path == revived_at.*.module_path) && (moved_at.*.input == revived_at.*.input) && (moved_at.*.character < revived_at.*.character), {
-          window := UndoneMove(moved_at : moved_at, until : revived_at, inclusive : true);
+          window := UndoneMove(moved_at : moved_at.clone(), within : SourceExtent(first : moved_at.clone(), last : revived_at), joined : variable_move_extent(&updated_variable, &moved_at));
           if(!variable_has_undone_move(&updated_variable, &window), {
             variable_record_undone_move(&updated_variable, &window);
           });

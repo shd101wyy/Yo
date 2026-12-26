@@ -671,6 +671,9 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > check two artifacts share once. The line says `every check still runs`, because it does.
 >
 > - A function's own `requires` is a row that `runs`. At a call the callee's `requires` is a row of its own, and can be proved.
+> - A `requires` that the kernel proves with no fact at all is true for every argument and asks nothing of a call. It is
+>   counted on its own, `nothing to prove`, and neither as proved nor as not proved (coordinator, 2026-12-26). Between #2760 and
+>   #2770 every index of a list was such a clause, over a panic in the body, and it had passed for a proof.
 > - A row that is not proved says what the prover does not know. It never says "refuted": the search gives no values, and
 >   an obligation can fail on values that no run reaches (§11.5).
 > - The set's name is the first 8 digits of the sha256 of the proved rows' ids. An id has the position from the package's

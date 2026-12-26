@@ -62,6 +62,15 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+在接收者之后，`impl` 接受：
+
+- 类型自身的成员 `name : value`；
+- trait 及其给出的成员 `Trait(name : value)`：所有成员都有默认实现时写 `Trait()`，trait 带参数时写 `Conv(i32)(...)`；
+- 标记 trait 的否定 impl `!(Send)`；
+- 在 `generic(...)` 之后，子句 `where(...)` 和 `duck(...)`。
+
+其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
+
 ### 约束
 
 `<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
@@ -526,7 +535,7 @@ assert(arr(usize(1)) == i32(20), "应该是 20");
 
 #### 泛型实现
 
-对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针，其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的函数体：
+对于泛型类型如 `ArrayList(T)`，在 impl 中使用 `generic`。std 的缓冲区产出指向缓冲区的裸指针，其 `IndexMut` impl 以 `self : &mut Self` 和 `-> &mut Self.Output` 重复同样的子句和函数体。边界写在 `has_index` 中，子句就是特征的子句，并带有自己的文本：
 
 ```yo
 impl(
@@ -534,14 +543,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -696,7 +705,7 @@ O(1) 随机访问，正确处理环形缓冲区回绕。
 
 #### String — 只读的 `Index(usize)`
 
-`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现 `IndexMut`：`s(i)` 读取偏移 `i` 处的字节，越界时 panic，与 `byte_at(i)` 相同。
+`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现 `IndexMut`：`s(i)` 读取偏移 `i` 处的字节，并要求 `i < s.len()`，与 `byte_at(i)` 相同。
 
 ```yo
 (s : String) = `Hello`;
@@ -708,7 +717,7 @@ c := s.get_byte(usize(9)); // .None — 带检查的形式
 
 ### 错误处理
 
-通过 Index 特征的越界访问会在运行时导致 **panic**。这与 Rust 的行为一致。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
+`[T]`、`ArrayList`、`Deque`、`String` 和 `JsonValue`（按位置）在 `has_index` 中声明边界，因此越界索引是一个失败的 `requires`，程序以退出码 134 停止。按键索引的映射保留默认值，键不存在时 panic。如需返回 `Option(T)` 的安全访问，请使用 `ArrayList` 的 `get` 方法：
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

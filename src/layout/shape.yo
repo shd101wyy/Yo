@@ -1,0 +1,595 @@
+//! The shape of a type in memory, as data: what the C backend declares for
+//! it, member by member, before any of it is spelled in C.
+//!
+//! One list, read by every printer. `src/codegen/types/generation.yo` prints
+//! the C declaration of a struct, a tuple, a union, an enum, an array wrapper,
+//! a future interface and a `dyn(...)` box from `declared_shape` and its
+//! siblings here; `src/layout/layout.yo` computes sizes and offsets from the
+//! same lists; an LLVM type printer reads them too. No reader decides on its
+//! own which fields have storage or in what order they stand.
+//!
+//! - `type_shape(ty)` is the shape of a VALUE of `ty`: a `ref` struct is its
+//!   handle, one pointer.
+//! - `declared_shape(ty)` is the shape of what C declares under `ty`'s name:
+//!   for a `ref` struct or enum the counted block the handle points at.
+//!
+//! Two field lists are codegen's to make and are registered here once made: a
+//! generator's frame (`register_gen_frame_fields`) and the value of an
+//! `io.async` future (`register_named_shape`). Asked before that, both are
+//! `Unknown`.
+//!
+//! `src/layout/` imports `std/`, `src/types/` and `src/target.yo`, nothing of
+//! the evaluator and nothing of a backend.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ TypeValue, TypeValueNode, SharedList, t_refine_inner, get_struct_field_comptime_flags, no_types, no_labels } :: import("../types/definitions.yo");
+{ resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
+{ can_optimize_as_nullable_pointer, get_adopted_extern_c_type, is_box_future_type, is_dyn_cell_type, is_future_trait_type, is_some_type, is_unit_type } :: import("../types/guards.yo");
+{ enum_tag_is_wide, is_gen_struct_type, resolution_chain_end, type_is_sized } :: import("../types/utils.yo");
+{ type_key } :: import("../types/type-key.yo");
+{ type_to_string } :: import("../types/string.yo");
+// ---------------------------------------------------------------------------
+// The shape
+// ---------------------------------------------------------------------------
+/// A scalar of the target. Its size and alignment are the target's
+/// (`scalar_layout`, `layout.yo`).
+ScalarKind :: enum(
+  /// `bool`: one byte.
+  Bool,
+  /// An integer of `bytes` bytes (1, 2, 4 or 8), C's `char` to `int` and
+  /// `long long` included.
+  Int(bytes : u8),
+  /// `f32` or `f64`.
+  Float(bytes : u8),
+  /// C `long` and `unsigned long`.
+  CLong,
+  /// C `long double`.
+  CLongDouble,
+  /// `usize` and `isize`.
+  Size,
+  /// A thin pointer: to data, to a function, to a counted block.
+  Pointer,
+  /// A C `enum`. `wide`: some discriminant is outside `int` and `unsigned
+  /// int`, so the GNU ABIs widen the enum to 8 bytes; the MSVC ABI never does.
+  Tag(wide : bool)
+);
+derive(ScalarKind, Copy, Clone, Eq(ScalarKind));
+/// A member's name.
+MemberName :: enum(
+  /// A name of the program (a field, a variant): each printer spells it by its
+  /// own rule for Yo names.
+  Yo(label : String),
+  /// A name of the compiler or of the runtime, spelled as it is.
+  Fixed(name : String)
+);
+derive(MemberName, Clone);
+/// The shape of a type. `names` and `members` run in parallel, in declaration
+/// order, and hold only members that have storage: a `unit` field is not
+/// among them.
+TypeShape :: enum(
+  /// No storage and no member: `unit`, `void`, `never`.
+  Erased,
+  Scalar(kind : ScalarKind),
+  /// The same representation as `ty`: a newtype, an enum folded into its
+  /// payload's pointer, a member of type `ty`.
+  Same(ty : TypeValue),
+  /// `count` elements of type `elem`, one after another.
+  Elements(elem : TypeValue, count : usize),
+  /// A tail `[elem]`: no storage of its own, the alignment of `elem`.
+  Tail(elem : TypeValue),
+  /// The members one after another.
+  Record(names : ArrayList(MemberName), members : ArrayList(Self)),
+  /// The members in one place.
+  Overlay(names : ArrayList(MemberName), members : ArrayList(Self)),
+  /// Not the compiler's to lay out, and why.
+  Unknown(why : String)
+);
+derive(TypeShape, Clone);
+_scalar :: (fn(kind : ScalarKind) -> TypeShape)(TypeShape.Scalar(kind : kind));
+// ---------------------------------------------------------------------------
+// The field lists of a struct
+// ---------------------------------------------------------------------------
+/// A runtime (non-comptime-only) struct field: its label and type, in
+/// declaration order.
+RuntimeStructField :: struct(label : String, ty : TypeValue);
+derive(RuntimeStructField, Clone);
+/// The runtime (non-comptime-only) fields of a struct type, in declaration
+/// order; none for any other type. The `Struct` variant has no per-field
+/// comptime flag: the flags live in a side table keyed by struct id
+/// (evaluator/types/struct.yo registers them), and a struct with no entry is
+/// all-runtime.
+get_runtime_struct_fields :: (
+  fn(
+    struct_type : &TypeValue,
+    ensures(match(struct_type, Rc(.Struct({ field_types : fts })) => (r.len() <= fts.len()), _ => (r.len() == usize(0))))
+  ) -> (r : ArrayList(RuntimeStructField))
+)(
+  match(
+    struct_type,
+    Rc(.Struct({ id, field_labels, field_types })) => {
+      mut(result) := ArrayList(RuntimeStructField).new();
+      flags_opt := get_struct_field_comptime_flags(id.clone());
+      n := field_types.len();
+      (mut(fi) : usize) = usize(0);
+      while(fi < n, {
+        is_comptime := match(
+          flags_opt.clone(),
+          .Some(flags) => match(flags.get(fi).copied(), .Some(f) => f, .None => false),
+          .None => false
+        );
+        if(!is_comptime, {
+          label := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
+          ty := match(field_types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+          result.push(RuntimeStructField(label : label, ty : ty));
+        });
+        fi = (fi + usize(1));
+      });
+      result
+    },
+    _ => ArrayList(RuntimeStructField).new()
+  )
+);
+/// The frame of each generator type, by its struct id
+/// (plans/backlog/GENERATORS.md §6): a generator's type has no field of its
+/// own in the language, and its C struct is the frame the codegen lays out
+/// (codegen/exprs/gen.yo, `preregister_gen_frames`), before the type
+/// declarations.
+(g_gen_frame_fields : RefCell(HashMap(String, ArrayList(RuntimeStructField)))) = RefCell(HashMap(String, ArrayList(RuntimeStructField))).new(HashMap(String, ArrayList(RuntimeStructField)).new());
+/// Record the frame fields of the generator type `struct_id`.
+register_gen_frame_fields :: (fn(struct_id : &String, fields : ArrayList(RuntimeStructField)) -> unit)({
+  g_gen_frame_fields.with_mut({ k : struct_id.clone(), fields }(m) => m.insert(k, fields));
+});
+_gen_frame_fields :: (fn(ty : &TypeValue) -> Option(ArrayList(RuntimeStructField)))(
+  match(ty, Rc(.Struct({ id : sid })) => g_gen_frame_fields.with({ sid : &sid.* }(m) => m.get(sid.clone()).cloned()), _ => Option(ArrayList(RuntimeStructField)).None)
+);
+/// The declared fields of the struct type `ty`: a generator type's frame, any
+/// other struct's runtime fields.
+declared_struct_fields :: (fn(ty : &TypeValue) -> ArrayList(RuntimeStructField))(
+  match(_gen_frame_fields(ty), .Some(fs) => fs, .None => get_runtime_struct_fields(ty))
+);
+/// The shapes of the types only codegen can lay out, by `type_key`: today the
+/// value of an `io.async` future, which its unresolved type variable stands
+/// for.
+(g_named_shapes : RefCell(HashMap(String, TypeShape))) = RefCell(HashMap(String, TypeShape)).new(HashMap(String, TypeShape).new());
+/// Record that a value of the type whose key is `key` has the shape `shape`.
+register_named_shape :: (fn(key : &String, shape : TypeShape) -> unit)({
+  g_named_shapes.with_mut({ k : key.clone(), shape }(m) => m.insert(k, shape));
+});
+/// The shape recorded for the type whose key is `key`.
+named_shape :: (fn(key : &String) -> Option(TypeShape))(g_named_shapes.with({ key : &key.* }(m) => m.get(key.clone()).cloned()));
+// ---------------------------------------------------------------------------
+// Records
+// ---------------------------------------------------------------------------
+/// The members of a record or an overlay under construction.
+_Members :: struct(names : ArrayList(MemberName), shapes : ArrayList(TypeShape));
+impl(
+  _Members,
+  new : (fn() -> Self)(_Members(names : ArrayList(MemberName).new(), shapes : ArrayList(TypeShape).new())),
+  add : (fn(self : &mut Self, name : MemberName, shape : TypeShape, ensures(self.shapes.len() == (old(self.shapes.len()) + usize(1)))) -> unit)({
+    self.names.push(name);
+    self.shapes.push(shape);
+  }),
+  /// A member with a name of the runtime.
+  fixed : (fn(self : &mut Self, name : &(str, static), shape : TypeShape, ensures(self.shapes.len() == (old(self.shapes.len()) + usize(1)))) -> unit)(
+    self.add(MemberName.Fixed(name : String.from(name)), shape)
+  ),
+  record : (fn(self : Self) -> TypeShape)(
+    match(self, { names, shapes } => TypeShape.Record(names : names, members : shapes))
+  ),
+  overlay : (fn(self : Self) -> TypeShape)(
+    match(self, { names, shapes } => TypeShape.Overlay(names : names, members : shapes))
+  ),
+  /// The record, or the record of the dummy byte when there is no member.
+  record_or_dummy : (fn(self : Self, ensures(match(&r, .Record(_, members) => (members.len() > usize(0)), _ => false))) -> (r : TypeShape))(
+    cond(
+      (self.shapes.len() == usize(0)) => {
+        mut(dummy) := Self.new();
+        dummy.fixed(ZST_DUMMY, _scalar(.Int(bytes : u8(1))));
+        dummy.record()
+      },
+      true => self.record()
+    )
+  )
+);
+/// A record of two scalars.
+_pair :: (fn(a : &(str, static), a_kind : ScalarKind, b : &(str, static), b_kind : ScalarKind, ensures(match(&r, .Record(names, members) => ((names.len() == usize(2)) && (members.len() == usize(2))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  m.fixed(a, _scalar(a_kind));
+  m.fixed(b, _scalar(b_kind));
+  m.record()
+});
+/// `&str`, `&[T]` and every other pointer to an unsized tail
+/// (`__yo_str`, `__yo_slice_t`): the data's address and its length.
+slice_pointer_shape :: (fn() -> TypeShape)(_pair("ptr", .Pointer, "len", .Size));
+/// A pointer to a `Dyn(...)`: the payload's address and its vtable.
+dyn_pointer_shape :: (fn() -> TypeShape)(_pair("data", .Pointer, "vtable", .Pointer));
+/// The reference-count header every counted block starts with
+/// (`__yo_ref_header_t`).
+rc_header_shape :: (fn(ensures(match(&r, .Record(names, members) => ((names.len() == usize(3)) && (members.len() == usize(3))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  m.fixed("ref_count", _scalar(.Int(bytes : u8(4))));
+  m.fixed("type_id", _scalar(.Int(bytes : u8(2))));
+  m.fixed("borrow_count", _scalar(.Int(bytes : u8(2))));
+  m.record()
+});
+/// The one member an aggregate gets when every field was erased. An EMPTY C
+/// struct is not a portable zero-sized type: clang gives it 0 bytes on GNU
+/// targets but 4 on the MSVC ABI (`*-windows-msvc`), so a container of such an
+/// aggregate was under-allocated on Windows. One byte lays out identically
+/// everywhere; `_c_aggregate_size` (src/types/utils.yo) reports exactly this
+/// byte.
+ZST_DUMMY :: "_zst_dummy";
+/// The record of the struct type `ty`: the count header of a `ref` struct,
+/// then each field that has storage. A `unit` field is zero-sized and emits no
+/// member; C members are accessed by name, so erasing one shifts nothing.
+/// Every consumer of the layout skips the same fields: the `__yo_new_`
+/// constructor's parameters and stores (functions/constructors.yo,
+/// declarations.yo), its call and the value struct's compound literal
+/// (exprs/other-fn-call.yo, exprs/comptime-value.yo), and a read of the field
+/// (exprs/property-access.yo).
+struct_record :: (fn(ty : &TypeValue, ensures(match(&r, .Record(names, members) => ((names.len() == members.len()) && (members.len() > usize(0))), _ => false))) -> (r : TypeShape))({
+  fields := declared_struct_fields(ty);
+  mut(m) := _Members.new();
+  if(match(ty, Rc(.Struct({ is_reference_semantics : is_ref })) => is_ref.*, _ => false), {
+    m.fixed("header", rc_header_shape());
+  });
+  for(&fields, field => {
+    match(
+      t_refine_inner(&field.ty),
+      Rc(.Unit) => (),
+      // A tail `[E]` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49) lies
+      // where the sized instance's `Array(E, N)` is, so a pointer to either
+      // reads the same prefix. A `[unit]` tail has no storage.
+      Rc(.SliceT(elem)) => if(!is_unit_type(&elem), {
+        m.add(MemberName.Yo(label : field.label.clone()), TypeShape.Tail(elem : Rc.clone(&elem)));
+      }),
+      _ => {
+        m.add(MemberName.Yo(label : field.label.clone()), TypeShape.Same(ty : Rc.clone(&field.ty)));
+      }
+    );
+  });
+  m.record_or_dummy()
+});
+/// The record of a tuple of `field_types`: element `i` is `_i`. An erased
+/// element keeps its index, so accesses stay aligned.
+_tuple_record :: (fn(field_types : &SharedList(TypeValue), ensures(match(&r, .Record(names, members) => ((names.len() == members.len()) && (members.len() > usize(0))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  (mut(i) : usize) = usize(0);
+  while(i < field_types.len(), i = (i + usize(1)), {
+    match(
+      field_types.get(i),
+      .Some(ft) => if(!is_unit_type(&ft), {
+        m.add(MemberName.Fixed(name : `_${i}`), TypeShape.Same(ty : ft));
+      }),
+      .None => ()
+    );
+  });
+  m.record_or_dummy()
+});
+/// The C struct wrapper of `Array(elem, count)`: a C array is not returnable
+/// by value. An erased element leaves the dummy byte (`void data[N]` is not
+/// C).
+array_shape :: (fn(elem : &TypeValue, count : usize, ensures(match(&r, .Record(names, members) => ((names.len() == usize(1)) && (members.len() == usize(1))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  if(!is_erased_type(elem), {
+    m.fixed("data", TypeShape.Elements(elem : Rc.clone(elem), count : count));
+  });
+  m.record_or_dummy()
+});
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+/// An enum lowered to a bare C `enum`: a value enum with a variant and no
+/// field. A `ref(enum(...))` is a counted block, which its constructors and
+/// every `match` read through `header` and `tag`, so it keeps the tagged form
+/// (issues/fixed/fieldless-ref-enum-simple-enum-collapse.md).
+can_optimize_as_simple_enum :: (
+  fn(
+    t : &TypeValue,
+    ensures(!r || match(t, Rc(.EnumT({ variant_fields : vfs })) => (vfs.len() > usize(0)), _ => false))
+  ) -> (r : bool)
+)(
+  match(
+    t,
+    Rc(.EnumT({ variant_fields, is_reference_semantics })) => {
+      if(is_reference_semantics.*, {
+        return(false);
+      });
+      (mut(all_empty) : bool) = true;
+      n := variant_fields.len();
+      (mut(vi) : usize) = usize(0);
+      while(vi < n, {
+        match(
+          variant_fields.get(vi),
+          .Some(fields) => {
+            if(fields.len() > usize(0), {
+              all_empty = false;
+            });
+          },
+          .None => ()
+        );
+        vi = (vi + usize(1));
+      });
+      all_empty && (n > usize(0))
+    },
+    _ => false
+  )
+);
+/// The C `enum` of these discriminants.
+tag_kind :: (fn(discriminants : &ArrayList(i64)) -> ScalarKind)(ScalarKind.Tag(wide : enum_tag_is_wide(discriminants)));
+/// The record of a tagged enum: the count header of a `ref` enum, the tag,
+/// and the variants' payloads in one place. A variant with no field that has
+/// storage is not a member of `data`, and an enum with no such variant has no
+/// `data`: an empty C union is 0 bytes on GNU targets and 4 on the MSVC ABI
+/// (issues/fixed/empty-enum-data-union-is-4-bytes-on-msvc.md), so such an enum
+/// IS its tag.
+enum_record :: (fn(ty : &TypeValue, ensures(match(&r, .Record(names, members) => ((names.len() == members.len()) && (members.len() > usize(0))), .Unknown(_) => true, _ => false))) -> (r : TypeShape))(
+  match(
+    ty,
+    Rc(.EnumT({ variant_names, variant_fields, variant_field_labels, variant_discriminants, is_reference_semantics })) => {
+      mut(m) := _Members.new();
+      if(is_reference_semantics.*, {
+        m.fixed("header", rc_header_shape());
+      });
+      m.fixed("tag", _scalar(tag_kind(&variant_discriminants.*.*.items)));
+      mut(payloads) := _Members.new();
+      (mut(vi) : usize) = usize(0);
+      while(vi < variant_names.len(), vi = (vi + usize(1)), {
+        fields := match(variant_fields.get(vi), .Some(f) => f, .None => no_types());
+        labels := match(variant_field_labels.get(vi), .Some(l) => l, .None => no_labels());
+        mut(payload) := _Members.new();
+        (mut(fi) : usize) = usize(0);
+        while(fi < fields.len(), fi = (fi + usize(1)), {
+          match(
+            fields.get(fi),
+            .Some(ft) => if(!is_unit_type(&ft), {
+              payload.add(MemberName.Yo(label : match(labels.get_cloned(fi), .Some(l) => l, .None => String.new())), TypeShape.Same(ty : ft));
+            }),
+            .None => ()
+          );
+        });
+        if(payload.shapes.len() > usize(0), {
+          payloads.add(MemberName.Yo(label : match(variant_names.get_cloned(vi), .Some(v) => v, .None => String.new())), payload.record());
+        });
+      });
+      if(payloads.shapes.len() > usize(0), {
+        m.fixed("data", payloads.overlay());
+      });
+      m.record()
+    },
+    _ => TypeShape.Unknown(why : `${type_to_string(ty)} is not an enum`)
+  )
+);
+// ---------------------------------------------------------------------------
+// The runtime's blocks
+// ---------------------------------------------------------------------------
+/// The prefix every future starts with (`__YO_FUTURE_PREFIX`), then its
+/// `result`: the interface a slot that erases its future reads it through. A
+/// `unit` result keeps a byte.
+future_interface_shape :: (fn(output : &TypeValue, ensures(match(&r, .Record(names, members) => ((names.len() == usize(6)) && (members.len() == usize(6))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  m.fixed("header", rc_header_shape());
+  m.fixed("state", _scalar(.Int(bytes : u8(4))));
+  m.fixed("vt", _scalar(.Pointer));
+  m.fixed("continuation_fn", _scalar(.Pointer));
+  m.fixed("continuation_sm", _scalar(.Pointer));
+  m.fixed("result", cond(is_unit_type(output) => _scalar(.Int(bytes : u8(1))), true => TypeShape.Same(ty : Rc.clone(output))));
+  m.record()
+});
+/// The block `dyn(...)` allocates for a payload of type `payload`: the count
+/// header and the value, or the header alone over an erased payload.
+dyn_box_shape :: (fn(payload : &TypeValue, ensures(match(&r, .Record(names, members) => ((names.len() == members.len()) && (members.len() > usize(0))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  m.fixed("header", rc_header_shape());
+  if(!is_erased_type(payload), {
+    m.fixed("value", TypeShape.Same(ty : Rc.clone(payload)));
+  });
+  m.record()
+});
+/// The value of an `io.async` future that has not started
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-2): its captures, or one unread
+/// byte, then the copy of each lent parameter.
+future_value_shape :: (fn(capture_type : &Option(TypeValue), lent_labels : &ArrayList(String), lent_types : &ArrayList(TypeValue), ensures(match(&r, .Record(names, members) => ((names.len() == members.len()) && (members.len() == (lent_types.len() + usize(1)))), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  match(
+    capture_type,
+    .Some(ct) => {
+      m.fixed("__capture", TypeShape.Same(ty : Rc.clone(ct)));
+    },
+    .None => {
+      m.fixed("__yo_unused", _scalar(.Int(bytes : u8(1))));
+    }
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < lent_types.len(), i = (i + usize(1)), {
+    m.add(MemberName.Fixed(name : `__yo_lent_${lent_labels(i)}`), TypeShape.Same(ty : Rc.clone(&lent_types(i))));
+  });
+  m.record()
+});
+// ---------------------------------------------------------------------------
+// The two questions
+// ---------------------------------------------------------------------------
+/// True when one of `t`'s required bounds is a `Future(...)`: the type
+/// variable of an `Impl(Future(T))`.
+some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
+  match(t, Rc(.SomeT({ bounds })) => bounds.required().iter().any(b => is_future_trait_type(b)), _ => false)
+);
+/// The extern type a future type variable stands for (`IoFuture` over
+/// `__yo_io_future_t`): it is heap-backed, so its value is a pointer.
+_is_extern_future :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r : bool))(
+  match(
+    t,
+    Rc(.SomeT({ resolution : .Some(r) })) => cond(
+      match(r, Rc(.ExternOpaqueT(_, _)) => true, _ => false) => some_t_requires_future(t),
+      // The chain's end is an extern type: the chain ends, so this does.
+      (is_some_type(r) && match(resolution_chain_end(r), Rc(.ExternOpaqueT(_, _)) => true, _ => false)) => recur(r),
+      true => false
+    ),
+    _ => false
+  )
+);
+/// `ty` as its representation is read: without its refinements, a type
+/// variable at the end of its resolution, a recursive type's shell at its
+/// registered final type.
+_representation_of :: (fn(ty : &TypeValue) -> TypeValue)(
+  t_refine_inner(&resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(&resolution_chain_end(&t_refine_inner(ty))))))
+);
+/// True when a value of `ty` has no storage.
+is_erased_type :: (fn(ty : &TypeValue) -> bool)(
+  match(_representation_of(ty), Rc(.Unit) => true, Rc(.Void) => true, Rc(.Never) => true, _ => false)
+);
+/// A pointer to `pointee`: thin, or the pair an unsized pointee needs.
+_pointer_shape :: (fn(pointee : &TypeValue, ensures(!type_is_sized(pointee) || match(&r, .Scalar(_) => true, _ => false))) -> (r : TypeShape))(
+  cond(
+    type_is_sized(pointee) => _scalar(.Pointer),
+    true => match(
+      _representation_of(pointee),
+      Rc(.DynT(_, _, _, _)) => dyn_pointer_shape(),
+      Rc(.SomeT({ name })) => TypeShape.Unknown(why : `a pointer to the open type variable ${name}, which may be unsized`),
+      _ => slice_pointer_shape()
+    )
+  )
+);
+/// A struct or newtype that is one field and nothing else: `.Some(field)`.
+_newtype_field :: (fn(ty : &TypeValue) -> Option(TypeValue))(
+  match(ty, Rc(.Struct({ field_types, is_newtype })) => cond((is_newtype.* && (field_types.len() == usize(1))) => field_types.get(usize(0)), true => Option(TypeValue).None), _ => Option(TypeValue).None)
+);
+/// The shape of what the C backend declares under the name of `ty`: a value
+/// type's own shape, and for a `ref` struct or enum the counted block, header
+/// first, that a handle points at.
+declared_shape :: (fn(ty : &TypeValue) -> TypeShape)(
+  match(
+    ty,
+    Rc(.Struct({ id : _ })) => match(_newtype_field(ty), .Some(inner) => TypeShape.Same(ty : inner), .None => struct_record(ty)),
+    Rc(.EnumT({ variant_discriminants })) => match(
+      can_optimize_as_nullable_pointer(ty),
+      .Some(payload) => TypeShape.Same(ty : payload),
+      .None => cond(can_optimize_as_simple_enum(ty) => _scalar(tag_kind(&variant_discriminants.*.*.items)), true => enum_record(ty))
+    ),
+    Rc(.Tuple({ field_types })) => _tuple_record(field_types),
+    Rc(.Union({ field_labels, field_types })) => _union_shape(field_labels, field_types),
+    Rc(.FutureTraitT({ output })) => future_interface_shape(output),
+    _ => type_shape(ty)
+  )
+);
+_union_shape :: (fn(field_labels : &SharedList(String), field_types : &SharedList(TypeValue), ensures(match(&r, .Overlay(names, members) => (names.len() == members.len()), _ => false))) -> (r : TypeShape))({
+  mut(m) := _Members.new();
+  (mut(i) : usize) = usize(0);
+  while(i < field_types.len(), i = (i + usize(1)), {
+    match(
+      field_types.get(i),
+      .Some(ft) => {
+        m.add(MemberName.Yo(label : match(field_labels.get_cloned(i), .Some(l) => l, .None => String.new())), TypeShape.Same(ty : ft));
+      },
+      .None => ()
+    );
+  });
+  m.overlay()
+});
+/// The shape of a value of `ty`.
+type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erased => true, _ => false))) -> (r : TypeShape))({
+  if(_is_extern_future(&t_refine_inner(ty)), {
+    return(_scalar(.Pointer));
+  });
+  t := _representation_of(ty);
+  match(
+    &t,
+    Rc(.Unit) => TypeShape.Erased,
+    Rc(.Void) => TypeShape.Erased,
+    Rc(.Never) => TypeShape.Erased,
+    Rc(.BoolT) => _scalar(.Bool),
+    Rc(.Int(bits, _)) => _scalar(.Int(bytes : (bits.* / u8(8)))),
+    Rc(.Float(bits)) => _scalar(.Float(bytes : (bits.* / u8(8)))),
+    Rc(.Usize) => _scalar(.Size),
+    Rc(.Isize) => _scalar(.Size),
+    // A compile-time number or string a runtime slot holds.
+    Rc(.ComptimeInt) => _scalar(.Int(bytes : u8(4))),
+    Rc(.ComptimeFloat) => _scalar(.Float(bytes : u8(8))),
+    Rc(.ComptimeString) => slice_pointer_shape(),
+    Rc(.CChar) => _scalar(.Int(bytes : u8(1))),
+    Rc(.CShort) => _scalar(.Int(bytes : u8(2))),
+    Rc(.CUShort) => _scalar(.Int(bytes : u8(2))),
+    Rc(.CInt) => _scalar(.Int(bytes : u8(4))),
+    Rc(.CUInt) => _scalar(.Int(bytes : u8(4))),
+    Rc(.CLong) => _scalar(.CLong),
+    Rc(.CULong) => _scalar(.CLong),
+    Rc(.CLongLong) => _scalar(.Int(bytes : u8(8))),
+    Rc(.CULongLong) => _scalar(.Int(bytes : u8(8))),
+    Rc(.CLongDouble) => _scalar(.CLongDouble),
+    Rc(.Pointer(pointee)) => _pointer_shape(pointee),
+    Rc(.Reference(pointee, _, _)) => _pointer_shape(pointee),
+    Rc(.Func(_, _, _, _, _, _, _)) => _scalar(.Pointer),
+    // `Str` and `DynT` name unsized types; where one stands as a value it is
+    // the pointer that carries it.
+    Rc(.Str) => slice_pointer_shape(),
+    Rc(.DynT(_, _, _, _)) => dyn_pointer_shape(),
+    Rc(.Array(elem, count, length_var)) => cond(
+      (length_var.len() > usize(0)) => TypeShape.Unknown(why : `the length ${length_var} is an open variable`),
+      true => array_shape(elem, count.*)
+    ),
+    Rc(.Tuple({ field_types })) => _tuple_record(field_types),
+    Rc(.Union({ field_labels, field_types })) => _union_shape(field_labels, field_types),
+    Rc(.Struct({ name, field_types, is_reference_semantics, is_source_namespace })) => cond(
+      // `BoxFuture(T)` is the pointer to the future's block.
+      is_box_future_type(&t) => _scalar(.Pointer),
+      // The cell of an `Rc(Dyn(T))` is the fat pointer over its block
+      // (decision 49 S2).
+      is_dyn_cell_type(&t) => match(field_types.get(usize(0)), .Some(dp) => TypeShape.Same(ty : dp), .None => dyn_pointer_shape()),
+      is_reference_semantics.* => _scalar(.Pointer),
+      is_source_namespace.* => TypeShape.Unknown(why : String.from("a module is not a value")),
+      true => match(
+        get_adopted_extern_c_type(&t),
+        .Some(adopted) => TypeShape.Unknown(why : `${adopted.c_name} is laid out by ${adopted.c_header}`),
+        .None => cond(
+          (is_gen_struct_type(&t) && _gen_frame_fields(&t).is_none()) => TypeShape.Unknown(why : `the frame of ${name} is not laid out yet`),
+          true => declared_shape(&t)
+        )
+      )
+    ),
+    Rc(.EnumT({ is_reference_semantics })) => cond(
+      is_reference_semantics.* => _scalar(.Pointer),
+      true => match(get_adopted_extern_c_type(&t), .Some(adopted) => TypeShape.Unknown(why : `${adopted.c_name} is laid out by ${adopted.c_header}`), .None => declared_shape(&t))
+    ),
+    // An unresolved variable: the value of an `io.async` future that codegen
+    // registered, the pointer to a future's block for any other future.
+    Rc(.SomeT({ name })) => match(
+      named_shape(&type_key(&t)),
+      .Some(shape) => shape,
+      .None => cond(some_t_requires_future(&t) => _scalar(.Pointer), true => TypeShape.Unknown(why : `the type variable ${name} is open`))
+    ),
+    // The runtime's operation cell is used through its pointer only.
+    Rc(.ExternOpaqueT(_, c_name)) => cond(
+      (c_name.* == "__yo_io_future_t") => _scalar(.Pointer),
+      true => TypeShape.Unknown(why : `${c_name} is laid out by the C compiler`)
+    ),
+    Rc(.SliceT(_)) => TypeShape.Unknown(why : `${type_to_string(&t)} is unsized`),
+    _ => TypeShape.Unknown(why : `${type_to_string(&t)} has no representation at run time`)
+  )
+});
+export(
+  ScalarKind,
+  MemberName,
+  TypeShape,
+  RuntimeStructField,
+  get_runtime_struct_fields,
+  register_gen_frame_fields,
+  declared_struct_fields,
+  register_named_shape,
+  named_shape,
+  slice_pointer_shape,
+  dyn_pointer_shape,
+  rc_header_shape,
+  ZST_DUMMY,
+  array_shape,
+  can_optimize_as_simple_enum,
+  tag_kind,
+  future_interface_shape,
+  dyn_box_shape,
+  future_value_shape,
+  some_t_requires_future,
+  is_erased_type,
+  declared_shape,
+  type_shape
+);

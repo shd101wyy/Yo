@@ -531,10 +531,22 @@ static inline long long __yo_sh_chk(long long sh, long long bits, const char* f,
   return sh;
 }`
   );
+  // A distance between two pointers to a type of size 0 has no answer: the
+  // element count would be a division by 0.
+  context.emitter.emit_header_string_line(
+    `
+static inline ptrdiff_t __yo_zero_size_distance(const char* f, int r, int c) {
+  fflush(stdout); fprintf(stderr, "pointer distance over a zero-sized type (at %s:%d:%d)\\n", f, r, c);
+  __yo_abort();
+  return 0;
+}`
+  );
   // Safe mode Phase 3c (§6, ruling D2): float->int casts SATURATE
   // (out-of-range -> the target's MIN/MAX, NaN -> 0) instead of being C UB.
   // One signed helper (bounds passed) + one unsigned helper; f32 sources
-  // promote to double at the call.
+  // promote to double at the call. The `l` pair is for `long double`, whose
+  // digits a `double` does not hold: every comparison and the conversion stay
+  // in the source's own format.
   context.emitter.emit_header_string_line(
     `
 static inline int64_t __yo_sat_i64(double v, int64_t lo, int64_t hi) {
@@ -550,6 +562,24 @@ static inline uint64_t __yo_sat_u64(double v, uint64_t hi) {
   if (v != v) return 0;
   if (v <= 0.0) return 0;
   if (v >= (double)hi) return hi;
+  return (uint64_t)v;
+}`
+  );
+  context.emitter.emit_header_string_line(
+    `
+static inline int64_t __yo_sat_i64l(long double v, int64_t lo, int64_t hi) {
+  if (v != v) return 0;
+  if (v <= (long double)lo) return lo;
+  if (v >= (long double)hi) return hi;
+  return (int64_t)v;
+}`
+  );
+  context.emitter.emit_header_string_line(
+    `
+static inline uint64_t __yo_sat_u64l(long double v, uint64_t hi) {
+  if (v != v) return 0;
+  if (v <= 0.0L) return 0;
+  if (v >= (long double)hi) return hi;
   return (uint64_t)v;
 }`
   );

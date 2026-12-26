@@ -166,6 +166,11 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 时）不含 `vendor/`，因此那里无法使用 mimalloc。wasm 目标上同样没有 mimalloc，在那里导入
 它同样是错误。
 
+对每个 C 编译器和每组标志，mimalloc 只编译一次，结果放在 `<cache>/objects/`，以后这样构建的
+每个程序都链接同一个目标文件。它的名字是编译器及其版本、标志和预处理后源码的哈希，其中任何一项
+变化都会重新编译。`YO_BUILD_NO_CACHE=1` 改为随程序一起编译它，
+[`yo cache clean`](#yo-cache-参考) 会删除这些目标文件。
+
 链接 Yo 库（`exe.link(lib)`）的程序使用 `System`：库的块来自 C 库的堆，所以声明了其他堆
 的根模块会构建失败，并指出该库（E0966）。
 
@@ -726,7 +731,7 @@ Options:
 可以覆盖）。没有显式给出 `--jobs` 时，任务数还会被限制，使同时运行的 C 编译器
 占用不超过物理内存的一半（Linux 上若 cgroup 限制更低则以它为准）；
 `YO_ASSUME_MEMORY_MB=<n>` 设置这个上限所用的内存数值。每个单元在目标文件旁边都有自己的对象缓存（`<obj>.inputs-sha256`），
-所以再次编译一个改动过的程序时，只有 C 发生变化的单元会重新编译：
+所以再次编译一个改动过的程序时，只有 C 发生变化的单元会重新编译；改变标志或 C 编译器则全部重新编译：
 
 ```
 chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
@@ -1275,11 +1280,11 @@ yo cache <action>
 
 Actions:
   path                   打印全局缓存目录路径
-  clean                  删除依赖存储（store/、git/、index/）；已缓存的 Yo 版本保留
-  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                  删除依赖存储（store/、git/、index/）和已编译的目标文件（objects/）；已缓存的 Yo 版本保留
+  gc                     删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及已编译的目标文件
 ```
 
-`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它删除的一切都会在下一次需要它的 `yo install` 时重新获取。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
+`gc` 读取每个运行过 `yo install` 的项目（记录在 `<cache>/projects`；目录或锁已不存在的项目被遗忘）的 `yo.lock`，删除它们都不引用的每棵存储树、镜像和标签列表。它删除的一切都会在下一次需要它的 `yo install` 时重新获取。它还会清空 `<cache>/objects/`，下一次需要目标文件的构建会重新生成。可通过 `YO_CACHE_DIR` 环境变量覆盖缓存位置。
 
 ## 文档生成
 

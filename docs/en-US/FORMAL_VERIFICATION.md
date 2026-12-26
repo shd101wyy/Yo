@@ -830,19 +830,23 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s), 3 proved (set f1568665); every check still runs
+contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still runs
 ```
 
 `second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
 Nothing says so in `first`.
 
-Each check has one line and one of three words:
+Each check has one line and one of four statuses:
 
-| Word | Meaning |
+| Status | Meaning |
 | --- | --- |
 | `proved` | the compiler found a proof, and the [proof kernel](#checking-a-lean-proof-yo-kernel-check) in this process accepted it for exactly this check |
 | `runs` | the check runs and is not proved; the text in parentheses says why |
+| `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
 | `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
+
+A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
+and has no line.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a
 fact that is true but written in no clause is unknown to it: a private field that a
@@ -861,8 +865,8 @@ function has its lines once for each instance whose checks differ.
 
 - `--explain <function>` prints that function's checks alone, with the contracted
   functions whose bodies a proof read.
-- `--format json` prints one object: `summary` (`checks`, `proved`, `set`,
-  `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
+- `--format json` prints one object: `summary` (`checks`, `proved`,
+  `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
   `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
 
 Both are flags of `yo check`; `yo compile --report` and `yo build --report` print the

@@ -709,19 +709,22 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s), 3 proved (set f1568665); every check still runs
+contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still runs
 ```
 
 `second` 在调用 `at_least` 之前检查了 `n`，所以被调用者的 `requires` 在那里成立。`first` 中没有任何东西
 说明这一点。
 
-每个检查占一行，带以下三个词之一：
+每个检查占一行，带以下四种状态之一：
 
-| 词 | 含义 |
+| 状态 | 含义 |
 | --- | --- |
 | `proved` | 编译器找到了一个证明，并且本进程中的[证明内核](#检查-lean-证明yo-kernel-check)针对的正是这个检查接受了它 |
 | `runs` | 该检查会运行，且未被证明；括号中的文字说明原因 |
+| `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
 | `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
+
+函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
@@ -735,7 +738,8 @@ contracts: 5 check(s), 3 proved (set f1568665); every check still runs
 不同的每个实例各列一次。
 
 - `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
-- `--format json` 打印一个对象：`summary`（`checks`、`proved`、`set`、`unchecked`、`not_proving`）与
+- `--format json` 打印一个对象：`summary`（`checks`、`proved`、`nothing_to_prove`、`set`、`unchecked`、
+  `not_proving`）与
   `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
   `through`。
 
