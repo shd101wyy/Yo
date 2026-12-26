@@ -11,6 +11,7 @@
 { String } :: import("std/string");
 { Token } :: import("../../token.yo");
 { TypeValue } :: import("../../types/definitions.yo");
+{ is_unit_type } :: import("../../types/guards.yo");
 /// A function of the program as its prototype was written.
 CSymbol :: struct(
   name : String,
@@ -27,13 +28,13 @@ derive(CSymbol, Clone);
 CNames :: trait(
   /// The C type of a value of type `ty`: `void` for a type without values
   /// or bytes to pass (`unit`, `never`).
-  type_c_name : (fn(self : &mut Self, ty : &TypeValue) -> String),
+  type_c_name : (fn(self : &mut Self, ty : &TypeValue, ensures(!is_unit_type(ty) || (text == "void"))) -> (text : String)),
   /// The symbol of the function `FnRef.instance` names, `.None` when the
   /// program defines none.
-  fn_symbol : (fn(self : &mut Self, instance : &String) -> Option(CSymbol)),
+  fn_symbol : (fn(self : &mut Self, instance : &String, ensures(symbol.is_none() || (instance.len() > usize(0)))) -> (symbol : Option(CSymbol))),
   /// What that function is as a value: its name, or the thunk a
   /// function-typed slot calls it through.
-  fn_value : (fn(self : &mut Self, instance : &String) -> Option(String)),
+  fn_value : (fn(self : &mut Self, instance : &String, ensures(value.is_none() || (instance.len() > usize(0)))) -> (value : Option(String))),
   /// The drop glue of `ty`: the C function `static void <name>(T* place)`
   /// that ends the value at `place`, printed once for each type. Both
   /// printers call it, and its body is the leaves the tree emitter prints
@@ -47,8 +48,8 @@ CNames :: trait(
   /// statement each. The name is made here and nowhere else, since the C type
   /// does not tell two types apart (`Box(T)` and `Option(Box(T))` are one
   /// pointer, and only one of them may be null).
-  drop_glue : (fn(self : &mut Self, ty : &TypeValue) -> String),
+  drop_glue : (fn(self : &mut Self, ty : &TypeValue, ensures(name.len() > usize(0))) -> (name : String)),
   /// `file:line:column` as a panic prints it.
-  panic_site : (fn(self : &Self, at : &Token) -> String)
+  panic_site : (fn(self : &Self, at : &Token, ensures(site.len() > usize(0))) -> (site : String))
 );
 export(CSymbol, CNames);
