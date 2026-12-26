@@ -27,7 +27,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, projection_tail_diag_token } :: import("../../expr.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, rewrite_value_reference_tails, projection_tail_diag_token } :: import("../../expr.yo");
 { copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_param_default_exprs, caller_site_param, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle, register_func_gen_body, get_func_binder_vars } :: import("../types/function.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 {
@@ -118,7 +118,7 @@
 { is_io_async_body_site } :: import("../../expr-traversal.yo");
 { register_await_points } :: import("../async/await-analysis.yo");
 { make_captureless_closure } :: import("../utils/closure.yo");
-{ get_all_some_types, is_static_view_slot, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ get_all_some_types, is_static_view_slot, is_static_reference_result, fn_param_is_ptr_borrow, is_bare_callable_into_dyn_fn, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried, primary_diagnostic_code } :: import("../../error.yo");
 { Diagnostic, E_COMPTIME_RUNTIME_BINDING, E_SPEC_CONTEXT_CALL } :: import("../../diagnostics.yo");
@@ -1437,7 +1437,11 @@ try_to_implement_function_by_function_type :: (
           .None => ()
         );
         rewritten
-      }, body_expr_unprojected);
+      }, if(
+        !result_is_comptime_only && is_static_reference_result(&result_slot.*),
+        rewrite_value_reference_tails(&body_expr_unprojected, false),
+        body_expr_unprojected
+      ));
       // Phase 0 task #6 of plans/backlog/FORMAL_VERIFICATION.md: splice
       // `assert(P, msg)` / `comptime_assert(P, msg)` calls into the body for
       // each `requires(...)` / `ensures(...)` predicate declared in the
