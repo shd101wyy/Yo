@@ -56,3 +56,25 @@ error: returning 'const __yo_t_16849441036679567273 *' (aka 'const struct __yo_t
 ```
 
 `&h.r.*` compiles. The row `generic-holder-method-two-origins-pos` uses that form until this is fixed.
+
+## The same error from `addr_of` of what a stored static reference refers to
+
+Found 2026-12-27 while testing `issues/fixed/2026-12-26-a-static-reference-parameter-returned-by-its-name-is-emitted-as-its-referent.md`. v0.2.94 and the tree at `d9bebba199` pass `check` and fail in the C compiler: the raw pointer of `addr_of(r.*)` is an `int32_t *`, and the reference that `r` holds is a `const int32_t *`.
+
+```yo
+{ assert } :: import("std/assert");
+G :: i32(7);
+H :: struct(r : &(i32, static));
+give :: (fn(h : &H) -> &(i32, static))(h.r);
+main :: (fn() -> unit)({
+  h := H(r : &G);
+  assert(unsafe(addr_of(give(&h).*) == addr_of(G)), "same");
+});
+export(main);
+```
+
+```text
+error: initializing 'int32_t *' (aka 'int *') with an expression of type 'const int32_t *' (aka 'const int *') discards qualifiers [-Werror,-Wincompatible-pointer-types-discards-qualifiers]
+```
+
+`r := give(&h); addr_of(r.*)` fails the same way. `addr_of(x.*)` for a parameter `x : &(i32, static)` compiles, and `tests/ref-of-ref.test.yo` compares addresses that way until this is fixed.
