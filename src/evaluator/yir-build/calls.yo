@@ -102,7 +102,8 @@
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
   spelled_origin_names,
-  capture_struct_is_fnmut
+  capture_struct_is_fnmut,
+  is_gen_struct_type
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -1236,6 +1237,14 @@ _is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t
     true => true
   )
 );
+/// Whether the receiver of the call of `callee` hides its type: a value of an
+/// `Impl(...)`, or a generator.
+_receiver_is_hidden :: (fn(lx : &Lower, callee : &AstExpr, ensures(!hidden || !ast_expr_is_atom(callee))) -> (hidden : bool))({
+  member := match(_member_of(callee), .Some(m) => m, .None => return(false));
+  info := match(lx.info_opt(&member.recv), .Some(i) => i, .None => return(false));
+  ty := run_time_type(&info);
+  _hidden_type(&ty).is_some() || is_gen_struct_type(&step_base(&t_slot_pointee(&ty)))
+});
 /// The signature the caller at `node` reads the method `value` by, when the
 /// method is a trait's: the member as the bound writes it where the receiver
 /// is typed by a type parameter (`v.nxt()` with `where(S <: Src(T))` is `->
@@ -1247,7 +1256,8 @@ _is_taken_as :: (fn(written : &TypeValue, inst : &TypeValue, ensures(!same || !t
 /// `.None` keeps the impl's signature: the method is no trait's, the impl
 /// takes a parameter another way than the trait writes it, a name the member
 /// uses has no binding here, or the trait's member names a binder of the impl
-/// besides `Self`. `impl(generic(p : Origin), Keep(p), Sink(&(i64, p))(…))`
+/// besides `Self` and the receiver does not hide its type.
+/// `impl(generic(p : Origin), Keep(p), Sink(&(i64, p))(…))`
 /// ties what `take(self : &mut Self, arg : &(i64, p))` stores to the receiver,
 /// and `Self` bound to `Keep(p)`'s type at the call would be a variable of
 /// its own: the impl's `self : &mut Keep(p)` says both.
@@ -1272,6 +1282,12 @@ _trait_signature :: (
     Rc(.Atom(_, _)) => Option(TypeValue).None
   );
   through_bound := at_bound.is_some();
+  // `it.next()` with `it : Impl(Iterator(Item := &i32))`: the impl behind the
+  // `Impl` may write `Option(&i32)`, or an origin that nothing here names, and
+  // the trait writes `Option(Item)`. An item holds what the iterator holds and
+  // never the borrow that `next` is called with. A member with another
+  // parameter is left out: a coroutine may yield what `resume` was given.
+  hidden := (!through_bound && _receiver_is_hidden(lx, &callee));
   written := match(at_bound, .Some(t) => t, .None => match(impl_member_trait(def), .Some(of) => match(_trait_member(&of, label), .Some(t) => t, .None => return(.None)), .None => return(.None)));
   flags := get_func_param_comptime(def);
   // A compile-time parameter is bound by what the call writes for the
@@ -1299,6 +1315,8 @@ _trait_signature :: (
     });
   });
   self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
+  by_item := (hidden && (slots.len() == usize(1)));
+  at_call := _Sig(ty : Rc.clone(sig.*), slots : insts, result : fn_result_slot(sig));
   labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
   impl_own := match(&get_func_type(def), Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
   scope := if(through_bound, Option(EvalValue).None, Option(EvalValue).Some(Rc.clone(value)));
@@ -1322,7 +1340,7 @@ _trait_signature :: (
         mine = Option(usize).Some(k);
       });
     });
-    if(!through_bound && mine.is_none() && (name != "Self") && _is_spelled(&written, &name), {
+    if(!through_bound && !by_item && mine.is_none() && (name != "Self") && _is_spelled(&written, &name), {
       return(.None);
     });
     bound := match(
@@ -1332,6 +1350,7 @@ _trait_signature :: (
     );
     known := cond(
       (name == "Self") => Option(TypeValue).Some(Rc.clone(self_ty)),
+      (by_item && mine.is_none()) => _read_at(&written, &at_call, &name),
       true => match(&bound, .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None)
     );
     match(
