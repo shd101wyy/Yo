@@ -30,7 +30,7 @@
 //! object has external linkage and default visibility, as the prototypes of
 //! the C chunks have, so an IR chunk and a C chunk call each other by name. A
 //! declaration also links against a helper that chunk 0 defines with hidden
-//! visibility. Only the constants of `bytes_data` and
+//! visibility. Only the objects of `bytes_data` and
 //! `object_data` are private to their file.
 //!
 //! This directory's core imports `std/`, `src/types/`, `src/yir/` and the
@@ -136,9 +136,10 @@ derive(ValueRow, Clone);
 DataPart :: enum(Bytes(bytes : ArrayList(u8)), Address(of : IrValue, offset : usize));
 derive(DataPart, Clone);
 /// An object outside the functions. `Extern` is a symbol the C unit defines.
-/// The other two are constants of this file no other file can name; the parts
-/// of an `Object` follow each other with nothing between them.
-DataRow :: enum(Extern(name : String), Bytes(bytes : ArrayList(u8), align : usize), Object(parts : ArrayList(DataPart), align : usize));
+/// The other two are this file's and no other file can name them. `Bytes` is a
+/// constant. The parts of an `Object` follow each other with nothing between
+/// them, and it is a constant unless it is `writable`.
+DataRow :: enum(Extern(name : String), Bytes(bytes : ArrayList(u8), align : usize), Object(parts : ArrayList(DataPart), align : usize, writable : bool));
 derive(DataRow, Clone);
 /// What a symbol name stands for.
 Symbol :: enum(Fn(f : IrFn), Data(address : IrValue));
@@ -595,9 +596,10 @@ impl(
     self.data.push(DataRow.Bytes(bytes.to_owned(), align));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
   }),
-  /// The address of a constant of this file that holds `parts` one after the
-  /// other, a constant. What pads a field to its place is bytes of a part.
-  object_data : (fn(self : &mut Self, parts : &ArrayList(DataPart), align : usize, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
+  /// The address of an object of this file that starts as `parts` one after the
+  /// other, a constant address. What pads a field to its place is bytes of a
+  /// part. A store to an object that is not `writable` is undefined.
+  object_data : (fn(self : &mut Self, parts : &ArrayList(DataPart), align : usize, writable : bool, ensures((self.data.len() == (old(self.data.len()) + usize(1))) && (self.values(usize(v.id)).ty == IrType.Ptr))) -> (v : IrValue))({
     op := "object_data";
     self._expect_align(op, align);
     for(
@@ -613,7 +615,7 @@ impl(
         }
       )
     );
-    self.data.push(DataRow.Object(parts.clone(), align));
+    self.data.push(DataRow.Object(parts.clone(), align, writable));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
   }),
   // -------------------------------------------------------------------------

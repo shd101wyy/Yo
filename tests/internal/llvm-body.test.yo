@@ -1,5 +1,5 @@
 //! The LLVM body printer (`src/codegen/llvm/{places,ops,control}.yo`,
-//! plans/backlog/LLVM_BACKEND.md §3.3 and §3.6): the text of five bodies on
+//! plans/backlog/LLVM_BACKEND.md §3.3 and §3.6): the text of six bodies on
 //! two targets, and every reason a body is left to another printer.
 //!
 //! What the text computes is `llvm-body-clang.test.yo`'s, which runs it. The
@@ -20,18 +20,18 @@ fs_file :: import("std/fs/file");
 { CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
 { Why, why_name } :: import("../../src/codegen/shared/unprinted.yo");
 { print_body } :: import("../../src/codegen/llvm/control.yo");
-{ tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, new_printer } :: import("../llvm/bodies.yo");
+{ tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer } :: import("../llvm/bodies.yo");
 _target :: (fn(triple : &str) -> unit)({
   target := parse_target(&triple.to_owned()).unwrap();
   set_target_pointer_size(target.pointer_size_bits);
   set_current_target(&target);
 });
-test("llvm body: the text of five bodies on a 64-bit and a 32-bit target is its golden", {
+test("llvm body: the text of six bodies on a 64-bit and a 32-bit target is its golden", {
   mut(text) := String.new();
   for(&ArrayList(String).from([`x86_64-unknown-linux-gnu`, `wasm32-wasip1`]), triple => {
     _target(triple.as_str());
     mut(p) := new_printer();
-    for(ArrayList(Body).from([checked_add(), color_number(), slice_at(), known_all()]), body => {
+    for(ArrayList(Body).from([checked_add(), color_number(), slice_at(), known_all(), known_inside()]), body => {
       assert(print_body(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
     });
     // A small result is widened by its own sign.
@@ -207,8 +207,22 @@ _all_left :: (fn() -> ArrayList(_Left))({
     )
   );
   all.push(_left("a capture record in a static", Why.Closure, _static_with(number(), number(), b => parts_of(b, AggregateKind.Captures, &mixed(), &ArrayList(DataId).new()))));
-  all.push(_left("a static that holds its own address", Why.Form, _static_with(t_ptr(&number()), t_ptr(&number()), b => b.add_data(&t_ptr(&t_u8()), DataKind.Address(s : u32(0))))));
+  all.push(_left("a static that holds its own address", Why.Form, _static_with(t_ptr(&number()), t_ptr(&number()), b => b.add_data(&t_ptr(&t_u8()), DataKind.Address(s : u32(0), path : ArrayList(u32).new())))));
   all.push(_left("a slice of a number", Why.Form, _static_with(t_reference(&t_slice(&t_u8()), false), t_usize(), b => scalar_of(b, &t_u8(), "1"))));
+  all.push(
+    _left(
+      "a part that is not there",
+      Why.Form,
+      _with(no_fields(), number(), b => {
+        value := scalar_of(b, &t_u8(), "1");
+        s := static_of(b, "s", &t_ptr(&t_u8()), value);
+        c := b.add_const(usize(1), &t_ptr(&t_u8()), ``);
+        address := b.add_data(&t_ptr(&t_u8()), DataKind.Address(s : s, path : ArrayList(u32).from([u32(0),])));
+        b.set_const_value(c, address);
+        Rvalue.Use(operand : Operand.Const(id : c))
+      })
+    )
+  );
   all.push(_left("a static that is not there", Why.Form, _with(no_fields(), number(), _b => Rvalue.Use(operand : Operand.Static(id : u32(9))))));
   all.push(
     _left(

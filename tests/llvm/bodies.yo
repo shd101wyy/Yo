@@ -731,11 +731,11 @@ known :: (fn() -> TypeValue)(
     false
   )
 );
-/// `known_seven()`: the address of a static another body holds as well.
-known_seven :: (fn() -> Body)({
-  mut(b) := start("known_seven", &no_fields(), &t_ptr(&t_i32()));
+/// `known_<id>()`: the address of the static `id`, an `i32` that starts as 7.
+_known_seven :: (fn(id : &str) -> Body)({
+  mut(b) := start(`known_${id}`.as_str(), &no_fields(), &t_ptr(&t_i32()));
   value := scalar_of(&mut b, &t_i32(), "7");
-  seven := static_of(&mut b, "seven", &t_ptr(&t_i32()), value);
+  seven := static_of(&mut b, id, &t_ptr(&t_i32()), value);
   give(b, Rvalue.Use(operand : Operand.Static(id : seven)))
 });
 /// `known_all(out)`: a copy of a static of type `Known`.
@@ -751,12 +751,12 @@ known_all :: (fn() -> Body)({
   list_value := parts_of(&mut b, AggregateKind.Array, &list_ty, &numbers);
   list := static_of(&mut b, "list", &t_reference(&list_ty, false), list_value);
   half := scalar_of(&mut b, &t_f32(), "0.5");
-  address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven));
+  address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven, path : ArrayList(u32).new()));
   members := ArrayList(DataId).from(
     [
       scalar_of(&mut b, &t_u8(), "255"),
-      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text)),
-      b.add_data(&t_reference(&t_slice(&t_i32()), false), DataKind.Address(s : list)),
+      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text, path : ArrayList(u32).new())),
+      b.add_data(&t_reference(&t_slice(&t_i32()), false), DataKind.Address(s : list, path : ArrayList(u32).new())),
       address,
       parts_of(&mut b, AggregateKind.Variant(v : u32(1)), &maybe(), &ArrayList(DataId).from([address,])),
       parts_of(&mut b, AggregateKind.Variant(v : u32(1)), &last(), &ArrayList(DataId).new()),
@@ -776,6 +776,34 @@ known_all :: (fn() -> Body)({
   b.assign(out, Rvalue.Use(operand : Operand.Copy(place : from)), at());
   b.push(Stmt.Return, at());
   b.finish()
+});
+/// `known_inside(out)`: a constant that holds the address of a field deep in a
+/// static, and the wide address of an array in it.
+known_inside :: (fn() -> Body)({
+  held := tuple_of(ArrayList(TypeValue).from([t_ptr(&t_i16()), t_reference(&t_slice(&mixed()), false)]));
+  _constant_data("known_inside", Rc.clone(held), { held : &held }(b) => {
+    mut(rows) := ArrayList(DataId).new();
+    for(&ArrayList(String).from([`10`, `20`, `30`]), n => {
+      fields := ArrayList(DataId).from(
+        [
+          scalar_of(b, &t_u8(), "9"),
+          scalar_of(b, &t_i64(), n.as_str()),
+          b.add_data(&t_unit(), DataKind.Zeroed),
+          scalar_of(b, &t_bool(), "true"),
+          scalar_of(b, &t_i16(), n.as_str()),
+          scalar_of(b, &t_f32(), "1.5")
+        ]
+      );
+      rows.push(parts_of(b, AggregateKind.Struct, &mixed(), &fields));
+    });
+    three := parts_of(b, AggregateKind.Array, &t_array(&mixed(), usize(3)), &rows);
+    first := scalar_of(b, &t_u8(), "1");
+    whole := parts_of(b, AggregateKind.Struct, &outer(), &ArrayList(DataId).from([first, rows(usize(0)), three]));
+    nest := static_of(b, "nest", &t_ptr(&outer()), whole);
+    deep := b.add_data(&t_ptr(&t_i16()), DataKind.Address(s : nest, path : ArrayList(u32).from([u32(2), u32(1), u32(4)])));
+    all := b.add_data(&t_reference(&t_slice(&mixed()), false), DataKind.Address(s : nest, path : ArrayList(u32).from([u32(2),])));
+    parts_of(b, AggregateKind.Tuple, held, &ArrayList(DataId).from([deep, all]))
+  })
 });
 /// `<name>(out)`: `*out` is the constant whose data `make` gives.
 _constant_data :: (fn(name : &str, ty : TypeValue, make : Impl(Fn(b : &mut BodyBuilder) -> DataId)) -> Body)({
@@ -802,7 +830,7 @@ _known_constants :: (fn(p : &mut Printer) -> unit)({
     _constant_data("known_some", maybe(), b => {
       seven_value := scalar_of(b, &t_i32(), "7");
       seven := static_of(b, "seven", &t_ptr(&t_i32()), seven_value);
-      address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven));
+      address := b.add_data(&t_ptr(&t_i32()), DataKind.Address(s : seven, path : ArrayList(u32).new()));
       parts_of(b, AggregateKind.Variant(v : u32(1)), &maybe(), &ArrayList(DataId).from([address,]))
     })
   );
@@ -811,7 +839,7 @@ _known_constants :: (fn(p : &mut Printer) -> unit)({
     _constant_data("known_text", t_reference(&t_str(), false), b => {
       bytes := b.add_data(&t_str(), DataKind.Bytes(bytes : `five.`));
       text := static_of(b, "text", &t_reference(&t_str(), false), bytes);
-      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text))
+      b.add_data(&t_reference(&t_str(), false), DataKind.Address(s : text, path : ArrayList(u32).new()))
     })
   );
 });
@@ -834,9 +862,11 @@ build_bodies :: (fn() -> Printer)({
   _constants(&mut p);
   _checks(&mut p);
   _loops(&mut p);
-  put(&mut p, known_seven());
+  put(&mut p, _known_seven("seven"));
+  put(&mut p, _known_seven("other"));
   put(&mut p, known_all());
   _known_constants(&mut p);
+  put(&mut p, known_inside());
   p
 });
-export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, new_printer, build_bodies);
+export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer, build_bodies);

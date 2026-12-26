@@ -3,7 +3,6 @@
 //! and the LLVM body printer prints the same functions from their lowered
 //! bodies. Each function of `cases` takes one number and gives one, and is
 //! defined for every number.
-pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 // ---------------------------------------------------------------------------
 // Structs, tuples, arrays
@@ -270,6 +269,20 @@ static_links :: (fn(n : i64) -> i64)(
   )
 );
 static_part :: (fn(n : i64) -> i64)(match(&_NEST.b.list, all => (i64(all.*(usize(n & i64(1)))) + i64(_NEST.b.n))));
+_CELL :: i64(1);
+static_written :: (fn(n : i64) -> i64)({
+  at := unsafe(addr_of(_CELL));
+  before := unsafe(at.*);
+  unsafe({
+    at.* = (n * i64(3));
+  });
+  before
+});
+// What the function before left, in another body.
+static_read_again :: (fn(n : i64) -> i64)({
+  at := unsafe(addr_of(_CELL));
+  unsafe(at.*) + n
+});
 /// What a case is called, and the function.
 Case :: struct(name : &(str, static), run : (fn(n : i64) -> i64));
 derive(Case, Copy, Clone);
@@ -305,7 +318,9 @@ cases :: (fn() -> ArrayList(Case))(
       Case(name : "static_tiny", run : static_tiny),
       Case(name : "static_zeros", run : static_zeros),
       Case(name : "static_links", run : static_links),
-      Case(name : "static_part", run : static_part)
+      Case(name : "static_part", run : static_part),
+      Case(name : "static_written", run : static_written),
+      Case(name : "static_read_again", run : static_read_again)
     ]
   )
 );
