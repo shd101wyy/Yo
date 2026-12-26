@@ -111,7 +111,8 @@ that unit), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two code
 entries differ by code), `site` (one violation on two lines, or the firsts differ by line), `follow-on` (an entry
 that exists only because its side went on after an earlier rejection; its `evidence` is the unit of the twin
 `<name>.repaired.yo`, which that side accepts), `cut-short` (a rule the pass does not own ended the body after an
-owned rejection; a row by name).
+owned rejection; a row by name), `no-verdict` (a body that runs and that the pass does not judge: it is not lowered;
+where the pass decides, the checker's rejection of it stands, and B4 wants no such row).
 
 A difference with no row fails the job. So does a row that explains nothing any more.
 
@@ -127,9 +128,13 @@ the caller right, the rustc twin that reports the callee alone, and the repaired
   the report (`same-line`) and needs no row. The checker's first entry is never excused this way.
 - `signature` lines (an owned code raised by the check of an impl member's signature against its trait's) and
   units whose expected code the pass does not own (`not-owned`) are counted by the line and by the code.
-- **A pass entry at `auto-generated:<row>:<column>`** in a body of another module is read as that module's
-  `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
-  generated token with the source's row and column, and the checker reports the line in the body's module.
+- **An entry at `auto-generated:<row>:<column>`**, of either side, in a body of another module is read as that
+  module's `<row>`: a statement made from a node the evaluator rewrote (a projection tail's `&mut place`) carries a
+  generated token with the source's row and column.
+- **The definition-time trial of a generic body** (`pass=skip:open` or `pass=skip:unlowered` with `skip=abstract`, or
+  `pass=skip:open` beside an instance at the same position that has a verdict). §2 does not lower a trial: its
+  instances are judged. The run counts it (`trial`). What the checker says of the trial is an entry like any other:
+  the same entry of an instance pairs it, or it needs its row.
 
 ## Two marks the pass writes, and the evidence each gives its row
 

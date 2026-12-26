@@ -35,12 +35,12 @@ OWNED = {"E0910", "E0911", "E0912", "E0923", "E0942"}
 GENERATED = "auto-generated"
 KINDS = {
     "hole", "precision", "pass-bug", "facts-wrong", "design", "code", "site",
-    "follow-on", "cut-short",
+    "follow-on", "cut-short", "no-verdict",
 }
 # A row of these kinds is a fault somebody has to fix: no gate passes with one.
 FAULT_KINDS = {"pass-bug", "facts-wrong", "design"}
 # B4 also wants these gone (§8.3).
-B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short"}
+B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short", "no-verdict"}
 ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
 # What the lowering says of a body it gave the pass no lowered form of
 # (`YO_YIR=survey` names each; src/evaluator/yir-build/build.yo). Such a body
@@ -170,8 +170,8 @@ def parse_entry(text, has_rule, key=""):
 
     A statement made from a node the evaluator rewrote (a projection tail's
     `&mut place`) carries a generated token: the module is `auto-generated`,
-    the row and column are the source's. The pass's entry there is paired by
-    the body's own module, which is where the checker reports the line.
+    the row and column are the source's. An entry there, of either side, is
+    paired by the body's own module.
     """
     code, _, position = text.partition("@")
     mark = ""
@@ -220,7 +220,7 @@ def parse_line(line):
             body.instance = value
         elif name in ("checker", "then"):
             if value != "ACCEPT":
-                body.checker.append(parse_entry(value, False))
+                body.checker.append(parse_entry(value, False, body.key))
         elif name in ("pass", "pass-then"):
             if value == "ACCEPT":
                 body.pass_state = "accept"
@@ -238,6 +238,19 @@ def parse_line(line):
         else:
             return ("bad", line)
     return ("body", body)
+
+
+def is_trial(body, instanced):
+    """Whether a body without a verdict is the definition-time trial of a generic body.
+
+    §2 does not lower a trial: its instances are judged. The evaluator marks
+    most of them `skip=abstract`; a trial whose open type is in its signature
+    has no mark, and is known by an instance at its position that has a
+    verdict (`instanced`). A refused body (a fault of the builder) is never one.
+    """
+    if body.instance != "-" or body.pass_state not in ("skip:open", "skip:unlowered"):
+        return False
+    return body.skip == "abstract" or (body.pass_state == "skip:open" and body.key in instanced)
 
 
 class Unit:
@@ -413,10 +426,17 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     # lowering named as not lowered, which has no line when the checker
     # accepted it. A body of std or of generated code is counted and is no
     # part of this unit's verdict: std's own run judges std.
+    # A trial is judged by its instances: what the checker says of it stays
+    # among the entries below, where an instance's entry pairs it or a row
+    # explains it.
     unjudged = []
     lined = set()
+    instanced = {b.key for b in unit.bodies.values() if b.instance != "-" and b.pass_state in ("accept", "reject")}
     for body in unit.bodies.values():
-        if body.pass_state == "-" or body.pass_state.startswith("skip:"):
+        if is_trial(body, instanced):
+            lined.add(body.key)
+            report.count("trial")
+        elif body.pass_state == "-" or body.pass_state.startswith("skip:"):
             lined.add(body.key)
             # With an entry of the checker the body is this unit's whatever its module.
             if elsewhere(body.key) and not body.checker:
@@ -434,9 +454,10 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
         for state, _key in unjudged:
             report.count("no-verdict:" + (state if state != "-" else "not-reached"))
         report.unjudged.append((ident, unit.expect, [key for _state, key in unjudged]))
-        if not allow_no_verdict:
+        named = any(row.kind == "no-verdict" for row in my_rows)
+        if not allow_no_verdict and not named:
             report.fail(ident, f"the pass has no verdict ({unjudged[0][0]}) on {unjudged[0][1]}")
-        if not is_tree_run(ident):
+        if not is_tree_run(ident) and not named:
             return
 
     # In the check of a whole tree a body the pass did not judge is counted
@@ -557,7 +578,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     if verdict == "accept" and unit.expect in unit.signature and not report.failed(ident):
         return
     if unit.expect not in ("-", "") and verdict != unit.expect and not report.failed(ident):
-        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong") for r in my_rows):
+        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong", "no-verdict") for r in my_rows):
             report.fail(ident, f"the pass says {verdict} and the row expects {unit.expect}, with no row for the difference")
     if report.failed(ident):
         return
@@ -675,6 +696,7 @@ def self_test():
         ("dead-not-listed", "E0911", "[loan-facts] dead.yo:1:1#11 instance=- checker=E0911@dead.yo:2:3 then=E0911@dead.yo:5:5 pass=E0911@dead.yo:2:3:C1"),
         ("last-line", "E0911", "[loan-facts] o.yo:1:1#7 instance=- checker=E0911@o.yo:4:8 pass=-\n[loan-facts] o.yo:1:1#9 instance=- checker=E0911@o.yo:4:8 pass=E0911@o.yo:4:1:C1"),
         ("generated", "E0923", "[loan-facts] r.yo:1:1#7 instance=- checker=E0923@r.yo:14:11 pass=E0923@auto-generated:14:5:N1"),
+        ("generated-checker", "E0911", "[loan-facts] rg.yo:1:1#7 instance=- checker=E0911@auto-generated:14:11 pass=E0911@rg.yo:14:5:C1"),
         # No count of the lowering in the log: the pass was not reached.
         ("silent", "accept", ""),
         # A body of the program that was not lowered and that the checker accepted has no `[loan-facts]` line.
@@ -683,6 +705,12 @@ def self_test():
         ("pass-only", "accept", "[loan-pass-only] t.yo:1:1#7 pass=E0911@t.yo:5:1:C1"),
         # A skipped body's own line, as the hook prints it: std's is counted apart, the program's is the unit's.
         ("skipped-lined", "accept", "[loan-facts] std/z.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered\n[loan-pass-only] std/w.yo:1:1#9 pass=skip:refused"),
+        # A generic body's trial is judged by its instances; without the evaluator's mark one of them has to have a verdict.
+        ("trial", "E0911", "[loan-facts] ta.yo:1:1#7 instance=- checker=E0911@ta.yo:2:3 pass=skip:open skip=abstract\n[loan-facts] ta.yo:1:1#9 instance=i32 checker=E0911@ta.yo:2:3 pass=E0911@ta.yo:2:1:C1"),
+        ("trial-unmarked", "E0911", "[loan-facts] tb.yo:1:1#7 instance=- checker=E0911@tb.yo:2:3 pass=skip:open\n[loan-facts] tb.yo:1:1#9 instance=i32 checker=E0911@tb.yo:2:3 pass=E0911@tb.yo:2:1:C1"),
+        ("trial-alone", "E0911", "[loan-facts] tc.yo:1:1#7 instance=- checker=E0911@tc.yo:2:3 pass=skip:open skip=abstract"),
+        ("open-alone", "E0911", "[loan-facts] td.yo:1:1#7 instance=- checker=E0911@td.yo:2:3 pass=skip:open"),
+        ("no-verdict-row", "E0911", "[loan-facts] te.yo:1:1#7 instance=- checker=E0911@te.yo:2:3 pass=skip:open"),
         ("skipped-own-lined", "accept", "[loan-facts] u.yo:1:1#7 instance=- checker=ACCEPT pass=skip:unlowered"),
     ]
     ledger = "\n".join([
@@ -699,6 +727,7 @@ def self_test():
         "dead\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
         "dead-outside\tE0911@dead.yo:8\t-\tdesign\tdead-after:dead.yo:4\t",
         "dead-not-listed\tE0911@dead.yo:5\t-\tdesign\tdead-after:dead.yo:4\t",
+        "no-verdict-row\tE0911@te.yo:2\t-\tno-verdict\tan `Impl` that is not known yet\t",
         "run/src\t-\tE0912@v.yo:9\tpass-bug\tthe source is right\t",
         "run/std\t-\tE0912@w.yo:9\tpass-bug\tnot in this manifest\t",
     ]) + "\n"
@@ -706,6 +735,8 @@ def self_test():
         "no-row: the checker's E0911@c.yo:4 has no pair and no row (precision, pass-bug, site, code or follow-on)",
         "unrouted: E0911 was raised and no [loan-facts] line names it: a raise site that is not routed",
         "no-verdict: the pass has no verdict (skip:facts:unlowered) on l.yo:1:1",
+        "trial-alone: the checker's E0911@tc.yo:2 has no pair and no row (precision, pass-bug, site, code or follow-on)",
+        "open-alone: the pass has no verdict (skip:open) on td.yo:1:1",
         "signature-other-code: the pass says accept and the row expects E0911, with no row for the difference",
         "silent: nothing shows that the pass ran in this process (no `[yir] lowered:` or `[yir] pass:` count): no line is not an accept",
         "run/src: the pass has no verdict (skip:unlowered) on v.yo:1:1",
@@ -775,7 +806,7 @@ def self_test():
         print(f"self-test: a failure that did not come: {failure}")
         ok = False
     wanted_counts = {
-        "agree:accept": 4, "agree:reject": 7, "explained": 7, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
+        "agree:accept": 4, "agree:reject": 10, "explained": 8, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
         "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1,
         "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 3, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,

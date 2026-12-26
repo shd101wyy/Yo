@@ -50,10 +50,10 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
-{ is_unit_type, is_cell_primitive_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
 { type_carries_origin, get_all_some_types, type_has_no_open_some, resolution_chain_end } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
@@ -1508,16 +1508,6 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
   );
   !skip && !are_types_compatible(&given, &declared)
 });
-/// Whether the body rooted at `root` is the drop glue codegen writes for a
-/// counted cell (`_synthesize_and_register_dispose`,
-/// codegen/functions/collection.yo): `{ value : f } := self; __yo_drop(f);`
-/// with `self : &__yo_cell(P)`. The payload of a cell is `deref-own` of its
-/// handle, and the glue has no handle, so no place of the form names it. It
-/// lends nothing and does one thing, which the emitter's own text says.
-_is_cell_glue :: (fn(root : &AstExpr, fn_ty : &TypeValue, ensures(!glue || is_function_type(fn_ty))) -> (glue : bool))({
-  slots := fn_param_slots(fn_ty);
-  is_function_type(fn_ty) && (slots.len() == usize(1)) && is_cell_primitive_type(&step_base(&t_slot_pointee(&slots(usize(0))))) && ast_expr_token(root).*.module_path.*.starts_with("auto-generated://")
-});
 /// The hook (`evaluate_begin_expression`, and `evaluate_test` for a `test`
 /// body): the body rooted at `root` was evaluated without an error, and the
 /// recorded scopes of what it evaluated are still held. Lowers it unless it
@@ -1530,7 +1520,6 @@ _is_cell_glue :: (fn(root : &AstExpr, fn_ty : &TypeValue, ensures(!glue || is_fu
 /// - "skipped: mistyped body" (a body whose type is not its declared
 ///   result's, which the evaluator refuses after the body ended:
 ///   `_mistyped`);
-/// - "skipped: drop glue of a counted cell" (`_is_cell_glue`);
 /// - "skipped: literal" (a closure's or an `io.async` block's body: it is
 ///   lowered when the walk of the enclosing body reaches the literal, since
 ///   its capture record has no type before);
@@ -1575,10 +1564,6 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // runs at compile time alone: it has no run-time form.
   if(is_function_type_and_returns_comptime_value(&fn_ty), {
     _count(String.from("skipped: compile-time execution"));
-    return(());
-  });
-  if(_is_cell_glue(root, &fn_ty), {
-    _count(String.from("skipped: drop glue of a counted cell"));
     return(());
   });
   // The specialization in progress is this body's when its function is the

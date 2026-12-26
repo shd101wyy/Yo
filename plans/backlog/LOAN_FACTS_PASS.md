@@ -811,7 +811,10 @@ the receiver's loan **for `Fn` and `FnMut` alike** and what the closure holds (`
 closure can reach, so the closure stays borrowed while the result lives, and two live results of one `FnMut` conflict
 on it (decision 37). The first text gave the receiver's loan to `FnMut` only; with a by-value capture that let
 `r := c(); drop(c); r` through. A position of a type variable of the result (`Fn(x : &T) -> U`) holds what the
-closure holds in both cases: the caller says what `U` is before the call. Tests: `closure-result-*` in
+closure holds in both cases: the caller says what `U` is before the call. An origin that the slot spells
+(`Fn(a : &T, b : &T) -> Option(&(T, a))`, `-> Option(&(T, static))`) is what the literal's body is judged against,
+with the literal's own names for the parameters (`slot_by_names`): the evaluator registers a literal with the type of
+its body as the result, which spells none of them. Tests: `closure-result-*` and `closure-slot-spelled-result*` in
 `tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and

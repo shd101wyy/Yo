@@ -1061,7 +1061,7 @@ _slots :: (fn(w : &mut TypeWalk, n : &Rc(_Node), frame : &_Frame, ensures(match(
   });
   if(frame.of_instance, {
     _match_arguments(frame, n, &mut out);
-    if(_is_own_shell(frame, n), _match_itself(frame, &mut out));
+    if(_is_frame_type(frame, n), _match_itself(frame, &mut out));
   });
   match(
     &n.*.*.variable,
@@ -1116,11 +1116,11 @@ _match_arguments :: (fn(f : &_Frame, n : &Rc(_Node), slots : &mut ArrayList(_Slo
   });
 });
 /// `n` is the frame's own type where one of its fields holds it (`recur(p, q)` in
-/// `Nd(p, q)`): a copy made while the type was being defined, with no arguments
-/// of its own (`_arguments_of`).
-_is_own_shell :: (fn(f : &_Frame, n : &Rc(_Node), ensures(!r || (n.*.*.head == _Head.Nominal))) -> (r : bool))(
-  (n.*.*.head == _Head.Nominal) && (n.*.*.key == f.key) && !n.*.*.within.stale && match(n.*.*.children.get(usize(0)), .Some(c) => c.*.*.within.stale, .None => false)
-);
+/// `Nd(p, q)`): a copy with no arguments of its own, made while the type was
+/// being defined (`_arguments_of`), or the finished type that a variable for it
+/// is resolved to. Another instance has another key, whose text is as long as
+/// what it holds, so a field with this one is a recursion.
+_is_frame_type :: (fn(f : &_Frame, n : &Rc(_Node), ensures(!r || (n.*.*.head == _Head.Nominal))) -> (r : bool))((n.*.*.head == _Head.Nominal) && (n.*.*.key == f.key));
 /// A type holds itself over its own arguments, each at its place (E0958 refuses
 /// any other origin there), so each position of an argument is the frame's own.
 _match_itself :: (fn(f : &_Frame, slots : &mut ArrayList(_Slot), ensures(slots.len() == old(slots.len()))) -> unit)({
@@ -1223,6 +1223,43 @@ _of_one_argument :: (fn(f : &_Frame, a : usize, b : usize, ensures(!same || (f.s
   });
   false
 });
+/// Whether the names `places` came into the field with the argument whose shape
+/// is around `s`: `q` in `_list : &mut(ArrayList(T), p)` at `T := &mut(X, q)`.
+/// The constructor marks what its fields spell (`_marked`), so a name is there
+/// because a type that spells it replaced a type variable. That argument spells
+/// the same names, and no origin argument has one of them.
+_came_with_shape :: (fn(f : &_Frame, s : &_Slot, places : &SharedList(String), ensures(!came || !s.from.is_empty())) -> (came : bool))({
+  if(s.from.is_empty(), {
+    return(false);
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < s.from.len(), k = (k + usize(1)), {
+    if(!_same_names(&f.slots(s.from(k)).own.origin, places), {
+      return(false);
+    });
+  });
+  (mut(a) : usize) = usize(0);
+  while(a < f.args.len(), a = (a + usize(1)), {
+    if((f.args(a).*.head == _Head.Origin) && _shares_name(&f.slots(f.starts(a)).own.origin, places), {
+      return(false);
+    });
+  });
+  true
+});
+/// `o` spells the names `places`, in their order.
+_same_names :: (fn(o : &TypeValue, places : &SharedList(String), ensures(!same || !is_static_origin(o))) -> (same : bool))(
+  match(o, Rc(.OriginSet(own, elided)) => (!elided.* && !places.is_empty() && (own.*.*.items == places.*.*.items)), _ => false)
+);
+/// `o` spells one of the names `places`, or says nothing of its names.
+_shares_name :: (fn(o : &TypeValue, places : &SharedList(String), ensures(!is_static_origin(o) || !yes)) -> (yes : bool))(
+  match(
+    o,
+    Rc(.OriginSet(own, elided)) => (
+      elided.* || own.*.*.items.iter().any({ places }(n) => places.*.*.items.contains(n))
+    ),
+    _ => true
+  )
+);
 /// Which positions of the frame's instance the field position `s` is, when its
 /// type says so. `.None`: it may be one that no field claims, or the position
 /// for what the instance names nowhere.
@@ -1252,6 +1289,9 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
       args := ArrayList(usize).new();
       if(_named_arguments(f, &places, &mut args), {
         return(Option(_Link).Some(_Link(args : args, held : ArrayList(usize).new(), fixed : false)));
+      });
+      if(_came_with_shape(f, s, &places), {
+        return(Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)));
       });
       // Another instance's name, left in fields that several share, or a
       // parameter whose place is not known.

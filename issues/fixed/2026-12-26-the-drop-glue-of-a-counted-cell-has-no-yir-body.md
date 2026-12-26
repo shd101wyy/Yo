@@ -34,11 +34,9 @@ semantics whose one field is the payload, so it takes the same text. In YIR a ce
 
 ## Fix
 
-The builder leaves the body out: one that codegen wrote (`auto-generated://`) whose one parameter is a counted cell
-is counted as `skipped: drop glue of a counted cell` (`_is_cell_glue`, `src/evaluator/yir-build/build.yo`). The glue
-lends nothing, so the pass loses no verdict by it, and the printer takes the C of it from the tree emitter's leaf, as
-it does for the other glue (`plans/backlog/LOWERED_IR.md`, "The printer shares the tree emitter's leaves"). A
-`field(0)` that is allowed on a cell only here would give the payload two spellings, which is what `deref-own` exists
-to prevent.
+The glue of a counted cell is written with the cell's own pattern, `{ (*) : f0 } := self`, whose place is `deref-own`
+(`issues/fixed/2026-12-26-yir-refuses-the-drop-function-that-codegen-writes-for-a-cell.md`, the same fault found by
+the lane of the families). The body is lowered and judged like any other.
 
-Test: `tests/cli-cases/compile-lowers-a-program-that-drops-a-counted-cell`.
+Tests: `tests/cli-cases/compile-lowers-a-program-that-drops-a-counted-cell` (with the loan-facts pass on) and
+`tests/cli-cases/yir-lowers-the-drop-function-that-codegen-writes-for-a-cell`.

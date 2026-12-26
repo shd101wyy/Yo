@@ -511,6 +511,21 @@ test("§3 a field's positions: `V(q, p)` in `W(p, q)` holds the origins the othe
   _same(_part_in(&mut w, &_view_two(&_origin("x"), &_origin("y")), TypeStep.Field(at : usize(0))), "[0 ]", "V's a");
   _same(_part_in(&mut w, &_view_two(&_origin("x"), &_origin("y")), TypeStep.Field(at : usize(1))), "[1 ]", "V's b");
 });
+test("§3 a field's positions: a name that came with a type argument is that argument's", {
+  // `It(T, p) :: struct(l : &mut(Option(T), p))` at `T := &mut(i32, q)`, once
+  // the type replaced the variable: `q` is no parameter of `It`.
+  it :=
+    (fn(p : &(str, static), field_p : &(str, static)) -> TypeValue)({
+      t := _mut_ref(&t_i32(), "q");
+      l := t_reference_with_origin(&_opt(&t), true, &_origin(field_p));
+      _struct("it", "It", "ctor_it", "l", _one(&l), _two(&t, &_origin(p)), false)
+    });
+  mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), .None);
+  _same(_part_in(&mut w, &it("z", "p"), TypeStep.Field(at : usize(0))), "[1 ][0 ]", "the lend is p's and the element is T's");
+  // Where `p` stands for `q` too the name says nothing.
+  mut(again) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), .None);
+  _same(_part_in(&mut again, &it("q", "p"), TypeStep.Field(at : usize(0))), "[1 ][0 1 ]", "one name for both");
+});
 test("§3 a field's positions: without the parameters' names a field holds every origin argument", {
   _same(_part_of(&_view_two(&_origin("x"), &_origin("y")), TypeStep.Field(at : usize(0))), "[0 1 ]", "either");
 });
@@ -625,6 +640,16 @@ test("§3 recursive types: a type of two origins holds itself with each at its p
   mut(w) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(0))), "[0 ]", "a is p's");
   _same(_part_in(&mut w, &n, TypeStep.Field(at : usize(2))), "[0 ][1 ]", "next holds each at its place");
+  // The constructor's own call names the type by a variable, resolved to the
+  // finished type.
+  spelled := (fn(rest : &TypeValue) -> TypeValue)({
+    mut(fields) := _two(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "q"));
+    fields.push(_opt(&_box(rest)));
+    _struct("rec_two", "Nd", "ctor_rec_two", "a b next", fields, _two(&_origin("x"), &_origin("y")), false)
+  });
+  known := t_with_resolution(&t_some_t(&String.from("recur_nd"), usize(0)), &n);
+  mut(again) := type_walk_new(Option(OriginParamsFn).Some(_params_p_q), .None);
+  _same(_part_in(&mut again, &spelled(&known), TypeStep.Field(at : usize(2))), "[0 ][1 ]", "and through its variable");
 });
 test("§3 recursive types: what a type elides below itself is its own, and two walks of a cycle answer alike", {
   // `Fa :: struct(b : Box(Fb))`, `Fb :: struct(r : &i32, a : Option(Box(Fa)), m : &mut &bool)`.

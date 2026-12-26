@@ -75,7 +75,7 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
@@ -319,6 +319,55 @@ BodySpec :: struct(
   (resume_ty : Option(TypeValue)) ?= .None
 );
 derive(BodySpec, Clone);
+/// The function trait `slot` of a literal, `literal`, with the literal's names
+/// for its parameters: `Fn(a : &T, b : &T) -> Option(&(T, a))` filled by
+/// `(p, q) => …` has a result over `p`.
+slot_by_names :: (fn(slot : &TypeValue, literal : &Option(EvalValue), ensures(fn_param_slots(&named).len() == fn_param_slots(slot).len())) -> (named : TypeValue))({
+  names := match(literal, .Some(Rc(.FuncVal(data, _))) => shared_list(data.*.*.params.clone()), _ => return(Rc.clone(slot)));
+  match(
+    slot,
+    Rc(.FnTraitT(base, labels, params, result, implicit_labels, implicit_types)) => {
+      if(names.len() != labels.len(), {
+        return(Rc.clone(slot));
+      });
+      mut(renamed) := ArrayList(TypeValue).with_capacity(params.len());
+      (mut(i) : usize) = usize(0);
+      while(i < params.len(), i = (i + usize(1)), {
+        match(params.get(i), .Some(t) => renamed.push(_origins_by_names(&t, labels, &names)), .None => ());
+      });
+      given := _origins_by_names(result, labels, &names);
+      Rc.new(TypeValueNode.FnTraitT(base.clone(), names, shared_list(renamed), given, Rc.clone(implicit_labels), Rc.clone(implicit_types)))
+    },
+    _ => Rc.clone(slot)
+  )
+});
+/// `t` with each name of `from` that its origins spell replaced by the one at
+/// its index in `to`.
+_origins_by_names :: (fn(t : &TypeValue, from : &SharedList(String), to : &SharedList(String), requires(from.len() == to.len()), ensures(type_has_origin_position(&named) == type_has_origin_position(t))) -> (named : TypeValue))({
+  mut(origins) := ArrayList(TypeValue).new();
+  origins_in_order(t, &mut origins, u32(0));
+  if(origins.is_empty(), {
+    return(Rc.clone(t));
+  });
+  mut(renamed) := ArrayList(TypeValue).with_capacity(origins.len());
+  for(&origins, o => {
+    renamed.push(
+      match(
+        t_origin_spelled_names(o),
+        .Some(names) => if(names.is_empty(), Rc.clone(o), {
+          mut(places) := ArrayList(String).with_capacity(names.len());
+          for(&names.*.items, n => {
+            places.push(match(from.*.*.items.iter().position({ n }(l) => (l.* == n.*)), .Some(at) => to.get(at).unwrap_or(n.clone()), .None => n.clone()));
+          });
+          t_origin_named(&shared_list(places))
+        }),
+        .None => Rc.clone(o)
+      )
+    );
+  });
+  (mut(next) : usize) = usize(0);
+  with_origins_in_order(t, &renamed, &mut next, u32(0))
+});
 /// The key in `Lower.origin_ids` of a type variable's position.
 _variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -> (key : String))(`variable ${slot.id}.${slot.at}`);
 /// Whether the parser or the evaluator minted the variable `v`
@@ -2874,7 +2923,7 @@ impl(
     (mut(i) : usize) = usize(0);
     while(i < self.literals.len(), i = (i + usize(1)), {
       if((self.literals(i).kind == BodyKind.Closure) && (ast_expr_id(&self.literals(i).root) == ast_expr_id(root)), {
-        self.literals(i).def_fn_ty = .Some(Rc.clone(slot.*));
+        self.literals(i).def_fn_ty = .Some(slot_by_names(slot, &self.literals(i).func_value));
         self.literals(i).slot_args = .Some(args.clone());
         return(true);
       });
@@ -3212,6 +3261,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, slot_by_names, Lower, var_key, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);
