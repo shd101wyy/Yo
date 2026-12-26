@@ -64,9 +64,8 @@ its origin (`-elided-`: whose type argument elides it). The tree checker accepts
 written signature, so its body decides, and `closure-slot-hidden-lend-pos` is its accepted twin. A function is
 judged by its signature: `fn-slot-hidden-copy` copies what its parameter holds and is refused with
 `fn-slot-hidden-lend`, because the two are one type; the accepted twin is `fn-slot-named-copy-pos`, where the holder
-names its origin and the result is written over it (the tree checker refuses that one). On combined-11 the pass
-accepts the lending closure and has its entry for the three functions in the instance of the generic function, not
-at the call: the four fail the gate until the pass is right about them.
+names its origin and the result is written over it (the tree checker refuses that one). The pass refuses the three
+functions at the call that hands them to the slot (N5) and the lending closure in its own body (N1).
 
 ## `DISAGREEMENTS.tsv`
 
@@ -209,3 +208,9 @@ the check of an impl member's signature against its trait's raises the same code
 last column names the definitions outside the list that use it, which for a raise are the call sites to edit.
 The list is a superset to read: a raise that also computes what the evaluator keeps loses its rejection and
 keeps the rest. It is printed, not stored, because the tree checker still changes; `--summary` counts by file.
+
+`result-holds-*` (2026-12-25) are about what an `Impl(...)` result holds, which the pass reads from the callee's
+body (LOAN_FACTS_PASS §4.6): the accepted ones lend a local to a callee that copies it, or change a place the result
+does not hold, for a future, a closure and a generator; each has a twin where the result does hold the place. The
+tree checker refuses the two accepted generators, `result-holds-none-generator` and
+`result-holds-one-parameter-generator`.

@@ -493,6 +493,8 @@ _Call :: struct(
   /// (`_foreign_var`), and the variable of each.
   foreign : ArrayList(String),
   foreign_vars : _Vars,
+  /// What the callee's body gave its opaque result (`FnRef.result_holds`).
+  result_holds : Option(SharedList(String)),
   /// The one origin of every elided position of the result that is no place the
   /// parameters lend.
   elided : Option(VarId)
@@ -696,6 +698,15 @@ _named :: (
   });
   .Ok(vars)
 });
+/// What the signature names at position `p`; at an opaque result that spells
+/// nothing, what the callee's body gave it, when that is known.
+_names_of :: (fn(c : &_Call, p : &Position, is_result : bool, ensures(names.is_some() || is_result || t_origin_spelled_names(&p.origin).is_none())) -> (names : Option(SharedList(String))))({
+  spelled := t_origin_spelled_names(&p.origin);
+  if(spelled.is_none() && is_result && (p.kind == PositionKind.Opaque), {
+    return(c.result_holds.clone());
+  });
+  spelled
+});
 /// A slot of the signature, with the variables this call has for its positions.
 _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
   view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
@@ -717,9 +728,13 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
         p.per_call => (),
         is_static_origin(&p.origin) => vars.push(STATIC_VAR),
         true => match(
-          t_origin_spelled_names(&p.origin),
+          _names_of(c, &p, is_result),
           .Some(names) => {
             vars = try(_named(d, body, c, &names, is_result));
+            // The callee's body gave the result nothing that ends.
+            if(names.is_empty(), {
+              vars.push(STATIC_VAR);
+            });
           },
           .None => {
             v := match(&union_, .Some(u) => _unnamed_result(d, c, &p, u), .None => if(is_result, _out_of_params(d, c), d.facts.add_made_var(c.stmt)));
@@ -881,7 +896,7 @@ _held_inside :: (fn(d : &mut _Derive, c : &_Call, i : usize, ty : &TypeValue, re
 });
 /// `into = call(sig, operands)`: every operand goes to its parameter and the
 /// result to its place, all at the call. The answer is the call's reading of
-/// `sig`.
+/// `sig`. `result_holds` is what the callee's body gave its opaque result.
 _call_by :: (
   fn(
     d : &mut _Derive,
@@ -891,6 +906,7 @@ _call_by :: (
     bindings : ArrayList(TypeBinding),
     binders : &ArrayList(String),
     receiver : _Receiver,
+    result_holds : Option(SharedList(String)),
     operands : &ArrayList(Option(_Value)),
     into : &Option(_Value),
     stmt : StmtId,
@@ -924,6 +940,7 @@ _call_by :: (
     variables : ArrayList(_OfVariable).new(),
     foreign : ArrayList(String).new(),
     foreign_vars : _Vars.new(),
+    result_holds : result_holds,
     elided : .None
   );
   (mut(i) : usize) = usize(0);
@@ -959,7 +976,7 @@ _signature_call :: (
     ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
   ) -> Result(unit, DeriveError)
 )({
-  _c := try(_call_by(d, body, sig, in_scope, bindings, binders, receiver, operands, into, stmt));
+  _c := try(_call_by(d, body, sig, in_scope, bindings, binders, receiver, .None, operands, into, stmt));
   .Ok(())
 });
 /// The call that a bound lets the callee of `c` make (`bound_calls`): its
@@ -1201,7 +1218,8 @@ _function_call :: (
   bindings := match(bind_from_instance(by_name, &_slots_of(&callee_fn.def_sig), &_slots_of(&callee_fn.sig)), .Ok(bs) => bs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   mut(all) := bindings;
   calls := match(bound_calls(&_slots_of(&callee_fn.def_sig), &sig_params(&callee_fn.def_sig), &sig_params(&callee_fn.sig), &mut all), .Ok(cs) => cs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
-  mut(c) := try(_call_by(d, body, &callee_fn.def_sig, false, all, &_origin_binders(&types), _no_receiver(), operands, into, stmt));
+  holds := match(&callee_fn.result_holds, .Some(names) => Option(SharedList(String)).Some(shared_list(names.clone())), .None => .None);
+  mut(c) := try(_call_by(d, body, &callee_fn.def_sig, false, all, &_origin_binders(&types), _no_receiver(), holds, operands, into, stmt));
   (mut(b) : usize) = usize(0);
   while(b < calls.len(), b = (b + usize(1)), {
     try(_bound_call(d, body, &mut c, &calls(b), given));
@@ -1392,7 +1410,8 @@ _suspend :: (
   from := match(&held, .Some(v) => _all_of(v, usize(0)), .None => _Vars.new());
   match(
     kind,
-    .Await => match(
+    // The `io` holds nothing: no result takes an origin from it.
+    .Await(_) => match(
       dest,
       .Some(p) => {
         to := try(_place(d, body, p, stmt));

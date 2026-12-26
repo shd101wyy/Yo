@@ -1,0 +1,209 @@
+//! The error a user reads from a verdict of the loans pass
+//! (plans/backlog/LOAN_FACTS_PASS.md §8.5; `src/evaluator/loans/explain.yo`).
+//!
+//! No program is lowered here: each body is built through the constructors of
+//! `src/yir/body.yo`, and `decide` derives its facts, solves them and writes
+//! the errors, as the hook does under `YO_BORROW_FACTS=errors`. An error is
+//! compared as text: `<code>@<row> <message>`, a line `| <row> <note>` for
+//! each note and `? <help>`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ TypeValue, t_reference } :: import("../../src/types/definitions.yo");
+{ t_usize, t_unit } :: import("../../src/types/creators.yo");
+{ YoError } :: import("../../src/error.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  LocalId,
+  LocalKind,
+  OriginKind,
+  PlaceId,
+  Step,
+  Operand,
+  Rvalue,
+  Stmt,
+  Label,
+  prov
+}
+:: import("../../src/yir/body.yo");
+{ OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
+{ decide } :: import("../../src/evaluator/loans/decide.yo");
+/// A token at `row` (from 1) of `t.yo`.
+_tok :: (fn(row : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : (row - u32(1)),
+      column : u32(0),
+      character : (row * u32(10)),
+      module_path : Rc.new(String.from("t.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+_ref :: (fn() -> TypeValue)(t_reference(&t_usize(), false));
+_mut_ref :: (fn() -> TypeValue)(t_reference(&t_usize(), true));
+/// A function body being written, one row a statement.
+_W :: struct(b : BodyBuilder, row : u32);
+impl(
+  _W,
+  new : (fn(result : &TypeValue) -> Self)(
+    Self(b : BodyBuilder.new(BodyKey(root : usize(1), at : _tok(u32(1)), instance : String.new()), String.from("f"), BodyKind.Function, result, &_tok(u32(1))), row : u32(1))
+  ),
+  next : (fn(self : &mut Self) -> Token)({
+    self.row = (self.row + u32(1));
+    _tok(self.row)
+  }),
+  local : (fn(self : &mut Self, name : &(str, static), ty : &TypeValue) -> LocalId)(self.b.add_local(LocalKind.Named, ty, .Some(String.from(name)), &_tok(self.row + u32(1)))),
+  whole : (fn(self : &Self, l : LocalId) -> PlaceId)(self.b.place_of(l)),
+  through : (fn(self : &mut Self, l : LocalId, is_mut : bool) -> PlaceId)({
+    base := self.b.place_of(l);
+    self.b.project(base, Step.DerefRef(is_mut : is_mut))
+  }),
+  /// `l = 0`
+  zero : (fn(self : &mut Self, l : LocalId) -> unit)({
+    at := self.next();
+    k := self.b.add_const(usize(self.row), &t_usize(), String.from("0"));
+    place := self.b.place_of(l);
+    _s := self.b.assign(place, Rvalue.Use(operand : Operand.Const(id : k)), prov(usize(self.row), &at));
+  }),
+  /// `into = &place` or `into = &mut place`
+  lend : (fn(self : &mut Self, into : LocalId, is_mut : bool, place : PlaceId) -> unit)({
+    at := self.next();
+    dest := self.b.place_of(into);
+    _s := self.b.assign(dest, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), prov(usize(self.row), &at));
+  }),
+  read : (fn(self : &mut Self, place : PlaceId) -> unit)({
+    at := self.next();
+    _s := self.b.push(Stmt.Read(place : place), prov(usize(self.row), &at));
+  }),
+  dead : (fn(self : &mut Self, l : LocalId) -> unit)({
+    at := self.next();
+    _s := self.b.push(Stmt.StorageDead(local : l), prov(usize(self.row), &at));
+  }),
+  /// The errors of the body, one text for all of them.
+  errors : (fn(self : Self) -> String)({
+    mut(w) := self;
+    at := w.next();
+    _s := w.b.push(Stmt.Return, prov(usize(w.row), &at));
+    { b } := w;
+    body := b.finish();
+    match(
+      decide(&body, Option(OriginParamsFn).None),
+      .Ok(errors) => {
+        mut(text) := String.new();
+        (mut(i) : usize) = usize(0);
+        while(i < errors.len(), i = (i + usize(1)), {
+          text.push_str(_text(&errors(i)).as_str());
+        });
+        text
+      },
+      .Err(why) => `no verdict: ${why}`
+    )
+  })
+);
+_text :: (fn(err : &YoError) -> String)({
+  mut(text) := String.new();
+  mut(help) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < err.diagnostics.len(), i = (i + usize(1)), {
+    d := err.diagnostics.index(i);
+    row := d.span.row;
+    if(i == usize(0), {
+      text.push_str(`${d.code.clone().unwrap_or(String.from("-"))}@${row + usize(1)} ${d.message}\n`.as_str());
+      match(
+        &d.help,
+        .Some(h) => {
+          help = `? ${h}\n`;
+        },
+        .None => ()
+      );
+    }, {
+      text.push_str(`| ${row + usize(1)} ${d.message}\n`.as_str());
+    });
+  });
+  text.push_str(help.as_str());
+  text
+});
+_is :: (fn(actual : &String, expected : &(str, static), what : &(str, static)) -> unit)(
+  if(actual.* != expected, {
+    println(&`${what}: got\n${actual}`);
+    assert(false, what);
+  })
+);
+/// `x := 0; p := &x; x = 0; p.*`
+_conflict :: (fn() -> _W)({
+  mut(w) := _W.new(&t_unit());
+  x := w.local("x", &t_usize());
+  w.zero(x);
+  p := w.local("p", &_ref());
+  px := w.whole(x);
+  w.lend(p, false, px);
+  w.zero(x);
+  at := w.through(p, false);
+  w.read(at);
+  w
+});
+test("loans explain: a conflict names the refused access, the borrow and the later use", {
+  text := _conflict().errors();
+  _is(
+    &text,
+    "E0911@4 Cannot write `x` here: `p` borrows `x` with `&` and is still live, and a `&` borrow freezes its place: while it is live, `x`, the places inside it and the places containing it are not written or moved.\n| 3 `p` borrows `x` here:\n| 5 and is used again here, so it is live at the access:\n? make the access after the last use of `p`, or take `p` with `&mut` and write through it\n",
+    "a write under a live `&`"
+  );
+});
+/// `p := &x` where `x` ends before `p` is read.
+test("loans explain: storage that ends under a borrow names the borrowed local, the holder and the use after the end", {
+  mut(w) := _W.new(&t_unit());
+  p := w.local("p", &_ref());
+  x := w.local("x", &t_usize());
+  w.zero(x);
+  px := w.whole(x);
+  w.lend(p, false, px);
+  w.dead(x);
+  at := w.through(p, false);
+  w.read(at);
+  text := w.errors();
+  _is(
+    &text,
+    "E0911@3 Cannot keep a reference to `x` in `p`: `x` ends with its block, while `p` is used after it, so the reference would outlive the storage it points into.\n| 4 `x` lives in the block that starts here, and ends with it:\n| 5 and is used again here, when `x` is gone:\n? declare `x` before the block, so that it lives as long as `p`, or keep an owned value in `p` (`.clone()`)\n",
+    "a borrow that outlives a block's local"
+  );
+});
+/// `-> &usize` whose value is `&x`.
+test("loans explain: a returned borrow of a local names the local and what to return", {
+  mut(w) := _W.new(&_ref());
+  ret := w.b.add_origin(String.from("ret"), OriginKind.Result);
+  w.b.add_position_origin(u32(0), u32(0), ret);
+  x := w.local("x", &t_usize());
+  w.zero(x);
+  px := w.whole(x);
+  w.lend(u32(0), false, px);
+  w.dead(x);
+  text := w.errors();
+  _is(
+    &text,
+    "E0912@3 Cannot return a value holding a reference to `x`: `x` is a local of this function, whose storage ends with the call, and a result may point only into what the caller passed in.\n? return an owned value (move it out, or `.clone()` what the reference points at), or build the result over a place that a parameter refers to\n",
+    "a reference to a local returned"
+  );
+});
+/// Nothing is said of a body the pass accepts.
+test("loans explain: an accepted body has no error", {
+  mut(w) := _W.new(&t_unit());
+  x := w.local("x", &t_usize());
+  w.zero(x);
+  p := w.local("p", &_mut_ref());
+  px := w.whole(x);
+  w.lend(p, true, px);
+  at := w.through(p, true);
+  w.read(at);
+  w.zero(x);
+  text := w.errors();
+  _is(&text, "", "the borrow ends before the write");
+});

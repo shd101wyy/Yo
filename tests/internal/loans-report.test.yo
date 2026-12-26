@@ -19,7 +19,7 @@
 { println } :: import("std/fmt");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { t_reference } :: import("../../src/types/definitions.yo");
-{ t_usize, t_unit, t_some_t } :: import("../../src/types/creators.yo");
+{ t_usize, t_unit } :: import("../../src/types/creators.yo");
 { Body, BodyKey, BodyKind, BodyBuilder, LocalKind, Step, Operand, Rvalue, Stmt, DropWhy, SuspendKind, Reason, prov, prov_synth } :: import("../../src/yir/body.yo");
 { OriginParamsFn } :: import("../../src/evaluator/loans/relate.yo");
 { Rule, Switches, Code, Entry } :: import("../../src/evaluator/loans/solve.yo");
@@ -48,8 +48,6 @@ Shape :: enum(
   DeadCode,
   /// Accepted, with a read after the `return` on the `return`'s own line.
   MixedLine,
-  /// A local whose type is a type variable.
-  OpenType,
   /// The first statement is an `opaque` rvalue.
   NotLowered
 );
@@ -60,9 +58,6 @@ _two :: (fn(shape : Shape) -> Body)({
   x := b.add_local(LocalKind.Named, &t_usize(), .Some(String.from("x")), &_tok(u32(2), u32(7)));
   p := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("p")), &_tok(u32(3), u32(3)));
   q := b.add_local(LocalKind.Named, &usize_mut, .Some(String.from("q")), &_tok(u32(4), u32(3)));
-  if(shape == Shape.OpenType, {
-    _open := b.add_local(LocalKind.Named, &t_some_t(&String.from("T"), usize(0)), .Some(String.from("t")), &_tok(u32(2), u32(3)));
-  });
   zero := b.add_const(usize(20), &t_usize(), String.from("0"));
   x_place := b.place_of(x);
   p_place := b.place_of(p);
@@ -132,19 +127,16 @@ test("loans report: a line is unreached only when every statement of it is", {
   _is(&_half(Shape.MixedLine, Switches.all()), "pass=ACCEPT", false, "line 6 holds the `return`, which a path reaches, and a read after it, which none does");
 });
 test("loans report: a body the pass cannot judge says why in one word, and keeps the whole reason", {
-  open := _half(Shape.OpenType, Switches.all());
-  _is(&open, "pass=skip:open", false, "a body with a type variable");
-  assert(open.detail.is_none(), "an open body needs no further reason");
   opaque := _half(Shape.NotLowered, Switches.all());
   _is(&opaque, "pass=skip:facts:unlowered", false, "a body with an opaque rvalue");
   assert(opaque.detail.is_some(), "a body with no facts keeps the derivation's reason");
 });
 test("loans report: an entry the solver marks as a follow-on is written with `+`, and none is marked by its position", {
   mut(entries) := ArrayList(Entry).new();
-  entries.push(Entry(code : Code.E0923, token : _tok(u32(3), u32(5)), rule : Rule.N1, stmt : u32(2), follow_on : false, ends : .None));
-  entries.push(Entry(code : Code.E0911, token : _tok(u32(4), u32(5)), rule : Rule.C1, stmt : u32(3), follow_on : false, ends : .None));
-  entries.push(Entry(code : Code.E0923, token : _tok(u32(7), u32(5)), rule : Rule.N1, stmt : u32(6), follow_on : true, ends : .None));
-  entries.push(Entry(code : Code.E0923, token : _tok(u32(8), u32(5)), rule : Rule.N1, stmt : u32(7), follow_on : false, ends : .None));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(3), u32(5)), rule : Rule.N1, stmt : u32(2), follow_on : false, ends : .None, why : .None));
+  entries.push(Entry(code : Code.E0911, token : _tok(u32(4), u32(5)), rule : Rule.C1, stmt : u32(3), follow_on : false, ends : .None, why : .None));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(7), u32(5)), rule : Rule.N1, stmt : u32(6), follow_on : true, ends : .None, why : .None));
+  entries.push(Entry(code : Code.E0923, token : _tok(u32(8), u32(5)), rule : Rule.N1, stmt : u32(7), follow_on : false, ends : .None, why : .None));
   half := pass_half(&Judgement.Judged(entries : entries, unreached : ArrayList(String).new(), needs : ArrayList(Rule).new()));
   _is(
     &half,
@@ -175,7 +167,7 @@ _held :: (fn() -> Body)({
   t_place := b.place_of(t);
   b.assign(x_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(10), &_tok(u32(2), u32(3))));
   b.assign(t_place, Rvalue.Use(operand : Operand.Const(id : zero)), prov(usize(11), &_tok(u32(3), u32(12))));
-  b.push(Stmt.Suspend(kind : SuspendKind.Await, state : .None, value : .Some(Operand.Move(place : t_place)), dest : .None), prov(usize(12), &_tok(u32(3), u32(3))));
+  b.push(Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : zero)), state : .None, value : .Some(Operand.Move(place : t_place)), dest : .None), prov(usize(12), &_tok(u32(3), u32(3))));
   b.push(Stmt.Read(place : x_place), prov(usize(13), &_tok(u32(4), u32(3))));
   b.push(Stmt.Drop(place : x_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));
   b.push(Stmt.StorageDead(local : t), prov_synth(&_tok(u32(5), u32(1)), Reason.DropScope));

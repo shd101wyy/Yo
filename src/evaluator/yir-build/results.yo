@@ -1,0 +1,148 @@
+//! What the opaque result of a function holds, said at its calls
+//! (plans/backlog/LOAN_FACTS_PASS.md §4.6).
+//!
+//! `-> Impl(Future(T))` does not say what the future borrows. Alone, a call
+//! must take it that the future holds what every parameter does, and a function
+//! that lends a local to a callee which copies it could not return the
+//! callee's future. The callee's body says what its result holds, and it was
+//! judged before its caller is lowered, since the caller needs the type the
+//! result hides. So the hook notes it (`note_result`), and a call that names
+//! the function enters it beside the callee's signature (`noted_result`,
+//! `FnRef.result_holds`), which the loans pass reads.
+//!
+//! A call with no body to read has no note, and every parameter is taken: a
+//! function value, a `Dyn`, a trait's member called through a bound, a
+//! recursive cycle, and a callee that the pass has no verdict on.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ HashMap } :: import("std/collections/hash-map");
+{ TypeValue, no_labels, t_slot_pointee } :: import("../../types/definitions.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ is_some_type } :: import("../../types/guards.yo");
+{ Body, OriginId, OriginKind, TypeArg } :: import("../../yir/body.yo");
+{ sig_params, sig_result, step_base } :: import("../../yir/place-type.yo");
+{ OriginParamsFn } :: import("../loans/relate.yo");
+{ derive_facts } :: import("../loans/derive.yo");
+{ result_origins } :: import("../loans/result.yo");
+/// Whether `ty` is a value type that hides another: `Impl(...)`.
+_is_opaque :: (fn(ty : &TypeValue, ensures(!yes || is_some_type(ty))) -> (yes : bool))(match(ty, Rc(.SomeT({ name })) => (name.* == "Impl"), _ => false));
+/// One origin that an opaque result holds: `declared` when it is an origin
+/// parameter's, and the parameters, by index, that hold it.
+_Held :: struct(declared : Option(String), params : ArrayList(usize));
+derive(_Held, Clone);
+/// What each function's opaque result holds, by the function's id and the types of
+/// its parameters: the methods of a generic impl share one id. Evaluating a
+/// body again adds to its note.
+(g_results : RefCell(HashMap(String, ArrayList(_Held)))) = RefCell(HashMap(String, ArrayList(_Held))).new(HashMap(String, ArrayList(_Held)).new());
+(mut(g_noted) : usize) = usize(0);
+_result_key :: (fn(function : &String, params : &ArrayList(TypeValue), ensures(key.len() >= function.len())) -> (key : String))({
+  mut(key) := function.clone();
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    key.push_str("\n");
+    key.push_str(type_key(&step_base(&t_slot_pointee(&params(i)))).as_str());
+  });
+  key
+});
+/// The parameters of `body` that hold the origin `o`, by index.
+_params_with :: (fn(body : &Body, o : OriginId, ensures(params.len() <= body.signature.params.len())) -> (params : ArrayList(usize)))({
+  mut(params) := ArrayList(usize).new();
+  (mut(i) : usize) = usize(0);
+  while(i < body.signature.params.len(), i = (i + usize(1)), {
+    l := body.signature.params(i);
+    if(body.positions.iter().any({ l, o }(row) => ((row.*.local == l) && match(row.*.what, .Named(n) => (n == o), .Bound(_) => false))), {
+      params.push(i);
+    });
+  });
+  params
+});
+/// Whether `body` returns an `Impl(...)`.
+has_opaque_result :: (fn(body : &Body, ensures(!has || (usize(body.signature.result) < body.locals.len()))) -> (has : bool))(
+  (usize(body.signature.result) < body.locals.len()) && _is_opaque(&t_slot_pointee(&body.locals(usize(body.signature.result)).ty))
+);
+/// Note what the opaque result of `body` holds, for the calls lowered after
+/// it. Nothing for a body that has none, that no call names, or whose facts
+/// cannot be read.
+note_result :: (fn(body : &Body, origin_params : Option(OriginParamsFn), ensures(g_noted >= old(g_noted))) -> unit)({
+  function := match(&body.key.function, .Some(id) => id.clone(), .None => return(()));
+  if(!has_opaque_result(body), {
+    return(());
+  });
+  facts := match(derive_facts(body, origin_params), .Ok(found) => found, .Err(_) => return(()));
+  if((usize(body.signature.result) + usize(1)) >= facts.first_position.len(), {
+    return(());
+  });
+  held := result_origins(body, &facts);
+  mut(notes) := ArrayList(_Held).new();
+  (mut(i) : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    origin := body.signature.origins(usize(held(i))).clone();
+    notes.push(_Held(declared : if(origin.kind == OriginKind.Declared, Option(String).Some(origin.name.clone()), .None), params : _params_with(body, held(i))));
+  });
+  mut(types) := ArrayList(TypeValue).new();
+  i = usize(0);
+  while(i < body.signature.params.len(), i = (i + usize(1)), {
+    types.push(Rc.clone(body.locals(usize(body.signature.params(i))).ty));
+  });
+  key := _result_key(&function, &types);
+  g_results.with_mut({ key, notes }(results) => {
+    mut(all) := match(results.remove(&key), .Some(before) => before, .None => ArrayList(_Held).new());
+    (mut(n) : usize) = usize(0);
+    while(n < notes.len(), n = (n + usize(1)), {
+      all.push(notes(n).clone());
+    });
+    _old := results.insert(key.clone(), all);
+  });
+  g_noted = (g_noted + usize(1));
+});
+/// Whether `name` is an origin parameter of the callee with signature `sig`:
+/// its own, or one of its impl's, which `type_args` binds.
+_is_declared :: (fn(sig : &TypeValue, type_args : &ArrayList(TypeArg), name : &String, ensures(!yes || (name.len() >= usize(0)))) -> (yes : bool))({
+  own := match(sig, Rc(.Func({ meta })) => match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), _ => no_labels());
+  own.*.items.contains(name) || type_args.iter().any({ name }(a) => ((a.*.name == name.*) && match(&a.*.ty, Rc(.OriginSet(_, _)) => true, _ => false)))
+});
+/// What the opaque result of the function `function` holds, called with the
+/// instance's signature `sig`, as names in its definition's, `def_sig`: origin
+/// parameters, and for any other origin the parameters that hold it. `.None`
+/// when nothing is noted or the signature has no name for it. `is_own` is
+/// false for a trait's signature of the member, whose origin parameters are
+/// not the function's.
+noted_result :: (fn(def_sig : &TypeValue, function : &String, sig : &TypeValue, type_args : &ArrayList(TypeArg), is_own : bool, ensures(holds.is_none() || (g_noted > usize(0)))) -> (holds : Option(ArrayList(String))))({
+  result := match(sig_result(def_sig), .Some(slot) => t_slot_pointee(&slot), .None => return(.None));
+  if((g_noted == usize(0)) || !_is_opaque(&result), {
+    return(.None);
+  });
+  key := _result_key(function, &sig_params(sig));
+  held := match(g_results.with({ key : &key }(results) => results.get(key).cloned()), .Some(h) => h, .None => return(.None));
+  labels := match(def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.param_labels), _ => no_labels());
+  mut(names) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < held.len(), i = (i + usize(1)), {
+    (declared : Option(String)) = match(&held(i).declared, .Some(name) => if(is_own && _is_declared(def_sig, type_args, name), Option(String).Some(name.clone()), Option(String).None), .None => Option(String).None);
+    match(
+      declared,
+      .Some(name) => if(!names.contains(&name), {
+        names.push(name);
+      }),
+      .None => {
+        // An origin that no parameter holds is none a caller can name.
+        if(held(i).params.is_empty(), {
+          return(.None);
+        });
+        (mut(k) : usize) = usize(0);
+        while(k < held(i).params.len(), k = (k + usize(1)), {
+          label := labels.get(held(i).params(k)).unwrap_or(String.new());
+          if(label.is_empty() || _is_declared(def_sig, type_args, &label), {
+            return(.None);
+          });
+          if(!names.contains(&label), {
+            names.push(label);
+          });
+        });
+      }
+    );
+  });
+  .Some(names)
+});
+export(has_opaque_result, note_result, noted_result);
