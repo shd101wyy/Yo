@@ -1410,14 +1410,15 @@ _escapes :: (
       .None => ()
     );
   });
+  lives := if(is_static, "is declared over `static`, so it takes only references that live as long as the program", "belongs to the caller and outlives this call");
   sink := _sink(body, entry.stmt);
   mut(d) := match(
     &sink,
     .Result => _Draft.new(&at, `Cannot return a value holding ${_held(body, facts, Atom.Loan(id : loan))}: ${why}, and ${if(is_static, "this result is declared over `static`: it may hold only references that live as long as the program", "a result may point only into what the caller passed in")}.`),
-    .Place(p) => if(local_role(body, body.places(usize(p.*)).local) == LocalRole.Global, _Draft.new(&at, `Cannot store a reference to ${held} in the module-level \`${_place(body, p.*)}\`, which lives as long as the program, while ${why}.`), _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place belongs to the caller and outlives this call, while ${why}.`)),
-    .Capture(p) => _Draft.new(&at, `Cannot store a reference to ${held} into \`${_place(body, p.*)}\`: the capture outlives this call, while ${why}.`),
+    .Place(p) => if(local_role(body, body.places(usize(p.*)).local) == LocalRole.Global, _Draft.new(&at, `Cannot store a reference to ${held} in the module-level \`${_place(body, p.*)}\`, which lives as long as the program, while ${why}.`), _Draft.new(&at, `Cannot store a reference to ${held} through \`${_place(body, p.*)}\`: that place ${lives}, while ${why}.`)),
+    .Capture(p) => _Draft.new(&at, `Cannot store a reference to ${held} into \`${_place(body, p.*)}\`: the capture ${if(is_static, lives, "outlives this call")}, while ${why}.`),
     .Call(f) => _Draft.new(&at, if(is_static, `Cannot give \`${f}\` a reference to ${held}: the place it goes to is declared over \`static\`, so it takes only references that live as long as the program, while ${why}.`, `Cannot let \`${f}\` keep a reference to ${held}: what it stores it in outlives this call, while ${why}.`)),
-    .Binding(b) => _Draft.new(&at, `Cannot keep a reference to ${held} in ${_who(body, b.*)}: its type says it outlives this call, while ${why}.`)
+    .Binding(b) => _Draft.new(&at, `Cannot keep a reference to ${held} in ${_who(body, b.*)}: its type ${if(is_static, lives, "says it outlives this call")}, while ${why}.`)
   );
   made := _at(body, l.stmt);
   if(!_same_spot(&made, &at), {
