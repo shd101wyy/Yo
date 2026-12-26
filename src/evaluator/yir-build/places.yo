@@ -15,7 +15,7 @@
 //! `ExprInfo.ty`: a wrong reading fails closed.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_function_type, is_module_type, is_array_type, cell_handle_view, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BF_ADDRESS_OF } :: import("../../expr.yo");
 { is_reference_self_place, is_mut_global, expr_info_converted_runtime_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, get_extern_c_global_types, extern_c_global_c_name } :: import("../../expr-info.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
@@ -30,7 +30,7 @@
 { t_usize } :: import("../../types/creators.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { Body, LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
-{ place_type, part_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
+{ place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
@@ -204,7 +204,7 @@ lower_const :: (
 /// The type of the whole object that the place `at` of a constant lies in, as
 /// the program stores it (`stored_type`), when that place has the type `ty`.
 _object_type :: (fn(at : &ConstantPlace, ty : &TypeValue, ensures(!at.steps.is_empty() || (is_function_type(&whole) == is_function_type(ty)))) -> (whole : TypeValue))(
-  stored_type(&constant_root_type(at, ty), false)
+  stored_type(&constant_root_type(at, ty), true)
 );
 /// The address of the whole object that the place `at` of a constant lies in,
 /// when that place has the type `ty`: one id (`constant_object_id`) is one
@@ -214,22 +214,15 @@ constant_object :: (fn(lx : &mut Lower, at : &ConstantPlace, ty : &TypeValue, en
   value := match(at.root.get(usize(0)), .Some(v) => v, .None => return(.None));
   .Some(Operand.Static(id : lx.enter_static(constant_object_id(at, ty), &t_reference(&_object_type(at, ty), false), value_to_string(&value), &value)))
 });
-/// Whether the way `at` into a constant goes through a reference that a node of
-/// the type `ty` looks through: the field of `P :: ("de", i32(1))` holds a
-/// `&str`, and `P.0` is a `str`. What it refers to has no name and so no place
-/// in a constant, and the node is lowered by its value; a reference to a named
-/// constant leads to that one (`constant_place_of`).
-_is_behind_a_reference :: (fn(at : &ConstantPlace, ty : &TypeValue, ensures(!(r && at.steps.is_empty()))) -> (r : bool))({
-  (mut(i) : usize) = usize(0);
-  while(i < at.steps.len(), i = (i + usize(1)), {
-    held := match(part_type(&at.steps(i).aggregate, u32(at.steps(i).index)), .Some(part) => ref_depth(&part), .None => usize(0));
-    next := (i + usize(1));
-    if(held > if(next < at.steps.len(), ref_depth(&at.steps(next).aggregate), ref_depth(ty)), {
-      return(true);
-    });
-  });
-  false
-});
+/// Whether a node of the type `ty` that names the place `at` of a constant is a
+/// text the constant only refers to: the field of `P :: ("de", i32(1))` holds a
+/// `&str`, and `P.0` is a `str`. A `str` is never a part of an object, and the
+/// text has no name, so the node is lowered by its value. Any other reference
+/// in a constant leads to the constant it lends (`constant_place_of`), and one
+/// that lends none is refused: a copy of what it refers to is another object.
+_is_text_of :: (fn(at : &ConstantPlace, ty : &TypeValue, ensures(!(r && at.steps.is_empty()))) -> (r : bool))(
+  !at.steps.is_empty() && is_unsized_str_type(&step_base(ty))
+);
 /// The place `at` of a constant, whose type is `ty`: the constant's object
 /// and the way into it (`P.b.n`, `A(1)`). A part has no object of its own.
 constant_place :: (
@@ -254,7 +247,7 @@ constant_place :: (
     place = lx.b.project(place, step);
   });
   // `node` may be the address of the place (`addr_of(C)`), so `ty` is asked.
-  try(_check_type_of(lx, place, ty, node));
+  try(_check_type_of(lx, place, &stored_type(ty, true), node));
   .Ok(place)
 });
 /// The address of the constant that `arg` lends at a slot over `pointee`: a
@@ -285,7 +278,7 @@ static_lend :: (
   if(at.*.steps.is_empty(), {
     return(.Ok(constant_object(lx, &at.*, pointee)));
   });
-  if(_is_behind_a_reference(&at.*, &ty), {
+  if(_is_text_of(&at.*, &ty), {
     return(.Ok(.None));
   });
   place := try(constant_place(lx, &at.*, pointee, arg));
@@ -314,7 +307,7 @@ static_place :: (
     return(.Ok(.None));
   });
   at := match(constant_place_of(node, &lx.infos), .Some(found) => found, .None => return(.Ok(.None)));
-  if(_is_behind_a_reference(&at.*, &ty), {
+  if(_is_text_of(&at.*, &ty), {
     return(.Ok(.None));
   });
   .Ok(.Some(try(constant_place(lx, &at.*, &ty, node))))

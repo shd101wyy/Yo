@@ -32,4 +32,4 @@ A part of a constant is lent as a place in the constant's one object (`static_le
 
 ## Fix
 
-`static_lend` and `static_place` answer `.None` when a step of the part lands on a reference that the next node looks through (`_is_behind_a_reference`), and the argument is the text the reference refers to, `static "de"`. Test: the bodies `part`, `field`, `element` and `receiver` of the program `constants` in `tests/internal/yir-build-calls.test.yo`, golden `tests/yir/dump/calls/constants.yir`.
+`static_lend` and `static_place` answer `.None` for a node of type `str` below a constant (`_is_text_of`): a `str` is unsized, so it is never in the constant's object, and the argument is the text the reference refers to, `static "de"`. A field that is any other reference leads to the constant it lends; one that lends none is still refused, because a copy of what it refers to would be another object. Test: the bodies `part`, `field`, `element` and `receiver` of the program `constants` in `tests/internal/yir-build-calls.test.yo`, golden `tests/yir/dump/calls/constants.yir`.
