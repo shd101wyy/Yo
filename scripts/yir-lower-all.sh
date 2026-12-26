@@ -162,11 +162,11 @@ sum_logs() { # <name> <list file>
 check_no_verdict() { # <leg> <log>
   local want have
   want=$(awk -F '\t' -v leg="$1" '$1 == leg { print $2 }' "$baseline")
+  have=$(LC_ALL=C awk '/^\[yir\] pass: no verdict: [0-9]+$/ { n += $NF } END { print n + 0 }' "$2")
   if ! [[ "$want" =~ ^[0-9]+$ ]]; then
-    echo "  FAIL $1: $baseline has no row for it"
+    echo "  FAIL $1: $baseline has no row for it ($have bodies without a verdict)"
     return 1
   fi
-  have=$(LC_ALL=C awk '/^\[yir\] pass: no verdict: [0-9]+$/ { n += $NF } END { print n + 0 }' "$2")
   printf '  %-52s %9d\n' "no verdict of the pass (baseline $want)" "$have"
   [ "$have" -eq "$want" ] && return 0
   if [ "$have" -lt "$want" ]; then
