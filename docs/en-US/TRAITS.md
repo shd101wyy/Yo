@@ -64,6 +64,18 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+An `impl` takes, after its receiver:
+
+- a member of the type itself, `name : value`;
+- a trait with the members it gives, `Trait(name : value)`: `Trait()` when all of its members have
+  defaults, and `Conv(i32)(...)` when the trait takes an argument;
+- a negative impl of a marker trait, `!(Send)`;
+- after `generic(...)`, the clauses `where(...)` and `duck(...)`.
+
+Any other argument is error E0640, and so is a member given twice. In particular a member is
+written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
+member the trait does not declare is E0602.
+
 ### Bounds
 
 `<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. A `where(...)` holds one bound, and a second bound is a second clause: `where(T <: Clone), where(U <: Hash)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.

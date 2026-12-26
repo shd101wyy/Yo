@@ -439,3 +439,24 @@ test("match-arm registry: a command that neither generates code nor verifies rec
   assert(off_clean, "the document analyzes clean with the tables off");
   assert(after_off == before_off, `match-arm table off: the match-arm registry grew ${before_off} -> ${after_off}`);
 });
+
+/// A dereference inside its wrap, the same dereference with the wrap blanked
+/// out (every byte offset after it unchanged), and a wrap around nothing raw.
+_UNSAFE_DOC :: "read_one :: (fn(p : *i32) -> i32)(\n  unsafe(p.*)\n);\nexport(read_one);\n";
+_BARE_DOC :: "read_one :: (fn(p : *i32) -> i32)(\n         p.* \n);\nexport(read_one);\n";
+_EMPTY_WRAP_DOC :: "read_one :: (fn(p : *i32) -> i32)(\n  unsafe(i32(0))\n);\nexport(read_one);\n";
+test("unsafe regions: an edited document is judged by its own text", {
+  /// The regions of a module and the marks of those that admitted a raw
+  /// operation are known by byte offset
+  /// (issues/fixed/2026-12-24-the-language-server-judges-an-edited-document-by-its-old-unsafe-regions.md).
+  dir := `/tmp/yo_unsafe_regions_fixture`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  doc_path := `${dir}/regions-doc.yo`;
+  io.await(write_string(Path.new(doc_path.as_str()), _UNSAFE_DOC, io)).expect("test io failed");
+  std_path := resolve_std_path();
+  assert(_UNSAFE_DOC.len() == _BARE_DOC.len(), "the edit keeps the length");
+  assert(_doc_round(doc_path.clone(), String.from(_UNSAFE_DOC), std_path.clone(), io), "the wrapped read is accepted");
+  assert(!_doc_round(doc_path.clone(), String.from(_BARE_DOC), std_path.clone(), io), "E1001: the wrap is gone");
+  assert(_doc_round(doc_path.clone(), String.from(_UNSAFE_DOC), std_path.clone(), io), "and accepted again");
+  assert(!_doc_round(doc_path.clone(), String.from(_EMPTY_WRAP_DOC), std_path.clone(), io), "E1002: the wrap at the old one's place holds no raw operation");
+});

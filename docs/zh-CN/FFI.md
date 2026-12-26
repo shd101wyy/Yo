@@ -235,6 +235,11 @@ test("Pointer arithmetic", {
 - `p.sub(n)` ：后退 `n` 个元素
 - `p.offset_from(q)` ：带符号的元素距离（`isize`）
 
+在每个目标平台上，一个元素都是 `size_of(T)` 个字节：
+
+- 指向类型的大小为 0 时（例如 `*unit`），`add` 和 `sub` 返回原指针（计数仍会求值），`offset_from` 会 panic，因为没有任何元素个数能分隔两个地址。
+- `*void`、指向不透明 extern 类型的指针（`c_include` 中的 `FILE : Type`）以及指向非定长类型的指针（`*[T]`、`*str`）没有可用来计数的大小：三个方法都是编译期错误（E0639）。先转换：`(*u8)(p).add(n)` 以字节计数。
+
 比较（普通运算符，经由 `*(T)` 上的 `Eq`/`Ord` impl，安全）：
 
 - `==` / `!=` ：地址相等 / 不等
@@ -324,9 +329,9 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 
 **不需要包装的操作**：书写指针类型、存储和返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）。
 
-不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。文件顶部的 `pragma(Pragma.AllowUnsafe);` 仍被接受，但不起任何作用。
+不安全表面是可 grep 的：每个 `unsafe(` token 都标记了一处原始内存操作。没有包住任何原始操作的 `unsafe(...)` 是错误（E1002）。
 
-如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块、`extern(...)` 声明以及声明 pragma 的文件，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
+如需一目了然地审计，运行 `yo unsafe-report`（或 `yo unsafe-report ./std` 仅扫描标准库）。它列出每一处 `unsafe(...)` 站点、`asm(...)` 块和 `extern(...)` 声明，带 `file:line:col` 跳转格式以方便编辑器查看。`--json` 标志输出机器可读格式，便于 CI 集成。路径下没有 `.yo` 文件是错误（退出码 1），而不是一份“0 处”的干净报告；`yo public-safe-report` 同样如此。
 
 ```yo ignore
 main :: (fn() -> unit)({
