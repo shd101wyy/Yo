@@ -685,6 +685,17 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **N5's second kernel is Lean's own.** `--proofs-to` writes the accepted theorems in Lean's export format and
 >   `scripts/lean-slice/check-proofs.sh` gives each to `addDecl` of the pinned Lean, over Lean's compiled core.
 >   `nanoda_lib` was tried first: it does not read export format 3.2, which K-D15's Lean writes.
+> - **Opt-in until the cost allows it** (coordinator, 2026-12-26). In v0.2.95 a command proves only with `--report`:
+>   `yo check ./std` takes 183 s of CPU without it and 1,810 s with it (Linux, a loaded machine). This is a step and not
+>   the end state, which stays: contracts are proved and erased at compile time. What has to change first:
+>   1. **Where the 1,627 s go**: the ten most expensive functions, and the share spent on the checks that end not proved
+>      (1,550 of 3,786). The first thing to try is a budget of steps for each function: stop early and count the rest as
+>      not proved.
+>   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
+>      contracts of what it calls, the compiler's version and the target. By K-D11 a cached proof is a term that the
+>      kernel checks again; a cached "not proved" is an answer, because a wrong one hides a proof and makes none.
+>   3. **The memory of a large run**
+>      ([issue](../../issues/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)).
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
