@@ -340,14 +340,17 @@ program of 13 lines:
 | clang, mimalloc's `static.c`, `-O0` | 2.2 s |
 | the same, `-O2` | **15.5 s** |
 
-So the runtime templates are not where the time is, and mimalloc at `-O2` is. mimalloc is given to the compiler as a
-source on every build that links it (R: `src/cli.yo`, `link_only_sources`); the object cache covers only the chunks.
+So the runtime templates are not where the time is, and mimalloc at `-O2` was. Since v0.2.95 it is compiled once for
+each C compiler and set of flags: `_mimalloc_object` (`src/cli.yo`) keeps its object in `<cache>/objects/`, keyed by the
+compiler and its version, the flags and the preprocessed source, and a later build links it.
+The 15.5 s are the loaded box's: the same compile takes 1.9 s on a free GitHub runner (S0, clang 22.1.8).
 
 **The ruling (BT-D8).**
 
 - **mimalloc: yes.** It is one C library with no option that a program sets. The download holds its object for each
-  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. Until the bundle is the default
-  on a host, the same gain comes from keying `static.c` in the object cache: a small change that needs no bundle.
+  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. The object cache gives the same
+  gain to every build but the first of each compiler and flag set; what the shipped object still saves is that first
+  compile. A sanitizer, `--cflags` or a sysroot gives another object, which the cache compiles from the source.
 - **The runtime templates: no.** They cost two to four seconds inside the program's own C. Precompiled, each
   per-program choice becomes a variant or a boundary:
   - *Sanitizers.* MSan needs every object instrumented, TSan needs the runtime's own locks instrumented, and ASan
@@ -447,8 +450,9 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
 - Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried.
-- Whether mimalloc's object can be one per target for every build mode Yo has (the debug allocator, a sanitizer
-  build) was not read from `src/`.
+- mimalloc's object is not one per target for every build mode (R: `src/cli.yo`): the optimization level, `-g`, the
+  sanitizer, `-D` and `--cflags` of the program all reach `static.c`. The shipped object serves the plain optimized
+  build; the object cache serves the others.
 - The licence statements are readings of the texts.
 
 ## 12. What the maintainer may want to overturn
