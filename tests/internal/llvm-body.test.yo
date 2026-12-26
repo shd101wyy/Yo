@@ -1,0 +1,302 @@
+//! The LLVM body printer (`src/codegen/llvm/{places,ops,control}.yo`,
+//! plans/backlog/LLVM_BACKEND.md §3.3 and §3.6): the text of four bodies on
+//! two targets, and every reason a body is left to another printer.
+//!
+//! What the text computes is `llvm-body-clang.test.yo`'s, which runs it. The
+//! golden `tests/llvm/bodies.ll` is written again by
+//! `YO_LLVM_RECORD=1 yo test <this file>`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ env } :: import("std/env");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ parse_target, set_current_target } :: import("../../src/target.yo");
+{ TypeValue, t_reference, t_slice } :: import("../../src/types/definitions.yo");
+{ t_unit, t_bool, t_u8, t_i8, t_i32, t_i64, t_f32, t_usize, t_ptr, t_str, t_extern_opaque, t_dyn_simple, t_func_simple } :: import("../../src/types/creators.yo");
+{ set_target_pointer_size } :: import("../../src/types/utils.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, Step, Operand, Rvalue, AggregateKind, Callee, CastKind, ConstKind, DropWhy, PlaceId, PrimOp, Stmt, SuspendKind, TypeArg } :: import("../../src/yir/body.yo");
+{ CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ Why, why_name } :: import("../../src/codegen/llvm/places.yo");
+{ print_body } :: import("../../src/codegen/llvm/control.yo");
+{ tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, new_printer } :: import("../llvm/bodies.yo");
+_target :: (fn(triple : &str) -> unit)({
+  target := parse_target(&triple.to_owned()).unwrap();
+  set_target_pointer_size(target.pointer_size_bits);
+  set_current_target(&target);
+});
+test("llvm body: the text of four bodies on a 64-bit and a 32-bit target is its golden", {
+  mut(text) := String.new();
+  for(&ArrayList(String).from([`x86_64-unknown-linux-gnu`, `wasm32-wasip1`]), triple => {
+    _target(triple.as_str());
+    mut(p) := new_printer();
+    for(ArrayList(Body).from([checked_add(), color_number(), slice_at()]), body => {
+      assert(print_body(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
+    });
+    // A small result is widened by its own sign.
+    assert(print_body(&mut p, &_cast(CastKind.IntToInt, t_i64(), t_i8()), "narrow").is_ok(), "narrow is not printed");
+    text.push_str(`; ${triple.*}\n${write_text(&p.w, CLANG_FLOOR)}`.as_str());
+  });
+  file := Path.new("tests/llvm/bodies.ll");
+  if(env.var("YO_LLVM_RECORD").is_ok(), {
+    io.await(fs_file.write_string(&file, text.as_str(), io)).expect("the golden is not writable");
+  });
+  golden := io.await(fs_file.read_to_string(&file, io)).expect("the golden is not readable (the cwd must be the repo root)");
+  if(golden != text, {
+    println(&text);
+  });
+  assert(golden == text, "the text is not tests/llvm/bodies.ll");
+});
+// ---------------------------------------------------------------------------
+// What is left to another printer
+// ---------------------------------------------------------------------------
+/// A body the printer leaves, and the reason it counts.
+_Left :: struct(name : String, body : Body, why : Why);
+_left :: (fn(name : &str, why : Why, body : Body) -> _Left)(_Left(name : name.to_owned(), body : body, why : why));
+/// `fn(params) -> result` whose value is `make`'s rvalue.
+_with :: (fn(params : ArrayList(TypeValue), result : TypeValue, make : Impl(Fn(b : &mut BodyBuilder) -> Rvalue)) -> Body)({
+  mut(b) := start("left", &params, &result);
+  rv := make(&mut b);
+  give(b, rv)
+});
+/// `fn() -> unit` with the one statement `stmt`.
+_with_stmt :: (fn(params : ArrayList(TypeValue), make : Impl(Fn(b : &mut BodyBuilder) -> Stmt)) -> Body)({
+  mut(b) := start("left", &params, &t_unit());
+  // Something is written before the statement is met.
+  zero := b.add_const(usize(1), &t_i32(), `0`);
+  t := b.add_local(LocalKind.Temp, &t_i32(), .None, &tok(u32(0), u32(0)));
+  into := b.place_of(t);
+  b.assign(into, Rvalue.Use(operand : Operand.Const(id : zero)), at());
+  stmt := make(&mut b);
+  b.push(stmt, at());
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+/// `fn() -> ty` that returns the constant `text`.
+_constant :: (fn(ty : TypeValue, text : &str) -> Body)({
+  mut(b) := start("left", &no_fields(), &ty);
+  id := b.add_const(usize(1), &ty, text.to_owned());
+  give(b, Rvalue.Use(operand : Operand.Const(id : id)))
+});
+/// `fn(out : *ty)` that stores the constant `text`.
+_constant_through :: (fn(ty : TypeValue, text : &str) -> Body)({
+  mut(b) := start("left", &ArrayList(TypeValue).from([t_ptr(&ty),]), &t_unit());
+  id := b.add_const(usize(1), &ty, text.to_owned());
+  into := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+  b.assign(into, Rvalue.Use(operand : Operand.Const(id : id)), at());
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+/// `prim(op, _1, …)`.
+_prim :: (fn(op : PrimOp, params : ArrayList(TypeValue), result : TypeValue) -> Body)({
+  mut(b) := start("left", &params, &result);
+  mut(list) := ArrayList(Operand).new();
+  for(params.indices(), i => list.push(copy_of(&b, u32(i) + u32(1))));
+  args := b.operand_list(&list);
+  give(b, Rvalue.Prim(op : op, ty : result, operands : args))
+});
+_cast :: (fn(kind : CastKind, from : TypeValue, to : TypeValue) -> Body)({
+  b := start("left", &ArrayList(TypeValue).from([from,]), &to);
+  v := copy_of(&b, u32(1));
+  give(b, Rvalue.Cast(kind : kind, operand : v, ty : to))
+});
+_of_kind :: (fn(kind : BodyKind) -> Body)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : tok(u32(0), u32(0)), instance : String.from("")), `left`, kind, &t_unit(), &tok(u32(0), u32(0)));
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+_all_left :: (fn() -> ArrayList(_Left))({
+  one := (fn(ty : TypeValue) -> ArrayList(TypeValue))(ArrayList(TypeValue).from([ty,]));
+  nothing := t_func_simple(ArrayList(String).new(), no_fields(), &t_i32());
+  erased := t_ptr(&t_dyn_simple(no_fields()));
+  opaque := t_extern_opaque(&String.from("pid_t"), &String.from("pid_t"));
+  mut(all) := ArrayList(_Left).new();
+  all.push(
+    _left(
+      "a call",
+      Why.Call,
+      _with(no_fields(), t_i32(), { nothing : &nothing }(b) => {
+        f := b.add_fn(`f`, `f`, nothing, nothing, &ArrayList(TypeArg).new(), .None);
+        args := b.no_operands();
+        Rvalue.Call(callee : Callee.Direct(f : f), args : args)
+      })
+    )
+  );
+  all.push(
+    _left(
+      "the address of a function",
+      Why.Call,
+      _with(no_fields(), Rc.clone(nothing), { nothing : &nothing }(b) => {
+        f := b.add_fn(`f`, `f`, nothing, nothing, &ArrayList(TypeArg).new(), .None);
+        Rvalue.Use(operand : Operand.Func(f : f))
+      })
+    )
+  );
+  all.push(_left("a drop", Why.Drop, _with_stmt(one(t_i32()), b => Stmt.Drop(place : b.place_of(u32(1)), why : DropWhy.Scope, uses_origins : false))));
+  all.push(_left("a suspension", Why.Suspend, _with_stmt(no_fields(), _b => Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .None, dest : .None))));
+  all.push(
+    _left(
+      "an asm",
+      Why.Asm,
+      _with_stmt(no_fields(), b => {
+        template := b.add_made_const(usize(1), &t_str(), `nop`);
+        ins := b.no_operands();
+        outs := b.place_list(&ArrayList(PlaceId).new());
+        Stmt.Asm(template : template, ins : ins, outs : outs, noreturn : false)
+      })
+    )
+  );
+  all.push(_left("a closure's body", Why.Closure, _of_kind(BodyKind.Closure)));
+  all.push(_left("an async body", Why.Suspend, _of_kind(BodyKind.Async)));
+  all.push(_left("a gen body", Why.Suspend, _of_kind(BodyKind.Generator)));
+  all.push(_left("a coro body", Why.Suspend, _of_kind(BodyKind.Coroutine)));
+  for(&ArrayList(LocalKind).from([LocalKind.Global, LocalKind.Captures]), kind => {
+    all.push(
+      _left(
+        "a local that is no slot of the body",
+        if(kind.* == LocalKind.Global, Why.Object, Why.Closure),
+        _with(no_fields(), t_i32(), { kind : kind.* }(b) => {
+          l := b.add_local(kind, &t_i32(), .Some(`g`), &tok(u32(0), u32(0)));
+          Rvalue.Use(operand : copy_of(b, l))
+        })
+      )
+    );
+  });
+  all.push(
+    _left(
+      "a static",
+      Why.Object,
+      _with(
+        no_fields(),
+        t_reference(&t_i32(), false),
+        b => Rvalue.Use(operand : Operand.Static(id : b.add_static(`C`, &t_reference(&t_i32(), false), `7`)))
+      )
+    )
+  );
+  all.push(
+    _left(
+      "a type id",
+      Why.Object,
+      _with(
+        no_fields(),
+        t_usize(),
+        b => Rvalue.Use(operand : Operand.Const(id : b.add_const_of(ConstKind.TypeId(of : t_i32()), usize(1), &t_usize(), `type_id(i32)`)))
+      )
+    )
+  );
+  all.push(
+    _left(
+      "the size behind a Dyn",
+      Why.Dyn,
+      _with(one(t_ptr(&erased)), t_usize(), b => {
+        fat := path(b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+        args := b.operand_list(&ArrayList(Operand).from([Operand.Copy(place : fat),]));
+        Rvalue.Prim(op : PrimOp.SizeOfVal, ty : t_usize(), operands : args)
+      })
+    )
+  );
+  all.push(_left("a vtable", Why.Dyn, _cast(CastKind.DynErase, t_ptr(&t_i32()), t_ptr(&t_i32()))));
+  all.push(_left("C's conversion", Why.Extern, _cast(CastKind.Foreign, t_i32(), t_i32())));
+  all.push(_left("a struct by value", Why.Abi, _with(one(mixed()), t_i64(), b => Rvalue.Use(operand : Operand.Copy(place : path(b, u32(1), &ArrayList(Step).from([Step.Field(i : u32(1)),])))))));
+  all.push(_left("a fat pointer by value", Why.Abi, _constant(t_reference(&t_str(), false), "\"a\"")));
+  all.push(_left("a unit parameter", Why.Abi, _constant_of_unit()));
+  all.push(_left("a type of C's by value", Why.Layout, _constant(Rc.clone(opaque), "0")));
+  all.push(
+    _left(
+      "a local of a type of C's",
+      Why.Layout,
+      _with(no_fields(), t_usize(), { opaque : &opaque }(b) => Rvalue.Use(operand : Operand.Const(id : b.add_const_of(ConstKind.SizeOf(of : Rc.clone(opaque)), usize(1), &t_usize(), `size_of(pid_t)`))))
+    )
+  );
+  // A constant whose text is no value of its type, or does not say one.
+  all.push(_left("300 as a u8", Why.Constant, _constant(t_u8(), "300")));
+  all.push(_left("-129 as an i8", Why.Constant, _constant(t_i8(), "-129")));
+  all.push(_left("-1 as a u8", Why.Constant, _constant(t_u8(), "-1")));
+  all.push(_left("a name as an i32", Why.Constant, _constant(t_i32(), "LIMIT")));
+  all.push(_left("a number as a bool", Why.Constant, _constant(t_bool(), "1")));
+  all.push(_left("a pointer", Why.Constant, _constant(t_ptr(&t_i32()), "0")));
+  all.push(_left("an f32 halfway between two", Why.Constant, _constant(t_f32(), "1.00000005960464477539")));
+  all.push(_left("a variant that is not there", Why.Constant, _constant(color(), ".Black")));
+  // An operator where it has no meaning.
+  all.push(_left("a sum of bools", Why.Form, _prim(PrimOp.Add, ArrayList(TypeValue).from([t_bool(), t_bool()]), t_bool())));
+  all.push(_left("not of an i32", Why.Form, _prim(PrimOp.Not, one(t_i32()), t_i32())));
+  all.push(_left("the bits of an f32", Why.Form, _prim(PrimOp.BitAnd, ArrayList(TypeValue).from([t_f32(), t_f32()]), t_f32())));
+  all.push(_left("two types", Why.Form, _prim(PrimOp.Add, ArrayList(TypeValue).from([t_i32(), t_i64()]), t_i32())));
+  all.push(_left("two signs", Why.Form, _prim(PrimOp.Lt, ArrayList(TypeValue).from([t_u8(), t_i8()]), t_bool())));
+  all.push(_left("a result of another size", Why.Form, _prim(PrimOp.Add, ArrayList(TypeValue).from([t_i32(), t_i32()]), t_i64())));
+  all.push(_left("one operand for two", Why.Form, _prim(PrimOp.Add, one(t_i32()), t_i32())));
+  all.push(_left("elements without a size", Why.Form, _prim(PrimOp.PtrDiff, ArrayList(TypeValue).from([t_ptr(&t_unit()), t_ptr(&t_unit())]), t_usize())));
+  all.push(_left("a float from a bool", Why.Form, _cast(CastKind.IntToFloat, t_bool(), t_f32())));
+  all.push(
+    _left(
+      "a pointer from a fat one",
+      Why.Form,
+      _with(one(t_ptr(&t_ptr(&t_slice(&t_i32())))), t_ptr(&t_i32()), b => {
+        fat := path(b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+        Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : fat), ty : t_ptr(&t_i32()))
+      })
+    )
+  );
+  // A body the validator refuses.
+  all.push(_left("a value left in the tree", Why.Form, _with(no_fields(), t_i32(), b => Rvalue.Opaque(node : usize(1), ty : t_i32(), operands : b.no_operands()))));
+  all.push(_left("a field of an i32", Why.Form, _with(one(t_i32()), t_i32(), b => Rvalue.Use(operand : Operand.Copy(place : path(b, u32(1), &ArrayList(Step).from([Step.Field(i : u32(0)),])))))));
+  all.push(
+    _left(
+      "an array of one operand too few",
+      Why.Form,
+      _with(one(t_i32()), t_i32(), b => {
+        args := b.no_operands();
+        Rvalue.Aggregate(kind : AggregateKind.Struct, ty : t_i32(), operands : args)
+      })
+    )
+  );
+  open := start("left", &no_fields(), &t_unit());
+  all.push(_left("no statement", Why.Form, open.finish()));
+  all
+});
+/// `fn(_ : unit) -> unit`.
+_constant_of_unit :: (fn() -> Body)({
+  mut(b) := start("left", &ArrayList(TypeValue).from([t_unit(),]), &t_unit());
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+test("llvm body: a body with something of another family is left whole, with its reason, and the module goes on", {
+  mut(alone) := new_printer();
+  assert(print_body(&mut alone, &checked_add(), "checked_add").is_ok(), "checked_add is not printed");
+  whole := write_text(&alone.w, CLANG_FLOOR);
+  mut(wrong) := usize(0);
+  for(_all_left(), left => {
+    mut(p) := new_printer();
+    got := match(print_body(&mut p, &left.body, "left"), .Ok(_) => `printed`, .Err(u) => why_name(u.why).to_owned());
+    if(got != why_name(left.why), {
+      println(`${left.name}: ${got}, not ${why_name(left.why)}`);
+      wrong = (wrong + usize(1));
+    });
+    // The next body is as if the one before had not been tried.
+    assert(print_body(&mut p, &checked_add(), "checked_add").is_ok(), `checked_add is not printed after ${left.name}`);
+    mut(text) := String.new();
+    made := write_text(&p.w, CLANG_FLOOR);
+    for(made.lines(), line => {
+      if(!line.contains("@left"), {
+        text.push_str(line);
+        text.push_str("\n");
+      });
+    });
+    // A constant made before the reason was met stays, and moves the numbers.
+    if(!text.contains("@.d4") && (text != whole), {
+      println(`${left.name} changed the module:\n${text}`);
+      wrong = (wrong + usize(1));
+    });
+  });
+  assert(wrong == usize(0), `${wrong} bodies are wrong`);
+});
+test("llvm body: a discriminant that does not fit the tag of an MSVC enum is left to C", {
+  _target("x86_64-pc-windows-msvc");
+  mut(p) := new_printer();
+  match(
+    print_body(&mut p, &_constant_through(big(), ".High"), "left"),
+    .Ok(_) => assert(false, "printed"),
+    .Err(u) => assert(u.why == Why.Layout, &u.detail)
+  );
+});
