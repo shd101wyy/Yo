@@ -725,6 +725,10 @@ jobs:
           - { part: list-model, shard: 0, shards: 3 }
           - { part: list-model, shard: 1, shards: 3 }
           - { part: list-model, shard: 2, shards: 3 }
+          - { part: prove-yir, shard: 0, shards: 4 }
+          - { part: prove-yir, shard: 1, shards: 4 }
+          - { part: prove-yir, shard: 2, shards: 4 }
+          - { part: prove-yir, shard: 3, shards: 4 }
     # Five tests/internal files, each compiling the compiler. The "~45 min
     # nominal" this note used to give is stale: MEASURED 2026-10-08, the last
     # three green develop runs took 85, 83 and 84 min, and run 37732698461 was
@@ -882,7 +886,20 @@ jobs:
           pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
           /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000 --timeout 3600
 
-      # Every other tests/internal/verifier*.test.yo that names YO_TEST_Z3.
+      # The obligations of the fixtures' lowered bodies (PROOF_KERNEL §11.6,
+      # N2). One of the file's four tests per leg: each evaluates a quarter of
+      # the fixtures, 30 min on a loaded 32-core box (2026-12-25).
+      - name: Fixtures against their lowered bodies (stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        if: matrix.part == 'prove-yir'
+        env:
+          YO_TEST_LEAK_VERDICT: "0"
+        run: |
+          f=./tests/internal/prove-yir-fixtures.test.yo
+          # No pipe and no `|| true`: a failing selection must fail the step.
+          pattern=$(bash scripts/test-name-shard.sh /tmp/yo-stage1 "$f" ${{ matrix.shard }} ${{ matrix.shards }})
+          /tmp/yo-stage1 test "$f" --test-name-pattern "$pattern" --bail -v --compile-timeout-ms 1200000 --timeout 3600
+
+      # Every other tests/internal/verifier*.test.yo, and the prove-yir ones, that names YO_TEST_Z3.
       # The self-hosted shards run these files too, but without the variable,
       # where a Z3 test returns at its first line and passes.
       - name: Other verifier files (real solver, stripe ${{ matrix.shard }}/${{ matrix.shards }})
@@ -895,8 +912,8 @@ jobs:
           # Longest file first onto the least-loaded leg. A file costs about a
           # 12 min compile and a minute a test (verifier-negative: 35 tests,
           # 52 min, run 50991069346).
-          files=$(grep -l YO_TEST_Z3 tests/internal/verifier*.test.yo |
-            grep -vE '/verifier(-assumed|-fixtures|-lean.*|-list-len|-negative|-refine|-std)?\.test\.yo$' |
+          files=$(grep -l YO_TEST_Z3 tests/internal/verifier*.test.yo tests/internal/prove-yir*.test.yo |
+            grep -vE '/(verifier(-assumed|-fixtures|-lean.*|-list-len|-negative|-refine|-std)?|prove-yir-fixtures)\.test\.yo$' |
             while read -r f; do echo "$((12 + $(grep -c '^test(' "$f"))) $f"; done |
             LC_ALL=C sort -k1,1nr -k2,2 |
             awk -v i=${{ matrix.shard }} -v n=${{ matrix.shards }} '
@@ -939,9 +956,11 @@ jobs:
         run: /tmp/yo-stage1 test ./tests/internal/verifier-std.test.yo -v --compile-timeout-ms 1200000 --timeout 3600
 
       # PROOF_KERNEL KS: obligations proved by src/verifier/lean/ and judged by Yo's
-      # own kernel, each accepted one asked of Z3 as well. The slice of Lean core they
-      # are proved on is fetched and must have the sha256 the tree records. Without it
-      # these files prove nothing, so differential_shard.sh leaves them out.
+      # own kernel on the slice of Lean core that std ships, each accepted one asked of
+      # Z3 as well. The compiler takes that slice's theorems without their proofs
+      # (K-D15), so `verifier-lean-slice` checks them: the full export is fetched, must
+      # have the sha256 the tree records, and the slice is compared with it.
+      # differential_shard.sh leaves these files to this leg.
       - name: Obligations proved by Yo's own kernel
         if: matrix.part == 'lean'
         env:

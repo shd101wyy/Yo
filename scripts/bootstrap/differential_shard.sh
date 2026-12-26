@@ -12,8 +12,8 @@
 # beside this script; a file missing there gets DEFAULT_MINUTES and a
 # `::warning::` on stderr. Within a shard, files run in sorted path order.
 #
-# `verifier-lean*` is left out: without the slice of Lean core those files prove
-# nothing, and the `lean` leg of the `verify` job runs them with it.
+# `verifier-lean*` is left out: the `lean` leg of the `verify` job runs those files, with
+# Z3 and the full export of the slice of Lean core.
 #
 # The result depends only on the file list and the table, so it is the same
 # on every machine. Like any assignment, adding one file can move others.

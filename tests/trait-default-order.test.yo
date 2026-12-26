@@ -1,0 +1,42 @@
+// A trait default calls any member of its trait, whichever is declared first
+// (issues/fixed/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
+{ assert } :: import("std/assert");
+Der :: trait(
+  (all : (fn(self : &Self) -> i32)) ?= (self -> (self.late() + self.also(i32(1)))),
+  late : (fn(self : &Self) -> i32),
+  // A default that calls an earlier default, which calls a later member.
+  (twice : (fn(self : &Self) -> i32)) ?= (self -> (self.all() + self.all())),
+  (also : (fn(self : &Self, n : i32) -> i32)) ?= ((self, n) -> (self.last() * n)),
+  last : (fn(self : &Self) -> i32)
+);
+C :: struct(n : i32);
+// The type's own member of that name is not the trait's.
+impl(C, late : (fn(self : &Self) -> i32)(i32(9000)));
+impl(C, Der(late : (fn(self : &Self) -> i32)(self.n), last : (fn(self : &Self) -> i32)(i32(10))));
+D :: struct(n : i32);
+impl(
+  D,
+  Der(
+    late : (fn(self : &Self) -> i32)(self.n),
+    last : (fn(self : &Self) -> i32)(i32(20)),
+    also : (fn(self : &Self, n : i32) -> i32)(n)
+  )
+);
+// A member over an associated type.
+Got :: trait(
+  Item : Type,
+  (first : (fn(self : &Self) -> Self.Item)) ?= (self -> self.at(usize(0))),
+  at : (fn(self : &Self, i : usize) -> Self.Item)
+);
+impl(C, Got(Item : i32, at : (fn(self : &Self, i : usize) -> i32)(self.n + i32(i))));
+bounded :: (fn(generic(T : Type), x : &T, where(T <: Der)) -> i32)(x.twice());
+test("a later member", {
+  c := C(n : i32(1));
+  assert((c.all() == i32(11)) && (c.twice() == i32(22)), "required ones, through a default");
+  d := D(n : i32(1));
+  assert((d.all() == i32(2)) && (d.twice() == i32(4)), "a later default that the type replaces");
+  assert(bounded(&c) == i32(22), "in a bounded body");
+});
+test("a later member over an associated type", {
+  assert(C(n : i32(4)).first() == i32(4), "the default over it");
+});

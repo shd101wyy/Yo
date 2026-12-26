@@ -47,6 +47,16 @@ ticks :: (fn() -> Impl(Coroutine(unit)(Yield := i32, Return := unit)))(
     yield(i32(2));
   })
 );
+// A coroutine that calls its own generic function, at the instance it is in.
+// The dump leaves instances out; none may have a fault.
+nested :: (fn(comptime(U) : Type, n : i32) -> Impl(Coroutine(usize)(Yield := usize, Return := usize)))(
+  coro({ n }(a : usize) => {
+    b := yield(a + size_of(U));
+    if(n == i32(0), return(b));
+    mut(inner) := Box.new(nested(U, n - i32(1)));
+    match(inner.resume(b), .Yielded(v) => v, .Complete(v) => v)
+  })
+);
 main :: (fn() -> unit)({
   mut(m) := mean();
   _a := m.resume(i64(1));
@@ -59,5 +69,7 @@ main :: (fn() -> unit)({
   _d := f.resume(Feed(world : &world, n : i64(2)));
   mut(t) := ticks();
   _e := t.resume(());
+  mut(n) := nested(u8, i32(1));
+  _f := n.resume(usize(1));
 });
 export(main);

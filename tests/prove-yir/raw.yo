@@ -1,0 +1,58 @@
+// Places with a second name that no `&mut` shows: a raw pointer, the fields
+// of a union. The marks are those of straight.yo.
+// A write through the address of a local.
+address_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(1);
+  p := unsafe(addr_of(x));
+  unsafe(consume(p.* = i32(2)));
+  x
+});
+// A callee that is handed the address.
+store :: (fn(p : *i32) -> unit)({
+  unsafe(consume(p.* = i32(2)));
+});
+handed_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(x) := i32(1);
+  unsafe(store(addr_of(x)));
+  x
+});
+// The address of what a parameter names.
+referent_wrong :: (
+  fn(
+    x : &mut i32,
+    ensures(x.* == old(x.*)) // wrong
+  ) -> unit
+)({
+  p := unsafe(addr_of(x.*));
+  unsafe(consume(p.* = i32(2)));
+});
+// The local that no address was taken of keeps its value.
+other :: (fn(ensures(r == i32(1))) -> (r : i32))({
+  y := i32(1);
+  mut(x) := i32(5);
+  p := unsafe(addr_of(x));
+  unsafe(consume(p.* = i32(2)));
+  y
+});
+// The fields of a union are one place.
+Bits :: union(a : i32, b : i32);
+overlap_wrong :: (
+  fn(
+    ensures(r == i32(1)) // wrong
+  ) -> (r : i32)
+)({
+  mut(u) := Bits(a : i32(1));
+  u.a = i32(1);
+  u.b = i32(2);
+  unsafe(u.a)
+});
+main :: (fn() -> unit)({});
+export(main);

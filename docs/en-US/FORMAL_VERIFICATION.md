@@ -738,6 +738,11 @@ so `Positive(bool)` or `Positive(f64)` is E0602 at the use:
 NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
+A refinement is no part of a type built over it: `ArrayList(NonZeroI32)` is
+`ArrayList(i32)`, and `*NonZeroI32` is `*i32`. Nothing checks or counts what
+such a container holds; state it with a `requires` or an `ensures`. A function
+type keeps the refinements of its parameters and its result.
+
 Composition — `refine(refine(T, p), q)` — acts as the conjunction of
 every predicate in the chain (the type itself stays nested-distinct).
 Values are constructed through the runtime gates — `check_non_zero(x)` / `check_bounded(x, lo, hi)` return

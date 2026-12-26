@@ -50,6 +50,18 @@ again :: (fn(comptime(N) : i32, stop : bool) -> Impl(Iterator(Item := i32)))(
     });
   })
 );
+// The call is of the instance whose body it is in: what the result hides is
+// the generator being built, and not the one the definition's own body gave.
+down :: (fn(comptime(U) : Type, n : i32) -> Impl(Iterator(Item := usize)))(
+  gen({ n }() => {
+    yield(size_of(U));
+    if(n > i32(0), {
+      for(Box.new(down(U, n - i32(1))), v => {
+        yield(v);
+      });
+    });
+  })
+);
 main :: (fn() -> unit)({
   mut(xs) := ArrayList(String).new();
   xs.push(String.from("x"));
@@ -58,5 +70,6 @@ main :: (fn() -> unit)({
   for(lent(&xs), _s => ());
   for(pairs(&xs), _p => ());
   for(again(i32(1), false), _i => ());
+  for(down(u8, i32(1)), _n => ());
 });
 export(main);
