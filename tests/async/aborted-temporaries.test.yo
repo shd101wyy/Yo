@@ -37,6 +37,8 @@ impl(
 );
 Pair :: struct(first : Counted, n : i32);
 impl(Counted, consume : (fn(self : Self, n : i32) -> i32)(self.n + n), peek : (fn(self : &Self, n : i32) -> i32)(self.n + n));
+impl(Counted, Eq(Counted)((==) : (fn(lhs : &Self, rhs : &Counted) -> bool)(lhs.n == rhs.n)));
+impl(generic(T : Type), Option(T), peek_at : (fn(self : &Self, n : i32) -> i32)(if(self.is_some(), n, i32(0))));
 Live :: Rc(RefCell(i32));
 _live :: (fn() -> Live)(Live.new(RefCell(i32).new(i32(0))));
 _count :: (fn(live : &Live) -> i32)(live.*.*.with(l => l.*));
@@ -215,6 +217,39 @@ test("the end of the body drops only the temporary that was stored", {
   });
   assert(seen == i32(129), "the generator's values");
   assert(_count(&live) == i32(0), "the generator's temporaries are dropped once");
+});
+/// A local that is lent beside an operand that suspends is still the body's: an
+/// abort after the call drops it.
+_lent_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    a := _counted(i32(1), &live);
+    b := Option(Counted).Some(_counted(i32(10), &live));
+    n := a.peek(io.await(_soon(i32(1), io)));
+    same := (
+      b == {
+        io.await(yield_now(io));
+        Option(Counted).None
+      }
+    );
+    m := Option(Counted).Some(_counted(i32(100), &live)).peek_at(io.await(_soon(i32(3), io)));
+    io.await(yield_now(io));
+    cond(same => i32(0), true => (n + m))
+  })
+);
+test("a local lent beside an awaited argument is dropped by an abort", {
+  mut(steps) := i32(0);
+  while(steps < i32(12), steps = (steps + i32(1)), {
+    live := _live();
+    task := io.spawn(_lent_task(live.clone(), io));
+    mut(i) := i32(0);
+    while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
+    task.abort();
+    io.await(yield_now(io));
+    assert(_count(&live) == i32(0), "each value made is dropped once");
+  });
+  live := _live();
+  assert(io.await(_lent_task(live.clone(), io)) == i32(5), "a normal finish");
+  assert(_count(&live) == i32(0), "each value made is dropped once");
 });
 test("a string taken by value beside an awaited argument is released once", {
   task := io.spawn(
