@@ -2,7 +2,24 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** OPEN — found 2026-12-21 by the PROOF_KERNEL K0 lane (`v0292/k0`).
+**Status:** DECIDED 2026-12-25, option 1, and built in v0.2.95 (`PROOF_KERNEL.invariant-runs` in
+`plans/DECISIONS.tsv`; `tests/loop-invariant-checks.test.yo`). Found 2026-12-21 by the PROOF_KERNEL K0 lane
+(`v0292/k0`).
+
+## The answer
+
+The check stands at the head of the loop, before each test: on entry, and after every turn that comes back to the head,
+its step included (VERDICTS-123 ruling 7), so a `continue` owes it and a `break`, a `return` or a `try` that leaves does
+not. The places are written into the loop when it is desugared (`_place_loop_checks`, `src/expr.yo`), so `async`,
+`gen` and `coro` bodies need no rule of their own. Three cases that the docs left open:
+
+- **A `for` clause that names the binder** reads the next value, and at the exit there is none to read (for a range the
+  plan gives it the end bound, `plans/backlog/VERIFIED_FOR_LOOPS.md`). It is checked at the start of each turn, about
+  that turn's element, and not at the exit: a proof that wants it there owes it there.
+- **`old(e)`** is the value of `e` at the entry of the innermost function, closure, `gen` or `coro` body. It is copied
+  there as an `ensures`' is, so an `old` of a move-only value in a clause that can run is E0901, not `unchecked`.
+- **A compile-time loop** (`while(comptime(c), ...)`) is checked at the same places of the turns it is written out as;
+  in a compile-time function a failed one is a compile error.
 
 ## What the plan says and what the tree does
 

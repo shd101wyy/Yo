@@ -6,7 +6,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TokenKind, Token, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
+{ TokenKind, Token, intern_token_str, empty_token_text, TokenData, spliced_token } :: import("./token.yo");
 { format_error_message, with_code, YoError } :: import("./error.yo");
 { E_DELETED_SPELLING, E_CALLER_LOCATION_POSITION } :: import("./diagnostics.yo");
 { AnyError } :: import("std/error");
@@ -294,6 +294,10 @@ BF_REQUIRES :: "requires";
 BF_YO_CLAUSE_SCOPE :: "__yo_clause_scope";
 BF_ENSURES :: "ensures";
 BF_INVARIANT :: "invariant";
+/// `__yo_loop_check(p)`: the run-time check of a loop's `invariant(p)`, written
+/// by the desugar where the invariant is owed (`_place_loop_checks`) and
+/// evaluated by `evaluate_loop_check` (builtins/contracts.yo).
+BF_YO_LOOP_CHECK :: "__yo_loop_check";
 BF_DECREASES :: "decreases";
 /// V6 task 5 (FORMAL_VERIFICATION.md): the zero-argument signature marker
 /// `assumed()` — declares that this function's BODY is outside the
@@ -1952,7 +1956,7 @@ export(BK_OP_AND, BK_OP_OR, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_SINK, BK_YO
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
 export(BF_TRY, BF_TRY_MATCH, BF_GEN, BF_CORO, BF_YIELD, BF_YO_GEN_NEXT, BF_YO_GEN_DROP, BF_YO_CORO_RESUME, BF_YO_CORO_ARG, BF_YO_STEP_TYPE);
 export(BF_PANIC, BF_SOURCE_LOCATION, BF_CALLER_LOCATION, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, synthesized_drop_code, BF_VA_START);
-export(BF_YO_CLAUSE_SCOPE, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
+export(BF_YO_CLAUSE_SCOPE, BF_YO_LOOP_CHECK, BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
 export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_THE, BF_DOWNCAST, BF_UPCAST);
 export(BF_YO_DECR_RC, BF_YO_INCR_RC, BF_YO_DECR_RC_ATOMIC, BF_YO_INCR_RC_ATOMIC, BF_YO_DROP_IN_PLACE);
@@ -3020,6 +3024,17 @@ _is_marked_arrow_literal :: (fn(e : &AstExpr, ensures(!r || _bs_is_infix_of(e, "
     Rc(.Atom(_, _)) => false
   )
 );
+/// A `while` call with an `invariant(...)` among its arguments.
+_has_invariant_in_head :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None))) -> (r : bool))({
+  if(!ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None), {
+    return(false);
+  });
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => args.iter().any(a => ast_expr_is_fn_call_of(a, BF_INVARIANT, Option(usize).None)),
+    Rc(.Atom(_, _)) => false
+  )
+});
 /// A call head whose `=>` arguments are not closures: the arms of `cond` and
 /// `match`, and the handle of `for`.
 _takes_arms :: (fn(e : &AstExpr, ensures(!is_for_desugar_target(e) || r)) -> (r : bool))(
@@ -3067,6 +3082,9 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
         return(true);
       });
       if(is_for_desugar_target(e), {
+        return(true);
+      });
+      if(_has_invariant_in_head(e), {
         return(true);
       });
       if(recur(&func_box.*), {
@@ -3310,6 +3328,143 @@ while_code_args :: (
   out
 });
 export(is_loop_clause, WhileParts, WhileHeadError, while_parts, while_code_args);
+/// The names the binder pattern `p` of a `for` handle binds (`x`, `(k, v)`,
+/// and what decision 42's rewrite makes of the borrowed forms). The pattern is
+/// irrefutable, so every identifier in it binds; a variant's name (`.Name`)
+/// and a field's label (`label : pattern`) do not.
+for_binder_names :: (
+  fn(p : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  match(
+    p,
+    Rc(.Atom(_, tok)) => {
+      if((tok.*.*.kind == TokenKind.Identifier) && (tok.*.*.value.* != "_") && !out.contains(&tok.*.*.value.*), {
+        out.push(tok.*.*.value.*.clone());
+      });
+    },
+    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
+      if(!infix.* && ast_expr_is_atom_of(&f.*, "."), {
+        return(());
+      });
+      labelled := (infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)));
+      (i : usize) = if(labelled, usize(1), usize(0));
+      while(i < args.len(), i = (i + usize(1)), {
+        match(args.get(i).cloned(), .Some(a) => recur(&a, out), .None => ());
+      });
+    }
+  )
+);
+/// The names the parameter list `params` of a closure written inside a clause
+/// binds: `j`, `(j : usize)`, `(a, b)`.
+_closure_param_names :: (
+  fn(params : &AstExpr, out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  match(
+    params,
+    Rc(.Atom(_, tok)) => {
+      if(tok.*.*.kind == TokenKind.Identifier, {
+        out.push(tok.*.*.value.*.clone());
+      });
+    },
+    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
+      typed := (infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)));
+      n := if(typed, usize(1), args.len());
+      (i : usize) = usize(0);
+      while(i < n, i = (i + usize(1)), {
+        match(args.get(i).cloned(), .Some(a) => recur(&a, out), .None => ());
+      });
+    }
+  )
+);
+/// The first read of one of `names` as a variable in the clause expression
+/// `e`. A member's name (`a.name`), a variant's (`.name`), an argument's
+/// label (`f(name : v)`) and a name a closure or a quantifier inside `e`
+/// binds are not reads of it.
+first_read_of :: (
+  fn(
+    e : &AstExpr,
+    names : &ArrayList(String),
+    ensures(match(&r, .None => true, .Some(found) => ((ast_expr_token(found).*.kind == TokenKind.Identifier) && names.contains(&ast_expr_text(found).*))))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => cond(
+      ((tok.*.*.kind == TokenKind.Identifier) && names.contains(&tok.*.*.value.*)) => Option(AstExpr).Some(Rc.clone(e.*)),
+      true => Option(AstExpr).None
+    ),
+    Rc(.FnCall(_, f, Rc(args), infix, _)) => {
+      if(ast_expr_is_atom_of(&f.*, "."), {
+        // `a.name` reads `a`; `.name` reads nothing.
+        return(
+          cond(
+            infix.* => match(args.get(usize(0)).cloned(), .Some(recv) => recur(&recv, names), .None => Option(AstExpr).None),
+            true => Option(AstExpr).None
+          )
+        );
+      });
+      if(infix.* && ast_expr_is_atom_of(&f.*, "=>") && (args.len() == usize(2)), {
+        bound := ArrayList(String).new();
+        match(args.get(usize(0)).cloned(), .Some(ps) => _closure_param_names(&ps, &mut bound), .None => ());
+        rest := ArrayList(String).new();
+        (ni : usize) = usize(0);
+        while(ni < names.len(), ni = (ni + usize(1)), {
+          match(
+            names.get(ni).cloned(),
+            .Some(nm) => if(!bound.contains(&nm), {
+              rest.push(nm);
+            }),
+            .None => ()
+          );
+        });
+        return(match(args.get(usize(1)).cloned(), .Some(body) => recur(&body, &rest), .None => Option(AstExpr).None));
+      });
+      if(infix.* && ast_expr_is_atom_of(&f.*, ":") && (args.len() == usize(2)), {
+        return(match(args.get(usize(1)).cloned(), .Some(v) => recur(&v, names), .None => Option(AstExpr).None));
+      });
+      // `forall((k : T), …, body)` / `exists(...)`: every argument but the
+      // last is a binder of the body.
+      if((ast_expr_is_atom_of(&f.*, BF_FORALL) || ast_expr_is_atom_of(&f.*, BF_EXISTS)) && (args.len() >= usize(2)), {
+        q_bound := ArrayList(String).new();
+        (q_found : Option(AstExpr)) = Option(AstExpr).None;
+        (qi : usize) = usize(0);
+        while(((qi + usize(1)) < args.len()) && q_found.is_none(), qi = (qi + usize(1)), {
+          match(
+            args.get(qi).cloned(),
+            .Some(binder) => {
+              _closure_param_names(&binder, &mut q_bound);
+              // The binder's type is read in the scope the quantifier stands in.
+              q_found = recur(&binder, names);
+            },
+            .None => ()
+          );
+        });
+        if(q_found.is_some(), {
+          return(q_found);
+        });
+        q_rest := ArrayList(String).new();
+        (qn : usize) = usize(0);
+        while(qn < names.len(), qn = (qn + usize(1)), {
+          match(
+            names.get(qn).cloned(),
+            .Some(nm) => if(!q_bound.contains(&nm), {
+              q_rest.push(nm);
+            }),
+            .None => ()
+          );
+        });
+        return(match(args.last().cloned(), .Some(body) => recur(&body, &q_rest), .None => Option(AstExpr).None));
+      });
+      (found : Option(AstExpr)) = recur(&f.*, names);
+      (i : usize) = usize(0);
+      while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
+        found = match(args.get(i).cloned(), .Some(a) => recur(&a, names), .None => Option(AstExpr).None);
+      });
+      found
+    }
+  )
+);
+export(for_binder_names, first_read_of);
 _fd_atom :: (fn(kind : TokenKind, value : &(str, static), at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok(kind, value, at)))
 );
@@ -3561,6 +3716,176 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
     Rc(.Atom(_, _)) => Rc.clone(e.*)
   )
 });
+// ---------------------------------------------------------------------------
+// Where a loop's `invariant(...)` is checked (VERDICTS-123 ruling 7: the
+// invariant holds at the head of the loop).
+// ---------------------------------------------------------------------------
+/// Whether an invariant placed so far reads `old(...)`: the bodies of a program
+/// with none are not searched for the entry values they need
+/// (`with_loop_entry_values`, builtins/contracts.yo).
+(mut(g_invariant_reads_old) : bool) = false;
+an_invariant_reads_old :: (fn(ensures(!r || g_invariant_reads_old)) -> (r : bool))(g_invariant_reads_old);
+/// `e` holds an `old(...)` call.
+mentions_old :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => false,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => (ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))) || recur(&callee.*) || args.iter().any(a => mentions_old(a)))
+  )
+);
+/// `p`, the check of a loop's clause, as it stands where it is made: the
+/// same nodes, each token marked as no part of the source around it, so the
+/// move and drop rules, which read a tree's extent off its tokens, do not
+/// take the check for code between the condition and the body.
+_as_placed_clause :: (fn(p : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(p))) -> (r : AstExpr))(
+  match(
+    p,
+    Rc(.Atom(id, tok)) => Rc.new(AstExprNode.Atom(id.*, spliced_token(&tok.*))),
+    Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
+      placed := ArrayList(AstExpr).new();
+      for(args, a => placed.push(recur(a)));
+      Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(placed), infix.*, spliced_token(&tok.*)))
+    }
+  )
+);
+/// The call `e` with the arguments `args`.
+_with_call_args :: (fn(e : &AstExpr, args : ArrayList(AstExpr), ensures(ast_expr_id(&r) == ast_expr_id(e))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(id, callee, _, infix, tok)) => Rc.new(AstExprNode.FnCall(id.*, Rc.clone(callee.*), Rc.new(args), infix.*, Rc.clone(tok.*))),
+    Rc(.Atom(_, _)) => Rc.clone(e.*)
+  )
+);
+/// `{ checks...; body }`: a block takes the checks before its own statements
+/// and stays the node it is.
+_after_checks :: (fn(checks : &ArrayList(AstExpr), body : &AstExpr, ensures(!checks.is_empty() || (ast_expr_id(&r) == ast_expr_id(body)))) -> (r : AstExpr))({
+  if(checks.is_empty(), {
+    return(Rc.clone(body.*));
+  });
+  stmts := checks.clone();
+  if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None), {
+    for(&_bs_args(body), s => stmts.push(Rc.clone(s.*)));
+    return(_with_call_args(body, stmts));
+  });
+  stmts.push(Rc.clone(body.*));
+  _fd_call(BK_BEGIN, stmts, &ast_expr_token(body))
+});
+/// The checks of the loop `e`, a `while` whose head holds `invariant(...)`
+/// clauses, put where the invariant is owed: at the head of the loop, before
+/// each test. That is on entry, and after every turn that comes back to the
+/// head, its step included, as a `continue` does. A `break`, a `return` or a
+/// `try` that leaves goes past no check.
+///
+/// - `while(c, ...)`: the condition is `{ checks; c }`.
+/// - `while(true, ...)`: no test, so the checks begin the body.
+/// - `while(comptime(c), ...)`: the loop is written out, so the checks stand
+///   before it and end its step.
+/// - A `for`: its loop is a `while(true, ...)` that takes the next element
+///   first, so a check stands before the element is taken, the last time
+///   included. A clause that names what the binder binds is checked where
+///   that is bound: at the start of each turn, about that turn's element.
+///
+/// The clauses stay in the head: they are typed there, counted there and
+/// proved from there.
+_place_loop_checks :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(&r) || ast_expr_is_atom(e))) -> (r : AstExpr))({
+  parts := match(while_parts(e), .Ok(p) => p, .Err(_) => return(Rc.clone(e.*)));
+  // What the binder of a `for` binds: the pattern of the arm that holds its
+  // body, `match(next, .Some(pattern) => body, .None => break)`.
+  mut(binders) := ArrayList(String).new();
+  is_for := for_desugar_site_of(&ast_expr_token(e)).is_some();
+  if(is_for, {
+    match(_for_element_arm(&parts.body), .Some(arm) => for_binder_names(&_bs_arg(&_bs_arg(&arm, usize(0)), usize(0)), &mut binders), .None => ());
+  });
+  mut(checks) := ArrayList(AstExpr).new();
+  mut(turn_checks) := ArrayList(AstExpr).new();
+  for(&parts.invariants, clause => {
+    items := _bs_args(clause);
+    // A clause of any other shape is an error where the head is evaluated.
+    if(items.len() == usize(1), {
+      p := Rc.clone(items(usize(0)));
+      if(mentions_old(&p), {
+        g_invariant_reads_old = true;
+      });
+      check := _as_placed_clause(&_fd_call1(BF_YO_LOOP_CHECK, &p, &ast_expr_token(&p)));
+      if(first_read_of(&p, &binders).is_some(), turn_checks.push(check), checks.push(check));
+    });
+  });
+  (cond_ : AstExpr) = Rc.clone(parts.cond);
+  (step : Option(AstExpr)) = parts.step.clone();
+  (body : AstExpr) = if(turn_checks.is_empty(), Rc.clone(parts.body), _with_turn_checks(&parts.body, &turn_checks));
+  unrolled := ast_expr_is_fn_call_of(&parts.cond, BK_COMPTIME, Option(usize).Some(usize(1)));
+  cond(
+    checks.is_empty() => (),
+    unrolled => {
+      mut(turn_end) := ArrayList(AstExpr).new();
+      match(&parts.step, .Some(s) => turn_end.push(Rc.clone(s.*)), .None => ());
+      for(&checks, c => turn_end.push(clone_expr_fresh_ids(c)));
+      step = Option(AstExpr).Some(_fd_call(BK_BEGIN, turn_end, &ast_expr_token(&parts.cond)));
+    },
+    ast_expr_is_atom_of(&parts.cond, "true") => {
+      body = _after_checks(&checks, &body);
+    },
+    true => {
+      mut(tested) := checks.clone();
+      tested.push(Rc.clone(parts.cond));
+      cond_ = _fd_call(BK_BEGIN, tested, &ast_expr_token(&parts.cond));
+    }
+  );
+  mut(args) := ArrayList(AstExpr).new();
+  args.push(cond_);
+  match(step, .Some(s) => args.push(s), .None => ());
+  for(&parts.invariants, clause => args.push(Rc.clone(clause.*)));
+  match(&parts.decreases, .Some(m) => args.push(Rc.clone(m.*)), .None => ());
+  args.push(body);
+  loop := _with_call_args(e, args);
+  if(!unrolled || checks.is_empty(), {
+    return(loop);
+  });
+  checks.push(loop);
+  _fd_call(BK_BEGIN, checks, &ast_expr_token(e))
+});
+/// The arm `.Some(pattern) => body` of the loop body a `for` desugared to.
+_for_element_arm :: (fn(loop_body : &AstExpr, ensures(match(&r, .Some(arm) => ast_expr_is_fn_call_of(arm, "=>", Option(usize).Some(usize(2))), .None => true))) -> (r : Option(AstExpr)))({
+  walk := match(_bs_args(loop_body).last().cloned(), .Some(m) => m, .None => return(Option(AstExpr).None));
+  if(!ast_expr_is_fn_call_of(&walk, BK_MATCH, Option(usize).Some(usize(3))), {
+    return(Option(AstExpr).None);
+  });
+  arm := _bs_arg(&walk, usize(1));
+  if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), Option(AstExpr).Some(arm), Option(AstExpr).None)
+});
+/// The loop body `loop_body` of a `for`, its element's arm starting with
+/// `checks`.
+_with_turn_checks :: (fn(loop_body : &AstExpr, checks : &ArrayList(AstExpr), ensures(ast_expr_id(&r) == ast_expr_id(loop_body))) -> (r : AstExpr))({
+  arm := match(_for_element_arm(loop_body), .Some(a) => a, .None => return(Rc.clone(loop_body.*)));
+  mut(sides) := _bs_args(&arm);
+  sides(usize(1)) = _after_checks(checks, &_bs_arg(&arm, usize(1)));
+  mut(stmts) := _bs_args(loop_body);
+  at := (stmts.len() - usize(1));
+  mut(arms) := _bs_args(&stmts(at));
+  arms(usize(1)) = _with_call_args(&arm, sides);
+  walked := _with_call_args(&stmts(at), arms);
+  stmts(at) = walked;
+  _with_call_args(loop_body, stmts)
+});
+/// Whether `e` is a check `_place_loop_checks` wrote.
+is_loop_check :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(ast_expr_is_fn_call_of(e, BF_YO_LOOP_CHECK, Option(usize).Some(usize(1))));
+/// The condition of a loop as it is written: `c` where `cond_` is
+/// `{ checks; c }`.
+loop_condition_as_written :: (fn(cond_ : &AstExpr, ensures(!is_loop_check(&r) || is_loop_check(cond_))) -> (r : AstExpr))({
+  if(ast_expr_is_fn_call_of(cond_, BK_BEGIN, Option(usize).None) && match(_bs_args(cond_).get(usize(0)), .Some(first) => is_loop_check(first), .None => false), {
+    return(match(_bs_args(cond_).last().cloned(), .Some(c) => c, .None => Rc.clone(cond_.*)));
+  });
+  Rc.clone(cond_.*)
+});
+/// `stmts` without the checks of a loop's invariants.
+statements_as_written :: (fn(stmts : &ArrayList(AstExpr), ensures(r.len() <= stmts.len())) -> (r : ArrayList(AstExpr)))({
+  mut(out) := ArrayList(AstExpr).new();
+  for(stmts, s => if(!is_loop_check(s), out.push(Rc.clone(s.*))));
+  out
+});
+/// `head(args...)`, a call the compiler writes, at the position of `at`.
+synthesized_call :: _fd_call;
+export(synthesized_call, an_invariant_reads_old, mentions_old, is_loop_check, loop_condition_as_written, statements_as_written);
 /// Desugar one root expression (a module statement, a derive's or a macro's
 /// expansion): the root is a statement, so a root `y := &place` is a local
 /// borrow as a block's statement is; everything below goes through
@@ -3771,7 +4096,8 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
         );
         di = (di + usize(1));
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&func_box.*), Rc.new(new_args), is_infix.*, Rc.clone(tok.*)))
+      walked := Rc.new(AstExprNode.FnCall(id.*, recur(&func_box.*), Rc.new(new_args), is_infix.*, Rc.clone(tok.*)));
+      if(_has_invariant_in_head(e), _place_loop_checks(&walked), walked)
     }
   )
 );

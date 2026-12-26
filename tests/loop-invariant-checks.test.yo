@@ -1,0 +1,295 @@
+//! A loop's `invariant(...)` that can run is checked at the head of the loop:
+//! on entry, and after every turn that comes back to the head
+//! (VERDICTS-123 ruling 7). Each test writes the order of the run as digits:
+//! 1 the check, 2 the condition, 3 the body, 4 the step, 5 after the loop.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ sleep } :: import("std/sys/timer");
+(mut(g_order) : u64) = u64(0);
+/// Write `digit` down, and answer `true`: the invariant and the condition call it.
+at :: (fn(digit : u64) -> bool)({
+  g_order = ((g_order * u64(10)) + digit);
+  true
+});
+start :: (fn() -> unit)({
+  g_order = u64(0);
+});
+order :: (fn() -> u64)(g_order);
+test("a while without a step is checked before each test", {
+  start();
+  mut(i) := i32(0);
+  while(at(u64(2)) && (i < i32(2)), invariant(at(u64(1)) && (i <= i32(2))), {
+    _b := at(u64(3));
+    i = (i + i32(1));
+  });
+  _a := at(u64(5));
+  assert(order() == u64(123123125), "check, test, body, twice, then a last check and test");
+});
+test("the step has run when the invariant is checked again", {
+  start();
+  mut(i) := i32(0);
+  while(
+    at(u64(2)) && (i < i32(2)),
+    {
+      _s := at(u64(4));
+      i = (i + i32(1));
+    },
+    invariant(at(u64(1))),
+    {
+      _b := at(u64(3));
+    }
+  );
+  assert(order() == u64(1234123412), "check, test, body, step");
+});
+test("a continue goes through the step to the check", {
+  start();
+  mut(i) := i32(0);
+  while(
+    i < i32(2),
+    {
+      _s := at(u64(4));
+      i = (i + i32(1));
+    },
+    invariant(at(u64(1))),
+    {
+      if(i == i32(0), {
+        continue;
+      });
+      _b := at(u64(3));
+    }
+  );
+  assert(order() == u64(141341), "the first turn skips the rest of the body, not the step or the check");
+});
+test("a break does not owe the invariant", {
+  start();
+  mut(i) := i32(0);
+  while(i < i32(5), invariant(at(u64(1)) && (i != i32(1))), {
+    _b := at(u64(3));
+    i = i32(1);
+    break;
+  });
+  assert(order() == u64(13), "no check after the break, which leaves the invariant false");
+});
+_leaves_by_return :: (fn() -> i32)({
+  mut(i) := i32(0);
+  while(true, invariant(at(u64(1)) && (i != i32(1))), {
+    _b := at(u64(3));
+    i = i32(1);
+    return(i);
+  });
+  i
+});
+_leaves_by_try :: (fn(r : Result(i32, i32)) -> Result(i32, i32))({
+  mut(i) := i32(0);
+  while(i < i32(3), invariant(at(u64(1)) && (i != i32(7))), {
+    i = i32(7);
+    got := try(r);
+    i = (got + i32(3));
+  });
+  .Ok(i)
+});
+test("a return and a try that leaves do not owe the invariant", {
+  start();
+  assert(_leaves_by_return() == i32(1), "the value returned");
+  assert(order() == u64(13), "one check, on entry");
+  start();
+  assert(_leaves_by_try(.Err(i32(9))).is_err(), "try leaves with the error");
+  assert(order() == u64(1), "one check, on entry");
+  start();
+  assert(_leaves_by_try(.Ok(i32(1))).unwrap() == i32(4), "try goes on");
+  assert(order() == u64(11), "the turn that goes on is checked at its end");
+});
+test("while(true) is checked before each turn", {
+  start();
+  mut(i) := i32(0);
+  while(
+    true,
+    {
+      _s := at(u64(4));
+      i = (i + i32(1));
+    },
+    invariant(at(u64(1))),
+    {
+      if(i == i32(2), {
+        break;
+      });
+      _b := at(u64(3));
+    }
+  );
+  assert(order() == u64(1341341), "check, body, step");
+});
+test("a loop that takes no turn is checked once", {
+  start();
+  while(false, invariant(at(u64(1))), {
+    _b := at(u64(3));
+  });
+  for(i32(3) .. i32(3), invariant(at(u64(1))), _x => {
+    _b := at(u64(3));
+  });
+  assert(order() == u64(11), "each loop's entry");
+});
+test("a for is checked before each element is taken and at the end", {
+  start();
+  mut(sum) := i32(0);
+  for(i32(0) .. i32(2), invariant(at(u64(1)) && (sum <= i32(1))), x => {
+    _b := at(u64(3));
+    sum = (sum + x);
+  });
+  assert(order() == u64(13131), "entry, after each turn");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(4));
+  xs.push(i32(5));
+  start();
+  mut(n) := usize(0);
+  for(&xs, invariant(at(u64(1)) && (n <= xs.len())), _x => {
+    n = (n + usize(1));
+    if(n == usize(1), {
+      continue;
+    });
+    _b := at(u64(3));
+  });
+  assert(order() == u64(1131), "a continue is checked too");
+});
+test("a for clause that names the element is checked at the start of its turn", {
+  start();
+  mut(sum) := i32(0);
+  for(i32(1) .. i32(3), invariant(at(u64(1)) && (x > i32(0))), x => {
+    _b := at(u64(3));
+    sum = (sum + x);
+  });
+  assert(sum == i32(3), "both elements");
+  assert(order() == u64(1313), "one check a turn: at the end there is no element");
+});
+_grow :: (fn(dst : &mut ArrayList(i32), n : usize) -> unit)({
+  mut(j) := usize(0);
+  while(j < n, j = (j + usize(1)), invariant(dst.len() == (old(dst.len()) + j)), {
+    dst.push(i32(0));
+  });
+});
+_apply :: (fn(f : Impl(Fn(n : i32) -> i32)) -> i32)(f(i32(1)));
+test("old in an invariant is the value at the function's entry", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  _grow(&mut xs, usize(3));
+  assert(xs.len() == usize(4), "three more");
+  assert(
+    _apply((n : i32) => {
+      mut(k) := n;
+      while(k < i32(3), invariant(k >= old(n)), {
+        k = (k + i32(1));
+      });
+      k
+    }) == i32(3),
+    "a closure has an entry of its own"
+  );
+});
+test("a clause moves nothing and gives back what it borrows", {
+  mut(names) := ArrayList(String).new();
+  names.push(String.from("a"));
+  mut(i) := i32(0);
+  while(i < i32(3), invariant(names.len() == usize(i + i32(1))), invariant(String.from("a") == names(usize(0))), {
+    last := &mut names;
+    last.push(String.from("b"));
+    i = (i + i32(1));
+  });
+  assert(names.len() == usize(4), "the list grew under its invariant");
+});
+sum_even :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, i = (i + i32(2)), invariant(at(u64(1)) && (i >= i32(0))), {
+      yield(i);
+    });
+  })
+);
+running :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(x) := first;
+    while(x >= i64(0), invariant(at(u64(1)) && (sum >= i64(0))), {
+      sum = (sum + x);
+      x = yield(sum);
+    });
+    sum
+  })
+);
+test("a loop of a generator or a coroutine is checked as it runs", {
+  start();
+  mut(g) := sum_even(i32(3));
+  assert(order() == u64(0), "nothing runs before the first step");
+  assert(g.next().unwrap() == i32(0), "first");
+  assert(order() == u64(1), "entry");
+  assert(g.next().unwrap() == i32(2), "second");
+  assert(order() == u64(11), "after the first turn");
+  assert(g.next().is_none(), "the end");
+  assert(order() == u64(111), "the last check");
+  start();
+  mut(c) := running();
+  match(c.resume(i64(5)), .Yielded(v) => assert(v == i64(5), "five"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(i64(6)), .Yielded(v) => assert(v == i64(11), "eleven"), .Complete(_) => assert(false, "not done"));
+  match(c.resume(i64(-1)), .Yielded(_) => assert(false, "done"), .Complete(v) => assert(v == i64(11), "the sum"));
+  assert(order() == u64(111), "entry and after each of the two turns");
+});
+test("a loop that awaits is checked as it runs", {
+  start();
+  total := io.async((io : Io) => {
+    mut(i) := i32(0);
+    mut(sum) := i32(0);
+    while(i < i32(3), i = (i + i32(1)), invariant(at(u64(1)) && (sum >= i)), {
+      io.await(sleep(u64(1), io));
+      _b := at(u64(3));
+      sum = (sum + i32(2));
+    });
+    sum
+  });
+  assert(io.await(total) == i32(6), "three turns");
+  assert(order() == u64(1313131), "check, turn");
+});
+test("a compile-time loop's invariant is checked in the code written out", {
+  start();
+  mut(k) :: i32(0);
+  while(comptime(k < i32(2)), k = (k + i32(1)), invariant(at(u64(1)) && (k <= i32(2))), {
+    _b := at(u64(3));
+  });
+  assert(order() == u64(13131), "entry and after each turn's step");
+});
+count_to :: (fn(comptime(n) : i32) -> comptime(i32))({
+  mut(i) :: i32(0);
+  while(comptime(i < n), i = (i + i32(1)), invariant(i <= n), {});
+  i
+});
+test("a compile-time function's loop is checked while it is compiled", {
+  comptime_assert(count_to(i32(3)) == i32(3), "three turns");
+});
+// issues/fixed/2026-12-26-a-quantified-loop-clause-loses-the-drops-of-the-scope-around-the-loop.md
+test("a quantified clause leaves the scope around its loop as it was", {
+  mut(xs) := ArrayList(usize).new();
+  xs.push(usize(1));
+  mut(i) := usize(0);
+  while(i < usize(2), i = (i + usize(1)), invariant(forall(q : usize, q >= usize(0))), {});
+  mut(ys) := ArrayList(usize).new();
+  ys.push(usize(2));
+  mut(sum) := usize(0);
+  for(usize(0) .. usize(3), invariant(ys.len() == usize(1)), invariant(forall(k : usize, k >= usize(0))), k => {
+    sum = (sum + k);
+  });
+  assert((xs.len() + ys.len() + i + sum) == usize(7), "both lists live until the test ends");
+});
+test("a running invariant reads what it names: a place under a live `&mut` is refused (E0911)", {
+  comptime_expect_error({
+    mut(x) := i32(0);
+    r := &mut x;
+    mut(i) := i32(0);
+    while(i < i32(3), invariant(x == i32(0)), {
+      i = (i + i32(1));
+    });
+    r.* = i32(1);
+  }, "`r` borrows `x` with `&mut` and is still live");
+  comptime_expect_error({
+    mut(x) := i32(0);
+    r := &mut x;
+    for(i32(0) .. i32(3), invariant(x == i32(0)), _k => {});
+    r.* = i32(1);
+  }, "`r` borrows `x` with `&mut` and is still live");
+});
