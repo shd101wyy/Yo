@@ -46,7 +46,8 @@ Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: a
   `src/evaluator/values/impl-header.yo`). No unifier: no type is in both. A value argument that is still open
   agrees with every value, so it may refuse and never lets a pair pass.
 - **Bounds.** A pair that unifies is refused unless a `where` clause of one of them fails on the common instance.
-  It fails only when no registered impl can meet it for any instance. That answer can change as more modules load, so
+  It fails only when no registered impl can meet it for any instance. A trait without members is no exception: only
+  the markers derived from a type's structure (`Send`, `Sync`, `Runtime`, `Comptime`, …) hold without an impl. That answer can change as more modules load, so
   the claim is recorded (`_ExcludedOverlap`). When the walk of a module ends, each pair that an impl of the module may
   have joined is asked again (`judge_overlaps_to_ask`); the E0612 then stands at that impl and names the two. A bound is
   asked after the pending negative impls of the type are registered. The verdict on a program therefore depends on

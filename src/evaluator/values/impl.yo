@@ -3148,6 +3148,14 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
 _resolved_trait_is :: (fn(trait_ty : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
   match(get_trait_type_from_env(env, String.from(name)), .Some(named) => (get_trait_key(trait_ty) == get_trait_key(&named)), .None => false)
 );
+/// Whether the compiler derives `trait_ty` from a type's structure, so that a
+/// type implements it with no impl written.
+_is_derived_marker :: (fn(trait_ty : &TypeValue, env : &Environment, ensures(!r || match(trait_ty, Rc(.TraitT(..)) => true, _ => false))) -> (r : bool))(
+  _is_marker_trait(trait_ty) && (
+    _resolved_trait_is(trait_ty, "Send", env) || _resolved_trait_is(trait_ty, "Sync", env) || _resolved_trait_is(trait_ty, "Runtime", env) || _resolved_trait_is(trait_ty, "Comptime", env) ||
+      _resolved_trait_is(trait_ty, "Acyclic", env) || _resolved_trait_is(trait_ty, "Sized", env) || _resolved_trait_is(trait_ty, "Escapable", env)
+  )
+);
 /// The marker traits no impl claims freely, checked on the RESOLVED trait of
 /// every positive trait field, concrete or generic: `Sized` and `Escapable`
 /// are derived from a type's structure and never implemented by hand
@@ -3571,8 +3579,9 @@ _claim_absent :: (fn(subject : &TypeValue, trait_ty : &TypeValue, renamed : &Sub
   values := lookup_trait_value_args(&type_id_or_empty(trait_ty));
   claim := _AbsentImpl(base : base.clone(), subject : Rc.clone(subject.*), args : args.clone(), values : values.clone(), any : false);
   // The impls of a declared type are written ones; what implements a builtin
-  // type or a marker, the trait check answers, for a type without variables.
-  if(nominal_root_identity(subject).is_none() || _is_marker_trait(trait_ty), {
+  // type, or a marker that is derived from a type's structure, the trait check
+  // answers, for a type without variables.
+  if(nominal_root_identity(subject).is_none() || _is_derived_marker(trait_ty, env), {
     if(type_mentions_some_type(subject) || args.iter().any(a => type_mentions_some_type(a)), {
       return(out);
     });
