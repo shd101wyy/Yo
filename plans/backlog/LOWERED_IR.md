@@ -243,6 +243,12 @@ Per body. Every id is a dense index of its body, as B1 has it.
 | `complete` | no `opaque` rvalue (§5.3) is left |
 | `signature` | the parameter locals in order, the result local, the capture record's local when the body is a literal's, the named origins and what is `known` between them. What a local is to its body (a parameter, the result, the capture record, a global, or a local whose storage the body owns) is read from here, also after the frames pass has made the local a `frame` one. Further the written clauses (`clauses`: kind, index among its owner's clauses, token, whether it runs, the loop's region for a loop's clause) and `assumed` (PROOF_KERNEL §11.4, Y4). Two kinds are not clauses the program wrote as such and are rows for one reason, that a body uses them without checking them: `refinement`, the promise of a refined parameter (`about` names the parameter's local), and `lemma`, the fact of a lemma the body cites with `ghost(lem(…))`. With a `requires` that cannot run they are all a body assumes, so a reader answers "refuted" only for a body in which it used every such row (ruling of 2026-12-25). Rows that are missing say nothing: `clauses_recorded` is set by the builder once every clause, refined parameter and cited lemma of the body has its row, and the dump prints `clauses not recorded` for a body that does not say so (a body with a loop unrolled at compile time that wrote an `invariant`) |
 | `loops` | one row for a `loop` region whose loop is named: the region, the loop's node and token (Y5). Its `invariant` and `decreases` clauses are the signature's clauses whose region it is |
+| `headers`, `c_objects`, `externs_named` | **an extern is named as one in the body** (asked by the LLVM reader, 2026-12-25, A1). A callee's `FnRef` has a `linkage`: `yo` (a body of the program), `c symbol` (`extern("c", …)`: the linker's name), `c header` (`c_include`: the spelling and the headers that declare it, a range of `headers`; it may be a macro, an inline function or an enumerator, so it is no linker symbol) or `runtime` (`extern("Yo", …)`). A C object the body names (`errno`, `stdout`, `EAGAIN`, `SIZE_MAX`) is a `global` local with a row in `c_objects` that gives its linkage; to the loans pass it stays a global. `externs_named` is the builder's word that every extern callee has its linkage and every C object its row: until it is set, a `yo` linkage and a global with no row say nothing. No reader looks a name up in the evaluator's registries to learn any of this |
+| `slot_literals` | **a literal that is judged by its slot is named in the body** (asked by the loans pass, 2026-12-25, O3-tv). The locals that hold the record of a closure literal which stands where a parameter of the callee wants a function value: the pass judges such a literal by the slot as the callee's definition writes it (LOAN_FACTS_PASS §4.6), and a record with no row by the literal's own body, as before. The lowering of the call says it (`BodyBuilder.judge_by_slot`), since only it sees that the argument is a literal; the dump prints `slot literal _N`. No other reader uses the table |
+| `data`, `data_items`, `Static.value` | **what a static holds is data in the body** (asked by the LLVM reader, 2026-12-25). A static's `text` is what the dump prints in the operand and no reader's input. Its `value` is a row of `data`, a value known before the program runs, with its type: `scalar` (an integer, a float, a boolean or a raw pointer's bits, the text read in the type as a constant's is), `bytes` (a `str`'s bytes as they are in memory), parts (a struct, a tuple, an array, a variant or a union's field, built as the `aggregate` of that kind builds it, from earlier rows), `fn` (a function's address), `address` (the address of a static of the body, or of a part of it by a path; a wide one carries the object's length: bytes of a `bytes`, elements of an array) and `zeroed`. The value's type is the pointee of the static's type. The lowering fills them when the walk is done (`yir-build/static-data.yo`), from the value the evaluator has at the place that entered the static. A value with no row leaves the static without one: the run's report counts it (`static without data: …`), and a reader that must write the object does not print that body. A constant that holds the address of another one is the fault `static-value`, since the value does not say which. The dump prints `data dN  <type>  <what>` and `static <id>  dN` |
+| `Static.id` | **one id is one object, and a body has one row for it** (ruled 2026-12-26; families-19 gave `&P.b.n` an id of its own, so two ids named one object). A row is always a whole constant. A part of one is the whole's row and a path into it. In a statement the path is a place's: `t = use(static P)`, then `ref(&, t.*.b.n)`, or `addr_of(t.*.b.n)` for a raw pointer; an element is `index(i)` with `i = use(const 1)`, and no check, since the evaluator had the index. The loans pass reads it as any place through a `&(T, static)`: the part is `static` too, and no loan is of the frame. In data it is the path of `address`: at each step the index of a field or of an element (`address P.1.0` in the dump). The id is `constant_object_key` (`src/constant-object.yo`), which the C backend shares: imports and re-exports have the exporter's, an instance and an unrolled turn have their own. An object has one type: a constant with no type of its own (a number, or an array of numbers), which each slot gives one, is one object for each type it is lent at, and its id ends in that type. The shared function makes the whole id, the type in it; no backend spells one by hand, since under `YO_EMIT_VIA=auto` the tree emitter and the printer write one C file. V1 refuses a second row with one id, and V4 a path that leads to no part or to one of another type. No rule can see a part that was given a new id: the lowering must not make one |
+| `Const.value`, `consts_valued` | **a constant that is no scalar is data in the body** (asked by the LLVM printer, 2026-12-25). A constant's `value` is a row of `data` of the constant's own type: a struct, a tuple, an array, an enum (one without fields too), a string. A scalar has none, its `text` is its value; a `()` has none, and an asm template has none (its `asms` row has it in pieces). `consts_valued` is false until the lowering has given every such constant its row (V1 then refuses one without) |
+| `OriginKind.Item` | **what a body's `yield`s hand out has a named origin of its own kind** (asked for the suspend lane, 2026-12-25): one for the item type of the body, live for the rest of the body as a result's is. A `coro`'s final value has a `result` (LOAN_FACTS_PASS §5.4) |
 | `locals`, `places`, `stmts`, `regions` | the tables below |
 | `rejections` | what the checker rejected in this body under the knob. A body with one is never emitted |
 
@@ -263,6 +269,15 @@ as arms of its `main`, an ordinary function.
   source name if it has one, its declaration token, and the region that owns its storage. Kinds: `param`, `named`,
   `temp`, `hidden`, `old`, `captures`, `result`, `global`, `global-mut` (as `LOAN_FACTS_PASS` §3), and `frame`
   from L6.
+- **A name the program did not write is no name of the body.** A variable the parser or the evaluator minted
+  (`__yo_tpl_<n>`, `__yo_try_s_<n>`, `__yo_contract_ret_<n>`, `__yo_contract_old_<n>`, `__yo_discard_<n>`, …) is a
+  `hidden` local with no name, entered in one place, `Lower.declare`; an `old` local keeps its kind and has no name
+  either. Minted means: the name is in the `__yo_` namespace and the lexer did not make its token
+  (`TokenData.written` is false), the fact E0407 is judged by. The prefix alone would be the same test in a user
+  module, where no binder of any form may be spelled `__yo_` (`tests/reserved-yo-namespace.test.yo`), and it is not
+  the same in std, which may bind one. A counter in a name would make two dumps of one program differ, and a minted
+  local with a name would be read as a written position by the bound rows of the loan facts; without one it is an
+  inferred position.
 - **A place** is a local and a path. Steps: `field(i)`, `payload(variant, i)`, `index(local)`, `deref-ref(&)`,
   `deref-ref(&mut)`, `deref-own(Box|Rc|Arc)`, `deref-raw`. `index` names the local that holds the index, which the
   loans pass ignores and an emitter needs. A user `Deref` or `Index` impl is a call, not a step. Places are
@@ -281,6 +296,10 @@ rvalue     use(operand)
            aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
            call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
                                              closure(Fn|FnMut|FnOnce, operand) | runtime(f)
+                                             indirect and closure carry the callee's type twice: as it is
+                                             here, and as the DEFINITION writes it when the callee is a
+                                             parameter of a generic body (`f : (fn(x : &T) -> T)` says the
+                                             result is `T`; at `T := H` the type here says `H` twice)
            discriminant(place)               the variant's index in declaration order, a usize
            len(place)
            prim(op, type, operands)          total operators only; a trapping one is a check, then a prim
@@ -294,7 +313,7 @@ statement  assign(place?, rvalue)            with no place: evaluated for its ef
            storage_dead(local)               not for a parameter, the result, the capture record or a global
            check(kind, operand, clause)      kind: requires | ensures | invariant | assert | bounds | overflow |
                                              div-zero | shift | narrow; false ends the process
-           suspend(kind, state?, value?, place?)
+           suspend(await(io) | yield, state?, value?, place?)
                                              kind: await | yield. value: the future, moved, or the item.
                                              place: the await's result, or the next resume's argument.
                                              The state number is the frames pass's
@@ -312,10 +331,31 @@ builtins), and a `panic` is that call followed by `diverge`; `fn(id)` names a ta
 id and signature, the type arguments, the instantiated signature and the instance; `discriminant` is the index
 and `branch` may be n-way (its operand is then a temporary that a `discriminant` assigned, with one target a
 variant, which the validator checks); `suspend` carries the value it hands over and the place that takes what
-comes back, so that an emitter and the loans pass read one statement and no pair; a table gives, for a local
+comes back, and an `await` the `io` it runs under, read before the value, so that an emitter and the loans pass read
+one statement and no pair; a table gives, for a local
 and a position of its type, the named origin or the bound that position has, so that no reader redoes the
 elision of a signature or resolves an origin by its name; `assign` may have no destination; `asm` is a statement; `array-fill` is an aggregate
 of N elements from one operand.
+
+**An operator means one thing, and it is written at the operator** (asked by the LLVM reader, 2026-12-25, A4): the
+comments of `PrimOp` and `CastKind` in `src/yir/body.yo` state each meaning, and no reader takes one from its target
+language except for `Foreign` and for the size and alignment of an extern type. Three of them were decided where the
+C path had another answer. A floating-point operator rounds once and two are never fused. A float cast to an integer
+is taken from the value it has, also when that is a C `long double`. Pointer arithmetic counts in elements of the
+pointee's size (ruling of 2026-12-25): over a pointee of size 0 (`*unit`, which generic code reaches, since
+`HashSet(T)` is `HashMap(T, unit)`) `PtrAdd` and `PtrSub` leave the address as it is and still evaluate the count,
+and `PtrDiff`, which has no answer there, stands behind a `check` of kind `div-zero` that fails with "pointer
+difference over a zero-sized type", never a silent 0; over a pointee with no size at all (`*void`, an opaque extern
+type) the three are refused by the evaluator and are in no body.
+
+**An `asm` statement is whole in the body** (asked by the LLVM reader, 2026-12-25, A2). Beside the values it reads and
+the places it writes, the row of `asms` that names its template has: the operands in written order, each with its
+direction (`in`, `out`, `lateout`, `inout`, `inlateout`, `const`, `sym`), its name, where it lives (a register class
+by the program's name, a register, a raw constraint, or nowhere for a `const` and a `sym`) and which value and which
+place of the statement are its; the template as pieces (literal text, or an operand with the modifier the program
+wrote), parsed once by `asm_pieces`; the clobbers (a name, or a calling convention's set); the options. What a class,
+a register or a convention's set is on the target is a reader's table. No reader goes back to the `asm` node, so the
+tree can be freed once the body is lowered (§8.5).
 
 - **Evaluation order is the statement order.** An operand is a place read, a constant or, until L3, an `opaque`
   value of other operands. Whatever calls, can trap, owns a value with drop glue or carries an origin is a statement
@@ -496,10 +536,10 @@ fails is not emitted.
 
 | Rule | Invariant | From |
 | --- | --- | --- |
-| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement. A loop row names a `loop` region, one row a region; a clause is the signature's or a named loop's, its index is its place among its owner's clauses, and a `decreases`, a `refinement` and a `lemma` do not run; a `refinement` is the function's and is about a parameter local, a `lemma` is the function's, and no other kind is about a local | L1 |
+| V1 | Every id is in range. Regions are nested or disjoint, each child inside its parent, and the `body` region covers every statement. A loop row names a `loop` region, one row a region; a clause is the signature's or a named loop's, its index is its place among its owner's clauses, and a `decreases`, a `refinement` and a `lemma` do not run; a `refinement` is the function's and is about a parameter local, a `lemma` is the function's, and no other kind is about a local. A linkage fits the header table, and a header's name has one header at least; a callee that is an extern by its linkage names no instance and has an extern's signature; once the body says its externs are named, a callee with an extern's signature has a linkage that says so; a C object's row names a `global` local, once, and its linkage is not the program's. An `asm` statement has a row, and a row names the template of one `asm` statement, one row a statement; each value and each place of the statement is one operand's, in order; an operand has what its direction has (a value, a place, a register); a `const` operand's value is a constant and a `sym`'s a function; a placeholder names an operand of the block; the row's `noreturn` is the statement's. A slot literal's row names a local of the body, once, and some statement fills the whole of that local with a `captures` record. The parts of a known value are earlier rows, the function and the static it names are the body's, and what a static holds is a row | L1 |
 | V2 | Every `branch` and `jump` target is one of the three kinds of §5.4. Every path ends in `return` or `diverge` | L1 |
 | V3 | Each step of a path fits the type it is applied to: `field(i)` exists, `payload` names a variant of an enum, `deref-ref(&mut)` goes through a `&mut`, `deref-own` through that handle, `index` over an array or slice with an integer local. B1's place-type check is this rule, compared with the node's `ExprInfo.ty` while the tree exists | L1 |
-| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject; a refinement is what it refines, also behind a reference); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type, and a closure call's slot as the definition writes it (`def_sig`) has the parameters of the instantiated one; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`, and the clause it names is one of its kind that runs; a `drop` place has drop glue | L1 |
+| V4 | Each statement is typed: the rvalue's type is the place's (origins aside: they are the pass's subject; a refinement is what it refines, also behind a reference); `ref(m, p)` is a reference of mode `m` to `p`'s type; an aggregate has one operand per field, each of its type; a call's operands have the instantiated parameter types and its result the result type, and a closure call's slot as the definition writes it (`def_sig`) has the parameters of the instantiated one, and so has the type of an indirect call's target as the definition writes it; a `branch` operand is a `bool` or a discriminant; a `check` operand is a `bool`, and the clause it names is one of its kind that runs; a `drop` place has drop glue | L1 |
 | V5 | Every statement has a token, and a synthesized one its reason | L1 |
 | V6 | A local is accessed only between its first assignment (a parameter: the entry) and its `storage_dead`. On every path that leaves the region owning it there is exactly one `storage_dead`, unless the path ends in `diverge`. A parameter, the result, the capture record and a global are initialized on entry (the result: assigned before `return`) and have no `storage_dead` (as built, 2026-12-23) | L1 |
 | V7 | A place is read, moved, lent or dropped only where it is initialized on every path. After a `move` it is not used until it is assigned whole. `copy` only at a `Copy` type, and never where the statement's form takes the operand whatever its type: the receiver of `closure(FnOnce, …)` (decision 37), the value `runtime(future-start)` starts, the future `suspend(await)` polls. While the tree exists, each `move` or `copy` equals the evaluator's decision (`consumed_at_token`): B1's check | L1 |
@@ -507,7 +547,7 @@ fails is not emitted.
 | V9 | A two-phase `ref` names a `call` that takes its temporary as an operand, and only operand evaluation lies between them, or the end of the temporary's storage on a path that leaves before the call | L1 |
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
-| V12 | In a complete body every `call` names an instance that exists or an `extern`, and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
+| V12 | In a complete body every `call` names an instance that exists or an `extern` (by its linkage; by its signature's mark while the body has not named its externs), and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
 
 - **Each rule has a refused body.** `tests/internal/yir-validator.test.yo` builds, for each rule, a body that
   breaks it and nothing else, and the validator must refuse it under that rule's name. A rule with no refused body
@@ -928,7 +968,7 @@ the one file §4.3 named, so that each family of forms has an owner.
 | `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `yir-build/builtins.yo` |
 | `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `yir-build/lowered.yo` |
 | `roots` | module-level initializers, statics, test bodies and the harness's `main` | `yir-build/roots.yo` |
-| `suspend` | `await` and `yield` as `suspend` statements. No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `yir-build/suspend.yo` |
+| `suspend` | `io.await` in an `io.async` body and `yield` as `suspend` statements; the argument of a resume. An await that blocks (`io.await` in any other body, a join handle's await) is a call of the run time's function and no `suspend` (V10). No frame. (An assignment has one order everywhere since `LOAN_FACTS_PASS.md` §4.1 was corrected, so a state machine has no save order of its own) | `yir-build/suspend.yo` |
 | `derive`, `solve` | the pass's tables from a finished body; the solver, a port of `tests/origins/model.yo` to §5 of `LOAN_FACTS_PASS.md` | `src/evaluator/loans/derive.yo`, `solve.yo` |
 | `ledger` | the knob's lines, `report.yo`, `DISAGREEMENTS.tsv` and `DROPS.tsv` with their compare scripts, B2's corpus gate and its ablation run, the CI jobs | `src/evaluator/loans/report.yo`, `tests/origins/facts/`, `scripts/yir-*.sh`, the jobs in `.github/workflows/` |
 | `mirror` | `scripts/yir-gate.sh`, `tests/yir/known-failing.tsv`, and the twin of every fix that lands in the tree emitter or the drop elaboration (§14.7) | those two files |

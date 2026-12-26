@@ -53,6 +53,12 @@ derive(Flow, Copy, Clone, Eq(Flow));
 /// is where a diagnostic about it stands (§5.1, "Classes").
 Equality :: struct(a : VarId, b : VarId, stmt : StmtId);
 derive(Equality, Copy, Clone, Eq(Equality));
+/// A place lent for one call (§5.4, N5): at statement `stmt` the variable
+/// `var`, which that statement made, holds a place that ends when the call
+/// returns. It is what a slot `Fn(x : &T) -> T` promises whatever fills it of
+/// `x`: a reference of its own, good for that call alone.
+Lent :: struct(stmt : StmtId, var : VarId);
+derive(Lent, Copy, Clone, Eq(Lent));
 /// Why a body's rows cannot be read: the builder and `positions(T)` disagree.
 /// The body is then not judged, which is an error and never an acceptance.
 FactsError :: enum(
@@ -64,8 +70,8 @@ FactsError :: enum(
   NoSuchOrigin(local : LocalId, position : u32, origin : OriginId)
 );
 derive(FactsError, Copy, Clone, Eq(FactsError));
-/// One body's facts. `loans`, `flows` and `equalities` are each in the order of
-/// their statements. `named` has the variable of each named origin.
+/// One body's facts. `loans`, `flows`, `equalities` and `lents` are each in the
+/// order of their statements. `named` has the variable of each named origin.
 /// `first_position` has, for each local, where its positions start in
 /// `position_vars`, and at the end their number. `union_steps` has the index in
 /// `Body.steps` of each `field` step that is applied to a union, ascending: any
@@ -78,6 +84,7 @@ Facts :: struct(
   loans : ArrayList(Loan),
   flows : ArrayList(Flow),
   equalities : ArrayList(Equality),
+  lents : ArrayList(Lent),
   union_steps : ArrayList(u32)
 );
 derive(Facts, Clone);
@@ -103,6 +110,7 @@ impl(
       loans : ArrayList(Loan).new(),
       flows : ArrayList(Flow).new(),
       equalities : ArrayList(Equality).new(),
+      lents : ArrayList(Lent).new(),
       union_steps : ArrayList(u32).new()
     );
     f.first_position.push(u32(0));
@@ -115,6 +123,7 @@ impl(
         .Declared => f._new_var(VarOwner.Named(u32(o)), .None),
         .Param => f._new_var(VarOwner.Named(u32(o)), .None),
         .Result => f._new_var(VarOwner.Named(u32(o)), .None),
+        .Item => f._new_var(VarOwner.Named(u32(o)), .None),
         .Capture => f._new_var(VarOwner.Named(u32(o)), .None),
         .PerCall => f._new_var(VarOwner.Named(u32(o)), .None),
         .PerResume => f._new_var(VarOwner.Named(u32(o)), .None)
@@ -229,6 +238,18 @@ impl(
       (from == STATIC_VAR) => (),
       true => self.flows.push(Flow(sub : from, sup : into, stmt : stmt))
     )
+  ),
+  /// `var`, a variable `stmt` made, holds a place lent for that call alone.
+  lend : (
+    fn(
+      self : &mut Self,
+      stmt : StmtId,
+      var : VarId,
+      requires((usize(var) < self.vars.len()) && (self.lents.is_empty() || (self.lents(self.lents.len() - usize(1)).stmt <= stmt))),
+      ensures(self.lents.len() == (old(self.lents.len()) + usize(1)))
+    ) -> unit
+  )(
+    self.lents.push(Lent(stmt : stmt, var : var))
   )
 );
 // ---------------------------------------------------------------------------
@@ -279,7 +300,7 @@ var_text :: (fn(body : &Body, facts : &Facts, v : VarId, requires(usize(v) < fac
   )
 );
 /// The facts as text, one a line, in the order of the tables: the loans, the
-/// flows, the equalities, the bounds.
+/// flows, the equalities, the lent places, the bounds.
 facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() || !text.is_empty())) -> (text : String))({
   mut(text) := String.new();
   (mut(i) : usize) = usize(0);
@@ -298,6 +319,11 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
   while(i < facts.equalities.len(), i = (i + usize(1)), {
     e := facts.equalities(i);
     text.push_str(`s${e.stmt} ${var_text(body, facts, e.a)} = ${var_text(body, facts, e.b)}\n`.as_str());
+  });
+  i = usize(0);
+  while(i < facts.lents.len(), i = (i + usize(1)), {
+    row := facts.lents(i);
+    text.push_str(`lent s${row.stmt} ${var_text(body, facts, row.var)}\n`.as_str());
   });
   i = usize(0);
   while(i < facts.vars.len(), i = (i + usize(1)), {
@@ -320,5 +346,5 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
   });
   text
 });
-export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, FactsError, Facts, STATIC_VAR);
+export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, Lent, FactsError, Facts, STATIC_VAR);
 export(known_inside, var_text, facts_text);

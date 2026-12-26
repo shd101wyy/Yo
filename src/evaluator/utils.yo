@@ -160,7 +160,7 @@
   with_primary_repair_at_token,
   coded_error_diagnostic_of_token
 } :: import("../error.yo");
-{ raise_flow_violation } :: import("../types/flowability.yo");
+{ raise_flow_violation, raise_unowned_violation } :: import("../types/flowability.yo");
 { suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER, E_SCOPED_TASK_NOT_JOINED, E_UNUSABLE_PARAM_DEFAULT, E_GENERIC_BOUND_MISSING, emit_deferred_error, deferred_error_count, truncate_deferred_errors } :: import("../diagnostics.yo");
 { AnyError } :: import("std/error");
 { note_temporary_node } :: import("../lowering-records.yo");
@@ -492,12 +492,13 @@ attach_temp_variable_to_expr :: (
               !existing_var.*.is_owning_the_rc_value() => false,
               true => _is_owning_rc
             );
-            // A reference binding to an unsized place read as the fat
-            // reference itself (a `&str` binding's value read, decision 49
-            // S2) types the read, not the binding: its value type stays the
-            // referent, or the slot would become a reference to a reference
-            // and codegen would read the pair through it as a pointer.
-            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty) && !type_is_sized(&t_slot_pointee(&effective_ty))), {
+            // A reference binding read as the reference itself (`return(x)` of
+            // a `&T` parameter, a `&str` binding's value read, decision 49 S2)
+            // types the read, not the binding: its value type stays the
+            // referent. A binding retyped to a reference to its own reference
+            // was read as `&&T` by what follows
+            // (issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md).
+            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty)), {
               variable_set_value_type(&existing_var, Rc.clone(effective_ty));
             });
             existing_var.*.set_value(value_cell_of(cond(preserved_rc => Option(EvalValue).None, true => var_value)));
@@ -4259,7 +4260,7 @@ note_second_class_binding :: (
     // `_ := f(&mut x, io)` binds no name: name the discard.
     if(is_discard_binding_name(&holder.*.*.name), {
       try(
-        raise_flow_violation(
+        raise_unowned_violation(
           with_code(
             format_error_message_with_help(
               tok,
@@ -4285,7 +4286,7 @@ note_second_class_binding :: (
       try(_static_origin_reject(&holder.*.*.name, ty, &capture_borrow_place_string(&b0), tok, ctx));
     });
     try(
-      raise_flow_violation(
+      raise_unowned_violation(
         with_code(
           format_error_message_with_help(
             tok,
@@ -4363,7 +4364,7 @@ note_second_class_binding :: (
     );
     if(outlives, {
       try(
-        raise_flow_violation(
+        raise_unowned_violation(
           with_code(
             format_error_message_with_help(
               tok,
@@ -4412,7 +4413,7 @@ reject_second_class_result_outliving :: (
               _find_var_by_id(env, rv.*.id()),
               .Some(root_at) => if(root_at.1 >= scope_frame, {
                 try(
-                  raise_flow_violation(
+                  raise_unowned_violation(
                     with_code(
                       format_error_message_with_help(
                         tok,
@@ -4444,7 +4445,7 @@ reject_second_class_result_outliving :: (
       _find_var_by_id(env, b.root_id),
       .Some(root_at) => if(root_at.1 >= scope_frame, {
         try(
-          raise_flow_violation(
+          raise_unowned_violation(
             with_code(
               format_error_message_with_help(
                 tok,

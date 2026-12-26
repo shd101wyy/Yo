@@ -8,7 +8,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, t_reference, t_reference_with_origin, t_origin_named, t_slice } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice, t_binder_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
@@ -100,6 +100,17 @@ _impl :: (fn(bound : &TypeValue) -> TypeValue)({
   mut(levels) := ArrayList(usize).new();
   levels.push(usize(0));
   Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+/// The type variable `name`, bounded by `bound`.
+_bounded :: (fn(name : &(str, static), bound : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(`${name}_id`, String.from(name), usize(1), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None))
+});
+/// `trait(take : (fn(self : &mut Self, arg : given) -> unit))`.
+_sink :: (fn(given : &TypeValue) -> TypeValue)({
+  take := _func("", "self arg", "", _two(&_mut_ty(&t_some_t(&String.from("Self"), usize(1))), given), &t_unit());
+  Rc.new(TypeValueNode.TraitT(String.from("Sink"), trait_t_body(ArrayList(String).new(), _strs("take"), _one(&take), ArrayList(TypeValue).new(), ArrayList(TypeValue).new()), String.from("sink_id"), Option(TypeValue).None, no_labels(), no_types()))
 });
 _closure_ty :: (fn() -> TypeValue)(_impl(&_fn_trait("Fn", "", _none(), &t_unit())));
 _dyn :: (fn() -> TypeValue)(t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))));
@@ -514,7 +525,7 @@ test("§4.6 a call: a result that names a parameter holds what it holds, an elid
   _call(&mut b, r, g, &_l2(x, y));
   _same(
     _facts_of(b),
-    "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 _2.0 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?3 -> _3.0\ns1 _1.0 -> s1?0\ns1 _1.1 -> s1?1\ns1 _2.0 -> s1?2\ns1 s1?0 -> s1?3\ns1 s1?1 -> s1?3\ns1 s1?2 -> s1?3\ns1 s1?3 -> _3.0\n",
+    "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?0 -> s0?3\ns0 s0?1 -> s0?3\ns0 s0?3 -> _3.0\ns1 _1.0 -> s1?0\ns1 _1.1 -> s1?1\ns1 s1?1 -> s1?0\ns1 _2.0 -> s1?2\ns1 s1?0 -> s1?3\ns1 s1?1 -> s1?3\ns1 s1?2 -> s1?3\ns1 s1?3 -> _3.0\n",
     "both"
   );
 });
@@ -528,7 +539,7 @@ test("§4.6 a call: an elided result also holds what a type variable's value hol
   r := _local(&mut b, &_ref_ty(&t_i32()));
   f := _direct(&mut b, &sig, _one(&arg));
   _call(&mut b, r, f, &_l1(x));
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "T's position too");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "T's position too");
 });
 test("§4.6 a call: below a result's `&mut` is what the parameter's place holds, both ways", {
   // `slot : (fn(p : &mut Option(&i32)) -> &mut Option(&i32))`: a store through
@@ -539,7 +550,7 @@ test("§4.6 a call: below a result's `&mut` is what the parameter's place holds,
   r := _local(&mut b, &slot);
   f := _direct(&mut b, &_func("", "p", "", _one(&slot), &slot), _none());
   _call(&mut b, r, f, &_l1(x));
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
   // A closure lends what it captured.
   lends := _fn_trait("Fn", "", _none(), &slot);
   mut(b2) := _new(&t_unit());
@@ -548,6 +559,97 @@ test("§4.6 a call: below a result's `&mut` is what the parameter's place holds,
   recv := _moved(&b2, c);
   _call(&mut b2, r2, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(lends), def_sig : lends), &_l0());
   _same(_facts_of(b2), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?0\ns0 s0?0 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = _2.1\n", "c()");
+});
+test("§4.6 a call: what a bound relates may be stored, in the variable that a `&mut` lends", {
+  // `feed : (fn(generic(T, U), s : &mut T, r : U, where(T <: Sink(U))) -> unit)`
+  // at `T := Option(&i32)`, `U := &i32`.
+  u := t_some_t(&String.from("U"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  call :=
+    (fn(t : &TypeValue, u : &TypeValue, held : &TypeValue, s_is_mut : bool) -> String)({
+      s_ty := (fn(is_mut : bool, of_ : &TypeValue) -> TypeValue)(if(is_mut, _mut_ty(of_), Rc.clone(of_)));
+      sig := _func("T U", "s r", "", _two(&s_ty(s_is_mut, t), u), &t_unit());
+      mut(b) := _new(&t_unit());
+      x := _local(&mut b, &s_ty(s_is_mut, held));
+      y := _local(&mut b, &_ref_ty(&t_i32()));
+      r := _local(&mut b, &t_unit());
+      f := _direct(&mut b, &sig, _two(held, &_ref_ty(&t_i32())));
+      _call(&mut b, r, f, &_l2(x, y));
+      _facts_of(b)
+    });
+  _same(call(&_bounded("T", &_sink(&u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: Sink(U)`");
+  _same(call(&_bounded("T", &_fn_trait("FnMut", "arg", _one(&u), &t_unit())), &u, &held, true), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 _1.1 = s0?1\n", "`T <: (FnMut(arg : U) -> unit)`");
+  // Nothing stored in a value given away is seen again; a function's result is
+  // not its argument.
+  _same(call(&_bounded("T", &_sink(&u)), &u, &held, false), "s0 _1.0 -> s0?0\ns0 _2.0 -> s0?1\n", "`s : T`");
+  _same(call(&_bounded("T", &_fn_trait("Fn", "", _none(), &u)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "`T <: (Fn() -> U)`");
+  _same(call(&t_some_t(&String.from("T"), usize(1)), &u, &held, true), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 _1.1 = s0?1\n", "no bound");
+});
+test("§4.6 a call: a function trait that bounds a variable is a call that the callee may make", {
+  // `apply : (fn(generic(F, R), g : &mut F, arg : R, where(F <: (FnMut(arg : R) -> unit))) -> unit)`
+  // with a closure whose parameter is a `&(i32, p)` of this body.
+  u := t_some_t(&String.from("U"), usize(1));
+  of_ := _bounded("T", &_fn_trait("FnMut", "arg", _one(&u), &t_unit()));
+  sig := _func("T U", "g arg", "", _two(&_mut_ty(&of_), &u), &t_unit());
+  closure := _impl(&_fn_trait("FnMut", "v", _one(&_ref_in(&t_i32(), "p")), &t_unit()));
+  mut(b) := _new(&t_unit());
+  _p := b.add_origin(String.from("p"), OriginKind.Declared);
+  g := _local(&mut b, &_mut_ty(&closure));
+  y := _local(&mut b, &_ref_ty(&t_i32()));
+  r := _local(&mut b, &t_unit());
+  f := _direct(&mut b, &sig, _two(&closure, &_ref_ty(&t_i32())));
+  _call(&mut b, r, f, &_l2(g, y));
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?2 -> s0?1\ns0 s0?2 -> 'p\ns0 _1.1 = s0?1\n", "apply(&mut g, y)");
+});
+/// `Impl(bound)` that `hidden` fills.
+_filled :: (fn(bound : &TypeValue, hidden : &TypeValue) -> TypeValue)({
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  Rc.new(TypeValueNode.SomeT(String.from("impl_id"), String.from("Impl"), usize(0), t_type(), some_t_bounds(_one(bound), levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).Some(Rc.clone(hidden)), Option(TypeValue).None))
+});
+/// `r = apply(t, f)` with `apply : (fn(generic(T), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)`
+/// at `T := Option(&i32)`; `f` is a function `fn(x : &Option(&i32)) -> Option(&i32)`
+/// or a closure, a literal written as the argument when `is_literal`.
+_applied :: (fn(is_function : bool, is_literal : bool) -> String)({
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  written := _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t);
+  at := _fn_trait("Fn", "x", _one(&_ref_ty(&held)), &held);
+  own := _func("", "x", "", _one(&_ref_ty(&held)), &held);
+  slot := if(is_function, _filled(&at, &own), _impl(&at));
+  def_sig := _func("T", "t f", "", _two(&_ref_ty(&t), &t_binder_slot(&_impl(&written))), &t);
+  sig := _func("", "t f", "", _two(&_ref_ty(&held), &slot), &held);
+  mut(b) := _new(&t_unit());
+  x := _local(&mut b, &_ref_ty(&held));
+  f := _local(&mut b, &if(is_function, own, slot));
+  if(is_literal, b.judge_by_slot(f));
+  r := _local(&mut b, &held);
+  mut(args) := ArrayList(TypeArg).new();
+  args.push(TypeArg(name : String.from("T"), ty : Rc.clone(held)));
+  callee := Callee.Direct(f : b.add_fn(String.from("apply"), String.from("apply"), &def_sig, &sig, &args, .None));
+  _call(&mut b, r, callee, &_l2(x, f));
+  _facts_of(b)
+});
+test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes the place that the call lends", {
+  _same(_applied(true, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.2 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?2 -> s0?6\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\ns0 _2.0 = s0?2\ns0 _2.1 = s0?2\nlent s0 s0?3\n", "apply(&h, lend)");
+});
+test("§5.4 N5 a closure bound to a name first is read by its own type, as a function is", {
+  _same(_applied(false, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?2 -> s0?6\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\nlent s0 s0?3\n", "g := x => …; apply(&h, g)");
+});
+test("§5.4 a literal written as the argument gives what the slot says, and not the place that the call lends", {
+  _same(_applied(false, true), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\nlent s0 s0?3\n", "apply(&h, x => …)");
+});
+test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
+  // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
+  t := t_some_t(&String.from("T"), usize(1));
+  held := _opt(&_ref_ty(&t_i32()));
+  mut(b) := _new(&t_unit());
+  f := _local(&mut b, &_func("", "x", "", _one(&_ref_ty(&held)), &held));
+  x := _local(&mut b, &_ref_ty(&held));
+  r := _local(&mut b, &held);
+  target := _moved(&b, f);
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : _fn_trait("Fn", "x", _one(&_ref_ty(&t)), &t)), &_l1(x));
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\n", "f(t)");
 });
 test("§4.6 a call: a type variable that only the result has holds what the parameters hold", {
   // `collect : (fn(generic(T, U), self : T) -> U)`.
@@ -577,7 +679,7 @@ test("§6.2 a call: through a `&` to a type with a cell in it, the callee may st
   args.push(n);
   f := _direct(&mut b, &set, _none());
   _call(&mut b, r, f, &args);
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.2 -> s0?2\ns0 s0?1 -> s0?0\ns0 s0?2 -> s0?0\ns0 _2.0 -> s0?3\ns0 _3.0 -> s0?4\ns0 s0?3 -> s0?1\ns0 _1.1 = s0?1\n", "`v` into the cell, `n` nowhere");
 });
 test("§6.3 a closure call: an elided result takes the receiver's loan and what the closure holds, a spelled one the parameter's", {
   elided := _fn_trait("Fn", "a", _one(&_ref_ty(&t_i32())), &_ref_ty(&t_i32()));
@@ -600,7 +702,7 @@ test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result hol
   m := b.add_member(String.from("tr"), String.from("get"), &sig);
   recv := _moved(&b, d);
   _call(&mut b, r, Callee.Dyn(member : m, recv : recv), &_l0());
-  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "d.get()");
+  _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\n", "d.get()");
 });
 test("§4.1 a call of the run time: a cell holds its payload and not its allocator, an item what the frame's captures do", {
   payload := _ref_ty(&t_i32());
@@ -691,7 +793,7 @@ test("§4.1 a function value: read by its type, and it holds nothing", {
   x := _local(&mut b, &_ref_ty(&t_i32()));
   r := _local(&mut b, &_ref_ty(&t_i32()));
   target := _moved(&b, f);
-  _call(&mut b, r, Callee.Indirect(target : target), &_l1(x));
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : Rc.clone(&sig)), &_l1(x));
   _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\n", "the argument's alone");
 });
 /// A call of a function value that holds `fn(generic(T), d : &mut T, v : T)` at
@@ -717,12 +819,12 @@ _through_a_value :: (fn(twice : bool) -> String)({
   });
   _use(&mut b, g, f);
   target := _moved(&b, g);
-  _call(&mut b, r, Callee.Indirect(target : target), &_l2(x, y));
+  _call(&mut b, r, Callee.Indirect(target : target, def_sig : Rc.clone(&sig)), &_l2(x, y));
   _facts_of(b)
 });
 test("§4.1 a function value: the one function a local can hold is read by its definition", {
-  _same(_through_a_value(false), "s2 _3.0 -> s2?0\ns2 _4.0 -> s2?1\ns1 _1.0 = _2.0\ns1 _1.1 = _2.1\ns1 _1.2 = _2.2\ns2 _3.1 = s2?1\n", "both are at `T`");
-  _same(_through_a_value(true), "s3 _3.0 -> s3?0\ns3 _4.0 -> s3?2\ns2 _1.0 = _2.0\ns2 _1.1 = _2.1\ns2 _1.2 = _2.2\ns3 _3.1 = s3?1\n", "read by its type");
+  _same(_through_a_value(false), "s2 _3.0 -> s2?0\ns2 s2?1 -> s2?0\ns2 _4.0 -> s2?1\ns1 _1.0 = _2.0\ns1 _1.1 = _2.1\ns1 _1.2 = _2.2\ns2 _3.1 = s2?1\n", "both are at `T`");
+  _same(_through_a_value(true), "s3 _3.0 -> s3?0\ns3 s3?1 -> s3?0\ns3 _4.0 -> s3?2\ns2 _1.0 = _2.0\ns2 _1.1 = _2.1\ns2 _1.2 = _2.2\ns3 _3.1 = s3?1\n", "read by its type");
 });
 test("§4.6 a closure's signature is in the body's scope: its origins and type variables are the body's", {
   // `c : &Impl(Fn(a : &(i32, p)) -> T)` in a body that declares `p` and `T`.
@@ -758,7 +860,7 @@ test("§4.6 a closure's signature: the definition's slot says which positions ar
   r := _local(&mut b, &_opt(&at));
   recv := _moved(&b, c);
   _call(&mut b, r, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : sig, def_sig : def_sig), &_l1(x));
-  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> _3.0\n", "at `T`");
+  _same(_facts_of(b), "s0 _2.0 -> s0?0\ns0 _2.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\n", "at `T`");
 });
 test("§4.6 a closure called in an instance: an origin its type names from outside is one variable for the call", {
   // `self._f(item)` at `item : &(str, q)`, in a body with no `q`.
@@ -817,7 +919,8 @@ test("§4.1 `io.await`: the result holds what the future holds", {
   r := _local(&mut b, &_ref_ty(&t_i32()));
   value := _moved(&b, fut);
   dest := b.place_of(r);
-  _s := b.push(Stmt.Suspend(kind : SuspendKind.Await, state : .None, value : .Some(value), dest : .Some(dest)), _why());
+  under := b.add_const(usize(1), &t_i32(), String.from("1"));
+  _s := b.push(Stmt.Suspend(kind : SuspendKind.Await(io : Operand.Const(id : under)), state : .None, value : .Some(value), dest : .Some(dest)), _why());
   _same(_facts_of(b), "s0 _1.0 -> _2.0\n", "await");
 });
 test("§4.1 `yield`: its value is in a named origin, or the body is not judged", {
@@ -826,7 +929,7 @@ test("§4.1 `yield`: its value is in a named origin, or the body is not judged",
       mut(b) := _new(&t_unit());
       item := _local(&mut b, &_ref_ty(&t_i32()));
       if(is_named, {
-        o := b.add_origin(String.from("item"), OriginKind.Result);
+        o := b.add_origin(String.from("item"), OriginKind.Item);
         b.add_position_origin(item, u32(0), o);
       });
       value := _moved(&b, item);
