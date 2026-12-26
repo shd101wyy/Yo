@@ -33,6 +33,10 @@ parameter type comes from the slot, whose variables are collected from fields an
 `Tag(A)`. `_collect_type_arg_somes` (`src/evaluator/types/function.yo`) is the walk that sees such a variable, and it does not
 descend into a bound.
 
+A function literal whose written type differs, `(v : Tag(u8)) => …` where `A` is `i32`, is not refused for the same reason: the slot
+is still `Tag(A)` when `_check_annotation_at_slot` (`src/evaluator/values/anonymous-function.yo`) looks at it, and an open slot is
+not judged. A program that calls such a function ends in the C error above; one that never calls it is accepted.
+
 ## Test
 
 The reproducer and its `Option(Tag(A))` form, compiled and run.
