@@ -726,6 +726,16 @@ register_closure_await_analysis :: (fn(func_id : &String, result : &AwaitAnalysi
   result_handle := result.*.clone();
   g_closure_await_analysis.with_mut({ func_id_owned, result_handle }(m) => m.insert(func_id_owned, result_handle));
 });
+/// Record the await points of `body`, the evaluated body of the function
+/// `func_id`, where it has any: an `io.async` call whose body it is then
+/// suspends at them.
+register_await_points :: (fn(func_id : &String, body : &AstExpr, table : &ExprInfoTable, ensures(!suspends || !codegen_tables_enabled() || get_closure_await_analysis(func_id).is_some())) -> (suspends : bool))({
+  points := analyze_await_points_in_table(body, table);
+  if(points.has_awaits, {
+    register_closure_await_analysis(func_id, &points);
+  });
+  points.has_awaits
+});
 /// The await analysis recorded for `func_id`, if any.
 get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
   g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
@@ -1554,6 +1564,7 @@ export(
   // Types (re-exported for convenience — canonical home is await-analysis-types.yo)
   AwaitPointExtra,
   register_closure_await_analysis,
+  register_await_points,
   get_closure_await_analysis,
   // The await graph (AFA-1)
   AwaitGraphSite,

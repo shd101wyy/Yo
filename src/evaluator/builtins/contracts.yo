@@ -47,9 +47,6 @@
   BK_TUPLE,
   BK_FN,
   BK_UNSAFE_FN,
-  BK_FN_TRAIT,
-  BK_FN_ONCE_TRAIT,
-  BK_FN_MUT_TRAIT,
   BF_COMPTIME_ASSERT,
   BF_PANIC,
   BF_RUNTIME,
@@ -64,7 +61,7 @@
   ast_expr_is_atom_and_operator,
   is_builtin_call_head_name,
   BF_UNSAFE,
-  is_function_boundary_arrow,
+  is_function_literal,
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
   alloc_global_expr_id,
@@ -5393,7 +5390,7 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
     e,
     Rc(.Atom(_, _)) => usize(0),
     Rc(.FnCall(_, sr_f, Rc(sr_args), _, _)) => {
-      if(_is_function_literal(e), {
+      if(is_function_literal(e), {
         return(usize(0));
       });
       (stripped : usize) = recur(&sr_f.*, proved);
@@ -5867,30 +5864,6 @@ ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, ta
 // `ensures`. The tail is checked by the wrapper's binding; each `return(v)`
 // becomes `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`.
 // ---------------------------------------------------------------------------
-/// A function or closure literal, whose `return`s are its own:
-/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
-/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
-/// `fn(...)` (also `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
-_is_function_literal :: (fn(e : &AstExpr) -> bool)(
-  is_function_boundary_arrow(e) || match(
-    e,
-    Rc(.FnCall(_, lit_f, _, _, _)) => (
-      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
-        &lit_f.*,
-        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
-          lit_fa.get(usize(0)).cloned(),
-          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
-            hv := lit_ht.*.value.*.clone();
-            (hv == BK_FN) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
-          },
-          _ => false
-        ),
-        Rc(.Atom(_, _)) => false
-      )
-    ),
-    Rc(.Atom(_, _)) => false
-  )
-);
 /// `e`, a part of a contract clause spliced into a body, evaluated there in the
 /// scope the clause was declared in: `__yo_clause_scope("<id>", e)`
 /// (`evaluate_clause_scope`). `e` itself when `scope` is `.None`.
@@ -6271,7 +6244,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
       );
       Option(AstExpr).Some(_checked_return(e, checked_arg, s))
     },
-    _is_function_literal(e) => Option(AstExpr).None,
+    is_function_literal(e) => Option(AstExpr).None,
     true => match(
       e,
       Rc(.FnCall(cr_id, cr_f, Rc(cr_args), cr_infix, cr_tok)) => {
