@@ -125,14 +125,10 @@ _reference_value_rhs :: (fn(rhs : &AstExpr, code : String, context : &FunctionGe
     _ => code
   )
 );
-/// The frame slot `slot` was just stored, and it owns its new value: a move out
-/// of the old one is cleared.
-_clear_flag_of_stored_slot :: (fn(slot : &String, slot_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
-  match(
-    sm_move_flag_of(slot.clone(), sm_owns_fnonce_captures(context) && type_contains_rc_cell_or_move_only(slot_type)),
-    .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`),
-    .None => ()
-  )
+/// The moved-out flag of the frame slot `slot`. A store clears it: the slot
+/// owns its new value, whatever was moved out of the old one.
+_flag_of_stored_slot :: (fn(slot : &String, slot_type : &TypeValue, context : &FunctionGenerationContext) -> Option(String))(
+  sm_move_flag_of(slot.clone(), sm_owns_fnonce_captures(context) && type_contains_rc_cell_or_move_only(slot_type))
 );
 generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.from("")));
@@ -335,7 +331,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
     });
-    if(is_sm_var, _clear_flag_of_stored_slot(&lhs_code, &lhs_type, indent, context));
+    if(is_sm_var, match(_flag_of_stored_slot(&lhs_code, &lhs_type, context), .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`), .None => ()));
   }, {
     mut(rhs_code) := _reference_value_rhs(&rhs, _call_generate_expr(&rhs, indent.clone(), context), context);
     // DEGRADED assignment when the RHS render failed to transpile: splicing
@@ -389,7 +385,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       line.push_str(if(is_future_iface, `((${c_type_string})(${rhs_started}))`, rhs_code).as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
-      if(is_sm_var, _clear_flag_of_stored_slot(&lhs_code, &lhs_type, indent, context));
+      if(is_sm_var, match(_flag_of_stored_slot(&lhs_code, &lhs_type, context), .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`), .None => ()));
     }, {
       // A unit place stores nothing, but its right side still RUNS: a
       // generator that returns its statement (`m = __yo_incr_rc(c)` renders

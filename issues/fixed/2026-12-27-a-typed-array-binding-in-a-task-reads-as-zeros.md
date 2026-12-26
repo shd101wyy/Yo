@@ -23,6 +23,6 @@ did not clear the field's moved-out flag either, so nothing dropped the array.
 
 ## Fix
 
-Both arms ask `is_sm_var` and clear the flag through `_clear_flag_of_stored_slot`.
+Both arms ask `is_sm_var` and clear the flag through `_flag_of_stored_slot`.
 
 Test: `tests/task-array-places.test.yo`.
