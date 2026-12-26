@@ -1071,13 +1071,11 @@ _sm_consuming_read :: (fn(expr : &AstExpr, name : &String, sm_code : &String, co
   // still read it while the new owner holds it (`current := manifest; …
   // f(manifest)`), and the abort dispose empties a flagged slot
   // (issues/fixed/a-local-read-after-it-moves-inside-a-task-reads-an-emptied-slot.md).
-  // A temporary's slot, read once, is emptied.
+  // A temporary's slot, read once, is emptied as well.
   marker := `/*yo_mv:${fresh_local_name(String.from("m"), context.base.current_function_name.clone())}*/`;
-  stmts := match(
-    sm_move_flag_of(sm_code.clone(), sm_owns_fnonce_captures(context)),
-    .Some(flag) => `${flag} = 1;  // moved out: the slot's value is its new owner's`,
-    .None => `memset(&(${sm_code}), 0, sizeof(${sm_code}));  // moved out: the slot no longer owns it`
-  );
+  flagged := match(sm_move_flag_of(sm_code.clone(), sm_owns_fnonce_captures(context)), .Some(flag) => `${flag} = 1;  // moved out: the slot's value is its new owner's`, .None => String.new());
+  emptied := if((flagged.len() == usize(0)) || is_any_temp_variable_name(name), `memset(&(${sm_code}), 0, sizeof(${sm_code}));  // moved out: the slot no longer owns it`, String.new());
+  stmts := if((flagged.len() > usize(0)) && (emptied.len() > usize(0)), `${flagged}\n${emptied}`, `${flagged}${emptied}`);
   // A pattern binding aliases its scrutinee's payload: the value leaves that
   // place too (issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md).
   match(

@@ -12,7 +12,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
-{ type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
+{ is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -1335,17 +1335,19 @@ _walk_skip_some :: (fn(type : &TypeValue) -> bool)(
 /// The newtype that spells pointee `p` in C: `p` itself if it is a newtype,
 /// or the payload of an enum optimized as a nullable pointer whose payload is
 /// one (`Option(NT)` is emitted as `NT`'s typedef).
-_pointee_spelling_newtype :: (fn(p : &TypeValue) -> Option(TypeValue))(
+_pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_newtype_type(nt), .None => true))) -> (r : Option(TypeValue)))({
+  // An opaque value type is spelled as its hidden type.
+  t := if(is_opaque_value_type(p), resolution_chain_end(p), Rc.clone(p.*));
   cond(
-    (is_struct_type(p) && is_newtype_type(p)) => Option(TypeValue).Some(p.clone()),
-    is_enum_type(p) => match(
-      can_optimize_as_nullable_pointer(p),
+    (is_struct_type(&t) && is_newtype_type(&t)) => Option(TypeValue).Some(t),
+    is_enum_type(&t) => match(
+      can_optimize_as_nullable_pointer(&t),
       .Some(payload) => if(is_struct_type(&payload) && is_newtype_type(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
       .None => Option(TypeValue).None
     ),
     true => Option(TypeValue).None
   )
-);
+});
 /// The newtype a pointer field's pointee is spelled by: the field is a pointer
 /// (`*NT`, `*Option(NT)`) or an enum optimized as a nullable pointer to one
 /// (`?*NT`, `?*Option(NT)`; `_pointee_spelling_newtype`). A newtype is spelled

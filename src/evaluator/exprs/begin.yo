@@ -97,7 +97,7 @@
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
+{ opaque_types_text, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle, get_all_some_types } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -157,6 +157,13 @@
 ///
 is_unit_value_expression :: (fn(expr : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(expr, BK_TUPLE, .Some(usize(0)))
+);
+/// `given` names an opaque value type (`Impl(Num)`) and `wanted` names no type
+/// variable: the two are to be compared, since the synthesis reads `Impl(Num)`
+/// through to the type it hides
+/// (issues/fixed/2026-12-24-an-opaque-value-is-accepted-where-its-hidden-type-is-written.md).
+_opaque_at_named_type :: (fn(given : &TypeValue, wanted : &TypeValue, ensures(!r || !is_some_type(wanted))) -> (r : bool))(
+  !is_some_type(wanted) && (get_all_some_types(wanted).len() == usize(0)) && (opaque_types_text(given).len() > usize(0))
 );
 // ---------------------------------------------------------------------------
 // _try_synthesize_return_type
@@ -2872,7 +2879,7 @@ _evaluate_begin_expression_impl :: (
                       );
                     });
                     synth_ok := _try_synthesize_return_type(&expected_ret, &return_type, &env);
-                    if(!synth_ok, {
+                    if(!synth_ok || _opaque_at_named_type(&return_type, &expected_ret), {
                       compat := are_types_compatible(&return_type, &expected_ret);
                       if(!is_some_type(&expected_ret) && !compat, {
                         return(
@@ -2902,7 +2909,7 @@ _evaluate_begin_expression_impl :: (
               &ctx.expected_type,
               .Some(et) => {
                 as_synth_ok := _try_synthesize_return_type(&et.ty, &return_type, &env);
-                if(!as_synth_ok, {
+                if(!as_synth_ok || _opaque_at_named_type(&return_type, &et.ty), {
                   as_compat := are_types_compatible(&return_type, &et.ty);
                   if(!is_some_type(&et.ty) && !as_compat, {
                     return(

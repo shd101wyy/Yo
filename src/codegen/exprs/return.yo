@@ -684,7 +684,9 @@ _generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functi
                 .Some(ft) => match(
                   ft,
                   Rc(.Func({ result : r })) => {
-                    fr := get_type_string(&t_slot_pointee(&r.*), &mut context.base);
+                    // A reference to a unit (`-> &unit`) is a `void*` of its
+                    // own, not an unresolved type variable.
+                    fr := if(fn_result_is_ref(ft), pointer_c_type_string(&t_slot_pointee(&r.*), &mut context.base), get_type_string(&t_slot_pointee(&r.*), &mut context.base));
                     cond((fr == "void*") => raw_rt, true => fr)
                   },
                   _ => raw_rt
@@ -1061,7 +1063,7 @@ generate_implicit_return_statement :: (fn(expr : &AstExpr, indent : &String, con
         }, {
           // The empty-render closer: dead in every valid program.
           eret_ty := match(&context.current_function_type, .Some(ft) => fn_result_pointee(&ft.*), .None => t_unit());
-          if(!is_unit_type(&eret_ty), {
+          if(!is_unit_type(&eret_ty) || _current_result_is_ref(context), {
             etrap := indent.clone();
             etrap.push_str("__yo_abort();  // unreachable: every path through the tail diverges");
             context.base.emitter.emit_string_line(&etrap);
