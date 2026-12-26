@@ -2,7 +2,7 @@
 
 **Severity:** S1 — silently wrong results: the store happens although the code that holds it never runs.
 
-**Status:** open. Confirmed on the released v0.2.93 (x86_64 Linux).
+**Status:** fixed on `v0295/constant-address-store`. Confirmed on the released v0.2.93 (x86_64 Linux).
 
 ## Reproducer
 
@@ -33,6 +33,15 @@ A read has the same fault from the other side: after `wr(addr_of(_A), i32(7))` t
 
 In a compile-time function that is what a pointer is for. In a function that runs, the store and the read are run-time operations on the constant's object.
 
-## Direction
+Two neighbours came out of the tests:
 
-In the body of a function that runs, a `.*` of the address of a `::` constant is a run-time place: no folded read, no compile-time store. The address itself can stay known. `addr_of(C.f)` already behaves so in a function body.
+- A store of a run-time value, `addr_of(C).* = v` with `v` a parameter, was invalid C: `cannot take the address of an rvalue of type 'int'`.
+- `addr_of(LIST).*(i) = v` on a constant array was refused with "Function body is not evaluated correctly", a message about the prelude.
+
+## Fix
+
+In code that runs, the evaluator reads and writes nothing through the address of a constant: `.*` and a member access on it are run-time places (`is_run_time_constant_address`, `src/evaluator/utils.yo`), so the emitted C holds the store and the read. The address itself stays a compile-time value, and the constant's name still reads the compile-time value.
+
+A module-level initializer, a compile-time function and a compile-time call store and read as before.
+
+Test: `tests/constant-address-store.test.yo`.
