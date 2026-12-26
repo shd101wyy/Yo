@@ -33,7 +33,11 @@ The checks of a call's own arguments miss for the same reason:
 - a `static` parameter, `keep(generic(u16), &y)`: a reference to a local is taken;
 - a list passed bare to a `&mut` parameter beside a reference to one of its elements, `two(u16, &xs(usize(0)), xs)`;
 - the receiver of such a method, `l.grow(u16, &l.xs(usize(0)))` with `self : &mut Self`;
-- a future, `f := work(u16, &x, io)`: `x` may be freed before `f` is awaited.
+- a future, `f := work(u16, &x, io)`: `x` may be freed before `f` is awaited;
+- a write through a `&T`, `grow(u16, n, xs)` with `b : &mut ArrayList(String)` and `xs : &ArrayList(String)` (E0908 without
+  `comptime(U)`), and the write of an `Arc`'s payload, `grow(u16, n, &mut a.*)`, which is a data race;
+- the same write one call further, `f : fn(l : &mut L)` whose body is `l.grow(u16, n)`: the summary of `f` said that it writes
+  nothing, so `f(l)` was accepted for an `l : &L`.
 
 The other direction is a false error: with a type that is a parameter of the caller, `rf2(V, &d, &c)` with
 `rf2 : fn(comptime(U) : Type, a : &C, b : &C) -> &(C, b)` is E0951 ("the projection borrows no argument").
@@ -54,4 +58,10 @@ reader that counted for itself asks it: `projection_call_root_args`, `_origin_ca
 and `_future_call_labels` (`src/evaluator/calls/function.yo`), and `_arg_slot` (`src/evaluator/builtins/gen.yo`). `_call_lends`
 takes the receiver as lent whatever the number of written arguments.
 
-Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin.
+The summary of what a function writes is by the slots of the specialization. `fn_params` gives the same map for a function id:
+`d3_check_pending` (`src/evaluator/exprs/assignment.yo`) reads the summary by declared parameter through `_mask_by_declared`, and
+the summary's own walk (`src/evaluator/effects/mutation-summary.yo`) drops the arguments without a slot in `labelled_args` before
+it lines the rest up.
+
+Regression tests: `tests/origins/unsound/arg-slot-*.yo`, each accepted unsound program with its valid twin, and "a callee does not write an Arc's payload beside a comptime argument" in
+`tests/arc.test.yo`.
