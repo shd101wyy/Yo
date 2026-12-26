@@ -318,7 +318,9 @@ test("Substituted recursive instance: the struct twin and an origin-parameter ho
   assert(k.v77_has_next(), "the struct has a next");
   x := i32(5);
   e := _V77Ref(x).End(r : &x);
-  h := _V77Ref(x).More(next : &e);
+  // `next` borrows `e` itself, whose payload points to `x`: the one origin of
+  // `h` names both (tests/origins/facts/review/recursive-link-outside-its-origin.yo).
+  h := _V77Ref((x, e)).More(next : &e);
   assert(h.v77_is_more(), "a More");
 });
 // Two named recursive structs with the same fields are two types. Each one's
@@ -373,8 +375,8 @@ test("recursive origin-parameterized struct: reading the link type-checks", {
 test("recursive origin-parameterized enum: reading the payload type-checks", {
   mut(x) := i32(0);
   mut(a) := _RecList(x).End;
-  mut(b) := _RecList(x).More(v : i32(2), next : .Some(&a));
-  mut(c) := _RecList(x).More(v : i32(1), next : .Some(&b));
+  mut(b) := _RecList((x, a)).More(v : i32(2), next : .Some(&a));
+  mut(c) := _RecList((x, a, b)).More(v : i32(1), next : .Some(&b));
   assert(_rec_len(&b) == i32(1), "one More over End");
   assert(_rec_len(&c) == i32(2), "two Mores over End");
 });
