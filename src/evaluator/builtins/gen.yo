@@ -107,7 +107,7 @@ pragma(Pragma.AllowUnsafe);
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
-{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_bool, t_with_resolution, t_some_t } :: import("../../types/creators.yo");
@@ -136,7 +136,8 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin } :: import("../utils.yo");
+{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin, place_require_mut, reject_write_through_rc } :: import("../utils.yo");
+{ throw_if_mut_lend_through_atomic_object, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
 { consume_argument_for_parameter } :: import("../calls/helper.yo");
@@ -752,6 +753,20 @@ _check_item_origin :: (fn(arg : &AstExpr, arg_info : &ExprInfo, tok : &Token, f 
 // ---------------------------------------------------------------------------
 // yield(v)
 // ---------------------------------------------------------------------------
+/// `yield(&mut place)` lends `place` to be written, as `y := &mut place` does:
+/// nothing on the way to it is a `&` (E0908), an `Rc` (E0919) or a place of an
+/// atomic object, and each of its element accesses is an `index_mut`.
+_require_writable_place :: (fn(place : &AstExpr, tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  match(
+    shared_borrow_param_root_of_place(place, env, ctx),
+    .Some(root) => try(reject_write_through_shared_borrow_param(&root, `lend \`${ast_expr_to_string(place)}\` with \`&mut\` to a \`yield\``, tok, ctx)),
+    .None => ()
+  );
+  try(place_require_mut(place, tok, &String.from("lend `&mut` (a `yield`)"), true, true, env, ctx));
+  try(call_promote_index_places_for_write(place, env, ctx));
+  try(throw_if_mut_lend_through_atomic_object(place, env, String.from("borrow `&mut` a place in"), ctx));
+  reject_write_through_rc(place, "mut-borrow", Option(TypeValue).None, ctx)
+});
 evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
   args := match(expr, Rc(.FnCall(_, _, Rc(ya), _, _)) => ya.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
@@ -811,6 +826,9 @@ evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
     }
   );
   cur_env := expr_info_adopt_env(&info);
+  if(lends_mut, {
+    try(_require_writable_place(&evaluated, ast_expr_token(&arg), &cur_env, ctx));
+  });
   place_ty := convert_comptime_type_to_runtime_type(&info.ty(), &cur_env);
   try(check_comptime_int_expr_fits(&evaluated, &place_ty, ctx));
   ty := if(lends, t_reference(&place_ty, lends_mut), place_ty);
