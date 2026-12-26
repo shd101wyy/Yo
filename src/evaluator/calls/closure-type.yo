@@ -58,6 +58,8 @@
 { AnyError } :: import("std/error");
 { stable_func_id, debug_knob } :: import("../../utils.yo");
 { set_closure_writes_captures } :: import("../utils.yo");
+{ is_io_async_body_site } :: import("../../expr-traversal.yo");
+{ register_await_points } :: import("../async/await-analysis.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
 { mark_as_closure_fn, register_func_type, register_closure_capture_info, ClosureCaptureInfo } :: import("../../function-value.yo");
 {
@@ -120,6 +122,7 @@ try_to_implement_closure_by_fn_module_type :: (
   );
   // Clone the body so we can use it twice (once in FuncVal box, once for evaluation).
   closure_body_for_eval := closure_body_expr.clone();
+  is_async_body := is_io_async_body_site(&closure_body_expr);
   // Extract param names and types from the FnTraitT.
   param_labels := match(
     fn_module_type,
@@ -288,6 +291,10 @@ try_to_implement_closure_by_fn_module_type :: (
       true
     )
   );
+  // Written in an `io.async` call, the literal is that future's body.
+  if(is_async_body, {
+    _ := register_await_points(&closure_id, &evaluated_body, &eval_ctx.expr_info_table);
+  });
   // Update env from the evaluated body.
   body_info_opt := expr_info_table_get(&eval_ctx.expr_info_table, ast_expr_id(&evaluated_body));
   match(

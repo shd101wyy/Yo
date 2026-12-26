@@ -275,7 +275,7 @@ Shape :: enum(Circle(r : i32), Rect(w : i32, h : i32), Empty);
 
 area :: (fn(s : &Shape) -> i32)(
   match(
-    s, // matching through a reference: bindings are references
+    s, // through a reference, bindings are references
     .Circle(r) => (r.* * r.* * i32(3)),
     (.Rect({ w, h }) && (w.* > i32(0))) => (w.* * h.*), // pick fields; guard
     .Rect(..) => i32(0),
@@ -304,8 +304,9 @@ export(main);
   `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, `.Rect(..)` (any payload; not
   `(_, _)`, see `yo fix --rest-patterns`). Other `..`: E0609. Bare `.Rect`,
   `.Rect()`, `.Empty(..)`: E0626.
-- Exhaustiveness is checked (E0607 names the missing case); an arm that can
-  never run is E0608. A bare name binds unless it is a `::` constant in scope.
+- A missing case is E0607, an arm that never runs E0608. A bare name binds
+  unless it is a `::` constant.
+- `e.field` needs a one-variant enum (E0411); else `match`.
 
 ## Closures
 

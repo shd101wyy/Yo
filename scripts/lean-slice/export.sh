@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The slice of Lean core that `src/verifier/lean/` proves on, as `yo kernel check`
-# reads it: `Yo/Lia.lean` (the checker of the search's certificates, and the proof
+# The full export under the slice of Lean core that `src/verifier/lean/` proves on, as
+# `yo kernel check` reads it, with every proof (`reduce.py` makes the slice of it):
+# `Yo/Lia.lean` (the checker of the search's certificates, and the proof
 # that it is sound) and every declaration of Lean core that it reaches.
 #
 #   scripts/lean-slice/export.sh <out.ndjson>

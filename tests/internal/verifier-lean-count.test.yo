@@ -18,10 +18,6 @@
 //! 4. Time is the wall time of encoding, search and check, without opening the
 //!    slice, which is given apart. The limits are `default_limits`, steps only.
 //! 5. Under `YO_TEST_Z3=1` Z3 must answer `unsat` for every accepted obligation.
-//!
-//! `YO_LEAN_SLICE` names the export of `scripts/lean-slice`
-//! (`scripts/lean-slice/export.sh <file>` writes it). Without it nothing is
-//! proved, and each test prints that.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
@@ -30,7 +26,6 @@
 { Path } :: import("std/path");
 { Instant } :: import("std/time/instant");
 { read_dir } :: import("std/fs/dir");
-{ read } :: import("std/fs/file");
 {
   mm_invalidate_document,
   mm_load_file,
@@ -55,6 +50,7 @@
 { encode_content } :: import("../../src/verifier/encode.yo");
 { parse_z3_sexprs, run_z3_script, z3_check_sat_of } :: import("../../src/verifier/z3.yo");
 { Prover, Outcome, Reason, default_limits } :: import("../../src/verifier/lean/prove.yo");
+{ slice_file } :: import("../../src/verifier/lean/slice.yo");
 
 /// The fragments in the order of rule 2: the least one that a query needs is the
 /// greatest of its terms'.
@@ -244,31 +240,14 @@ _count :: (fn(dir : &str, p : &mut Prover, io : Io) -> Totals)({
   println(`    probes: ${t.probes}, unreachable: ${t.unreachable}; Z3 agrees with all ${t.asked} accepted it was asked about`);
   t
 });
-_prover :: (fn(io : Io) -> Option(Prover))(
-  match(
-    env.var("YO_LEAN_SLICE"),
-    .Err(_) => {
-      println("  NOT PROVED: YO_LEAN_SLICE is not set, so this pass says nothing (scripts/lean-slice/export.sh writes the slice)");
-      .None
-    },
-    .Ok(path) => {
-      src := io.await(read(&path, io)).expect("YO_LEAN_SLICE names a readable file");
-      start := Instant.now();
-      p := match(
-        Prover.open(&src),
-        .Ok(p) => p,
-        .Err(rep) => {
-          assert(false, `the slice must be accepted: ${rep.decl}`);
-          return(.None);
-        }
-      );
-      println(`  the slice opened in ${start.elapsed().as_millis()} ms`);
-      .Some(p)
-    }
-  )
-);
+_prover :: (fn(io : Io) -> Prover)({
+  start := Instant.now();
+  p := Prover.shipped(&slice_file(resolve_std_path().as_str()), io).expect("std ships the slice");
+  println(`  the slice opened in ${start.elapsed().as_millis()} ms`);
+  p
+});
 _valid :: (fn(io : Io) -> unit)({
-  mut(p) := match(_prover(io), .Some(p) => p, .None => return());
+  mut(p) := _prover(io);
   t := _count("./tests/spec/fixtures/valid", &mut p, io);
   (mut(k) : usize) = usize(0);
   while(k < FRAGMENTS.len(), k = (k + usize(1)), {
@@ -282,9 +261,9 @@ _negative :: (fn(io : Io) -> unit)({
     println("  NOT COMPARED: YO_TEST_Z3=1 is not set, so this pass says nothing");
     return();
   });
-  mut(p) := match(_prover(io), .Some(p) => p, .None => return());
+  mut(p) := _prover(io);
   t := _count("./tests/spec/fixtures/negative", &mut p, io);
   assert(t.asked > usize(0), "the negative fixtures have obligations that hold too");
 });
-test("the kernel accepts no fewer obligations of the valid fixtures than were counted (YO_LEAN_SLICE)", _valid(io));
-test("nothing that Z3 refutes in a negative fixture is accepted (YO_LEAN_SLICE, YO_TEST_Z3=1)", _negative(io));
+test("the kernel accepts no fewer obligations of the valid fixtures than were counted", _valid(io));
+test("nothing that Z3 refutes in a negative fixture is accepted (YO_TEST_Z3=1)", _negative(io));

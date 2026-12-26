@@ -23,6 +23,7 @@ import("std/fmt");
   ast_expr_token,
   ast_expr_id,
   ast_expr_to_string,
+  ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   BF_RECUR,
   make_err_expr
@@ -38,7 +39,8 @@ import("std/fmt");
   FuncOrAsyncBlockKind,
   FuncOrAsyncBlockCtx
 } :: import("../context.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_pointee, slot_pointee_at, fn_param_slots, is_origin_kind } :: import("../../types/definitions.yo");
+{ is_type_0 } :: import("../../types/guards.yo");
 { t_unit } :: import("../../types/creators.yo");
 {
   EvalValue,
@@ -52,7 +54,34 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { evaluate_function_call, _lent_roots_moved_before, check_recur_call_loans } :: import("../calls/function.yo");
 { try_to_call_function_with_arguments } :: import("../calls/helper.yo");
+{ is_running_constructor } :: import("../calls/comptime-fn.yo");
 { ArrayList } :: import("std/collections/array-list");
+/// Each argument of a `recur(...)` in the type constructor `constructor`, of
+/// type `func_type`, is the constructor's own parameter at its place, or stands
+/// at an `Origin` parameter. Such a call is of the type in progress.
+/// `recur(Option(T))` builds a new type at every link.
+_recur_names_own_type :: (
+  fn(
+    args : &ArrayList(AstExpr),
+    constructor : &EvalValue,
+    func_type : &TypeValue,
+    ensures(!r || args.is_empty() || _is_own_parameter(&args(usize(0)), constructor, usize(0)) || _is_origin_parameter(func_type, usize(0)))
+  ) -> (r : bool)
+)({
+  (i : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(!_is_own_parameter(&args(i), constructor, i) && !_is_origin_parameter(func_type, i), {
+      return(false);
+    });
+  });
+  true
+});
+_is_own_parameter :: (fn(arg : &AstExpr, constructor : &EvalValue, i : usize) -> bool)(
+  match(constructor, Rc(.FuncVal(fv, _)) => match(fv.*.*.params.get(i), .Some(name) => (ast_expr_is_atom(arg) && (ast_expr_token(arg).*.value.* == name.*)), .None => false), _ => false)
+);
+_is_origin_parameter :: (fn(func_type : &TypeValue, i : usize) -> bool)(
+  match(slot_pointee_at(&fn_param_slots(func_type), i), .Some(t) => is_origin_kind(&t), .None => false)
+);
 /// Evaluate a `recur(...)` tail-recursive self-call expression.
 ///
 ///
@@ -173,8 +202,21 @@ evaluate_recur :: (
   // ------------------------------------------------------------------
   // Short-circuit path: CTFE capability analysis or function-definition
   // validation.  Avoids infinite recursion by skipping actual execution.
+  // A type constructor that runs while a function that names its type is
+  // validated calls itself as it does by its own name: the memo's in-progress
+  // entry ends the recursion, and an unknown type here would leave the link
+  // untyped and its origins unjudged (E0958). A link over other type arguments
+  // is not the type in progress, and may have no such end.
   // ------------------------------------------------------------------
-  if(ctx.is_analyzing_ctfe_capability || ctx.is_validating_function_definition, {
+  runs_type_constructor := (
+    match(&is_evaluating_function_body_of_type, Rc(.Func({ result : rc_result })) => is_type_0(&t_slot_pointee(&rc_result.*)), _ => false)
+    && match(
+      &func_body_ctx.func_value,
+      .Some(rc_value) => (is_running_constructor(rc_value) && match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => _recur_names_own_type(args, rc_value, &is_evaluating_function_body_of_type), _ => false)),
+      .None => false
+    )
+  );
+  if(ctx.is_analyzing_ctfe_capability || (ctx.is_validating_function_definition && !runs_type_constructor), {
     // Type-check arguments without executing.
     //
     // Stub: `try_to_call_function_with_arguments` is not yet implemented
