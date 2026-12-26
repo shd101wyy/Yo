@@ -22,9 +22,15 @@ one (type, trait) pair has no meaning to give it.
    wherever they are written. "Same trait instantiation" is the trait's instantiation id:
    `Eq(String)` and `Eq(str)` are different traits, so `String` may implement both.
 2. **Imported impls count.** An impl already registered by an imported module — including the
-   prelude — makes a local impl of the same (type, trait) a duplicate. There is no orphan rule
-   beyond this: a module may implement any trait for any type as long as no other impl of that
-   pair exists in the program.
+   prelude — makes a local impl of the same (type, trait) a duplicate. A module may implement any
+   trait for any type as long as no other impl of that pair exists in the program, with two
+   exceptions. A **negative impl** (`impl(P, !(Send))`) and a **`Drop` impl** stand in the module that
+   declares the type; anywhere else they are E0641. Both take something away from every module that
+   uses `P`. The declaring module, or a third one that never imports the impl, may have used `P <:
+   Send` or ended the life of a `P` before an importer's impl is evaluated, so the answer would
+   depend on the order of the imports. An instance of a type constructor belongs to the
+   constructor's module. A type that no module declares (`i32`, a tuple, a bare `T`) has these two
+   impls in the prelude alone.
 3. **Overlap.** Two impls of one trait whose headers share an instance are an error, in either
    order, one of them generic or both ("Overlap" below; until v0.2.95 this covered a blanket impl
    beside a concrete one, and two generic impls only when they were the same text). There is no

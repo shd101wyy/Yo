@@ -83,7 +83,7 @@
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -323,7 +323,7 @@ _is_denied :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -
 _pending_impl_denies :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -> bool)({
   // A marker trait has no name of its own.
   marker := _marker_name_of(trait_type, env);
-  pending_impl_denies(&type_head_name_for_impl_forcing(t), &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
+  pending_impl_denies(type_head_of(t), &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
 });
 /// True if the on-demand re-derivation guard currently holds `key`
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
@@ -1193,7 +1193,7 @@ _first_non_copy_part :: (fn(target : &TypeValue, copy_tt : &TypeValue, env : &En
     // (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): force it first.
     if(!part_is_copy, {
       match(
-        force_pending_impls_for_type_name(type_head_name_for_impl_forcing(&part), Option(String).None),
+        force_pending_impls_for_type_name(type_head_of(&part), Option(String).None),
         .Forced => {
           part_is_copy = type_implements_trait(&part, copy_tt, env).implemented;
         },
@@ -1301,7 +1301,7 @@ _copy_without_clone_msg :: (fn(target_type : &TypeValue, env : &Environment) -> 
       // (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): force it first.
       if(!has_clone, {
         match(
-          force_pending_impls_for_type_name(type_head_name_for_impl_forcing(target_type), Option(String).None),
+          force_pending_impls_for_type_name(type_head_of(target_type), Option(String).None),
           .Forced => {
             has_clone = type_implements_trait(target_type, &clone_tt, env).implemented;
           },
@@ -2645,7 +2645,7 @@ check_self_constraints_violation_msg :: (
         // impl of the target type before rejecting.
         if(!sc_implemented, {
           match(
-            force_pending_supertrait_impls(type_head_name_for_impl_forcing(target_type), &constraint),
+            force_pending_supertrait_impls(type_head_of(target_type), &constraint),
             .Forced => {
               sc_implemented = type_implements_trait_bool(target_type, &constraint, env);
             },
