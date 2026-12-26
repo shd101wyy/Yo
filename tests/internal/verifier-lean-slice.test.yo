@@ -1,0 +1,219 @@
+//! The slice of Lean core that the compiler proves on, `std/spec/lean-slice.ndjson`
+//! (PROOF_KERNEL §11, K-D15). The compiler takes its theorems without their proofs,
+//! so this file is where those are checked: the kernel checks the full export, whose
+//! path `YO_LEAN_SLICE` gives (`scripts/lean-slice/fetch.sh <file>` downloads it), and
+//! every constant of the slice must be the export's constant of that name. The `lean`
+//! leg of CI's `verify` job runs it; without the export the last test says that it
+//! compared nothing.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ env } :: import("std/env");
+{ println } :: import("std/fmt");
+{ read } :: import("std/fs/file");
+{ Session } :: import("../../src/kernel/driver.yo");
+{ Prover } :: import("../../src/verifier/lean/prove.yo");
+{ STATED, stated_theorems, slice_file } :: import("../../src/verifier/lean/slice.yo");
+
+_bytes :: (fn(io : Io) -> ArrayList(u8))(
+  io.await(read(&slice_file("./std"), io)).expect("std ships the slice")
+);
+_joined :: (fn(lines : &ArrayList(String)) -> ArrayList(u8))({
+  mut(out) := ArrayList(u8).new();
+  for(lines, l => {
+    out.extend_from_slice(l.as_bytes());
+    out.push(u8(10));
+  });
+  out
+});
+/// The lines of the slice, and what the tests change in them.
+Lines :: struct(of : ArrayList(String));
+impl(
+  Lines,
+  read : (fn(io : Io) -> Self)({
+    text := String.from_utf8(_bytes(io)).expect("the slice is UTF-8");
+    Self(of : text.lines().map(l => l.to_string()).collect(ArrayList(String)))
+  }),
+  copy : (fn(self : &Self) -> Self)(Self(of : self.of.clone())),
+  /// The number of the next record of the table `key`.
+  next : (fn(self : &Self, key : &str) -> usize)({
+    head := `{"${key}":`;
+    tail := `,"${key}":`;
+    // A record of a name or a level has its number in front, one of a term may have it at the end.
+    (mut(n) : usize) = usize(0);
+    for(&self.of, l => {
+      if(l.starts_with(head.as_str()) || l.contains(tail.as_str()), {
+        n = (n + usize(1));
+      });
+    });
+    if(key == "in", n + usize(1), n)
+  }),
+  /// The first line that starts with `head` and holds `part`.
+  _at : (fn(self : &Self, head : &str, part : &str) -> usize)({
+    for(self.of.indices(), i => {
+      if(self.of(i).starts_with(head) && self.of(i).contains(part), {
+        return(i);
+      });
+    });
+    assert(false, `the slice has no ${head} with ${part}`);
+    usize(0)
+  }),
+  /// The number of the name `text`.
+  name : (fn(self : &Self, text : &str) -> usize)({
+    (mut(at) : usize) = usize(0);
+    for(text.split("."), part => {
+      line := self._at("{\"in\":", `"str":{"pre":${at},"str":"${part}"}}`.as_str());
+      at = _field(&self.of(line), "{\"in\":").parse(usize).expect("a name has a number");
+    });
+    at
+  }),
+  /// The line that declares the constant `text` with a record of the kind `kind`.
+  declares : (fn(self : &Self, kind : &str, text : &str) -> usize)(
+    self._at(`{"${kind}":`.as_str(), `"name":${self.name(text)},`.as_str())
+  )
+);
+/// What stands in `line` after `key`, up to the next `}` or `,`.
+_field :: (fn(line : &String, key : &str) -> String)({
+  at := (line.find(key).expect("the record has the field") + key.len());
+  rest := line.substring(at, line.len());
+  rest.split("}").next().unwrap().split(",").next().unwrap().to_string()
+});
+test("the shipped slice opens, and states the listed theorems and nothing else", {
+  p := Prover.shipped(&slice_file("./std"), io).expect("the slice in std is the one this compiler was built for");
+  axioms := p.session.rep.axioms.clone();
+  assert(axioms.len() == STATED.len(), `${axioms.len()} axioms, ${STATED.len()} are listed`);
+  assert(axioms == stated_theorems(), "in the order of the list");
+  assert(p.session.rep.theorems == usize(0), "no proof is in it");
+});
+/// Fails unless `why` is the reason that no prover was opened.
+_refused :: (fn(got : Result(Prover, String), why : &str) -> unit)(
+  match(
+    got,
+    .Ok(_) => assert(false, `opened, and it must not be: ${why}`),
+    .Err(e) => {
+      println(`  ${e}`);
+      assert(e.contains(why), &e);
+    }
+  )
+);
+test("a slice that is missing, stale or edited gives no prover, and the reason", {
+  _refused(Prover.shipped(&slice_file("./tests/no-such-std"), io), "cannot be read");
+  // Another version's: a whole export, one theorem short.
+  lines := Lines.read(io);
+  mut(short) := lines.copy();
+  _ := short.of.pop();
+  bytes := _joined(&short.of);
+  none := Option(ArrayList(String)).None;
+  assert(Session.open(&bytes, &none).is_ok(), "the kernel alone would take it");
+  _refused(Prover.of_slice(&bytes), "is not the one this compiler was built for");
+  // One byte changed, and the line ends of a text checkout on Windows.
+  mut(edited) := _bytes(io);
+  last := (edited.len() - usize(4));
+  edited(last) = (edited(last) ^ u8(1));
+  _refused(Prover.of_slice(&edited), "is not the one this compiler was built for");
+  mut(crlf) := ArrayList(u8).new();
+  for(_bytes(io), b => {
+    if(b == u8(10), crlf.push(u8(13)));
+    crlf.push(b);
+  });
+  _refused(Prover.of_slice(&crlf), "is not the one this compiler was built for");
+  _refused(Prover.of_slice(&ArrayList(u8).new()), "is not the one this compiler was built for");
+});
+/// The slice with one theorem more, `∀ p : Prop, p`.
+_with_false :: (fn(lines : &Lines) -> Lines)({
+  mut(out) := lines.copy();
+  k := lines.next("ie");
+  n := lines.next("in");
+  out.of.push(`{"in":${n},"str":{"pre":0,"str":"extra"}}`);
+  out.of.push(`{"ie":${k},"sort":0}`);
+  out.of.push(`{"bvar":0,"ie":${k + usize(1)}}`);
+  out.of.push(`{"forallE":{"binderInfo":"default","body":${k + usize(1)},"name":0,"type":${k}},"ie":${k + usize(2)}}`);
+  out.of.push(`{"axiom":{"isUnsafe":false,"levelParams":[],"name":${n},"type":${k + usize(2)}}}`);
+  out
+});
+test("a theorem that is not listed is refused when the slice is opened", {
+  bytes := _joined(&_with_false(&Lines.read(io)).of);
+  none := Option(ArrayList(String)).None;
+  assert(Session.open(&bytes, &none).is_ok(), "it breaks no rule of the format");
+  match(
+    Session.open(&bytes, &Option(ArrayList(String)).Some(stated_theorems())),
+    .Ok(_) => assert(false, "an axiom outside the list was taken"),
+    .Err(rep) => assert(rep.decl == "extra", &rep.decl)
+  );
+});
+_same :: (fn(full : &mut Session, lines : &Lines, stated : &ArrayList(String), want : Option(String)) -> unit)({
+  bytes := _joined(&lines.of);
+  got := full.difference(&bytes, stated);
+  println(`  ${match(&got, .Some(w) => w.clone(), .None => `no difference`)}`);
+  assert(got == want, `found ${got.unwrap_or(`no difference`)}, and it must be ${want.unwrap_or(`none`)}`);
+});
+test("every constant of the slice is the full export's, whose proofs the kernel has checked (YO_LEAN_SLICE)", {
+  path := match(
+    env.var("YO_LEAN_SLICE"),
+    .Ok(p) => p,
+    .Err(_) => {
+      println("  NOT COMPARED: YO_LEAN_SLICE is not set (scripts/lean-slice/fetch.sh downloads the full export)");
+      return(());
+    }
+  );
+  src := io.await(read(&path, io)).expect("YO_LEAN_SLICE names a readable file");
+  mut(p) := match(
+    Prover.full(&src),
+    .Ok(p) => p,
+    .Err(rep) => {
+      assert(false, `the full export must be accepted: ${rep.decl}`);
+      return(());
+    }
+  );
+  assert(p.session.rep.theorems > usize(2000), "with its proofs");
+  stated := stated_theorems();
+  lines := Lines.read(io);
+  _same(&mut p.session, &lines, &stated, .None);
+  // A theorem more.
+  _same(&mut p.session, &_with_false(&lines), &stated, .Some(`extra is not in the full export`));
+  // A theorem of the full export that the compiler's list does not have.
+  mut(fewer) := stated.clone();
+  dropped := fewer.pop().unwrap();
+  _same(&mut p.session, &lines, &fewer, .Some(`${dropped} is stated as an axiom and is not one of the theorems listed`));
+  // A weaker statement of the checker's soundness: `Prop → ..`.
+  at := lines.declares("axiom", "Yo.Lia.prove");
+  mut(weak) := lines.copy();
+  strong := weak.of.remove(at);
+  e := lines.next("ie");
+  weak.of.push(`{"ie":${e},"sort":0}`);
+  weak.of.push(`{"forallE":{"binderInfo":"default","body":${_field(&strong, "\"type\":")},"name":0,"type":${e}},"ie":${e + usize(1)}}`);
+  weak.of.push(`{"axiom":{"isUnsafe":false,"levelParams":[],"name":${lines.name("Yo.Lia.prove")},"type":${e + usize(1)}}}`);
+  _same(&mut p.session, &weak, &stated, .Some(`Yo.Lia.prove states something else`));
+  // `Bool.or` with the value of `Bool.and`, and then with its own value and another hint.
+  or := lines.declares("def", "Bool.or");
+  and := lines.of(lines.declares("def", "Bool.and")).clone();
+  line := lines.of(or).clone();
+  mut(changed) := lines.copy();
+  changed.of(or) = line.replace(`"value":${_field(&line, "\"value\":")}`.as_str(), `"value":${_field(&and, "\"value\":")}`.as_str());
+  _same(&mut p.session, &changed, &stated, .Some(`Bool.or is defined as something else`));
+  mut(hint) := lines.copy();
+  hints := line.substring(line.find("\"hints\":").unwrap(), line.find(",\"levelParams\"").unwrap()).to_string();
+  hint.of(or) = line.replace(hints.as_str(), "\"hints\":\"opaque\"");
+  assert(hint.of(or) != line, "the hint was another one");
+  _same(&mut p.session, &hint, &stated, .Some(`Bool.or unfolds differently`));
+  // The kernel refuses a block whose parts do not agree before anything is compared, so
+  // here the other side is changed: `Nat`, the first block of the export.
+  n := p.session.ck.env.inductives(usize(0)).num_params;
+  p.session.ck.env.inductives(usize(0)).num_params = (n + u32(1));
+  _same(&mut p.session, &lines, &stated, .Some(`Nat is another inductive type`));
+  p.session.ck.env.inductives(usize(0)).num_params = n;
+  c := p.session.ck.env.ctors(usize(0)).num_fields;
+  p.session.ck.env.ctors(usize(0)).num_fields = (c + u32(1));
+  _same(&mut p.session, &lines, &stated, .Some(`Nat.zero is another constructor`));
+  p.session.ck.env.ctors(usize(0)).num_fields = c;
+  k := p.session.ck.env.recs(usize(0)).num_motives;
+  p.session.ck.env.recs(usize(0)).num_motives = (k + u32(1));
+  _same(&mut p.session, &lines, &stated, .Some(`Nat.rec is another recursor`));
+  p.session.ck.env.recs(usize(0)).num_motives = k;
+  rhs := p.session.ck.env.rules(usize(0)).rhs;
+  p.session.ck.env.rules(usize(0)).rhs = p.session.ck.env.rules(usize(1)).rhs;
+  _same(&mut p.session, &lines, &stated, .Some(`Nat.rec is another recursor`));
+  p.session.ck.env.rules(usize(0)).rhs = rhs;
+  // Nothing of these stays behind.
+  _same(&mut p.session, &lines, &stated, .None);
+});

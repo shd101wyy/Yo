@@ -11,10 +11,13 @@
 //! before the search starts, and the kernel judges the term against exactly it.
 //! A fault in the search or in the certificate gives `Refused`.
 //!
-//! The environment is the export of `scripts/lean-slice`: the part of Lean core
-//! that the terms name, and the proof that the certificate's checker is sound.
+//! The environment is the slice of Lean core that std ships (`slice.yo`): the
+//! definitions that the terms compute with, and the theorem that the certificate's
+//! checker is sound. `Prover.full` opens the export with every proof instead.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ read } :: import("std/fs/file");
 { VcQuery } :: import("../terms.yo");
 { Mark } :: import("../../kernel/store.yo");
 { NONE } :: import("../../kernel/tables.yo");
@@ -22,9 +25,10 @@
 { KernelError, Verdict } :: import("../../kernel/error.yo");
 { Session, Report } :: import("../../kernel/driver.yo");
 { Graph } :: import("./graph.yo");
+{ SLICE_SHA256, stated_theorems } :: import("./slice.yo");
 { Limits, default_limits, Search } :: import("./search.yo");
 { state, prove_term } :: import("./emit.yo");
-/// The axioms the slice may rest on: Lean's own three.
+/// The axioms the full export may rest on: Lean's own three.
 slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
   ArrayList(String).from([`propext`, `Classical.choice`, `Quot.sound`])
 );
@@ -72,12 +76,39 @@ _effort :: (fn(ensures(r.nodes == usize(0))) -> (r : Effort))(
 );
 impl(
   Prover,
-  /// Checks the slice `src` and keeps it.
-  open : (fn(src : &ArrayList(u8), ensures(match(&r, .Ok(_) => true, .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
-    allowed := Option(ArrayList(String)).Some(slice_axioms());
+  /// Checks the export `src`, which may have the axioms `axioms` and no other, and
+  /// keeps it.
+  _open : (fn(src : &ArrayList(u8), axioms : ArrayList(String), ensures(match(&r, .Ok(_) => true, .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))({
+    allowed := Option(ArrayList(String)).Some(axioms);
     session := try(Session.open(src, &allowed));
     base := session.ck.st.mark();
     .Ok(Self(session : session, _base : base))
+  }),
+  /// Opens the export of `scripts/lean-slice/export.sh`, every proof in it checked.
+  full : (fn(src : &ArrayList(u8), ensures(match(&r, .Ok(_) => true, .Err(e) => (e.verdict() != Verdict.Accepted)))) -> (r : Result(Self, Report)))(
+    Self._open(src, slice_axioms())
+  ),
+  /// Opens the slice `src`, or says why it does not: only the bytes this compiler was
+  /// built for are read, and of the theorems that they state without a proof only
+  /// those of `slice.yo` are taken.
+  of_slice : (fn(src : &ArrayList(u8), ensures(match(&r, .Ok(_) => !src.is_empty(), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Self, String)))({
+    found := sha256_hex(src);
+    if(found != SLICE_SHA256, {
+      return(.Err(`it is not the one this compiler was built for (sha256 ${found}, not ${SLICE_SHA256})`));
+    });
+    Self._open(src, stated_theorems()).map_err(rep => `the kernel refuses it at line ${rep.line}, ${rep.decl}`)
+  }),
+  /// Opens the slice at `path` (`slice_file`), or says why nothing can be proved. That
+  /// is no error of the program: every check stays, and the caller reports the reason.
+  shipped : (fn(path : &String, io : Io, ensures(match(&r, .Ok(_) => true, .Err(why) => (why.len() > usize(0))))) -> (r : Result(Self, String)))({
+    src := match(
+      io.await(read(path, io)),
+      .Ok(b) => b,
+      .Err(e) => {
+        return(.Err(`the slice of Lean core at ${path.*} cannot be read: ${e}`));
+      }
+    );
+    Self.of_slice(&src).map_err({ path }(why) => `the slice of Lean core at ${path.*} is not used: ${why}`)
   }),
   /// Whether the slice declares the constant `name`, a dotted name.
   declares : (fn(self : &mut Self, name : &str, ensures(!r || !name.is_empty())) -> (r : bool))({

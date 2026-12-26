@@ -1,0 +1,28 @@
+//! Whether a type is `Copy` does not depend on where its
+//! `derive(T, Copy, Clone)` stands. An impl above the derive asks before the
+//! derive is registered, and that answer is not kept
+//! (issues/fixed/2026-12-26-a-copy-type-is-refused-a-copy-after-an-impl-above-its-derive.md).
+{ assert } :: import("std/assert");
+Point :: struct(x : i32);
+// The by-value receiver asks whether `Point` is `Copy`.
+impl(Point, take : (fn(self : Self) -> i32)(self.x));
+(p0 : Point) = Point(x : i32(5));
+(p1 : Point) = p0;
+derive(Point, Copy, Clone);
+// The same through a tuple that holds the type.
+Cell :: struct(x : i32);
+impl(
+  Cell,
+  take : (fn(self : Self) -> i32)({
+    (both : Tuple(Cell, i32)) = (self, i32(1));
+    both.0.x + both.1
+  })
+);
+(c0 : Tuple(Cell, i32)) = (Cell(x : i32(6)), i32(1));
+(c1 : Tuple(Cell, i32)) = c0;
+derive(Cell, Copy, Clone);
+test("a value is copied between an impl of its type and the derive that makes it `Copy`", {
+  assert((p0.x + p1.x) == i32(10), "a struct");
+  assert((c0.0.x + c1.0.x) == i32(12), "a tuple of it");
+  assert((p0.take() + p0.take()) == i32(10), "a by-value receiver is copied");
+});
