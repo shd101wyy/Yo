@@ -26,6 +26,8 @@ An `asm` call has three parts, in this order:
 2. **Operands**: `in`, `out`, `inout`, `lateout`, `inlateout`, `const_val`, `sym`.
 3. **Options**: `clobber`, `clobber_abi`, `asm_options`. Operands and options may be mixed.
 
+Every argument before the first operand or option is part of the template, a computed string (`"mov {0}, " + SOURCE`) included.
+
 ## 2. The template
 
 | Syntax       | Meaning                                       |
@@ -35,7 +37,7 @@ An `asm` call has three parts, in this order:
 | `{name:mod}` | The same, with a register modifier            |
 | `{{`, `}}`   | A literal `{` or `}`                          |
 
-Every other character is literal, `%` included. A placeholder that names no operand, a position past the last operand and two operands with one name are compile errors.
+Every other character is literal, `%` included. A template is an ordinary string, so its escapes are decoded once, by the string literal: `"\n"` is a newline, and `"\\n"` reaches the assembler as a backslash and an `n`. A placeholder that names no operand, a position past the last operand and two operands with one name are compile errors.
 
 **Positions** count all operands in the order written, whatever their kind: in `asm("movl {0}, {1}", in(reg, x), out(reg, i32))`, `{0}` is the input. An operand with a name has a position too. Prefer names as soon as a block has more than two operands.
 
@@ -64,6 +66,8 @@ On aarch64, `:w` prints the 32-bit name (`w0`) and `:x` the 64-bit name (`x0`). 
 | `inlateout(name?, place, value)` | both     | as `inout`                               |
 | `const_val(name?, value)`       | constant  | a compile-time integer, written into the template |
 | `sym(name?, function)`          | symbol    | a function; its symbol is written into the template |
+
+The value or target is the last argument of an operand: an argument after it is a compile error (E0967).
 
 The type of an operand is an integer, a float, a pointer or `bool`. Anything else (`String`, `ArrayList`, a struct, a handle) is a compile error.
 
@@ -152,11 +156,15 @@ Other registers (`r8` to `r15`, `xmm0`, and every aarch64 register) cannot be na
 - `"cc"`: it changes the status flags;
 - a register name, for example `"rcx"`.
 
-`clobber_abi("C")` lists every register that a C function may change, with the flags and memory: `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8` to `r11` and `xmm0` to `xmm15` on x86_64; `x0` to `x18`, `x30` and `v0` to `v31` on aarch64. A register cannot be both a clobber and an operand, so a block with an operand in `"rax"` lists its clobbers one by one.
+Several `clobber(...)` parts add up.
+
+`clobber_abi("C")` lists every register that a C function may change, with the flags and memory: `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8` to `r11` and `xmm0` to `xmm15` on x86_64; `x0` to `x18`, `x30` and `v0` to `v31` on aarch64. A register cannot be both a clobber and an operand, so a block with an operand in `"rax"` lists its clobbers one by one. `"C"` is the only argument it takes, and it has no register list on 32-bit x86 and arm, where it is a compile error (E0967): list the registers with `clobber(...)`.
 
 `asm("", clobber("memory"))` is a compiler barrier.
 
 ## 6. Options
+
+A block has at most one `asm_options(...)`, which lists all its flags: a second one is a compile error, and so are `pure` with `volatile` and `att_syntax` with `intel_syntax` (E0967).
 
 | Option                                    | Effect                                                                                            |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------- |

@@ -1407,6 +1407,7 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | E0927 | a local borrow of something that is not a place, such as `&xs(i)` |
 | E0950 | a `where(T <: TrivialDrop)` bound was bound to a type that owns a value a reset must release |
 | E0951 | a projection's result borrows no argument: a `&mut(T, p)` result naming a `&` parameter with no `UnsafeCell`, or a call whose result has no place to bind |
+| E0958 | a type holds itself over other origins than its own: `recur(q, p)` in the body of `Node(p, q)` |
 
 ## Coming from Rust
 

@@ -1049,6 +1049,11 @@ as a value (`ArrayList(i32).new`) is not emitted yet
   `apply((x) => (x + i32(1)), i32(3))` works; a body disagreeing with the solved result is E0604.
 - A binder only the RESULT mentions (`mk :: fn(generic(T)) -> Option(T)`) comes from the expected type
   (`(x : Option(i32)) = mk()`) or `generic(...)`; `x := mk()` is E0613.
+- Written type arguments pair by position, for a member too, with `_` for one to infer: over
+  `m : (fn(generic(A, B), self : &W(A), b : B) -> …)`, `w.m(generic(_, bool), true)`. One that disagrees with the
+  receiver or an argument is E0601, one too many E0603.
+- A `generic(...)` binder does not take the name of a type parameter in scope (its impl's, the trait or type
+  constructor's around it, an outer function's): E0412.
 - A kind-annotated binder is inferred from an instantiation: `x : F(A)` given `Option(i32)` binds `F = Option`,
   `A = i32`.
 - `where(I <: Iterator(Item := A))` binds `A` from the argument's impl; `J` in `F <: (Fn(item : A) -> J)`
@@ -1269,8 +1274,12 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   not a lending argument, scrutinee, local borrow or capture entry (a field store, `(&x).m()`, a variadic C
   argument) is an error naming `addr_of(x)`.
 - **`addr_of(K)` of a compile-time constant** (`K :: P(...)`, `addr_of(A(i))`, `addr_of(K.f)`) points at
-  static storage and may be returned and stored; a constant holding reference-counted values cannot be
-  addressed (bind it with `:=`).
+  static storage and may be returned and stored. Each `::` that defines a constant is one object, whichever
+  import names it, and two constants with equal values are two; a `::` in a generic function is one object for
+  each instance. A write through the address is seen through every other address of that constant, not by a read
+  of its name, which is the compile-time value. In a body
+  that runs, `addr_of(K).*` is a run-time read or store, never folded. A constant holding reference-counted
+  values cannot be addressed (bind it with `:=`).
 - Raw slices: `*[T]` (decision 49), read with `__yo_slice_ptr` / `__yo_slice_len`, built with
   `__yo_slice_from_raw_parts`. A safe buffer parameter is a borrowed slice `buf : &mut [u8]`, passed as
   `unsize(&mut arr)`. The `&`/`&mut` rules (freeze, liveness, re-pointing, origins)

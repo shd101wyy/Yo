@@ -22,6 +22,7 @@
 //!   that made it, not the block whose list names it. `Lower.close_region`
 //!   and `Lower.leave_scopes` end it.
 { ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_DROP } :: import("../../expr.yo");
 {
   is_stripped_statement,
@@ -30,7 +31,8 @@
   is_fnonce_capture_drop,
   is_fnonce_post_call_release,
   is_lent_temp_token,
-  scope_variables
+  scope_variables,
+  is_contract_value_name
 } :: import("../../expr-info.yo");
 { Variable } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
@@ -160,12 +162,23 @@ scope_end_drops :: (
   });
   .Ok(())
 });
+/// The drops the evaluator scheduled for an exit at `exit` that leaves every
+/// scope deeper than `depth`, in the order codegen has them: its
+/// `early_return_only_deferred_drop_expressions`, then the list of each scope
+/// it leaves, innermost first.
+_scheduled_at_exit :: (fn(lx : &Lower, exit : &AstExpr, depth : usize, requires(depth <= lx.scopes.len()), ensures((depth < lx.scopes.len()) || lx.info_opt(exit).is_some() || drops.is_empty())) -> (drops : ArrayList(AstExpr)))({
+  mut(all) := match(lx.info_opt(exit), .Some(info) => match(expr_info_early_return_only_deferred_drop_expressions(&info), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(d) : usize) = lx.scopes.len();
+  while(d > depth, d = (d - usize(1)), {
+    scope_node := Rc.clone(&lx.scopes(d - usize(1)).node);
+    match(lx.info_opt(&scope_node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => for(list.iter(), drop_expr => all.push(Rc.clone(drop_expr))), .None => ()), .None => ());
+  });
+  all
+});
 /// The drops of an exit at `exit` that leaves every scope deeper than
 /// `depth` (`0` for a `return`; a loop frame's `depth` for `break` and
-/// `continue`), in the order codegen has them: the exit node's own
-/// `deferred_drop_expressions`, its
-/// `early_return_only_deferred_drop_expressions`, then the list of each
-/// scope it leaves, innermost first. Each is placed
+/// `continue`): the exit node's own `deferred_drop_expressions`, then
+/// `_scheduled_at_exit`. Each is placed
 /// only where its local holds a value on this path, so a local declared
 /// after the exit, moved before it or released by an earlier list is left
 /// out. The caller assigns the result before, and calls
@@ -178,18 +191,36 @@ exit_drops :: (
   while(o < own.len(), o = (o + usize(1)), {
     _placed := try(place_drop(lx, &own(o), DropWhy.Exit, Reason.DropExit, exit));
   });
-  only := match(lx.info_opt(exit), .Some(info) => match(expr_info_early_return_only_deferred_drop_expressions(&info), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
-  (mut(i) : usize) = usize(0);
-  while(i < only.len(), i = (i + usize(1)), {
-    _placed := try(place_drop(lx, &only(i), DropWhy.Exit, Reason.DropExit, exit));
+  drops := _scheduled_at_exit(lx, exit, depth);
+  (mut(k) : usize) = usize(0);
+  while(k < drops.len(), k = (k + usize(1)), {
+    _placed := try(place_drop(lx, &drops(k), DropWhy.Exit, Reason.DropExit, exit));
   });
-  (mut(d) : usize) = lx.scopes.len();
-  while(d > depth, d = (d - usize(1)), {
-    scope_node := Rc.clone(&lx.scopes(d - usize(1)).node);
-    drops := match(lx.info_opt(&scope_node), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list, .None => ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
-    (mut(k) : usize) = usize(0);
-    while(k < drops.len(), k = (k + usize(1)), {
-      _placed := try(place_drop(lx, &drops(k), DropWhy.Exit, Reason.DropExit, exit));
+  .Ok(())
+});
+/// Before the first check of a contract at a `return`: the return's drops of
+/// the body's own locals. The clause holds of what the caller finds, so it is
+/// checked after them, as it is where the body ends without a `return`; the
+/// parameters, the captures and the contract's own values are read by it and
+/// are dropped by the return
+/// (issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md).
+drops_before_exit_check :: (
+  fn(lx : &mut Lower, requires(lx.scopes.len() > usize(0)), ensures(lx.return_at.is_none())) -> Result(unit, Stop)
+)({
+  exit := match(replace(&mut lx.return_at, Option(AstExpr).None), .Some(e) => e, .None => return(.Ok(())));
+  drops := _scheduled_at_exit(lx, &exit, usize(0));
+  (mut(k) : usize) = usize(0);
+  while(k < drops.len(), k = (k + usize(1)), {
+    of_body := match(
+      drop_target(lx, &drops(k)),
+      .Some(v) => if(!lx.has_local(&v) || is_contract_value_name(&v.*.name), false, {
+        l := try(lx.local_of(&v));
+        lx.b.body.locals(usize(l)).kind != LocalKind.Param
+      }),
+      .None => false
+    );
+    if(of_body, {
+      _placed := try(place_drop(lx, &drops(k), DropWhy.Exit, Reason.DropExit, &exit));
     });
   });
   .Ok(())
@@ -500,4 +531,4 @@ lower_block :: (
   .Ok(_out_of_region(lx, node, got, home, want))
 });
 export(home_of, want_of, answer, drop_own_temporaries, branch_bool);
-export(drop_target, place_drop, scope_end_drops, exit_drops, statement_end, lower_scoped, lower_block);
+export(drop_target, place_drop, scope_end_drops, exit_drops, drops_before_exit_check, statement_end, lower_scoped, lower_block);

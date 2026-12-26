@@ -71,6 +71,15 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 
 其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
 
+写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
+
+| trait 的声明 | 成员可以接收 |
+| --- | --- |
+| `self : &Self` | `self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+| `self : &mut Self` | `self : &mut Self`、`self : &Self`；类型是 `Copy` 时也可以是 `self : Self` |
+
+通过 trait 的调用传递的是 trait 所声明的借用。在那里接收 `self : Self` 的成员使用的是一份副本，因此对于不是 `Copy` 的类型是 E0602；成员写入 trait 以只读方式借出的接收者是 E0908。
+
 ### 约束
 
 `<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。
@@ -184,9 +193,13 @@ Pullable :: trait(
 
 - 第二个 `impl(P, Summary(...))`，无论在同一模块还是其他模块；
 - 被导入的模块或 prelude 已经为该类型实现过的 trait，再写一个 impl，例如 `impl(i32, Display(...))`；
-- 一揽子 impl（`impl(generic(T : Type), where(T <: Bound), T, Summary(...))`）与某个满足 `Bound` 的类型的 `Summary` 具体 impl 同时存在，无论注册顺序。
+- 一个泛型 impl 与同一 trait 的另一个 impl 有共同的类型，无论顺序：`impl(generic(T : Type), G(T), Summary(...))` 与 `impl(G(i32), Summary(...))` 或 `impl(generic(T : Type), G(Option(T)), Summary(...))` 并存；`H(T, i32)` 与 `H(i32, T)` 并存，两者都包含 `H(i32, i32)`。为 `Either(X, Y)` 实现的 `From(X)` 与 `From(Y)` 也是如此：对 `Either(i32, i32)` 来说它们是同一个 impl 写了两次。
 
-Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），约束互不重叠的一揽子 impl 也没有问题。
+Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），trait 或类型的值实参取两个不同的值时也是如此（`Grid(T, usize(3))` 与 `Grid(T, usize(4))`）。
+
+只有当任何共同的类型都无法满足约束时，约束才能把两个 impl 分开：只要没有 impl 为任何 `G(T)` 提供 `Bound`，`impl(generic(T : Type), where(T <: Bound), T, Summary(...))` 就可以与 `impl(generic(T : Type), G(T), Summary(...))` 并存；提供它的 impl 无论写在哪里都是 E0612。接收者相同而约束不同的两个 impl（同一个 `G(T)` 上的 `where(T <: A)` 与 `where(T <: B)`）是 E0612，因为以后的某个类型可能同时满足两者。
+
+两个固有 impl 定义不同的成员时可以覆盖同一个类型。两者都定义的成员同样是 E0612：`impl(generic(T : Type), G(T), m : ...)` 与 `impl(G(i32), m : ...)` 并存。
 
 固有的一揽子 impl，即接收者是裸类型变量的 impl（`impl(generic(T : Type), where(T <: Bound), T, m : ...)`），在每个满足 `Bound` 的类型上定义 `m`，约束蕴含 `Bound` 的泛型函数体会调用它。以下情况同样是 E0612，无论注册顺序：
 
@@ -194,7 +207,7 @@ Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait
 - 满足 `Bound` 的类型上的具体固有 `m`（`impl(P, m : ...)`）；
 - impl 自己的某个 `where` trait（或其父 trait）声明的 `m`。
 
-约束互不相关的两个固有一揽子 impl 可以都定义 `m`：`std` 的 `Iterator` 与 `Stream` 组合子都定义了 `map`。只有同时满足两者约束的接收者上的调用才有歧义，且歧义是该调用处的错误，绝不由先注册的 impl 胜出：具体接收者的 `x.m()` 是 E0616，并指出两个 impl；约束同时蕴含两者的泛型函数体是 E0634。固有成员没有限定调用形式，因此解决办法是让接收者只满足一个约束，或在其中一个 impl 中给成员改名。
+接收者相同、约束互不相关的两个固有 impl（无论是否为一揽子 impl）可以都定义 `m`：`std` 的 `Iterator` 与 `Stream` 组合子都定义了 `map`。只有同时满足两者约束的接收者上的调用才有歧义，且歧义是该调用处的错误，绝不由先注册的 impl 胜出：具体接收者的 `x.m()` 是 E0616，并指出两个 impl；约束同时蕴含两者的泛型函数体是 E0634。固有成员没有限定调用形式，因此解决办法是让接收者只满足一个约束，或在其中一个 impl 中给成员改名。
 
 ### Trait 方法消歧义
 

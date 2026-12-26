@@ -378,7 +378,36 @@ assert(arr2(usize(0)) == i32(10), "arr2 已修改");
 
 ADT 本质上是另一种记录类型，带有一个隐藏的 `tag` 字段来指示变体类型。
 
-因此，当一个变体的值确定后，我们可以像访问记录字段一样访问该值的字段。
+一个值持有哪个变体，要到程序运行时才知道，所以载荷通过 [`match`](./PATTERN_MATCHING.md) 取得，它的其他分支说明值持有别的变体时怎么办。在有多个变体的枚举上写 `e.field` 是错误 E0411，错误的帮助信息会写出相应的 `match`。判断依据是声明的类型，而不是对该值已知的信息：`e := E.V(...)` 之后写 `e.field` 同样是此错误。
+
+```yo
+{ assert } :: import("std/assert");
+Shape :: enum(Circle(radius : i32), Rect(w : i32, h : i32));
+radius_or_zero :: (fn(s : &Shape) -> i32)(
+  match(s, .Circle({ radius }) => radius.*, .Rect(..) => i32(0)) // s.radius 是 E0411
+);
+grow :: (fn(s : &mut Shape) -> unit)(
+  match(
+    s,
+    .Circle({ radius }) => {
+      radius.* = (radius.* + i32(1));
+    },
+    .Rect(..) => ()
+  )
+);
+// 只有一个变体：没有别的可持有，所以像结构体字段那样读写载荷。
+Point :: enum(At(x : i32, y : i32));
+
+main :: (fn() -> unit)({
+  mut(s) := Shape.Circle(radius : i32(2));
+  grow(&mut s);
+  assert(radius_or_zero(&s) == i32(3), "the payload was written in place");
+  mut(p) := Point.At(x : i32(1), y : i32(2));
+  p.x = i32(5);
+  assert((p.x + p.y) == i32(7), "one variant");
+});
+export(main);
+```
 
 ADT 还有一些优化。例如，如果 ADT 只有一个变体，`tag` 字段将被省略。
 

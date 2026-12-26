@@ -1,0 +1,52 @@
+// An `impl` that stands after its use is found when the receiver is an instance
+// of a type constructor, or is written through an alias, as it is for a declared
+// type (issues/fixed/2026-12-24-a-later-impl-of-a-type-constructors-type-is-not-found.md).
+{ assert } :: import("std/assert");
+_Tw :: trait(tw : (fn(self : &Self) -> i32));
+_S :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_E :: (fn(comptime(T) : Type) -> comptime(Type))(enum(Mk(v : T)));
+_W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_C :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_A :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_A2 :: _A;
+_AI :: _A(u8);
+_P :: struct(v : i32);
+_P2 :: _P;
+_ask :: (fn(generic(X : Type), x : &X, where(X <: _Tw)) -> i32)(x.tw());
+test("an impl below its use, by the receiver's shape", {
+  s := _S(i32)(v : i32(3));
+  assert(s.twice() == i32(6), "a struct constructor's instance");
+  assert(_ask(&s) == i32(7), "a trait's member, through a bound");
+  assert(_S(i32).make(i32(4)).v == i32(4), "a member of the type");
+  e := _E(i32).Mk(v : i32(3));
+  assert(e.twice() == i32(8), "an enum constructor's instance");
+  w := _W(i32)(v : i32(3));
+  assert(w.twice() == i32(9), "a `where` before the receiver");
+  c := _C(i32)(v : i32(3));
+  assert(c.twice() == i32(10), "an impl for one instance");
+});
+test("an impl below its use, written through an alias", {
+  a := _A(i32)(v : i32(3));
+  assert(a.twice() == i32(11), "an alias of a type constructor");
+  b := _A(u8)(v : u8(3));
+  assert(b.only() == i32(12), "a name for one instance");
+  p := _P(v : i32(3));
+  assert(p.twice() == i32(13), "an alias of a declared type");
+});
+impl(generic(T : Type), _S(T), twice : (fn(self : &Self) -> i32)(i32(6)), make : (fn(v : T) -> Self)(Self(v : v)));
+impl(generic(T : Type), _S(T), _Tw(tw : (fn(self : &Self) -> i32)(i32(7))));
+impl(generic(T : Type), _E(T), twice : (fn(self : &Self) -> i32)(i32(8)));
+impl(generic(T : Type), where(T <: Clone), _W(T), twice : (fn(self : &Self) -> i32)(i32(9)));
+impl(_C(i32), twice : (fn(self : &Self) -> i32)(i32(10)));
+impl(generic(T : Type), _A2(T), twice : (fn(self : &Self) -> i32)(i32(11)));
+impl(_AI, only : (fn(self : &Self) -> i32)(i32(12)));
+impl(_P2, twice : (fn(self : &Self) -> i32)(i32(13)));
+// A negative impl below the question: through an alias, and for a type
+// constructor's type.
+_Ng :: struct(v : i32);
+_Ng2 :: _Ng;
+comptime_assert(!Type.impls(_Ng, Send), "`impl(_Ng2, !Send)` is about `_Ng`");
+_Nc :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+comptime_assert(!Type.impls(_Nc(i32), Send), "every `_Nc(_)`");
+impl(_Ng2, !Send);
+impl(generic(T : Type), _Nc(T), !Send);

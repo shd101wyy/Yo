@@ -332,6 +332,8 @@ impl(MyHandle, !Send()); // MyHandle 不是 Send
 impl(MyHandle, !Sync()); // 也不是 Sync
 ```
 
+该 impl 无论写在模块的什么位置都有效，可以在使用该类型的代码之前或之后。包含 `MyHandle` 的类型既不是 `Send` 也不是 `Sync`。
+
 标准库用它来标记：
 
 - **`JoinHandle(T)`** — 异步任务句柄位于派生者的事件循环线程上

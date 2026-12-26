@@ -25,10 +25,10 @@ one (type, trait) pair has no meaning to give it.
    prelude — makes a local impl of the same (type, trait) a duplicate. There is no orphan rule
    beyond this: a module may implement any trait for any type as long as no other impl of that
    pair exists in the program.
-3. **Blanket overlap.** A blanket impl (`impl(generic(T), where(...), T, Trait(...))`, a receiver
-   that is a bare type variable) and a concrete impl of the same trait for a type the blanket
-   covers are an error, in either registration order. There is no specialization: a later design
-   that wants one must replace this rule, not work around it.
+3. **Overlap.** Two impls of one trait whose headers share an instance are an error, in either
+   order, one of them generic or both ("Overlap" below; until v0.2.95 this covered a blanket impl
+   beside a concrete one, and two generic impls only when they were the same text). There is no
+   specialization: a later design that wants one must replace this rule, not work around it.
 4. **Identity.** Rules 1–3 key on the trait's and the type's ids, so an id must name exactly one
    declaration. Type ids (`stable_type_id`: structs, enums, unions, traits, anonymous structs)
    carry the defining module's stem, and two modules whose stems coincide are told apart by a
@@ -36,6 +36,29 @@ one (type, trait) pair has no meaning to give it.
    collisions: `std/collections/deque.yo`'s and `array_list.yo`'s structs (both at 38:5) shared an
    id, so `Deque(T)`'s `Dispose` impl read as a second `Dispose` for `ArrayList(T)`
    (`issues/fixed/trait-ids-omit-the-module-so-two-traits-can-share-one-id.md`).
+
+## Overlap
+
+Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: at most one impl answers.
+
+- **Header.** An impl's header is its receiver, the trait's type arguments and the trait's value arguments. To
+  compare two impls, rename their parameters apart and unify the headers (`unify_headers`,
+  `src/evaluator/values/impl-header.yo`). No unifier: no type is in both. A value argument that is still open
+  agrees with every value, so it may refuse and never lets a pair pass.
+- **Bounds.** A pair that unifies is refused unless a `where` clause of one of them fails on the common instance.
+  It fails only when no registered impl can meet it for any instance. That answer can change as more modules load, so
+  the claim is recorded (`_ExcludedOverlap`). When the walk of a module ends, each pair that an impl of the module may
+  have joined is asked again (`judge_overlaps_to_ask`); the E0612 then stands at that impl and names the two. A bound is
+  asked after the pending negative impls of the type are registered. The verdict on a program therefore depends on
+  neither the order of its definitions nor the order of its imports; the place of the error does.
+- **A value argument** of the receiver (`N` of `G(T, N)`) keeps two impls apart, and an impl off a type, through the
+  fields that use it. One that no field uses is not compared.
+- **Trait impls**: the whole impl conflicts.
+- **Inherent impls** conflict over a member name both define, and only then. Two impls over one receiver whose bounds
+  differ, neither entailing the other, may both define `m` (`std`'s `Iterator` and `Stream` combinators do). The call on
+  a receiver that meets both is E0616, at the instance; a generic body is judged when it is instantiated.
+- **A bound over the impl's own parameter** (`where(T <: Eq(T))`) is judged with the parameter substituted, wherever a
+  trait predicate asks whether the impl covers a type.
 
 ## What is not a duplicate
 
@@ -90,7 +113,8 @@ Every duplicate the rule finds in the tree is fixed in the same change:
 `src/evaluator/values/impl.yo`: the concrete-impl path calls `note_trait_impl_site`
 (`src/evaluator/values/type_trait_methods.yo`, keyed by type id and trait instantiation key,
 recording a canonical `path:row:col` site) and `_check_concrete_impl_coherence` (against the
-registered generic impls); the generic-impl path calls `_check_generic_impl_coherence` (an
-identical generic impl — binders renamed by position — from another site, and every registered
-concrete impl the new entry covers, matched with its where-clauses enforced). The diagnostic is
-E0612. Tests: the `check-coherence-*` cases in `tests/cli-cases/`.
+registered generic impls); the generic-impl path calls `_check_generic_impl_coherence` (every impl
+of the trait whose header unifies, `_impls_overlap`); inherent members go through
+`_check_inherent_overlap`; and each registered impl re-asks the excluded pairs that waited for it
+(`_check_excluded_overlaps`). The diagnostic is E0612. Tests: `tests/impl-overlap.test.yo` and the
+`check-coherence-*` cases in `tests/cli-cases/`.
