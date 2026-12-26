@@ -45,3 +45,10 @@ A call's `where` had the same gap: `issues/fixed/2026-12-23-a-calls-bound-does-n
 ## Test
 
 `tests/origins/unsound/o7c-bound-item-*.yo` and `tests/impl-associated-type-bound.test.yo`.
+
+Two details of the check:
+
+- The impl states the bound for every value of its parameters, so an open `T` is compared as itself: `Item : i64` beside an iterator of `T` is E0602 at the impl.
+- The body of `impl(It, Iterator(...))` can need the impl that names `It` as its `IntoIter`. A bound that fails while an impl of its type is being evaluated is judged when that statement ends (`_judge_waiting_bounds`, `src/evaluator/values/impl.yo`).
+
+Tests: `tests/impl-associated-type-bound.test.yo`, `tests/cli-cases/check-associated-type-bound-judged-when-its-impl-ends`.
