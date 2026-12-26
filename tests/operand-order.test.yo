@@ -178,6 +178,25 @@ test("an operand that is a call runs before a later one suspends", {
     })
   );
 });
+_joined :: (fn(a : &mut i32, b : i32) -> i32)((a.* * i32(10)) + b);
+test("a place lent before a suspension is the last use of its owner", {
+  io.await(
+    io.async(io => {
+      // Nothing names `z`, `xs` or `y` after the call, so only the lend keeps
+      // the owner in the task's frame while the task is suspended.
+      mut(z) := i32(4);
+      assert(_joined(_exclusive(i64(1), &mut z), io.await(_later(io, i64(2), i32(5)))) == i32(45), "a local");
+      assert(_said() == i64(12), "a local, in order");
+      mut(xs) := ArrayList(i32).new();
+      xs.push(i32(6));
+      assert(_joined(_exclusive(i64(1), &mut xs(usize(0))), io.await(_later(io, i64(2), i32(7)))) == i32(67), "a list's element");
+      assert(_said() == i64(12), "a list's element, in order");
+      mut(y) := i32(8);
+      assert(_joined(&mut _exclusive(i64(1), &mut y).*, io.await(_later(io, i64(2), i32(9)))) == i32(89), "written as a lend");
+      assert(_said() == i64(12), "written as a lend, in order");
+    })
+  );
+});
 // A receiver lent across a `yield` is E0942, so the operands here are values.
 _echo :: (fn() -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
   coro((_start : i32) => {

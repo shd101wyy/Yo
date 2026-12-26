@@ -61,6 +61,12 @@ Substitution :: struct(
   /// copies even share an id — and a name-keyed entry for one rewrote the
   /// others (`ch.map(f).filter(g)` built `StreamFilter(_, <f's capture>)`).
   own_resolution_ids : ArrayList(String),
+  /// When not empty, the SomeT ids the (name, level) entries are for. Every
+  /// instance of a trait names its own variable `Self` at one level, so an
+  /// entry for the `Self` of `Eq(OrderedMap(K, V))` also fits the `Self` of the
+  /// `Eq(K)` that bounds `K`, which stands for `K`
+  /// (issues/fixed/2026-12-26-a-members-self-replaces-the-self-of-a-bound-in-its-types.md).
+  only_ids : ArrayList(String),
   /// Struct and enum nodes this walk already substituted, sorted by
   /// address (`node_memo_from`, searched with `__yo_ptr_lt`), and their
   /// results (`node_memo_to`). A TypeValue is a shared DAG and the walk was
@@ -83,6 +89,7 @@ subst_new :: (fn() -> Substitution)(
     len_var_names : ArrayList(String).new(),
     len_var_values : ArrayList(usize).new(),
     own_resolution_ids : ArrayList(String).new(),
+    only_ids : ArrayList(String).new(),
     node_memo_from : ArrayList(TypeValue).new(),
     node_memo_to : ArrayList(TypeValue).new()
   )
@@ -119,6 +126,7 @@ _subst_clone :: (fn(s : &Substitution) -> Substitution)(
     len_var_names : s.len_var_names.clone(),
     len_var_values : s.len_var_values.clone(),
     own_resolution_ids : s.own_resolution_ids.clone(),
+    only_ids : s.only_ids.clone(),
     node_memo_from : s.node_memo_from.clone(),
     node_memo_to : s.node_memo_to.clone()
   )
@@ -153,6 +161,7 @@ _without_len_vars :: (fn(s : &mut Substitution) -> Option(Substitution))(
         len_var_names : ArrayList(String).new(),
         len_var_values : ArrayList(usize).new(),
         own_resolution_ids : s.own_resolution_ids.clone(),
+        only_ids : s.only_ids.clone(),
         node_memo_from : ArrayList(TypeValue).new(),
         node_memo_to : ArrayList(TypeValue).new()
       )
@@ -288,6 +297,13 @@ subst_adopt_own_resolution :: (fn(s : &mut Substitution, id : &String) -> unit)(
     s.own_resolution_ids.push(id.clone());
   });
 });
+/// Limit the (name, level) entries to the occurrences of the SomeT `id` and of
+/// the others given here (see `only_ids`).
+subst_limit_to :: (fn(s : &mut Substitution, id : &String, ensures(!s.only_ids.is_empty())) -> unit)({
+  if(!s.only_ids.contains(id), {
+    s.only_ids.push(id.clone());
+  });
+});
 _subst_adopts_own :: (fn(s : &mut Substitution, id : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < s.own_resolution_ids.len(), {
@@ -330,6 +346,7 @@ _subst_lookup_for_some :: (fn(s : &mut Substitution, id : &String, name : &Strin
   match(
     subst_lookup(s, name, level),
     .Some(t) => cond(
+      (!s.only_ids.is_empty() && !s.only_ids.contains(id)) => Option(TypeValue).None,
       (!_is_some_t(&t) && _type_mentions_some_id(&t, id)) => Option(TypeValue).None,
       true => Option(TypeValue).Some(t)
     ),
@@ -474,6 +491,7 @@ _mask_func_own_binders :: (fn(s : &mut Substitution, forall_labels : &ArrayList(
     // An adopted own resolution belongs to its SomeT, never to a nested
     // fn's binder (a distinct SomeT), so the mask never applies to it.
     own_resolution_ids : s.own_resolution_ids.clone(),
+    only_ids : s.only_ids.clone(),
     node_memo_from : ArrayList(TypeValue).new(),
     node_memo_to : ArrayList(TypeValue).new()
   );
@@ -1147,6 +1165,7 @@ export(
   subst_set_self,
   subst_add,
   subst_adopt_own_resolution,
+  subst_limit_to,
   subst_lookup,
   subst_add_len_var,
   subst_lookup_len_var,

@@ -2,8 +2,10 @@
 
 **Severity:** S3
 
-Found on v0.2.94 while fixing `issues/fixed/2026-12-26-the-end-of-a-task-drops-a-temporary-that-was-never-stored.md`:
-the temporary that is never stored there comes from the first of the two evaluations.
+**Fixed:** 2026-12-26, v0.2.95.
+
+Found on v0.2.94 while fixing the drop, at the end of a task, of a temporary that was never stored: that temporary comes from the
+first of the two evaluations.
 
 ## Reproducer
 
@@ -35,5 +37,24 @@ The first evaluation also leaves its temporary in the scope with a drop schedule
 
 ## Fix
 
-When the operand's type equals the chosen overload's parameter, keep the first evaluation, moves included, and mark the
-operand as evaluated, as the left operand is.
+The evaluation that reads the type of the right operand is kept, moves included, when the operand has exactly the type of the
+chosen overload's parameter (`_operand_evaluation_stands`, `src/evaluator/calls/function.yo`), and the operand is marked as
+evaluated, as the left one is.
+
+It is evaluated again, as before, when
+
+- it has another type or none without the parameter's (`0`, `.Variant`);
+- both operands name one run-time binding and either operand may move: the left operand of `a + f(&a)` moves `a` when it is
+  passed, and the right one is judged after that;
+- its type is an open type variable `T` and the slot is `&T`: the call takes an evaluated argument whose type fits the slot for a
+  reference value, and an open `T` fits `&T`.
+
+## Not fixed here
+
+An unknown name is reported from the first evaluation. An operand with any other error is still evaluated twice at each level, because
+the parameter's type could have made it valid.
+See `issues/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md`.
+
+## Test
+
+`tests/operator-right-operand.test.yo`: forty levels, which did not end before, and the operands that must be evaluated again.

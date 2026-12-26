@@ -55,7 +55,8 @@
   BK_BORROW_MUT,
   BF_DERIVE,
   BF_LOGIC,
-  BF_LEMMA
+  BF_LEMMA,
+  ast_expr_strip_unsafe
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
@@ -144,12 +145,13 @@ derive(FuncOrAsyncBlockKind, Copy, Clone);
 SpecContext :: enum(
   /// An ordinary function body: the code runs.
   Exec,
-  /// A `requires` or `ensures` predicate of a function that runs, or an
+  /// A `requires` or `ensures` predicate of a function that runs, an
+  /// `invariant` predicate of a loop that does, or an
   /// `assert` predicate in a verify target: it is a specification, and it is
   /// asserted at run time unless something in it cannot run. Whether it runs
   /// is known when its evaluation ends (`reject_calls_of_unrun_clause`).
   Clause,
-  /// A clause that never runs: an `invariant` or `decreases` predicate, a
+  /// A clause that never runs: a `decreases` predicate, a
   /// `logic` function body, a `refine` predicate, a law's clauses, the
   /// right-hand side of `ghost(name := e)`.
   Spec,
@@ -2711,6 +2713,11 @@ register_pending_move_only_impls :: (fn(head : &TypeHead) -> PendingAnswer)(_reg
 /// `impl(P, !(Send))` (`""` for an un-nameable head).
 (g_pending_negative_heads : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 negative_impls_pending :: (fn() -> bool)(g_pending_negative_heads.with(_c_len_2) > usize(0));
+/// Whether `pending_impl_denies` has a statement to look at for `type_name`. A
+/// caller asks this before it names the trait, which reads the environment.
+negative_impl_pending_of :: (fn(type_name : &String, ensures(!r || (g_pending_negative_heads.with(_c_len_2) > usize(0)))) -> (r : bool))(
+  g_pending_negative_heads.with({ type_name }(m) => (m.contains_key(type_name) || _pending_heads_has_empty(m)))
+);
 /// The traits that an `impl(...)` statement denies, read off the syntax.
 _impl_expr_denied_traits :: (fn(e : &AstExpr, ensures(r.is_empty() || ast_expr_is_fn_call(e))) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
@@ -3159,6 +3166,25 @@ is_dot_callee :: (fn(id : usize) -> bool)({
   });
   false
 });
+/// The expressions being evaluated right now that name a function without
+/// making a value of it, by AST id: a call's callee, the right-hand side of a
+/// `::` alias and the operand of `type_of`. A C function named anywhere else
+/// is a function value, which is a raw operation
+/// (`judge_extern_function_value`, evaluator/exprs/dispatch.yo). An `unsafe(...)`
+/// around the name is looked through.
+(g_function_name_ids : RefCell(ArrayList(usize))) = RefCell(ArrayList(usize)).new(ArrayList(usize).new());
+mark_function_name :: (fn(e : &AstExpr, ensures(is_function_name(ast_expr_id(&ast_expr_strip_unsafe(e))))) -> unit)({
+  id := ast_expr_id(&ast_expr_strip_unsafe(e));
+  g_function_name_ids.with_mut({ id }(xs) => xs.push(id));
+});
+unmark_function_name :: (
+  fn(ensures(g_function_name_ids.with(xs => xs.len()) <= old(g_function_name_ids.with(xs => xs.len())))) -> unit
+)({
+  _ := g_function_name_ids.with_mut(xs => xs.pop());
+});
+is_function_name :: (
+  fn(id : usize, ensures(!r || (g_function_name_ids.with(xs => xs.len()) > usize(0)))) -> (r : bool)
+)(g_function_name_ids.with({ id }(xs) => xs.iter().any({ id }(x) => (x.* == id))));
 /// The function types being evaluated right now that say what one body or one
 /// trait member owes, by AST id: the signature of a literal
 /// `(fn(...) -> R)(body)`, a trait member's type, a law's. A contract clause
@@ -5052,6 +5078,9 @@ export(
   module_walk_key,
   register_module_anchors,
   mark_dot_callee,
+  mark_function_name,
+  unmark_function_name,
+  is_function_name,
   mark_contract_signature,
   unmark_contract_signature,
   is_contract_signature,
@@ -5139,6 +5168,7 @@ export(
   pending_answers_waited,
   register_pending_move_only_impls,
   negative_impls_pending,
+  negative_impl_pending_of,
   pending_impl_denies,
   move_only_impls_pending,
   force_pending_copy_kind_impls_of,

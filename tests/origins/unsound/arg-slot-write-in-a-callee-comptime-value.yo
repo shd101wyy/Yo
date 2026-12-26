@@ -1,0 +1,21 @@
+// expect: E0908
+// `l` is a borrow, and `f` writes it through `L.grow`. The summary of `f` took `usize(3)` for the receiver of
+// `l.grow(usize(3), ...)`, since a specialization of `grow` has two parameters.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+L :: struct(xs : ArrayList(String));
+impl(
+  L,
+  grow : (fn(self : &mut Self, comptime(N) : usize, n : usize) -> unit)({
+    while(self.xs.len() < n, self.xs.push(String.from("a string on the heap, long enough")));
+  })
+);
+f :: (fn(l : &mut L) -> unit)(l.grow(usize(3), usize(9)));
+g :: (fn(l : &L) -> unit)(f(l));
+main :: (fn() -> unit)({
+  mut(l) := L(xs : ArrayList(String).new());
+  g(&l);
+  println(`OUT: ${l.xs.len()}`);
+});
+export(main);
