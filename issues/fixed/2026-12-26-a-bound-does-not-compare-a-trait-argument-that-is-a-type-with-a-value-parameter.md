@@ -2,8 +2,8 @@
 
 **Severity:** S1: a bound that no impl meets is accepted, and another instance's member runs, with no diagnostic.
 
-**Status:** OPEN. Found 2026-12-26 by the tests of
-[the generic-impl case](fixed/2026-12-25-a-clause-of-a-generic-impl-runs-the-observer-of-the-first-instance-of-the-trait.md).
+**Status:** FIXED (v0.2.95). Found 2026-12-26 by the tests of
+[the generic-impl case](2026-12-25-a-clause-of-a-generic-impl-runs-the-observer-of-the-first-instance-of-the-trait.md).
 The published v0.2.93 does the same.
 
 Reproducer: `issues/repros/2026-12-26-an-impl-whose-trait-argument-is-a-type-over-a-value-parameter-meets-every-bound.yo`.
@@ -23,13 +23,19 @@ An `Array(T, N)` as the argument, and a trait's own value argument (`Tag(N)`), a
 
 ## Root cause
 
-An instance of a generic struct or enum records its type arguments, and `Type` at the position of a value parameter: the
-value is not in the type's arguments. `type_mentions_open_parameter` (`src/types/utils.yo`) so counts `_Grid(u8, 4)` as open,
-`trait_instance_key` answers with no key, and `_entry_is_of_instance` (`src/evaluator/values/impl.yo`) accepts what it
-cannot compare.
+Two causes, one for each side:
 
-## Fix direction
+- `Wrap(u8)`: an impl's `Wrap(_Grid(T, N))` stayed open, because the match bound `N` as a length and nowhere else, and an open
+  argument is not compared.
+- `Un(_Grid(u8, 5))`: the comptime memo took it for `Un(_Grid(u8, 4))`. That is
+  [a bug of its own](2026-12-26-two-instances-over-different-values-are-one-type-argument.md): `_Grid(u8, 4)` is not open.
 
-Record the value arguments of a nominal instance beside its type arguments, as `register_trait_value_args` does for a trait,
-and compare them in the instance's key. Until then, a pair whose constructors differ (`u8` and `_Grid(…)`) can already be told
-apart without the values.
+## Fix
+
+`trait_instance_key` (`src/types/type-key.yo`) names an instance by its constructor, its type arguments and its value
+arguments, which are recorded beside the type (`nominal_value_args`), and takes the values that the match gave the impl's
+binders.
+
+## Tests
+
+`tests/generic-trait-instance.test.yo`: `_wrap_u8`, `_wrap_grid_5` and the `_un_of` rows over `_Grid` and `_Row`.

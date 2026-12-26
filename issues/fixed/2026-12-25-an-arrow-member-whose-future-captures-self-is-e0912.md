@@ -15,7 +15,14 @@ R :: trait(
   one : (fn(self : &Self, io : Io) -> Impl(Future(usize)))
 );
 S :: struct(n : usize);
-impl(S, R(one : ((self, io) -> io.async({ self : &self.* }(io : Io) => self.n))));
+impl(
+  S,
+  R(
+    one : (
+      (self, io) -> io.async({ self : &self.* }(io : Io) => self.n)
+    )
+  )
+);
 main :: (fn(io : Io) -> unit)({
   s := S(n : usize(3));
   _n := io.await(s.one(io));
