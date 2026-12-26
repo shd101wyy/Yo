@@ -819,8 +819,11 @@ _address_before_later_operands :: (
       // reference field included.
       declared := if(name.starts_with("sm->"), name.clone(), `__typeof__(${value}) ${name}`);
       context.base.emitter.emit_string_line(`${indent.*}${declared} = ${value};`);
-      // `((*p))` is a fat pair read through a thin pointer (`thin_deref_code`).
-      if(code.starts_with("((*"), `((*${name}))`, `(*${name})`)
+      // `((*p))` is a fat pair read through a thin pointer (`thin_deref_code`):
+      // a place that holds a `&str` or a `&[T]` is read so whatever its code is
+      // (`xs(i).name`), since a slot of that type takes `(*p)` for `p`.
+      holds_pair := match(_operand_value_type(&place, context), .Some(t) => (t_slot_is_borrow(&t) && !type_is_sized(&t_slot_pointee(&t))), .None => false);
+      if(holds_pair || code.starts_with("((*"), `((*${name}))`, `(*${name})`)
     },
     .None => code
   )
