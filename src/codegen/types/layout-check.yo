@@ -6,8 +6,8 @@
 //! disagreement with the C compiler of the target is a compile error that
 //! names the type, the member and the number. Where the evaluator folds
 //! `size_of` or `align_of` to another number than the engine's, that number is
-//! asserted too. A type the engine has no answer for is a comment that says
-//! why.
+//! asserted too. A type the engine has no answer for, and one that is `void` in
+//! C, is a comment that says why.
 //!
 //! `YO_LAYOUT_CHECK=dump` also prints the same types to stderr as one C file
 //! per target (`src/layout/c-unit.yo`), each headed `// layout unit <triple>`:
@@ -20,7 +20,7 @@
 { TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../target.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { get_alignment_of_type, get_size_of_type, type_requires_comptime_modifier } :: import("../../types/utils.yo");
-{ TypeShape, future_value_shape } :: import("../../layout/shape.yo");
+{ TypeShape, future_value_shape, type_shape } :: import("../../layout/shape.yo");
 { TypeLayout, shape_layout } :: import("../../layout/layout.yo");
 { CUnit } :: import("../../layout/c-unit.yo");
 { CodeGenContext, member_c_name } :: import("../utils/index.yo");
@@ -70,10 +70,20 @@ _inline_members :: (fn(shape : &TypeShape, ensures(match(&r, .Some(m) => (m.name
     _ => .None
   )
 );
+/// Whether C spells a type of shape `shape` as `void`: a newtype over a type
+/// without storage. `void` has no size there, only the 1 that gcc and clang
+/// give it, and no value of the type is ever declared.
+_is_c_void :: (fn(shape : &TypeShape, ensures(match(shape, .Erased => r, .Same(_) => true, _ => !r))) -> (r : bool))(
+  match(shape, .Erased => true, .Same(ty) => recur(type_shape(ty)), _ => false)
+);
 /// The assertions on one declared type.
 _type_assertions :: (fn(declared : &DeclaredType, target : &TargetInfo, ensures(lines.len() > usize(0))) -> (lines : ArrayList(String)))({
   mut(lines) := ArrayList(String).new();
   c_name := &declared.c_name;
+  if(_is_c_void(&declared.shape), {
+    lines.push(`// layout of ${c_name} is not checked: it is void in C`);
+    return(lines);
+  });
   match(
     shape_layout(&declared.shape, target),
     .Err(why) => lines.push(`// layout of ${c_name} is not checked: ${why.replace(String.from("\n"), " ")}`),

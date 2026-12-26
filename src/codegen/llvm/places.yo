@@ -1,0 +1,688 @@
+//! Where a body's values are: the layout of a type as the printer holds a value
+//! of it, the address of a place, a load and a store of a value of any size,
+//! and the tag of an enum (plans/backlog/LLVM_BACKEND.md §3.3, §3.6).
+//!
+//! A local is an `alloca` of its type's size. Each step of a path adds a byte
+//! offset or loads a pointer; no IR type of a struct is ever written. The
+//! numbers are `src/layout/`'s and nothing here knows a field's size.
+//!
+//! **A body the printer cannot print** is an answer and no panic: every
+//! function here returns `Unprinted` with a `Why`, which the switch between
+//! the printers counts (LOWERED_IR §16.3 R4), and the body goes to the C
+//! printer. The faults of a body that the validator refuses
+//! (`src/yir/validate.yo`) come back the same way where they are met.
+//!
+//! The import rule of this directory's core holds: `std/`, `src/types/`,
+//! `src/yir/` with `src/utils.yo` and `src/token.yo` as it has them, and the
+//! layout module with its `src/target.yo`; nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ TargetInfo, Arch, get_current_target } :: import("../../target.yo");
+{ TypeValue, SharedList } :: import("../../types/definitions.yo");
+{ is_unit_type, cell_handle_view } :: import("../../types/guards.yo");
+{ integer_layout, type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type } :: import("../../layout/shape.yo");
+{ TypeLayout, layout_of, shape_layout } :: import("../../layout/layout.yo");
+{ Body, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
+{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Writer } :: import("./writer.yo");
+// ---------------------------------------------------------------------------
+// The answer "not by this printer"
+// ---------------------------------------------------------------------------
+/// What a body holds that the LLVM printer has no text for, as the count is
+/// kept. The first eight are families of their own (LLVM_BACKEND §5); the last
+/// four are a type, a constant, an operator or a body this family refuses.
+Why :: enum(
+  /// A call, or the address of a function, whose symbol the call family names.
+  Call,
+  Drop,
+  /// A closure's body or its capture record.
+  Closure,
+  /// An `async`, `gen` or `coro` body.
+  Suspend,
+  Asm,
+  /// What only C can say: a C object, a `Foreign` cast.
+  Extern,
+  /// An object outside the body: a module's binding, a static, a type's id.
+  Object,
+  /// What a vtable answers.
+  Dyn,
+  /// A signature with a parameter or a result that is no scalar.
+  Abi,
+  /// A type the layout module has no numbers for.
+  Layout,
+  /// A constant whose text does not say its bytes.
+  Constant,
+  /// An operator at types it has no meaning at, or a body the validator
+  /// refuses.
+  Form
+);
+derive(Why, Copy, Clone, Eq(Why));
+/// The key a count of `why` is kept under.
+why_name :: (fn(why : Why) -> &(str, static))(
+  match(
+    why,
+    .Call => "call",
+    .Drop => "drop",
+    .Closure => "closure",
+    .Suspend => "suspend",
+    .Asm => "asm",
+    .Extern => "extern",
+    .Object => "object",
+    .Dyn => "dyn",
+    .Abi => "abi",
+    .Layout => "layout",
+    .Constant => "constant",
+    .Form => "form"
+  )
+);
+/// Why a body is not printed: the kind that is counted, and what was met.
+Unprinted :: struct(why : Why, detail : String);
+derive(Unprinted, Clone);
+unprinted :: (fn(why : Why, detail : String, ensures(u.why == why)) -> (u : Unprinted))(Unprinted(why : why, detail : detail));
+// ---------------------------------------------------------------------------
+// The printer
+// ---------------------------------------------------------------------------
+/// The printer of one module: the writer it fills and what holds for each
+/// body. The target is the compiler's current one, which `integer_layout`
+/// reads too.
+Printer :: struct(
+  w : Writer,
+  target : TargetInfo,
+  /// The integer as wide as a pointer: `usize`, a length, an index.
+  word : IrType,
+  /// The path a panic prints for a module path. The driver's: the C backend
+  /// prints `source_display_path`, which the evaluator owns.
+  site_path : (fn(module_path : &String) -> String),
+  /// The slot of each local of the body being printed, made when the local is
+  /// first met.
+  slots : ArrayList(Option(IrValue)),
+  /// The bytes of the module's texts, one object for equal ones.
+  texts : HashMap(String, IrValue)
+);
+impl(
+  Printer,
+  new : (fn(site_path : (fn(module_path : &String) -> String), ensures(p.word == IrType.Int(p.target.pointer_size_bits))) -> (p : Self))({
+    target := get_current_target();
+    word := IrType.Int(target.pointer_size_bits);
+    Self(
+      w : Writer.new(),
+      target : target,
+      word : word,
+      site_path : site_path,
+      slots : ArrayList(Option(IrValue)).new(),
+      texts : HashMap(String, IrValue).new()
+    )
+  }),
+  /// Forget the body before: `body` is printed next.
+  start_body : (fn(self : &mut Self, body : &Body, ensures(self.slots.len() == body.locals.len())) -> unit)({
+    self.slots.clear();
+    for(body.locals.indices(), _i => {
+      self.slots.push(Option(IrValue).None);
+    });
+  }),
+  /// The `usize` constant `n`.
+  size : (fn(self : &mut Self, n : usize, ensures(self.w.type_of_value(v) == self.word)) -> (v : IrValue))(self.w.const_decimal(self.word, `${n}`.as_str())),
+  /// The address of the bytes of `text`.
+  text : (fn(self : &mut Self, text : &String, ensures(self.w.type_of_value(v) == IrType.Ptr)) -> (v : IrValue))(
+    match(
+      self.texts.get(text).copied(),
+      .Some(at) => at,
+      .None => {
+        at := self.w.bytes_data(text.as_bytes(), usize(1));
+        self.texts.insert(text.clone(), at);
+        at
+      }
+    )
+  )
+);
+// ---------------------------------------------------------------------------
+// How a value of a type is held
+// ---------------------------------------------------------------------------
+/// How the printer holds a value of a type between two instructions.
+Hold :: enum(
+  /// It has no bytes.
+  Nothing,
+  /// One IR value. A `bool` is an `I1` here and an `I8` in memory.
+  Word(ty : IrType),
+  /// A fat pointer: an address, and at byte `at` a length or a vtable.
+  Pair(second : IrType, at : usize),
+  /// Bytes, moved by `memcpy`.
+  Block
+);
+derive(Hold, Copy, Clone, Eq(Hold));
+/// The hold of a type, with its size and its alignment.
+Kept :: struct(hold : Hold, size : usize, align : usize);
+derive(Kept, Copy, Clone, Eq(Kept));
+/// A value: what an operand reads and an rvalue computes. `Block` is the
+/// address its bytes are at now, to copy before anything writes there. `Zero`
+/// is a value whose bytes are all zero, whatever its type.
+Held :: enum(Nothing, Word(v : IrValue), Pair(first : IrValue, second : IrValue), Block(at : IrValue), Zero);
+derive(Held, Copy, Clone);
+/// The shape of `ty`, looked at through the types that are another's bytes (a
+/// newtype, a nullable pointer).
+_own_shape :: (fn(ty : &TypeValue, ensures(match(&r, .Same(_) => false, _ => true))) -> (r : TypeShape))({
+  shape := type_shape(ty);
+  match(
+    &shape,
+    .Same(inner) => recur(inner),
+    _ => shape.clone()
+  )
+});
+/// The layout of `ty`, or why there is none.
+layout_at :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
+  layout_of(ty, &p.target).map_err(why => unprinted(Why.Layout, why))
+);
+_shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
+  shape_layout(shape, &p.target).map_err(why => unprinted(Why.Layout, why))
+);
+/// The IR type of a scalar of `size` bytes.
+_scalar_type :: (fn(p : &Printer, kind : ScalarKind, size : usize, ensures(ty != IrType.Void)) -> (ty : IrType))(
+  match(
+    kind,
+    .Bool => I1,
+    .Int(_) => IrType.Int(u32(size * usize(8))),
+    .Float(_) => if(size == usize(4), IrType.Float, IrType.Double),
+    .CLong => IrType.Int(u32(size * usize(8))),
+    // `double` where the ABI has no wider type, x87's on x86, IEEE quad on
+    // the others.
+    .CLongDouble => cond(
+      (size == usize(8)) => IrType.Double,
+      ((p.target.arch == Arch.X86_64) || (p.target.arch == Arch.X86)) => IrType.X86Fp80,
+      true => IrType.Fp128
+    ),
+    .Size => p.word,
+    .Pointer => IrType.Ptr,
+    .Tag(_) => IrType.Int(u32(size * usize(8)))
+  )
+);
+/// The second word of the fat pointer `members` describe, `.None` for a record
+/// of the program's. The two fat pointers are the only records whose members
+/// have these fixed names.
+_fat_second :: (
+  fn(names : &ArrayList(MemberName), members : &ArrayList(TypeShape), ensures(second.is_none() || (names.len() == usize(2)))) -> (second : Option(ScalarKind))
+)({
+  if((names.len() != usize(2)) || (members.len() != usize(2)), {
+    return(.None);
+  });
+  named := match(&names(usize(1)), .Fixed(name) => ((name.* == "len") || (name.* == "vtable")), .Yo(_) => false);
+  match(
+    &members(usize(1)),
+    .Scalar(kind) => if(named, Option(ScalarKind).Some(kind.*), Option(ScalarKind).None),
+    _ => .None
+  )
+});
+/// How a value of `ty` is held.
+kept_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(k) => (k.align > usize(0)), .Err(_) => true))) -> (r : Result(Kept, Unprinted)))({
+  l := try(layout_at(p, ty));
+  hold := match(
+    &_own_shape(ty),
+    .Scalar(kind) => Hold.Word(_scalar_type(p, kind.*, l.size)),
+    .Record(names, members) => match(
+      _fat_second(names, members),
+      .Some(kind) => Hold.Pair(second : _scalar_type(p, kind, usize(p.target.pointer_size_bits / u32(8))), at : l.offsets(usize(1))),
+      .None => Hold.Block
+    ),
+    _ => Hold.Block
+  );
+  .Ok(Kept(hold : if(l.size == usize(0), Hold.Nothing, hold), size : l.size, align : l.align))
+});
+// ---------------------------------------------------------------------------
+// Load and store
+// ---------------------------------------------------------------------------
+/// The type a word has in memory.
+_memory_type :: (fn(ty : IrType, ensures(r != I1)) -> (r : IrType))(if(ty == I1, I8, ty));
+/// `base` moved by `bytes`, itself when that is 0.
+offset_from :: (fn(p : &mut Printer, base : IrValue, bytes : usize, ensures((bytes != usize(0)) || (at == base))) -> (at : IrValue))(
+  if(bytes == usize(0), base, p.w.emit_offset(base, bytes))
+);
+/// The value at `at`. A `Block` stays where it is.
+load :: (fn(p : &mut Printer, kept : &Kept, at : IrValue, ensures(match(kept.hold, .Nothing => match(held, .Nothing => true, _ => false), .Word(_) => match(held, .Word(_) => true, _ => false), .Pair(_, _) => match(held, .Pair(_, _) => true, _ => false), .Block => match(held, .Block(_) => true, _ => false)))) -> (held : Held))(
+  match(
+    kept.hold,
+    .Nothing => Held.Nothing,
+    .Word(ty) => {
+      v := p.w.emit_load(_memory_type(ty), at, kept.align);
+      Held.Word(v : if(ty == I1, p.w.emit_int_cast(v, I1, false), v))
+    },
+    .Pair(second, offset) => {
+      first := p.w.emit_load(IrType.Ptr, at, kept.align);
+      beside := offset_from(p, at, offset);
+      Held.Pair(first : first, second : p.w.emit_load(second, beside, kept.align))
+    },
+    .Block => Held.Block(at : at)
+  )
+);
+_store_word :: (fn(p : &mut Printer, v : IrValue, ty : IrType, at : IrValue, align : usize, ensures(r.is_err() || (p.w.type_of_value(v) == ty))) -> (r : Result(unit, Unprinted)))({
+  have := p.w.type_of_value(v);
+  if(have != ty, {
+    return(.Err(unprinted(Why.Form, `a value of type ${p.w.type_text(have)} is stored where ${p.w.type_text(ty)} is held`)));
+  });
+  in_memory := if(ty == I1, p.w.emit_int_cast(v, I8, false), v);
+  p.w.emit_store(in_memory, at, align);
+  .Ok(())
+});
+/// Store `v`, a value of the type `kept` describes, at `at`.
+store :: (fn(p : &mut Printer, v : Held, kept : &Kept, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+  match(
+    kept.hold,
+    .Nothing => .Ok(()),
+    .Word(ty) => match(
+      v,
+      .Word(word) => _store_word(p, word, ty, at, kept.align),
+      .Zero => {
+        zero := p.w.const_zero(ty);
+        _store_word(p, zero, ty, at, kept.align)
+      },
+      // A value built in memory, of a type that is one scalar.
+      .Block(from) => {
+        word := load(p, kept, from);
+        recur(p, word, kept, at)
+      },
+      _ => .Err(unprinted(Why.Form, String.from("a scalar is stored from a value that is none")))
+    ),
+    .Pair(second, offset) => match(
+      v,
+      .Pair(a, b) => {
+        try(_store_word(p, a, IrType.Ptr, at, kept.align));
+        beside := offset_from(p, at, offset);
+        _store_word(p, b, second, beside, kept.align)
+      },
+      .Zero => {
+        null := p.w.const_null();
+        zero := p.w.const_zero(second);
+        recur(p, Held.Pair(first : null, second : zero), kept, at)
+      },
+      .Block(from) => {
+        pair := load(p, kept, from);
+        recur(p, pair, kept, at)
+      },
+      _ => .Err(unprinted(Why.Form, String.from("a fat pointer is stored from a value that is none")))
+    ),
+    .Block => {
+      len := p.size(kept.size);
+      match(
+        v,
+        .Block(from) => {
+          p.w.emit_memcpy(at, kept.align, from, kept.align, len);
+          .Ok(())
+        },
+        .Zero => {
+          zero := p.w.const_zero(I8);
+          p.w.emit_memset(at, kept.align, zero, len);
+          .Ok(())
+        },
+        _ => .Err(unprinted(Why.Form, String.from("an aggregate is stored from a value that is none")))
+      )
+    }
+  )
+);
+// ---------------------------------------------------------------------------
+// Fields
+// ---------------------------------------------------------------------------
+/// The member of `names` that `label` names, as the shape names it. Two
+/// members of one name give none.
+_member_named :: (fn(names : &ArrayList(MemberName), label : &String, ensures(match(at, .Some(i) => (i < names.len()), .None => true))) -> (at : Option(usize)))({
+  (mut(found) : Option(usize)) = .None;
+  for(names.indices(), i => {
+    same := match(&names(i), .Yo(l) => (l == label), .Fixed(n) => (n == label));
+    if(same, {
+      if(found.is_some(), {
+        return(.None);
+      });
+      found = .Some(i);
+    });
+  });
+  found
+});
+/// The byte of a value of the struct, tuple or union `base` its field `i`
+/// starts at, `field` being that field's type. A field with no storage
+/// (`unit`) is at byte 0.
+field_offset :: (fn(p : &Printer, base : &TypeValue, i : usize, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
+  shape := type_shape(base);
+  match(
+    &shape,
+    // A newtype is its field.
+    .Same(_) => .Ok(usize(0)),
+    .Overlay(_, _) => .Ok(usize(0)),
+    .Record(names, _) => {
+      label := match(base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(i).unwrap_or(String.new()), _ => `_${i}`);
+      match(
+        _member_named(names, &label),
+        .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
+        .None => cond(
+          is_erased_type(field) => .Ok(usize(0)),
+          true => .Err(unprinted(Why.Layout, `the field ${label} of ${type_to_string_for_message(base)} has no storage`))
+        )
+      )
+    },
+    .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no fields`))
+  )
+});
+/// How many of `fields`, before the one at `end`, have a member in the
+/// payload's record: a `unit` one has none.
+_stored_before :: (fn(fields : &SharedList(TypeValue), end : usize, ensures(n <= end)) -> (n : usize))({
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while((i < end) && (i < fields.len()), i = (i + usize(1)), {
+    if(match(fields.get(i), .Some(ty) => !is_unit_type(&ty), .None => false), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+/// The byte of a value of the enum `base` the payload field `i` of variant `v`
+/// starts at.
+payload_offset :: (fn(p : &Printer, base : &TypeValue, v : usize, i : usize, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
+  shape := type_shape(base);
+  variants := match(base, Rc(.EnumT({ variant_fields })) => variant_fields.clone(), _ => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} is no enum`))));
+  match(
+    &shape,
+    // The payload is the pointer the enum is kept as.
+    .Same(_) => .Ok(usize(0)),
+    .Record(names, members) => {
+      fields := match(variants.get(v), .Some(f) => f, .None => return(.Err(unprinted(Why.Form, `variant ${v} does not exist`))));
+      if(match(fields.get(i), .Some(ty) => is_unit_type(&ty), .None => true), {
+        return(.Ok(usize(0)));
+      });
+      data := match(_member_named(names, &String.from("data")), .Some(at) => at, .None => return(.Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no payload`))));
+      // A variant without a stored field has no member in the overlay.
+      (mut(at) : usize) = usize(0);
+      (mut(k) : usize) = usize(0);
+      while(k < v, k = (k + usize(1)), {
+        if(match(variants.get(k), .Some(f) => (_stored_before(&f, f.len()) > usize(0)), .None => false), {
+          at = (at + usize(1));
+        });
+      });
+      inner := match(
+        &members(data),
+        .Overlay(_, payloads) => _shape_layout_at(p, &payloads(at)),
+        _ => .Err(unprinted(Why.Layout, `the payload of ${type_to_string_for_message(base)} is no overlay`))
+      );
+      .Ok(try(_shape_layout_at(p, &shape)).offsets(data) + try(inner).offsets(_stored_before(&fields, i)))
+    },
+    .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} holds no payload by value`))
+  )
+});
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+/// Where a place is: its address, for an unsized one (`[T]`, `str`, a `Dyn`)
+/// the length or the vtable the pointer to it carries, and its type.
+Spot :: struct(at : IrValue, more : Option(IrValue), ty : TypeValue);
+/// The slot of local `l`, made at its first use.
+slot_of :: (fn(p : &mut Printer, body : &Body, l : LocalId, requires(usize(l) < p.slots.len()), ensures(match(&r, .Ok(slot) => (p.slots(usize(l)) == Option(IrValue).Some(slot.*)), .Err(_) => true))) -> (r : Result(IrValue, Unprinted)))({
+  match(
+    p.slots(usize(l)),
+    .Some(at) => {
+      return(.Ok(at));
+    },
+    .None => ()
+  );
+  row := body.locals.index(usize(l));
+  kind := row.kind;
+  if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut), {
+    return(.Err(unprinted(Why.Object, `the module's ${match(&row.name, .Some(n) => n.clone(), .None => String.from("binding"))}`)));
+  });
+  if(kind == LocalKind.Captures, {
+    return(.Err(unprinted(Why.Closure, String.from("the capture record"))));
+  });
+  if(kind == LocalKind.Frame, {
+    return(.Err(unprinted(Why.Suspend, String.from("a local in a frame"))));
+  });
+  l_layout := try(layout_at(p, &row.ty));
+  at := p.w.emit_alloca(l_layout.size, l_layout.align);
+  p.slots(usize(l)) = .Some(at);
+  .Ok(at)
+});
+/// The integer local `at` as wide as a pointer.
+_index_value :: (fn(p : &mut Printer, body : &Body, at : LocalId, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  ty := step_base(&body.locals.index(usize(at)).ty);
+  kept := try(kept_of(p, &ty));
+  slot := try(slot_of(p, body, at));
+  signed := match(integer_layout(&ty), .Some(l) => l.signed, .None => return(.Err(unprinted(Why.Form, `an index of type ${type_to_string_for_message(&ty)}`))));
+  match(
+    load(p, &kept, slot),
+    .Word(v) => {
+      word := p.word;
+      .Ok(p.w.emit_int_cast(v, word, signed))
+    },
+    _ => .Err(unprinted(Why.Form, String.from("an index is no scalar")))
+  )
+});
+/// The byte of a counted cell its payload starts at, after the header.
+_cell_payload_offset :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Layout)))) -> (r : Result(usize, Unprinted)))({
+  cell := match(cell_handle_view(base), .Some(view) => Rc.clone(view.cell), .None => Rc.clone(base));
+  label := match(&cell, Rc(.Struct({ field_labels })) => field_labels.get_cloned(usize(0)).unwrap_or(String.new()), _ => String.new());
+  shape := declared_shape(&cell);
+  match(
+    &shape,
+    .Record(names, _) => match(
+      _member_named(names, &label),
+      .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
+      // A payload without bytes has no member.
+      .None => .Ok(usize(0))
+    ),
+    _ => .Err(unprinted(Why.Layout, `the cell of ${type_to_string_for_message(base)} is no record`))
+  )
+});
+/// What the pointer at `at`, a value of `ty`, points to.
+_through :: (fn(p : &mut Printer, ty : &TypeValue, at : IrValue, next : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  kept := try(kept_of(p, ty));
+  match(
+    load(p, &kept, at),
+    .Word(address) => {
+      if(p.w.type_of_value(address) != IrType.Ptr, {
+        return(.Err(unprinted(Why.Form, `${type_to_string_for_message(ty)} is no pointer`)));
+      });
+      .Ok(Spot(at : address, more : .None, ty : Rc.clone(next)))
+    },
+    .Pair(address, more) => .Ok(Spot(at : address, more : .Some(more), ty : Rc.clone(next))),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(ty)} is no pointer`))
+  )
+});
+/// One step from `spot`.
+_step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  next := try(step_type(body, &spot.ty, step).map_err(why => unprinted(Why.Form, why)));
+  base := step_base(&spot.ty);
+  // A field of an unsized struct that is not its tail is a sized place.
+  more := if(type_is_sized(&next), Option(IrValue).None, spot.more);
+  match(
+    step,
+    .Field(i) => {
+      bytes := try(field_offset(p, &base, usize(i), &next));
+      .Ok(Spot(at : offset_from(p, spot.at, bytes), more : more, ty : next))
+    },
+    .Payload(v, i) => {
+      bytes := try(payload_offset(p, &base, usize(v), usize(i)));
+      .Ok(Spot(at : offset_from(p, spot.at, bytes), more : more, ty : next))
+    },
+    .Index(at) => {
+      each := try(layout_at(p, &next)).size;
+      index := try(_index_value(p, body, at));
+      if(each == usize(0), {
+        return(.Ok(Spot(at : spot.at, more : .None, ty : next)));
+      });
+      width := p.size(each);
+      bytes := p.w.emit_binary(BinaryOp.Mul, index, width);
+      .Ok(Spot(at : p.w.emit_index(spot.at, bytes), more : .None, ty : next))
+    },
+    .DerefRef(_) => _through(p, &base, spot.at, &next),
+    .DerefRaw => _through(p, &base, spot.at, &next),
+    .DerefOwn(handle) => match(
+      handle,
+      .Box => _through(p, &base, spot.at, &next),
+      _ => {
+        cell := try(_through(p, &base, spot.at, &next));
+        if(cell.more.is_some(), {
+          return(.Err(unprinted(Why.Dyn, String.from("the payload of a counted Dyn"))));
+        });
+        bytes := try(_cell_payload_offset(p, &base));
+        .Ok(Spot(at : offset_from(p, cell.at, bytes), more : .None, ty : next))
+      }
+    )
+  )
+});
+/// The address of `place`: each index and each pointer of its path is read
+/// now.
+spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+  row := body.places(usize(place));
+  start := try(slot_of(p, body, row.local));
+  mut(spot) := Spot(at : start, more : .None, ty : Rc.clone(body.locals.index(usize(row.local)).ty));
+  (mut(i) : u32) = u32(0);
+  while(i < row.step_count, i = (i + u32(1)), {
+    spot = try(_step(p, body, &spot, body.steps(usize(row.first_step + i))));
+  });
+  .Ok(spot)
+});
+// ---------------------------------------------------------------------------
+// The tag of an enum
+// ---------------------------------------------------------------------------
+/// The discriminant of each variant of the enum `base`, in order.
+_discriminants :: (fn(base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(ArrayList(i64), Unprinted)))(
+  match(
+    base,
+    Rc(.EnumT({ variant_names, variant_discriminants })) => {
+      mut(all) := ArrayList(i64).new();
+      for(usize(0) .. variant_names.len(), i => {
+        all.push(variant_discriminants.get(i).unwrap_or(i64(i)));
+      });
+      .Ok(all)
+    },
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} is no enum`))
+  )
+);
+/// The variant without a payload of an enum kept as a nullable pointer.
+_empty_variant :: (fn(base : &TypeValue, ensures(v <= usize(1))) -> (v : usize))(
+  match(
+    base,
+    Rc(.EnumT({ variant_fields })) => if(match(variant_fields.get(usize(0)), .Some(f) => (f.len() == usize(0)), .None => true), usize(0), usize(1)),
+    _ => usize(0)
+  )
+);
+/// Whether `d` can be the tag of a value whose tag is a `bits` wide C `enum`.
+/// One that cannot (MSVC keeps an `enum` at 32 bits) is not guessed at.
+_fits_tag :: (fn(d : i64, bits : u32, ensures(fits || (bits < u32(64)))) -> (fits : bool))(
+  (bits >= u32(64)) || ((d >= i64(-2147483648)) && (d <= i64(4294967295)))
+);
+/// The byte the tag of the enum `base` is at and its IR type; `.None` for an
+/// enum that is kept as a nullable pointer and has no tag.
+_tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(Option(Tuple(usize, IrType)), Unprinted)))({
+  shape := type_shape(base);
+  l := try(_shape_layout_at(p, &shape));
+  match(
+    &shape,
+    .Same(_) => .Ok(.None),
+    .Scalar(kind) => match(
+      kind.*,
+      .Tag(_) => .Ok(.Some((usize(0), _scalar_type(p, kind.*, l.size)))),
+      _ => .Err(unprinted(Why.Form, `the variant of the counted ${type_to_string_for_message(base)} is behind its handle`))
+    ),
+    .Record(names, members) => match(
+      _member_named(names, &String.from("tag")),
+      .Some(at) => {
+        tag := try(_shape_layout_at(p, &members(at)));
+        .Ok(.Some((l.offsets(at), IrType.Int(u32(tag.size * usize(8))))))
+      },
+      .None => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
+    ),
+    _ => .Err(unprinted(Why.Layout, `${type_to_string_for_message(base)} has no tag`))
+  )
+});
+/// The tag constant of variant `v`.
+_tag_constant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, ty : IrType, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  all := try(_discriminants(base));
+  d := match(all.get(v).copied(), .Some(d) => d, .None => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no variant ${v}`))));
+  bits := match(ty, .Int(n) => n, _ => u32(0));
+  if(!_fits_tag(d, bits), {
+    return(.Err(unprinted(Why.Layout, `the discriminant ${d} does not fit the tag of ${type_to_string_for_message(base)}`)));
+  });
+  .Ok(p.w.const_int(ty, d))
+});
+/// Make the bytes at `at` a value of variant `v` of the enum `base`, its
+/// payload fields aside. An enum kept as a nullable pointer is null for the
+/// variant without a payload; the other one is its payload.
+store_variant :: (fn(p : &mut Printer, base : &TypeValue, v : usize, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+  match(
+    try(_tag_of(p, base)),
+    .Some(tag) => {
+      constant := try(_tag_constant(p, base, v, tag.1));
+      align := try(_shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+      beside := offset_from(p, at, tag.0);
+      p.w.emit_store(constant, beside, align);
+      .Ok(())
+    },
+    .None => {
+      if(v == _empty_variant(base), {
+        kept := try(kept_of(p, base));
+        try(store(p, Held.Zero, &kept, at));
+      });
+      .Ok(())
+    }
+  )
+);
+/// The index, in declaration order, of the variant the enum at `spot` holds: a
+/// `usize`. Where the discriminants are not the indices a switch maps each,
+/// and a tag that is none of them stops the process.
+variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  base := step_base(&spot.ty);
+  word := p.word;
+  tag := match(
+    try(_tag_of(p, &base)),
+    .Some(tag) => tag,
+    .None => {
+      kept := try(kept_of(p, &base));
+      held := match(load(p, &kept, spot.at), .Word(v) => v, _ => return(.Err(unprinted(Why.Form, String.from("a nullable pointer is no word")))));
+      null := p.w.const_null();
+      second := p.w.emit_compare_int(if(_empty_variant(&base) == usize(1), IntCompare.Eq, IntCompare.Ne), held, null);
+      return(.Ok(p.w.emit_int_cast(second, word, false)));
+    }
+  );
+  align := try(_shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
+  beside := offset_from(p, spot.at, tag.0);
+  held := p.w.emit_load(tag.1, beside, align);
+  all := try(_discriminants(&base));
+  (mut(same) : bool) = true;
+  for(all.indices(), i => {
+    if(all(i) != i64(i), {
+      same = false;
+    });
+    for(usize(0) .. i, k => {
+      if(all(k) == all(i), {
+        return(.Err(unprinted(Why.Layout, `two variants of ${type_to_string_for_message(&base)} have the discriminant ${all(i)}`)));
+      });
+    });
+  });
+  if(same, {
+    return(.Ok(p.w.emit_int_cast(held, word, false)));
+  });
+  slot := p.w.emit_alloca(usize(p.target.pointer_size_bits / u32(8)), usize(p.target.pointer_size_bits / u32(8)));
+  joined := p.w.new_block();
+  none := p.w.new_block();
+  mut(cases) := ArrayList(SwitchCase).new();
+  mut(arms) := ArrayList(IrBlock).new();
+  for(all.indices(), i => {
+    value := try(_tag_constant(p, &base, i, tag.1));
+    arm := p.w.new_block();
+    arms.push(arm);
+    cases.push(SwitchCase(value : value, target : arm));
+  });
+  p.w.emit_switch(held, none, &cases);
+  for(arms.indices(), i => {
+    p.w.start_block(arms(i));
+    index := p.size(i);
+    p.w.emit_store(index, slot, usize(p.target.pointer_size_bits / u32(8)));
+    p.w.emit_br(joined);
+  });
+  p.w.start_block(none);
+  p.w.emit_trap();
+  p.w.start_block(joined);
+  .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
+});
+export(Why, why_name, Unprinted, unprinted, Printer);
+export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
+export(field_offset, payload_offset, Spot, slot_of, spot_of, store_variant, variant_index);

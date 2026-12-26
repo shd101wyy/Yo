@@ -1,0 +1,720 @@
+//! Lowered bodies written by hand with the constructors of
+//! `src/yir/body.yo`, and the module the LLVM printer makes of them
+//! (`src/codegen/llvm/{places,ops,control}.yo`): each operator and each
+//! conversion at every width, and the places a body names. `bodies.c` beside
+//! this file calls each function with the values at the edges and has the
+//! answers written out (`tests/internal/llvm-body-clang.test.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ panic } :: import("std/assert");
+{ Abi } :: import("../../src/target.yo");
+{ Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
+{ BK_YO_CELL } :: import("../../src/expr.yo");
+{ TypeValue, TypeValueNode, SharedList, shared_list, no_types, t_reference, t_slice } :: import("../../src/types/definitions.yo");
+{
+  t_unit,
+  t_str,
+  t_bool,
+  t_i8,
+  t_i16,
+  t_i32,
+  t_i64,
+  t_u8,
+  t_u16,
+  t_u32,
+  t_u64,
+  t_f32,
+  t_f64,
+  t_usize,
+  t_isize,
+  t_c_char,
+  t_c_long,
+  t_c_longdouble,
+  t_ptr,
+  t_array
+} :: import("../../src/types/creators.yo");
+{
+  Body,
+  BodyKey,
+  BodyKind,
+  BodyBuilder,
+  LocalKind,
+  LocalId,
+  PlaceId,
+  Label,
+  Step,
+  OwnKind,
+  Operand,
+  AggregateKind,
+  Rvalue,
+  PrimOp,
+  CastKind,
+  CheckKind,
+  CheckFail,
+  CheckShown,
+  ConstKind,
+  Stmt,
+  Provenance,
+  prov
+} :: import("../../src/yir/body.yo");
+{ Printer } :: import("../../src/codegen/llvm/places.yo");
+{ print_body } :: import("../../src/codegen/llvm/control.yo");
+// ---------------------------------------------------------------------------
+// Tokens, types
+// ---------------------------------------------------------------------------
+/// A token at `row` and `column`, both counted from 0, of `bodies.yo`.
+tok :: (fn(row : u32, column : u32) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : TokenKind.Identifier,
+      value : empty_token_text(),
+      row : row,
+      column : column,
+      character : u32(0),
+      module_path : Rc.new(String.from("bodies.yo")),
+      input : empty_token_text()
+    )
+  )
+);
+/// The provenance of a statement whose site no test reads.
+at :: (fn() -> Provenance)(prov(usize(1), &tok(u32(0), u32(0))));
+_labels :: (fn(names : ArrayList(String)) -> SharedList(String))(shared_list(names));
+/// `struct(<fields>)` with the fields `f0`, `f1`, ….
+struct_of :: (fn(name : &str, fields : ArrayList(TypeValue), is_newtype : bool, is_cell : bool) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  for(fields.indices(), i => labels.push(`f${i}`));
+  Rc.new(
+    TypeValueNode.Struct(`t_${name}`, name.to_owned(), _labels(labels), shared_list(fields), is_cell, false, is_newtype, String.from(""), no_types(), false)
+  )
+});
+/// `struct(<label> : <field>)`, a newtype or a counted cell.
+wrap :: (fn(name : &str, label : &str, field : &TypeValue, is_newtype : bool, constructor : &str) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Struct(
+      `t_${name}`,
+      name.to_owned(),
+      _labels(ArrayList(String).from([label.to_owned(),])),
+      shared_list(ArrayList(TypeValue).from([Rc.clone(field),])),
+      !is_newtype,
+      false,
+      is_newtype,
+      constructor.to_owned(),
+      no_types(),
+      false
+    )
+  )
+);
+tuple_of :: (fn(fields : ArrayList(TypeValue)) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  for(fields.indices(), _i => labels.push(String.new()));
+  Rc.new(TypeValueNode.Tuple(field_labels : _labels(labels), field_types : shared_list(fields)))
+});
+union_of :: (fn(name : &str, fields : ArrayList(TypeValue)) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  for(fields.indices(), i => labels.push(`f${i}`));
+  Rc.new(TypeValueNode.Union(name.to_owned(), _labels(labels), shared_list(fields)))
+});
+/// One variant: its name, its discriminant and its payload's types.
+Arm :: struct(name : String, tag : i64, fields : ArrayList(TypeValue));
+arm :: (fn(name : &str, tag : i64, fields : ArrayList(TypeValue)) -> Arm)(Arm(name : name.to_owned(), tag : tag, fields : fields));
+enum_of :: (fn(name : &str, arms : ArrayList(Arm)) -> TypeValue)({
+  mut(names) := ArrayList(String).new();
+  mut(fields) := ArrayList(SharedList(TypeValue)).new();
+  mut(labels) := ArrayList(SharedList(String)).new();
+  mut(tags) := ArrayList(i64).new();
+  for(&arms, a => {
+    names.push(a.name.clone());
+    fields.push(shared_list(a.fields.clone()));
+    mut(ls) := ArrayList(String).new();
+    for(a.fields.indices(), i => ls.push(`f${i}`));
+    labels.push(_labels(ls));
+    tags.push(a.tag);
+  });
+  Rc.new(TypeValueNode.EnumT(`t_${name}`, name.to_owned(), _labels(names), shared_list(fields), Option(String).None, shared_list(labels), shared_list(tags), false, false, no_types()))
+});
+no_fields :: (fn() -> ArrayList(TypeValue))(ArrayList(TypeValue).new());
+/// The types the C half declares as well, and why each is here.
+///
+/// `Mixed`: every member after padding, a `unit` field that has no member, a
+/// `bool`.
+mixed :: (fn() -> TypeValue)(struct_of("Mixed", ArrayList(TypeValue).from([t_u8(), t_i64(), t_unit(), t_bool(), t_i16(), t_f32()]), false, false));
+/// `Outer`: a struct and an array of structs inside a struct.
+outer :: (fn() -> TypeValue)(struct_of("Outer", ArrayList(TypeValue).from([t_u8(), mixed(), t_array(&mixed(), usize(3))]), false, false));
+/// `Shape`: a payload of each size, one variant with a `unit` payload alone
+/// and one with none, which have no member in the payload's union.
+shape :: (fn() -> TypeValue)(
+  enum_of(
+    "Shape",
+    ArrayList(Arm).from(
+      [
+        arm("Empty", i64(0), no_fields()),
+        arm("Nothing", i64(1), ArrayList(TypeValue).from([t_unit(),])),
+        arm("Small", i64(2), ArrayList(TypeValue).from([t_u8(),])),
+        arm("Wide", i64(3), ArrayList(TypeValue).from([t_u8(), t_unit(), t_i64()]))
+      ]
+    )
+  )
+);
+/// `Color`: no payload, and discriminants that are not the indices.
+color :: (fn() -> TypeValue)(enum_of("Color", ArrayList(Arm).from([arm("Red", i64(7), no_fields()), arm("Green", i64(-1), no_fields()), arm("Blue", i64(3), no_fields())])));
+/// `Big`: a discriminant that needs 64 bits, with a payload.
+big :: (fn() -> TypeValue)(enum_of("Big", ArrayList(Arm).from([arm("Low", i64(5), ArrayList(TypeValue).from([t_u8(),])), arm("High", i64(8589934592), no_fields())])));
+/// `Maybe`: kept as a pointer that is null for `None`, `None` first; `Last` has
+/// `None` second.
+maybe :: (fn() -> TypeValue)(enum_of("Maybe", ArrayList(Arm).from([arm("None", i64(0), no_fields()), arm("Some", i64(1), ArrayList(TypeValue).from([t_ptr(&t_i32()),]))])));
+last :: (fn() -> TypeValue)(enum_of("Last", ArrayList(Arm).from([arm("Some", i64(0), ArrayList(TypeValue).from([t_ptr(&t_i32()),])), arm("None", i64(1), no_fields())])));
+/// A counted cell and the newtype over it that `Rc` is; `Box` is a newtype
+/// over a pointer.
+rc_of :: (fn(payload : &TypeValue) -> TypeValue)(wrap("Rc", "_cell", &wrap("cell", "*", payload, false, BK_YO_CELL), true, ""));
+box_of :: (fn(name : &str, payload : &TypeValue) -> TypeValue)(wrap(name, "_cell", &t_ptr(payload), true, ""));
+/// A struct with an unsized tail.
+tailed :: (fn() -> TypeValue)(struct_of("Tailed", ArrayList(TypeValue).from([t_u64(), t_u8(), t_slice(&t_u16())]), false, false));
+// ---------------------------------------------------------------------------
+// Bodies
+// ---------------------------------------------------------------------------
+/// A body of kind `fn` with the parameters `_1`, `_2`, ….
+start :: (fn(name : &str, params : &ArrayList(TypeValue), result : &TypeValue) -> BodyBuilder)({
+  mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : tok(u32(0), u32(0)), instance : String.from("")), name.to_owned(), BodyKind.Function, result, &tok(u32(0), u32(0)));
+  for(params, ty => {
+    b.add_local(LocalKind.Param, ty, .None, &tok(u32(0), u32(0)));
+  });
+  b
+});
+copy_of :: (fn(b : &BodyBuilder, l : LocalId) -> Operand)(Operand.Copy(place : b.place_of(l)));
+/// `_0 = rv; return`.
+give :: (fn(b : BodyBuilder, rv : Rvalue) -> Body)({
+  mut(body) := b;
+  result := body.place_of(u32(0));
+  body.assign(result, rv, at());
+  body.push(Stmt.Return, at());
+  body.finish()
+});
+/// `p.<steps>` of parameter `l`.
+path :: (fn(b : &mut BodyBuilder, l : LocalId, steps : &ArrayList(Step)) -> PlaceId)(b.place(l, steps));
+/// Print `body` as the function of its name. A body of this file is one the
+/// printer prints.
+put :: (fn(p : &mut Printer, body : Body) -> unit)(
+  match(
+    print_body(p, &body, body.name.as_str()),
+    .Ok(_) => (),
+    .Err(why) => panic(`${body.name} is not printed: ${why.detail}`)
+  )
+);
+_prim :: (fn(p : &mut Printer, name : String, op : PrimOp, operands : &ArrayList(TypeValue), result : &TypeValue) -> unit)({
+  mut(b) := start(name.as_str(), operands, result);
+  mut(list) := ArrayList(Operand).new();
+  for(operands.indices(), i => {
+    list.push(copy_of(&b, u32(i) + u32(1)));
+  });
+  args := b.operand_list(&list);
+  put(p, give(b, Rvalue.Prim(op : op, ty : Rc.clone(result), operands : args)));
+});
+_cast :: (fn(p : &mut Printer, name : String, kind : CastKind, from : &TypeValue, to : &TypeValue) -> unit)({
+  b := start(name.as_str(), &ArrayList(TypeValue).from([Rc.clone(from),]), to);
+  v := copy_of(&b, u32(1));
+  put(p, give(b, Rvalue.Cast(kind : kind, operand : v, ty : Rc.clone(to))));
+});
+Named :: struct(name : String, ty : TypeValue);
+_named :: (fn(name : &str, ty : TypeValue) -> Named)(Named(name : name.to_owned(), ty : ty));
+/// Every integer type, by the name the C half knows it by.
+integers :: (fn() -> ArrayList(Named))(
+  ArrayList(Named).from(
+    [
+      _named("i8", t_i8()),
+      _named("i16", t_i16()),
+      _named("i32", t_i32()),
+      _named("i64", t_i64()),
+      _named("isize", t_isize()),
+      _named("u8", t_u8()),
+      _named("u16", t_u16()),
+      _named("u32", t_u32()),
+      _named("u64", t_u64()),
+      _named("usize", t_usize()),
+      _named("cchar", t_c_char()),
+      _named("clong", t_c_long())
+    ]
+  )
+);
+_floats :: (fn() -> ArrayList(Named))(ArrayList(Named).from([_named("f32", t_f32()), _named("f64", t_f64())]));
+_Op :: struct(name : String, op : PrimOp);
+_op :: (fn(name : &str, op : PrimOp) -> _Op)(_Op(name : name.to_owned(), op : op));
+_compares :: (fn() -> ArrayList(_Op))(
+  ArrayList(_Op).from([_op("eq", PrimOp.Eq), _op("ne", PrimOp.Ne), _op("lt", PrimOp.Lt), _op("le", PrimOp.Le), _op("gt", PrimOp.Gt), _op("ge", PrimOp.Ge)])
+);
+_two :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))(ArrayList(TypeValue).from([Rc.clone(ty), Rc.clone(ty)]));
+_one :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))(ArrayList(TypeValue).from([Rc.clone(ty),]));
+/// The operators at each type they have a meaning at, one function each:
+/// `<op>_<type>`.
+_operators :: (fn(p : &mut Printer) -> unit)({
+  same := ArrayList(_Op).from([_op("add", PrimOp.Add), _op("sub", PrimOp.Sub), _op("mul", PrimOp.Mul), _op("div", PrimOp.Div), _op("rem", PrimOp.Rem)]);
+  bits := ArrayList(_Op).from([_op("and", PrimOp.BitAnd), _op("or", PrimOp.BitOr), _op("xor", PrimOp.BitXor)]);
+  fits := ArrayList(_Op).from([_op("addfits", PrimOp.AddFits), _op("subfits", PrimOp.SubFits), _op("mulfits", PrimOp.MulFits)]);
+  shifts := ArrayList(_Op).from([_op("shl", PrimOp.Shl), _op("shr", PrimOp.Shr)]);
+  for(&integers(), t => {
+    for(&same, o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t.ty));
+    for(&bits, o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t.ty));
+    for(&fits, o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t_bool()));
+    for(&_compares(), o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t_bool()));
+    // The count is of the type itself, narrower, and wider.
+    for(&shifts, o => {
+      _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t.ty);
+      _prim(p, `${o.name}_${t.name}_u8`, o.op, &ArrayList(TypeValue).from([Rc.clone(t.ty), t_u8()]), &t.ty);
+      _prim(p, `${o.name}_${t.name}_i64`, o.op, &ArrayList(TypeValue).from([Rc.clone(t.ty), t_i64()]), &t.ty);
+    });
+    _prim(p, `neg_${t.name}`, PrimOp.Neg, &_one(&t.ty), &t.ty);
+    _prim(p, `not_${t.name}`, PrimOp.BitNot, &_one(&t.ty), &t.ty);
+  });
+  for(&_floats(), t => {
+    for(&same, o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t.ty));
+    for(&_compares(), o => _prim(p, `${o.name}_${t.name}`, o.op, &_two(&t.ty), &t_bool()));
+    _prim(p, `neg_${t.name}`, PrimOp.Neg, &_one(&t.ty), &t.ty);
+  });
+  for(&bits, o => _prim(p, `${o.name}_bool`, o.op, &_two(&t_bool()), &t_bool()));
+  for(&_compares(), o => {
+    _prim(p, `${o.name}_bool`, o.op, &_two(&t_bool()), &t_bool());
+    _prim(p, `${o.name}_ptr`, o.op, &_two(&t_ptr(&t_i32())), &t_bool());
+  });
+  _prim(p, `not_bool`, PrimOp.Not, &_one(&t_bool()), &t_bool());
+  // An element of 24 bytes, so that a stride that is not the pointee's size
+  // is seen.
+  element := t_ptr(&mixed());
+  _prim(p, `ptr_add`, PrimOp.PtrAdd, &ArrayList(TypeValue).from([Rc.clone(element), t_usize()]), &element);
+  _prim(p, `ptr_sub`, PrimOp.PtrSub, &ArrayList(TypeValue).from([Rc.clone(element), t_usize()]), &element);
+  _prim(p, `ptr_diff`, PrimOp.PtrDiff, &_two(&element), &t_isize());
+});
+/// The conversions between each two scalar types: `cast_<from>_<to>`.
+_conversions :: (fn(p : &mut Printer) -> unit)({
+  for(&integers(), from => {
+    for(&integers(), to => _cast(p, `cast_${from.name}_${to.name}`, CastKind.IntToInt, &from.ty, &to.ty));
+    for(&_floats(), to => {
+      _cast(p, `cast_${from.name}_${to.name}`, CastKind.IntToFloat, &from.ty, &to.ty);
+      _cast(p, `cast_${to.name}_${from.name}`, CastKind.FloatToInt, &to.ty, &from.ty);
+    });
+    _cast(p, `cast_bool_${from.name}`, CastKind.BoolToInt, &t_bool(), &from.ty);
+    _cast(p, `cast_ptr_${from.name}`, CastKind.PtrToInt, &t_ptr(&t_i32()), &from.ty);
+    _cast(p, `cast_${from.name}_ptr`, CastKind.IntToPtr, &from.ty, &t_ptr(&t_i32()));
+  });
+  for(&_floats(), from => {
+    for(&_floats(), to => _cast(p, `cast_${from.name}_${to.name}`, CastKind.FloatToFloat, &from.ty, &to.ty));
+  });
+  _cast(p, `cast_ptr_ptr`, CastKind.PtrToPtr, &t_ptr(&t_i32()), &t_ptr(&t_u8()));
+  _cast(p, `cast_ref_ptr`, CastKind.RefToPtr, &t_reference(&t_i32(), true), &t_ptr(&t_i32()));
+  _cast(p, `cast_meters_f64`, CastKind.Transparent, &wrap("Meters", "f0", &t_f64(), true, ""), &t_f64());
+  // `long double` goes by address: how it is passed is the ABI's.
+  for(&ArrayList(Named).from([_named("i8", t_i8()), _named("i32", t_i32()), _named("i64", t_i64()), _named("u64", t_u64()), _named("f64", t_f64())]), other => {
+    kinds := if(other.name == "f64", (CastKind.FloatToFloat, CastKind.FloatToFloat), (CastKind.FloatToInt, CastKind.IntToFloat));
+    long := t_ptr(&t_c_longdouble());
+    mut(b) := start(`cast_long_${other.name}`.as_str(), &_one(&long), &other.ty);
+    from := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+    put(p, give(b, Rvalue.Cast(kind : kinds.0, operand : Operand.Copy(place : from), ty : Rc.clone(other.ty))));
+    mut(c) := start(`cast_${other.name}_long`.as_str(), &ArrayList(TypeValue).from([Rc.clone(long), Rc.clone(other.ty)]), &t_unit());
+    into := path(&mut c, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+    v := copy_of(&c, u32(2));
+    c.assign(into, Rvalue.Cast(kind : kinds.1, operand : v, ty : t_c_longdouble()), at());
+    c.push(Stmt.Return, at());
+    put(p, c.finish());
+  });
+});
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+
+/// `<name>(params) -> result`: the value at `_1.<steps>`.
+_read :: (fn(p : &mut Printer, name : &str, params : ArrayList(TypeValue), steps : ArrayList(Step), result : TypeValue) -> unit)({
+  mut(b) := start(name, &params, &result);
+  from := path(&mut b, u32(1), &steps);
+  put(p, give(b, Rvalue.Use(operand : Operand.Copy(place : from))));
+});
+/// `<name>(params)`: `_1.<steps> = _<value>`.
+_write_to :: (fn(p : &mut Printer, name : &str, params : ArrayList(TypeValue), steps : ArrayList(Step), value : LocalId) -> unit)({
+  mut(b) := start(name, &params, &t_unit());
+  into := path(&mut b, u32(1), &steps);
+  v := b.place_of(value);
+  b.assign(into, Rvalue.Use(operand : Operand.Move(place : v)), at());
+  b.push(Stmt.Return, at());
+  put(p, b.finish());
+});
+/// `<name>(out, params)`: `*out = rv`, `rv` made by `make`.
+_store_rv :: (fn(p : &mut Printer, b : BodyBuilder, rv : Rvalue) -> unit)({
+  mut(body) := b;
+  into := path(&mut body, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
+  body.assign(into, rv, at());
+  body.push(Stmt.Return, at());
+  put(p, body.finish());
+});
+/// A body that writes through its first parameter, a pointer to `out`.
+_into :: (fn(name : &str, out : &TypeValue, params : ArrayList(TypeValue)) -> BodyBuilder)({
+  mut(all) := ArrayList(TypeValue).new();
+  all.push(t_ptr(out));
+  for(&params, ty => all.push(Rc.clone(ty)));
+  start(name, &all, &t_unit())
+});
+/// The place behind the pointer parameter `l`.
+_behind :: (fn(b : &mut BodyBuilder, l : LocalId) -> PlaceId)(path(b, l, &ArrayList(Step).from([Step.DerefRaw,])));
+_places :: (fn(p : &mut Printer) -> unit)({
+  to_mixed := t_ptr(&mixed());
+  fields := ArrayList(TypeValue).from([t_u8(), t_i64(), t_unit(), t_bool(), t_i16(), t_f32()]);
+  for(fields.indices(), i => {
+    if(i != usize(2), {
+      _read(p, `mixed_get_${i}`.as_str(), _one(&to_mixed), ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(i))]), Rc.clone(fields(i)));
+      _write_to(p, `mixed_set_${i}`.as_str(), ArrayList(TypeValue).from([Rc.clone(to_mixed), Rc.clone(fields(i))]), ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(i))]), u32(2));
+    });
+  });
+  // A place of three steps with an index, signed and unsigned: the index is
+  // widened by its own sign. An index is of no C integer type (rule V3).
+  for(
+    &integers(),
+    t => if(!t.name.starts_with("c"), {
+      _read(
+        p,
+        `outer_at_${t.name}`.as_str(),
+        ArrayList(TypeValue).from([t_reference(&outer(), false), Rc.clone(t.ty)]),
+        ArrayList(Step).from([Step.DerefRef(is_mut : false), Step.Field(i : u32(2)), Step.Index(at : u32(2)), Step.Field(i : u32(1))]),
+        t_i64()
+      );
+      _read(
+        p,
+        `bytes_at_${t.name}`.as_str(),
+        ArrayList(TypeValue).from([t_ptr(&t_array(&t_u8(), usize(256))), Rc.clone(t.ty)]),
+        ArrayList(Step).from([Step.DerefRaw, Step.Index(at : u32(2))]),
+        t_u8()
+      );
+    })
+  );
+  // A whole struct into an element.
+  mut(set) := start("outer_set", &ArrayList(TypeValue).from([t_ptr(&outer()), t_usize(), Rc.clone(to_mixed)]), &t_unit());
+  element := path(&mut set, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(2)), Step.Index(at : u32(2))]));
+  whole := _behind(&mut set, u32(3));
+  set.assign(element, Rvalue.Use(operand : Operand.Copy(place : whole)), at());
+  set.push(Stmt.Return, at());
+  put(p, set.finish());
+  // A value of any size, through a local of the body.
+  for(&ArrayList(usize).from([usize(0), usize(1), usize(3), usize(8), usize(16), usize(17), usize(4096)]), n => {
+    bytes := struct_of(`Bytes${n.*}`.as_str(), ArrayList(TypeValue).from([t_array(&t_u8(), n.*),]), false, false);
+    mut(b) := _into(`copy_${n.*}`.as_str(), &bytes, _one(&t_ptr(&bytes)));
+    held := b.add_local(LocalKind.Temp, &bytes, .None, &tok(u32(0), u32(0)));
+    from := _behind(&mut b, u32(2));
+    kept := b.place_of(held);
+    b.assign(kept, Rvalue.Use(operand : Operand.Move(place : from)), at());
+    _store_rv(p, b, Rvalue.Use(operand : Operand.Move(place : kept)));
+  });
+  // Fat pointers: each is read behind a pointer to it.
+  slice := t_reference(&t_slice(&mixed()), false);
+  text := t_reference(&t_str(), false);
+  put(p, slice_at());
+  _read(p, "str_at", ArrayList(TypeValue).from([t_ptr(&text), t_u8()]), ArrayList(Step).from([Step.DerefRaw, Step.DerefRef(is_mut : false), Step.Index(at : u32(2))]), t_u8());
+  for(&ArrayList(Named).from([_named("slice", Rc.clone(slice)), _named("str", Rc.clone(text))]), t => {
+    // The length, and the same reference made again of its place.
+    mut(b) := start(`${t.name}_len`.as_str(), &_one(&t_ptr(&t.ty)), &t_usize());
+    there := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.DerefRef(is_mut : false)]));
+    put(p, give(b, Rvalue.Len(place : there)));
+    mut(again) := _into(`${t.name}_again`.as_str(), &t.ty, _one(&t_ptr(&t.ty)));
+    place := path(&mut again, u32(2), &ArrayList(Step).from([Step.DerefRaw, Step.DerefRef(is_mut : false)]));
+    _store_rv(p, again, Rvalue.Ref(is_mut : false, place : place, activation : .None));
+  });
+  mut(count) := start("array_len", &_one(&t_ptr(&t_array(&mixed(), usize(3)))), &t_usize());
+  counted := _behind(&mut count, u32(1));
+  put(p, give(count, Rvalue.Len(place : counted)));
+  mut(field) := start("mixed_field_address", &_one(&to_mixed), &t_ptr(&t_i16()));
+  inner := path(&mut field, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(4))]));
+  put(p, give(field, Rvalue.AddrOf(place : inner)));
+  // The operators over a fat pointer.
+  for(&ArrayList(Named).from([_named("slice", slice), _named("str", text), _named("tailed", t_reference(&tailed(), false))]), t => {
+    for(&ArrayList(Named).from([_named("data", t_ptr(&t_u8())), _named("size", t_usize()), _named("align", t_usize())]), what => {
+      mut(b) := start(`${t.name}_${what.name}`.as_str(), &_one(&t_ptr(&t.ty)), &what.ty);
+      fat := _behind(&mut b, u32(1));
+      args := b.operand_list(&ArrayList(Operand).from([Operand.Copy(place : fat),]));
+      op := cond((what.name == "data") => PrimOp.DataPtr, (what.name == "size") => PrimOp.SizeOfVal, true => PrimOp.AlignOfVal);
+      put(p, give(b, Rvalue.Prim(op : op, ty : Rc.clone(what.ty), operands : args)));
+    });
+  });
+  mut(parts) := _into("slice_from_parts", &t_ptr(&t_slice(&t_i32())), ArrayList(TypeValue).from([t_ptr(&t_i32()), t_usize()]));
+  args := parts.operand_list(&ArrayList(Operand).from([copy_of(&parts, u32(2)), copy_of(&parts, u32(3))]));
+  _store_rv(p, parts, Rvalue.Prim(op : PrimOp.FatFromParts, ty : t_ptr(&t_slice(&t_i32())), operands : args));
+  unsized := _into("unsize_array", &t_ptr(&t_slice(&t_i32())), _one(&t_ptr(&t_array(&t_i32(), usize(5)))));
+  arr := copy_of(&unsized, u32(2));
+  _store_rv(p, unsized, Rvalue.Cast(kind : CastKind.Unsize, operand : arr, ty : t_ptr(&t_slice(&t_i32()))));
+  // Owning handles: a `Box` is the address of its payload, an `Rc` of a cell
+  // whose payload is behind a header.
+  _read(p, "box_get", _one(&box_of("Box(i32)", &t_i32())), ArrayList(Step).from([Step.DerefOwn(handle : OwnKind.Box),]), t_i32());
+  _read(p, "rc_get_u8", _one(&rc_of(&t_u8())), ArrayList(Step).from([Step.DerefOwn(handle : OwnKind.Rc),]), t_u8());
+  _read(p, "rc_get_mixed", _one(&rc_of(&mixed())), ArrayList(Step).from([Step.DerefOwn(handle : OwnKind.Rc), Step.Field(i : u32(1))]), t_i64());
+});
+// ---------------------------------------------------------------------------
+// Aggregates and enums
+// ---------------------------------------------------------------------------
+/// `*out = <kind>(_2, _3, …)`, a unit field's operand the constant `()`.
+_make :: (fn(p : &mut Printer, name : &str, out : &TypeValue, kind : AggregateKind, params : ArrayList(TypeValue), order : ArrayList(u32)) -> unit)({
+  mut(b) := _into(name, out, params);
+  nothing := b.add_const(usize(1), &t_unit(), String.from("()"));
+  mut(list) := ArrayList(Operand).new();
+  for(&order, l => list.push(if(l.* == u32(0), Operand.Const(id : nothing), copy_of(&b, l.*))));
+  args := b.operand_list(&list);
+  _store_rv(p, b, Rvalue.Aggregate(kind : kind, ty : Rc.clone(out), operands : args));
+});
+/// `<name>(*enum) -> usize`: the index of the variant.
+_index_of :: (fn(p : &mut Printer, name : &str, ty : &TypeValue) -> unit)({
+  mut(b) := start(name, &_one(&t_ptr(ty)), &t_usize());
+  there := _behind(&mut b, u32(1));
+  put(p, give(b, Rvalue.Discriminant(place : there)));
+});
+two_ints :: (fn() -> TypeValue)(tuple_of(ArrayList(TypeValue).from([t_i32(), t_i64()])));
+mix_union :: (fn() -> TypeValue)(union_of("Either", ArrayList(TypeValue).from([t_i64(), t_u8()])));
+_aggregates :: (fn(p : &mut Printer) -> unit)({
+  _make(p, "make_mixed", &mixed(), AggregateKind.Struct, ArrayList(TypeValue).from([t_u8(), t_i64(), t_bool(), t_i16(), t_f32()]), ArrayList(u32).from([u32(2), u32(3), u32(0), u32(4), u32(5), u32(6)]));
+  _make(p, "make_pair", &two_ints(), AggregateKind.Tuple, ArrayList(TypeValue).from([t_i32(), t_i64()]), ArrayList(u32).from([u32(2), u32(3)]));
+  _make(p, "make_array", &t_array(&t_i16(), usize(3)), AggregateKind.Array, ArrayList(TypeValue).from([t_i16(), t_i16(), t_i16()]), ArrayList(u32).from([u32(2), u32(3), u32(4)]));
+  _make(p, "make_either_0", &mix_union(), AggregateKind.Union(i : u32(0)), _one(&t_i64()), ArrayList(u32).from([u32(2),]));
+  _make(p, "make_either_1", &mix_union(), AggregateKind.Union(i : u32(1)), _one(&t_u8()), ArrayList(u32).from([u32(2),]));
+  _read(p, "either_1", _one(&t_ptr(&mix_union())), ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(1))]), t_u8());
+  _make(p, "make_meters", &wrap("Meters", "f0", &t_f64(), true, ""), AggregateKind.Struct, _one(&t_f64()), ArrayList(u32).from([u32(2),]));
+  // `p = (p.1, p.0)`: the operands read the place the value goes to.
+  same := tuple_of(ArrayList(TypeValue).from([t_i32(), t_i32()]));
+  mut(swap) := _into("swap", &same, no_fields());
+  one := path(&mut swap, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(1))]));
+  zero := path(&mut swap, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.Field(i : u32(0))]));
+  args := swap.operand_list(&ArrayList(Operand).from([Operand.Copy(place : one), Operand.Copy(place : zero)]));
+  _store_rv(p, swap, Rvalue.Aggregate(kind : AggregateKind.Tuple, ty : same, operands : args));
+  // One element, copied to each of a hundred.
+  hundred := t_array(&mixed(), usize(100));
+  mut(fill) := _into("fill", &hundred, _one(&t_ptr(&mixed())));
+  element := _behind(&mut fill, u32(2));
+  once := fill.operand_list(&ArrayList(Operand).from([Operand.Copy(place : element),]));
+  _store_rv(p, fill, Rvalue.Aggregate(kind : AggregateKind.ArrayFill, ty : hundred, operands : once));
+  // Enums.
+  _make(p, "make_shape_0", &shape(), AggregateKind.Variant(v : u32(0)), no_fields(), ArrayList(u32).new());
+  _make(p, "make_shape_1", &shape(), AggregateKind.Variant(v : u32(1)), no_fields(), ArrayList(u32).from([u32(0),]));
+  _make(p, "make_shape_2", &shape(), AggregateKind.Variant(v : u32(2)), _one(&t_u8()), ArrayList(u32).from([u32(2),]));
+  _make(p, "make_shape_3", &shape(), AggregateKind.Variant(v : u32(3)), ArrayList(TypeValue).from([t_u8(), t_i64()]), ArrayList(u32).from([u32(2), u32(0), u32(3)]));
+  _index_of(p, "shape_index", &shape());
+  _read(p, "shape_small", _one(&t_ptr(&shape())), ArrayList(Step).from([Step.DerefRaw, Step.Payload(variant : u32(2), i : u32(0))]), t_u8());
+  _read(p, "shape_wide_0", _one(&t_ptr(&shape())), ArrayList(Step).from([Step.DerefRaw, Step.Payload(variant : u32(3), i : u32(0))]), t_u8());
+  _read(p, "shape_wide_2", _one(&t_ptr(&shape())), ArrayList(Step).from([Step.DerefRaw, Step.Payload(variant : u32(3), i : u32(2))]), t_i64());
+  for(usize(0) .. usize(3), v => _make(p, `make_color_${v}`.as_str(), &color(), AggregateKind.Variant(v : u32(v)), no_fields(), ArrayList(u32).new()));
+  _index_of(p, "color_index", &color());
+  // An MSVC `enum` is 32 bits wide and has no tag for `High`.
+  if(match(p.target.abi, .Some(abi) => (abi != Abi.Msvc), .None => true), {
+    _make(p, "make_big_0", &big(), AggregateKind.Variant(v : u32(0)), _one(&t_u8()), ArrayList(u32).from([u32(2),]));
+    _make(p, "make_big_1", &big(), AggregateKind.Variant(v : u32(1)), no_fields(), ArrayList(u32).new());
+    _index_of(p, "big_index", &big());
+    _read(p, "big_low", _one(&t_ptr(&big())), ArrayList(Step).from([Step.DerefRaw, Step.Payload(variant : u32(0), i : u32(0))]), t_u8());
+  });
+  for(&ArrayList(Named).from([_named("maybe", maybe()), _named("last", last())]), t => {
+    some := if(t.name == "maybe", u32(1), u32(0));
+    _make(p, `make_${t.name}_none`.as_str(), &t.ty, AggregateKind.Variant(v : (u32(1) - some)), no_fields(), ArrayList(u32).new());
+    _make(p, `make_${t.name}_some`.as_str(), &t.ty, AggregateKind.Variant(v : some), _one(&t_ptr(&t_i32())), ArrayList(u32).from([u32(2),]));
+    _index_of(p, `${t.name}_index`.as_str(), &t.ty);
+    _read(p, `${t.name}_value`.as_str(), _one(&t.ty), ArrayList(Step).from([Step.Payload(variant : some, i : u32(0)), Step.DerefRaw]), t_i32());
+  });
+});
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+_Text :: struct(name : String, ty : TypeValue, text : String);
+_text :: (fn(name : &str, ty : TypeValue, text : &str) -> _Text)(_Text(name : name.to_owned(), ty : ty, text : text.to_owned()));
+_constants :: (fn(p : &mut Printer) -> unit)({
+  scalars := ArrayList(_Text).from(
+    [
+      _text("true", t_bool(), "true"),
+      _text("false", t_bool(), "false"),
+      _text("i8_min", t_i8(), "-128"),
+      _text("u8_max", t_u8(), "255"),
+      _text("i64_min", t_i64(), "-9223372036854775808"),
+      _text("u64_max", t_u64(), "18446744073709551615"),
+      _text("u64_hex", t_u64(), "0xFFFF_FFFF_FFFF_FFFE"),
+      _text("i32_binary", t_i32(), "0b1010"),
+      _text("minus_zero", t_i32(), "-0"),
+      _text("f64_tenth", t_f64(), "0.10000000000000001"),
+      _text("f64_whole", t_f64(), "3"),
+      _text("f64_exponent", t_f64(), "1e+300"),
+      _text("f64_infinity", t_f64(), "inf"),
+      _text("f64_minus_infinity", t_f64(), "-inf"),
+      _text("f64_minus_zero", t_f64(), "-0"),
+      _text("f64_nan", t_f64(), "-nan(ind)"),
+      _text("f32_tenth", t_f32(), "0.10000000149011612"),
+      _text("f32_literal", t_f32(), "0.1"),
+      _text("color_green", color(), ".Green"),
+      _text("maybe_none", maybe(), ".None")
+    ]
+  );
+  for(&scalars, c => {
+    mut(b) := start(`const_${c.name}`.as_str(), &no_fields(), &c.ty);
+    id := b.add_const(usize(1), &c.ty, c.text.clone());
+    put(p, give(b, Rvalue.Use(operand : Operand.Const(id : id))));
+  });
+  text := t_reference(&t_str(), false);
+  for(&ArrayList(_Text).from([_text("str", Rc.clone(text), "\"a\"\nb\""), _text("str_empty", Rc.clone(text), "\"\""), _text("shape_empty", shape(), ".Empty")]), c => {
+    mut(b) := _into(`const_${c.name}`.as_str(), &c.ty, no_fields());
+    id := b.add_const(usize(1), &c.ty, c.text.clone());
+    _store_rv(p, b, Rvalue.Use(operand : Operand.Const(id : id)));
+  });
+  mut(size) := start("size_of_outer", &no_fields(), &t_usize());
+  size_id := size.add_const_of(ConstKind.SizeOf(of : outer()), usize(1), &t_usize(), String.from("size_of(Outer)"));
+  put(p, give(size, Rvalue.Use(operand : Operand.Const(id : size_id))));
+  mut(align) := start("align_of_outer", &no_fields(), &t_usize());
+  align_id := align.add_const_of(ConstKind.AlignOf(of : outer()), usize(1), &t_usize(), String.from("align_of(Outer)"));
+  put(p, give(align, Rvalue.Use(operand : Operand.Const(id : align_id))));
+  for(&ArrayList(Named).from([_named("bool", t_bool()), _named("i64", t_i64()), _named("f64", t_f64()), _named("ptr", t_ptr(&t_i32())), _named("mixed", mixed()), _named("str", text)]), t => {
+    mut(b) := _into(`zero_${t.name}`.as_str(), &t.ty, no_fields());
+    none := b.no_operands();
+    _store_rv(p, b, Rvalue.Prim(op : PrimOp.Zeroed, ty : Rc.clone(t.ty), operands : none));
+  });
+});
+// ---------------------------------------------------------------------------
+// Checks and control flow
+// ---------------------------------------------------------------------------
+/// `t = op(operands)` in a new temporary of type `ty`.
+_temp :: (fn(b : &mut BodyBuilder, op : PrimOp, ty : &TypeValue, operands : ArrayList(Operand)) -> LocalId)({
+  t := b.add_local(LocalKind.Temp, ty, .None, &tok(u32(0), u32(0)));
+  into := b.place_of(t);
+  args := b.operand_list(&operands);
+  b.assign(into, Rvalue.Prim(op : op, ty : Rc.clone(ty), operands : args), at());
+  t
+});
+/// `check(holds)` with the message `says`, at row 41 and column 7 (from 1).
+_check :: (fn(b : &mut BodyBuilder, kind : CheckKind, holds : LocalId, says : &str, location : Option(Operand), shown : Option(CheckShown)) -> unit)({
+  message := b.add_made_const(usize(1), &t_str(), says.to_owned());
+  tested := copy_of(b, holds);
+  b.push(Stmt.Check(kind : kind, operand : tested, fail : CheckFail(clause : usize(1), message : message, location : location, shown : shown)), prov(usize(1), &tok(u32(40), u32(6))));
+});
+site_type :: (fn() -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Struct(
+      `t_SourceLocation`,
+      `SourceLocation`,
+      _labels(ArrayList(String).from([`file`, `line`, `column`])),
+      shared_list(ArrayList(TypeValue).from([t_reference(&t_str(), false), t_u32(), t_u32()])),
+      false,
+      false,
+      false,
+      String.from(""),
+      no_types(),
+      false
+    )
+  )
+);
+/// `checked_add(a, b)`: the overflow check, then the sum.
+checked_add :: (fn() -> Body)({
+  mut(b) := start("checked_add", &_two(&t_i32()), &t_i32());
+  x := copy_of(&b, u32(1));
+  y := copy_of(&b, u32(2));
+  fits := _temp(&mut b, PrimOp.AddFits, &t_bool(), ArrayList(Operand).from([x, y]));
+  _check(&mut b, CheckKind.Overflow, fits, "integer addition overflow", .None, .None);
+  args := b.operand_list(&ArrayList(Operand).from([x, y]));
+  give(b, Rvalue.Prim(op : PrimOp.Add, ty : t_i32(), operands : args))
+});
+/// `color_number(c)`: a branch of three targets on the variant.
+color_number :: (fn() -> Body)({
+  mut(b) := start("color_number", &_one(&color()), &t_i32());
+  index := b.add_local(LocalKind.Temp, &t_usize(), .None, &tok(u32(0), u32(0)));
+  held := b.place_of(index);
+  subject := b.place_of(u32(1));
+  b.assign(held, Rvalue.Discriminant(place : subject), at());
+  mut(arms) := ArrayList(Label).new();
+  for(usize(0) .. usize(3), _i => arms.push(b.new_label()));
+  done := b.new_label();
+  b.branch(Operand.Copy(place : held), &arms, at());
+  result := b.place_of(u32(0));
+  for(arms.indices(), i => {
+    b.bind(arms(i));
+    n := b.add_const(usize(1), &t_i32(), `${(i + usize(1)) * usize(10)}`);
+    b.assign(result, Rvalue.Use(operand : Operand.Const(id : n)), at());
+    b.jump(done, at());
+  });
+  b.bind(done);
+  b.push(Stmt.Return, at());
+  b.finish()
+});
+_checks :: (fn(p : &mut Printer) -> unit)({
+  put(p, checked_add());
+  put(p, color_number());
+  for(&ArrayList(Named).from([_named("usize", t_usize()), _named("i8", t_i8())]), t => {
+    mut(b) := start(`checked_below_${t.name}`.as_str(), &_two(&t.ty), &t_unit());
+    x := copy_of(&b, u32(1));
+    y := copy_of(&b, u32(2));
+    below := _temp(&mut b, PrimOp.Lt, &t_bool(), ArrayList(Operand).from([x, y]));
+    _check(&mut b, CheckKind.Bounds, below, "index out of bounds", .None, .Some(CheckShown(found : x, limit : y)));
+    b.push(Stmt.Return, at());
+    put(p, b.finish());
+  });
+  // A `requires` reports the site its caller passed.
+  mut(b) := start("checked_at", &ArrayList(TypeValue).from([t_bool(), t_ptr(&site_type())]), &t_unit());
+  site := _behind(&mut b, u32(2));
+  _check(&mut b, CheckKind.Requires, u32(1), "requires failed", .Some(Operand.Copy(place : site)), .None);
+  b.push(Stmt.Return, at());
+  put(p, b.finish());
+});
+/// `sum_to(n)`: the sum of the numbers below `n`.
+_loops :: (fn(p : &mut Printer) -> unit)({
+  mut(b) := start("sum_to", &_one(&t_u32()), &t_u64());
+  i := b.add_local(LocalKind.Named, &t_u32(), .None, &tok(u32(0), u32(0)));
+  zero := b.add_const(usize(1), &t_u32(), `0`);
+  one := b.add_const(usize(1), &t_u32(), `1`);
+  none := b.add_const(usize(1), &t_u64(), `0`);
+  counter := b.place_of(i);
+  result := b.place_of(u32(0));
+  b.assign(counter, Rvalue.Use(operand : Operand.Const(id : zero)), at());
+  b.assign(result, Rvalue.Use(operand : Operand.Const(id : none)), at());
+  head := b.here();
+  body := b.new_label();
+  done := b.new_label();
+  n := copy_of(&b, u32(1));
+  more := _temp(&mut b, PrimOp.Lt, &t_bool(), ArrayList(Operand).from([Operand.Copy(place : counter), n]));
+  test_ := copy_of(&b, more);
+  b.branch(test_, &ArrayList(Label).from([body, done]), at());
+  b.bind(body);
+  wide := b.add_local(LocalKind.Temp, &t_u64(), .None, &tok(u32(0), u32(0)));
+  wide_place := b.place_of(wide);
+  b.assign(wide_place, Rvalue.Cast(kind : CastKind.IntToInt, operand : Operand.Copy(place : counter), ty : t_u64()), at());
+  sum := b.operand_list(&ArrayList(Operand).from([Operand.Copy(place : result), Operand.Copy(place : wide_place)]));
+  b.assign(result, Rvalue.Prim(op : PrimOp.Add, ty : t_u64(), operands : sum), at());
+  next := b.operand_list(&ArrayList(Operand).from([Operand.Copy(place : counter), Operand.Const(id : one)]));
+  b.assign(counter, Rvalue.Prim(op : PrimOp.Add, ty : t_u32(), operands : next), at());
+  b.push(Stmt.StorageDead(local : wide), at());
+  b.jump(head, at());
+  // No statement reaches this one.
+  b.push(Stmt.Return, at());
+  b.bind(done);
+  b.push(Stmt.Return, at());
+  put(p, b.finish());
+  // The first statement is a jump's target.
+  mut(c) := start("count_down", &_one(&t_ptr(&t_u32())), &t_unit());
+  left := _behind(&mut c, u32(1));
+  c_zero := c.add_const(usize(1), &t_u32(), `0`);
+  c_one := c.add_const(usize(1), &t_u32(), `1`);
+  c_head := c.here();
+  c_done := c.new_label();
+  c_more := c.new_label();
+  over := _temp(&mut c, PrimOp.Eq, &t_bool(), ArrayList(Operand).from([Operand.Copy(place : left), Operand.Const(id : c_zero)]));
+  c_test := copy_of(&c, over);
+  c.branch(c_test, &ArrayList(Label).from([c_done, c_more]), at());
+  c.bind(c_more);
+  less := c.operand_list(&ArrayList(Operand).from([Operand.Copy(place : left), Operand.Const(id : c_one)]));
+  c.assign(left, Rvalue.Prim(op : PrimOp.Sub, ty : t_u32(), operands : less), at());
+  c.jump(c_head, at());
+  c.bind(c_done);
+  c.push(Stmt.Return, at());
+  put(p, c.finish());
+});
+/// `slice_at(s, i)`: the field `f1` of an element behind a fat pointer.
+slice_at :: (fn() -> Body)({
+  slice := t_reference(&t_slice(&mixed()), false);
+  mut(b) := start("slice_at", &ArrayList(TypeValue).from([t_ptr(&slice), t_usize()]), &t_i64());
+  from := path(&mut b, u32(1), &ArrayList(Step).from([Step.DerefRaw, Step.DerefRef(is_mut : false), Step.Index(at : u32(2)), Step.Field(i : u32(1))]));
+  give(b, Rvalue.Use(operand : Operand.Copy(place : from)))
+});
+/// A printer whose sites are the module path behind `src/`.
+new_printer :: (fn() -> Printer)(Printer.new((fn(module_path : &String) -> String)(`src/${module_path.*}`)));
+/// The module of every body of this file.
+build_bodies :: (fn() -> Printer)({
+  mut(p) := new_printer();
+  _operators(&mut p);
+  _conversions(&mut p);
+  _places(&mut p);
+  _aggregates(&mut p);
+  _constants(&mut p);
+  _checks(&mut p);
+  _loops(&mut p);
+  p
+});
+export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, new_printer, build_bodies);
