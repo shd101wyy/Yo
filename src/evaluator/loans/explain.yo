@@ -403,6 +403,25 @@ derive(_Holder, Copy, Clone);
 _filled :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(l, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (l : Option(LocalId)))(
   match(&body.stmts(usize(s)), .Assign(dest, _) => match(dest, .Some(d) => if(body.places(usize(d.*)).step_count == u32(0), Option(LocalId).Some(body.places(usize(d.*)).local), Option(LocalId).None), .None => .None), _ => .None)
 );
+/// The named reference that the temporary `l` is a copy of (`r` handed to a
+/// call or a literal), or that it lends on (`&r.*`).
+_same_reference :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(r, .Some(found) => (usize(found) < body.locals.len()), .None => true))) -> (r : Option(LocalId)))({
+  from := match(
+    _maker(body, l),
+    .Some(m) => match(
+      &body.stmts(usize(m)),
+      .Assign(_, rv) => match(
+        rv,
+        .Use(value) => match(value.*, .Copy(p) => if(body.places(usize(p)).step_count == u32(0), Option(LocalId).Some(body.places(usize(p)).local), Option(LocalId).None), _ => .None),
+        .Ref(_, p, _) => if(body.places(usize(p.*)).step_count == u32(1), Option(LocalId).Some(body.places(usize(p.*)).local), .None),
+        _ => .None
+      ),
+      _ => Option(LocalId).None
+    ),
+    .None => Option(LocalId).None
+  );
+  match(from, .Some(r) => if(_name(body, r).is_some() && _is_reference_local(body, r), from, .None), .None => .None)
+});
 /// Which of `holders` a message names at statement `s`: a binding of the
 /// program before a value with no name, and of two bindings the one used
 /// first. A value with no name that is only on its way to a binding (`h =
@@ -414,6 +433,17 @@ _holder :: (fn(body : &Body, graph : &Graph, holders : &ArrayList(LocalId), s : 
   while(i < holders.len(), i = (i + usize(1)), {
     mut(l) := holders(i);
     mut(use) := _next_use(body, graph, l, s);
+    // An operand that copies a named reference, or lends it on: the binding
+    // is what holds the borrow, and the operand's call or literal its use.
+    if(_name(body, l).is_none() && !_is_cursor(body, l), {
+      match(
+        _same_reference(body, l),
+        .Some(r) => {
+          l = r;
+        },
+        .None => ()
+      );
+    });
     (mut(hops) : usize) = usize(0);
     while(_name(body, l).is_none() && !_is_cursor(body, l) && (hops < usize(8)), hops = (hops + usize(1)), {
       onward := match(use, .Some(u) => _filled(body, u.stmt), .None => Option(LocalId).None);
