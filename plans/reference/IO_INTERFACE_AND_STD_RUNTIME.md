@@ -121,9 +121,9 @@ impl(
   state : __yo_io_state,
   spawn : __yo_io_spawn,
   /// The calling thread's native loop and reactor: the value `main` received,
-  /// and the one a `Thread` or pool worker is handed. Pragma-gated: ordinary
+  /// and the one a `Thread` or pool worker is handed. A raw operation: ordinary
   /// code takes `io` as an argument and never constructs one.
-  native : (fn() -> Io)(…)      // under Pragma.AllowUnsafe; extern __yo_io_native()
+  native : (fn() -> Io)(…)      // called inside unsafe(...); extern __yo_io_native()
 );
 ```
 
@@ -320,7 +320,7 @@ Why not port it to Yo now, in order of weight:
 2. **What Yo would add is not where the work is.** Yo brings the type
    checker, `Drop` and the verifier. The runtime is raw pointers,
    `_Thread_local` statics, atomics on the cross-thread inbox and a
-   `_Static_assert`ed future prefix. Ported to Yo under `Pragma.AllowUnsafe`,
+   `_Static_assert`ed future prefix. Ported to Yo as unsafe code,
    it would be C with a worse spelling, and `yo verify` would have nothing to
    say about it.
 3. **Bootstrapping and compile time.** The compiler is the heaviest user of

@@ -1,0 +1,74 @@
+// Every argument of an `impl` is read: a member `name : value`, a trait entry
+// `Trait(...)`, a negative impl or a clause. Anything else is E0640; it used to
+// be skipped, and a trait's default ran in place of the member written
+// (issues/fixed/2026-12-23-an-impl-member-written-with-a-double-colon-is-dropped.md).
+{ assert } :: import("std/assert");
+_Named :: trait((n : (fn(self : &Self) -> i32)) ?= (self -> i32(1)));
+_Conv :: (fn(comptime(A) : Type) -> comptime(Trait))(trait((conv : (fn(self : &Self) -> i32)) ?= (self -> i32(1))));
+_Mark :: trait(id := "impl-arguments.mark");
+_P :: struct(x : i32);
+_G :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+test("a member of a plain impl is written with `:`", {
+  comptime_expect_error(impl(_P, WIDTH :: usize(7)), "gives the `impl` no member");
+  comptime_expect_error(impl(_P, WIDTH := usize(7)), "gives the `impl` no member");
+  comptime_expect_error(impl(_P, WIDTH = usize(7)), "gives the `impl` no member");
+  // The member written used to be left out, and the default ran.
+  comptime_expect_error(impl(_P, _Named(n :: (fn(self : &Self) -> i32)(i32(2)))), "gives the entry `_Named` no member");
+  comptime_expect_error(impl(_P, _Named(n = (self -> i32(2)))), "gives the entry `_Named` no member");
+  comptime_expect_error(impl(_P, _Named((fn(self : &Self) -> i32)(i32(2)))), "is no member of the entry `_Named`");
+});
+test("a member of a generic impl is written with `:`", {
+  comptime_expect_error(impl(generic(T : Type), _G(T), WIDTH :: usize(7)), "gives the `impl` no member");
+  comptime_expect_error(impl(generic(T : Type), _G(T), WIDTH := usize(7)), "gives the `impl` no member");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Named(n :: (fn(self : &Self) -> i32)(i32(2)))), "gives the entry `_Named` no member");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Named((fn(self : &Self) -> i32)(i32(2)))), "is no member of the entry `_Named`");
+});
+test("a trait is applied to its members, and only a trait is an entry", {
+  comptime_expect_error(impl(_P, _Named), "`_Named` alone gives the `impl` nothing");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Named), "`_Named` alone gives the `impl` nothing");
+  comptime_expect_error(impl(_P, _Conv(i32)), "names a trait and gives it no members");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Conv(T)), "names a trait and gives it no members");
+  comptime_expect_error(impl(_P, _P(x : i32(2))), "`_P` is not a trait");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _P(x : i32(2))), "`_P` is not a trait");
+  comptime_expect_error(impl(_P, !_P), "`_P` is not a trait");
+  comptime_expect_error(impl(generic(T : Type), _G(T), !_P), "`_P` is not a trait");
+});
+test("a member is given once", {
+  comptime_expect_error(impl(_P, _Named(n : (self -> i32(2)), n : (self -> i32(3)))), "gives the member `n` twice");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Named(n : (self -> i32(2)), n : (self -> i32(3)))), "gives the member `n` twice");
+  comptime_expect_error(impl(_P, two : (fn(self : &Self) -> i32)(i32(2)), two : (fn(self : &Self) -> i32)(i32(3))), "gives the member `two` twice");
+  comptime_expect_error(impl(generic(T : Type), _G(T), two : (fn(self : &Self) -> i32)(i32(2)), two : (fn(self : &Self) -> i32)(i32(3))), "gives the member `two` twice");
+});
+test("a member the trait does not declare is refused in a generic impl as in a plain one", {
+  comptime_expect_error(impl(_P, _Named(m : (fn(self : &Self) -> i32)(i32(2)))), "\"m\" is not a member of the trait");
+  comptime_expect_error(impl(generic(T : Type), _G(T), _Named(m : (fn(self : &Self) -> i32)(i32(2)))), "\"m\" is not a member of the trait");
+});
+test("a `where` needs type parameters to bound", {
+  comptime_expect_error(impl(_P, where(_P <: _Mark), one : (fn(self : &Self) -> i32)(i32(1))), "bounds the type parameters of an `impl`");
+});
+// The accepted forms, after the refused ones above: none of those left a member
+// or an impl behind.
+_Q :: struct(x : i32);
+impl(_Q, WIDTH : usize(7), _Named(n : (self -> self.x)), _Conv(i32)(), _Mark());
+_H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+impl(
+  generic(T : Type),
+  _H(T),
+  where(T <: Clone),
+  WIDTH : usize(8),
+  _Named(n : (fn(self : &Self) -> i32)(i32(9))),
+  _Conv(T)(),
+  !Send
+);
+test("the accepted forms", {
+  q := _Q(x : i32(5));
+  assert(_Q.WIDTH == usize(7), "a plain impl's constant");
+  assert(q.n() == i32(5), "the member written, not the default");
+  assert(q.conv() == i32(1), "the default of an entry without members");
+  assert(Type.impls(_Q, _Mark), "a marker");
+  h := _H(i32)(x : i32(5));
+  assert(_H(i32).WIDTH == usize(8), "a generic impl's constant");
+  assert(h.n() == i32(9), "the member written in a generic impl");
+  assert(h.conv() == i32(1), "the default of a generic entry");
+  assert(!Type.impls(_H(i32), Send), "a negative impl");
+});

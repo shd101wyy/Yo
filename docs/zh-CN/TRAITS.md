@@ -62,6 +62,15 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+在接收者之后，`impl` 接受：
+
+- 类型自身的成员 `name : value`；
+- trait 及其给出的成员 `Trait(name : value)`：所有成员都有默认实现时写 `Trait()`，trait 带参数时写 `Conv(i32)(...)`；
+- 标记 trait 的否定 impl `!(Send)`；
+- 在 `generic(...)` 之后，子句 `where(...)` 和 `duck(...)`。
+
+其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
+
 ### 约束
 
 `<:` 是约束运算符：`T <: Trait` 读作“`T` 实现了 `Trait`”。同一类型上的多个约束写成元组 `T <: (Clone, Hash)`，函数 trait 需要加括号分组，写作 `F <: (Fn(x : i32) -> i32)`。一个 `where(...)` 只写一个约束，第二个约束写成第二个子句：`where(T <: Clone), where(U <: Hash)`。所有 `where(...)` 都使用同一写法：函数、类型构造器、trait、impl 和 derive 的 `where`。在 trait 中，`where(Self <: Shape)` 声明超 trait，`where(Self.Item <: Clone)` 约束关联类型；impl 的 `where(...)` 只约束该 impl 自己的 `generic(...)` 绑定者。

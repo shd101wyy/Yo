@@ -17,6 +17,7 @@
 //!     store.lock               — the flock around landing a tree and `yo cache gc`
 //!     git/<sha256(url)>.lock   — the flock around fetching into one remote's mirror
 //!     projects                 — the projects `yo install` ran in (for `yo cache gc`)
+//!     objects/<64 hex>.o       — C objects that programs share (the bundled mimalloc), named by the hash of every input
 //!     versions/                — versioned Yo installations (<version>/)
 //! ```
 //!
@@ -77,6 +78,12 @@ get_global_cache_dir :: (fn() -> String)({
 /// cache gc` sweeps it wholesale, and a query rebuilds any missing key.
 get_context_dir :: (fn(cache_root : &String) -> String)(
   Path.new(cache_root.as_str()).join(Path.new("context")).to_string()
+);
+/// `<cache_root>/objects` — the compiled C that is the same for every program
+/// built with one compiler and one set of flags: today the bundled mimalloc.
+/// A PURE cache: `yo cache clean` and `yo cache gc` empty it.
+get_objects_dir :: (fn(cache_root : &String) -> String)(
+  cache_root.concat("/objects")
 );
 /// The lock's `integrity` values start with this (`fetch.compute_content_hash`,
 /// the yo1 tree hash of lock v3); the store names the tree by the hex after it.
@@ -330,6 +337,7 @@ export(
   integrity_hex,
   get_store_dir,
   get_context_dir,
+  get_objects_dir,
   store_tree_dir,
   store_verified_marker,
   get_git_mirrors_dir,
