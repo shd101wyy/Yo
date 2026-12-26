@@ -2455,8 +2455,8 @@ copy_trait_blockers_via_hook :: (fn(ty : &TypeValue, env : &Environment) -> Arra
   match(g_copy_trait_blockers_fn, .Some(f) => f(ty, env), .None => ArrayList(String).new())
 );
 /// Receiver head names of pending (unforced) impls that declare `Drop`
-/// (`""` for an un-nameable head): `force_pending_move_only_impls`
-/// forces them the first time a type's move-only status is asked.
+/// (`""` for an un-nameable head): `register_pending_move_only_impls`
+/// registers them the first time a type's move-only status is asked.
 (g_pending_move_only_heads : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// An `impl(...)` statement with a `Drop(...)` entry,
 /// read off the syntax (the trait is resolved when the impl is forced).
@@ -2484,63 +2484,126 @@ _impl_expr_declares_move_only :: (fn(e : &AstExpr) -> bool)(
     Rc(.Atom(_, _)) => false
   )
 );
-/// Force the unforced pending impls of `type_name` that declare `Drop`
 /// (seed window) The empty-name probe as a named fn: an empty-env closure
 /// literal at `with`'s generic-`R` slot spills a mistyped C temp under the
 /// v0.2.75 seed (std/sync/refcell.yo's filler block). Inline the literal back
 /// once `SEED_VERSION` carries the spill fix.
 _pending_heads_has_empty :: (fn(m : &HashMap(String, bool)) -> bool)(m.contains_key(String.new()));
-
+/// What the pending impls and derives of a type did to a question about it:
+/// there is none that answers it, they are registered now, or one waits because
+/// it cannot be registered yet. An answer given while one waits is not
+/// remembered (`pending_answers_waited`).
+PendingAnswer :: enum(None, Registered, Waits);
+derive(PendingAnswer, Copy, Clone);
+/// How often a question found a pending impl that had to wait: a memo compares
+/// the count before and after the question it is about to remember, which covers
+/// the parts of the type asked about too.
+(mut(g_pending_answers_waited) : usize) = usize(0);
+pending_answers_waited :: (fn(ensures(n == g_pending_answers_waited)) -> (n : usize))(g_pending_answers_waited);
+/// The rule for every question that an impl of a type decides and no miss
+/// repairs: before it is answered, the pending impls and derives of the type
+/// that could answer it are registered. `heads` holds the receiver names that
+/// have one, `answers` tells such a statement by its syntax. `running`: an impl
+/// of the type is being registered that these have to follow. They wait too
+/// while the type itself is being defined, because their receiver names it.
+/// An outer module is searched only when it declares the type (see
+/// `_force_pending_impls_pass`).
+_register_pending_answers :: (
+  fn(
+    heads : &RefCell(HashMap(String, bool)),
+    type_name : &String,
+    answers : (fn(e : &AstExpr) -> bool),
+    running : bool,
+    ensures(match(r, .Waits => (g_pending_answers_waited > usize(0)), _ => true))
+  ) -> (r : PendingAnswer)
+)({
+  if(!heads.with({ type_name }(m) => (m.contains_key(type_name) || _pending_heads_has_empty(m))), {
+    return(PendingAnswer.None);
+  });
+  (waits : bool) = running;
+  (forced : bool) = false;
+  innermost := g_module_walks.with(_c_len_1);
+  (wi : usize) = innermost;
+  while((wi > usize(0)) && !waits, {
+    wi = (wi - usize(1));
+    walk := g_module_walks.with({ wi }(xs) => Rc.clone(xs(wi)));
+    declared := _find_def_by_name(&walk.*.defs, type_name, false);
+    if(((wi + usize(1)) == innermost) || declared.is_some(), {
+      in_definition := match(&declared, .Some(d) => match(d.*.*.state(), .Done => false, _ => true), .None => false);
+      for(usize(0) .. walk.*.defs.len(), di => {
+        def := Rc.clone(walk.*.defs(di));
+        is_target := (def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == type_name.*) || def.*.name.is_empty()) && answers(&def.*.expr()));
+        cond(
+          !is_target => (),
+          in_definition => {
+            waits = true;
+          },
+          true => {
+            // A failure is reported where the walk reaches the statement.
+            forced = (force_pending_def(&walk, &def).is_none() || forced);
+          }
+        );
+      });
+    });
+  });
+  if(waits, {
+    g_pending_answers_waited = (g_pending_answers_waited + usize(1));
+    return(PendingAnswer.Waits);
+  });
+  head := type_name.clone();
+  heads.with_mut({ head }(m) => {
+    _ := m.remove(&head);
+    _ := m.remove(String.new());
+  });
+  if(forced, PendingAnswer.Registered, PendingAnswer.None)
+});
+/// Whether any move-only impl head is pending: lets a caller skip naming the
+/// type.
+move_only_impls_pending :: (fn() -> bool)(g_pending_move_only_heads.with(_c_len_2) > usize(0));
+/// Register the pending impls of `type_name` that declare `Drop`
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.4): a type's move-only status
 /// decides how every use of it is evaluated, so its impl cannot wait for a
-/// method miss or the module end. True when an impl was forced.
-/// Whether any move-only impl head is pending (`force_pending_move_only_impls`
-/// returns `false` at once when none is): lets a caller skip naming the type.
-move_only_impls_pending :: (fn() -> bool)(g_pending_move_only_heads.with(_c_len_2) > usize(0));
-force_pending_move_only_impls :: (fn(type_name : &String) -> bool)({
-  if(g_pending_move_only_heads.with(_c_len_2) == usize(0), {
+/// method miss or the module end.
+register_pending_move_only_impls :: (fn(type_name : &String) -> PendingAnswer)(_register_pending_answers(&g_pending_move_only_heads, type_name, _impl_expr_declares_move_only, false));
+/// Receiver head names of pending (unforced) negative impls,
+/// `impl(P, !(Send))` (`""` for an un-nameable head).
+(g_pending_negative_heads : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+negative_impls_pending :: (fn() -> bool)(g_pending_negative_heads.with(_c_len_2) > usize(0));
+/// The traits that an `impl(...)` statement denies, read off the syntax.
+_impl_expr_denied_traits :: (fn(e : &AstExpr, ensures(r.is_empty() || ast_expr_is_fn_call(e))) -> (r : ArrayList(String)))({
+  out := ArrayList(String).new();
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(iargs), _, _)) => for(
+      &iargs,
+      arg => match(
+        arg,
+        Rc(.FnCall(_, _, Rc(denied), _, _)) => if(ast_expr_is_fn_call_of(arg, "!", .Some(usize(1))), out.push(_impl_arg_trait_name(&denied(usize(0))))),
+        Rc(.Atom(..)) => ()
+      )
+    ),
+    Rc(.Atom(..)) => ()
+  );
+  out
+});
+_impl_expr_denies :: (fn(e : &AstExpr) -> bool)(!_impl_expr_denied_traits(e).is_empty());
+/// Register the pending negative impls of `type_name`, so that the trait check
+/// reads them wherever they stand in the module
+/// (issues/fixed/2026-12-26-a-negative-impl-below-its-use-is-not-seen.md). True
+/// when one that has to wait denies `trait_name`: its statement is the answer.
+pending_impl_denies :: (fn(type_name : &String, trait_name : &String, ensures(!r || !trait_name.is_empty())) -> (r : bool))({
+  if(match(_register_pending_answers(&g_pending_negative_heads, type_name, _impl_expr_denies, false), .Waits => trait_name.is_empty(), _ => true), {
     return(false);
   });
-  if(!(
-    g_pending_move_only_heads.with({ type_name : &type_name.* }(m) => m.contains_key(type_name.clone())) || g_pending_move_only_heads.with(_pending_heads_has_empty)
-  ), {
-    return(false);
-  });
-  type_name_owned := type_name.clone();
-  g_pending_move_only_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
-  g_pending_move_only_heads.with_mut(m => m.remove(String.new()));
-  (forced : bool) = false;
-  (wi : usize) = g_module_walks.with(_c_len_1);
-  while(wi > usize(0), {
-    wi = (wi - usize(1));
-    match(
-      g_module_walks.with({ wi }(xs) => xs.get(wi).cloned()),
-      .Some(walk) => {
-        (di : usize) = usize(0);
-        while(di < walk.*.defs.len(), {
-          match(
-            walk.*.defs.get(di).cloned(),
-            .Some(def) => {
-              is_target := ((def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false)) && ((def.*.name == type_name.*) || (def.*.name.len() == usize(0))) && _impl_expr_declares_move_only(&def.*.expr()));
-              if(is_target, {
-                match(
-                  force_pending_def(&walk, &def),
-                  .Some(_) => (),
-                  .None => {
-                    forced = true;
-                  }
-                );
-              });
-            },
-            .None => ()
-          );
-          di = (di + usize(1));
-        });
-      },
-      .None => ()
-    );
-  });
-  forced
+  (denies : bool) = false;
+  walks := g_module_walks.with(xs => xs.clone());
+  for(
+    &walks,
+    walk => for(&walk.*.*.defs, def => {
+      denies = (denies || (def.*.*.is_impl && (def.*.*.name == type_name.*) && _impl_expr_denied_traits(&def.*.*.expr()).contains(trait_name)));
+    })
+  );
+  denies
 });
 /// Receiver head names of pending (unforced) impls and derives that name
 /// `Copy` or `Clone` (`""` for an un-nameable head):
@@ -2559,6 +2622,10 @@ _make_pending_def :: (fn(name : &String, e : &AstExpr, index : usize, is_impl : 
   if(is_impl && _impl_expr_names_copy_kind(e), {
     copy_head := name.clone();
     g_pending_copy_kind_heads.with_mut({ copy_head }(m) => m.insert(copy_head.clone(), true));
+  });
+  if(is_impl && _impl_expr_denies(e), {
+    denied_head := name.clone();
+    g_pending_negative_heads.with_mut({ denied_head }(m) => m.insert(denied_head.clone(), true));
   });
   Option(PendingDef).Some(new_pending_def(name, e, index, is_impl))
 });
@@ -3992,12 +4059,6 @@ pop_impl_in_flight :: (fn() -> unit)({
   g_impls_in_flight.with_mut(xs => xs.pop());
   ()
 });
-/// How often `force_pending_copy_kind_impls_of` left a pending impl alone
-/// because its type is being registered. An answer about a type's copy kind
-/// given across such a refusal holds only until the registration ends, so it
-/// is not remembered (`type_lacks_copy_for_flip`).
-(mut(g_copy_kind_forces_declined) : usize) = usize(0);
-copy_kind_forces_declined :: (fn(ensures(n == g_copy_kind_forces_declined)) -> (n : usize))(g_copy_kind_forces_declined);
 /// Force the unforced pending impls and derives of `ty`'s head that name
 /// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
 /// type's copy kind decides how every copy of it is evaluated, so a
@@ -4012,9 +4073,7 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
     return(false);
   });
   type_name := type_head_name_for_impl_forcing(ty);
-  if(type_name.is_empty() || !(
-    g_pending_copy_kind_heads.with({ type_name : &type_name }(m) => m.contains_key(type_name.clone())) || g_pending_copy_kind_heads.with(_pending_heads_has_empty)
-  ), {
+  if(type_name.is_empty(), {
     return(false);
   });
   // While an impl of this type is being registered (a derive's generated
@@ -4023,16 +4082,8 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
   // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
   // recorded, so a copy after the registration forces it.
-  if(impl_in_flight_for_head(&type_name) || _impl_is_forcing(&type_name), {
-    g_copy_kind_forces_declined = (g_copy_kind_forces_declined + usize(1));
-    return(false);
-  });
-  type_name_owned := type_name.clone();
-  g_pending_copy_kind_heads.with_mut({ type_name_owned }(m) => m.remove(type_name_owned.clone()));
-  g_pending_copy_kind_heads.with_mut(m => m.remove(String.new()));
-  copy_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Copy")), .Forced => true, _ => false);
-  clone_forced := match(force_pending_trait_impls_for_type_name(&type_name, &String.from("Clone")), .Forced => true, _ => false);
-  copy_forced || clone_forced
+  running := (impl_in_flight_for_head(&type_name) || _impl_is_forcing(&type_name));
+  match(_register_pending_answers(&g_pending_copy_kind_heads, &type_name, _impl_expr_names_copy_kind, running), .Registered => true, _ => false)
 });
 /// Is an impl whose receiver head is `type_name` being registered now?
 impl_in_flight_for_head :: (fn(type_name : &String, ensures(!r || (g_impls_in_flight.with(_c_len_5) > usize(0)))) -> (r : bool))({
@@ -4834,10 +4885,13 @@ export(
   note_rprobe_call,
   rprobe_stats_on,
   print_rprobe_stats_if_requested,
-  force_pending_move_only_impls,
+  PendingAnswer,
+  pending_answers_waited,
+  register_pending_move_only_impls,
+  negative_impls_pending,
+  pending_impl_denies,
   move_only_impls_pending,
   force_pending_copy_kind_impls_of,
-  copy_kind_forces_declined,
   note_borrowing_argument,
   closure_literal_is_borrowed,
   CopyTraitBlockersFn,

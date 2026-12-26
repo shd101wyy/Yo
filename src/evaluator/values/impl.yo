@@ -159,7 +159,9 @@
   forcing_depths,
   truncate_forcing_depths,
   call_evaluate_fn_body,
-  force_pending_move_only_impls,
+  PendingAnswer,
+  pending_answers_waited,
+  register_pending_move_only_impls,
   move_only_impls_pending,
   force_pending_trait_impls_for_type_name,
   type_head_name_for_impl_forcing,
@@ -10604,9 +10606,13 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // move-only decides how every use of it is evaluated.
   // The head is named only when some move-only impl is pending: naming it
   // allocates, and this runs for every move-only question.
-  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
-    _clear_move_only_memo();
-  });
+  match(
+    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), PendingAnswer.None),
+    .Registered => _clear_move_only_memo(),
+    // The impl waits for the type's own definition: its statement answers.
+    .Waits => return(String.from("Drop")),
+    .None => ()
+  );
   if(g_move_only_fast_epoch != type_key_epoch(), {
     g_move_only_fast.with_mut(xs => xs.clear());
     g_move_only_fast_answers.with_mut(xs => xs.clear());
@@ -10638,6 +10644,7 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   });
   mark_key := key.clone();
   g_move_only_in_flight.with_mut({ mark_key }(m) => m.insert(mark_key, true));
+  waited_before := pending_answers_waited();
   tid := type_id_or_empty(ty);
   (found : String) = String.new();
   (i : usize) = usize(0);
@@ -10661,6 +10668,10 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // Owned key/value per by-value callback (`with_mut`'s callback).
   in_flight_key := key.clone();
   g_move_only_in_flight.with_mut({ in_flight_key }(m) => m.remove(&in_flight_key));
+  // A generic `Drop` impl's bound can ask about a type whose impl waits.
+  if(pending_answers_waited() != waited_before, {
+    return(found);
+  });
   memo_key := key.clone();
   memo_found := found.clone();
   g_move_only_memo.with_mut({ memo_key, memo_found }(m) => m.insert(memo_key, memo_found));
@@ -10752,9 +10763,13 @@ generic_instantiation_declares_drop :: (fn(ty : &TypeValue) -> bool)({
   });
   // The head is named only when some move-only impl is pending: naming it
   // allocates, and this runs for every move-only question.
-  if(move_only_impls_pending() && force_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), {
-    _clear_move_only_memo();
-  });
+  match(
+    if(move_only_impls_pending(), register_pending_move_only_impls(type_head_name_for_impl_forcing(ty)), PendingAnswer.None),
+    .Registered => _clear_move_only_memo(),
+    // The impl waits for the type's own definition: its statement answers.
+    .Waits => return(true),
+    .None => ()
+  );
   (i : usize) = usize(0);
   while(i < g_move_only_decls.with(_c_len_6), i = (i + usize(1)), {
     match(
