@@ -11927,21 +11927,25 @@ _is_unknown_name_error :: (fn(err : &AnyError) -> bool)(
 /// right does not double the work at each level
 /// (issues/fixed/2026-12-26-the-right-operand-of-an-overloaded-operator-is-evaluated-twice.md).
 ///
-/// The call evaluates an operand against its parameter's type `param`. That
-/// gives what was found without it when the operand has exactly that type; a
-/// literal and a `.Variant` do not. And it evaluates the operand after the left
+/// The call evaluates an operand against the type of its parameter's `slot`.
+/// That gives what was found without it when the operand has exactly that type;
+/// a literal and a `.Variant` do not. And it evaluates the operand after the left
 /// one is passed: a binding that both name, moved by either, needs that order.
+///
+/// A `T` lent to a `&T` slot is evaluated again while `T` is open. The call takes
+/// an evaluated argument whose type fits the slot for a reference value, and an
+/// open `T` fits `&T`.
 _operand_evaluation_stands :: (
-  fn(fst : &AstExpr, fst_may_move : bool, snd : &AstExpr, param : &TypeValue, moves : &MoveLog, env : &Environment, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(snd)).is_some())) -> (r : bool)
+  fn(fst : &AstExpr, fst_may_move : bool, snd : &AstExpr, slot : &TypeValue, moves : &MoveLog, env : &Environment, ctx : &EvalContext, ensures(!r || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(snd)).is_some())) -> (r : bool)
 )(
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(snd)),
-    .Some(si) => (are_types_compatible_exact(&si.ty(), param) && !((fst_may_move || move_log_has_moves(moves)) && _name_one_binding(fst, snd, env))),
+    .Some(si) => (are_types_compatible_exact(&si.ty(), &t_slot_pointee(slot)) && !(t_slot_is_borrow(slot) && is_some_type(&si.ty())) && !((fst_may_move || move_log_has_moves(moves)) && _name_one_binding(fst, snd, env))),
     .None => false
   )
 );
 /// Whether `a` and `b` name one binding that exists at run time.
-_name_one_binding :: (fn(a : &AstExpr, b : &AstExpr, env : &Environment) -> bool)({
+_name_one_binding :: (fn(a : &AstExpr, b : &AstExpr, env : &Environment, ensures(!r || (env.frames_len() > usize(0)))) -> (r : bool))({
   of_a := ArrayList(String).new();
   _collect_atom_names_into(a, &mut of_a);
   of_b := ArrayList(String).new();
@@ -15341,7 +15345,7 @@ _evaluate_function_call_unanchored :: (
             });
             chosen_slots := match(op_methods.get(chosen_idx), .Some(m) => match(&m.ty, Rc(.Func({ param_types : cpt })) => Rc.clone(cpt), _ => no_types()), .None => no_types());
             fst_may_move := (!is_primitive_type(&receiver_ty) && match(chosen_slots.get(usize(0)), .Some(s0) => !t_slot_is_borrow(&s0), .None => true));
-            snd_stands = (osel && match(slot_pointee_at(&chosen_slots, usize(1)), .Some(p1) => _operand_evaluation_stands(&first_arg, fst_may_move, &snd_arg, &p1, &snd_moves, env, ctx), .None => false));
+            snd_stands = (osel && match(chosen_slots.get(usize(1)), .Some(s1) => _operand_evaluation_stands(&first_arg, fst_may_move, &snd_arg, &s1, &snd_moves, env, ctx), .None => false));
           },
           .None => ()
         );
