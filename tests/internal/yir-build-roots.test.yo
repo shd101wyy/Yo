@@ -157,14 +157,19 @@ test("yir build, roots: a constant of an aggregate or a string is data in the bo
 test("yir build, roots: a static's id says which object it is", {
   assert(_matches_golden("object-ids", io), "object-ids differs from its golden");
 });
+/// How many static rows the dump of the body `name` has.
+_static_rows :: (fn(dumps : &String, name : &str) -> usize)({
+  from := dumps.find(`body ${name} `).expect("the program has no such body");
+  rest := dumps.substring(from + usize(1), dumps.len());
+  body := match(rest.find("\nbody "), .Some(end) => rest.substring(usize(0), end), .None => rest);
+  body.split("\n  static ").count() - usize(1)
+});
 // No rule of the validator can see a part that was given an id of its own.
 test("yir build, roots: a constant and a part of it lent in one body are one static", {
   run := _run("object-ids", io);
   assert(run.ok && run.faults.is_empty(), "the program does not lower");
-  from := run.dumps.find("body together ").expect("no body `together`");
-  rest := run.dumps.substring(from + usize(1), run.dumps.len());
-  body := match(rest.find("\nbody "), .Some(end) => rest.substring(usize(0), end), .None => rest);
-  assert(body.split("\n  static ").count() == usize(2), "the body has another number of static rows than one");
+  assert(_static_rows(&run.dumps, "together") == usize(1), "`together` has another number of static rows than one");
+  assert(_static_rows(&run.dumps, "untyped_part") == usize(1), "`untyped_part` has another number of static rows than one");
 });
 // The function's own body and its literal's name the constant, in each of the
 // two instances: four rows, and an id for each instance.
