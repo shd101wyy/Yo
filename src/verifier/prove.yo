@@ -19,10 +19,12 @@
 { HashSet } :: import("std/collections/hash-set");
 { Path } :: import("std/path");
 { sha256_hex } :: import("std/crypto/sha256");
+{ eprintln } :: import("std/fmt");
+{ Instant } :: import("std/time/instant");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
-{ Callee, CheckKind, Rvalue, Stmt } :: import("../yir/body.yo");
+{ Callee, CheckKind, Rvalue, Stmt, token_position } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
@@ -281,6 +283,7 @@ impl(
       },
       .None => ()
     );
+    began := Instant.now();
     v := match(
       &mut self.prover,
       .None => _Verdict(proved : false, why : `nothing is proved in this run`),
@@ -302,6 +305,7 @@ impl(
         )
       )
     );
+    eprintln(`KRASK\t${v.proved}\t${began.elapsed().as_micros()}\t${key.substring(usize(0), usize(12))}\t${v.why}`);
     self.fresh.push(_verdict_line(key, &v));
     _new := self.known.insert(key.clone(), v.clone());
     v
@@ -453,7 +457,9 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   names := _names_of(bodies, which);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
   for(which.indices(), k => {
+    began := Instant.now();
     found := body_obligations(bodies, which(k));
+    generated := began.elapsed().as_micros();
     // How many `requires` of its own, and of the call at statement `at`, came before.
     mut(own) := usize(0);
     mut(at) := usize(0);
@@ -483,6 +489,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found.checks(nth));
       if(seen.insert(row.id.clone()), rows.push(row));
     });
+    eprintln(`KRFN\t${began.elapsed().as_micros()}\t${generated}\t${found.checks.len()}\t${bodies.all(which(k)).stmts.len()}\t${token_position(&bodies.all(which(k)).key.at)}\t${names(k)}\t${_instance_type(&bodies.all(which(k)).key.instance)}`);
   });
   Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone())
 });
