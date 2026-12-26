@@ -78,6 +78,20 @@ judged by its signature: `fn-slot-hidden-copy` copies what its parameter holds a
 names its origin and the result is written over it (the tree checker refuses that one). The pass refuses the three
 functions at the call that hands them to the slot (N5) and the lending closure in its own body (N1).
 
+Five sets of 2026-12-26 are about what a value of another type holds, or gives out, at a suspension:
+
+- `gen-item-*` and `generator-item-outlives-the-list`: a generator's item is a borrow that its caller keeps while the
+  body goes on. Handing out the same place twice is refused, two elements or two fields are accepted (`-pos`).
+- `opaque-iterator-item-outlives-*`: an item of an iterator behind an `Impl(Iterator(Item := &T))` holds what the
+  iterator holds and never the borrow that `next` is called with, so it outlives the iterator (`-pos`) and not the list.
+  An impl whose item borrows its receiver is refused itself (`impl-item-reborrows-the-receiver`).
+- `rc-across-await-*`, `arc-across-await-thread-pos` and `global-across-await`: a borrow of what a counted cell holds
+  is kept across an `await` when the body owns a count of the cell; it is refused when the count is in a place that
+  another task can write (rules 3 and 4).
+- `*-element-store`, `element-part-store*`, `field-type-spells-a-part-of-its-origins` and
+  `match-binding-payload-stored-in-async`: a store that the tree checker does not relate to the container.
+- `static-list-*-of-a-local`: a container declared over `static` that is given a reference to a local (E0912).
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:
