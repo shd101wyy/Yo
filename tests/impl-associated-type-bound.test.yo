@@ -41,6 +41,29 @@ _name_of :: (fn(generic(H : Type), h : &H, where(H <: _Holder)) -> i32)({
 _named_item :: (fn(generic(I : Type), i : I, where(I <: IntoIterator), where(I.Item <: _Named)) -> i32)(i32(0));
 _L :: struct(v : i32);
 impl(_L, IntoIterator(Item : i32, IntoIter : _It(i32), into_iter : (fn(self : Self) -> _It(i32))(_It(i32)(v : self.v))));
+// The body of the `Iterator` impl needs an impl of `_L`, which registers all of
+// them: the one whose `IntoIter` is `_LIt` is judged when the first has ended.
+_L :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+_LIt :: (fn(comptime(T) : Type) -> comptime(Type))(struct(l : _L(T), at : usize));
+_Len :: trait(len_of : (fn(self : &Self) -> usize));
+_measure :: (fn(generic(X : Type), x : &X, where(X <: _Len)) -> usize)(x.len_of());
+impl(
+  generic(T : Type),
+  _LIt(T),
+  Iterator(
+    Item : T,
+    next : (fn(self : &mut Self) -> Option(T))({
+      self.at = _measure(&self.l);
+      .None
+    })
+  )
+);
+impl(generic(T : Type), _L(T), IntoIterator(Item : T, IntoIter : _LIt(T), into_iter : (fn(self : Self) -> _LIt(T))(_LIt(T)(l : self, at : usize(0)))));
+impl(generic(T : Type), _L(T), _Len(len_of : (fn(self : &Self) -> usize)(usize(3))));
+test("the impl that meets the bound needs the one that states it", {
+  mut(it) := _L(i32)(a : i32(1)).into_iter();
+  assert(it.next().is_none() && (it.at == usize(3)), "both impls are registered");
+});
 test("impls that meet the bounds", {
   assert(_name_of(&_A(v : i32(4))) == i32(4), "the held type is used through its bound");
   (mut(it) : _It(i32)) = _G(i32)(v : i32(5)).into_iter();

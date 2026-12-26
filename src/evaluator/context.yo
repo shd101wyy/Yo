@@ -1589,6 +1589,18 @@ impl(
 );
 ModuleWalk :: Rc(ModuleWalkData);
 (g_module_walks : RefCell(ArrayList(ModuleWalk))) = RefCell(ArrayList(ModuleWalk)).new(ArrayList(ModuleWalk).new());
+/// How many outermost walks have started. Nothing that was in flight in an
+/// earlier one still is, so a record that waits for a statement of it is dead:
+/// a failed file of a multi-file `check` leaves such records behind.
+(mut(g_outermost_walks) : usize) = usize(0);
+outermost_walk_number :: (fn(ensures(n == g_outermost_walks)) -> (n : usize))(g_outermost_walks);
+_push_module_walk :: (fn(walk : &ModuleWalk, ensures(g_module_walks.with(_c_len_1) > usize(0))) -> unit)({
+  if(g_module_walks.with(_c_len_1) == usize(0), {
+    g_outermost_walks = (g_outermost_walks + usize(1));
+  });
+  pushed := Rc.clone(walk);
+  g_module_walks.with_mut({ pushed }(xs) => xs.push(pushed));
+});
 /// Entries currently being forced, outermost first — the cycle chain
 /// (`a → b → a`) and the phase-A publication target.
 (g_forcing_stack : RefCell(ArrayList(PendingDef))) = RefCell(ArrayList(PendingDef)).new(ArrayList(PendingDef).new());
@@ -3223,8 +3235,7 @@ begin_module_walk :: (
     hi = (hi + usize(1));
   });
   _ := g_module_def_count.with_mut(m => m.insert(module_path.clone(), defs.len()));
-  pushed := Rc.clone(walk);
-  g_module_walks.with_mut({ pushed : Rc.clone(pushed) }(xs) => xs.push(pushed));
+  _push_module_walk(&walk);
   walk
 });
 /// Finish a walk: pop it and keep its definitions for the post-walk miss
@@ -3574,8 +3585,7 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
 /// force order.
 revalidate_walk_defs :: (fn(walk : &ModuleWalk, defs : &ArrayList(PendingDef)) -> ArrayList(String))({
   failures := ArrayList(String).new();
-  pushed := Rc.clone(walk);
-  g_module_walks.with_mut({ pushed : Rc.clone(pushed) }(xs) => xs.push(pushed));
+  _push_module_walk(walk);
   (i : usize) = usize(0);
   while(i < defs.len(), {
     match(
@@ -4920,6 +4930,7 @@ export(
   set_force_pending_def_fn,
   set_module_end_fn,
   judge_module_end,
+  outermost_walk_number,
   set_module_statement_fn,
   module_statement_evaluated,
   set_function_value_marker_fn,

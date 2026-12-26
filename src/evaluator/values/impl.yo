@@ -136,6 +136,7 @@
   impl_in_flight_for_head,
   impl_or_derive_is_forcing,
   set_after_impl_statement_fn,
+  outermost_walk_number,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
   ImplInFlightHeader,
@@ -7810,6 +7811,54 @@ _associated_type_spelled :: (fn(ty : &TypeValue, header : &TypeValue, ensures(ty
   });
   _with_origins_mapped(ty, &map, u32(0)).unwrap_or(Rc.clone(ty))
 });
+/// The name an impl's receiver of the type `ty` starts with. An instance of a
+/// type constructor may have no name of its own; the text before its arguments
+/// is the constructor's.
+written_type_head :: (fn(ty : &TypeValue, ensures(type_head_name_for_impl_forcing(ty).is_empty() || (r == type_head_name_for_impl_forcing(ty)))) -> (r : String))({
+  named := type_head_name_for_impl_forcing(ty);
+  if(!named.is_empty(), {
+    return(named);
+  });
+  shown := type_to_string(ty);
+  match(shown.find("("), .Some(paren) => shown.substring(usize(0), paren), .None => shown)
+});
+/// A bound on an associated type that does not hold while an impl of that type
+/// is being evaluated, which may be the one that answers it: the body of
+/// `impl(It, Iterator(...))` can need the impl that names `It` as its
+/// `IntoIter`. `lead` is the error's text up to the reason.
+_WaitingBound :: struct(given : TypeValue, bound : TypeValue, env : Environment, tok : Token, lead : String, walk : usize);
+/// In insertion order.
+(g_waiting_bounds : RefCell(ArrayList(_WaitingBound))) = RefCell(ArrayList(_WaitingBound)).new(ArrayList(_WaitingBound).new());
+_impl_of_type_is_running :: (fn(ty : &TypeValue) -> bool)({
+  head := written_type_head(ty);
+  impl_in_flight_for_head(&head) || impl_or_derive_is_forcing(&head)
+});
+_bound_violation_error :: (fn(tok : &Token, lead : &String, v : &ImplRuleViolation, ensures(r.*.is(YoError) || r.*.is(String))) -> (r : AnyError))(
+  // Without a code it is the error of an impl further down that the question
+  // evaluated, rendered at that impl.
+  if(v.code.is_none(), dyn(Box.new(v.message.clone())), dyn(Box.new(with_code_carried(format_error_message(tok, `${lead}${v.message}`), &v.code))))
+);
+/// Judge the waiting bounds of every type that no impl is being evaluated for
+/// any more.
+_judge_waiting_bounds :: (fn(ensures(r.is_ok() || (old(g_waiting_bounds.with(xs => xs.len())) > usize(0)))) -> (r : Result(unit, AnyError)))({
+  check := match(g_associated_type_bound_fn, .Some(f) => f, .None => return(.Ok(())));
+  ready := ArrayList(_WaitingBound).new();
+  for(
+    g_waiting_bounds.replace(ArrayList(_WaitingBound).new()),
+    w => cond(
+      (w.walk != outermost_walk_number()) => (),
+      _impl_of_type_is_running(&w.given) => g_waiting_bounds.with_mut({ w }(xs) => xs.push(w)),
+      true => ready.push(w)
+    )
+  );
+  for(&ready, w => match(&check(&w.given, &w.bound, &w.env), .Some(v) => return(.Err(_bound_violation_error(&w.tok, &w.lead, v))), .None => ()));
+  .Ok(())
+});
+/// What waits for the end of an impl statement (`after_impl_statement`).
+_judge_after_impl_statement :: (fn(ensures(r.is_ok() || (old(g_taken_receivers.with(xs => xs.len()) + g_waiting_bounds.with(xs => xs.len())) > usize(0)))) -> (r : Result(unit, AnyError)))({
+  try(_judge_taken_receivers());
+  _judge_waiting_bounds()
+});
 /// A trait an impl implements, with the associated types it gives.
 _ImplTraitEntry :: struct(trait_ty : TypeValue, labels : ArrayList(String), types : ArrayList(TypeValue));
 derive(_ImplTraitEntry, Clone);
@@ -7845,27 +7894,13 @@ _check_associated_type_bounds :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeV
         match(
           &check(&values(k), &bound, env),
           .Some(v) => {
-            // Without a code it is the error of an impl further down that the
-            // question evaluated, rendered at that impl.
-            if(v.code.is_none(), {
-              return(.Err(dyn(Box.new(v.message.clone()))));
-            });
             subject := if(k == usize(0), String.from("Self"), `Self.${names(k)}`);
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    with_code_carried(
-                      format_error_message(
-                        ast_expr_token(at),
-                        `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: the trait requires \`${subject} <: ${type_to_string(&bounds(b))}\`, and ${v.message}`
-                      ),
-                      &v.code
-                    )
-                  )
-                )
-              )
-            );
+            lead := `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: the trait requires \`${subject} <: ${type_to_string(&bounds(b))}\`, and `;
+            if(!_impl_of_type_is_running(&values(k)), {
+              return(.Err(_bound_violation_error(ast_expr_token(at), &lead, v)));
+            });
+            waiting := _WaitingBound(given : Rc.clone(values(k)), bound : bound, env : snapshot_env(env), tok : ast_expr_token(at).clone(), lead : lead, walk : outermost_walk_number());
+            g_waiting_bounds.with_mut({ waiting }(xs) => xs.push(waiting));
           },
           .None => ()
         );
@@ -11231,7 +11266,7 @@ _impl_generic_impl_fallback_init := (fn() -> bool)({
     find_generic_impl_method_entries
   );
   set_force_in_flight_field_fn(force_in_flight_field);
-  set_after_impl_statement_fn(_judge_taken_receivers);
+  set_after_impl_statement_fn(_judge_after_impl_statement);
   set_in_flight_instance_members_fn(in_flight_instance_members);
   true
 })();
@@ -11946,7 +11981,7 @@ export(GenericImplEntry, GenericImplSite, generic_impls_snapshot, MethodCandidat
 ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
-export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, set_associated_type_bound_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
+export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, set_associated_type_bound_fn, written_type_head, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
 export(register_generic_impl, impl_member_trait, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, fn_static_origin_excess, _result_origin_roots, impl_bound_origin_tie, impl_associated_type_at, open_pattern_query_begin, open_pattern_query_restore, associated_type_origin_excess, associated_type_wanted_at_call, type_origin_names);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
