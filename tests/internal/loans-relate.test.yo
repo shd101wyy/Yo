@@ -740,7 +740,7 @@ _stores_of :: (fn(captures : ArrayList(TypeValue)) -> String)({
   });
   i = usize(0);
   while(i < table.positions.len(), i = (i + usize(1)), {
-    if(is_exclusive_capture(&table, i), {
+    if(match(is_exclusive_capture(&mut w, &table, &ArrayList(TypeBinding).new(), i), .Ok(yes) => yes, .Err(_) => false), {
       out.push_str(`!${i}`.as_str());
     });
   });
@@ -759,8 +759,11 @@ test("§5.6 a literal's captures: what may go into a `&mut` capture's place, nev
   // What a cell holds is written through a `&`, by others too.
   _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), false), &r)), "0>1 2>1 ", "a cell");
   _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), true), &r)), "2>1 ", "a cell behind a `&mut`");
-  // Nor is it known what another closure's captures are.
-  _same(_stores_of(_two(&t_reference(&_impl_fn(), true), &r)), "2>1 ", "a closure behind a `&mut`");
+  // What another closure's captures are is known when its hidden type is.
+  _same(_stores_of(_two(&t_reference(&_impl_fn(), true), &r)), "2>1 ", "an unknown closure behind a `&mut`");
+  hidden := (fn(captures : TypeValue) -> TypeValue)(t_reference(&t_with_resolution(&_impl_fn(), &captures), true));
+  _same(_stores_of(_two(&hidden(slot), &r)), "2>1 !1", "a closure over `s` behind a `&mut`");
+  _same(_stores_of(_two(&hidden(t_reference(&_cell(&_opt(&r)), false)), &r)), "2>1 ", "a closure over a cell behind a `&mut`");
 });
 test("§4.6 a result: what it elides holds what every parameter holds, and what it names is no union", {
   r := t_reference(&t_i32(), false);

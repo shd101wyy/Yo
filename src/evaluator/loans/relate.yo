@@ -93,9 +93,10 @@ Position :: struct(
   /// Some occurrence of it is below a reference: the place it types is another
   /// value's, not the holder's own.
   lent : bool,
-  /// Some occurrence of it is in a cell, or behind what may hide one (an opaque
-  /// value, a type variable, a function's slots): what is there can change
-  /// through another path than the holder's own.
+  /// Some occurrence of it is in a cell, or behind what may hide one (a type
+  /// variable, a function's slots, an opaque value in a field): what is there can
+  /// change through another path than the holder's own. An `Opaque` position may
+  /// hide one besides, which its type says (`is_exclusive_capture`).
   shared : bool,
   /// Bound at each call of a function type (an elided `&` of its slots, or an
   /// origin parameter of its own): a value of the type holds nothing there.
@@ -360,7 +361,7 @@ _own_at :: (fn(cx : &_Context, kind : PositionKind, origin : &TypeValue, ensures
     origin : if(cx.stale && !is_static_origin(origin), t_origin_elided(), Rc.clone(origin)),
     invariant : cx.invariant,
     lent : cx.lent,
-    shared : (cx.shared || (kind == PositionKind.Opaque)),
+    shared : cx.shared,
     per_call : (cx.in_function && bound_here)
   )
 });
@@ -1420,7 +1421,7 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
       while(s < slots(v)(k).len(), s = (s + usize(1)), {
         slot := slots(v)(k)(s).clone();
         link := match(_link_of(&frame, &slot), .Some(l) => l, .None => _unsaid_link(&frame, &slot, &free, _held_key(&n.*.tag, v, k, &slot.path), &mut held));
-        here := _Placed(invariant : (cell || slot.own.invariant), lent : slot.own.lent, shared : (cell || slot.own.shared));
+        here := _Placed(invariant : (cell || slot.own.invariant), lent : slot.own.lent, shared : (cell || slot.own.shared || (slot.own.kind == PositionKind.Opaque)));
         (c : usize) = usize(0);
         while(c < link.args.len(), c = (c + usize(1)), {
           placed(link.args(c)) = _placed_too(placed(link.args(c)), here);
@@ -1854,10 +1855,40 @@ literal_stores :: (
 /// Whether a closure's one position is only to hold what position `at` of its
 /// capture record holds, and not to be one with it: nothing gets to `at` while
 /// the closure lives but through it, and `capture_stores` says what that is.
-/// What a cell holds changes beside the closure, so there the two are one.
-is_exclusive_capture :: (fn(record : &TypePositions, at : usize, ensures(!r || (at < record.positions.len()))) -> (r : bool))(
-  (at < record.positions.len()) && _is_exclusive(&record.positions(at))
-);
+/// What a cell holds changes beside the closure, so there the two are one. A
+/// captured `&mut Impl(FnMut(…))` hides a closure: one whose captures have no
+/// cell is reached through that `&mut` alone. `bindings` are those of the view
+/// that `record` is the table of.
+is_exclusive_capture :: (
+  fn(w : &mut TypeWalk, record : &TypePositions, bindings : &ArrayList(TypeBinding), at : usize, ensures(match(&r, .Ok(yes) => (!yes.* || (at < record.positions.len())), .Err(_) => true))) -> (r : Result(bool, ShapeError))
+)({
+  p := match(record.positions.get(at), .Some(p) => p.clone(), .None => return(.Ok(false)));
+  if(!_is_exclusive(&p), {
+    return(.Ok(false));
+  });
+  _has_no_cell(w, &p, bindings, usize(0))
+});
+/// Whether nothing `p` stands for is in a cell: `p` is in none, and an opaque one
+/// is an `Impl(...)` whose hidden type is known and has none.
+_has_no_cell :: (
+  fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || !p.shared), .Err(_) => true))) -> (r : Result(bool, ShapeError))
+)({
+  if(p.shared || (depth > usize(8)), {
+    return(.Ok(false));
+  });
+  if(p.kind != PositionKind.Opaque, {
+    return(.Ok(true));
+  });
+  hidden := match(&p.of, Rc(.SomeT({ resolution : .Some(t) })) => Rc.clone(t), _ => return(.Ok(false)));
+  inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
+  (i : usize) = usize(0);
+  while(i < inner.positions.len(), i = (i + usize(1)), {
+    if(!try(recur(w, &inner.positions(i), bindings, depth + usize(1))), {
+      return(.Ok(false));
+    });
+  });
+  .Ok(true)
+});
 _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
