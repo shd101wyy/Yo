@@ -1,0 +1,22 @@
+// expect: E0911
+// Rule 4 without rule 3: a loan of a mutable global waits at an `await` in an `io.async` body, and no call stands in between.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+(mut(G) : P) = P(s : String.new());
+main :: (fn(io : Io) -> unit)({
+  G = long("first");
+  t := io.async((io : Io) => {
+    f := yield_now(io);
+    r := &G.s;
+    io.await(f);
+    println(r);
+  });
+  io.await(t);
+});
+export(main);

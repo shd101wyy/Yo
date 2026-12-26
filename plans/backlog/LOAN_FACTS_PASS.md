@@ -666,11 +666,14 @@ flow of the same placeholder is not".)
   whatever its callee, or after a `drop` step, whose glue may run a user `Drop` that names the global. E0911.
   (Ruling of 2026-12-24; it read "live across a `call` step (live after it)". Today's checker accepts the `drop`
   form, an expected `hole` row. Test: "rule 3, no loan of a mutable global is live after a call or a drop".)
-- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local or have crossed a
-  `deref-own(Rc|Arc)` step (kept as a flag of the loan when the path is cut). E0911. The same at an await that
-  blocks: `io.await` outside an `io.async` body and a join handle's `await` are calls of the run time, and it runs
-  other tasks until the value is there (`other_tasks_may_run`, `src/yir/body.yo`; ruling of 2026-12-25). What only
-  the call's destination holds is not live while it waits. A call of a function that awaits inside is not judged.
+- **Rule 4**: at a `suspend(await)` no live loan may be rooted at a `global-mut` local. E0911. An await that blocks
+  (`io.await` outside an `io.async` body, a join handle's `await`) is a call of the run time, so rule 3 judges it. What
+  only the `suspend`'s destination holds is not live while it waits. A call of a function that awaits inside is not
+  judged. A loan through an `Rc` or an `Arc` may wait (ruling of 2026-12-26; decision 18 banned it for a payload that
+  a handle could write). The loan freezes its handle, so the count stays above zero, and no other handle finds itself
+  alone: `get_mut`, `try_unwrap` and `make_mut` need a count of one, after a `Weak.upgrade` too. A handle that another
+  task can replace is one in a mutable global, which this rule refuses, or in a cell, whose closure ends the process on
+  a second access while the loan lives. Rows: `review/rc-across-await-*`, `review/arc-across-await-thread-pos`.
 - **G6** ([`GENERATORS`](../reference/GENERATORS.md); [`COROUTINES`](../reference/COROUTINES.md) C6): at a
   `suspend(yield)` no live loan may be rooted at a `global-mut` local, or be of the frame's storage: a place
   rooted at a local of the body, a by-value capture included, whose path crosses no `deref-ref`. In a `coro`
@@ -773,8 +776,7 @@ twice.
 `&h.*.x` over `h : Rc(X)` is `ref(&, h.deref-own.field)`, and the normal form makes it a loan of `h`. A move,
 reassignment or drop of `h` overlaps it; another handle of the same cell does not, which is O9's argument (the
 frozen handle keeps the count above zero). A `&mut` through the handle is E0919, a type rule that stays in the
-evaluator. The only thing the path cut loses is that the loan crossed a shared cell, which rule 4 needs: a flag on
-the loan. The step pin of a re-point is an ordinary owning local (§4.1). **Expressed, with no rule of its own.**
+evaluator. The step pin of a re-point is an ordinary owning local (§4.1). **Expressed, with no rule of its own.**
 
 ### 6.2 The cell-lent shared loan
 

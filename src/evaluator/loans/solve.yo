@@ -45,7 +45,6 @@
   LocalKind,
   OriginKind,
   Step,
-  other_tasks_may_run,
   RegionKind,
   AccessKind,
   Access,
@@ -393,8 +392,7 @@ _NONE :: u32(4294967295);
 /// union.
 ///
 /// Per loan, of its whole path: `through_ref`, it crosses a `deref-ref`;
-/// `shared_first`, the first one it crosses is a `&`; `shared_cell`, it
-/// crosses a `deref-own` of an `Rc` or `Arc` (rule 4). `deref_loans` has the
+/// `shared_first`, the first one it crosses is a `&`. `deref_loans` has the
 /// locals that some `through_ref` loan is rooted at (H4), and `global_loans`
 /// says that some loan is rooted at a `global-mut` local (rule 3).
 ///
@@ -422,7 +420,6 @@ _Tables :: struct(
   union_step : Bits,
   through_ref : Bits,
   shared_first : Bits,
-  shared_cell : Bits,
   deref_loans : Bits,
   global_loans : bool,
   loan_at : ArrayList(u32),
@@ -735,7 +732,6 @@ _tables :: (
   // The loans.
   mut(through_ref) := Bits.new(loan_count);
   mut(shared_first) := Bits.new(loan_count);
-  mut(shared_cell) := Bits.new(loan_count);
   mut(deref_loans) := Bits.new(body.locals.len());
   (mut(global_loans) : bool) = false;
   mut(loan_at) := ArrayList(u32).with_capacity(n + usize(1));
@@ -774,7 +770,7 @@ _tables :: (
           through_ref.set(i);
           deref_loans.set(usize(place.local));
         },
-        .DerefOwn(handle) => match(handle, .Box => (), .Rc => shared_cell.set(i), .Arc => shared_cell.set(i)),
+        .DerefOwn(_) => (),
         .DerefRaw => ()
       );
     });
@@ -849,7 +845,6 @@ _tables :: (
     union_step : union_step,
     through_ref : through_ref,
     shared_first : shared_first,
-    shared_cell : shared_cell,
     deref_loans : deref_loans,
     global_loans : global_loans,
     loan_at : loan_at,
@@ -1488,9 +1483,9 @@ _live_while_waiting :: (
   );
   locals
 });
-/// Rule 4, G6 and C16 at statement `s`, a `suspend` or an await that blocks
-/// (`other_tasks_may_run`), on what is live while it waits (§5.5). `at_yield`:
-/// it is a `suspend(yield)`.
+/// Rule 4, G6 and C16 at the `suspend` `s`, on what is live while it waits
+/// (§5.5). `at_yield`: it is a `suspend(yield)`. An await that blocks is a call
+/// of the run time's, so rule 3 judges it.
 _judge_suspend :: (
   fn(
     body : &Body,
@@ -1514,7 +1509,7 @@ _judge_suspend :: (
     id := usize(loans(k));
     storage := _storage(body, facts.loans(id).place);
     cond(
-      !at_yield => if(t.switches.has(Rule.Rule4) && ((storage == _Storage.GlobalMut) || t.shared_cell.get(id)), {
+      !at_yield => if(t.switches.has(Rule.Rule4) && (storage == _Storage.GlobalMut), {
         _note(raws, s, Rule.Rule4, Code.E0911);
       }),
       // Its put into the item is the same violation, reported there (N2).
@@ -1718,10 +1713,11 @@ _judge_before :: (
       });
     });
   });
-  waits := other_tasks_may_run(body, s);
-  if(waits || shape.suspends, {
-    _judge_suspend(body, graph, facts, t, live, held, s, !waits, raws);
-  });
+  match(
+    &body.stmts(usize(s)),
+    .Suspend(kind, _, _, _) => _judge_suspend(body, graph, facts, t, live, held, s, match(kind.*, .Yield => true, .Await(_) => false), raws),
+    _ => ()
+  );
 });
 /// Rule 3 at statement `s`: no loan rooted at a `global-mut` local is live
 /// after a `call`, whatever its callee, or after a `drop`, whose glue may

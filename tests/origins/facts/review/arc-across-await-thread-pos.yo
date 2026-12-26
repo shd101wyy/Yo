@@ -1,0 +1,35 @@
+// expect: accept
+// A second thread tries each way to the payload of an `Arc` while the loan waits.
+{ Thread } :: import("std/thread");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+main :: (fn(io : Io) -> unit)({
+  a := Arc.new(long("first"));
+  w := Arc.downgrade(&a);
+  r := &a.*.s;
+  t := Thread(unit).spawn({ c : Arc.clone(a), w }(_io : Io) => {
+    (mut(i) : i32) = i32(0);
+    while(i < i32(20000), i = (i + i32(1)), {
+      mut(x) := Arc.clone(c);
+      assert(Arc.get_mut(&mut x).is_none(), "get_mut");
+      Arc.make_mut(&mut x).s = String.from("a cell of its own, long enough to be allocated");
+      match(Arc.try_unwrap(Arc.clone(c)), .Ok(_) => panic("alone"), .Err(_) => ());
+      mut(u) := match(w.upgrade(), .Some(h) => h, .None => panic("alone"));
+      assert(Arc.get_mut(&mut u).is_none(), "get_mut after an upgrade");
+    });
+  });
+  (mut(k) : i32) = i32(0);
+  while(k < i32(200), k = (k + i32(1)), {
+    io.await(yield_now(io));
+    assert(r.*.starts_with("first"), "the payload is as it was");
+  });
+  t.join();
+  println(r);
+});
+export(main);

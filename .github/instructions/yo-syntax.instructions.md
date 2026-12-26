@@ -487,8 +487,7 @@ main :: (fn() -> unit)({
   inside it or one containing it; under `&mut` no access except through the borrow. Sibling fields are free
   (`a := &mut p.x; b := &mut p.y;`); below an `Rc`/`Arc` the CELL is the unit; a loop that mentions the
   borrow keeps it live for the whole loop; a borrow of a borrow keeps its source live; a borrow of a
-  module-level place may not be live across a call, and one through a cell or module-level place not across
-  an `await`.
+  `mut` module-level place may not be live across a call or an `await`; one through an `Rc` or `Arc` may.
 - **Accepted places:** a whole variable, a field path rooted at a value struct, a field path through an
   `Rc`/`Arc` handle (`h.n`; the innermost object is pinned for the binding's scope). **Rejected:** element
   places (`xs(i)`, `p.*` — iterate with `for(&coll, …)` or read in place with `match(&xs(i), …)`), rvalues,
@@ -675,8 +674,8 @@ main :: (fn() -> unit)({
 - **`match(&mut x, …)`** or a bare `&mut` binding scrutinee: bindings are `mut` PLACES (`v = …` writes the
   part, dropping the old value). While a binding lives, `x` is reached only through it;
   `cur = &mut n.next` is the one statement that may name `cur`. `&mut` of a `&` binding is E0908, of a
-  temporary an error. Bindings below a cell stay copies. A place lives across an `await` unless its scrutinee passes through a cell or a
-  module-level place (E0911).
+  temporary an error. Bindings below a cell stay copies. A place lives across an `await` unless its scrutinee is in a
+  `mut` module-level place (E0911).
 - **A `Copy` value**: copied.
 - **E0901 naming the borrow:** a by-value match of a module-level binding, a closure capture, a field
   `x.f`, an element `xs(i)` or a dereference `p.*` of a non-`Copy` type — write `match(&x.f, …)`.
