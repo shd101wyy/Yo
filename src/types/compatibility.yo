@@ -312,12 +312,22 @@ derive(_CompatMode, Copy, Clone);
 _is_identity_mode :: (fn(mode : _CompatMode) -> bool)(
   match(mode, .Identity => true, _ => false)
 );
-/// `source` as a value of it reaches `target` through a function's signature: a
-/// refined value is a value of the type it refines, so a function over `&i32`
-/// takes what a slot over `&NonZero(i32)` passes. A `target` with a refinement
-/// of its own is compared as written, and so is identity.
-_flow_erased :: (fn(source : &TypeValue, target : &TypeValue, mode : _CompatMode, ensures(!_is_refined(&r) || _is_identity_mode(mode) || _is_refined(target))) -> (r : TypeValue))(
-  if(_is_identity_mode(mode) || _is_refined(target), Rc.clone(source), t_refine_inner(source))
+/// Whether a value of `source` may reach a slot over `target` through a
+/// function's signature: a refined value is a value of the type it refines, so
+/// a function over `&i32` takes what a slot over `&NonZero(i32)` passes, and a
+/// slot that states a refinement takes that one alone. Identity takes no other
+/// either.
+_refinement_flows :: (fn(source : &TypeValue, target : &TypeValue, mode : _CompatMode, ensures(r || _is_identity_mode(mode) || _is_refined(target))) -> (r : bool))(
+  (!_is_identity_mode(mode) && !_is_refined(target)) || _same_refinements(source, target)
+);
+/// `a` and `b` carry the same predicates in the same order; neither carries
+/// one, for two plain types.
+_same_refinements :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || (_is_refined(a) == _is_refined(b)))) -> (r : bool))(
+  match(
+    a,
+    Rc(.RefineT(a_inner, a_pred)) => match(b, Rc(.RefineT(b_inner, b_pred)) => ((a_pred.* == b_pred.*) && recur(&a_inner.*, &b_inner.*)), _ => false),
+    _ => !_is_refined(b)
+  )
 );
 _is_refined :: (fn(t : &TypeValue, ensures(!r || !match(t, Rc(.Unit) => true, _ => false))) -> (r : bool))(match(t, Rc(.RefineT(_, _)) => true, _ => false));
 /// The mode a position that compares exactly (a pointee, a variant payload)
@@ -361,6 +371,11 @@ _compat_impl :: (
     visited : &mut ArrayList(String)
   ) -> bool
 )({
+  // A refinement rides a function's signature (`_refinement_flows`) and is no
+  // part of any other type: `ArrayList(refine(T, p))` is `ArrayList(T)`.
+  if(_is_refined(actual) || _is_refined(expected), {
+    return(recur(&t_refine_inner(actual), &t_refine_inner(expected), mode, visited));
+  });
   require_exact := match(mode, .Flow => false, _ => true);
   identity := _is_identity_mode(mode);
   // --- never ------------------------------------------------------------------
@@ -917,14 +932,14 @@ _compat_impl :: (
         i = usize(0);
         while((i < apts.len()) && func_ok, {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          et := _flow_erased(&match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit)), &at, mode);
-          if(!recur(&at, &et, mode, visited), {
+          et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
+          if(!_refinement_flows(&et, &at, mode) || !recur(&at, &et, mode, visited), {
             func_ok = false;
           });
           i = (i + usize(1));
         });
         if(func_ok, {
-          func_ok = recur(&_flow_erased(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode), &t_slot_pointee(&eret.*), mode, visited);
+          func_ok = (_refinement_flows(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode) && recur(&t_slot_pointee(&aret.*), &t_slot_pointee(&eret.*), mode, visited));
         });
         _pop_alpha_pairs(n_alpha);
         func_ok
@@ -1696,13 +1711,13 @@ _compat_impl :: (
         i := usize(0);
         while(i < apts.len(), {
           at := match(apts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
-          et := _flow_erased(&match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit)), &at, mode);
-          if(!recur(&at, &et, mode, visited), {
+          et := match(epts.get(i), .Some(v) => t_slot_pointee(&v), .None => Rc.new(TypeValueNode.Unit));
+          if(!_refinement_flows(&et, &at, mode) || !recur(&at, &et, mode, visited), {
             return(false);
           });
           i = (i + usize(1));
         });
-        recur(&_flow_erased(&aret.*, &eret.*, mode), &eret.*, mode, visited)
+        _refinement_flows(&aret.*, &eret.*, mode) && recur(&aret.*, &eret.*, mode, visited)
       },
       _ => false
     ),
@@ -1751,6 +1766,12 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
 are_types_compatible_exact :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Identity, ArrayList(String).new())
 );
+/// `are_types_compatible_exact`, and the same refinements on both: `refine(T, p)`
+/// is identical to itself alone. For the caches that decide what a call builds:
+/// with `F(T)` for `F(refine(T, p))` the predicate was gone.
+are_types_identical :: (fn(actual : &TypeValue, expected : &TypeValue, ensures(!r || (_is_refined(actual) == _is_refined(expected)))) -> (r : bool))(
+  _same_refinements(actual, expected) && are_types_compatible_exact(actual, expected)
+);
 /// Flow without representation-changing coercions, the relation a pointee
 /// uses: a `Dyn` satisfies a SomeT's bounds. For a receiver matched against a
 /// method's `*(Self)`.
@@ -1760,4 +1781,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);

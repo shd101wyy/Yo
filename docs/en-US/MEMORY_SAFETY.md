@@ -60,6 +60,7 @@ A raw pointer (`*(T)`) is a value like any other: any file may name the type, ho
 | Pointer arithmetic | `p.add(n)`, `p.sub(n)`, `p.offset_from(q)` | indexing on `ArrayList(T)` / `Array(T, N)` |
 | A call that passes a raw pointer: the callee's declared signature takes a type that exposes `*(T)` | `read_at(p, n)`, `drop_in_place(p)` | an API over collections and references |
 | A C call | `abs(int(-2))` declared by `extern "c"` or `c_include` | a stdlib wrapper (`std/sys`, `std/fs`) |
+| Making a function value of a C function | `f := C.toupper`, `apply(C.toupper, n)` | a Yo function that checks its arguments and makes the call |
 | Inline assembly | `asm("nop")` | none |
 | Reading a union member | `u.x`, `{ x } := u` | an `enum` with `match`: a union does not record which member was written, and reading another member's bytes as a `bool`, enum or reference is undefined. Constructing a union and writing a member stay legal |
 | Claiming `Send` or `Sync` by hand | `unsafe(impl(T, Send()))` | the compiler derives both from the type's structure |
@@ -256,6 +257,7 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 | Destroying a value in place | `unsafe(drop_in_place(p))`                                         |
 | Pointer arithmetic          | `unsafe(p.add(n))`, `unsafe(p.sub(n))`, `unsafe(p.offset_from(q))` |
 | Extern "c" function call    | `unsafe(strlen(cstr))`, `unsafe(memcpy(dst, src, n))`              |
+| A C function as a value     | `f := unsafe(C.toupper)`                                           |
 | Taking an address           | `unsafe(addr_of(x))`                                               |
 | Passing a pointer on        | `unsafe(read_at(p, n))`                                            |
 | A `Send` or `Sync` claim    | `unsafe(impl(T, Send()))`                                          |
@@ -277,7 +279,8 @@ Operations that need no wrap (a pointer is just data until something reads throu
 - Holding a raw pointer, storing it in a struct field, returning it (`xs.ptr()`)
 - Pointer comparison: `p == q`, `p < q`, etc. (Eq/Ord impls on `*(T)`, address identity)
 - Pointer type casts: `(*u8)(p)`
-- `extern(...)` / `c_include(...)` _declarations_ (only the _call sites_ need wrapping)
+- `extern(...)` / `c_include(...)` _declarations_ (a _call_ needs wrapping, and so does a C function used as a value)
+- A call through a function value, whichever function it holds, unless its signature takes a raw pointer
 
 A raw-pointer value (`*T`, `?*T`) carries no origin: it is the unsafe
 boundary, not a loan. Binding, passing, storing or returning one freezes

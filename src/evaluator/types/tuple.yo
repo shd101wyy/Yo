@@ -16,7 +16,7 @@ import("std/fmt");
 { Environment, env_adopt } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, create_type_value } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, shared_list } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, t_refine_inner } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
 { type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
@@ -163,7 +163,12 @@ evaluate_tuple_type :: (
     j = (j + usize(1));
   });
   // TODO (Phase 3): autoDeriveTraitsAndAddRcFunctionsForTupleType stub — no-op for now.
-  tuple_ty := Rc.new(TypeValueNode.Tuple(shared_list(result.field_labels.clone()), shared_list(result.field_types.clone())));
+  // A part's refinement is no part of the tuple's type, as in `t_array`.
+  part_types := ArrayList(TypeValue).with_capacity(result.field_types.len());
+  for(result.field_types.iter(), part => {
+    part_types.push(t_refine_inner(part));
+  });
+  tuple_ty := Rc.new(TypeValueNode.Tuple(shared_list(result.field_labels.clone()), shared_list(part_types)));
   tuple_val := create_type_value(&tuple_ty);
   meta_ty := type_of_type(&tuple_ty);
   out_info := new_expr_info(&env, &meta_ty);

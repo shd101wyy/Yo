@@ -24,10 +24,10 @@
 { trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
-{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
+{ TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name } :: import("../../types/creators.yo");
-{ are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type } :: import("../../types/guards.yo");
+{ are_types_compatible, are_types_identical } :: import("../../types/compatibility.yo");
+{ is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, is_type_variable, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text, value_parameter_names } :: import("../../types/utils.yo");
 {
@@ -232,11 +232,11 @@ _ctfe_same_id_type_args_agree :: (fn(aty : &TypeValue, bty : &TypeValue, d : usi
 _either_substituted_shell :: (fn(aty : &TypeValue, bty : &TypeValue) -> bool)(is_substituted_shell(aty) || is_substituted_shell(bty));
 /// Exact comparison of the two sides with their shells resolved.
 _ctfe_shells_resolved_exact :: (fn(aty : &TypeValue, bty : &TypeValue) -> bool)(
-  are_types_compatible_exact(&resolve_enum_shell(&resolve_struct_shell(aty)), &resolve_enum_shell(&resolve_struct_shell(bty)))
+  are_types_identical(&resolve_enum_shell(&resolve_struct_shell(aty)), &resolve_enum_shell(&resolve_struct_shell(bty)))
 );
 _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> bool)({
   if(d > usize(6), {
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
   if(_either_substituted_shell(aty, bty), {
     return(_ctfe_shells_resolved_exact(aty, bty));
@@ -277,7 +277,7 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
         });
       });
     });
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
   // Enum era instances: same cfid + era-equal variant field lists.
   if((a_eid.len() > usize(0)) && (b_eid.len() > usize(0)), {
@@ -329,9 +329,9 @@ _ctfe_types_era_equal :: (fn(aty : &TypeValue, bty : &TypeValue, d : usize) -> b
         });
       });
     });
-    return(are_types_compatible_exact(aty, bty));
+    return(are_types_identical(aty, bty));
   });
-  are_types_compatible_exact(aty, bty)
+  are_types_identical(aty, bty)
 });
 /// The facts `_ctfe_args_equal` walks from one argument (`CtfeArgFacts`).
 /// A value that is not a type has none; the comparison never reads them.
@@ -455,7 +455,7 @@ _ctfe_args_equal_with :: (
           // capture struct as its resolution, so `ArrayList(typeof(k2))` memo-hit
           // `ArrayList(typeof(k1))`
           // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
-          (is_bound_closure_identity(&aty) && is_bound_closure_identity(&bty)) => are_types_compatible_exact(&aty, &bty),
+          (is_bound_closure_identity(&aty) && is_bound_closure_identity(&bty)) => are_types_identical(&aty, &bty),
           (a_is_some && b_is_some && (is_bound_closure_identity(&aty) || is_bound_closure_identity(&bty))) => false,
           // Both bare SomeT: must be the exact same id
           (a_is_some && b_is_some) => (
@@ -469,7 +469,7 @@ _ctfe_args_equal_with :: (
           // an ABSTRACT instantiation and the other a CONCRETE one — never the
           // same memo entry. `type_contains_some_type` below is SHALLOW (top
           // level `SomeT`/`TypeAppT` only), so it cannot see into a `Pointer`,
-          // and `are_types_compatible_exact` is a SUBTYPING predicate that
+          // and `are_types_identical` is a SUBTYPING predicate that
           // answers TRUE for an unconstrained `SomeT` against anything. With
           // neither able to tell them apart, a concrete `Option(*(Dyn(Trait)))`
           // request memo-hit the abstract `Option(*(T))` shell (and, while an
@@ -482,14 +482,14 @@ _ctfe_args_equal_with :: (
           // issues/fixed/an-extern-opaque-type-unifies-with-every-dyn.md
           //
           // Two type variables are one only by id, inside a type as at its top:
-          // `are_types_compatible_exact` takes two of one name for one, so the
+          // `are_types_identical` takes two of one name for one, so the
           // first module to write `Option(*T)` gave every other `T` its own.
           // Nor is an unbound length the length that a caller wrote: `Un(Array(u8, N))`
           // in a bound was the first `Un(Array(u8, 4))` of the module.
           _ctfe_open_parameters_differ(&aty, &bty, pre) => false,
           // Either side contains a SomeT inside: require exact structural match
           (type_contains_some_type(&aty) || type_contains_some_type(&bty)) =>
-            are_types_compatible_exact(&aty, &bty),
+            are_types_identical(&aty, &bty),
           // ERA INSTANCES of one instantiation (same ctor fid + era-equal
           // args/fields) memo-hit — see _ctfe_types_era_equal. This is what
           // keeps Option(Node-era-A) and Option(Node-era-B) in ONE memo
@@ -504,7 +504,7 @@ _ctfe_args_equal_with :: (
           // `HashMap(.., ArrayList(<RC>)).new()`'s data field `?(*(ME))` and
           // failing method resolution. See
           // issues/fixed/phase3-nested-generic-method-resolution-unit.md.
-          true => are_types_compatible_exact(&aty, &bty)
+          true => are_types_identical(&aty, &bty)
         );
         if(same_handle && !equal, {
           panic(`YO_DEBUG_CTFE_MEMO_CHECK: ${type_to_string(aty_b)} does not compare equal to itself`);
@@ -1088,6 +1088,68 @@ _rebind_type_args :: (fn(bindings : &ArrayList(Variable), values : &ArrayList(Ev
     bindings(i).*.set_value(value_cell_of(&Option(EvalValue).Some(Rc.clone(values(i)))));
   });
 });
+/// The refined type arguments of a constructor's call: their parameters'
+/// bindings in `callee_env`, each argument as given and as its plain type, and
+/// the call's arguments with every one of them plain.
+_RefinedTypeArgs :: struct(
+  bindings : ArrayList(Variable),
+  given : ArrayList(EvalValue),
+  plain : ArrayList(EvalValue),
+  plain_values : ArgValues
+);
+/// `v`, a refined type, as the type it refines; `.None` for any other value.
+_plain_type_argument :: (fn(v : &Option(EvalValue), ensures(r.is_none() || v.is_some())) -> (r : Option(EvalValue)))(
+  match(v, .Some(Rc(.TypeVal(Rc(.RefineT(inner, _))))) => Option(EvalValue).Some(create_type_value(t_refine_inner(&inner.*))), _ => Option(EvalValue).None)
+);
+_refined_type_args :: (
+  fn(
+    function_value : &EvalValue,
+    arg_values : &ArgValues,
+    arg_vals : &ArrayList(EvalValue),
+    callee_env : &Environment,
+    ensures(found.bindings.len() == found.given.len(), found.bindings.len() == found.plain.len())
+  ) -> (found : _RefinedTypeArgs)
+)({
+  mut(found) := _RefinedTypeArgs(bindings : ArrayList(Variable).new(), given : ArrayList(EvalValue).new(), plain : ArrayList(EvalValue).new(), plain_values : arg_values.clone());
+  params := match(function_value, Rc(.FuncVal(fv, _)) => fv.*.*.params.clone(), _ => return(found));
+  (i : usize) = usize(0);
+  while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&Option(EvalValue).Some(Rc.clone(arg_vals(i)))),
+      .Some(plain) => match(
+        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        .Some(binding) => {
+          found.bindings.push(binding);
+          found.given.push(Rc.clone(arg_vals(i)));
+          found.plain.push(plain);
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < found.plain_values.forall_args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.forall_args(i).value),
+      .Some(plain) => {
+        found.plain_values.forall_args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  i = usize(0);
+  while(i < found.plain_values.args.len(), i = (i + usize(1)), {
+    match(
+      _plain_type_argument(&found.plain_values.args(i).value),
+      .Some(plain) => {
+        found.plain_values.args(i).value = Option(EvalValue).Some(plain);
+      },
+      .None => ()
+    );
+  });
+  found
+});
 /// A constructor whose body is being evaluated: its parameters, and the origins
 /// its call gave each (`origins_in_order` of the argument). `by_name` when the
 /// body reads its origin parameters by name.
@@ -1543,6 +1605,27 @@ evaluate_comptime_fn_call :: (
         )
       )
     );
+  });
+  // A refinement is no part of a type built over it (types/compatibility.yo
+  // `_compat_impl`), so the struct, enum or trait that a constructor declares
+  // is the one over the plain type: `ArrayList(Pos)` is `ArrayList(i32)`, and
+  // `Eq(Pos)` is `Eq(i32)`. A type function that hands its argument on
+  // (`fn(comptime(T) : Type) -> comptime(Type)(T)`) keeps the refinement.
+  if(is_type_hierarchy_type(&return_type), {
+    mut(refined) := _refined_type_args(function_value, arg_values, &all_arg_vals, callee_env);
+    if(!refined.bindings.is_empty(), {
+      _rebind_type_args(&refined.bindings, &refined.plain);
+      over_plain := recur(function_callee_expr, function_type, function_value, &mut refined.plain_values, caller_env, callee_env, ctx);
+      declares := match(
+        &over_plain,
+        .Ok(built) => match(&built.value, Rc(.TypeVal(t)) => (is_struct_type(t) || is_enum_type(t) || is_trait_type(t)), _ => false),
+        .Err(_) => true
+      );
+      if(declares, {
+        return(over_plain);
+      });
+      _rebind_type_args(&refined.bindings, &refined.given);
+    });
   });
   if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     (dbge_args : String) = String.from("");

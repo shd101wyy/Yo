@@ -32,14 +32,11 @@ Verbatim (the `Integer` supertrait lists shortened to `…`):
 
 and the same at `std/prelude.yo:849:31` (`min`). On develop before the change (`Integer` without `Ord(Self)`) the command prints nothing. A user trait declaring `where(Self <: (Eq(Self), Ord(Self)))` in its own module does not reproduce it; only the prelude's own application does.
 
-## Update, 2026-12-24
+## Update, 2026-12-26
 
-Since v0.2.94 a trait's default is checked over a type parameter that the trait bounds, each time the trait is applied (`issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md`). The same mismatch is now met in nine applications and not one, so the CLI case prints 18 lines and not 2. The new check also meets, and swallows, in the defaults of the prelude's `Ord` alone:
+In v0.2.94 every default of a trait was checked a second time, over a type parameter that the trait bounds, for each application of the trait (`issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md`). Since v0.2.95 only a default that can call a member on a value is, and `Ord`'s call none, so what that check met and swallowed in `cmp`, `max` and `min` (E0610, E0907) is no longer met.
 
-- E0907 in `max` and `min` (`Variable "self" is moved in some arms but not in others`), 128 lines in a `check` of an empty program;
-- E0610 in `cmp` (`No method "==" on Self`), 65 lines: the bound `Eq(Rhs)` of the trait's `Self` is not read there.
-
-So those three bodies are not checked at their definition. Their calls are checked at each concrete type, and give the right values: `max` and `min` through `Integer`, through `Ord(T)`, on integers and on a derived struct were run on both compilers. One check for each default, and not one for each application, would also give back the time (`check` of an empty program: 12.5 s against 10.8 s, one run each on a loaded machine).
+The CLI case prints the two lines of this issue. The other `rhs` lines of its golden are not from `Ord`: fourteen come from the definition-time trials of the prelude's `Integer` members (`checked_mul` and its neighbours), where a `T : Integer` meets `Self`.
 
 ## Root cause
 

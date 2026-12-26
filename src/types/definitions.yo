@@ -295,7 +295,8 @@ FuncMeta :: struct(
   /// FFI symbols, `None` for ordinary Yo functions. Read by the extern-call
   /// `unsafe(...)` gate in
   /// `calls/function.yo` (a call to an `is_extern == Some("c")` function outside
-  /// `unsafe(...)`/an auto-generated expansion is rejected).
+  /// `unsafe(...)`/an auto-generated expansion is rejected), unless
+  /// `extern_is_held`.
   is_extern : Option(String),
   /// The FFI symbol name to bind, when known.
   /// Used only for the gate's diagnostic message.
@@ -331,7 +332,11 @@ FuncMeta :: struct(
   /// static)` — whose slot is the by-value static reference decision 49
   /// builds (`evaluator/types/function.yo`). Only `static` values may flow
   /// into it, checked at every result (`return_check`).
-  (result_spells_static : bool) ?= false
+  (result_spells_static : bool) ?= false,
+  /// A function value made from the FFI symbol inside `unsafe(...)`
+  /// (`judge_extern_function_value`, evaluator/calls/function.yo): the code
+  /// that made it answers for its calls, so none of them is gated.
+  (extern_is_held : bool) ?= false
 );
 derive(FuncMeta, Clone);
 /// One node of the Yo type universe: the payload behind a `TypeValue` handle.
@@ -683,17 +688,21 @@ TypeValueNode :: enum(
 );
 /// The Yo type universe: a shared, immutable handle to a `TypeValueNode`.
 TypeValue :: Rc(TypeValueNode);
-/// V6 task 3: unwrap ONE refinement wrapper — `refine(T, p)` reads as `T`
-/// for every runtime surface (the erasure rule). Lives HERE (not in
-/// guards.yo) because guards.yo imports creators.yo, whose
-/// `type_value_tag` needs the unwrap — the import direction forbids the
-/// reverse. Not recursive by itself; a guard on a nested
-/// `refine(refine(i32, p), q)` unwraps one level per match, which is
-/// enough for every integer/bool surface.
-t_refine_inner :: (fn(t : &TypeValue) -> TypeValue)(
+/// V6 task 3: the type under every refinement wrapper — `refine(T, p)` reads
+/// as `T` for every runtime surface (the erasure rule), and so does
+/// `refine(refine(T, p), q)`. Lives HERE (not in guards.yo) because guards.yo
+/// imports creators.yo, whose `type_value_tag` needs the unwrap — the import
+/// direction forbids the reverse.
+t_refine_inner :: (
+  fn(
+    t : &TypeValue,
+    // Every wrapper is off.
+    ensures(match(&r, Rc(.RefineT(_, _)) => false, _ => true))
+  ) -> (r : TypeValue)
+)(
   match(
     t,
-    Rc(.RefineT(inner, _)) => Rc.clone(inner),
+    Rc(.RefineT(inner, _)) => recur(&inner.*),
     _ => Rc.clone(t)
   )
 );
@@ -855,7 +864,7 @@ t_maybe_sized_kind :: (fn() -> TypeValue)(Rc.clone(g_maybe_sized_kind));
 /// `t` is the `?Sized` kind.
 is_maybe_sized_kind :: (fn(t : &TypeValue) -> bool)(match(t, Rc(.MaybeSizedKind) => true, _ => false));
 /// `Slice(element)`, the unsized `[T]` (decision 49).
-t_slice :: (fn(element : &TypeValue) -> TypeValue)(Rc.new(TypeValueNode.SliceT(Rc.clone(element))));
+t_slice :: (fn(element : &TypeValue) -> TypeValue)(Rc.new(TypeValueNode.SliceT(t_refine_inner(element))));
 /// A binder-typed by-value slot specialized to `ty`: `ValueSlot(ty)` when `ty`
 /// is a reference type or still a binder, else `ty` itself (R3).
 t_value_slot :: (fn(ty : &TypeValue) -> TypeValue)(
