@@ -151,6 +151,7 @@
   register_inherited_literal_verify_task,
   InheritedClauses,
   wrap_function_body_with_contracts,
+  with_loop_entry_values,
   requires_is_runtime_checkable,
   ensures_spliced_flags,
   contract_place,
@@ -2216,7 +2217,7 @@ evaluate_anonymous_function_implementation :: (
     .Some(inh) => ensures_spliced_flags(&inh.ensures, in_ghost_context(ctx), &ctx.expr_info_table),
     .None => ArrayList(bool).new()
   );
-  proj_body := match(
+  contracted_body := match(
     &inherited_clauses,
     .Some(inh) => {
       // The clauses are this literal's too: one may not call it (E0928).
@@ -2283,6 +2284,9 @@ evaluate_anonymous_function_implementation :: (
     },
     .None => proj_body_raw
   );
+  // What the invariants of the body's loops read through `old(...)` is taken at
+  // entry.
+  proj_body := with_loop_entry_values(&contracted_body, env, ctx, false);
   body_for_def_eval := proj_body.clone();
   func_val := Rc.new(
     EvalValueNode.FuncVal(

@@ -33,6 +33,7 @@
 //! src/evaluator/exprs/initialization-assignment.yo _evaluate_inout_local_binding (bindings.yo)
 //! src/evaluator/exprs/initialization-assignment.yo evaluate_local_borrow_repoint (bindings.yo)
 //! src/evaluator/exprs/match.yo _evaluate_match_impl (match.yo)
+//! src/evaluator/exprs/while.yo evaluate_loop_check ClauseScope
 //! ```
 //!
 //! **Where the statements came from** (LOWERED_IR §5.5). A statement of an
@@ -60,6 +61,7 @@
   BF_TRY_MATCH,
   BF_YO_AS,
   BF_YO_CLAUSE_SCOPE,
+  is_loop_check,
   BK_ASSIGN,
   BK_BEGIN,
   BK_COLON,
@@ -67,6 +69,7 @@
   BK_INIT_ASSIGN
 } :: import("../../expr.yo");
 { is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
+{ Token } :: import("../../token.yo");
 { TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
 { CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
@@ -86,7 +89,8 @@ RecordKind :: enum(
   /// `Type.fold_fields(...)` and its siblings: the code for the type's shape.
   ShapeForm,
   /// `__yo_clause_scope(id, e)` is `e` as a block of its own, evaluated in
-  /// the scope the clause was declared in.
+  /// the scope the clause was declared in. `__yo_loop_check(p)` is the guard
+  /// of `p` as a block of its own, or `{ () }` when `p` cannot run.
   ClauseScope,
   /// A reference result written as a call that calls no projection: the call.
   ResultCall,
@@ -166,7 +170,7 @@ _record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none(
     match(written, Rc(.Atom(_, _)) => true, Rc(.FnCall(_, _, _, _, _)) => false) => .None,
     (ast_expr_is_fn_call_of(written, BF_TRY, one) || ast_expr_is_fn_call_of(written, BF_TRY_MATCH, one)) => .Some(RecordKind.Try),
     ast_expr_is_fn_call_of(written, BF_SOURCE_LOCATION, Option(usize).Some(usize(0))) => .Some(RecordKind.SourceLocation),
-    ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) => .Some(RecordKind.ClauseScope),
+    (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
     projection_call_tail_mode(written).is_some() => .Some(RecordKind.ResultCall),
     (ast_expr_is_fn_call_of(written, BK_ASSIGN, two) || ast_expr_is_fn_call_of(written, BK_INIT_ASSIGN, two)) => _assignment_kind(written, became),
     ast_expr_is_fn_call_of(became, BF_YO_AS, two) => .Some(RecordKind.Cast),
@@ -436,14 +440,23 @@ note_citation :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.signatu
 });
 /// The clause of the body's signature whose predicate is the node `clause`,
 /// if the signature has it: a check in a generator's body is of a clause of
-/// the function around it.
-_clause_id :: (fn(lx : &Lower, clause : ExprId, ensures(match(id, .Some(c) => (lx.b.body.signature.clauses(usize(c)).node == clause), .None => true))) -> (id : Option(ClauseId)))({
+/// the function around it. A loop's clause stands twice in the tree, in the
+/// head and in its check: one node in a body as written and two in an
+/// instance's copy, so there the position `at` finds it.
+_clause_id :: (
+  fn(lx : &Lower, clause : ExprId, at : &Token, ensures(match(id, .Some(c) => ((lx.b.body.signature.clauses(usize(c)).node == clause) || lx.b.body.signature.clauses(usize(c)).region.is_some()), .None => true))) -> (id : Option(ClauseId))
+)({
+  (mut(copied) : Option(ClauseId)) = .None;
   for(lx.b.body.signature.clauses.indices(), i => {
-    if(lx.b.body.signature.clauses(i).node == clause, {
+    row := lx.b.body.signature.clauses.index(i);
+    if(row.node == clause, {
       return(.Some(u32(i)));
     });
+    if(row.region.is_some() && (row.at.*.character == at.*.*.character) && (row.at.*.module_path == at.*.*.module_path), {
+      copied = .Some(u32(i));
+    });
   });
-  .None
+  copied
 });
 // ---------------------------------------------------------------------------
 // A clause that runs
@@ -461,6 +474,7 @@ _check_kind :: (fn(label : &String, ensures(kind.is_none() || (label.len() > usi
   cond(
     ((label.* == "requires failed") || (label.* == "accepts failed")) => .Some(CheckKind.Requires),
     ((label.* == "ensures failed") || (label.* == "yields failed") || (label.* == "completes failed")) => .Some(CheckKind.Ensures),
+    (label.* == "invariant failed") => .Some(CheckKind.Invariant),
     true => .None
   )
 );
@@ -484,7 +498,7 @@ _check_fail :: (
     _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
   );
   location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
-  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause)))
+  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause, &ast_expr_token(guard))))
 });
 /// Forget the variables declared from the local `first` on. An `ensures` is
 /// checked at each exit, from copies whose tokens are one: a pattern in it
