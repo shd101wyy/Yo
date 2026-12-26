@@ -162,7 +162,7 @@ check_one() { # <program> <log>
   echo "rc=$?" >>"$2"
 }
 export -f check_one
-tr '\t' '\n' <"$runs" | xargs -d '\n' -n 2 -P "$JOBS" bash -c 'check_one "$0" "$1"'
+tr '\t\n' '\0\0' <"$runs" | xargs -0 -n 2 -P "$JOBS" bash -c 'check_one "$0" "$1"'
 
 args=(--manifest "$manifest" --ledger tests/origins/facts/DISAGREEMENTS.tsv --gate "$gate")
 [ "$allow" -eq 1 ] && args+=(--allow-no-verdict)
