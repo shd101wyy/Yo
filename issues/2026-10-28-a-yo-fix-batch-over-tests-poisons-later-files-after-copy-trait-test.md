@@ -69,3 +69,20 @@ yo check tests/copy_trait.test.yo tmp/zz_probe.yo --std-path ./std              
 
 So the leak is in how `yo fix` evaluates a batch, not in a migration's
 recorder.
+
+## Update 2026-12-27: `yo check` has it too, and so has one file alone
+
+The cause is not `yo fix` and not a rejected impl that stays registered. A
+hand-written generic `Clone` anywhere in the compile makes E0916 refuse the
+`clone()` of every `mut` global:
+`issues/2026-12-27-a-hand-written-generic-clone-refuses-every-clone-of-a-mut-global.md`
+has a reproducer of one file, and the root cause. With v0.2.94,
+
+```bash
+yo check tests/impl.test.yo tmp/zz_probe.yo --std-path ./std    # E0916 on `g_s.clone()`
+```
+
+`tests/impl.test.yo` writes `Clone` for `_RejTag(T)`. Found by a survey of
+`tests/` (`YO_YIR=survey`), where `package-tree-hash.test.yo` failed after it.
+`tests/copy-trait.test.yo` writes `Clone` for `_CtHand(T)`, and `yo check` of it
+and the probe is refused in the same way now. This document closes with that one.
