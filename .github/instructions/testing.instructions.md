@@ -496,7 +496,8 @@ SMALLER or reports FEWER findings (`Scanned 1 .yo file(s)` → `Scanned 0`) is a
 
 ## Verifier tests
 
-No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`.
+No command of `yo` calls the verifier (PROOF_KERNEL K0): it is reached only by `tests/internal/verifier*.test.yo`
+and `prove-yir*.test.yo`.
 Their real-solver tests run under `YO_TEST_Z3=1` with the pinned Z3 at `YO_Z3_PATH` or in the solver cache
 (`~/.cache/yo/solvers/z3-<pin>-<triple>/bin/z3`), and skip without it; CI's `verify` job runs them. One file
 per call, like every internal file:
@@ -512,18 +513,35 @@ self-test, `std/spec`, `std/collections` (every outcome a passing one), `src/ker
 `tests/spec/verify-straight-line.test.yo` (every function and law `ok`).
 
 `verifier-lean*.test.yo` prove obligations with Yo's own kernel instead (`src/verifier/lean/`, PROOF_KERNEL KS).
-They need the slice of Lean core, named by `YO_LEAN_SLICE`; without it they say that they proved nothing.
-`scripts/lean-slice/fetch.sh <file>` downloads it (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI runs
-these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
+They prove on `std/spec/lean-slice.ndjson`, the slice of Lean core that std ships: definitions, and the statements of
+32 theorems without their proofs. `verifier-lean-slice.test.yo` compares it with the full export, whose proofs the
+kernel checks, when `YO_LEAN_SLICE` names that; without it the test says that it compared nothing.
+`scripts/lean-slice/fetch.sh <file>` downloads the export (3.4 MB) and checks it against `scripts/lean-slice/lia.sha256`. CI
+runs these files in the `lean` leg of the `verify` job and nowhere else: `differential_shard.sh` leaves them out.
 
-After an edit of `scripts/lean-slice/Yo/Lia.lean`, `export.sh --record <file>` writes the slice and its new sha256 (it
-fetches a 685 MB Lean toolchain, or takes an unpacked one from `LEAN_HOME`). Publish the slice before the PR runs. It is
-one more asset of the release `lean-slice`; the old ones stay, since older commits name them:
+The compiler opens the slice only when it has the sha256 in `src/verifier/lean/slice.yo`, and the file is generated:
+never edit it. After a change of `CORE_NAMES` (`src/verifier/lean/emit.yo`) run
+
+```bash
+python3 -I scripts/lean-slice/reduce.py <full export> std/spec/lean-slice.ndjson
+```
+
+and copy the sha256 and the names it prints to `slice.yo`. After an edit of `scripts/lean-slice/Yo/Lia.lean` first run
+`export.sh --record <file>`, which writes the full export and its new sha256 (it fetches a 685 MB Lean toolchain, or takes
+an unpacked one from `LEAN_HOME`). Publish that export before the PR runs. It is one more asset of the release
+`lean-slice`; the old ones stay, since older commits name them:
 
 ```bash
 gz=lia-$(cut -c1-16 scripts/lean-slice/lia.sha256).ndjson.gz
 gzip -9nc <file> > "$gz" && gh release upload lean-slice "$gz"
 ```
+
+The `prove-yir*.test.yo` files test the obligations made from lowered bodies (`src/verifier/yir/`). A program of
+`tests/prove-yir/` marks its lines: no mark means that every check of the line is proved, `// wrong` that one of
+them must not be, `// open` that the line is true and a fact is missing. `prove-yir-fixtures.test.yo` holds
+`tests/spec/fixtures/` against the same generator; a fixture that does not come out as its directory says is a row
+of `tests/spec/prove-yir-known.tsv`, with the reason. Set `YO_PROVE_YIR_SHOW=1` to print the body and the query of a
+line that failed. `prove-yir-ops.test.yo` compares the operator table with the compiled operators.
 
 **What the prover reaches is listed in `plans/reference/VERIFICATION_COVERAGE.md`, one row per construct.** A PR that
 changes it edits the row: a construct newly proved or no longer refused, a clause that starts or stops running, a

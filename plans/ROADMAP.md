@@ -89,7 +89,7 @@ Open fixes, each an S1:
 - A function fills an `Fn(…)` slot only with the slot's signature, and an `impl` takes its receiver by value only where the trait does or the type is `Copy`.
 - Two generic impls that match one type are refused, and a type that differs in a value parameter alone has members of its own.
 
-Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KY (obligations from YIR) and KR (a build reports what it proved) are open.
+Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) is merged, in tests only. KR (a build reports what it proved) is open.
 
 ### Rules until v0.3.0
 
