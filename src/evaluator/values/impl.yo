@@ -417,6 +417,21 @@ set_register_trait_value_fn :: (fn(f : RegisterTraitValueFn) -> unit)({
 /// (`type_clone_runs_no_user_code`, trait-checking.yo) refuses a `mut(G)`
 /// global's `G.clone()` that reaches one of them.
 (g_user_clone_sites : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// Whether the receiver `pattern` of a generic impl could name `ty`. A struct
+/// that a type function returns has no name of its own, so its root shape
+/// matches any type (`_root_shape_class`); here it names only an instance of
+/// that type function, and an enum only one of its declaration
+/// (issues/fixed/2026-12-27-a-generic-clone-of-any-struct-refuses-the-clone-of-a-global-string.md).
+_receiver_could_be :: (fn(pattern : &TypeValue, ty : &TypeValue, ensures(!r || _root_shapes_could_match(pattern, ty))) -> (r : bool))(
+  _root_shapes_could_match(pattern, ty) && (
+    is_some_type(ty) || match(
+      pattern,
+      Rc(.Struct({ constructor_func_id : p_ctor })) => match(ty, Rc(.Struct({ constructor_func_id : t_ctor })) => ((p_ctor.len() == usize(0)) || (p_ctor.* == t_ctor.*)), _ => false),
+      Rc(.EnumT({ id : p_id })) => match(ty, Rc(.EnumT({ id : t_id })) => !enum_decls_differ(p_id, t_id), _ => false),
+      _ => true
+    )
+  )
+);
 /// Does `ty` have a hand-written `Clone` impl outside std: its concrete impl,
 /// or a generic one whose receiver shape could match it (conservatively: a
 /// shape match counts even where the impl's bounds would refuse `ty`)?
@@ -439,7 +454,7 @@ type_has_user_clone_impl :: (fn(ty : &TypeValue, clone_tt : &TypeValue) -> bool)
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ce) => if(g_user_clone_sites.with({ &ce }(m) => m.contains_key(ce.site.clone())) && _root_shapes_could_match(&ce.receiver_type_pattern, ty), {
+      .Some(ce) => if(g_user_clone_sites.with({ &ce }(m) => m.contains_key(ce.site.clone())) && _receiver_could_be(&ce.receiver_type_pattern, ty), {
         return(true);
       }),
       .None => ()
