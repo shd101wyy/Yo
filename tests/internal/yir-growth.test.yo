@@ -5,25 +5,59 @@
 //! process, and one of `2n`. The builder keeps what holds a value at each
 //! jump, the validator a state for each run of statements (rules V6, V7 and
 //! V8), and the solver what is live before each statement. Each of the three
-//! is measured by the nodes its sets read or made (`bits_nodes_touched`): a
-//! count that is the same on every machine. A state copied whole at every
-//! branch, or the statements after a join solved once for each arm, makes the
-//! second program cost four times the first.
+//! is measured by two counts that are the same on every machine: the nodes its
+//! sets read or made (`bits_nodes_touched`), and the bytes it asks this file's
+//! heap for, which also count a state kept in anything but a set. A state
+//! copied whole at every branch, or the statements after a join solved once
+//! for each arm, makes the second program cost four times the first.
+pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
-{ ArrayList } :: import("std/collections/array-list");
 { println } :: import("std/fmt");
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
+{ GlobalAlloc } :: import("std/heap");
+{ System, SystemAlloc } :: import("std/heap/system");
+{ atomic_size_t, memory_order_relaxed, atomic_load_size_t, atomic_fetch_add_size_t } :: import("std/libc/stdatomic");
 { parse } :: import("../../src/parser.yo");
 { mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
-{ Body, Phase } :: import("../../src/yir/body.yo");
+{ Phase } :: import("../../src/yir/body.yo");
 { bits_nodes_touched } :: import("../../src/yir/bits.yo");
 { build_graph } :: import("../../src/yir/graph.yo");
 { LiveMode, liveness } :: import("../../src/yir/liveness.yo");
 { validate, report_v8 } :: import("../../src/yir/validate.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
-/// Nodes touched while a program's one body was built (its own validation
-/// included), validated again with rule V8, and read for liveness.
-_Cost :: struct(stmts : usize, built : usize, validated : usize, live : usize);
+/// The C library's heap, counting the bytes it is asked for.
+_Counting :: struct(backing : SystemAlloc, asked : atomic_size_t);
+impl(
+  _Counting,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      _ := unsafe(atomic_fetch_add_size_t(addr_of(state.*.asked), size, memory_order_relaxed));
+      unsafe(SystemAlloc.alloc(addr_of(state.*.backing), size, align))
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)({
+      _ := unsafe(atomic_fetch_add_size_t(addr_of(state.*.asked), new_size, memory_order_relaxed));
+      unsafe(SystemAlloc.realloc(addr_of(state.*.backing), ptr, new_size, align))
+    }),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(unsafe(SystemAlloc.free(addr_of(state.*.backing), ptr, align)))
+  ),
+  bytes : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.asked), memory_order_relaxed)))
+);
+global_allocator :: _Counting(backing : System, asked : atomic_size_t(usize(0)));
+_Count :: struct(nodes : usize, bytes : usize);
+_now :: (fn() -> _Count)(_Count(nodes : bits_nodes_touched(), bytes : unsafe(_Counting.bytes(addr_of(global_allocator)))));
+_since :: (fn(start : &_Count) -> _Count)({
+  now := _now();
+  _Count(nodes : (now.nodes - start.nodes), bytes : (now.bytes - start.bytes))
+});
+/// Whether `two` is about twice `one`, with one level more of the sets' trees
+/// at most; a quadratic state is four times.
+_twice :: (fn(what : &str, one : &_Count, two : &_Count) -> bool)({
+  println(`${what}: nodes ${one.nodes} ${two.nodes}, bytes ${one.bytes} ${two.bytes}`);
+  ((two.nodes * usize(10)) < (one.nodes * usize(28))) && ((two.bytes * usize(10)) < (one.bytes * usize(28)))
+});
+/// What it cost to build a program's one body (its own validation included),
+/// to validate the body again with rule V8, and to read it for liveness.
+_Cost :: struct(stmts : usize, built : _Count, validated : _Count, live : _Count);
 /// `pick`, with `branches` tests one after the other. Each holds a value with
 /// a name of its own, so the locals grow with the branches.
 _program :: (fn(branches : usize) -> String)({
@@ -35,46 +69,58 @@ _program :: (fn(branches : usize) -> String)({
   text.push_str("  i32(0)\n});\nexport(pick);\n");
   text
 });
-_cost :: (fn(branches : usize, io : Io) -> _Cost)({
-  std_path := resolve_std_path();
-  yir_set_mode(YirMode.Off);
-  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
-  path := `tests/yir/growth-${branches}.yo`;
+/// Evaluate `pick` under `mode`: what that cost.
+_evaluate :: (fn(branches : usize, mode : YirMode, std_path : &String) -> _Count)({
+  path := `tests/yir/growth-${branches}-${if(mode == YirMode.Off, "off", "all")}.yo`;
   text := _program(branches);
   exprs := match(
     parse(&text, &path),
     .Ok(parsed) => parsed,
     .Err(e) => {
-      println(e);
+      println(&e);
       panic("the program does not parse")
     }
   );
-  yir_keep_bodies(true);
-  yir_set_mode(YirMode.All);
-  before := bits_nodes_touched();
-  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
-  built := (bits_nodes_touched() - before);
+  yir_set_mode(mode);
+  before := _now();
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, std_path), std_path, &exprs);
+  cost := _since(&before);
   yir_set_mode(YirMode.Off);
+  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false), "the program evaluates");
+  cost
+});
+_cost :: (fn(branches : usize, io : Io) -> _Cost)({
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
+  // Building is what the evaluation costs more with the lowering on. A first
+  // program pays for the definitions of the prelude that both need.
+  _first := _evaluate(usize(2), YirMode.Off, &std_path);
+  plain := _evaluate(branches, YirMode.Off, &std_path);
+  yir_keep_bodies(true);
+  lowered := _evaluate(branches, YirMode.All, &std_path);
   yir_keep_bodies(false);
+  assert(lowered.bytes > plain.bytes, "the lowering costs something");
+  built := _Count(nodes : (lowered.nodes - plain.nodes), bytes : (lowered.bytes - plain.bytes));
   bodies := yir_take_bodies();
-  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false) && yir_take_faults().is_empty() && (bodies.len() == usize(1)), "the program evaluates and its one body is lowered");
+  assert(yir_take_faults().is_empty() && (bodies.len() == usize(1)), "the one body is lowered");
   body := bodies.index(usize(0));
-  start := bits_nodes_touched();
+  start := _now();
   assert(validate(body, Phase.Built).is_empty() && report_v8(body).is_empty(), "the body is valid");
-  validated := (bits_nodes_touched() - start);
+  validated := _since(&start);
   graph := build_graph(body);
-  live_start := bits_nodes_touched();
+  live_start := _now();
   _live := liveness(body, &graph, LiveMode.Origins);
-  _Cost(stmts : body.stmts.len(), built : built, validated : validated, live : bits_nodes_touched() - live_start)
+  _Cost(stmts : body.stmts.len(), built : built, validated : validated, live : _since(&live_start))
 });
 test("yir growth: a body of twice the branches costs about twice the dataflow", {
   one := _cost(usize(300), io);
   two := _cost(usize(600), io);
-  println(`statements ${one.stmts} ${two.stmts}, built ${one.built} ${two.built}, validated ${one.validated} ${two.validated}, live ${one.live} ${two.live}`);
   assert((two.stmts > ((one.stmts * usize(19)) / usize(10))) && (two.stmts < ((one.stmts * usize(21)) / usize(10))), "the second body is twice the first");
-  // Twice, and one level more of the sets' trees at most; a quadratic state
-  // is four times.
-  assert((two.built * usize(10)) < (one.built * usize(28)), "building");
-  assert((two.validated * usize(10)) < (one.validated * usize(28)), "validating");
-  assert((two.live * usize(10)) < (one.live * usize(28)), "liveness");
+  building := _twice("building", &one.built, &two.built);
+  validating := _twice("validating", &one.validated, &two.validated);
+  living := _twice("liveness", &one.live, &two.live);
+  assert(building, "building");
+  assert(validating, "validating");
+  assert(living, "liveness");
 });
