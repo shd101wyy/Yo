@@ -32,6 +32,4 @@ A part of a constant is lent as a place in the constant's one object (`static_le
 
 ## Fix
 
-A `str` has no size, so a part of that type is never in the constant's object: `static_lend` answers `.None` for it, and the argument is the text the reference refers to, `static "de"`. Test: the bodies `part`, `field`, `element` and `receiver` of the program `constants` in `tests/internal/yir-build-calls.test.yo`, golden `tests/yir/dump/calls/constants.yir`.
-
-A field that is a reference to anything else (`HOLD.r` with `r : &(i32, static)`) is still refused with the same fault. Its address is that of the constant it refers to (`tests/constant-object-identity.test.yo`), and the builder has no record of which constant that is. To lower it as an object of its own would be wrong without a word; `v0295/const-data` brings the record.
+`static_lend` and `static_place` answer `.None` when a step of the part lands on a reference that the next node looks through (`_is_behind_a_reference`), and the argument is the text the reference refers to, `static "de"`. Test: the bodies `part`, `field`, `element` and `receiver` of the program `constants` in `tests/internal/yir-build-calls.test.yo`, golden `tests/yir/dump/calls/constants.yir`.

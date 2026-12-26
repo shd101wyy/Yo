@@ -30,7 +30,7 @@
 { t_usize } :: import("../../types/creators.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
 { Body, LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
-{ place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
+{ place_type, part_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of } :: import("./walk.yo");
 /// Whether a binding named `name` of type `ty` is a C object that a
@@ -214,6 +214,22 @@ constant_object :: (fn(lx : &mut Lower, at : &ConstantPlace, ty : &TypeValue, en
   value := match(at.root.get(usize(0)), .Some(v) => v, .None => return(.None));
   .Some(Operand.Static(id : lx.enter_static(constant_object_id(at, ty), &t_reference(&_object_type(at, ty), false), value_to_string(&value), &value)))
 });
+/// Whether the way `at` into a constant goes through a reference that a node of
+/// the type `ty` looks through: the field of `P :: ("de", i32(1))` holds a
+/// `&str`, and `P.0` is a `str`. What it refers to has no name and so no place
+/// in a constant, and the node is lowered by its value; a reference to a named
+/// constant leads to that one (`constant_place_of`).
+_is_behind_a_reference :: (fn(at : &ConstantPlace, ty : &TypeValue, ensures(!(r && at.steps.is_empty()))) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < at.steps.len(), i = (i + usize(1)), {
+    held := match(part_type(&at.steps(i).aggregate, u32(at.steps(i).index)), .Some(part) => ref_depth(&part), .None => usize(0));
+    next := (i + usize(1));
+    if(held > if(next < at.steps.len(), ref_depth(&at.steps(next).aggregate), ref_depth(ty)), {
+      return(true);
+    });
+  });
+  false
+});
 /// The place `at` of a constant, whose type is `ty`: the constant's object
 /// and the way into it (`P.b.n`, `A(1)`). A part has no object of its own.
 constant_place :: (
@@ -269,6 +285,9 @@ static_lend :: (
   if(at.*.steps.is_empty(), {
     return(.Ok(constant_object(lx, &at.*, pointee)));
   });
+  if(_is_behind_a_reference(&at.*, &ty), {
+    return(.Ok(.None));
+  });
   place := try(constant_place(lx, &at.*, pointee, arg));
   t := lx.temp(&t_reference(pointee, false), &ast_expr_token(arg));
   held := lx.b.place_of(t);
@@ -295,6 +314,9 @@ static_place :: (
     return(.Ok(.None));
   });
   at := match(constant_place_of(node, &lx.infos), .Some(found) => found, .None => return(.Ok(.None)));
+  if(_is_behind_a_reference(&at.*, &ty), {
+    return(.Ok(.None));
+  });
   .Ok(.Some(try(constant_place(lx, &at.*, &ty, node))))
 });
 /// An identifier: the place of its local, in the reading the records give
