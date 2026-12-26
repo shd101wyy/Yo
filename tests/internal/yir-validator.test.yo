@@ -48,6 +48,7 @@
   TypeArg,
   FnRef,
   AggregateKind,
+  DataId,
   DataKind,
   Phase,
   LocalKind,
@@ -2052,6 +2053,57 @@ test("yir validator: V8 names a store over a value that nothing took out", {
   leaks := report_v8(&_stores_over(&_res(), false));
   assert((leaks.len() == usize(1)) && (leaks(usize(0)).class == "leak"), "a value that a store replaces is not one finding of class `leak`");
   assert(report_v8(&_stores_over(&_res(), true)).len() == usize(0), "a store over a value that was dropped is a finding");
+});
+/// `ends :: (fn() -> unit)({ o := v; })`, where the storage of `o` ends with no
+/// drop. `v` is the first variant of `ty`, with no payload, or, for an
+/// `inner` type, the second variant of `ty` over the first of `inner`. It
+/// is a constant with its data (`by_const`) or a construction.
+_ends_a_variant :: (fn(ty : &TypeValue, inner : Option(TypeValue), by_const : bool) -> Body)({
+  mut(b) := BodyBuilder.new(_key(), String.from("ends"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(22)));
+  o := b.add_local(LocalKind.Named, ty, .Some(String.from("o")), &_tok(u32(2), u32(3)));
+  at := b.place_of(o);
+  variant := AggregateKind.Variant(if(inner.is_some(), u32(1), u32(0)));
+  mut(parts) := ArrayList(DataId).new();
+  mut(operands) := ArrayList(Operand).new();
+  match(
+    &inner,
+    .Some(payload) => {
+      nothing := b.data_list(&ArrayList(DataId).new());
+      part := b.add_data(payload, DataKind.Parts(kind : AggregateKind.Variant(u32(0)), parts : nothing));
+      c := b.add_const(usize(37), payload, String.from(".None"));
+      b.set_const_value(c, part);
+      parts.push(part);
+      operands.push(Operand.Const(id : c));
+    },
+    .None => ()
+  );
+  (rv : Rvalue) = if(by_const, {
+    given := b.data_list(&parts);
+    value := b.add_data(ty, DataKind.Parts(kind : variant, parts : given));
+    c := b.add_const(usize(38), ty, String.from("v"));
+    b.set_const_value(c, value);
+    Rvalue.Use(operand : Operand.Const(id : c))
+  }, {
+    given := b.operand_list(&operands);
+    Rvalue.Aggregate(kind : variant, ty : Rc.clone(ty), operands : given)
+  });
+  b.push(Stmt.Assign(dest : .Some(at), rv : rv), prov(usize(39), &_tok(u32(2), u32(3))));
+  b.push(Stmt.StorageDead(local : o), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(3), u32(1))));
+  b.finish()
+});
+test("yir validator: V8 knows that a variant with nothing to drop holds nothing, unless its enum has a `Drop` impl", {
+  set_move_only_nominal_fn(.Some(_declares_drop));
+  note_move_only_possible();
+  opt := _opt(&_cell());
+  (mut(i) : usize) = usize(0);
+  while(i < usize(2), i = (i + usize(1)), {
+    by_const := (i == usize(0));
+    assert(report_v8(&_ends_a_variant(&opt, .None, by_const)).len() == usize(0), "a `.None` has something to drop");
+    assert(report_v8(&_ends_a_variant(&_opt(&opt), .Some(Rc.clone(opt)), by_const)).len() == usize(0), "a `.Some(.None)` has something to drop");
+    kept := report_v8(&_ends_a_variant(&_slot(), .None, by_const));
+    assert(kept.len() == usize(1), "a variant with no payload of an enum with a `Drop` impl ends with no finding");
+  });
 });
 /// A closure's own type, `Impl(Fn(…))` resolved to the capture record of one
 /// literal, whose captures are `captures`.

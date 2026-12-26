@@ -23,10 +23,11 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
+{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
+  DataId,
   Body,
   FnRef,
   Phase,
@@ -3045,6 +3046,93 @@ _any_has_glue :: (fn(fields : &ArrayList(TypeValue), ensures(!any || (fields.len
   });
   false
 });
+/// The glue of `ty` is that of its parts and none is its own, so that a value
+/// whose parts hold nothing holds nothing.
+_glue_is_of_parts :: (fn(ty : &TypeValue, ensures(!of_parts || !is_bool_type(ty))) -> (of_parts : bool))({
+  if(type_declares_drop(ty), {
+    return(false);
+  });
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => (!is_ref.* && _any_has_glue(&_types_of(fts))),
+    Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => {
+      (mut(of_a_field) : bool) = false;
+      (mut(v) : usize) = usize(0);
+      while(!of_a_field && (v < vfs.len()), v = (v + usize(1)), {
+        of_a_field = match(vfs.get(v), .Some(fts) => _any_has_glue(&_types_of(&fts)), .None => false);
+      });
+      !is_ref.* && of_a_field
+    },
+    Rc(.Tuple(_, _)) => true,
+    Rc(.Array(_, _, _)) => true,
+    _ => false
+  )
+});
+/// The known value `d` holds nothing with drop glue, whatever its type says:
+/// the `.None` of an `Option(String)`. A value of a type with a `Drop` impl of
+/// its own has that to run. Rule V1 holds, so its parts are earlier rows.
+_v8_known_empty :: (fn(body : &Body, d : DataId, requires(usize(d) < body.data.len()), ensures(empty || !is_bool_type(&body.data(usize(d)).ty)), decreases(usize(d))) -> (empty : bool))({
+  row := body.data.index(usize(d));
+  if(!has_drop_glue(&row.ty), {
+    return(true);
+  });
+  match(
+    &row.kind,
+    .Parts(_, parts) => {
+      if(!_glue_is_of_parts(&row.ty), {
+        return(false);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < usize(parts.count), k = (k + usize(1)), {
+        if(!recur(body, body.data_items(usize(parts.first) + k)), {
+          return(false);
+        });
+      });
+      true
+    },
+    .Scalar(_) => false,
+    .Bytes(_) => false,
+    .Func(_) => false,
+    .Address(_, _) => false,
+    .Zeroed => false
+  )
+});
+/// `o` gives a value that holds nothing with drop glue.
+_v8_empty_operand :: (fn(body : &Body, cx : &_Cx, o : &Operand, ensures(match(o, .Func(_) => empty, .Static(_) => empty, _ => true))) -> (empty : bool))(
+  match(
+    o,
+    .Copy(p) => match(&cx.types(usize(p.*)), .Some(t) => !has_drop_glue(t), .None => false),
+    .Move(p) => match(&cx.types(usize(p.*)), .Some(t) => !has_drop_glue(t), .None => false),
+    .Const(c) => {
+      constant := body.consts.index(usize(c.*));
+      !has_drop_glue(&constant.ty) || match(&constant.value, .Some(d) => _v8_known_empty(body, d.*), .None => false)
+    },
+    .Func(_) => true,
+    .Static(_) => true
+  )
+);
+/// Statement `s` stores a value that holds nothing with drop glue: a constant
+/// such as `.None`, or a construction of such operands.
+_v8_stores_nothing :: (fn(body : &Body, cx : &_Cx, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!nothing || match(&body.stmts(usize(s)), .Assign(_, _) => true, _ => false))) -> (nothing : bool))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, .Use(o)) => _v8_empty_operand(body, cx, o),
+    .Assign(_, .Aggregate(_, ty, operands)) => {
+      if(!_glue_is_of_parts(ty), {
+        return(false);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < usize(operands.count), k = (k + usize(1)), {
+        if(!_v8_empty_operand(body, cx, body.operands.index(usize(operands.first) + k)), {
+          return(false);
+        });
+      });
+      true
+    },
+    _ => false
+  )
+);
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an
 /// enum. A field with no place of its own was never moved out separately,
@@ -3243,6 +3331,11 @@ _v8_transfer :: (
             state.clear(usize(other));
             _v8_forget_variant(cx, state, other);
           });
+        });
+        // `.None` is a value and holds nothing to drop.
+        if(_v8_stores_nothing(body, cx, s), {
+          state.set(usize(place));
+          _v8_close_up(body, cx, state, place);
         });
       },
       (class == usize(4)) => {
