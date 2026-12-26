@@ -73,6 +73,7 @@ release.
 Merged:
 
 - `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3).
+- `yo upgrade` and the other downloads go through the proxy the environment names; `std/http` takes one with `FetchOptions.with_proxy`.
 
 Open:
 
