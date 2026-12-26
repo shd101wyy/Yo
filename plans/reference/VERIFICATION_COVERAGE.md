@@ -55,7 +55,7 @@ with no clause written), `unchecked` (accepted and counted, and nothing checks i
 
 **In a build** is what `yo check --report` says today of a program with such a clause: `proved` (every check of the
 function named), `runs` (one of its checks is not proved, and runs), `none` (no fixture shows it, or the clause has no check
-that runs). CI compares it with the recorded report, `tests/spec/report-fixtures.txt`.
+that runs). CI compares it with the recorded report, `tests/spec/report-fixtures.golden`.
 
 **In CI, by Z3** is what the older prover does, over the source and not the IR: `proved`, `refused` (it does not enter the function, whose
 clauses are still checked at run time), `assumed` (believed), `not tested`, `none` (there is nothing to prove).

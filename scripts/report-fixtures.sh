@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What `yo check --report` says of the verifier's fixtures, against the record
-# tests/spec/report-fixtures.txt (PROOF_KERNEL section 11.2, KR).
+# tests/spec/report-fixtures.golden (PROOF_KERNEL section 11.2, KR).
 #
 #   scripts/report-fixtures.sh <yo> [--record]
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 yo=${1:?usage: report-fixtures.sh <yo> [--record]}
 cd "$(dirname "$0")/.."
-record=tests/spec/report-fixtures.txt
+record=tests/spec/report-fixtures.golden
 found=$(mktemp)
 trap 'rm -f "$found" "$found.all"' EXIT
 without=()

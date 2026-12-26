@@ -333,29 +333,43 @@ _empty_requires :: (fn(judge : &mut _Judge, bodies : &Bodies, n : usize, require
   mut(out) := ArrayList(bool).new();
   body := bodies.all.index(n);
   mut(owes) := false;
-  for(&body.stmts, s => match(s, .Check(kind, _, _) => if(kind.* == CheckKind.Requires, {
-    owes = true;
-  }), _ => ()));
+  for(
+    &body.stmts,
+    s => match(
+      s,
+      .Check(kind, _, _) => if(kind.* == CheckKind.Requires, {
+        owes = true;
+      }),
+      _ => ()
+    )
+  );
   if(!owes, {
     return(out);
   });
   found := body_obligations(bodies, n);
-  for(&found.checks, c => if((c.kind == CheckKind.Requires) && c.callee.is_none(), {
-    out.push(
-      match(
-        &c.answer,
-        .Query(q, _, _) => {
-          mut(alone) := q.clone();
-          alone.assumptions.clear();
-          match(Graph.of(&alone), .Ok(g) => {
-            key := sha256_hex(&g.text().into_bytes());
-            judge.ask(g, &key).proved
-          }, .Err(_) => false)
-        },
-        _ => false
-      )
-    );
-  }));
+  for(
+    &found.checks,
+    c => if((c.kind == CheckKind.Requires) && c.callee.is_none(), {
+      out.push(
+        match(
+          &c.answer,
+          .Query(q, _, _) => {
+            mut(alone) := q.clone();
+            alone.assumptions.clear();
+            match(
+              Graph.of(&alone),
+              .Ok(g) => {
+                key := sha256_hex(&g.text().into_bytes());
+                judge.ask(g, &key).proved
+              },
+              .Err(_) => false
+            )
+          },
+          _ => false
+        )
+      );
+    })
+  );
   out
 });
 /// The body that the call at statement `at` of the body `b` enters, when it
@@ -456,9 +470,13 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
             at = s;
             owed = usize(0);
           });
-          match(_callee_at(bodies, which(k), s), .Some(n) => {
-            empty = empties.has(&mut judge, bodies, n, owed);
-          }, .None => ());
+          match(
+            _callee_at(bodies, which(k), s),
+            .Some(n) => {
+              empty = empties.has(&mut judge, bodies, n, owed);
+            },
+            .None => ()
+          );
           owed = (owed + usize(1));
         });
       });

@@ -33,7 +33,7 @@ BATTERY = "tests/spec/verify-straight-line.test.yo"
 
 # What `yo check --report` says of REPORTED, in the order of the source
 # (scripts/report-fixtures.sh writes it, and compares it in CI).
-REPORT = "tests/spec/report-fixtures.txt"
+REPORT = "tests/spec/report-fixtures.golden"
 REPORTED = (VALID, "tests/prove-yir/")
 
 HEADER = ["Id", "Answer", "What", "Example clause", "Today", "In a build", "In CI, by Z3", "Planned", "Note"]
