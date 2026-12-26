@@ -1049,6 +1049,11 @@ as a value (`ArrayList(i32).new`) is not emitted yet
   `apply((x) => (x + i32(1)), i32(3))` works; a body disagreeing with the solved result is E0604.
 - A binder only the RESULT mentions (`mk :: fn(generic(T)) -> Option(T)`) comes from the expected type
   (`(x : Option(i32)) = mk()`) or `generic(...)`; `x := mk()` is E0613.
+- Written type arguments pair by position, for a member too, with `_` for one to infer: over
+  `m : (fn(generic(A, B), self : &W(A), b : B) -> …)`, `w.m(generic(_, bool), true)`. One that disagrees with the
+  receiver or an argument is E0601, one too many E0603.
+- A `generic(...)` binder does not take the name of a type parameter in scope (its impl's, the trait or type
+  constructor's around it, an outer function's): E0412.
 - A kind-annotated binder is inferred from an instantiation: `x : F(A)` given `Option(i32)` binds `F = Option`,
   `A = i32`.
 - `where(I <: Iterator(Item := A))` binds `A` from the argument's impl; `J` in `F <: (Fn(item : A) -> J)`

@@ -43,6 +43,7 @@ env_mod :: import("std/env");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { source_text } :: import("./lexer.yo");
+{ check_type_binder_names } :: import("./expr-traversal.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
 {
   EvalContext,
@@ -2269,20 +2270,28 @@ _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(Arra
     }
   )
 );
-/// Parse `src` as the module `module_path`, capturing a parse error the same
-/// way.
+/// Parse `src` as the module `module_path`, and judge its type parameters'
+/// names (E0412), capturing an error of either the same way.
 _parse_capturing_error :: (fn(src : &String, module_path : &String, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
-  out.push(
-    match(
-      parse(src, module_path),
-      .Ok(v) => v,
-      .Err(err) => {
-        _stash_load_error(render_any_error(&err));
-        stash_error_diagnostics(&err);
-        return(false)
-      }
-    )
+  exprs := match(
+    parse(src, module_path),
+    .Ok(v) => v,
+    .Err(err) => {
+      _stash_load_error(render_any_error(&err));
+      stash_error_diagnostics(&err);
+      return(false)
+    }
   );
+  match(
+    check_type_binder_names(&exprs),
+    .Ok(_) => (),
+    .Err(err) => {
+      _stash_load_error(render_any_error(&err));
+      stash_error_diagnostics(&err);
+      return(false)
+    }
+  );
+  out.push(exprs);
   true
 });
 export(_eval_module_exprs_capturing_error, _take_load_error);
@@ -2888,6 +2897,7 @@ mm_eval_entry_exprs :: (
     exprs : &ArrayList(AstExpr)
   ) -> Result(ModuleLoadOutcome, AnyError)
 )({
+  try(check_type_binder_names(exprs));
   mm_set_loader_context(std_path.clone());
   // The root's `global_allocator` and the `link_bundled` requests belong to
   // this compile alone (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1).

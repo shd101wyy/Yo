@@ -296,6 +296,34 @@ y := mk(generic(bool)); // 显式给出 T = bool
 z := mk(); // E0613：无法推断 T
 ```
 
+写出的类型实参按顺序对应各个类型参数，方法调用与函数调用相同；`_` 表示该参数仍由推断得出。写出的实参不会被丢弃：
+与接收者或某个实参所确定的类型不一致时是 E0601，多于函数的类型参数个数时是 E0603：
+
+```yo
+{ assert } :: import("std/assert");
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  sizes : (fn(generic(A : Type, B : Type), self : &Slot(A), b : B) -> usize)({
+    self;
+    b;
+    (size_of(A) * usize(100)) + size_of(B)
+  })
+);
+main :: (fn() -> unit)({
+  s := Slot(i64)(v : i64(1));
+  assert(s.sizes(true) == usize(801), "both inferred");
+  assert(s.sizes(generic(_, bool), true) == usize(801), "B written");
+  assert(s.sizes(generic(i64, bool), true) == usize(801), "both written");
+  // s.sizes(generic(bool), true) 是 E0601：接收者确定 A 为 i64
+});
+export(main);
+```
+
+`generic(...)` 参数不能使用作用域内某个类型参数的名字（E0412）：包括成员所在 `impl` 的（上例中的 `T`）、所在 trait
+或类型构造函数的，以及外层泛型函数的。模块级定义的类型或值不是类型参数，参数可以使用它们的名字。
+
 `comptime(x) : T` 参数按其**值**特化，因此实参必须在编译期已知——字面量、`::` 常量或 comptime 函数的结果。
 运行时值是错误：
 
