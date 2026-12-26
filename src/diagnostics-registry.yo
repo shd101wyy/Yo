@@ -40,6 +40,7 @@ json :: import("std/encoding/json");
   E_FN_DEFINITION_CAPTURES,
   E_ENUM_UNDERSCORE_NAME,
   E_STATEMENT_NOTHING_RUNS,
+  E_PAYLOAD_BY_FIELD,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -549,6 +550,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"starting\");\n  println(\"running\");\n});\nexport(main);\n",
       "The first `println` is a call at the top level of the module, and no run of the program reaches it.",
       "第一个 `println` 是模块顶层的调用，程序的任何一次运行都不会执行到它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_PAYLOAD_BY_FIELD,
+      "a payload field named on an enum",
+      "在枚举上直接写载荷字段名",
+      "`e.field` names a field of one variant's payload, and the type of `e` has another variant to hold.",
+      "`e.field` 写的是某个变体的载荷字段，而 `e` 的类型还有别的变体。",
+      "Which variant a value holds is known when the program runs, so a payload is reached by `match`, whose other arms say what happens when the value holds something else: `match(&e, .V({ field }) => ..., _ => ...)` reads the field in place, `match(&mut e, .V({ field }) => { field.* = v; }, _ => {})` writes it, and `match(e, .V(a, b) => ..., _ => ...)` moves the payload out. The declared type decides, not what is known of the value: `e := E.V(...)` followed by `e.field` is this error too, and so is a compile-time value. An enum with one variant has nothing else to hold, so `e.field` reads and writes its payload as a struct's field. In a call, a method named `field` is the member: `e.field()`. A destructuring (`_(a, b) := e`) of an enum value is this error for every enum: `match` takes it apart.",
+      "一个值持有哪个变体，要到程序运行时才知道，所以载荷通过 `match` 取得，它的其他分支说明值持有别的变体时怎么办：`match(&e, .V({ field }) => ..., _ => ...)` 就地读取字段，`match(&mut e, .V({ field }) => { field.* = v; }, _ => {})` 写入字段，`match(e, .V(a, b) => ..., _ => ...)` 把载荷移出。判断依据是声明的类型，而不是对该值已知的信息：`e := E.V(...)` 之后写 `e.field` 同样是此错误，编译期的值也一样。只有一个变体的枚举没有别的可持有，所以 `e.field` 像结构体字段那样读写它的载荷。在调用中，名为 `field` 的方法就是该成员：`e.field()`。对任何枚举值做解构（`_(a, b) := e`）也是此错误：请用 `match` 拆开它。",
+      "{ println } :: import(\"std/fmt\");\nShape :: enum(Circle(radius : i32), Square(side : i32));\nmain :: (fn() -> unit)({\n  s := Shape.Square(side : i32(3));\n  println(`${s.radius}`);\n});\nexport(main);\n",
+      "{ println } :: import(\"std/fmt\");\nShape :: enum(Circle(radius : i32), Square(side : i32));\nmain :: (fn() -> unit)({\n  s := Shape.Square(side : i32(3));\n  match(\n    &s,\n    .Circle({ radius }) => println(`a circle of radius ${radius.*}`),\n    .Square(..) => println(\"not a circle\")\n  );\n});\nexport(main);\n",
+      "`s` is a `Shape`, which may be a `Square`, and a `Square` has no `radius`. The `match` reads it where the value is a `Circle` and says what the other case does.",
+      "`s` 是 `Shape`，可能是 `Square`，而 `Square` 没有 `radius`。`match` 只在值是 `Circle` 时读取它，并说明另一种情形做什么。"
     )
   );
   out.push(

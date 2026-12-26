@@ -3003,24 +3003,28 @@ test("Test mutation", {
       Rectangle(width : f32, height : f32)
     );
     derive(Shape, Copy, Clone);
-    c1 :: Shape.Circle(5.0);
+    mut(c1) :: Shape.Circle(5.0);
     c2 :: c1;
-    c1.radius = 10.0;
+    c1 = Shape.Circle(10.0);
     // comptime_print("c1 ", c1);
     // comptime_print("c2 ", c2);
-    // issues/fixed/comptime-enum-payload-field-assignment-is-a-silent-no-op.md:
-    // the assignment used to be accepted and discarded.
-    comptime_assert(c1.radius == 10.0);
-    comptime_assert(c2.radius == 5.0); // c2 should remain unchanged with value semantics
-    r1 :: Shape.Rectangle(1.0, 2.0);
-    r1.width = 7.0;
-    comptime_assert(r1.width == 7.0);
-    comptime_assert(r1.height == 2.0);
+    comptime_assert(match(c1, .Circle(radius) => (radius == 10.0), .Rectangle(..) => false));
+    comptime_assert(match(c2, .Circle(radius) => (radius == 5.0), .Rectangle(..) => false)); // c2 should remain unchanged with value semantics
+    // The payload of an enum's one variant is written by its field's name; the
+    // assignment used to be accepted and discarded
+    // (issues/fixed/comptime-enum-payload-field-assignment-is-a-silent-no-op.md).
     Single :: enum(Only(v : i32));
     derive(Single, Copy, Clone);
     o1 :: Single.Only(3);
     o1.v = 9;
     comptime_assert(o1.v == 9);
+    Pair2 :: enum(Both(a : i32, b : i32));
+    derive(Pair2, Copy, Clone);
+    p1 :: Pair2.Both(1, 2);
+    p2 :: p1;
+    p1.a = 7;
+    comptime_assert((p1.a == 7) && (p1.b == 2));
+    comptime_assert(p2.a == 1);
   };
   // A reference-counted handle (`Rc`) is not allowed in a compile-time context
   {
