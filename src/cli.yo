@@ -966,13 +966,21 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
   mut(which) := ArrayList(usize).new();
-  for(yir_take_bodies(), body => {
+  eprintln(`KRSTEP evaluated`);
+  taken := yir_take_bodies();
+  eprintln(`KRSTEP taken ${taken.len()}`);
+  for(taken, body => {
     file := body.key.at.*.module_path.*.clone();
     own := ((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"));
     erased := match(&body.key.function, .Some(id) => _is_erased_fn_or_base(id), .None => false);
     if((every || own) && !erased, which.push(bodies.all.len()));
     bodies.add(body);
   });
+  mut(stmts) := usize(0);
+  for(&bodies.all, b => {
+    stmts = (stmts + b.stmts.len());
+  });
+  eprintln(`KRSTEP added ${bodies.all.len()} bodies, ${stmts} statements, ${which.len()} to prove`);
   prove_checks(&bodies, &which, std_path, record, known, io)
 });
 /// Print what `yo check --report` found on stdout, and forget the unchecked
