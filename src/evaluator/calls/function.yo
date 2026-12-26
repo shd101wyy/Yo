@@ -5481,6 +5481,98 @@ _register_borrowing_future :: (fn(fut_ty : &TypeValue, call_id : usize, args : &
   note_future_roots(call_id, &roots);
   origin_names
 });
+/// §3.13 A2 for a body given as a closure VALUE (a binding, a field, a
+/// parameter, a call's result): the future holds what the value holds, as the
+/// future of a literal holds what its captures borrow, so the same rules judge
+/// it. The places are the value's origin (`origin_of`). A closure a parameter
+/// holds borrows places of the caller, which have no root here: the parameter
+/// stands for them, as it does for a literal that captures it. A closure that
+/// borrows places nothing names is refused.
+_register_closure_value_future :: (
+  fn(fut_ty : &TypeValue, call_id : usize, body : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(ns) => (ns.is_empty() || future_roots_of(call_id).is_some()), .Err(_) => true))) -> (r : Result(ArrayList(String), AnyError))
+)({
+  names := ArrayList(String).new();
+  body_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(bi) => resolution_chain_end(&bi.ty()), .None => return(.Ok(names)));
+  holds_loans := type_holds_closure_loans(&body_ty);
+  if(!holds_loans && !type_carries_origin(&body_ty), {
+    return(.Ok(names));
+  });
+  roots := ArrayList(FutureRoot).new();
+  _origin_future_roots_into(body, env, ctx, &mut roots);
+  // The borrows of the closure's own capture list, and whether one of the
+  // closure's borrows, its own or a captured closure's, starts out of scope.
+  own := match(&body_ty, Rc(.Struct({ id : cap_id })) => capture_struct_borrows(&cap_id.*).unwrap_or(ArrayList(CaptureBorrow).new()), _ => ArrayList(CaptureBorrow).new());
+  held := ArrayList(CaptureBorrow).new();
+  collect_type_borrows(&body_ty, &mut held);
+  (from_elsewhere : bool) = (roots.len() == usize(0));
+  for(&held, b => {
+    if(!b.site.is_empty() && !variable_id_in_scope(env, b.root_id), {
+      from_elsewhere = true;
+    });
+  });
+  for(
+    &origin_holding_parameters(env, ctx),
+    p => cond(
+      (holds_loans && from_elsewhere) => roots.push(FutureRoot(name : p.clone(), path : ArrayList(String).new(), is_mut : false, text : String.new())),
+      type_carries_origin(&body_ty) => names.push(p.clone()),
+      true => ()
+    )
+  );
+  if(holds_loans && (roots.len() == usize(0)), {
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(body),
+            &String.from("The closure given to `io.async` borrows places, and nothing here says which: the future would hold borrows no rule can check"),
+            Option(String).Some(String.from("write the closure at the call, `io.async({ &x }(io : Io) => ...)`, or bind it to a name first"))
+          ),
+          E_BORROW_ESCAPES
+        ),
+        ctx
+      )
+    );
+  });
+  fut_id := match(fut_ty, Rc(.SomeT({ id : fid })) => fid.clone(), _ => String.new());
+  for(&roots, r => {
+    if(!_names_list_contains(&names, &r.name), {
+      names.push(r.name.clone());
+    });
+    // The future keeps its own copy of a `&T` parameter that C passes by value
+    // when the closure's own capture list borrows it. Reached any other way,
+    // the parameter is in the frame that returns.
+    match(
+      get_variables_from_env(env, r.name.clone()).last().cloned(),
+      .Some(v) => {
+        (copied : bool) = false;
+        for(&own, b => {
+          if((b.root_id == v.*.id()) && b.path.is_empty(), {
+            copied = true;
+          });
+        });
+        if(v.*.is_imm_borrow() && !(v.*.is_parameter() && v.*.is_ref()) && !copied, {
+          note_unreturnable_future(
+            &fut_id,
+            &CaptureBorrow(
+              label : r.name.clone(),
+              is_mut : r.is_mut,
+              root_id : v.*.id(),
+              root_name : r.name.clone(),
+              path : r.path.clone(),
+              root_is_value_param : true,
+              through_value : true,
+              assumed : false,
+              site : String.new()
+            )
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  note_future_roots(call_id, &roots);
+  .Ok(names)
+});
 /// `names` lists `n`.
 _names_list_contains :: (fn(names : &ArrayList(String), n : &String) -> bool)({
   (i : usize) = usize(0);
@@ -5564,11 +5656,23 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     try(reject_await_in_gen_body(&ast_expr_token(expr)));
   });
   _note_await_graph(expr, ret_ty, args, ctx);
+  if(is_io_async_call(expr), {
+    return(
+      match(
+        args.get(usize(0)),
+        .Some(body) => if(
+          match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(bi) => match(bi.value(), .Some(Rc(.FuncVal(_, _))) => true, _ => false), .None => true),
+          .Ok(_register_borrowing_future(ret_ty, ast_expr_id(expr), args, env, ctx)),
+          _register_closure_value_future(ret_ty, ast_expr_id(expr), body, env, ctx)
+        ),
+        .None => .Ok(ArrayList(String).new())
+      )
+    );
+  });
   if(!capture_borrows_exist(), {
     return(.Ok(ArrayList(String).new()));
   });
   cond(
-    is_io_async_call(expr) => .Ok(_register_borrowing_future(ret_ty, ast_expr_id(expr), args, env, ctx)),
     is_io_await_call(expr) => {
       try(_check_awaited_future(args, ctx));
       .Ok(ArrayList(String).new())
