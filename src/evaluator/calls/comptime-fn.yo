@@ -1053,10 +1053,11 @@ _value_arguments :: (fn(args : &ArrayList(EvalValue), ensures(r.len() == args.le
   out
 });
 /// Record the value arguments of the instance `id`, where its type arguments leave
-/// one out. A `unit` argument is recorded too: it is what they hold for a value.
-_note_value_arguments :: (fn(id : &String, args : &ArrayList(EvalValue)) -> unit)({
+/// one out. An instance with a `unit` argument has a record too: `unit` is what they
+/// hold for a value.
+_note_value_arguments :: (fn(id : &String, args : &ArrayList(EvalValue), type_args : &ArrayList(TypeValue)) -> unit)({
   values := _value_arguments(args);
-  if(values.iter().any(v => !v.is_empty()) || args.iter().any(a => match(a, Rc(.TypeVal(t)) => is_unit_type(t), _ => false)), {
+  if(values.iter().any(v => !v.is_empty()) || type_args.iter().any(t => is_unit_type(t)), {
     register_nominal_value_args(id, &values);
   });
 });
@@ -2045,7 +2046,7 @@ evaluate_comptime_fn_call :: (
         // (self-recursive shells, memoized embedders) — see expr-info.yo.
         register_struct_ctor_fid(sid.clone(), func_id_str.clone());
         stamp_struct_final_type_arguments(sid.clone(), &inst_type_args);
-        _note_value_arguments(&sid, &all_arg_vals);
+        _note_value_arguments(&sid, &all_arg_vals, &inst_type_args.*.items);
         register_struct_ctor_value(&func_id_str, function_value);
         stamped_name := if((sname.len() == usize(0)) && (ctfe_box_name.len() > usize(0)), ctfe_box_name.clone(), sname.clone());
         Rc.new(
@@ -2069,7 +2070,7 @@ evaluate_comptime_fn_call :: (
       // instance that reports the same arguments.
       Rc(.EnumT(eid, enm, evns, evfs, esvn, evfl, edis, eirs, eiar, etas)) => if((etas.len() == usize(0)) && ((inst_type_args.len() > usize(0)) && !eid.starts_with("enum_decl_")), {
         stamp_enum_final_type_arguments(eid.clone(), &inst_type_args, ctor_phantom_flags(func_id_str.clone(), inst_type_args.len()));
-        _note_value_arguments(&eid, &all_arg_vals);
+        _note_value_arguments(&eid, &all_arg_vals, &inst_type_args.*.items);
         Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.EnumT(eid.clone(), enm.clone(), Rc.clone(evns), Rc.clone(evfs), esvn.clone(), Rc.clone(evfl), Rc.clone(edis), eirs, eiar, inst_type_args.clone()))))
       }, Rc.clone(return_value)),
       // Trait returns: record the constructor funcId so the generic-impl
