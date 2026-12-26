@@ -400,7 +400,7 @@ _evaluate_anonymous_body :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
 } :: import("../builtins/type-fns.yo");
 { evaluate_type_id } :: import("../builtins/typeid.yo");
 { evaluate_va_start } :: import("../builtins/va-start.yo");
-{ evaluate_function_call, reject_destructor_member_read } :: import("../calls/function.yo");
+{ evaluate_function_call, reject_destructor_member_read, reject_c_function_value } :: import("../calls/function.yo");
 { register_promote_index_places } :: import("../calls/index-trait.yo");
 { evaluate_raw_pointer_call } :: import("../calls/pointer.yo");
 /// Get the first argument of a FnCall expression. Returns make_err_expr() if not available.
@@ -626,7 +626,11 @@ _evaluate_expression :: (
       tok := ast_expr_token(expr);
       cond(
         ((tok.*.kind == TokenKind.Identifier) || (tok.*.kind == TokenKind.Operator)) =>
-          .Ok(try(evaluate_identifier_and_operator(expr, env, ctx, true))),
+{
+          named := try(evaluate_identifier_and_operator(expr, env, ctx, true));
+          try(reject_c_function_value(&named, ctx));
+          .Ok(named)
+        },
         (tok.*.kind == TokenKind.Integer) =>
           .Ok(try(evaluate_integer_literal(expr, env, ctx))),
         (tok.*.kind == TokenKind.Float) =>
@@ -882,6 +886,7 @@ _evaluate_expression :: (
           if(!is_dot_callee(ast_expr_id(expr)), {
             try(reject_destructor_member_read(&pa_res, env, ctx));
           });
+          try(reject_c_function_value(&pa_res, ctx));
           .Ok(pa_res)
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_BEGIN, .None)) =>

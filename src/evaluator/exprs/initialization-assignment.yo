@@ -7,7 +7,7 @@
 //!   - `_ := rhs`                 — discard (renamed to a temp var)
 { replace } :: import("std/mem");
 { String } :: import("std/string");
-{ call_promote_index_places_for_write } :: import("../context.yo");
+{ call_promote_index_places_for_write, mark_function_name, unmark_function_name } :: import("../context.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
@@ -3154,7 +3154,10 @@ evaluate_initialization_assignment :: (
   field_leaf := (chain_leaves.is_none() && ast_expr_is_atom(&actual_lhs) && !is_const && !is_implicit && !ctx.force_compile_time_bindings && ctx.is_evaluating_function_body_or_async_block.is_some() && field_read_binds_reference(&rhs, ctx));
   field_leaf_id := ast_expr_id(&ast_expr_strip_unsafe(&rhs));
   if(field_leaf, chain_ref_leaf_register_node(field_leaf_id));
+  // `name :: C.f` is another name of the C function, no value made from it.
+  if(is_compile_time_only, mark_function_name(&rhs));
   rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
+  if(is_compile_time_only, unmark_function_name());
   if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
   rhs = try(rhs_ev_res);
   // The read is the reference; its C is the place it refers to, whose
