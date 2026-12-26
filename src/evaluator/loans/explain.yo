@@ -59,22 +59,22 @@
 // ---------------------------------------------------------------------------
 /// The name the program gave local `l`: `_` for `_ := v`, `.None` for a
 /// local that no source name has. A binding the parser or the evaluator made
-/// has no name of the program's, and its token is the source's: `_`, or the
-/// `for` of the loop it serves.
+/// has no name of the program's.
 _name :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(match(&name, .Some(n) => (n.len() > usize(0)), .None => true))) -> (name : Option(String)))({
   local := body.locals.index(usize(l));
   match(
     &local.name,
     .Some(n) => cond((n.starts_with("__yo_") || (n.len() == usize(0)) || _is_cursor(body, l)) => .None, true => .Some(n.clone())),
-    .None => if((local.kind == LocalKind.Named) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
+    .None => if(((local.kind == LocalKind.Named) || (local.kind == LocalKind.Hidden)) && (local.decl.*.value.* == "_"), .Some(String.from("_")), .None)
   )
 });
 /// `l` is a hidden binding of a `for` loop: its cursor, which holds the
 /// loop's borrow of what it walks, or the item it has just been given. The
-/// parser names them (`for_iter_var<n>`) and declares them at the `for`.
-_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || (body.locals(usize(l)).kind == LocalKind.Named))) -> (cursor : bool))({
+/// parser names them (`for_iter_var<n>`), so no token of the source has the
+/// name.
+_is_cursor :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!cursor || body.locals(usize(l)).name.is_some())) -> (cursor : bool))({
   local := body.locals.index(usize(l));
-  (local.kind == LocalKind.Named) && (local.decl.*.value.* == "for")
+  !local.decl.*.written && match(&local.name, .Some(n) => (n.starts_with("for_iter_var") || n.starts_with("for_temp_var")), .None => false)
 });
 /// The callee of statement `s` by its name, when `s` evaluates a call: `push`
 /// for `xs.push(v)`.
@@ -119,6 +119,32 @@ _maker :: (fn(body : &Body, l : LocalId, ensures(match(s, .Some(at) => (usize(at
 _is_reference_local :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!is || (usize(l) < body.locals.len()))) -> (is : bool))(
   match(&step_base(&body.locals(usize(l)).ty), Rc(.Reference(_, _, _)) => true, _ => false)
 );
+/// Local `l` has no name and is the function's result, moved out whole: what a
+/// contract checks before the return.
+_is_returned :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!returned || (body.stmts.len() > usize(0)))) -> (returned : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    moved := match(
+      &body.stmts(i),
+      .Assign(dest, rv) => match(
+        dest,
+        .Some(d) => (
+          (body.places(usize(d.*)).step_count == u32(0)) && (local_role(body, body.places(usize(d.*)).local) == LocalRole.Result) && match(
+            rv,
+            .Use(value) => match(value.*, .Move(p) => ((body.places(usize(p)).local == l) && (body.places(usize(p)).step_count == u32(0))), _ => false),
+            _ => false
+          )
+        ),
+        .None => false
+      ),
+      _ => false
+    );
+    if(moved, {
+      return(true);
+    });
+  });
+  false
+});
 /// Local `l` in a sentence: its name in backquotes, or what it is. A value
 /// with no name is named by the call that made it, and a reference with no
 /// name by the place it borrows.
@@ -143,6 +169,9 @@ _who :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), e
     },
     _ => ()
   );
+  if(_is_returned(body, l), {
+    return(String.from("the result"));
+  });
   match(
     _maker(body, l),
     .Some(s) => match(
@@ -963,9 +992,12 @@ _conflict :: (
   _note_way(&mut d, body, facts, trail, loan, holder.local, s);
   _note_use(&mut d, body, &holder, s, ", so it is live at the access");
   _note_elided_result(&mut d, body, facts, trail, loan, holder.local, s);
+  by_drop := match(holder.use, .Some(u) => u.by_drop, .None => false);
   d.repair(
     cond(
       _is_cursor(body, holder.local) => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or walk positions (\`for(${_place(body, l.place)}.indices(), i => ...)\`) and read \`${_place(body, l.place)}(i)\` where it is needed`,
+      (by_drop && (who == "`_`")) => String.from("`_ := v` drops its value at the end of the block: make the access after the block, or give the value a name and consume it before the access"),
+      (by_drop && _name(body, holder.local).is_some()) => `${who} is live to its own \`drop\`, at the end of its block: \`drop\` it before the access, or make the access after the block`,
       l.is_mut => `make the access after the last use of ${who}, or make it through ${who}`,
       (_put_into(facts, trail, Atom.Loan(id : loan), holder.local, s) == Option(StmtId).Some(l.stmt)) => `make the access after the last use of ${who}, or take ${who} with \`&mut\` and write through it`,
       true => `make the access after the last use of ${who}, or give ${who} a value of its own (\`.clone()\`), which borrows nothing`
@@ -1001,8 +1033,10 @@ _across :: (
     },
     (entry.rule == Rule.Rule4) => {
       why := if(is_global, "is a `mut` module-level place", "passes through a reference cell (`Rc` or `Arc`)");
-      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and the place it borrows, ${held}, ${why}: another task can reach that place while this one is suspended.`);
-      r4.repair(String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)"));
+      place := if(held.starts_with("`"), `the place it borrows, ${held}, ${why}`, `the place it borrows ${why}`);
+      mut(r4) := _Draft.new(&at, `${who} is live across this \`await\`, and ${place}: another task can reach that place while this one is suspended.`);
+      by_loop := match(chosen, .Some(h) => _is_cursor(body, h.local), .None => false);
+      r4.repair(if(by_loop, String.from("make the `await` outside the loop, or walk a place the task owns (a local value)"), String.from("end the borrow before the `await` and borrow again after it, or borrow a place the task owns (a local value)")));
       r4
     },
     true => {
