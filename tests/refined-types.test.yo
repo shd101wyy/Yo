@@ -148,6 +148,40 @@ test("a type function hands each refinement on", {
     g(&x)
   }, "refine(i32");
 });
+// A function over `&type_of(v)` fills a slot over `&i32` only when `v` is a
+// plain `i32`: over a refined type the slot refuses it (the test above).
+test("a value read out of a container of a refined type is a plain value", {
+  Cell :: (fn(comptime(T) : Type) -> comptime(Type))(struct(at : T));
+  mut(xs) := ArrayList(Pos).new();
+  xs.push(i32(-1));
+  xs.push(i32(-2));
+  (by_index : (fn(x : &i32) -> i32)) = (fn(x : &type_of(xs(usize(0)))) -> i32)(x.*);
+  assert(by_index(&xs(usize(0))) == i32(-1), "an index");
+  (by_pop : (fn(x : &i32) -> i32)) = (fn(x : &type_of(xs.pop().unwrap())) -> i32)(x.*);
+  popped := xs.pop().unwrap();
+  assert(by_pop(&popped) == i32(-2), "a pop");
+  for(xs.iter(), x => {
+    (by_for : (fn(x : &i32) -> i32)) = (fn(x : &type_of(x.*)) -> i32)(x.*);
+    assert(by_for(x) == i32(-1), "a loop");
+  });
+  c := Cell(Pos)(at : i32(-3));
+  (by_field : (fn(x : &i32) -> i32)) = (fn(x : &type_of(c.at)) -> i32)(x.*);
+  assert(by_field(&c.at) == i32(-3), "a field of a generic struct");
+  o := Option(Pos).Some(i32(-4));
+  (by_unwrap : (fn(x : &i32) -> i32)) = (fn(x : &type_of(o.unwrap())) -> i32)(x.*);
+  assert(by_unwrap(&o.unwrap()) == i32(-4), "an option's payload");
+  match(
+    o,
+    .Some(v) => {
+      (by_match : (fn(x : &i32) -> i32)) = (fn(x : &type_of(v)) -> i32)(x.*);
+      assert(by_match(&v) == i32(-4), "a match");
+    },
+    .None => assert(false, "a payload")
+  );
+  (t : Tuple(i32, Pos)) = (i32(1), i32(-5));
+  (by_part : (fn(x : &i32) -> i32)) = (fn(x : &type_of(t.1)) -> i32)(x.*);
+  assert(by_part(&t.1) == i32(-5), "a part of a tuple");
+});
 test("the first argument of `refine` is a type and the second a predicate over it", {
   comptime_expect_error({
     T :: refine(i32(1));
