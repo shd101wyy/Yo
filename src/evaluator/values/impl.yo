@@ -133,6 +133,8 @@
   push_impl_in_flight,
   pop_impl_in_flight,
   impl_in_flight_for_head,
+  impl_or_derive_is_forcing,
+  set_after_impl_statement_fn,
   newest_impl_in_flight_index_for,
   impl_in_flight_index_declaring,
   ImplInFlightHeader,
@@ -7527,11 +7529,12 @@ _note_taken_receiver :: (fn(member_ty : &TypeValue, declared : &TypeValue, recei
     g_taken_receivers.with_mut({ taken }(xs) => xs.push(taken));
   });
 });
-/// Judge the recorded members of `receiver_ty`'s head, once no impl of it is
-/// being registered: the outermost one judges what an inner one recorded.
+/// Judge the recorded members of every type that no impl or derive is being
+/// evaluated for. Before that a pending `derive(T, Copy, Clone)` is not forced
+/// (`force_pending_copy_kind_impls_of`); the statement that is running judges
+/// the rest when it ends (`after_impl_statement`).
 _judge_taken_receivers :: (
   fn(
-    receiver_ty : &TypeValue,
     // Only a recorded member is refused.
     ensures(r.is_ok() || (old(g_taken_receivers.with(xs => xs.len())) > usize(0)))
   ) -> (r : Result(unit, AnyError))
@@ -7539,20 +7542,16 @@ _judge_taken_receivers :: (
   if(g_taken_receivers.with(xs => xs.is_empty()), {
     return(.Ok(()));
   });
-  head := type_head_name_for_impl_forcing(receiver_ty);
-  if(impl_in_flight_for_head(&head), {
-    return(.Ok(()));
-  });
   all := g_taken_receivers.with_mut(xs => replace(xs, ArrayList(_TakenReceiver).new()));
   mine := ArrayList(_TakenReceiver).new();
-  for(
-    all,
-    t => if(
-      type_head_name_for_impl_forcing(&t.receiver_ty) == head,
-      mine.push(t),
-      g_taken_receivers.with_mut({ t }(xs) => xs.push(t))
-    )
-  );
+  for(all, t => {
+    head := type_head_name_for_impl_forcing(&t.receiver_ty);
+    if(
+      impl_in_flight_for_head(&head) || impl_or_derive_is_forcing(&head),
+      g_taken_receivers.with_mut({ t }(xs) => xs.push(t)),
+      mine.push(t)
+    );
+  });
   for(&mine, t => {
     if(type_requires_explicit_copy(&t.receiver_ty), {
       return(
@@ -9816,7 +9815,7 @@ evaluate_module_value :: (
     );
     try(_check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr)));
     register_generic_impl(&entry);
-    try(_judge_taken_receivers(&entry.receiver_type_pattern));
+    try(_judge_taken_receivers());
     // Return the original local_env (without the generic frame leaked into scope).
     out_info := new_expr_info(&local_env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
@@ -10515,7 +10514,7 @@ evaluate_module_value :: (
   });
   // Restore self_type so the impl's parent scope sees its prior value.
   ctx.self_type = old_self_type;
-  try(_judge_taken_receivers(&receiver_ty));
+  try(_judge_taken_receivers());
   // Set ExprInfo on the impl expression and return.
   out_info := new_expr_info(&local_env, t_unit());
   out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
@@ -10572,6 +10571,7 @@ _impl_generic_impl_fallback_init := (fn() -> bool)({
     find_generic_impl_method_entries
   );
   set_force_in_flight_field_fn(force_in_flight_field);
+  set_after_impl_statement_fn(_judge_taken_receivers);
   set_in_flight_instance_members_fn(in_flight_instance_members);
   true
 })();

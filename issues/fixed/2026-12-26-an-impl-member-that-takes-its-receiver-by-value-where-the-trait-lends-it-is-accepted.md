@@ -54,8 +54,9 @@ the member is written: a function with its type (`Self` or the type's name), a n
 E0602 when the receiver's type is not `Copy`. A `Copy` receiver is copied out of the borrow, as any `Copy` argument is; std's
 `Pattern` impl for `rune` relies on that.
 
-The question is asked when no impl of the type is being registered any more (`_judge_taken_receivers`), because a
-`derive(T, Copy, Clone)` written below the impl is not registered before that.
+The question is asked when no impl or derive statement of the type is running any more (`_judge_taken_receivers`, called from
+`after_impl_statement` in `src/evaluator/context.yo`), because a `derive(T, Copy, Clone)` written below the impl is not
+registered before that.
 
 Already refused before this fix, and still: a literal that writes the wrong receiver type is E0601, `own(self)` is E0009, and
 the member of a generic impl (`impl(generic(T : Type), Wrap(T), ...)`) is E0901 at the `Dyn` or in the generic body that calls it.

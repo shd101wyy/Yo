@@ -33,6 +33,10 @@ before anything was forced.
 
 An answer given while a forcing was declined, for the type or a part of it, is not remembered.
 
+A second loss had the same effect: `force_pending_copy_kind_impls_of` took the type out of its table of pending heads before it
+found that the impl statement was still running, and nothing forced the derive afterwards. It declines before that now
+(`_impl_is_forcing`).
+
 ## Test
 
 `tests/copy-derive-below-impl.test.yo`.
