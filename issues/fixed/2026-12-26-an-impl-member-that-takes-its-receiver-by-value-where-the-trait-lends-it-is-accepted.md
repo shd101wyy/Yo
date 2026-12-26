@@ -51,7 +51,8 @@ A `Self` member of a `&Self` or `&mut Self` trait has the same defect and is not
 
 `_receiver_taken_where_trait_lends` (same file) finds a member whose receiver is by value where the trait's is a borrow, however
 the member is written: a function with its type (`Self` or the type's name), a named function, a generic function. It is
-E0602 when the receiver's type is not `Copy`. A `Copy` receiver is copied out of the borrow, as any `Copy` argument is; std's
+E0602 when what the trait lends is not `Copy`. A `Copy` value is copied out of the borrow, as any `Copy` argument is: a member
+`self : *Self` of a trait that declares `self : &*Self` takes the pointer, whatever it points at, and std's
 `Pattern` impl for `rune` relies on that.
 
 The question is asked when no impl or derive statement of the type is running any more (`_judge_taken_receivers`, called from
