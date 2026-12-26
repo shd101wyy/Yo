@@ -29,7 +29,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { EvalValue, is_unknown_val, is_runtime_only_unknown_val, is_type_value, value_to_string } :: import("../../value.yo");
 { is_reference_read, variable_is_reference_binding } :: import("../utils.yo");
-{ LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
+{ Body, LocalId, PlaceId, LocalKind, OwnKind, Step, Operand, Rvalue, Linkage, body_is_closed } :: import("../../yir/body.yo");
 { place_type, step_base, step_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { YirKind, RefForm, PlaceForm, yir_kind_of_head } :: import("./kinds.yo");
 { Lower, Lowered, Stop, Want, lower, lower_place, ref_depth, stored_type, run_time_type, head_of, var_key } :: import("./walk.yo");
@@ -480,6 +480,17 @@ _base_of :: (
     .Err(why) => .Err(lx.fault("place-type", `a step of the place does not fit: ${why.message}`, node))
   )
 );
+/// The step from a value of type `base` to the payload it owns through a
+/// handle, or that a counted cell holds: `deref-own`. `.None` for a type that
+/// is neither.
+payload_step :: (fn(body : &Body, base : &TypeValue, ensures(match(&step, .Some(s) => match(s, .DerefOwn(_) => true, _ => false), .None => true))) -> (step : Option(Step)))(
+  cond(
+    step_type(body, base, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Box)),
+    step_type(body, base, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Rc)),
+    step_type(body, base, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => .Some(Step.DerefOwn(handle : OwnKind.Arc)),
+    true => .None
+  )
+);
 /// `e.f` and `e.*` (`PlaceForm.Path`): one more step of the path of `e`.
 /// `.` through a reference adds `deref-ref` first. `.*` is `deref-ref` on a
 /// reference value, `deref-own` on a `Box`, `Rc` or `Arc`, `deref-raw` on a
@@ -572,12 +583,11 @@ lower_path :: (
         &base,
         Rc(.Reference(_, mutable, _)) => Step.DerefRef(is_mut : mutable.*),
         Rc(.Pointer(_)) => Step.DerefRaw,
-        _ => cond(
-          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Box)).is_ok() => Step.DerefOwn(handle : OwnKind.Box),
-          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Rc)).is_ok() => Step.DerefOwn(handle : OwnKind.Rc),
-          step_type(&lx.b.body, &base, Step.DerefOwn(handle : OwnKind.Arc)).is_ok() => Step.DerefOwn(handle : OwnKind.Arc),
+        _ => match(
+          payload_step(&lx.b.body, &base),
+          .Some(own) => own,
           // A struct may name a field `*` (`struct((*) : T)`): `b.*` is it.
-          true => match(field_index(&base, &label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.unlowered(node))))
+          .None => match(field_index(&base, &label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.unlowered(node))))
         )
       );
       place = lx.b.project(place, step);
@@ -714,4 +724,4 @@ lower_ref :: (
   place := try(lower_place(lx, &operand));
   lx.deliver_rvalue(node, Rvalue.Ref(is_mut : is_mut, place : place, activation : .None), want)
 });
-export(local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, lower_path, lower_capture_field, lower_ref);
+export(local_of_variable, place_of_variable, holds_capture, lower_const, static_place, static_lend, lower_identifier, check_place_type, field_index, payload_step, lower_path, lower_capture_field, lower_ref);

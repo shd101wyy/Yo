@@ -73,7 +73,7 @@
 { has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
-{ field_index, lower_const, place_of_variable } :: import("./places.yo");
+{ field_index, lower_const, payload_step, place_of_variable } :: import("./places.yo");
 { drop_target, place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
@@ -493,7 +493,13 @@ _bind_parts :: (
   while(i < parts.len(), i = (i + usize(1)), {
     part := parts(i).clone();
     if(part.variable_name != "_", {
-      step := match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
+      // The drop function that codegen writes for a counted cell takes its `*`.
+      payload := if(part.label == "*", payload_step(&lx.b.body, &src_ty), Option(Step).None);
+      step := match(
+        payload,
+        .Some(own) => own,
+        .None => match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))))
+      );
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));
