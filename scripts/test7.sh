@@ -52,7 +52,7 @@ one() {
   wd=$T7_OUT/work/$key
   mkdir -p "$wd"
   emit() { printf '%s\t%s\t%s\t%s\n' "$rel" "$1" "$2" "$3" >"$res.part" && mv "$res.part" "$res"; }
-  # Safe code only: a file that turns the unsafe gate off is outside the claim.
+  # Safe code only. The frozen corpus marks a file outside the claim with the deleted pragma.
   if grep -q 'Pragma\.AllowUnsafe' "$src"; then
     emit EXCLUDED-UNSAFE - "Pragma.AllowUnsafe"
     return 0

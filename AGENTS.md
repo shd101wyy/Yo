@@ -128,7 +128,7 @@ yo compile tmp/fixme.yo --optimize 2 --sanitize address -o test && ./test
 ### Git
 
 - **The main checkout `$HOME/Workspace/Yo` is shared: never `checkout -b`, `pull`, `stash` or edit there.** Never `git stash` in a worktree either (the stash list is shared).
-- **Worktrees live under `$HOME/Workspace/Yo-wt/<name>`, never `/tmp`** (cleared on reboot): `git worktree add -b <branch> $HOME/Workspace/Yo-wt/<name> origin/develop`, then `git -c protocol.file.allow=always submodule update --init`. Remove with `git worktree remove --force <path>`.
+- **Worktrees live under `$HOME/Workspace/Yo-wt/<name>`, never `/tmp`** (cleared on reboot): `git worktree add -b <branch> $HOME/Workspace/Yo-wt/<name> origin/develop`, then `git -c protocol.file.allow=always submodule update --init`. **Remove yours as soon as its PR is merged** (`git worktree remove --force <path>`, then `git branch -D <branch>`), after checking that it holds no uncommitted work.
 - **Commit and push before every heavy step** (`git push -u origin <branch>` after the first commit). Only a pushed commit is a backup.
 - **PR bodies follow `.github/pull_request_template.md`** (Summary, Verification, LLM attribution, Deferred); `gh pr create --body` does not apply it.
 - **Squash-merge and delete the branch**: `gh pr merge <n> --squash --delete-branch`. If that errors on a worktree, check `git ls-remote --heads origin <name>` and finish by hand (`git push origin --delete <name>`, `git worktree remove`, `git branch -D`). Set `GIT_TERMINAL_PROMPT=0` for `git ls-remote` against possibly missing repos.

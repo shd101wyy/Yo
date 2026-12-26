@@ -71,7 +71,7 @@ type for all of them (`src/evaluator/calls/comptime-fn.yo`). The value of a raw 
 `type_carries_origin`).
 
 That an impl's binder can reach a caller's type at all is a bug of its own, in the accepting direction and older than
-this one: `issues/2026-12-25-a-method-results-origin-is-read-as-the-callers-own-binder-of-the-same-name.md`.
+this one: `issues/fixed/2026-12-25-a-method-results-origin-is-read-as-the-callers-own-binder-of-the-same-name.md`.
 
 ## Test
 

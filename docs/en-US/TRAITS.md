@@ -64,6 +64,18 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+An `impl` takes, after its receiver:
+
+- a member of the type itself, `name : value`;
+- a trait with the members it gives, `Trait(name : value)`: `Trait()` when all of its members have
+  defaults, and `Conv(i32)(...)` when the trait takes an argument;
+- a negative impl of a marker trait, `!(Send)`;
+- after `generic(...)`, the clauses `where(...)` and `duck(...)`.
+
+Any other argument is error E0640, and so is a member given twice. In particular a member is
+written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
+member the trait does not declare is E0602.
+
 A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
 
 | The trait declares | The member may take |

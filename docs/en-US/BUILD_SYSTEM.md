@@ -172,6 +172,13 @@ An install that `scripts/install.sh` built from the published single-file
 not available on wasm targets either, so importing it there is an error as
 well.
 
+mimalloc is compiled once for each C compiler and set of flags, into
+`<cache>/objects/`, and every program built that way links the same object. The
+object's name is the hash of the compiler and its version, the flags, and the
+preprocessed source, so a change to any of them compiles it again.
+`YO_BUILD_NO_CACHE=1` compiles it with the program instead, and
+[`yo cache clean`](#yo-cache-reference) removes the objects.
+
 A program that links a Yo library (`exe.link(lib)`) is on `System`: the
 library's blocks come from the C library's heap, so a root that declares another
 heap fails the build and names the library (E0966).
@@ -752,7 +759,8 @@ also capped so the concurrent C compilers fit in half of physical memory (the
 cgroup limit on Linux when that is lower); `YO_ASSUME_MEMORY_MB=<n>` sets the
 memory figure the cap uses. Each unit has its own object cache beside the
 object file (`<obj>.inputs-sha256`), so a later compile of an edited program
-recompiles only the units whose C changed:
+recompiles only the units whose C changed, or all of them after a change of the
+flags or of the C compiler:
 
 ```
 chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)
@@ -1315,11 +1323,11 @@ yo cache <action>
 
 Actions:
   path                   Print the global cache directory path
-  clean                  Remove the dependency store (store/, git/, index/); cached Yo versions are kept
-  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references
+  clean                  Remove the dependency store (store/, git/, index/) and the compiled objects (objects/); cached Yo versions are kept
+  gc                     Remove the trees, mirrors and tag lists no recorded project's yo.lock references, and the compiled objects
 ```
 
-`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. Everything it removes is fetched again on the next `yo install` that needs it. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
+`gc` reads the `yo.lock` of every project `yo install` has run in (recorded in `<cache>/projects`; a project whose directory or lock is gone is forgotten) and removes every store tree, mirror and tag list none of them references. Everything it removes is fetched again on the next `yo install` that needs it. It also empties `<cache>/objects/`, which the next build that needs an object fills again. The cache location can be overridden via the `YO_CACHE_DIR` environment variable.
 
 ## Documentation Generation
 

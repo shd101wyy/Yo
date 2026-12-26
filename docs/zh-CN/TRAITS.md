@@ -62,6 +62,15 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+在接收者之后，`impl` 接受：
+
+- 类型自身的成员 `name : value`；
+- trait 及其给出的成员 `Trait(name : value)`：所有成员都有默认实现时写 `Trait()`，trait 带参数时写 `Conv(i32)(...)`；
+- 标记 trait 的否定 impl `!(Send)`；
+- 在 `generic(...)` 之后，子句 `where(...)` 和 `duck(...)`。
+
+其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
+
 写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
 
 | trait 的声明 | 成员可以接收 |
