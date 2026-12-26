@@ -1,0 +1,25 @@
+// expect: E0911
+// The handle lives in a list, and the other task clears the list.
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+attack :: (fn(c : &mut ArrayList(Rc(P)), io : Io) -> Impl(Future(unit)))(
+  io.async({ c : &mut c.* }(_io : Io) => {
+    c.clear();
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  mut(xs) := ArrayList(Rc(P)).new();
+  xs.push(Rc.new(long("first")));
+  h := xs.index(usize(0));
+  r := &h.*.*.s;
+  io.await(attack(&mut xs, io));
+  println(r);
+});
+export(main);

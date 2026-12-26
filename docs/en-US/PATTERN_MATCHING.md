@@ -287,6 +287,6 @@ known value, so it can still be an array length.
 A `mut` place is exclusive while it is live: the arm reads, writes or moves the
 scrutinee only through it (E0911), and `&mut` needs a writable place (a binding
 declared without `mut` is E0917, a temporary is an error). Inside an `io.async` body a place
-lives across an `await`, unless its scrutinee passes through a reference cell
-or a module-level place: another task could reach that place while this one is
-suspended (E0911, the rule for local borrows).
+lives across an `await`, unless its scrutinee is in a `mut` module-level place:
+another task could reach that place while this one is suspended (E0911, the rule
+for local borrows).

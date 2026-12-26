@@ -1,0 +1,31 @@
+// expect: E0911
+// H10 of the review of 2026-12-24 (README.md beside this file): a loan made through a call in a loop is lost at the back edge.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : i32));
+W :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+take :: (fn(generic(T : Type), d : &mut Option(T), x : &S(T), where(T <: Copy)) -> unit)({
+  d.* = .Some(x.v);
+});
+main :: (fn() -> unit)({
+  a := Box.new(i32(1));
+  mut(o) := Option(&i32).Some(&a.*);
+  {
+    b := Box.new(i32(2));
+    mut(e) := Box.new(i32(3));
+    mut(s) := S(&i32)(v : &a.*, w : i32(1));
+    mut(i) := i32(0);
+    while(i < i32(3), {
+      take(&mut o, &s);
+      s = S(&i32)(v : &e.*, w : i32(1));
+      i = (i + i32(1));
+    });
+    e = Box.new(i32(9));
+    match(o, .Some(r) => println(r), .None => ());
+    o = .None;
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

@@ -91,7 +91,7 @@
 { result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
 { AstExpr, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_strip_borrow_marker } :: import("../expr.yo");
-{ raise_flow_violation } :: import("../types/flowability.yo");
+{ raise_signature_violation } :: import("../types/flowability.yo");
 { E_ORIGIN_MISMATCH, E_TRAIT_NOT_IMPLEMENTED } :: import("../diagnostics.yo");
 {
   find_matching_generic_impl,
@@ -3517,23 +3517,22 @@ _function_flow_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &A
 /// constructor, a field write `h.g = f`, a variable write, a function's
 /// result. `what` names the slot (`Argument for parameter "f"`). A closure
 /// LITERAL adopts the slot's signature, so its own type says nothing here; its
-/// body is judged instead (`_closure_result_origin_check`).
+/// body is judged instead (`_closure_result_origin_check`). The rule compares
+/// two signatures, so it is no loan the pass judges (`raise_signature_violation`).
 raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, at : &Token, what : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   match(
     _function_flow_mismatch(slot, given, value, ctx),
-    .Some(fo_msg) => try(
-      raise_flow_violation(
-        with_code(
-          format_error_message_with_help(
-            at,
-            `${what}: ${fo_msg}`,
-            Option(String).Some(String.from("spell the function's result origin within the slot's (e.g. `-> Option(&(T, a))` for a slot whose result names `a`), or widen the slot's"))
-          ),
-          E_ORIGIN_MISMATCH
+    .Some(fo_msg) => {
+      mismatch := with_code(
+        format_error_message_with_help(
+          at,
+          `${what}: ${fo_msg}`,
+          Option(String).Some(String.from("spell the function's result origin within the slot's (e.g. `-> Option(&(T, a))` for a slot whose result names `a`), or widen the slot's"))
         ),
-        ctx
-      )
-    ),
+        E_ORIGIN_MISMATCH
+      );
+      try(raise_signature_violation(&mismatch, ctx));
+    },
     .None => ()
   );
   .Ok(())

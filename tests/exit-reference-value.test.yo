@@ -101,3 +101,30 @@ test("a typed binding of a `match` whose arm ends in such a local", {
   (p : &i32) = match(o, .Some(v) => v, .None => __yo_panic("unreachable"));
   assert(p.* == i32(7));
 });
+/// A static view result under an `ensures`, each exit's value of another form.
+_Named :: struct(word : &(str, static));
+_Pick :: enum(First, Second, Held(word : &(str, static)));
+_literal :: (fn(b : bool, ensures(r.len() == usize(3))) -> (r : &(str, static)))("one");
+_branch :: (fn(p : &_Pick, ensures(r.len() > usize(0))) -> (r : &(str, static)))(match(p.*, .First => "first", .Second => "second", .Held(w) => w.*));
+_returned :: (fn(p : &_Pick, ensures(r.len() > usize(0))) -> (r : &(str, static)))({
+  return(match(p.*, .First => "first", .Second => "second", .Held(_) => "held"));
+});
+_local :: (fn(b : bool, ensures(r.len() == usize(4))) -> (r : &(str, static)))({
+  if(b, return("four"));
+  x := "five";
+  x
+});
+_parameter :: (fn(s : &(str, static), ensures(r.len() == s.len())) -> (r : &(str, static)))({
+  return(s);
+});
+_field :: (fn(n : &_Named, ensures(r.len() > usize(0))) -> (r : &(str, static)))(n.word);
+test("a static view result under an ensures", {
+  assert(_literal(true) == "one", "a literal is the body");
+  assert(_branch(&_Pick.First) == "first", "a literal is an arm");
+  assert(_branch(&_Pick.Held(word : "deep")) == "deep", "a payload is an arm");
+  assert(_returned(&_Pick.Second) == "second", "a returned match");
+  assert(_local(true) == "four", "a literal at a return");
+  assert(_local(false) == "five", "a local at the tail");
+  assert(_parameter("word") == "word", "a parameter");
+  assert(_field(&_Named(word : "held")) == "held", "a field");
+});

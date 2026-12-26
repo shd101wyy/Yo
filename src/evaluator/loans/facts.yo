@@ -13,7 +13,7 @@
 //! Every id is a dense index of one body, so no table is shared by two bodies.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin } :: import("../../yir/body.yo");
+{ Body, Known, LocalId, PlaceId, PlaceList, StmtId, OriginId, OriginKind, PositionOrigin } :: import("../../yir/body.yo");
 { place_text } :: import("../../yir/dump.yo");
 // ---------------------------------------------------------------------------
 // The tables
@@ -24,8 +24,9 @@ VarId :: u32;
 LoanId :: u32;
 /// What a `ref` statement makes. `into` is the new reference's own position,
 /// which holds the loan first (§5.2, H1). `activation` is the `call` that a
-/// two-phase `&mut` operand waits for (§5.3, C2).
-Loan :: struct(stmt : StmtId, is_mut : bool, place : PlaceId, into : VarId, activation : Option(StmtId));
+/// two-phase `&mut` operand waits for (§5.3, C2). `of_reference`: the place has
+/// a reference type.
+Loan :: struct(stmt : StmtId, is_mut : bool, place : PlaceId, into : VarId, activation : Option(StmtId), (of_reference : bool) ?= false);
 derive(Loan, Copy, Clone, Eq(Loan));
 /// Whose an origin variable is. `Static` is the one variable of `static`, in
 /// every body. `Named` is a named origin of the signature; it is also the
@@ -43,8 +44,10 @@ VarOwner :: enum(
 );
 derive(VarOwner, Copy, Clone, Eq(VarOwner));
 /// An origin variable. With `bound`, only loans of these places may flow in
-/// (§5.4, N4).
-OriginVar :: struct(owner : VarOwner, bound : Option(PlaceList));
+/// (§5.4, N4). `to_value`: a reference with this origin points at a value whose
+/// type is no reference, so a loan of a place that holds one (`Loan.of_reference`)
+/// is not of what it points at.
+OriginVar :: struct(owner : VarOwner, bound : Option(PlaceList), (to_value : bool) ?= false);
 derive(OriginVar, Copy, Clone);
 /// `sub ⊆ sup` from statement `stmt` on: a covariant pair.
 Flow :: struct(sub : VarId, sup : VarId, stmt : StmtId);
@@ -59,6 +62,11 @@ derive(Equality, Copy, Clone, Eq(Equality));
 /// `x`: a reference of its own, good for that call alone.
 Lent :: struct(stmt : StmtId, var : VarId);
 derive(Lent, Copy, Clone, Eq(Lent));
+/// The `drop` that is statement `stmt` does not follow the reference that `loan`
+/// was taken through (§5.3): no type on the way to it has a destructor that may
+/// read what the type's origins name.
+Spared :: struct(stmt : StmtId, loan : LoanId);
+derive(Spared, Copy, Clone, Eq(Spared));
 /// Why a body's rows cannot be read: the builder and `positions(T)` disagree.
 /// The body is then not judged, which is an error and never an acceptance.
 FactsError :: enum(
@@ -85,7 +93,13 @@ Facts :: struct(
   flows : ArrayList(Flow),
   equalities : ArrayList(Equality),
   lents : ArrayList(Lent),
-  union_steps : ArrayList(u32)
+  spared : ArrayList(Spared),
+  union_steps : ArrayList(u32),
+  /// By place, what a value read there holds: the variables of the positions
+  /// of the place's type, none when it has no position (C2, §5.3). `.None` for
+  /// a place that no operand names, and for one with a position that no
+  /// variable stands for.
+  carried : ArrayList(Option(ArrayList(VarId)))
 );
 derive(Facts, Clone);
 /// The variable of `static`.
@@ -111,8 +125,14 @@ impl(
       flows : ArrayList(Flow).new(),
       equalities : ArrayList(Equality).new(),
       lents : ArrayList(Lent).new(),
-      union_steps : ArrayList(u32).new()
+      spared : ArrayList(Spared).new(),
+      union_steps : ArrayList(u32).new(),
+      carried : ArrayList(Option(ArrayList(VarId))).new()
     );
+    (mut(p) : usize) = usize(0);
+    while(p < body.places.len(), p = (p + usize(1)), {
+      f.carried.push(.None);
+    });
     f.first_position.push(u32(0));
     static_ := f._new_var(VarOwner.Static, .None);
     (mut(o) : usize) = usize(0);
@@ -288,6 +308,76 @@ known_inside :: (
   });
   false
 });
+/// The fewest rows of `Signature.known` that lead from `sub` to `sup`, one
+/// after the other, of those `allowed` has.
+_rows_between :: (
+  fn(body : &Body, allowed : &ArrayList(bool), sub : OriginId, sup : OriginId, requires(allowed.len() == body.signature.known.len()), ensures(match(&rows, .Some(found) => (found.len() <= allowed.len()), .None => true))) -> (rows : Option(ArrayList(usize)))
+)({
+  // Each origin reached, with the row that reached it and where that row
+  // starts in `reached`.
+  mut(reached) := ArrayList(OriginId).new();
+  mut(by_row) := ArrayList(usize).new();
+  mut(from) := ArrayList(usize).new();
+  reached.push(sub);
+  by_row.push(usize(0));
+  from.push(usize(0));
+  (mut(i) : usize) = usize(0);
+  while(i < reached.len(), i = (i + usize(1)), {
+    if(reached(i) == sup, {
+      mut(rows) := ArrayList(usize).new();
+      (mut(at) : usize) = i;
+      while(at != usize(0), at = from(at), {
+        rows.push(by_row(at));
+      });
+      return(.Some(rows));
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < allowed.len(), k = (k + usize(1)), {
+      row := body.signature.known(k);
+      if(allowed(k) && (row.sub == reached(i)) && !reached.contains(&row.sup), {
+        reached.push(row.sup);
+        by_row.push(k);
+        from.push(i);
+      });
+    });
+  });
+  .None
+});
+/// The body relies on `sub ⊆ sup`. Where only the literal's own flows make
+/// that true (`Known.by_literal`), the rows it takes go into `asked`, unless
+/// what is there already is enough. `asked` is what the literal then has to
+/// make true, and with it every relation the body relied on holds (§5.6).
+ask :: (
+  fn(body : &Body, sub : OriginId, sup : OriginId, asked : &mut ArrayList(Known), ensures(asked.len() >= old(asked.len()))) -> unit
+)({
+  if((sub == sup) || (body.signature.origins(usize(sub)).kind == OriginKind.Static), {
+    return(());
+  });
+  mut(granted) := ArrayList(bool).new();
+  mut(all) := ArrayList(bool).new();
+  (mut(k) : usize) = usize(0);
+  while(k < body.signature.known.len(), k = (k + usize(1)), {
+    row := body.signature.known(k);
+    granted.push(!row.by_literal || asked.contains(&row));
+    all.push(true);
+  });
+  if(_rows_between(body, &granted, sub, sup).is_some(), {
+    return(());
+  });
+  match(
+    _rows_between(body, &all, sub, sup),
+    .Some(rows) => {
+      (mut(i) : usize) = usize(0);
+      while(i < rows.len(), i = (i + usize(1)), {
+        if(!granted(rows(i)), {
+          asked.push(body.signature.known(rows(i)));
+        });
+      });
+    },
+    // The relation is not known, and the body is refused for it.
+    .None => ()
+  );
+});
 /// `v` by its owner: `static`, `'p`, `_2.0` (position 0 of local 2), `s5?1`
 /// (variable 1 of the call at statement 5).
 var_text :: (fn(body : &Body, facts : &Facts, v : VarId, requires(usize(v) < facts.vars.len()), ensures(text.len() >= usize(2))) -> (text : String))(
@@ -346,5 +436,5 @@ facts_text :: (fn(body : &Body, facts : &Facts, ensures(facts.loans.is_empty() |
   });
   text
 });
-export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, Lent, FactsError, Facts, STATIC_VAR);
-export(known_inside, var_text, facts_text);
+export(VarId, LoanId, Loan, VarOwner, OriginVar, Flow, Equality, Lent, Spared, FactsError, Facts, STATIC_VAR);
+export(known_inside, ask, var_text, facts_text);

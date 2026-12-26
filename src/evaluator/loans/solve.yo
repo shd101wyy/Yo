@@ -1,0 +1,2309 @@
+//! The solver of the loan-facts pass (`plans/backlog/LOAN_FACTS_PASS.md` §5).
+//!
+//! It reads one body's tables (`src/yir/body.yo`), the facts `derive.yo`
+//! wrote for it (`facts.yo`) and the liveness of its locals
+//! (`src/yir/liveness.yo`), and nothing else: no expression, no type, no
+//! environment. Its result is every rejection of the body in program order,
+//! each with its code, the token of its statement and the rule that found
+//! it. A rejection changes no table, so the statements after it are judged
+//! as the ones before it.
+//!
+//! The parts, in the order of §5:
+//!
+//! - **Classes** (§5.1). The equalities are closed by union-find, and a class
+//!   is the unit of everything below. Two named origins that an equality
+//!   makes one, without `known` both ways, are E0923 at that equality.
+//! - **V1, V2** (§5.1). A local's liveness is `liveness(…, Origins)`. A class
+//!   is live where a member's local is live, and at every statement when it
+//!   has a named member, but for a per-resume origin of a `coro`.
+//! - **H0 to H4** (§5.2). What each class holds on entry to each statement:
+//!   the loans a `ref` made and the placeholders of the named origins, by a
+//!   forward dataflow (`Held`, `_transfer`).
+//! - **The lazy first pass** (§5.2). Every flow holds at every statement and
+//!   nothing is killed. A body with no rejection there has none, and is not
+//!   solved again.
+//! - **The normal form and the two depths** (§5.3; `_tables`, `_overlaps`).
+//! - **C1, C2** (§5.3), **N1 to N4** (§5.4), **rules 3 and 4, G6, C16** (§5.5).
+//!
+//! Every rule has a switch (`Switches`), for the ablation run of §8.3. A
+//! rule that rejects is then not judged; a rule that only moves what a class
+//! holds (H1 to H4, the depth of an old value's save) is then not applied.
+//!
+//! Where a statement both reads and assigns (§5.2, "Within one step"): the
+//! flows read what the classes hold on entry; H3 empties; H1 and H2 add; H4
+//! is last.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{
+  Body,
+  BodyKind,
+  LocalId,
+  PlaceId,
+  StmtId,
+  OriginId,
+  LocalKind,
+  OriginKind,
+  Step,
+  RegionKind,
+  AccessKind,
+  Access,
+  CheckKind,
+  Reason,
+  stmt_accesses,
+  LocalRole,
+  local_role,
+  Known
+}
+:: import("../../yir/body.yo");
+{ Bits, Graph } :: import("../../yir/graph.yo");
+{ LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
+{ VarId, LoanId, Loan, Facts, Spared, STATIC_VAR, known_inside, ask } :: import("./facts.yo");
+// ---------------------------------------------------------------------------
+// Rules, switches, entries
+// ---------------------------------------------------------------------------
+/// The rules of §5 that have a switch, in §5's order. `Classes` is the rule
+/// that two named origins of one class are known to be inside each other.
+/// `OldSave` is the depth of the save of an assignment's old value (§5.3).
+/// `Lazy` is the lazy first pass. Adding one: add its arm to `rule_index` and
+/// `rule_name`, its entry to `all_rules`, and raise `RULE_COUNT`.
+Rule :: enum(Classes, H1, H2, H3, H4, OldSave, C1, C2, N1, N2, N3, N4, Rule3, Rule4, G6, C16, Lazy, N5);
+derive(Rule, Copy, Clone, Eq(Rule));
+RULE_COUNT :: usize(18);
+/// A rule's place in §5's order. `N5` came last and keeps the others' places.
+rule_index :: (fn(rule : Rule, ensures(i < usize(18))) -> (i : usize))(
+  match(
+    rule,
+    .Classes => usize(0),
+    .H1 => usize(1),
+    .H2 => usize(2),
+    .H3 => usize(3),
+    .H4 => usize(4),
+    .OldSave => usize(5),
+    .C1 => usize(6),
+    .C2 => usize(7),
+    .N1 => usize(8),
+    .N2 => usize(9),
+    .N3 => usize(10),
+    .N4 => usize(11),
+    .Rule3 => usize(12),
+    .Rule4 => usize(13),
+    .G6 => usize(14),
+    .C16 => usize(15),
+    .Lazy => usize(16),
+    .N5 => usize(17)
+  )
+);
+/// A rule as a `[loan-facts]` line and the ablation run spell it.
+rule_name :: (fn(rule : Rule, ensures(name.len() > usize(0))) -> (name : &(str, static)))({
+  // `return`: issues/fixed/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md
+  return(
+    match(
+      rule,
+      .Classes => "classes",
+      .H1 => "H1",
+      .H2 => "H2",
+      .H3 => "H3",
+      .H4 => "H4",
+      .OldSave => "old-save",
+      .C1 => "C1",
+      .C2 => "C2",
+      .N1 => "N1",
+      .N2 => "N2",
+      .N3 => "N3",
+      .N4 => "N4",
+      .Rule3 => "rule-3",
+      .Rule4 => "rule-4",
+      .G6 => "G6",
+      .C16 => "C16",
+      .Lazy => "lazy",
+      .N5 => "N5"
+    )
+  );
+});
+/// Every rule, in the order of `rule_index`.
+all_rules :: (fn(ensures(rules.len() == RULE_COUNT)) -> (rules : ArrayList(Rule)))({
+  mut(rules) := ArrayList(Rule).with_capacity(RULE_COUNT);
+  rules.push(Rule.Classes);
+  rules.push(Rule.H1);
+  rules.push(Rule.H2);
+  rules.push(Rule.H3);
+  rules.push(Rule.H4);
+  rules.push(Rule.OldSave);
+  rules.push(Rule.C1);
+  rules.push(Rule.C2);
+  rules.push(Rule.N1);
+  rules.push(Rule.N2);
+  rules.push(Rule.N3);
+  rules.push(Rule.N4);
+  rules.push(Rule.Rule3);
+  rules.push(Rule.Rule4);
+  rules.push(Rule.G6);
+  rules.push(Rule.C16);
+  rules.push(Rule.Lazy);
+  rules.push(Rule.N5);
+  rules
+});
+/// Which rules are switched off: bit `rule_index(r)` of `off`.
+Switches :: struct(off : u32);
+derive(Switches, Copy, Clone, Eq(Switches));
+impl(
+  Switches,
+  /// Every rule on.
+  all : (fn(ensures(s.off == u32(0))) -> (s : Self))(Self(off : u32(0))),
+  /// These switches with `rule` off.
+  without : (fn(self : Self, rule : Rule, ensures(s.off >= self.off)) -> (s : Self))(Self(off : (self.off | (u32(1) << u32(rule_index(rule)))))),
+  /// `rule` is on.
+  has : (fn(self : Self, rule : Rule, ensures(on || (self.off != u32(0)))) -> (on : bool))((self.off & (u32(1) << u32(rule_index(rule)))) == u32(0))
+);
+/// The codes the pass owns (§6.6).
+Code :: enum(E0910, E0911, E0912, E0923, E0942);
+derive(Code, Copy, Clone, Eq(Code));
+code_text :: (fn(code : Code, ensures(text.starts_with("E09"))) -> (text : &(str, static)))({
+  // `return`: issues/fixed/2026-12-22-a-string-literal-body-under-an-ensures-has-type-str.md
+  return(match(code, .E0910 => "E0910", .E0911 => "E0911", .E0912 => "E0912", .E0923 => "E0923", .E0942 => "E0942"));
+});
+_code_index :: (fn(code : Code, ensures(i < usize(5))) -> (i : usize))(
+  match(code, .E0910 => usize(0), .E0911 => usize(1), .E0912 => usize(2), .E0923 => usize(3), .E0942 => usize(4))
+);
+_code_at :: (fn(i : usize, ensures((i != usize(0)) || (code == Code.E0910))) -> (code : Code))(
+  cond(
+    (i == usize(0)) => Code.E0910,
+    (i == usize(1)) => Code.E0911,
+    (i == usize(2)) => Code.E0912,
+    (i == usize(3)) => Code.E0923,
+    true => Code.E0942
+  )
+);
+/// One rejection: its code, the token of the statement it is at, the rule
+/// that found it and that statement. One entry stands for a code on a line:
+/// when two rules reject with one code on one line, `rule` is the first of
+/// them in §5's order and `stmt` the first statement. `follow_on`: an entry
+/// of N1 to N4 that exists only because an earlier put, which one of those
+/// rules refused, entered its class all the same; the solve in which such a
+/// put stays out does not have it (`solve`). `ends`: the entry is a C1 at
+/// the statement that made a loan, and this is the statement at which the
+/// storage the loan is of ends while the loan is live: a `storage_dead`, or
+/// a `drop` that stands where a scope ends. The program wrote nothing
+/// there, so the entry is where the loan was made, and the second line of
+/// its message names this place (§5.3).
+Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool, ends : Option(StmtId));
+derive(Entry, Clone);
+/// What the solver says of a body: its rejections in program order, none
+/// when the body is accepted. `solved_twice`: the lazy pass rejected the
+/// body and the flow-sensitive pass then judged it. `asked`: in a literal's
+/// body, the rows of `Signature.known` between its captures that the body
+/// relies on and that nothing but the literal makes true (`ask`).
+Verdict :: struct(entries : ArrayList(Entry), solved_twice : bool, asked : ArrayList(Known));
+derive(Verdict, Clone);
+// A rejection while the passes run: `stmt << 16 | rule << 8 | code`, so that
+// sorting the keys is program order, then §5's order.
+_note :: (fn(raws : &mut ArrayList(u64), stmt : StmtId, rule : Rule, code : Code, ensures(!raws.is_empty())) -> unit)({
+  key := ((u64(stmt) << u64(16)) | (u64(rule_index(rule)) << u64(8)) | u64(_code_index(code)));
+  again := (!raws.is_empty() && (raws(raws.len() - usize(1)) == key));
+  if(!again, {
+    raws.push(key);
+  });
+});
+// Where the storage ends for the rejection `key`, which is noted at the
+// statement that made the loan.
+_End :: struct(key : u64, at : StmtId);
+derive(_End, Copy, Clone);
+// A C1 where a scope ends, of the loan `loan_stmt` made: it is noted there,
+// and `s`, where the storage ends, is kept for it.
+_note_end :: (fn(raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), loan_stmt : StmtId, s : StmtId, code : Code, ensures(!raws.is_empty() && !ends.is_empty())) -> unit)({
+  _note(raws, loan_stmt, Rule.C1, code);
+  ends.push(_End(key : ((u64(loan_stmt) << u64(16)) | (u64(rule_index(Rule.C1)) << u64(8)) | u64(_code_index(code))), at : s));
+});
+// The first statement `ends` has for the rejection `key`.
+_end_of :: (fn(ends : &ArrayList(_End), key : u64, ensures(at.is_none() || !ends.is_empty())) -> (at : Option(StmtId)))({
+  (mut(at) : Option(StmtId)) = .None;
+  (mut(i) : usize) = usize(0);
+  while(i < ends.len(), i = (i + usize(1)), {
+    if(ends(i).key == key, {
+      at = match(at, .Some(first) => .Some(if(ends(i).at < first, ends(i).at, first)), .None => .Some(ends(i).at));
+    });
+  });
+  at
+});
+_same_line :: (fn(a : &Token, b : &Token, ensures(!same || (a.*.*.row == b.*.*.row))) -> (same : bool))(
+  (a.*.*.row == b.*.*.row) && (a.*.*.module_path.* == b.*.*.module_path.*)
+);
+/// The entries of the rejections `raws`: in program order, one for a code
+/// on a line. `ends`: where the storage ends, for the rejections noted
+/// where their loan was made.
+_entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ends : &ArrayList(_End), ensures(entries.len() <= raws.len())) -> (entries : ArrayList(Entry)))({
+  raws.sort();
+  rules := all_rules();
+  mut(entries) := ArrayList(Entry).new();
+  (mut(i) : usize) = usize(0);
+  while(i < raws.len(), i = (i + usize(1)), {
+    key := raws(i);
+    stmt := u32(key >> u64(16));
+    rule := rules(usize((key >> u64(8)) & u64(255)));
+    code := _code_at(usize(key & u64(255)));
+    token := Rc.clone(body.provenance(usize(stmt)).token);
+    (mut(found) : bool) = false;
+    (mut(e) : usize) = usize(0);
+    while(!found && (e < entries.len()), e = (e + usize(1)), {
+      if((entries(e).code == code) && _same_line(&entries(e).token, &token), {
+        found = true;
+        if(rule_index(rule) < rule_index(entries(e).rule), {
+          entries(e).rule = rule;
+        });
+      });
+    });
+    if(!found, {
+      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false, ends : _end_of(ends, key)));
+    });
+  });
+  entries
+});
+// ---------------------------------------------------------------------------
+// What the classes hold
+// ---------------------------------------------------------------------------
+// An atom is what a class can hold: a loan (its id), the placeholder of a
+// named origin (the number of loans plus the origin's id), or the
+// placeholder of `static` (the number after those).
+/// What the classes hold at one point of the body (§5.2): the pairs
+/// `class << 32 | atom`, ascending.
+Held :: struct(pairs : ArrayList(u64));
+derive(Held, Clone);
+_ATOM_MASK :: u64(4294967295);
+_pair :: (fn(class : u32, atom : u32, ensures((p >> u64(32)) == u64(class))) -> (p : u64))((u64(class) << u64(32)) | u64(atom));
+impl(
+  Held,
+  new : (fn(ensures(h.pairs.is_empty())) -> (h : Self))(Self(pairs : ArrayList(u64).new())),
+  /// The index of the first pair that is not below `key`.
+  lower : (fn(self : &Self, key : u64, ensures(i <= self.pairs.len())) -> (i : usize))({
+    (mut(lo) : usize) = usize(0);
+    (mut(hi) : usize) = self.pairs.len();
+    while(lo < hi, {
+      mid := (lo + ((hi - lo) / usize(2)));
+      if(self.pairs(mid) < key, {
+        lo = (mid + usize(1));
+      }, {
+        hi = mid;
+      });
+    });
+    lo
+  }),
+  /// Class `class` holds `atom`.
+  has : (fn(self : &Self, class : u32, atom : u32, ensures(!held || !self.pairs.is_empty())) -> (held : bool))({
+    key := _pair(class, atom);
+    i := self.lower(key);
+    (i < self.pairs.len()) && (self.pairs(i) == key)
+  }),
+  /// Give `atom` to `class`. For a small set: the insertion is linear.
+  add : (fn(self : &mut Self, class : u32, atom : u32, ensures(self.pairs.len() >= old(self.pairs.len()))) -> (added : bool))({
+    key := _pair(class, atom);
+    i := self.lower(key);
+    if((i < self.pairs.len()) && (self.pairs(i) == key), {
+      return(false);
+    });
+    self.pairs.insert(i, key);
+    true
+  }),
+  /// Add what `other` holds. True when something was new.
+  union_with : (fn(self : &mut Self, other : &Self, ensures(self.pairs.len() >= old(self.pairs.len()))) -> (changed : bool))({
+    // Most unions add nothing: look before building the merged list.
+    (mut(missing) : bool) = false;
+    (mut(k) : usize) = usize(0);
+    while(!missing && (k < other.pairs.len()), k = (k + usize(1)), {
+      key := other.pairs(k);
+      i := self.lower(key);
+      missing = ((i >= self.pairs.len()) || (self.pairs(i) != key));
+    });
+    if(!missing, {
+      return(false);
+    });
+    mut(merged) := ArrayList(u64).with_capacity(self.pairs.len() + other.pairs.len() + usize(1));
+    (mut(a) : usize) = usize(0);
+    (mut(b) : usize) = usize(0);
+    while((a < self.pairs.len()) || (b < other.pairs.len()), {
+      cond(
+        (a >= self.pairs.len()) => {
+          merged.push(other.pairs(b));
+          b = (b + usize(1));
+        },
+        (b >= other.pairs.len()) => {
+          merged.push(self.pairs(a));
+          a = (a + usize(1));
+        },
+        (self.pairs(a) < other.pairs(b)) => {
+          merged.push(self.pairs(a));
+          a = (a + usize(1));
+        },
+        (self.pairs(a) > other.pairs(b)) => {
+          merged.push(other.pairs(b));
+          b = (b + usize(1));
+        },
+        true => {
+          merged.push(self.pairs(a));
+          a = (a + usize(1));
+          b = (b + usize(1));
+        }
+      );
+    });
+    self.pairs = merged;
+    true
+  }),
+  /// Empty `class` (H3).
+  drop_class : (fn(self : &mut Self, class : u32, ensures(self.pairs.len() <= old(self.pairs.len()))) -> unit)({
+    lo := self.lower(_pair(class, u32(0)));
+    hi := self.lower((u64(class) + u64(1)) << u64(32));
+    if(lo < hi, {
+      mut(kept) := ArrayList(u64).with_capacity(self.pairs.len());
+      (mut(i) : usize) = usize(0);
+      while(i < self.pairs.len(), i = (i + usize(1)), {
+        if((i < lo) || (i >= hi), {
+          kept.push(self.pairs(i));
+        });
+      });
+      self.pairs = kept;
+    });
+  }),
+  /// Take the loans `gone` out of every class (H4).
+  drop_loans : (fn(self : &mut Self, gone : &Bits, ensures(self.pairs.len() <= old(self.pairs.len()))) -> unit)({
+    mut(kept) := ArrayList(u64).with_capacity(self.pairs.len() + usize(1));
+    (mut(i) : usize) = usize(0);
+    while(i < self.pairs.len(), i = (i + usize(1)), {
+      atom := usize(self.pairs(i) & _ATOM_MASK);
+      if(!((atom < gone.size) && gone.get(atom)), {
+        kept.push(self.pairs(i));
+      });
+    });
+    self.pairs = kept;
+  })
+);
+// ---------------------------------------------------------------------------
+// The tables the rules read
+// ---------------------------------------------------------------------------
+_NONE :: u32(4294967295);
+/// A body's facts as the rules read them: the classes, and what is asked
+/// of a place, a loan and a statement over and over.
+///
+/// `class_of` has each variable's class. Per class: `named`, its named
+/// origins other than `static`; `has_static`; `always`, live at every
+/// statement (V2); `kept`, with a named member, so never emptied (H3) and
+/// judged by N1 to N3; `members`, the locals with a position in it;
+/// `bounds`, its variables that have a bound (N4).
+///
+/// Per place: `nf`, the length of its normal form (§5.3: the path up to and
+/// with its first `index` step, and without its first `deref-own` or
+/// `deref-raw` step and what follows); `raw`, its path goes through a raw
+/// pointer; `refs_past_cut`, it goes through a reference past the normal form. Per step of `Body.steps`: `union_step`, it is a field of a
+/// union.
+///
+/// Per loan, of its whole path: `through_ref`, it crosses a `deref-ref`;
+/// `shared_first`, the first one it crosses is a `&`. `deref_loans` has the
+/// locals that some `through_ref` loan is rooted at (H4), and `global_loans`
+/// says that some loan is rooted at a `global-mut` local (rule 3).
+///
+/// Per statement: `loan_at`, the loan its `ref` makes; `flow_first`, where
+/// its flows start in `Facts.flows`; `act_first` and `act`, the loans it
+/// activates (C2); `in_loop`.
+///
+/// `by_literal`: a row of `Signature.known` is the literal's to make true.
+_Tables :: struct(
+  switches : Switches,
+  loan_count : u32,
+  static_atom : u32,
+  class_of : ArrayList(u32),
+  class_count : usize,
+  named : ArrayList(ArrayList(OriginId)),
+  has_static : Bits,
+  always : Bits,
+  kept : Bits,
+  always_list : ArrayList(u32),
+  members : ArrayList(ArrayList(LocalId)),
+  bounds : ArrayList(ArrayList(VarId)),
+  nf : ArrayList(u32),
+  raw : Bits,
+  refs_past_cut : Bits,
+  union_step : Bits,
+  through_ref : Bits,
+  shared_first : Bits,
+  deref_loans : Bits,
+  global_loans : bool,
+  loan_at : ArrayList(u32),
+  flow_first : ArrayList(u32),
+  act_first : ArrayList(u32),
+  act : ArrayList(LoanId),
+  in_loop : Bits,
+  by_literal : bool
+);
+/// Why the facts cannot be the facts of this body: a count that differs, an
+/// id out of range, a table out of order. `.None` when they fit. Every
+/// index the rules make is then in range.
+_misfit :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, ensures(match(&why, .Some(text) => (text.len() > usize(0)), .None => true))) -> (why : Option(String))
+)({
+  n := body.stmts.len();
+  vars := facts.vars.len();
+  if(graph.succ_first.len() != (n + usize(1)), {
+    return(.Some(`the graph is of ${graph.succ_first.len()} statements and the body has ${n}`));
+  });
+  if(body.provenance.len() != n, {
+    return(.Some(`the body has ${n} statements and ${body.provenance.len()} provenances`));
+  });
+  if(vars == usize(0), {
+    return(.Some(String.from("the facts have no variable for static")));
+  });
+  if(facts.first_position.len() != (body.locals.len() + usize(1)), {
+    return(.Some(`the facts have the positions of ${facts.first_position.len()} locals less one and the body has ${body.locals.len()}`));
+  });
+  if(facts.named.len() != body.signature.origins.len(), {
+    return(.Some(`the facts have ${facts.named.len()} named origins and the signature ${body.signature.origins.len()}`));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < facts.named.len(), i = (i + usize(1)), {
+    if(usize(facts.named(i)) >= vars, {
+      return(.Some(`named origin ${i} is variable ${facts.named(i)} of ${vars}`));
+    });
+  });
+  i = usize(0);
+  while(i < body.locals.len(), i = (i + usize(1)), {
+    if((facts.first_position(i) > facts.first_position(i + usize(1))) || (usize(facts.first_position(i + usize(1))) > facts.position_vars.len()), {
+      return(.Some(`the positions of local ${i} are not a range of the position table`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.position_vars.len(), i = (i + usize(1)), {
+    if(usize(facts.position_vars(i)) >= vars, {
+      return(.Some(`position ${i} is variable ${facts.position_vars(i)} of ${vars}`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.loans.len(), i = (i + usize(1)), {
+    loan := facts.loans(i);
+    if((usize(loan.stmt) >= n) || (usize(loan.place) >= body.places.len()) || (usize(loan.into) >= vars), {
+      return(.Some(`loan ${i} names a statement, a place or a variable the body does not have`));
+    });
+    if((i > usize(0)) && (facts.loans(i - usize(1)).stmt >= loan.stmt), {
+      return(.Some(`loan ${i} is not after loan ${i - usize(1)}`));
+    });
+    late := match(loan.activation, .Some(at) => ((usize(at) >= n) || (at <= loan.stmt)), .None => false);
+    if(late, {
+      return(.Some(`loan ${i} is activated at a statement that is not after its own`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.flows.len(), i = (i + usize(1)), {
+    flow := facts.flows(i);
+    if((usize(flow.stmt) >= n) || (usize(flow.sub) >= vars) || (usize(flow.sup) >= vars), {
+      return(.Some(`flow ${i} names a statement or a variable the body does not have`));
+    });
+    if((i > usize(0)) && (facts.flows(i - usize(1)).stmt > flow.stmt), {
+      return(.Some(`flow ${i} is before flow ${i - usize(1)}`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.equalities.len(), i = (i + usize(1)), {
+    equality := facts.equalities(i);
+    if((usize(equality.stmt) >= n) || (usize(equality.a) >= vars) || (usize(equality.b) >= vars), {
+      return(.Some(`equality ${i} names a statement or a variable the body does not have`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.lents.len(), i = (i + usize(1)), {
+    row := facts.lents(i);
+    if((usize(row.stmt) >= n) || (usize(row.var) >= vars), {
+      return(.Some(`lent place ${i} names a statement or a variable the body does not have`));
+    });
+    own := match(facts.vars(usize(row.var)).owner, .Static => false, .Named(_) => false, .Position(_, _) => false, .Made(stmt, _) => (stmt == row.stmt));
+    if(!own, {
+      return(.Some(`lent place ${i} is in a variable that its statement did not make`));
+    });
+  });
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    if(usize(facts.union_steps(i)) >= body.steps.len(), {
+      return(.Some(`union step ${i} is step ${facts.union_steps(i)} of ${body.steps.len()}`));
+    });
+  });
+  i = usize(0);
+  while(i < vars, i = (i + usize(1)), {
+    outside := match(facts.vars(i).bound, .Some(places) => (usize(places.first + places.count) > body.place_lists.len()), .None => false);
+    if(outside, {
+      return(.Some(`the bound of variable ${i} is not a range of the place lists`));
+    });
+  });
+  .None
+});
+/// The root of `v`'s class, with the path to it shortened.
+_find :: (fn(parent : &mut ArrayList(u32), v : u32, requires(usize(v) < parent.len()), ensures(usize(root) < parent.len())) -> (root : u32))({
+  (mut(root) : u32) = v;
+  while(parent(usize(root)) != root, {
+    root = parent(usize(root));
+  });
+  (mut(cur) : u32) = v;
+  while(cur != root, {
+    next := parent(usize(cur));
+    parent(usize(cur)) = root;
+    cur = next;
+  });
+  root
+});
+/// Two classes may become one: each named origin of one is known to be
+/// inside each of the other and the other way round, and none is made equal
+/// to `static`, which nothing is known to be inside.
+_may_be_one :: (
+  fn(body : &Body, a : &ArrayList(OriginId), a_static : bool, b : &ArrayList(OriginId), b_static : bool, ensures(may || !(a.is_empty() && b.is_empty()))) -> (may : bool)
+)({
+  if((a_static && !b.is_empty()) || (b_static && !a.is_empty()), {
+    return(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < b.len(), k = (k + usize(1)), {
+      if(!(known_inside(body, a(i), b(k)) && known_inside(body, b(k), a(i))), {
+        return(false);
+      });
+    });
+  });
+  true
+});
+_is_index :: (fn(step : Step, ensures(!yes || (step != Step.DerefRaw))) -> (yes : bool))(
+  match(step, .Field(_) => false, .Payload(_, _) => false, .Index(_) => true, .DerefRef(_) => false, .DerefOwn(_) => false, .DerefRaw => false)
+);
+/// Two steps are one step of a path. An `index` step is the same whatever
+/// local holds the index: the elements of one container overlap.
+_same_step :: (fn(a : Step, b : Step, ensures(same || (a != b))) -> (same : bool))(
+  match(
+    a,
+    .Field(_) => (a == b),
+    .Payload(_, _) => (a == b),
+    .Index(_) => _is_index(b),
+    .DerefRef(_) => (a == b),
+    .DerefOwn(_) => (a == b),
+    .DerefRaw => (a == b)
+  )
+);
+/// The tables of `body` and `facts` (`_Tables`). The classes are formed
+/// here, and each equality that makes two named origins one without `known`
+/// both ways is noted (E0923, `Classes`).
+_tables :: (
+  fn(body : &Body, facts : &Facts, switches : Switches, raws : &mut ArrayList(u64), ensures((t.class_of.len() == facts.vars.len()) && (t.nf.len() == body.places.len()))) -> (t : _Tables)
+)({
+  vars := facts.vars.len();
+  n := body.stmts.len();
+  loan_count := facts.loans.len();
+  // The classes, with the named origins of each while they form.
+  mut(parent) := ArrayList(u32).with_capacity(vars + usize(1));
+  mut(root_named) := ArrayList(ArrayList(OriginId)).with_capacity(vars + usize(1));
+  mut(root_static) := Bits.new(vars);
+  (mut(i) : usize) = usize(0);
+  while(i < vars, i = (i + usize(1)), {
+    parent.push(u32(i));
+    root_named.push(ArrayList(OriginId).new());
+  });
+  root_static.set(usize(STATIC_VAR));
+  i = usize(0);
+  while(i < facts.named.len(), i = (i + usize(1)), {
+    v := facts.named(i);
+    if(v != STATIC_VAR, {
+      root_named.index_mut(usize(v)).push(u32(i));
+    });
+  });
+  i = usize(0);
+  while(i < facts.equalities.len(), i = (i + usize(1)), {
+    equality := facts.equalities(i);
+    ra := _find(&mut parent, equality.a);
+    rb := _find(&mut parent, equality.b);
+    if(ra != rb, {
+      a_static := root_static.get(usize(ra));
+      b_static := root_static.get(usize(rb));
+      if(switches.has(Rule.Classes) && !_may_be_one(body, root_named.index(usize(ra)), a_static, root_named.index(usize(rb)), b_static), {
+        _note(raws, equality.stmt, Rule.Classes, Code.E0923);
+      });
+      parent(usize(rb)) = ra;
+      joined := root_named.index(usize(rb)).clone();
+      (mut(k) : usize) = usize(0);
+      while(k < joined.len(), k = (k + usize(1)), {
+        root_named.index_mut(usize(ra)).push(joined(k));
+      });
+      if(b_static, {
+        root_static.set(usize(ra));
+      });
+    });
+  });
+  mut(root_class) := ArrayList(u32).with_capacity(vars + usize(1));
+  i = usize(0);
+  while(i < vars, i = (i + usize(1)), {
+    root_class.push(_NONE);
+  });
+  mut(class_of) := ArrayList(u32).with_capacity(vars + usize(1));
+  (mut(class_count) : usize) = usize(0);
+  i = usize(0);
+  while(i < vars, i = (i + usize(1)), {
+    root := usize(_find(&mut parent, u32(i)));
+    if(root_class(root) == _NONE, {
+      root_class(root) = u32(class_count);
+      class_count = (class_count + usize(1));
+    });
+    class_of.push(root_class(root));
+  });
+  mut(named) := ArrayList(ArrayList(OriginId)).with_capacity(class_count + usize(1));
+  mut(members) := ArrayList(ArrayList(LocalId)).with_capacity(class_count + usize(1));
+  mut(bounds) := ArrayList(ArrayList(VarId)).with_capacity(class_count + usize(1));
+  i = usize(0);
+  while(i < class_count, i = (i + usize(1)), {
+    named.push(ArrayList(OriginId).new());
+    members.push(ArrayList(LocalId).new());
+    bounds.push(ArrayList(VarId).new());
+  });
+  mut(has_static) := Bits.new(class_count);
+  mut(always) := Bits.new(class_count);
+  mut(kept) := Bits.new(class_count);
+  mut(always_list) := ArrayList(u32).new();
+  i = usize(0);
+  while(i < vars, i = (i + usize(1)), {
+    class := usize(class_of(i));
+    if(usize(parent(i)) == i, {
+      (mut(lives) : bool) = root_static.get(i);
+      if(lives, {
+        has_static.set(class);
+        kept.set(class);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < root_named.index(i).len(), k = (k + usize(1)), {
+        origin := root_named.index(i)(k);
+        named.index_mut(class).push(origin);
+        kept.set(class);
+        // V2: a per-resume origin of a `coro` does not make its class live.
+        lives = (lives || (body.signature.origins(usize(origin)).kind != OriginKind.PerResume));
+      });
+      if(lives, {
+        always.set(class);
+        always_list.push(u32(class));
+      });
+    });
+    if(facts.vars(i).bound.is_some(), {
+      bounds.index_mut(class).push(u32(i));
+    });
+  });
+  i = usize(0);
+  while(i < body.locals.len(), i = (i + usize(1)), {
+    (mut(p) : usize) = usize(facts.first_position(i));
+    while(p < usize(facts.first_position(i + usize(1))), p = (p + usize(1)), {
+      class := usize(class_of(usize(facts.position_vars(p))));
+      if(!members.index(class).contains(&u32(i)), {
+        members.index_mut(class).push(u32(i));
+      });
+    });
+  });
+  // The places.
+  mut(nf) := ArrayList(u32).with_capacity(body.places.len() + usize(1));
+  mut(raw) := Bits.new(body.places.len());
+  mut(refs_past_cut) := Bits.new(body.places.len());
+  i = usize(0);
+  while(i < body.places.len(), i = (i + usize(1)), {
+    place := body.places(i);
+    (mut(cut) : u32) = place.step_count;
+    (mut(k) : u32) = u32(0);
+    while(k < place.step_count, k = (k + u32(1)), {
+      uncut := (cut == place.step_count);
+      match(
+        body.steps(usize(place.first_step + k)),
+        .Field(_) => (),
+        .Payload(_, _) => (),
+        .Index(_) => if(uncut, {
+          cut = (k + u32(1));
+        }),
+        .DerefRef(_) => if(!uncut, {
+          refs_past_cut.set(i);
+        }),
+        .DerefOwn(_) => if(uncut, {
+          cut = k;
+        }),
+        .DerefRaw => {
+          raw.set(i);
+          if(uncut, {
+            cut = k;
+          });
+        }
+      );
+    });
+    nf.push(cut);
+  });
+  mut(union_step) := Bits.new(body.steps.len());
+  i = usize(0);
+  while(i < facts.union_steps.len(), i = (i + usize(1)), {
+    union_step.set(usize(facts.union_steps(i)));
+  });
+  // The loans.
+  mut(through_ref) := Bits.new(loan_count);
+  mut(shared_first) := Bits.new(loan_count);
+  mut(deref_loans) := Bits.new(body.locals.len());
+  (mut(global_loans) : bool) = false;
+  mut(loan_at) := ArrayList(u32).with_capacity(n + usize(1));
+  mut(act_first) := ArrayList(u32).with_capacity(n + usize(2));
+  i = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    loan_at.push(_NONE);
+    act_first.push(u32(0));
+  });
+  act_first.push(u32(0));
+  act_first.push(u32(0));
+  i = usize(0);
+  while(i < loan_count, i = (i + usize(1)), {
+    loan := facts.loans(i);
+    place := body.places(usize(loan.place));
+    loan_at(usize(loan.stmt)) = u32(i);
+    match(
+      loan.activation,
+      .Some(at) => {
+        act_first(usize(at) + usize(2)) = (act_first(usize(at) + usize(2)) + u32(1));
+      },
+      .None => ()
+    );
+    global_loans = (global_loans || (body.locals(usize(place.local)).kind == LocalKind.GlobalMut));
+    (mut(k) : u32) = u32(0);
+    while(k < place.step_count, k = (k + u32(1)), {
+      match(
+        body.steps(usize(place.first_step + k)),
+        .Field(_) => (),
+        .Payload(_, _) => (),
+        .Index(_) => (),
+        .DerefRef(is_mut) => {
+          if(!through_ref.get(i) && !is_mut, {
+            shared_first.set(i);
+          });
+          through_ref.set(i);
+          deref_loans.set(usize(place.local));
+        },
+        .DerefOwn(_) => (),
+        .DerefRaw => ()
+      );
+    });
+  });
+  // `act_first(s + 2)` has the number of loans statement `s` activates:
+  // make `act_first(s + 1)` where they start, then fill, which moves each
+  // start to its end, the start of the next.
+  i = usize(2);
+  while(i < act_first.len(), i = (i + usize(1)), {
+    act_first(i) = (act_first(i) + act_first(i - usize(1)));
+  });
+  mut(act) := ArrayList(LoanId).with_capacity(loan_count + usize(1));
+  i = usize(0);
+  while(i < usize(act_first(n + usize(1))), i = (i + usize(1)), {
+    act.push(u32(0));
+  });
+  i = usize(0);
+  while(i < loan_count, i = (i + usize(1)), {
+    match(
+      facts.loans(i).activation,
+      .Some(at) => {
+        slot := act_first(usize(at) + usize(1));
+        act(usize(slot)) = u32(i);
+        act_first(usize(at) + usize(1)) = (slot + u32(1));
+      },
+      .None => ()
+    );
+  });
+  // The statements.
+  mut(flow_first) := ArrayList(u32).with_capacity(n + usize(2));
+  (mut(f) : usize) = usize(0);
+  i = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    flow_first.push(u32(f));
+    while((f < facts.flows.len()) && (usize(facts.flows(f).stmt) == i), {
+      f = (f + usize(1));
+    });
+  });
+  flow_first.push(u32(f));
+  mut(in_loop) := Bits.new(n);
+  i = usize(0);
+  while(i < body.regions.len(), i = (i + usize(1)), {
+    region := body.regions(i);
+    if(region.kind == RegionKind.Loop, {
+      (mut(s) : usize) = usize(region.first);
+      while((s < usize(region.end)) && (s < n), s = (s + usize(1)), {
+        in_loop.set(s);
+      });
+    });
+  });
+  (mut(by_literal) : bool) = false;
+  i = usize(0);
+  while(i < body.signature.known.len(), i = (i + usize(1)), {
+    by_literal = (by_literal || body.signature.known(i).by_literal);
+  });
+  _Tables(
+    switches : switches,
+    loan_count : u32(loan_count),
+    static_atom : u32(loan_count + body.signature.origins.len()),
+    class_of : class_of,
+    class_count : class_count,
+    named : named,
+    has_static : has_static,
+    always : always,
+    kept : kept,
+    always_list : always_list,
+    members : members,
+    bounds : bounds,
+    nf : nf,
+    raw : raw,
+    refs_past_cut : refs_past_cut,
+    union_step : union_step,
+    through_ref : through_ref,
+    shared_first : shared_first,
+    deref_loans : deref_loans,
+    global_loans : global_loans,
+    loan_at : loan_at,
+    flow_first : flow_first,
+    act_first : act_first,
+    act : act,
+    in_loop : in_loop,
+    by_literal : by_literal
+  )
+});
+/// N5 (§5.4): a place that a call lends for the call alone. Each `lent` row
+/// names a variable its statement made, which holds such a place. The place
+/// is gone when the call returns, so the call is refused (E0923) when that
+/// variable reaches, through the flows of its statement and through the
+/// classes, a variable that is not the statement's own: a position of a
+/// local, a named origin, `static` and another statement's variable all
+/// outlive the call. The flows of the one statement are all there are to
+/// follow: no other statement names a variable this one made.
+_judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit)({
+  if(!t.switches.has(Rule.N5), {
+    return(());
+  });
+  (mut(k) : usize) = usize(0);
+  while(k < facts.lents.len(), k = (k + usize(1)), {
+    row := facts.lents(k);
+    mut(reached) := Bits.new(t.class_count);
+    mut(work) := ArrayList(u32).new();
+    start := t.class_of(usize(row.var));
+    reached.set(usize(start));
+    work.push(start);
+    (mut(w) : usize) = usize(0);
+    while(w < work.len(), w = (w + usize(1)), {
+      from := work(w);
+      (mut(f) : usize) = usize(t.flow_first(usize(row.stmt)));
+      while(f < usize(t.flow_first(usize(row.stmt) + usize(1))), f = (f + usize(1)), {
+        flow := facts.flows(f);
+        into := t.class_of(usize(flow.sup));
+        if((t.class_of(usize(flow.sub)) == from) && !reached.get(usize(into)), {
+          reached.set(usize(into));
+          work.push(into);
+        });
+      });
+    });
+    (mut(handed_on) : bool) = false;
+    (mut(v) : usize) = usize(0);
+    while(!handed_on && (v < facts.vars.len()), v = (v + usize(1)), {
+      if(reached.get(usize(t.class_of(v))), {
+        handed_on = match(facts.vars(v).owner, .Static => true, .Named(_) => true, .Position(_, _) => true, .Made(stmt, _) => (stmt != row.stmt));
+      });
+    });
+    if(handed_on, {
+      _note(raws, row.stmt, Rule.N5, Code.E0923);
+    });
+  });
+});
+// ---------------------------------------------------------------------------
+// What is live (V2), and what overlaps (§5.3)
+// ---------------------------------------------------------------------------
+/// The indexes that are set in `bits`, ascending.
+_set_bits :: (fn(bits : &Bits, ensures(on.len() <= bits.size)) -> (on : ArrayList(u32)))({
+  mut(on) := ArrayList(u32).new();
+  (mut(w) : usize) = usize(0);
+  while(w < bits.words.len(), w = (w + usize(1)), {
+    word := bits.words(w);
+    if(word != u64(0), {
+      (mut(b) : usize) = usize(0);
+      while(b < usize(64), b = (b + usize(1)), {
+        i := ((w * usize(64)) + b);
+        if((i < bits.size) && ((word & (u64(1) << u64(b))) != u64(0)), {
+          on.push(u32(i));
+        });
+      });
+    });
+  });
+  on
+});
+/// V2: the classes that are live where the locals `locals` are: those live
+/// at every statement, and those with a position of a live local.
+_live_classes :: (fn(facts : &Facts, t : &_Tables, locals : &Bits, ensures(classes.len() >= t.always_list.len())) -> (classes : ArrayList(u32)))({
+  mut(classes) := t.always_list.clone();
+  mut(seen) := Bits.new(t.class_count);
+  on := _set_bits(locals);
+  (mut(i) : usize) = usize(0);
+  while(i < on.len(), i = (i + usize(1)), {
+    l := usize(on(i));
+    (mut(p) : usize) = usize(facts.first_position(l));
+    while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
+      class := t.class_of(usize(facts.position_vars(p)));
+      if(!t.always.get(usize(class)) && !seen.get(usize(class)), {
+        seen.set(usize(class));
+        classes.push(class);
+      });
+    });
+  });
+  classes
+});
+/// The loans that are live (§5.2): those a class of `classes` holds.
+/// Ascending.
+_live_loans :: (fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), ensures(loans.len() <= usize(t.loan_count))) -> (loans : ArrayList(u32)))({
+  mut(on) := Bits.new(usize(t.loan_count));
+  (mut(c) : usize) = usize(0);
+  while(c < classes.len(), c = (c + usize(1)), {
+    class := classes(c);
+    (mut(i) : usize) = held.lower(_pair(class, u32(0)));
+    (mut(more) : bool) = true;
+    while(more && (i < held.pairs.len()), i = (i + usize(1)), {
+      pair := held.pairs(i);
+      atom := u32(pair & _ATOM_MASK);
+      more = ((u32(pair >> u64(32)) == class) && (atom < t.loan_count));
+      if(more, {
+        on.set(usize(atom));
+      });
+    });
+  });
+  _set_bits(&on)
+});
+/// An access at `access` overlaps a loan of `loan`, both in normal form
+/// (§5.3). When the loan's place is a prefix of the access's: always. When
+/// the access's is a proper prefix of the loan's, with `rest` the loan's
+/// steps after it: a storage access overlaps unless `rest` has a
+/// `deref-ref`, and a deep one unless `rest` has a `deref-ref(&)`. Two
+/// paths that part at two fields of one union overlap as well: the access
+/// is judged as an access of the union, with `rest` the loan's steps after
+/// the union.
+///
+/// The normal form ends at a container or a handle, whose storage is one unit.
+/// What a reference in that storage points at is not part of it, so `rest` has
+/// the loan's steps past its cut too, unless the access goes through a
+/// reference past its own cut: then the two paths may meet there.
+_overlaps :: (
+  fn(
+    body : &Body,
+    t : &_Tables,
+    access : PlaceId,
+    deep : bool,
+    loan : PlaceId,
+    requires((usize(access) < body.places.len()) && (usize(loan) < body.places.len())),
+    ensures(!over || (body.places(usize(access)).local == body.places(usize(loan)).local))
+  ) -> (over : bool)
+)({
+  p := body.places(usize(access));
+  q := body.places(usize(loan));
+  if(p.local != q.local, {
+    return(false);
+  });
+  a := t.nf(usize(access));
+  b := t.nf(usize(loan));
+  end := if(t.refs_past_cut.get(usize(access)), b, q.step_count);
+  common := if(a < b, a, b);
+  // Where `rest` starts: at the end of the access's path, or at the union
+  // the two paths part in.
+  (mut(rest) : u32) = a;
+  (mut(parted) : bool) = false;
+  (mut(i) : u32) = u32(0);
+  while(!parted && (i < common), i = (i + u32(1)), {
+    if(!_same_step(body.steps(usize(p.first_step + i)), body.steps(usize(q.first_step + i))), {
+      if(!(t.union_step.get(usize(p.first_step + i)) && t.union_step.get(usize(q.first_step + i))), {
+        return(false);
+      });
+      rest = i;
+      parted = true;
+    });
+  });
+  i = rest;
+  while(i < end, i = (i + u32(1)), {
+    apart := match(
+      body.steps(usize(q.first_step + i)),
+      .Field(_) => false,
+      .Payload(_, _) => false,
+      .Index(_) => false,
+      .DerefRef(is_mut) => (!deep || !is_mut),
+      .DerefOwn(_) => false,
+      .DerefRaw => false
+    );
+    if(apart, {
+      return(false);
+    });
+  });
+  true
+});
+/// How an access touches its place: `writes`, a `&` loan conflicts with it
+/// (C1); `deep`, its depth (§5.3). An access through a raw pointer reads
+/// the pointer. A two-phase `&mut` operand's `ref` is judged as a `ref(&)`
+/// (C2). The save of an old value that nobody reads is a storage access.
+_Touch :: struct(writes : bool, deep : bool);
+derive(_Touch, Copy, Clone);
+_touch :: (fn(kind : AccessKind, raw : bool, two_phase : bool, shallow_save : bool, ensures(!raw || !touch.writes)) -> (touch : _Touch))(
+  cond(
+    raw => _Touch(writes : false, deep : true),
+    true => match(
+      kind,
+      .Copy => _Touch(writes : false, deep : true),
+      .Move => _Touch(writes : true, deep : !shallow_save),
+      .Read => _Touch(writes : false, deep : true),
+      .Index => _Touch(writes : false, deep : true),
+      .Ref(is_mut) => _Touch(writes : (is_mut && !two_phase), deep : true),
+      .AddrOf => _Touch(writes : false, deep : true),
+      .Assign => _Touch(writes : true, deep : false),
+      .Drop(uses_origins) => _Touch(writes : true, deep : uses_origins),
+      .StorageDead => _Touch(writes : true, deep : false)
+    )
+  )
+);
+_is_ref :: (fn(kind : AccessKind, ensures(!yes || (kind != AccessKind.Assign))) -> (yes : bool))(
+  match(
+    kind,
+    .Copy => false,
+    .Move => false,
+    .Read => false,
+    .Index => false,
+    .Ref(_) => true,
+    .AddrOf => false,
+    .Assign => false,
+    .Drop(_) => false,
+    .StorageDead => false
+  )
+);
+/// The access ends its local's storage: it is the local's `storage_dead`,
+/// or the `drop` of the whole local with nothing but `drop`s and
+/// `storage_dead`s between it and that `storage_dead`. A by-value
+/// parameter has no `storage_dead` (its storage ends with the frame): for
+/// it, nothing but those up to the `return`. The drop and the storage's end
+/// are one event to a reader.
+_ends_storage :: (
+  fn(body : &Body, s : StmtId, access : Access, requires((usize(s) < body.stmts.len()) && (usize(access.place) < body.places.len())), ensures(!ends || (body.places(usize(access.place)).step_count == u32(0)))) -> (ends : bool)
+)({
+  place := body.places(usize(access.place));
+  if(place.step_count != u32(0), {
+    return(false);
+  });
+  dropped := match(
+    access.kind,
+    .Copy => false,
+    .Move => false,
+    .Read => false,
+    .Index => false,
+    .Ref(_) => false,
+    .AddrOf => false,
+    .Assign => false,
+    .Drop(_) => true,
+    .StorageDead => false
+  );
+  if(access.kind == AccessKind.StorageDead, {
+    return(true);
+  });
+  if(!dropped, {
+    return(false);
+  });
+  (mut(next) : usize) = (usize(s) + usize(1));
+  while(next < body.stmts.len(), next = (next + usize(1)), {
+    // 0: another drop or storage end; 1: this local's storage end, or the
+    // return of a parameter's body; 2: anything else.
+    what := match(
+      &body.stmts(next),
+      .Assign(_, _) => usize(2),
+      .Read(_) => usize(2),
+      .Drop(_, _, _) => usize(0),
+      .StorageDead(local) => if(local.* == place.local, usize(1), usize(0)),
+      .Check(_, _, _) => usize(2),
+      .Suspend(_, _, _, _) => usize(2),
+      .Asm(_, _, _, _) => usize(2),
+      .Branch(_, _) => usize(2),
+      .Jump(_) => usize(2),
+      .Return => if(local_role(body, place.local) == LocalRole.Param, usize(1), usize(2)),
+      .Diverge => usize(2)
+    );
+    if(what != usize(0), {
+      return(what == usize(1));
+    });
+  });
+  false
+});
+/// Statement `s` belongs to an `ensures` clause that runs: the first check of a
+/// clause from `s` on is an `ensures`. The clause is judged where the body
+/// exits, before anybody else goes on: what it reads while a `&mut` of the
+/// same place is live (in the result, or in what a parameter leads to) is
+/// what the caller finds there.
+_in_exit_clause :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!inside || match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false))) -> (inside : bool))({
+  if(!match(body.provenance(usize(s)).reason, .Some(why) => (why == Reason.Contract), .None => false), {
+    return(false);
+  });
+  (mut(at) : usize) = usize(s);
+  while(at < body.stmts.len(), at = (at + usize(1)), {
+    match(
+      &body.stmts(at),
+      .Check(kind, _, _) => match(
+        kind.*,
+        .Ensures => return(true),
+        .Requires => return(false),
+        .Invariant => return(false),
+        .Assert => (),
+        .Bounds => (),
+        .Overflow => (),
+        .DivZero => (),
+        .Shift => (),
+        .Narrow => ()
+      ),
+      _ => ()
+    );
+  });
+  false
+});
+/// The access is one a scope's end makes, and not one the program wrote: a
+/// `storage_dead`, or the `drop` of a statement that stands at its block's
+/// end, on an exit or at the end of a `match` arm.
+_at_scope_end :: (fn(body : &Body, s : StmtId, access : Access, requires(usize(s) < body.stmts.len()), ensures(!at_end || ((access.kind != AccessKind.Assign) && (access.kind != AccessKind.Read)))) -> (at_end : bool))(
+  match(
+    access.kind,
+    .Copy => false,
+    .Move => false,
+    .Read => false,
+    .Index => false,
+    .Ref(_) => false,
+    .AddrOf => false,
+    .Assign => false,
+    .Drop(_) => match(
+      &body.stmts(usize(s)),
+      .Assign(_, _) => false,
+      .Read(_) => false,
+      .Drop(_, why, _) => match(why.*, .Scope => true, .Exit => true, .OldValue => false, .ArmEnd => true, .Statement => false, .Consume => false),
+      .StorageDead(_) => false,
+      .Check(_, _, _) => false,
+      .Suspend(_, _, _, _) => false,
+      .Asm(_, _, _, _) => false,
+      .Branch(_, _) => false,
+      .Jump(_) => false,
+      .Return => false,
+      .Diverge => false
+    ),
+    .StorageDead => true
+  )
+);
+/// A two-phase `&mut` loan between its `ref` and its activation: it counts
+/// as a `&` loan there (C2). On entry to its own `ref` statement a loan that
+/// is held was made by an earlier turn of a loop, and is active.
+_reserved :: (fn(loan : Loan, s : StmtId, ensures(!reserved || loan.is_mut)) -> (reserved : bool))(
+  loan.is_mut && match(loan.activation, .Some(at) => ((loan.stmt < s) && (s <= at)), .None => false)
+);
+/// What the rules ask of a statement's form.
+_Shape :: struct(call : bool, aggregate : bool, drop : bool, two_phase : bool, suspends : bool, fills : Option(LocalId));
+derive(_Shape, Copy, Clone);
+/// `call`, `aggregate`: the rvalue it evaluates. `drop`: it is a `drop`
+/// statement. `two_phase`: it is the
+/// `ref` of a two-phase `&mut` operand. `suspends`: it is a `suspend`. `fills`: the
+/// temporary it assigns whole.
+_shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!(shape.call && shape.aggregate))) -> (shape : _Shape))({
+  (mut(shape) : _Shape) = _Shape(call : false, aggregate : false, drop : false, two_phase : false, suspends : false, fills : .None);
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => {
+      match(
+        rv,
+        .Use(_) => (),
+        .Ref(is_mut, _, activation) => {
+          shape.two_phase = (is_mut.* && activation.is_some());
+        },
+        .AddrOf(_) => (),
+        .Aggregate(_, _, _) => {
+          shape.aggregate = true;
+        },
+        .Call(_, _) => {
+          shape.call = true;
+        },
+        .Discriminant(_) => (),
+        .Len(_) => (),
+        .Prim(_, _, _) => (),
+        .Cast(_, _, _) => (),
+        .Opaque(_, _, _) => ()
+      );
+      match(
+        dest,
+        .Some(d) => {
+          place := body.places(usize(d.*));
+          if((place.step_count == u32(0)) && (body.locals(usize(place.local)).kind == LocalKind.Temp), {
+            shape.fills = .Some(place.local);
+          });
+        },
+        .None => ()
+      );
+    },
+    .Read(_) => (),
+    .Drop(_, _, _) => {
+      shape.drop = true;
+    },
+    .StorageDead(_) => (),
+    .Check(_, _, _) => (),
+    .Suspend(_, _, _, _) => {
+      shape.suspends = true;
+    },
+    .Asm(_, _, _, _) => (),
+    .Branch(_, _) => (),
+    .Jump(_) => (),
+    .Return => (),
+    .Diverge => ()
+  );
+  shape
+});
+/// Whose storage a place is rooted at: the body's own (a local, a
+/// parameter, the result, the capture record), a module-level binding's, or
+/// a `mut` module-level binding's.
+_Storage :: enum(Frame, Global, GlobalMut);
+derive(_Storage, Copy, Clone, Eq(_Storage));
+_storage :: (
+  fn(
+    body : &Body,
+    place : PlaceId,
+    requires(usize(place) < body.places.len()),
+    ensures(storage == _Storage.GlobalMut == (body.locals(usize(body.places(usize(place)).local)).kind == LocalKind.GlobalMut))
+  ) -> (storage : _Storage)
+)(
+  match(
+    body.locals(usize(body.places(usize(place)).local)).kind,
+    .Param => _Storage.Frame,
+    .Named => _Storage.Frame,
+    .Temp => _Storage.Frame,
+    .Hidden => _Storage.Frame,
+    .Old => _Storage.Frame,
+    .Captures => _Storage.Frame,
+    .Result => _Storage.Frame,
+    .Global => _Storage.Global,
+    .GlobalMut => _Storage.GlobalMut,
+    .Frame => _Storage.Frame
+  )
+);
+// ---------------------------------------------------------------------------
+// C1 and C2: conflicts
+// ---------------------------------------------------------------------------
+/// The locals a statement's operands are rooted at.
+_operand_locals :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(locals.is_empty() || (body.locals.len() > usize(0)))) -> (locals : ArrayList(LocalId)))({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  mut(locals) := ArrayList(LocalId).new();
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    if((accesses(a).kind == AccessKind.Copy) || (accesses(a).kind == AccessKind.Move), {
+      locals.push(body.places(usize(accesses(a).place)).local);
+    });
+  });
+  locals
+});
+/// The temporary `temp` is lent to an operand of a call: every statement
+/// that reads it is a `ref` that fills a temporary among `operands`, and
+/// there is one. Its assignment, its `drop` and its `storage_dead` are no
+/// reads.
+_lent_to :: (fn(body : &Body, temp : LocalId, operands : &ArrayList(LocalId), ensures(!lent || !operands.is_empty())) -> (lent : bool))({
+  (mut(lent) : bool) = false;
+  mut(accesses) := ArrayList(Access).new();
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    accesses.clear();
+    stmt_accesses(body, u32(s), &mut accesses);
+    (mut(a) : usize) = usize(0);
+    while(a < accesses.len(), a = (a + usize(1)), {
+      if(body.places(usize(accesses(a).place)).local == temp, {
+        reads := match(
+          accesses(a).kind,
+          .Copy => true,
+          .Move => true,
+          .Read => true,
+          .Index => true,
+          .Ref(_) => false,
+          .AddrOf => true,
+          .Assign => false,
+          .Drop(_) => false,
+          .StorageDead => false
+        );
+        if(reads, {
+          return(false);
+        });
+        if(_is_ref(accesses(a).kind), {
+          fills := match(_shape(body, u32(s)).fills, .Some(filled) => operands.contains(&filled), .None => false);
+          if(!fills, {
+            return(false);
+          });
+          lent = true;
+        });
+      });
+    });
+  });
+  lent
+});
+/// The first statement after `s` that has an operand rooted at `temp`.
+_reader_of :: (
+  fn(body : &Body, temp : LocalId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(reader, .Some(r) => ((r > s) && (usize(r) < body.stmts.len())), .None => true))) -> (reader : Option(StmtId))
+)({
+  (mut(next) : usize) = (usize(s) + usize(1));
+  while(next < body.stmts.len(), next = (next + usize(1)), {
+    if(_operand_locals(body, u32(next)).contains(&temp), {
+      return(.Some(u32(next)));
+    });
+  });
+  .None
+});
+/// E0910 or E0911 for a conflict at `s` with the live loan `loan`
+/// (decision 28): E0910 when every class that holds the loan live belongs
+/// to an operand temporary of the `call` or `aggregate` being evaluated.
+/// That is `s` itself, or the statement that reads the temporary `s` fills,
+/// and so on: each is after the one before. A class belongs to an operand
+/// temporary when each of its locals that is live is one, or is a
+/// temporary that only a `ref` filling one reads (a literal lent by `&`).
+_conflict_code :: (
+  fn(
+    body : &Body,
+    t : &_Tables,
+    held : &Held,
+    classes : &ArrayList(u32),
+    locals : &Bits,
+    s : StmtId,
+    loan : LoanId,
+    requires(usize(s) < body.stmts.len()),
+    ensures((code == Code.E0910) || (code == Code.E0911))
+  ) -> (code : Code)
+)({
+  mut(holders) := ArrayList(u32).new();
+  (mut(c) : usize) = usize(0);
+  while(c < classes.len(), c = (c + usize(1)), {
+    if(held.has(classes(c), loan), {
+      // A class that is live at every statement is no operand's alone.
+      if(t.always.get(usize(classes(c))), {
+        return(Code.E0911);
+      });
+      holders.push(classes(c));
+    });
+  });
+  (mut(cur) : StmtId) = s;
+  (mut(going) : bool) = true;
+  while(going, {
+    shape := _shape(body, cur);
+    if(shape.call || shape.aggregate, {
+      operands := _operand_locals(body, cur);
+      (mut(every) : bool) = !holders.is_empty();
+      (mut(h) : usize) = usize(0);
+      while(every && (h < holders.len()), h = (h + usize(1)), {
+        members := t.members.index(usize(holders(h)));
+        (mut(m) : usize) = usize(0);
+        while(every && (m < members.len()), m = (m + usize(1)), {
+          local := members(m);
+          if(locals.get(usize(local)), {
+            every = ((body.locals(usize(local)).kind == LocalKind.Temp) && (operands.contains(&local) || _lent_to(body, local, &operands)));
+          });
+        });
+      });
+      if(every, {
+        return(Code.E0910);
+      });
+    });
+    next := match(shape.fills, .Some(temp) => _reader_of(body, temp, cur), .None => Option(StmtId).None);
+    match(
+      next,
+      .Some(reader) => {
+        cur = reader;
+      },
+      .None => {
+        going = false;
+      }
+    );
+  });
+  Code.E0911
+});
+/// The loan `loan` is of the frame's own storage: rooted at a local of the
+/// body, a by-value capture included, by a path that crosses no `deref-ref`.
+_of_frame :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!frame || (body.locals(usize(body.places(usize(facts.loans(usize(loan)).place)).local)).kind != LocalKind.GlobalMut))) -> (frame : bool)
+)((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && !t.through_ref.get(usize(loan)));
+/// What N2 reports for `loan` in a class whose named member is `origin`, or
+/// `.None` when the loan may be there. A loan of the frame's own storage
+/// leaves the body: E0912 for a result, E0923 for an item, what a `yield`
+/// hands out (G2, C2). A `coro` may not hand out a reborrow whose first
+/// `deref-ref` is a `&mut` either (C2: it names the capture).
+_n2_refuses :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, origin : OriginId, loan : LoanId, requires((usize(loan) < facts.loans.len()) && (usize(origin) < body.signature.origins.len())), ensures(!match(code, .Some(c) => (c == Code.E0911), .None => false))) -> (code : Option(Code))
+)({
+  is_item := (body.signature.origins(usize(origin)).kind == OriginKind.Item);
+  of_frame := _of_frame(body, facts, t, loan);
+  exclusive := ((_storage(body, facts.loans(usize(loan)).place) == _Storage.Frame) && t.through_ref.get(usize(loan)) && !t.shared_first.get(usize(loan)));
+  cond(
+    !t.switches.has(Rule.N2) => .None,
+    is_item => if(of_frame || (exclusive && (body.kind == BodyKind.Coroutine)), Option(Code).Some(Code.E0923), Option(Code).None),
+    of_frame => .Some(Code.E0912),
+    true => .None
+  )
+});
+/// N2 refuses `loan` in class `class`: under one of its named members.
+_n2_refuses_class :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, loan : LoanId, requires((usize(loan) < facts.loans.len()) && (class < t.named.len())), ensures(!refused || !t.named.index(class).is_empty())) -> (refused : bool)
+)({
+  names := t.named.index(class);
+  (mut(k) : usize) = usize(0);
+  while(k < names.len(), k = (k + usize(1)), {
+    if(_n2_refuses(body, facts, t, names(k), loan).is_some(), {
+      return(true);
+    });
+  });
+  false
+});
+/// Every class that holds `loan` live is one N2 or N3 judges, and refused
+/// the loan where it entered (§5.4): the end of the storage the loan is of
+/// is then the same violation, and not a second entry.
+_refused_on_entry :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, held : &Held, classes : &ArrayList(u32), loan : LoanId, requires(usize(loan) < facts.loans.len()), ensures(!refused || !classes.is_empty())) -> (refused : bool)
+)({
+  (mut(refused) : bool) = false;
+  (mut(c) : usize) = usize(0);
+  while(c < classes.len(), c = (c + usize(1)), {
+    class := usize(classes(c));
+    if(held.has(classes(c), loan), {
+      by_n3 := (t.has_static.get(class) && t.switches.has(Rule.N3) && _of_frame(body, facts, t, loan));
+      by_n2 := _n2_refuses_class(body, facts, t, class, loan);
+      if(!(by_n2 || by_n3), {
+        return(false);
+      });
+      refused = true;
+    });
+  });
+  refused
+});
+/// The locals live while statement `s`, a `suspend` or an await that blocks,
+/// waits: after its operands are read and before its destination is stored.
+_live_while_waiting :: (
+  fn(body : &Body, graph : &Graph, live : &Liveness, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(locals.size == live.locals)) -> (locals : Bits)
+)({
+  mut(locals) := live_across(body, graph, live, s);
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, _) => match(
+      dest,
+      .Some(d) => {
+        place := body.places(usize(d.*));
+        if(place.step_count == u32(0), {
+          locals.clear(usize(place.local));
+        });
+      },
+      .None => ()
+    ),
+    _ => ()
+  );
+  locals
+});
+/// Rule 4, G6 and C16 at the `suspend` `s`, on what is live while it waits
+/// (§5.5). `at_yield`: it is a `suspend(yield)`. An await that blocks is a call
+/// of the run time's, so rule 3 judges it.
+_judge_suspend :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    held : &Held,
+    s : StmtId,
+    at_yield : bool,
+    raws : &mut ArrayList(u64),
+    requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
+    ensures(raws.len() >= old(raws.len()))
+  ) -> unit
+)({
+  across := _live_while_waiting(body, graph, live, s);
+  classes := _live_classes(facts, t, &across);
+  loans := _live_loans(t, held, &classes);
+  (mut(k) : usize) = usize(0);
+  while(k < loans.len(), k = (k + usize(1)), {
+    id := usize(loans(k));
+    storage := _storage(body, facts.loans(id).place);
+    cond(
+      !at_yield => if(t.switches.has(Rule.Rule4) && (storage == _Storage.GlobalMut), {
+        _note(raws, s, Rule.Rule4, Code.E0911);
+      }),
+      // Its put into the item is the same violation, reported there (N2).
+      _refused_on_entry(body, facts, t, held, &classes, loans(k)) => (),
+      true => {
+        // The frame may move while the body is suspended, so no loan of
+        // its own storage is held across. A reborrow points outside it; a
+        // `coro` may not hold one whose first `deref-ref` is a `&mut` (C6).
+        of_frame := ((storage == _Storage.Frame) && !t.through_ref.get(id));
+        exclusive := ((storage == _Storage.Frame) && t.through_ref.get(id) && !t.shared_first.get(id));
+        if(t.switches.has(Rule.G6) && ((storage == _Storage.GlobalMut) || of_frame || (exclusive && (body.kind == BodyKind.Coroutine))), {
+          _note(raws, s, Rule.G6, Code.E0942);
+        });
+      }
+    );
+  });
+  if(at_yield && t.switches.has(Rule.C16), {
+    (mut(c) : usize) = usize(0);
+    while(c < classes.len(), c = (c + usize(1)), {
+      class := classes(c);
+      (mut(i) : usize) = held.lower(_pair(class, t.loan_count));
+      (mut(more) : bool) = true;
+      while(more && (i < held.pairs.len()), i = (i + usize(1)), {
+        pair := held.pairs(i);
+        atom := u32(pair & _ATOM_MASK);
+        more = ((u32(pair >> u64(32)) == class) && (atom < t.static_atom));
+        // Refused where it entered (a store into a capture, a global or an
+        // item), it is the same violation.
+        held_across := (more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume));
+        if(held_across && !_refuses(body, facts, t, class, atom), {
+          _note(raws, s, Rule.C16, Code.E0942);
+        });
+      });
+    });
+  });
+});
+/// Whether the local of `access` is still needed once the operands of its
+/// statement are read. An operand's is not: the callee has the value, and what
+/// that value holds is judged by itself (`_add_carried`), unless it is not
+/// known (`Facts.carried`). A whole local that is assigned or whose storage
+/// ends is not read at all. Everything else is needed: a store through a path
+/// is made after the call returns.
+_needed_past_operands :: (fn(body : &Body, facts : &Facts, access : Access, requires(usize(access.place) < body.places.len()), ensures(needed || !_is_ref(access.kind))) -> (needed : bool))({
+  known := ((usize(access.place) < facts.carried.len()) && facts.carried(usize(access.place)).is_some());
+  match(
+    access.kind,
+    .Copy => !known,
+    .Move => !known,
+    .Read => true,
+    .Index => true,
+    .Ref(_) => true,
+    .AddrOf => true,
+    .Assign => (body.places(usize(access.place)).step_count != u32(0)),
+    .Drop(_) => true,
+    .StorageDead => false
+  )
+});
+/// Add to `classes` those that the operands of `s` hold: the callee has their
+/// values.
+_add_carried :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, s : StmtId, classes : &mut ArrayList(u32), requires(usize(s) < body.stmts.len()), ensures(classes.len() >= old(classes.len()))) -> unit
+)({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    if(((access.kind == AccessKind.Copy) || (access.kind == AccessKind.Move)) && (usize(access.place) < facts.carried.len()), {
+      match(
+        &facts.carried(usize(access.place)),
+        .Some(vars) => {
+          (mut(k) : usize) = usize(0);
+          while(k < vars.len(), k = (k + usize(1)), {
+            class := t.class_of(usize(vars(k)));
+            if(!classes.contains(&class), {
+              classes.push(class);
+            });
+          });
+        },
+        .None => ()
+      );
+    });
+  });
+});
+/// The locals whose loans an activation at `s` is judged against (§5.3,
+/// C2): those live after `s` that were live before it, and those an access
+/// of `s` still needs once its operands are read. A holder whose last use
+/// is an operand read through it is not among them.
+_at_activation :: (
+  fn(
+    body : &Body,
+    facts : &Facts,
+    graph : &Graph,
+    live : &Liveness,
+    s : StmtId,
+    requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len()) && (usize(s) < live.entry.len())),
+    ensures(at.size == live.locals)
+  ) -> (at : Bits)
+)({
+  mut(at) := live.after(graph, s);
+  entry := live.entry.index(usize(s));
+  if(at.size == entry.size, {
+    at.intersect_with(entry);
+  });
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    access := accesses(a);
+    local := usize(body.places(usize(access.place)).local);
+    if((local < at.size) && _needed_past_operands(body, facts, access), {
+      at.set(local);
+    });
+  });
+  at
+});
+/// C1 and C2 at statement `s`, and the rules of a `suspend`: each access of
+/// `s` against each loan that is live on entry to it and overlaps it.
+/// `held` is what the classes hold on entry to `s`.
+_judge_before :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    held : &Held,
+    s : StmtId,
+    raws : &mut ArrayList(u64),
+    ends : &mut ArrayList(_End),
+    requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
+    ensures(raws.len() >= old(raws.len()))
+  ) -> unit
+)({
+  shape := _shape(body, s);
+  locals := live.entry.index(usize(s));
+  classes := _live_classes(facts, t, locals);
+  loans := _live_loans(t, held, &classes);
+  if(!loans.is_empty(), {
+    if(t.switches.has(Rule.C1), {
+      mut(accesses) := ArrayList(Access).new();
+      stmt_accesses(body, s, &mut accesses);
+      // The save of an old value that nobody reads only overwrites (§5.3).
+      shallow := match(
+        old_value_save(body, s),
+        .Some(saved_in) => (!t.switches.has(Rule.OldSave) || !live.live_after(graph, s, saved_in)),
+        .None => false
+      );
+      (mut(a) : usize) = usize(0);
+      while(a < accesses.len(), a = (a + usize(1)), {
+        access := accesses(a);
+        touch := _touch(access.kind, t.raw.get(usize(access.place)), shape.two_phase, shallow);
+        // Outside a loop no loan is held on entry to its own `ref`, and the
+        // lazy pass, where every loan is held everywhere, must not judge it
+        // there. In a loop an earlier turn made it.
+        own_ref := (_is_ref(access.kind) && !t.in_loop.get(usize(s)));
+        clause_read := (!touch.writes && _in_exit_clause(body, s));
+        ends_storage := _ends_storage(body, s, access);
+        scope_end := _at_scope_end(body, s, access);
+        (mut(k) : usize) = usize(0);
+        while(!clause_read && (k < loans.len()), k = (k + usize(1)), {
+          loan := facts.loans(usize(loans(k)));
+          its_own := (own_ref && (loan.stmt == s));
+          strong := (loan.is_mut && !_reserved(loan, s));
+          // A `drop` that stops short of the reference the loan is through.
+          stops := (match(access.kind, .Drop(_) => true, _ => false) && facts.spared.contains(&Spared(stmt : s, loan : loans(k))));
+          if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep && !stops, loan.place), {
+            if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
+              code := _conflict_code(body, t, held, &classes, locals, s, loans(k));
+              // The program wrote nothing where a scope ends: the entry is
+              // where the loan was made (§5.3).
+              if(scope_end, {
+                _note_end(raws, ends, loan.stmt, s, code);
+              }, {
+                _note(raws, s, Rule.C1, code);
+              });
+            });
+          });
+        });
+      });
+    });
+    first := usize(t.act_first(usize(s)));
+    last := usize(t.act_first(usize(s) + usize(1)));
+    if(t.switches.has(Rule.C2) && (first < last), {
+      // An activation is a deep write of the loan's place, made once the
+      // operands of `s` are read. It does not judge its own loan.
+      during := _at_activation(body, facts, graph, live, s);
+      mut(during_classes) := _live_classes(facts, t, &during);
+      _add_carried(body, facts, t, s, &mut during_classes);
+      during_loans := _live_loans(t, held, &during_classes);
+      (mut(i) : usize) = first;
+      while(i < last, i = (i + usize(1)), {
+        activated := t.act(i);
+        place := facts.loans(usize(activated)).place;
+        (mut(k) : usize) = usize(0);
+        while(k < during_loans.len(), k = (k + usize(1)), {
+          if((during_loans(k) != activated) && _overlaps(body, t, place, true, facts.loans(usize(during_loans(k))).place), {
+            _note(raws, s, Rule.C2, _conflict_code(body, t, held, &classes, locals, s, during_loans(k)));
+          });
+        });
+      });
+    });
+  });
+  match(
+    &body.stmts(usize(s)),
+    .Suspend(kind, _, _, _) => _judge_suspend(body, graph, facts, t, live, held, s, match(kind.*, .Yield => true, .Await(_) => false), raws),
+    _ => ()
+  );
+});
+/// Rule 3 at statement `s`: no loan rooted at a `global-mut` local is live
+/// after a `call`, whatever its callee, or after a `drop`, whose glue may
+/// run a user `Drop` that names the global. `held` is what the classes hold
+/// after `s`.
+_judge_after :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    held : &Held,
+    s : StmtId,
+    raws : &mut ArrayList(u64),
+    requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
+    ensures(raws.len() >= old(raws.len()))
+  ) -> unit
+)({
+  shape := _shape(body, s);
+  if(t.global_loans && t.switches.has(Rule.Rule3) && (shape.call || shape.drop), {
+    after := live.after(graph, s);
+    classes := _live_classes(facts, t, &after);
+    loans := _live_loans(t, held, &classes);
+    (mut(k) : usize) = usize(0);
+    while(k < loans.len(), k = (k + usize(1)), {
+      if(_storage(body, facts.loans(usize(loans(k))).place) == _Storage.GlobalMut, {
+        _note(raws, s, Rule.Rule3, Code.E0911);
+      });
+    });
+  });
+});
+// ---------------------------------------------------------------------------
+// N1 to N4: the named origins
+// ---------------------------------------------------------------------------
+/// The loan `loan` is of one of the places `v` is bound to: a bound place's
+/// path is a prefix of the loan's.
+_loan_of_bound :: (
+  fn(body : &Body, facts : &Facts, v : VarId, loan : LoanId, requires((usize(v) < facts.vars.len()) && (usize(loan) < facts.loans.len())), ensures(inside || facts.vars(usize(v)).bound.is_some())) -> (inside : bool)
+)(
+  match(
+    facts.vars(usize(v)).bound,
+    .Some(places) => {
+      q := body.places(usize(facts.loans(usize(loan)).place));
+      (mut(found) : bool) = false;
+      (mut(i) : u32) = u32(0);
+      while(!found && (i < places.count), i = (i + u32(1)), {
+        p := body.places(usize(body.place_lists(usize(places.first + i))));
+        if((p.local == q.local) && (p.step_count <= q.step_count), {
+          (mut(same) : bool) = true;
+          (mut(k) : u32) = u32(0);
+          while(same && (k < p.step_count), k = (k + u32(1)), {
+            same = _same_step(body.steps(usize(p.first_step + k)), body.steps(usize(q.first_step + k)));
+          });
+          found = same;
+        });
+      });
+      found
+    },
+    .None => true
+  )
+);
+/// N1 to N4 for one atom that statement `s` puts into class `class`
+/// (§5.4). Into a class with a named member `M`: a placeholder `⌈N⌉` needs
+/// `known(N ⊆ M)` (N1, E0923), and a loan may not be of the frame's own
+/// storage (N2, E0912, or E0923 where `M` is an item's: `_n2_refuses`). Into the class of `static`: no placeholder (E0923)
+/// and no loan of the frame's own storage (E0912) (N3); a loan of what a
+/// reference points at stands for that reference's origin, which flows
+/// beside it and is judged itself, and a module-level binding's storage is
+/// static. Into a class with a bound variable: only loans
+/// of the bound's places (N4, E0923), and a loan of what a reference points
+/// at stands for that reference's origin there too. A reborrow holds the loan of
+/// each reference it goes through beside the one of what it points at, so a loan
+/// of a place that holds a reference is not judged where the bound position
+/// points at a value (`OriginVar.to_value`). The placeholder of `static` is
+/// inside every origin.
+_judge_put :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
+)({
+  is_loan := (atom < t.loan_count);
+  is_static := (atom == t.static_atom);
+  if(t.kept.get(class), {
+    if(t.has_static.get(class) && t.switches.has(Rule.N3), {
+      cond(
+        is_loan => if(_of_frame(body, facts, t, atom), {
+          _note(raws, s, Rule.N3, Code.E0912);
+        }),
+        is_static => (),
+        true => _note(raws, s, Rule.N3, Code.E0923)
+      );
+    });
+    names := t.named.index(class);
+    (mut(k) : usize) = usize(0);
+    while(k < names.len(), k = (k + usize(1)), {
+      cond(
+        is_loan => {
+          match(_n2_refuses(body, facts, t, names(k), atom), .Some(code) => _note(raws, s, Rule.N2, code), .None => ());
+        },
+        is_static => (),
+        true => if(t.switches.has(Rule.N1) && !known_inside(body, atom - t.loan_count, names(k)), {
+          _note(raws, s, Rule.N1, Code.E0923);
+        })
+      );
+    });
+  });
+  if(t.switches.has(Rule.N4), {
+    bound := t.bounds.index(class);
+    (mut(k) : usize) = usize(0);
+    while(k < bound.len(), k = (k + usize(1)), {
+      cond(
+        is_loan => if(!t.through_ref.get(usize(atom)) && !(facts.loans(usize(atom)).of_reference && facts.vars(usize(bound(k))).to_value) && !_loan_of_bound(body, facts, bound(k), atom), {
+          _note(raws, s, Rule.N4, Code.E0923);
+        }),
+        is_static => (),
+        true => _note(raws, s, Rule.N4, Code.E0923)
+      );
+    });
+  });
+});
+/// N1 to N4 for what statement `s` puts into the classes, `puts`.
+_judge_puts :: (
+  fn(body : &Body, facts : &Facts, t : &_Tables, puts : &Held, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < puts.pairs.len(), i = (i + usize(1)), {
+    _judge_put(body, facts, t, usize(puts.pairs(i) >> u64(32)), u32(puts.pairs(i) & _ATOM_MASK), s, raws);
+  });
+});
+/// What statement `s` puts into the classes, `puts`, relies on what the
+/// signature grants: each placeholder in a class with a named member.
+_ask_puts :: (
+  fn(body : &Body, t : &_Tables, puts : &Held, asked : &mut ArrayList(Known), ensures(asked.len() >= old(asked.len()))) -> unit
+)({
+  (mut(i) : usize) = usize(0);
+  while(i < puts.pairs.len(), i = (i + usize(1)), {
+    atom := u32(puts.pairs(i) & _ATOM_MASK);
+    if((atom >= t.loan_count) && (atom != t.static_atom), {
+      names := t.named.index(usize(puts.pairs(i) >> u64(32)));
+      (mut(k) : usize) = usize(0);
+      while(k < names.len(), k = (k + usize(1)), {
+        ask(body, atom - t.loan_count, names(k), asked);
+      });
+    });
+  });
+});
+/// And so does each class of two or more named origins, both ways.
+_ask_classes :: (fn(body : &Body, t : &_Tables, asked : &mut ArrayList(Known), ensures(asked.len() >= old(asked.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < t.named.len(), c = (c + usize(1)), {
+    names := t.named.index(c);
+    (mut(i) : usize) = usize(0);
+    while(i < names.len(), i = (i + usize(1)), {
+      (mut(k) : usize) = usize(0);
+      while(k < names.len(), k = (k + usize(1)), {
+        ask(body, names(i), names(k), asked);
+      });
+    });
+  });
+});
+/// One of N1 to N4 refuses `atom` in class `class`. The placeholder of
+/// `static` is refused nowhere.
+_refuses :: (fn(body : &Body, facts : &Facts, t : &_Tables, class : u32, atom : u32, ensures(!refused || (atom != t.static_atom))) -> (refused : bool))({
+  mut(found) := ArrayList(u64).new();
+  _judge_put(body, facts, t, usize(class), atom, u32(0), &mut found);
+  !found.is_empty()
+});
+/// `rule` is one of N1 to N4.
+_is_n_rule :: (fn(rule : Rule, ensures(!yes || (rule != Rule.C1))) -> (yes : bool))((rule == Rule.N1) || (rule == Rule.N2) || (rule == Rule.N3) || (rule == Rule.N4));
+// ---------------------------------------------------------------------------
+// H0 to H4: what the classes hold
+// ---------------------------------------------------------------------------
+/// H0: on entry to the body a class with the named member `N` holds the
+/// placeholder `⌈N⌉`.
+_entry_state :: (fn(t : &_Tables, ensures(held.pairs.len() >= t.always_list.len())) -> (held : Held))({
+  mut(held) := Held.new();
+  (mut(c) : usize) = usize(0);
+  while(c < t.class_count, c = (c + usize(1)), {
+    names := t.named.index(c);
+    (mut(k) : usize) = usize(0);
+    while(k < names.len(), k = (k + usize(1)), {
+      held.add(u32(c), t.loan_count + names(k));
+    });
+    if(t.has_static.get(c), {
+      held.add(u32(c), t.static_atom);
+    });
+  });
+  held
+});
+/// The lazy pass's state (§5.2): what each class holds when every flow
+/// holds at every statement and nothing is killed.
+_lazy_state :: (fn(facts : &Facts, t : &_Tables, ensures(held.pairs.len() >= t.always_list.len())) -> (held : Held))({
+  // One ascending list of atoms per class while the flows are closed.
+  mut(sets) := ArrayList(ArrayList(u32)).with_capacity(t.class_count + usize(1));
+  (mut(c) : usize) = usize(0);
+  while(c < t.class_count, c = (c + usize(1)), {
+    sets.push(ArrayList(u32).new());
+  });
+  start := _entry_state(t);
+  (mut(i) : usize) = usize(0);
+  while(i < start.pairs.len(), i = (i + usize(1)), {
+    sets.index_mut(usize(start.pairs(i) >> u64(32))).push(u32(start.pairs(i) & _ATOM_MASK));
+  });
+  if(t.switches.has(Rule.H1), {
+    i = usize(0);
+    while(i < facts.loans.len(), i = (i + usize(1)), {
+      _insert(sets.index_mut(usize(t.class_of(usize(facts.loans(i).into)))), u32(i));
+    });
+  });
+  (mut(changed) : bool) = t.switches.has(Rule.H2);
+  while(changed, {
+    changed = false;
+    i = usize(0);
+    while(i < facts.flows.len(), i = (i + usize(1)), {
+      from := usize(t.class_of(usize(facts.flows(i).sub)));
+      into := usize(t.class_of(usize(facts.flows(i).sup)));
+      if(from != into, {
+        (mut(k) : usize) = usize(0);
+        while(k < sets.index(from).len(), k = (k + usize(1)), {
+          atom := sets.index(from)(k);
+          if(_insert(sets.index_mut(into), atom), {
+            changed = true;
+          });
+        });
+      });
+    });
+  });
+  mut(held) := Held.new();
+  c = usize(0);
+  while(c < t.class_count, c = (c + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < sets.index(c).len(), k = (k + usize(1)), {
+      held.pairs.push(_pair(u32(c), sets.index(c)(k)));
+    });
+  });
+  held
+});
+/// Put `v` in the ascending list `list`. True when it was not there.
+_insert :: (fn(list : &mut ArrayList(u32), v : u32, ensures(list.len() >= old(list.len()))) -> (added : bool))({
+  (mut(lo) : usize) = usize(0);
+  (mut(hi) : usize) = list.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    if(list(mid) < v, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  if((lo < list.len()) && (list(lo) == v), {
+    return(false);
+  });
+  list.insert(lo, v);
+  true
+});
+/// What statement `s` does to what the classes hold: `held` on entry to it
+/// becomes `held` after it (§5.2).
+///
+/// H1: its `ref` gives its loan to the class of the new reference's own
+/// position. H2: each of its flows gives what the source holds to the
+/// target, to a fixpoint, so a chain through a call's own variables is one
+/// statement. The flows read what the classes held on entry. H3: an
+/// assignment to a whole local first empties each class of the local's
+/// positions that has no named member and no member whose local is live on
+/// entry to the statement. Then what H1 and H2 gave is added. H4: last, an
+/// assignment to a whole local takes out of every class each loan rooted at
+/// it that crosses a `deref-ref`.
+///
+/// With `report`, what the statement puts into a class is judged by N1 to
+/// N4. With `quarantine`, a put that one of them refuses does not enter
+/// its class, and so gives nothing onward either in this statement or
+/// after it; it is judged and reported all the same.
+_transfer :: (
+  fn(
+    body : &Body,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    held : &mut Held,
+    s : StmtId,
+    quarantine : bool,
+    report : bool,
+    raws : &mut ArrayList(u64),
+    asked : &mut ArrayList(Known),
+    requires(usize(s) < body.stmts.len()),
+    ensures(raws.len() >= old(raws.len()))
+  ) -> unit
+)({
+  mut(puts) := Held.new();
+  // What N1 to N4 keep out under `quarantine`.
+  mut(denied) := Held.new();
+  if(t.switches.has(Rule.H1) && (t.loan_at(usize(s)) != _NONE), {
+    made := t.loan_at(usize(s));
+    into := t.class_of(usize(facts.loans(usize(made)).into));
+    if(quarantine && _refuses(body, facts, t, into, made), {
+      denied.add(into, made);
+    }, {
+      puts.add(into, made);
+    });
+  });
+  first := usize(t.flow_first(usize(s)));
+  end := usize(t.flow_first(usize(s) + usize(1)));
+  (mut(changed) : bool) = (t.switches.has(Rule.H2) && (first < end));
+  while(changed, {
+    changed = false;
+    (mut(f) : usize) = first;
+    while(f < end, f = (f + usize(1)), {
+      from := t.class_of(usize(facts.flows(f).sub));
+      into := t.class_of(usize(facts.flows(f).sup));
+      if(from != into, {
+        // What the source held on entry, and what this statement gave it.
+        mut(given) := ArrayList(u32).new();
+        (mut(i) : usize) = held.lower(_pair(from, u32(0)));
+        while((i < held.pairs.len()) && (u32(held.pairs(i) >> u64(32)) == from), i = (i + usize(1)), {
+          given.push(u32(held.pairs(i) & _ATOM_MASK));
+        });
+        i = puts.lower(_pair(from, u32(0)));
+        while((i < puts.pairs.len()) && (u32(puts.pairs(i) >> u64(32)) == from), i = (i + usize(1)), {
+          given.push(u32(puts.pairs(i) & _ATOM_MASK));
+        });
+        i = usize(0);
+        while(i < given.len(), i = (i + usize(1)), {
+          if(quarantine && _refuses(body, facts, t, into, given(i)), {
+            denied.add(into, given(i));
+          }, {
+            if(puts.add(into, given(i)), {
+              changed = true;
+            });
+          });
+        });
+      });
+    });
+  });
+  if(report, {
+    _judge_puts(body, facts, t, &puts, s, raws);
+    if(t.by_literal, {
+      _ask_puts(body, t, &puts, asked);
+    });
+    _judge_puts(body, facts, t, &denied, s, raws);
+  });
+  // The locals the statement assigns whole.
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  mut(assigned) := ArrayList(LocalId).new();
+  (mut(a) : usize) = usize(0);
+  while(a < accesses.len(), a = (a + usize(1)), {
+    place := body.places(usize(accesses(a).place));
+    if((accesses(a).kind == AccessKind.Assign) && (place.step_count == u32(0)), {
+      assigned.push(place.local);
+    });
+  });
+  if(t.switches.has(Rule.H3), {
+    locals := live.entry.index(usize(s));
+    a = usize(0);
+    while(a < assigned.len(), a = (a + usize(1)), {
+      l := usize(assigned(a));
+      (mut(p) : usize) = usize(facts.first_position(l));
+      while(p < usize(facts.first_position(l + usize(1))), p = (p + usize(1)), {
+        class := t.class_of(usize(facts.position_vars(p)));
+        if(!t.kept.get(usize(class)), {
+          members := t.members.index(usize(class));
+          // The assigned local counts too: it is live here only when the
+          // statement reads it, and what it then gives itself has no row.
+          (mut(dead) : bool) = true;
+          (mut(m) : usize) = usize(0);
+          while(dead && (m < members.len()), m = (m + usize(1)), {
+            dead = !locals.get(usize(members(m)));
+          });
+          if(dead, {
+            held.drop_class(class);
+          });
+        });
+      });
+    });
+  });
+  held.union_with(&puts);
+  if(t.switches.has(Rule.H4), {
+    a = usize(0);
+    while(a < assigned.len(), a = (a + usize(1)), {
+      if(t.deref_loans.get(usize(assigned(a))), {
+        mut(gone) := Bits.new(usize(t.loan_count));
+        (mut(i) : usize) = usize(0);
+        while(i < usize(t.loan_count), i = (i + usize(1)), {
+          if(t.through_ref.get(i) && (body.places(usize(facts.loans(i).place)).local == assigned(a)), {
+            gone.set(i);
+          });
+        });
+        held.drop_loans(&gone);
+      });
+    });
+  });
+});
+// ---------------------------------------------------------------------------
+// The two passes
+// ---------------------------------------------------------------------------
+/// The lazy pass (§5.2): the body has no rejection when every flow holds
+/// at every statement and nothing is killed. It may only accept: what a
+/// class holds at a statement of the flow-sensitive pass, it holds here at
+/// every statement.
+_lazy_accepts :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(clean || (body.stmts.len() > usize(0)) || (facts.vars.len() > usize(0)))) -> (clean : bool)
+)({
+  held := _lazy_state(facts, t);
+  mut(found) := ArrayList(u64).new();
+  mut(ends) := ArrayList(_End).new();
+  _judge_puts(body, facts, t, &held, u32(0), &mut found);
+  (mut(s) : usize) = usize(0);
+  while(found.is_empty() && (s < body.stmts.len()), s = (s + usize(1)), {
+    if(graph.reachable.get(s), {
+      _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found, &mut ends);
+      _judge_after(body, graph, facts, t, live, &held, u32(s), &mut found);
+    });
+  });
+  found.is_empty()
+});
+/// Statement `s` starts a run of statements: it is not entered only by
+/// falling out of the statement before it. What the classes hold is kept
+/// at the starts alone.
+_is_start :: (fn(graph : &Graph, s : StmtId, requires((usize(s) + usize(1)) < graph.succ_first.len()), ensures(start || (s > u32(0)))) -> (start : bool))(
+  (s == u32(0)) || (graph.pred_count(s) != usize(1)) || (graph.pred_at(s, usize(0)) != (s - u32(1))) || (graph.succ_count(s - u32(1)) != usize(1))
+);
+/// One sweep of the flow-sensitive pass over the statements in order.
+/// `entry` has what the classes hold on entry to each start that `reached`
+/// has. Without `report` the sweep adds to them what each run gives its
+/// successors, and answers whether anything was new. With it nothing is
+/// added, and every statement a run reaches is judged.
+_sweep :: (
+  fn(
+    body : &Body,
+    graph : &Graph,
+    facts : &Facts,
+    t : &_Tables,
+    live : &Liveness,
+    entry : &mut ArrayList(Held),
+    reached : &mut Bits,
+    quarantine : bool,
+    report : bool,
+    raws : &mut ArrayList(u64),
+    ends : &mut ArrayList(_End),
+    asked : &mut ArrayList(Known),
+    requires((graph.succ_first.len() == (body.stmts.len() + usize(1))) && (entry.len() == body.stmts.len()) && (reached.size == body.stmts.len())),
+    ensures(!(report && changed))
+  ) -> (changed : bool)
+)({
+  (mut(changed) : bool) = false;
+  mut(cur) := Held.new();
+  (mut(running) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < body.stmts.len(), i = (i + usize(1)), {
+    s := u32(i);
+    if(_is_start(graph, s), {
+      running = reached.get(i);
+      if(running, {
+        cur = entry(i).clone();
+      });
+    });
+    if(running, {
+      if(report, {
+        _judge_before(body, graph, facts, t, live, &cur, s, raws, ends);
+      });
+      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, raws, asked);
+      if(report, {
+        _judge_after(body, graph, facts, t, live, &cur, s, raws);
+      });
+      // A successor that is no start is the next statement.
+      running = false;
+      (mut(k) : usize) = usize(0);
+      while(k < graph.succ_count(s), k = (k + usize(1)), {
+        target := graph.succ_at(s, k);
+        if(_is_start(graph, target), {
+          if(!report, {
+            if(entry.index_mut(usize(target)).union_with(&cur), {
+              changed = true;
+            });
+            if(!reached.get(usize(target)), {
+              reached.set(usize(target));
+              changed = true;
+            });
+          });
+        }, {
+          running = true;
+        });
+      });
+    });
+  });
+  changed
+});
+/// The flow-sensitive pass (§5.2): what each class holds on entry to each
+/// statement, to a fixpoint over the loops' back edges, and then every
+/// rule at every statement a path reaches. `quarantine`: `_transfer`.
+_solve_flow :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), asked : &mut ArrayList(Known), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
+)({
+  n := body.stmts.len();
+  if(n == usize(0), {
+    return(());
+  });
+  mut(entry) := ArrayList(Held).with_capacity(n + usize(1));
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    entry.push(Held.new());
+  });
+  mut(reached) := Bits.new(n);
+  entry(usize(0)) = _entry_state(t);
+  reached.set(usize(0));
+  (mut(more) : bool) = true;
+  while(more, {
+    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, raws, ends, asked);
+  });
+  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, raws, ends, asked);
+});
+/// Every rejection of `body`, from its facts and its graph
+/// (`build_graph(body)`), under `switches`. `.Err` says why the facts are
+/// not the facts of this body; such a body is not judged, which is never an
+/// acceptance.
+///
+/// A body with two or more entries of N1 to N4 is solved once more, with
+/// every put that those rules refuse kept out of its class. An N entry the
+/// second solve does not have exists only because of an earlier refusal,
+/// and is marked `follow_on`; an independent violation is in both solves.
+solve :: (
+  fn(body : &Body, graph : &Graph, facts : &Facts, switches : Switches, ensures(match(&r, .Ok(verdict) => (verdict.entries.is_empty() || (body.stmts.len() > usize(0))), .Err(why) => (why.len() > usize(0))))) -> (r : Result(Verdict, String))
+)({
+  match(
+    _misfit(body, graph, facts),
+    .Some(why) => {
+      return(.Err(why));
+    },
+    .None => ()
+  );
+  mut(raws) := ArrayList(u64).new();
+  mut(ends) := ArrayList(_End).new();
+  t := _tables(body, facts, switches, &mut raws);
+  _judge_lents(facts, &t, &mut raws);
+  live := liveness(body, graph, LiveMode.Origins);
+  mut(asked) := ArrayList(Known).new();
+  if(t.by_literal, {
+    _ask_classes(body, &t, &mut asked);
+  });
+  // A class rule that failed is a rejection already: the lazy pass, which
+  // may only accept, has nothing to say. Nor has it on a body that may ask
+  // something of its literal: it puts more than the body does.
+  (mut(lazy) : bool) = (raws.is_empty() && !t.by_literal && switches.has(Rule.Lazy));
+  (mut(clean) : bool) = false;
+  if(lazy, {
+    clean = _lazy_accepts(body, graph, facts, &t, &live);
+  });
+  if(!clean, {
+    _solve_flow(body, graph, facts, &t, &live, false, &mut raws, &mut ends, &mut asked);
+  });
+  mut(entries) := _entries(body, &mut raws, &ends);
+  (mut(n_entries) : usize) = usize(0);
+  (mut(e) : usize) = usize(0);
+  while(e < entries.len(), e = (e + usize(1)), {
+    if(_is_n_rule(entries(e).rule), {
+      n_entries = (n_entries + usize(1));
+    });
+  });
+  if(n_entries > usize(1), {
+    mut(again) := ArrayList(u64).new();
+    mut(again_ends) := ArrayList(_End).new();
+    _solve_flow(body, graph, facts, &t, &live, true, &mut again, &mut again_ends, &mut asked);
+    rules := all_rules();
+    mut(direct_raws) := ArrayList(u64).new();
+    (mut(i) : usize) = usize(0);
+    while(i < again.len(), i = (i + usize(1)), {
+      if(_is_n_rule(rules(usize((again(i) >> u64(8)) & u64(255)))), {
+        direct_raws.push(again(i));
+      });
+    });
+    direct := _entries(body, &mut direct_raws, &again_ends);
+    e = usize(0);
+    while(e < entries.len(), e = (e + usize(1)), {
+      if(_is_n_rule(entries(e).rule), {
+        (mut(found) : bool) = false;
+        (mut(d) : usize) = usize(0);
+        while(!found && (d < direct.len()), d = (d + usize(1)), {
+          found = ((direct(d).code == entries(e).code) && _same_line(&direct(d).token, &entries(e).token));
+        });
+        entries(e).follow_on = !found;
+      });
+    });
+  });
+  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean), asked : asked))
+});
+export(Rule, RULE_COUNT, rule_index, rule_name, all_rules, Switches, Code, code_text, Entry, Verdict, solve);

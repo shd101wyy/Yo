@@ -174,6 +174,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
+{ note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -6753,7 +6754,15 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
       `name what the result borrows from in the header, through an associated type: \`impl(generic(p : Origin), W(p), Tr(Item : &(T, p), …))\`, with the member's result spelled \`&(T, p)\` too; or return an owned value. A member that lends its receiver's own storage needs a trait whose member writes the reference (\`-> &(T, self)\`)`
     )
   );
-  .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH))))
+  .Err(
+    dyn(
+      Box.new({
+        signature_err := with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH);
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
+    )
+  )
 });
 /// `ty`, an impl header's `Self`, holds an origin the header does not name:
 /// one it leaves elided (`Pair(Box(i32), &i32)`), or one a definition hides
@@ -6837,8 +6846,8 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
   hidden := nominal_has_hidden_origin(receiver_ty);
   .Err(
     dyn(
-      Box.new(
-        with_code(
+      Box.new({
+        signature_err := with_code(
           format_error_message_with_help(
             name_tok,
             `Type "${shown}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" returns \`${type_to_string(&fn_result_slot(&declared))}\`, and \`Self\` holds a reference whose origin the impl header ${if(hidden, String.from("does not name"), String.from("leaves elided"))}. A caller that knows only the trait takes the result to borrow nothing of the call, and this member could lend its parameter \`${label}\` through it.`,
@@ -6851,8 +6860,10 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
             )
           ),
           E_ORIGIN_MISMATCH
-        )
-      )
+        );
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
     )
   )
 });
@@ -7188,6 +7199,94 @@ _abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_k
   });
   Option(TypeValue).None
 });
+/// The associated type `label` as the generic impl of `trait_ty` over the type
+/// constructor of `receiver` writes it, over the impl's own binders:
+/// `fn(self : P) -> T`, with the type `P` that the impl is for and the impl's
+/// origin binders as the function's (`AssociatedTypeFn`, `loans/relate.yo`).
+/// `.None` when no such impl gives the label.
+associated_type_written :: (
+  fn(receiver : &TypeValue, trait_ty : &TypeValue, label : &String, ensures(match(&sig, .Some(t) => is_function_type(t), .None => true))) -> (sig : Option(TypeValue))
+)({
+  bucket := match(_impl_bucket_index(&get_base_trait_key(trait_ty)), .Some(bi) => bi, .None => return(.None));
+  count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
+  (i : usize) = usize(0);
+  while(i < count, i = (i + usize(1)), {
+    found := g_impl_registry_entry_lists.with({ bucket, i, receiver, label }(xs) => _written_by(&xs(bucket)(i), receiver, label));
+    if(found.is_some(), {
+      return(found);
+    });
+  });
+  .None
+});
+/// `associated_type_written` of the one impl `entry`.
+_written_by :: (fn(entry : &GenericImplEntry, receiver : &TypeValue, label : &String, ensures(sig.is_none() || !entry.field_names.is_empty())) -> (sig : Option(TypeValue)))({
+  pattern := Rc.clone(entry.receiver_type_pattern);
+  if(!_is_over_constructor_of(&pattern, receiver), {
+    return(.None);
+  });
+  mut(origins) := ArrayList(String).new();
+  (b : usize) = usize(0);
+  while((b < entry.forall_names.len()) && (b < entry.forall_some_types.len()), b = (b + usize(1)), {
+    if(_is_origin(&entry.forall_some_types(b)), origins.push(entry.forall_names(b).clone()));
+  });
+  (f : usize) = usize(0);
+  while((f < entry.field_names.len()) && (f < entry.field_values.len()), f = (f + usize(1)), {
+    if(entry.field_names(f) == label.*, {
+      match(
+        &entry.field_values(f),
+        Rc(.TypeVal(written)) => return(.Some(_type_of_part(&pattern, written, origins))),
+        _ => ()
+      );
+    });
+  });
+  .None
+});
+/// `fn(self : of_) -> part`, abstract over the origins `origins`.
+_type_of_part :: (fn(of_ : &TypeValue, part : &TypeValue, origins : ArrayList(String), ensures(is_function_type(&sig))) -> (sig : TypeValue))({
+  mut(labels) := ArrayList(String).new();
+  labels.push(String.from("self"));
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(_one_type(of_)),
+      no_types(),
+      no_types(),
+      Rc.clone(part.*),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : Option(String).None,
+          extern_name : Option(String).None,
+          variadic_label : Option(String).None,
+          variadic_comptime : false,
+          origin_labels : Option(SharedList(String)).Some(shared_list(origins))
+        )
+      ),
+      no_types()
+    )
+  )
+});
+/// Whether an impl for `pattern` is one for `ty`, by its type constructor and its
+/// arguments: each a binder of the impl, an origin, or the type `ty` has there.
+_is_over_constructor_of :: (fn(pattern : &TypeValue, ty : &TypeValue, ensures(!yes || !struct_effective_ctor_fid(ty).is_empty())) -> (yes : bool))({
+  ctor := struct_effective_ctor_fid(ty);
+  params := _origin_parts(pattern);
+  args := _origin_parts(ty);
+  if(ctor.is_empty() || (struct_effective_ctor_fid(pattern) != ctor) || (params.len() != args.len()), {
+    return(false);
+  });
+  (k : usize) = usize(0);
+  while(k < params.len(), k = (k + usize(1)), {
+    if(!_is_origin(&params(k)) && !is_some_type(&params(k)) && (type_key(&params(k)) != type_key(&args(k))), {
+      return(false);
+    });
+  });
+  true
+});
 /// The associated type `label` of a supertrait of `trait_ty` (a trait its
 /// `where(Self <: …)` names), as `receiver` implements THAT trait: the
 /// registry the label alone keys answers with the first impl that has one.
@@ -7384,16 +7483,18 @@ _trait_with_rigid_arguments :: (
   // Nothing to compare the members with: refused, never accepted unread.
   .Err(
     dyn(
-      Box.new(
-        with_code(
+      Box.new({
+        signature_err := with_code(
           format_error_message_with_help(
             ast_expr_token(trait_expr),
             `The elided origin in an argument of \`${type_to_string(trait_ty)}\` cannot be read at this impl, so its members cannot be checked against the trait.`,
             Option(String).Some(String.from("write the trait's arguments at the impl instead of through an alias"))
           ),
           E_ORIGIN_MISMATCH
-        )
-      )
+        );
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
     )
   )
 });
@@ -7441,16 +7542,18 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
       return(
         .Err(
           dyn(
-            Box.new(
-              with_code(
+            Box.new({
+              signature_err := with_code(
                 format_error_message_with_help(
                   name_tok,
                   `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out.`,
                   Option(String).Some(`spell the member's result origin within the trait's, e.g. \`-> &(T, self)\` when the trait's is \`self\``)
                 ),
                 E_ORIGIN_MISMATCH
-              )
-            )
+              );
+              note_signature_rejection(&signature_err);
+              signature_err
+            })
           )
         )
       );
@@ -7466,16 +7569,18 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
       return(
         .Err(
           dyn(
-            Box.new(
-              with_code(
+            Box.new({
+              signature_err := with_code(
                 format_error_message_with_help(
                   name_tok,
                   `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope.`,
                   Option(String).Some(`declare the member's parameters as the trait does (each elided \`&\` its own origin), or relate them in the trait's signature`)
                 ),
                 E_ORIGIN_MISMATCH
-              )
-            )
+              );
+              note_signature_rejection(&signature_err);
+              signature_err
+            })
           )
         )
       );
@@ -11554,4 +11659,4 @@ first_failed_impl_where :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(
   });
   .None
 });
-export(field_types_at_instance, place_part_type, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);
+export(field_types_at_instance, place_part_type, associated_type_written, instance_constructor_fid, CtorMethodImpl, note_concrete_ctor_method, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where);

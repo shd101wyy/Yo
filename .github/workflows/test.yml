@@ -1524,6 +1524,93 @@ jobs:
         timeout-minutes: 20
         run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh target | tail -1
 
+  yir-ledgers:
+    # The ledgers of the lowered IR and of the loans pass
+    # (plans/backlog/LOWERED_IR.md §14.4, CK1; plans/backlog/LOAN_FACTS_PASS.md
+    # §8; tests/origins/facts/README.md). `tools` checks the two comparison
+    # tools against their own fixtures and always runs. The other legs run the
+    # tree binary under the knobs and are OFF until the repository variable
+    # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
+    # is printed and there is nothing to compare. They are reports
+    # (`continue-on-error`) until their gate is reached, and each then loses
+    # that line: `lower` at CK1's first item, `drops` at its third, `facts`
+    # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
+    #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
+    #          or is counted under a reason of LOAN_FACTS_PASS §2
+    #   facts  scripts/yir-facts-gate.sh: the pass's verdicts beside the
+    #          checker's over tests/origins and the generators corpus, against
+    #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
+    #          same logs
+    #   drops  scripts/yir-drop-compare.sh: the emitter's drop trace beside
+    #          the lowered body's drops over the accepted programs of
+    #          tests/origins/unsound, against tests/origins/facts/DROPS.tsv
+    name: YIR ledgers (${{ matrix.part }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
+    needs: [changes, tree-hygiene, stage1]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: tools
+          - part: lower
+          - { part: facts, shard: 0, shards: 4 }
+          - { part: facts, shard: 1, shards: 4 }
+          - { part: facts, shard: 2, shards: 4 }
+          - { part: facts, shard: 3, shards: 4 }
+          - { part: drops, shard: 0, shards: 2 }
+          - { part: drops, shard: 1, shards: 2 }
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The comparison tools against their own fixtures
+        if: matrix.part == 'tools'
+        run: |
+          python3 -I scripts/yir-facts-compare.py --self-test
+          python3 -I scripts/yir-drop-compare.py --self-test
+          bash -n scripts/yir-facts-gate.sh
+          bash -n scripts/yir-drop-compare.sh
+          bash -n scripts/yir-lower-all.sh
+      - name: Download stage 1
+        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1
+      - name: Install the stage-1 binary
+        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        run: |
+          chmod +x yo-stage1
+          mv yo-stage1 /tmp/yo-stage1
+      # `check ./src` reads src/doc/render-html.yo, which imports a dependency.
+      - name: Fetch the project's Yo dependencies
+        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        uses: ./.github/actions/install-deps
+        with:
+          yo: /tmp/yo-stage1
+      - name: Every body of ./std and ./src lowers or is counted (CK1 item 1)
+        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
+      - name: The pass beside the checker (stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: |
+          SHARD=${{ matrix.shard }}/${{ matrix.shards }} OUT=/tmp/yir-facts YO=/tmp/yo-stage1 \
+            bash scripts/yir-facts-gate.sh --gate b2 --allow-no-verdict
+      - name: The counts of the same programs
+        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: bash scripts/yir-lower-all.sh --sum /tmp/yir-facts/logs/*.log
+      - name: The drop trace beside the body's drops (stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        if: matrix.part == 'drops' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: |
+          SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 \
+            bash scripts/yir-drop-compare.sh --only origins --gate ck1
+
   kernel-arena:
     # The gate of `yo kernel check` (plans/backlog/PROOF_KERNEL.md, K2): every
     # invalid proof of the Lean Kernel Arena's suite refused, every valid one
@@ -3136,6 +3223,7 @@ jobs:
       - io-budgets
       - outside-project
       - origins-corpus
+      - yir-ledgers
       - kernel-arena
       - epoll-corpus
       - docker-seccomp-epoll

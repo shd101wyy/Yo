@@ -701,9 +701,10 @@ A module-level binding has no owner frame, and any function can name it.
 A module-level binding declared without `mut` is immutable, so it may be lent
 to any call. A `mut(G)` binding is reachable by every function a callee
 calls, so lending it, or a place under it, to a call is E0916; copy it into a
-local, lend the local and write it back. A local reference to a module-level
-place may not be live across a call, and a reference through a module-level
-place or a reference cell may not be live across an `await`.
+local, lend the local and write it back. A local reference to a `mut(G)` place
+may not be live across a call or an `await`. A reference through an `Rc` or an
+`Arc` may: it freezes the handle, and a payload that has two handles is written
+by neither.
 
 A `::` constant or a `comptime` parameter lent with `&` (`f(&C)`, `.Some(&C)`)
 is an object that lives for the whole program, so the reference can be returned

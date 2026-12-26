@@ -61,12 +61,12 @@
 { Variable } :: import("../../env.yo");
 { EvalValue, is_func_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, shared_list, t_reference, t_refine_inner, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ SharedList, TypeValue, TypeValueNode, is_static_origin, origins_in_order, shared_list, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin, t_refine_inner, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_bool, t_usize, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ capture_struct_borrows, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ CaptureMode, capture_mode, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
 { is_io_async_body_literal } :: import("../../expr-traversal.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -76,7 +76,7 @@
 { place_type, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, PlaceForm, StmtForm, YirKind } :: import("./kinds.yo");
 { lower_identifier, lower_path, place_of_variable, static_lend } :: import("./places.yo");
-{ BodySpec, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, run_time_type } :: import("./walk.yo");
+{ BodySpec, slot_by_names, Lower, Lowered, Reach, Stop, Want, lower_operand_before, lower_place, lower_value, lowers_to_no_statement, ref_depth, run_time_type } :: import("./walk.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -703,18 +703,10 @@ literal_function :: (fn(info : &ExprInfo, ensures(f.is_some() || expr_info_closu
   )
 );
 /// The mode of the borrow entry `label` of the capture record `id`: `true`
-/// for `&mut`. The entry's own borrow is the first the evaluator recorded
-/// under its label; what a reborrow goes through comes after it.
-_entry_mode :: (fn(id : &String, label : &String, ensures(is_mut.is_none() || capture_struct_borrows(id).is_some())) -> (is_mut : Option(bool)))({
-  borrows := match(capture_struct_borrows(id), .Some(list) => list, .None => return(Option(bool).None));
-  (mut(i) : usize) = usize(0);
-  while(i < borrows.len(), i = (i + usize(1)), {
-    if(borrows(i).label == label.*, {
-      return(Option(bool).Some(borrows(i).is_mut));
-    });
-  });
-  Option(bool).None
-});
+/// for `&mut`.
+_entry_mode :: (fn(id : &String, label : &String, ensures(is_mut.is_none() || capture_mode(id, label).is_some())) -> (is_mut : Option(bool)))(
+  match(capture_mode(id, label), .Some(.Borrowed(is_mut, _)) => Option(bool).Some(is_mut), _ => Option(bool).None)
+);
 /// The borrow entry `at` of a capture list, whose field refers to a
 /// `pointee`: `{ &x }` and `{ y : &mut p }` lend the place, and `{ r }` of a
 /// reference binding copies the `&` or moves the `&mut` itself.
@@ -742,7 +734,10 @@ _borrow_entry :: (
   });
   held_mut := t_slot_is_mut_ref(&ty);
   operand := if(held_mut, Operand.Move(place : place), try(_copy_before(lx, place, inits, at)));
-  .Ok(_Held(operand : operand, ty : t_reference(pointee, held_mut)))
+  // A copied reference keeps its `static`.
+  is_static := (lx.is_static_local(place) || match(&step_base(&ty), Rc(.Reference(_, _, origin)) => is_static_origin(origin), _ => false));
+  held := if(is_static, t_reference_with_origin(pointee, held_mut, &t_origin_static()), t_reference(pointee, held_mut));
+  .Ok(_Held(operand : operand, ty : held))
 });
 /// The variable the field `label` of the capture record `id` holds, at the
 /// literal `node`: the binding of that name the evaluator recorded for the
@@ -890,6 +885,33 @@ _capture_record :: (
   });
   .Ok(_Record(ty : _with_fields(&base, types), operands : operands, borrowed : borrowed))
 });
+/// The function trait of a literal's type `ty` when its result spells an
+/// origin that the trait itself has: `static`, or a parameter of its own
+/// (`Fn(a : &T, b : &T) -> Option(&(T, a))`). The evaluator registers the
+/// literal with the type of its body as the result, and that one spells none.
+_spelling_slot :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(&slot, .Some(t) => match(t, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), .None => true))
+  ) -> (slot : Option(TypeValue))
+)({
+  bounds := match(ty, Rc(.SomeT({ bounds : b })) => b.required(), _ => return(.None));
+  (mut(i) : usize) = usize(0);
+  while(i < bounds.len(), i = (i + usize(1)), {
+    match(
+      &bounds(i),
+      Rc(.FnTraitT({ call_param_labels : labels, call_result : result })) => {
+        mut(origins) := ArrayList(TypeValue).new();
+        origins_in_order(result, &mut origins, u32(0));
+        spelled := origins.iter().filter_map(o => t_origin_spelled_names(o)).collect(ArrayList(SharedList(String)));
+        own := spelled.iter().all({ labels }(names) => names.*.*.items.iter().all({ labels }(n) => labels.*.*.items.contains(n)));
+        return(if(own && !spelled.is_empty(), Option(TypeValue).Some(Rc.clone(bounds(i))), .None));
+      },
+      _ => ()
+    );
+  });
+  .None
+});
 /// Hand the body of the literal `node`, whose record is `record`, to the
 /// builder: it is lowered as a body of its own once this one is built. The
 /// clone of a closure has no body. `made` is the node whose value the literal
@@ -921,6 +943,8 @@ _note_body :: (fn(lx : &mut Lower, made : &AstExpr, node : &AstExpr, kind : Body
         borrowed_captures : record.borrowed.clone(),
         std_path : lx.spec.std_path.clone(),
         func_value : function,
+        def_fn_ty : match(_spelling_slot(&info.ty()), .Some(slot) => .Some(slot_by_names(&slot, &function)), .None => .None),
+        made_at : .Some(ast_expr_id(made)),
         item_ty : match(&steps, .Some(g) => .Some(Rc.clone(g.item)), .None => .None),
         resume_ty : match(&steps, .Some(g) => .Some(Rc.clone(g.resume)), .None => .None)
       );

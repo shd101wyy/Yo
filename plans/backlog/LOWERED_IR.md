@@ -374,6 +374,27 @@ tree can be freed once the body is lowered (§8.5).
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
+- **A returned reference is a `ref`** (reported by the spine lane, 2026-12-24). The evaluator hands the builder a
+  returned reference as its own `addr_of(place)` node, and the `builtins` family lowers that node as
+  `ref(&, place)`, not as the raw `addr_of` rvalue above. So the result's origin and its `known` rows are first
+  exercised on a tree that has `builtins`.
+- **The start of a future is a statement, and no store starts one** (interface ruling of 2026-12-24, census row
+  AS9). The cell of an `io.async` instance's future is made by `t = call runtime(future-start)(move value)`, with
+  the allocator as a second operand when the start is placed (`alloc : a`). `BoxFuture.new(f)` is that call, with
+  the result `BoxFuture(T)`. `io.spawn(f)` of a value is that call into a temporary of type `BoxFuture(T)`, which
+  the spawn then takes: the box is the cold block a spawn makes the task. A store or a `return` that puts a value
+  where a cell is held would be that call into a temporary and then an ordinary `use(move t)`; E0630, E0631 and
+  E0632 refuse every program that was tried for one, and the builder counts the stores where it writes a start.
+  Only `suspend(await)` takes a value that is not started, and starts it as part of the await; where that cell
+  lives is the frames pass's. The builder's test is the evaluator's own: the value is an instance
+  (`await_graph_instance_of`), and the slot is a future type that is not one (`type_implements_future`;
+  `future_slot_identity` says which: a box, an extern future, or an `Impl(Future(T))` that names no one future).
+  The call's signature goes from the value's type to the cell's, so the validator types it like any call (V4), the
+  dump shows the allocation, and the loans pass and the C printer have no special case for a store. For the
+  facts, a start into `BoxFuture(T)` sends every origin position of the value into `static`: a box or a task may
+  outlive every place of the frame, and its type can name no borrow (today E0909 refuses a borrowing future there
+  first). Test: "a store of a future's value into a slot that erases it is the start, a call of the run time,
+  and then the store" (`tests/internal/yir-dump.test.yo`).
 
 ### 5.4 Control flow
 
