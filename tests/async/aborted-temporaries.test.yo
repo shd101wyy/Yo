@@ -166,12 +166,20 @@ test("a temporary with a handle, in every place it can wait, at every step", {
   assert(io.await(_counted_task(live.clone(), io)) == i32(8), "a normal finish");
   assert(_count(&live) == i32(0), "each value made is dropped once");
 });
-/// An operand of an operator is evaluated twice, so the body has a drop of two
-/// temporaries, and one of them is never stored.
+/// The right operand of an operator is evaluated for its type and again for its
+/// parameter, so the body has a drop of two temporaries, and one of them is
+/// never stored. The literal at the end of the second operand gets its type from
+/// the parameter: it cannot do with the first evaluation.
 _operand_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     mut(sum) := i32(0);
     sum = (sum + _see(&_counted(i32(1), &live), io.await(_soon(i32(3), io))));
+    sum = (
+      sum + {
+        _n := _see(&_counted(i32(1), &live), io.await(_soon(i32(3), io)));
+        5
+      }
+    );
     io.await(yield_now(io));
     sum
   })
@@ -185,19 +193,28 @@ _operand_steps :: (fn(live : Live) -> Impl(Iterator(Item := i32)))(
         i32(3)
       })
     );
+    sum = (
+      sum + {
+        _n := _see(&_counted(i32(1), &live), {
+          yield(i32(2));
+          i32(3)
+        });
+        5
+      }
+    );
     yield(sum);
   })
 );
 test("the end of the body drops only the temporary that was stored", {
   live := _live();
-  assert(io.await(_operand_task(live.clone(), io)) == i32(4), "the task's value");
-  assert(_count(&live) == i32(0), "the task's temporary is dropped once");
+  assert(io.await(_operand_task(live.clone(), io)) == i32(9), "the task's value");
+  assert(_count(&live) == i32(0), "the task's temporaries are dropped once");
   mut(seen) := i32(0);
   for(_operand_steps(live.clone()), n => {
     seen = ((seen * i32(10)) + n);
   });
-  assert(seen == i32(14), "the generator's values");
-  assert(_count(&live) == i32(0), "the generator's temporary is dropped once");
+  assert(seen == i32(129), "the generator's values");
+  assert(_count(&live) == i32(0), "the generator's temporaries are dropped once");
 });
 test("a string taken by value beside an awaited argument is released once", {
   task := io.spawn(
