@@ -16,7 +16,6 @@
 //!
 //! Non-generic behavior:
 //!   - Methods are added to env with qualified names (ReceiverType.method_name).
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { panic } :: import("std/assert");
@@ -42,6 +41,9 @@ pragma(Pragma.AllowUnsafe);
   BK_BEGIN,
   BK_GENERIC,
   BK_COLON,
+  BK_CONST,
+  BK_INIT_ASSIGN,
+  BK_ASSIGN,
   BK_IMPL_LOWER,
   BK_WHERE,
   BK_DUCK,
@@ -168,7 +170,7 @@ pragma(Pragma.AllowUnsafe);
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
-{ E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL } :: import("../../diagnostics.yo");
+{ E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
 { Token } :: import("../../token.yo");
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../../types/env-lookup.yo");
@@ -747,7 +749,7 @@ MoveOnlyDecl :: struct(
 );
 derive(MoveOnlyDecl, Clone);
 (g_move_only_decls : RefCell(ArrayList(MoveOnlyDecl))) = RefCell(ArrayList(MoveOnlyDecl)).new(ArrayList(MoveOnlyDecl).new());
-/// Set once a WRITTEN `Drop` impl is registered outside a pragma'd file.
+/// Set once a WRITTEN `Drop` impl is registered outside std.
 /// Until then no destructor can run code rule D1's walk must see (std's are
 /// audited; a generator's or coroutine's `Drop` is the compiler's, and what
 /// its frame owns registers its own impls), so the walk's drop accounting
@@ -7619,18 +7621,7 @@ _c3_eval_colon_pair :: (
   match(
     current_trait_ty,
     .Some(unk_tt) => if(expected_method_ty.is_none(), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &name_tok,
-                `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&unk_tt.*)}" as written: "${method_name}" is not a member of the trait`
-              )
-            )
-          )
-        )
-      );
+      return(.Err(_unknown_member_error(&st.receiver_ty, &unk_tt.*, &method_name, &name_tok)));
     }),
     .None => ()
   );
@@ -8044,6 +8035,15 @@ _c2_eval_inner_field :: (
     _trait_field_type_by_label(&st.current_trait_ty, &g_mname),
     .Some(t) => Option(TypeValue).Some(_substitute_self_in_method_ty(&t, &st.receiver_ty)),
     .None => Option(TypeValue).None
+  );
+  // The generic-impl twin of Case 3's check: a label the trait does not
+  // declare.
+  match(
+    &st.current_trait_ty,
+    .Some(unk_tt) => if(g_expected.is_none(), {
+      return(.Err(_unknown_member_error(&st.receiver_ty, unk_tt, &g_mname, &ast_expr_token(&g_name_expr))));
+    }),
+    .None => ()
   );
   saved4 := ctx.expected_type.clone();
   ctx.expected_type = match(
@@ -8875,6 +8875,102 @@ _stamp_impl_where_bound :: (fn(st : &TypeValue, tr : &TypeValue) -> unit)(
     _ => ()
   )
 );
+/// E0640 at the argument `arg` of an `impl`.
+_impl_argument_error :: (fn(arg : &AstExpr, message : &String, help : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(Box.new(with_code(format_error_message_with_help(&ast_expr_token(arg), message, &Option(String).Some(help.clone())), E_IMPL_ARGUMENT)))
+);
+/// Whether `arg` defines or assigns: `name :: value`, `name := value`,
+/// `name = value`, `name ?= value`.
+_is_definition_form :: (fn(arg : &AstExpr, ensures(!r || ast_expr_is_fn_call(arg))) -> (r : bool))(
+  ast_expr_is_fn_call_of(arg, BK_CONST, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, BK_INIT_ASSIGN, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, BK_ASSIGN, .Some(usize(2))) || ast_expr_is_fn_call_of(arg, "?=", .Some(usize(2)))
+);
+/// Check that `arg` gives a member, `name : value`, and that `given` holds no
+/// member of that name yet, then add the name to `given`. `owner` is what the
+/// member belongs to in the message: the `impl` or one trait entry of it.
+_check_impl_member_form :: (fn(arg : &AstExpr, given : &mut ArrayList(String), owner : &String, ensures(ast_expr_is_fn_call(arg) || r.is_err())) -> (r : Result(unit, AnyError)))({
+  parts := match(arg, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
+  if(_is_definition_form(arg), {
+    name := ast_expr_to_string(&parts(usize(0)));
+    op := match(arg, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_text(&callee.*).*.clone(), Rc(.Atom(..)) => String.new());
+    return(.Err(_impl_argument_error(&parts(usize(0)), &`\`${name} ${op} …\` gives ${owner} no member.`, &`a member is given with \`:\`: write \`${name} : …\``)));
+  });
+  if(!ast_expr_is_fn_call_of(arg, BK_COLON, .Some(usize(2))) || !ast_expr_is_atom(&parts(usize(0))), {
+    return(.Err(_impl_argument_error(arg, &`This argument is no member of ${owner}.`, &String.from("a member is written `name : value`"))));
+  });
+  label := ast_expr_text(&parts(usize(0))).*.clone();
+  if(given.contains(&label), {
+    return(.Err(_impl_argument_error(&parts(usize(0)), &`${owner} gives the member \`${label}\` twice.`, &String.from("keep one of the two: only one can be the member's value"))));
+  });
+  given.push(label);
+  .Ok(())
+});
+/// Every argument of an `impl` after its receiver (`args` from `first`) is a
+/// member `name : value`, a trait entry `Trait(...)`, a negative impl
+/// `!(Trait)` or a clause; anything else is E0640. Each used to be skipped, so
+/// `impl(H, Tr(n :: f))` left out `f` and ran the trait's default
+/// (issues/fixed/2026-12-23-an-impl-member-written-with-a-double-colon-is-dropped.md).
+/// `has_binders`: the impl starts with `generic(...)`, whose type parameters a
+/// `where(...)` bounds. Whether a trait entry names a trait, and its members,
+/// are checked where it is evaluated (`_impl_entry_trait`).
+_check_impl_arguments :: (fn(args : &ArrayList(AstExpr), first : usize, has_binders : bool, ensures((first < args.len()) || r.is_ok())) -> (r : Result(unit, AnyError)))({
+  given := ArrayList(String).new();
+  owner := String.from("the `impl`");
+  (i : usize) = first;
+  while(i < args.len(), i = (i + usize(1)), {
+    arg := Rc.clone(args(i));
+    if(ast_expr_is_fn_call_of(&arg, BK_COLON, .Some(usize(2))) || _is_definition_form(&arg), {
+      try(_check_impl_member_form(&arg, &mut given, &owner));
+    });
+    if(ast_expr_is_atom(&arg), {
+      name := ast_expr_text(&arg).*.clone();
+      return(.Err(_impl_argument_error(&arg, &`\`${name}\` alone gives the \`impl\` nothing.`, &`a trait is applied to its members, also when it needs none: write \`${name}()\`; a member is written \`${name} : value\``)));
+    });
+    if(!has_binders && ast_expr_is_fn_call_of(&arg, BK_WHERE, .None), {
+      return(.Err(_impl_argument_error(&arg, &String.from("A `where(...)` bounds the type parameters of an `impl`, and this one declares none."), &String.from("remove the clause, or declare the type parameters first: `impl(generic(T : Type), where(T <: Trait), H(T), …)`"))));
+    });
+  });
+  .Ok(())
+});
+/// The trait that the entry `entry` (`Trait(...)`, `Trait(A)(...)`) of an
+/// `impl` names, once its arguments are read as members. E0640 when it names no
+/// trait, or an argument is no member.
+_impl_entry_trait :: (fn(entry : &AstExpr, found : &Option(TypeValue), env : &Environment, ctx : &mut EvalContext, ensures(found.is_some() || r.is_err())) -> (r : Result(unit, AnyError)))({
+  if(found.is_none(), {
+    head := match(entry, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(&callee.*), Rc(.Atom(..)) => ast_expr_to_string(entry));
+    // `impl(H, Conv(i32))`: the entry is the trait itself, not applied.
+    is_trait := match(_try_lookup_trait_type(entry, env, ctx), .Ok(t) => t.is_some(), .Err(..) => false);
+    help := if(
+      is_trait,
+      `the trait is applied to its members, also when it needs none: write \`${ast_expr_to_string(entry)}(…)\``,
+      String.from("an argument of an `impl` is a member `name : value`, a trait with its members `Trait(...)`, or a clause")
+    );
+    message := if(is_trait, `\`${ast_expr_to_string(entry)}\` names a trait and gives it no members.`, `\`${head}\` is not a trait.`);
+    return(.Err(_impl_argument_error(entry, &message, &help)));
+  });
+  members := match(entry, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
+  given := ArrayList(String).new();
+  owner := `the entry \`${match(entry, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(&callee.*), Rc(.Atom(..)) => String.new())}\``;
+  for(&members, m => {
+    try(_check_impl_member_form(m, &mut given, &owner));
+  });
+  .Ok(())
+});
+/// E0640 for the negative impl `arg`, `!(head)`, whose `head` names no trait.
+_not_a_negated_trait_error :: (fn(arg : &AstExpr, head : &AstExpr, ensures(r.is(YoError))) -> (r : AnyError))(
+  _impl_argument_error(arg, &`\`${ast_expr_to_string(head)}\` is not a trait, so \`!(…)\` says nothing.`, &String.from("a negative `impl` names a marker trait: `impl(H, !(Send))`"))
+);
+/// The error for the member `name` that the trait `trait_ty` does not declare,
+/// in an `impl` of it for `receiver`.
+_unknown_member_error :: (fn(receiver : &TypeValue, trait_ty : &TypeValue, name : &String, name_tok : &Token, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(
+    Box.new(
+      format_error_message(
+        name_tok,
+        `Type "${type_to_string(receiver)}" does not implement required trait "${type_to_string(trait_ty)}" as written: "${name}" is not a member of the trait`
+      )
+    )
+  )
+);
 evaluate_module_value :: (
   fn(
     expr : &AstExpr,
@@ -9134,6 +9230,7 @@ evaluate_module_value :: (
       );
     });
     receiver_type_expr2 := match(args.get(receiver_arg_idx).cloned(), .Some(a) => a, .None => make_err_expr());
+    try(_check_impl_arguments(&args, receiver_arg_idx + usize(1), true));
     // Evaluate receiver type with SomeTs in scope.
     saved_expected2 := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
     eval_rcv2 := try(evaluate_expression_raw(&receiver_type_expr2, &forall_env, ctx));
@@ -9319,7 +9416,7 @@ evaluate_module_value :: (
             );
             register_negative_generic_impl(&neg_entry);
           },
-          .None => ()
+          .None => return(.Err(_not_a_negated_trait_error(&mf_expr, &neg_head)))
         );
       });
       if(ast_expr_is_fn_call(&mf_expr) && ast_expr_is_fn_call_of(&mf_expr, BK_COLON, .Some(usize(2))), {
@@ -9389,6 +9486,9 @@ evaluate_module_value :: (
           Rc(.Atom(_, _)) => make_err_expr()
         );
         g_trait_ty_opt := try(_try_lookup_trait_type(&trait_fn_expr2, &forall_env, ctx));
+        if(!ast_expr_is_fn_call_of(&mf_expr, "!", .Some(usize(1))), {
+          try(_impl_entry_trait(&mf_expr, &g_trait_ty_opt, &forall_env, ctx));
+        });
         try(_throw_if_deref_impl_outside_prelude(&g_trait_ty_opt, &receiver_type_pattern, &mf_expr, ast_expr_token(&mf_expr), &forall_env, ctx));
         try(_throw_if_acyclic_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
         try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), expr, &forall_env));
@@ -9661,6 +9761,7 @@ evaluate_module_value :: (
       )
     );
   });
+  try(_check_impl_arguments(&args, usize(1), false));
   // Evaluate the receiver type expression to update env.
   receiver_type_expr := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
@@ -9946,7 +10047,7 @@ evaluate_module_value :: (
                 register_negative_impl(receiver_type_id.clone(), get_trait_key(&neg_trait_ty));
               });
             },
-            .None => ()
+            .None => return(.Err(_not_a_negated_trait_error(&field_expr, &neg_head)))
           );
         });
         if(ast_expr_is_fn_call(&field_expr) && ast_expr_is_fn_call_of(&field_expr, BK_COLON, .Some(usize(2))), {
@@ -9973,6 +10074,9 @@ evaluate_module_value :: (
             Rc(.Atom(_, _)) => make_err_expr()
           );
           current_trait_ty = try(_try_lookup_trait_type(&trait_fn_expr, &local_env, ctx));
+          if(!is_negative_field, {
+            try(_impl_entry_trait(&field_expr, &current_trait_ty, &local_env, ctx));
+          });
           try(_throw_if_deref_impl_outside_prelude(&current_trait_ty, &receiver_ty, &field_expr, ast_expr_token(&field_expr), &local_env, ctx));
           try(_throw_if_acyclic_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
           try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), expr, &local_env));

@@ -87,7 +87,7 @@ CATS = [
  ('  V: driver.yo (cache keys, pool, discharge)', ['src/verifier/driver.yo::']),
  ('  V: z3.yo (spawn, parse)', ['src/verifier/z3.yo::']),
  ('  V: terms.yo', ['src/verifier/terms.yo::']),
- ('  V: register_verify_task / resolve_verify_mode / file_has_pragma', ['::register_verify_task', '::resolve_verify_mode', '::file_has_pragma', '::_is_verify_target']),
+ ('  V: register_verify_task / resolve_verify_mode', ['::register_verify_task', '::resolve_verify_mode', '::_is_verify_target']),
  ('  V: contracts.yo anywhere', ['contracts.yo::']),
  ('  index trait calls (IndexUnchecked twin lives here)', ['index-trait.yo::']),
  ('memory-safety / borrow checks', ['memory-safety.yo::', '::_local_borrow', '::lend_through', '::local_borrow']),
