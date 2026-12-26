@@ -12,6 +12,7 @@
 { Token, tokens_of_one_source } :: import("../../token.yo");
 { Variable, Environment, variable_moved_at_cleanup_point, variable_moved_before_exit, SourceExtent, variable_consumed_at_branch_end, get_variables_from_env } :: import("../../env.yo");
 { is_unit_type, is_some_type, is_never_type } :: import("../../types/guards.yo");
+{ replace } :: import("std/mem");
 { some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, is_arm_keep_drop, arg_move_region_holds } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
@@ -25,7 +26,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { generate_atom } :: import("./atom.yo");
 
-{ generate_deferred_drop_expressions, generate_early_return_only_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
+{ drops_a_body_local, generate_deferred_drop_expressions, generate_early_return_only_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { declare_c_var_name, get_type_string, pointer_c_type_string, is_self_named_atom, get_variable_name_for_codegen, get_variable_name_for_codegen_at, get_deferred_drop_target_atom_name, is_deferred_drop_for_closure_capture, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
@@ -386,7 +387,7 @@ _pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), addit
           // short-circuit operand drops in its branch): a call flushes its own
           // argument temps right after the call, so an exit after it must not
           // release them again.
-          .Some(de) => if(_keep_pending_drop(&de, expr, already, additional_skip, use_env, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)), {
+          .Some(de) => if(_keep_pending_drop(&de, expr, already, additional_skip, use_env, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)) && !context.dropped_before_check.contains(ast_expr_id(&de)), {
             drops_to_emit.push(de);
           }),
           .None => ()
@@ -537,8 +538,47 @@ _emit_fused_site_return :: (fn(value : Option(String), indent : &String, context
   fx.used = true;
   context.fused_site_exit = Option(FusedSiteExit).Some(fx);
 });
-/// Generate a `return` statement.
+/// Before the first check of a contract at a `return`: the return's drops of
+/// the body's own locals. The clause holds of what the caller finds, so it is
+/// checked after them, as it is where the body ends without a `return`; the
+/// parameters, the captures and the contract's own values are read by it and
+/// are dropped by the return
+/// (issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md).
+emit_drops_before_exit_check :: (fn(indent : &String, context : &mut FunctionGenerationContext, ensures(context.return_at.is_none())) -> unit)({
+  exit := match(replace(&mut context.return_at, Option(AstExpr).None), .Some(e) => e, .None => return(()));
+  own := match(context.base.get_expr_info(&exit), .Some(info) => match(info.deferred_drop_expressions(), .Some(list) => list.len(), .None => usize(0)), .None => usize(0));
+  // The return's own drops come first in the list and stay with it.
+  released := _drops_released_at_return(&exit, Option(HashSet(String)).None, context);
+  generate_early_return_only_deferred_drop_expressions(&exit, indent, context, &released, before_check : true);
+  match(
+    released,
+    .Some(drops) => {
+      (mut(i) : usize) = own;
+      while(i < drops.len(), i = (i + usize(1)), {
+        if(drops_a_body_local(&drops(i), context), {
+          context.dropped_before_check.insert(ast_expr_id(&drops(i)));
+          trace_drop_at("exit", &exit, &drops(i));
+          code := _call_generate_expr(&drops(i), indent, context);
+          if(code.len() > usize(0), {
+            context.base.emitter.emit_string_line(`${indent.*}${code};`);
+          });
+        });
+      });
+    },
+    .None => ()
+  );
+});
+/// Generate a `return` statement. The contract checks in its value come after
+/// the drops of the body's locals (`emit_drops_before_exit_check`).
 generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  outer := replace(&mut context.return_at, Option(AstExpr).Some(Rc.clone(expr.*)));
+  outer_dropped := replace(&mut context.dropped_before_check, HashSet(usize).new());
+  code := _generate_return(expr, indent, context);
+  context.return_at = outer;
+  context.dropped_before_check = outer_dropped;
+  code
+});
+_generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, ensures(context.return_at.is_none() || old(context.return_at.is_some()))) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("return expression missing metadata"))));
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   match(
@@ -1052,4 +1092,4 @@ _current_c_result_type :: (fn(rt : &TypeValue, context : &mut FunctionGeneration
 generate_call_deferred_drops :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> unit)(
   generate_deferred_drop_expressions(expr, indent.clone(), context, true)
 );
-export(generate_return, generate_implicit_return_statement, generate_pending_deferred_drops, generate_call_deferred_drops, _get_deferred_drop_target_variable);
+export(generate_return, emit_drops_before_exit_check, generate_implicit_return_statement, generate_pending_deferred_drops, generate_call_deferred_drops, _get_deferred_drop_target_variable);

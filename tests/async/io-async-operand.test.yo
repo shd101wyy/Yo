@@ -1,0 +1,95 @@
+//! `io.async` takes any function of an `Io`: a `fn` literal, an arrow of
+//! either kind, a named function, a function or a closure held in a value.
+//! issues/fixed/2026-12-24-io-async-of-a-fn-literal-is-an-internal-compiler-error.md
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+
+test("a `fn` literal", {
+  assert(io.await(io.async((fn(_e : Io) -> (r : i32))(i32(4)))) == i32(4), "one expression");
+  assert(
+    io.await(
+      io.async(
+        (fn(e : Io) -> i32)({
+          a := i32(4);
+          e.await(yield_now(e));
+          a + i32(1)
+        })
+      )
+    ) == i32(5),
+    "a local across an await"
+  );
+  text := io.await(
+    io.async(
+      (fn(e : Io) -> String)({
+        s := String.from("held");
+        e.await(yield_now(e));
+        if(s.len() == usize(4), return(s));
+        String.from("not reached")
+      })
+    )
+  );
+  assert(text == String.from("held"), "a result that owns memory");
+});
+test("a `->` literal", {
+  six := io.await(io.async((_e : Io) -> i32(6)));
+  assert(six == i32(6), "one expression");
+  seven := io.await(
+    io.async((e : Io) -> {
+      e.await(yield_now(e));
+      i32(7)
+    })
+  );
+  assert(seven == i32(7), "an await");
+});
+test("a closure literal with its type", {
+  assert(io.await(io.async(Impl(Fn(_e : Io) -> i32)(i32(8)))) == i32(8), "one expression");
+  assert(
+    io.await(
+      io.async(
+        Impl(Fn(e : Io) -> i32)({
+          e.await(yield_now(e));
+          i32(9)
+        })
+      )
+    ) == i32(9),
+    "an await"
+  );
+});
+
+_four :: (fn(_e : Io) -> i32)(i32(4));
+_named :: (fn(e : Io) -> String)({
+  s := String.from("named");
+  e.await(yield_now(e));
+  s
+});
+test("a named function, and one held in a value", {
+  assert(io.await(io.async(_four)) == i32(4), "no await");
+  assert(io.await(io.async(_named)) == String.from("named"), "an await in the function");
+  f := (fn(_e : Io) -> i32)(i32(10));
+  assert(io.await(io.async(f)) == i32(10), "a local");
+});
+
+_run :: (fn(f : Impl(FnOnce(io : Io) -> usize), io : Io) -> Impl(Future(usize)))(io.async(f));
+test("a closure held in a value", {
+  s := String.from("abc");
+  assert(io.await(_run({ s }(_io : Io) => s.len(), io)) == usize(3), "a parameter that owns its capture");
+  t := String.from("abcd");
+  (g : Impl(Fn(e : Io) -> usize)) = ({ t }(_e : Io) => t.len());
+  assert(io.await(io.async(g)) == usize(4), "a local with its type");
+});
+
+_size :: (fn(generic(U : Type), t : U, io : Io) -> Impl(Future(usize)))(io.async((fn(_e : Io) -> usize)(size_of(U))));
+_pass :: (fn(f : Impl(Future(i32)), io : Io) -> Impl(Future(i32)))(io.async({ f }(io : Io) => io.await(f)));
+test("where the future goes", {
+  assert(io.await(_size(u8(1), io)) == usize(1), "an instance");
+  assert(io.await(_size(u64(1), io)) == usize(8), "another instance");
+  h := io.spawn(io.async((fn(_e : Io) -> i32)(i32(11))));
+  assert(h.await().unwrap_or(i32(0)) == i32(11), "a task");
+  assert(io.await(_pass(io.async((fn(_e : Io) -> i32)(i32(12))), io)) == i32(12), "a captured future");
+});
+test("a future that is never awaited", {
+  s := String.from("dropped");
+  (g : Impl(Fn(e : Io) -> usize)) = ({ s }(_e : Io) => s.len());
+  _f := io.async(g);
+});

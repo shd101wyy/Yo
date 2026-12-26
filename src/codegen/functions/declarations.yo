@@ -561,7 +561,14 @@ awaited_future_c_type_override :: (
     callee_v,
     .Some(Rc(.FuncVal(__afd, _))) => {
       af_ft := get_func_type(&__afd.*.func_id);
-      af_body := Option(AstExpr).Some(Rc.clone(__afd.*.body));
+      // A call made while its own specialization was being evaluated refers to
+      // it by id and has no body of its own (`_build_forward_ref_funcval`,
+      // src/evaluator/calls/helper.yo): the emitted function's is read.
+      af_body := if(
+        context.get_expr_info(&__afd.*.body).is_some(),
+        Option(AstExpr).Some(Rc.clone(__afd.*.body)),
+        match(context.get_function_entry(&__afd.*.func_id), .Some(af_entry) => _func_value_body(&af_entry.value), .None => Option(AstExpr).Some(Rc.clone(__afd.*.body)))
+      );
       af_c := _async_override_return_type(&af_ft, &af_body, context);
       if(af_c.is_some(), check_opaque_result_record(&__afd.*.func_id, &af_ft, &af_body, &af_c, context));
       af_c

@@ -8,9 +8,8 @@
 //!     before the inputs and knows no `const_val`: every operand is emitted
 //!     with a symbolic name, `__yo_opN`, and the template names that.
 //!   - `JSON.stringify(template)` → `_c_string_literal` (comptime-value.yo).
-//!   - StrLit reads decode escapes + strip the quote delimiters (the
-//!     StrLit convention keeps them) so templates carry REAL newlines before
-//!     re-escaping for C.
+//!   - a `StrLit` holds the decoded text between quote delimiters: a read takes
+//!     the delimiters off and decodes nothing.
 //!   - `_asmTempCounter` → module global bumped per temp.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -18,8 +17,7 @@
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _c_string_literal, _strip_str_delims } :: import("./comptime-value.yo");
-{ decode_str_lit_escapes } :: import("../../evaluator/values/string.yo");
-{ asm_register_constraint } :: import("../../evaluator/builtins/asm.yo");
+{ asm_register_constraint, asm_is_part } :: import("../../evaluator/builtins/asm.yo");
 { record_global_asm } :: import("../../expr-info.yo");
 { parse_raw_int } :: import("../../utils.yo");
 { codegen_fatal } :: import("../constants.yo");
@@ -208,13 +206,13 @@ _atom_value_cg :: (fn(e : &AstExpr) -> String)(
 _fn_call_args_cg :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
 );
-/// Read an expr's comptime-string VALUE (decoded, delimiters stripped).
+/// Read an expr's comptime-string VALUE (delimiters stripped).
 _cg_comptime_str :: (fn(e : &AstExpr, context : &FunctionGenerationContext) -> Option(String))(
   match(
     context.base.get_expr_info(e),
     .Some(info) => match(
       info.value(),
-      .Some(Rc(.StrLit(s))) => Option(String).Some(_strip_str_delims(decode_str_lit_escapes(s.clone()))),
+      .Some(Rc(.StrLit(s))) => Option(String).Some(_strip_str_delims(&s)),
       .Some(_) => Option(String).None,
       .None => Option(String).None
     ),
@@ -546,12 +544,14 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
   });
   args := _fn_call_args_cg(expr);
   // --- Template strings ---
+  // Every argument before the first operand or option, as the evaluator reads
+  // them: a computed template is a call too (`"a" + "b"`).
   template_parts := ArrayList(String).new();
   (arg_idx : usize) = usize(0);
   (scanning : bool) = true;
   while((arg_idx < args.len()) && scanning, {
     arg := match(args.get(arg_idx).cloned(), .Some(a) => a, .None => make_err_expr());
-    if(ast_expr_is_fn_call(&arg), {
+    if(asm_is_part(&arg), {
       scanning = false;
     }, {
       match(
@@ -561,6 +561,7 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
           arg_idx = (arg_idx + usize(1));
         },
         .None => {
+          codegen_fatal(String.from("a piece of an asm template has no compile-time string"));
           scanning = false;
         }
       );

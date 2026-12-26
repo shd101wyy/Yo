@@ -327,8 +327,10 @@ derive(GenericImplEntry, Clone);
 /// can be checked against it (rule 3 is order-independent). Owner-tagged and
 /// purged with the generic registry (LSP invalidation).
 ConcreteTraitImpl :: struct(base_key : String, receiver_ty : TypeValue, trait_ty : TypeValue, site : String);
-/// A member that takes its receiver by value where its trait lends it.
-_TakenReceiver :: struct(receiver_ty : TypeValue, trait_name : String, member : String, lends : String, tok : Token);
+/// A member that takes its receiver by value where its trait lends it: `lent`
+/// is the trait's receiver slot, read at the impl (`&Self`, `&mut Self`, or
+/// `&*Self`, which lends a pointer).
+_TakenReceiver :: struct(receiver_ty : TypeValue, trait_name : String, member : String, lent : TypeValue, tok : Token);
 /// The members `_note_taken_receiver` recorded, until the impls of their type
 /// are done.
 (g_taken_receivers : RefCell(ArrayList(_TakenReceiver))) = RefCell(ArrayList(_TakenReceiver)).new(ArrayList(_TakenReceiver).new());
@@ -7014,31 +7016,13 @@ _list_with_origins_mapped :: (fn(ts : &SharedList(TypeValue), map : &_OriginName
   });
   Option(SharedList(TypeValue)).Some(shared_list(out))
 });
-/// The type of field `label` of `holder` (a struct instance or a tuple) as a
-/// part of that value: a struct's field types name their constructor's own
-/// origin parameters (`all : ArrayList(&(T, p))` in `Seen(p)`) and mark the
-/// origins of its type parameters (`t_origin_of_argument`), and the instance
-/// binds both by position (`Seen(n)`: `ArrayList(&(T, n))`). A field type
-/// `_with_origins_mapped` cannot rewrite is read as it is written.
-_field_type_at_instance :: (
-  fn(
-    holder : &TypeValue,
-    label : &String,
-    // Only a struct or a tuple has a field to read.
-    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
-  ) -> (r : Option(TypeValue))
-)({
-  (labels, types) := match(
-    holder,
-    Rc(.Struct({ field_labels : fi_sl, field_types : fi_st })) => (Rc.clone(fi_sl), Rc.clone(fi_st)),
-    Rc(.Tuple({ field_labels : fi_tl, field_types : fi_tt })) => (Rc.clone(fi_tl), Rc.clone(fi_tt)),
-    _ => return(Option(TypeValue).None)
-  );
-  (at : usize) = usize(0);
-  while((at < types.len()) && !(match(labels.get_cloned(at), .Some(l) => (l == label.*), .None => false) || (at.to_string() == label.*)), at = (at + usize(1)), ());
-  field := match(types.get(at), .Some(t) => t, .None => return(Option(TypeValue).None));
+/// What the origins that the field types of a struct instance over `args`
+/// name stand for: a field type names its constructor's own origin parameters
+/// (`all : ArrayList(&(T, p))` in `Seen(p)`) and marks the origins of its type
+/// parameters (`t_origin_of_argument`), and the instance `holder` binds both by
+/// position.
+_instance_origin_map :: (fn(holder : &TypeValue, args : &SharedList(TypeValue), ensures(map.names.len() == map.origins.len())) -> (map : _OriginNameMap))({
   mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : t_origin_elided());
-  args := match(holder, Rc(.Struct({ type_arguments : fi_ta })) => Rc.clone(fi_ta), _ => return(Option(TypeValue).Some(field)));
   (i : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     match(
@@ -7070,21 +7054,48 @@ _field_type_at_instance :: (
       .None => ()
     );
   });
-  Option(TypeValue).Some(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field))
+  map
+});
+/// The type of field `label` of `holder` (a struct instance or a tuple) as a
+/// part of that value (`_instance_origin_map`: of `Seen(n)`, `all` is an
+/// `ArrayList(&(T, n))`). A field type `_with_origins_mapped` cannot rewrite is
+/// read as it is written.
+_field_type_at_instance :: (
+  fn(
+    holder : &TypeValue,
+    label : &String,
+    // Only a struct or a tuple has a field to read.
+    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
+  ) -> (r : Option(TypeValue))
+)({
+  (labels, types) := match(
+    holder,
+    Rc(.Struct({ field_labels : fi_sl, field_types : fi_st })) => (Rc.clone(fi_sl), Rc.clone(fi_st)),
+    Rc(.Tuple({ field_labels : fi_tl, field_types : fi_tt })) => (Rc.clone(fi_tl), Rc.clone(fi_tt)),
+    _ => return(Option(TypeValue).None)
+  );
+  (at : usize) = usize(0);
+  while((at < types.len()) && !(match(labels.get_cloned(at), .Some(l) => (l == label.*), .None => false) || (at.to_string() == label.*)), at = (at + usize(1)), ());
+  field := match(types.get(at), .Some(t) => t, .None => return(Option(TypeValue).None));
+  args := match(holder, Rc(.Struct({ type_arguments : fi_ta })) => Rc.clone(fi_ta), _ => return(Option(TypeValue).Some(field)));
+  Option(TypeValue).Some(match(_with_origins_mapped(&field, &_instance_origin_map(holder, &args), u32(0)), .Some(mapped) => mapped, .None => field))
 });
 /// The field types of the struct instance `ty` as `_field_type_at_instance`
-/// reads each; none for any other type.
+/// reads each; none for any other type. The instance's map is made once: a
+/// module is a struct of all its members, and every `{ a, b } :: import(...)`
+/// reads them.
 field_types_at_instance :: (
   fn(
     ty : &TypeValue,
-    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() <= own.len()), _ => (r.len() == usize(0))))
+    ensures(match(ty, Rc(.Struct({ field_types : own })) => (r.len() == own.len()), _ => (r.len() == usize(0))))
   ) -> (r : SharedList(TypeValue))
 )({
+  (written, args) := match(ty, Rc(.Struct({ field_types : fa_own, type_arguments : fa_args })) => (Rc.clone(fa_own), Rc.clone(fa_args)), _ => return(no_types()));
+  map := _instance_origin_map(ty, &args);
   out := ArrayList(TypeValue).new();
-  written := match(ty, Rc(.Struct({ field_types : fa_own })) => Rc.clone(fa_own), _ => no_types());
   (i : usize) = usize(0);
   while(i < written.len(), i = (i + usize(1)), {
-    match(_field_type_at_instance(ty, &i.to_string()), .Some(t) => out.push(t), .None => ());
+    match(written.get(i), .Some(field) => out.push(match(_with_origins_mapped(&field, &map, u32(0)), .Some(mapped) => mapped, .None => field)), .None => ());
   });
   shared_list(out)
 });
@@ -7516,19 +7527,19 @@ _receiver_taken_where_trait_lends :: (fn(actual : &TypeValue, expected : &TypeVa
     fn_param_is_by_value(actual, usize(0)) &&
       !fn_param_is_by_value(expected, usize(0))
 );
-/// Record such a member. Whether its type is `Copy` is not decided here: a
-/// `derive(T, Copy, Clone)` below the impl is not registered while the impl is
-/// (`force_pending_copy_kind_impls_of`).
+/// Record such a member. Whether what it takes is `Copy` is not decided here:
+/// a `derive(T, Copy, Clone)` below the impl is not registered while the impl
+/// is (`force_pending_copy_kind_impls_of`).
 _note_taken_receiver :: (fn(member_ty : &TypeValue, declared : &TypeValue, receiver_ty : &TypeValue, trait_ty : &TypeValue, member : &String, tok : &Token) -> unit)({
   if(_receiver_taken_where_trait_lends(member_ty, declared), {
-    taken := _TakenReceiver(
-      receiver_ty : Rc.clone(receiver_ty.*),
-      trait_name : type_to_string(trait_ty),
-      member : member.clone(),
-      lends : if(fn_param_is_mut_ref(declared, usize(0)), String.from("&mut Self"), String.from("&Self")),
-      tok : tok.clone()
+    match(
+      fn_param_slots(declared).get(usize(0)),
+      .Some(lent) => {
+        taken := _TakenReceiver(receiver_ty : Rc.clone(receiver_ty.*), trait_name : type_to_string(trait_ty), member : member.clone(), lent : lent, tok : tok.clone());
+        g_taken_receivers.with_mut({ taken }(xs) => xs.push(taken));
+      },
+      .None => ()
     );
-    g_taken_receivers.with_mut({ taken }(xs) => xs.push(taken));
   });
 });
 /// Judge the recorded members of every type that no impl or derive is being
@@ -7555,7 +7566,8 @@ _judge_taken_receivers :: (
     );
   });
   for(&mine, t => {
-    if(type_requires_explicit_copy(&t.receiver_ty), {
+    value_ty := t_slot_pointee(&t.lent);
+    if(type_requires_explicit_copy(&value_ty), {
       return(
         .Err(
           dyn(
@@ -7563,7 +7575,7 @@ _judge_taken_receivers :: (
               with_code(
                 format_error_message(
                   &t.tok,
-                  `Type "${type_to_string(&t.receiver_ty)}" does not implement required trait "${t.trait_name}" as written: member "${t.member}" takes its receiver by value, but the trait lends it (\`self : ${t.lends}\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${t.trait_name}\` body) passes a borrow, and "${type_to_string(&t.receiver_ty)}" is not \`Copy\`, so the member cannot take the value: declare \`self : ${t.lends}\`.`
+                  `Type "${type_to_string(&t.receiver_ty)}" does not implement required trait "${t.trait_name}" as written: member "${t.member}" takes its receiver by value, but the trait lends it (\`self : ${type_to_string(&t.lent)}\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${t.trait_name}\` body) passes a borrow, and "${type_to_string(&value_ty)}" is not \`Copy\`, so the member cannot take the value: declare \`self : ${type_to_string(&t.lent)}\`.`
                 ),
                 E_TRAIT_NOT_IMPLEMENTED
               )

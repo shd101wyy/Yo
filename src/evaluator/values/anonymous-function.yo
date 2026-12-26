@@ -71,7 +71,8 @@
   register_func_gen_body,
   register_func_contracts_bundle
 } :: import("../types/function.yo");
-{ analyze_await_points_in_table, register_closure_await_analysis } :: import("../async/await-analysis.yo");
+{ register_await_points } :: import("../async/await-analysis.yo");
+{ is_io_async_body_site } :: import("../../expr-traversal.yo");
 {
   Environment,
   Variable,
@@ -2035,6 +2036,13 @@ evaluate_anonymous_function_implementation :: (
       false,
       &rp_tok
     );
+    // A `->` literal is a function, and what it is given are its parameters: a
+    // future it returns may borrow the place of a reference-typed one, as a
+    // `fn(...)` literal's may
+    // (issues/fixed/2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.md).
+    if(!is_creating_closure, {
+      match(&rp_v_opt, .Some(rp_v_fn) => rp_v_fn.*.*.set_is_parameter(true), .None => ());
+    });
     if(match(param_is_owning.get(rp_i), .Some(b) => b, .None => false) && !match(param_is_ref.get(rp_i), .Some(b) => b, .None => false) && !type_is_bitwise_copy(rp_ty), {
       match(
         &rp_v_opt,
@@ -2371,7 +2379,10 @@ evaluate_anonymous_function_implementation :: (
   // so marking all closures regressed nothing that worked; the
   // capture-struct creation below is the only added evaluator load, and the
   // pre-existing `check ./std` crash (std/imm/map.yo, bisected) is unrelated.
-  mark_closure_for_codegen := is_creating_closure;
+  // A `->` literal an `io.async` call is written with is that future's body: it
+  // captures nothing, and has the record of a closure that captures nothing
+  // (issues/fixed/2026-12-24-io-async-of-a-fn-literal-is-an-internal-compiler-error.md).
+  mark_closure_for_codegen := (is_creating_closure || is_io_async_body_site(&body_expr));
   if(mark_closure_for_codegen, {
     mark_as_closure_fn(func_id.clone());
     if(closure_owns_captures, {
@@ -2805,14 +2816,10 @@ evaluate_anonymous_function_implementation :: (
         // the flag — also gets it (else an await-bearing closure is mis-dispatched
         // to the sync path). See issues/fixed/yo-self-closure-codegen-gate.md.
         if(mark_closure_for_codegen, {
-          info_tbl := ctx.expr_info_table.clone();
-          await_res := analyze_await_points_in_table(&anon_eb, &info_tbl);
-          if(await_res.has_awaits, {
-            // Side-table by func_id (codegen reads it there — the analysis lands on
-            // an inaccessible body clone, but func_id is stable for the codegen-read
-            // closure). See register_closure_await_analysis.
-            register_closure_await_analysis(func_id.clone(), &await_res);
-          });
+          // Side-table by func_id (codegen reads it there — the analysis lands on
+          // an inaccessible body clone, but func_id is stable for the codegen-read
+          // closure). See register_closure_await_analysis.
+          _ := register_await_points(&func_id, &anon_eb, &ctx.expr_info_table);
         });
         // Closure codegen: refine the io.async closure's registered Func
         // type so its RESULT is the def-evaluated body type (concrete), not the
@@ -3211,6 +3218,7 @@ evaluate_anonymous_function_implementation :: (
         cap_field_inits = Option(ArrayList(CaptureFieldInit)).Some(cl_inits);
         if(cl_map.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(cl_map), Option(HashMap(String, FuncCapturedVarInfo)).None)
       },
+      !is_creating_closure => Option(HashMap(String, FuncCapturedVarInfo)).None,
       true => match(
         &closure_body_caps,
         .None => Option(HashMap(String, FuncCapturedVarInfo)).None,

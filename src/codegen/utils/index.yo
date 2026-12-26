@@ -395,8 +395,9 @@ CodeGenContext :: struct(
   /// the typeid/downcast expression emitters and the Dyn vtable pass.
   type_id_static_names : HashSet(String),
   /// `&(K)` of a compile-time constant in emitted code: the static that
-  /// holds the constant, keyed by `<C type>=<initializer>` so every site
-  /// addressing the same value shares one object → its C name.
+  /// holds the constant, keyed by the constant's object
+  /// (src/constant-object.yo), its C type and its initializer, so every site
+  /// that addresses one constant shares one object → its C name.
   comptime_pointer_statics : HashMap(String, String),
   /// C names of type BODIES the on-demand declare hook already emitted
   /// (_on_demand_collect_and_declare, codegen-c.yo). The declaration passes
@@ -667,8 +668,13 @@ impl(
   /// static storage that lives for the whole program). Chunked emission
   /// splits it the way `emit_typeid_static` does — `extern` in the header,
   /// one definition in chunk 0 — so every translation unit sees one object.
-  comptime_pointer_static : (fn(self : &mut Self, c_type : &String, init : &String) -> String)({
-    key := `${c_type.clone()}=${init.clone()}`;
+  ///
+  /// `object` names the constant: two constants with one type and value are
+  /// two statics, since a program may write through the address of one. A
+  /// constant has one type and one value wherever it is addressed, except an
+  /// untyped number, which has a static for each type it is lent at.
+  comptime_pointer_static : (fn(self : &mut Self, object : &String, c_type : &String, init : &String) -> String)({
+    key := `${object}\n${c_type}=${init}`;
     match(
       self.comptime_pointer_statics.get(key.clone()).cloned(),
       .Some(name) => name,

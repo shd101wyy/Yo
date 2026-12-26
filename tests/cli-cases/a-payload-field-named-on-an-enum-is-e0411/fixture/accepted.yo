@@ -1,0 +1,58 @@
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+// An enum with one variant has nothing else to hold: its payload is read,
+// written and lent as a struct's fields are.
+Lone :: enum(P(x : i32, s : String));
+Single :: enum(Q(only : i32));
+Held :: (fn(comptime(T) : Type) -> comptime(Type))(enum(H(item : T)));
+rd :: (fn(o : &Lone) -> i32)(o.x);
+wr :: (fn(o : &mut Lone) -> unit)({
+  o.x = (o.x + i32(1));
+});
+held :: (fn(generic(T : Type), h : &Held(T), where(T <: Copy)) -> T)(h.item);
+one :: Single.Q(only : i32(5));
+known :: one.only;
+// In a call, a method with the label's name is the member.
+E :: enum(N(n : i32), S(size : i32));
+impl(
+  E,
+  size : (fn(self : &Self) -> i32)(match(self, .N(..) => i32(0), .S({ size }) => size.*))
+);
+P :: (fn(comptime(T) : Type) -> comptime(Type))(enum(Has(item : T), Not));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  P(T),
+  item : (fn(self : &Self, d : T) -> T)(match(self, .Has({ item }) => item.*, .Not => d))
+);
+Named :: trait(name : (fn(self : &Self) -> i32));
+F :: enum(X(name : i32), Y);
+impl(
+  F,
+  Named(
+    name : (fn(self : &Self) -> i32)(match(self, .X({ name }) => name.*, .Y => i32(-1)))
+  )
+);
+by_bound :: (fn(generic(T : Type), x : &T, where(T <: Named)) -> i32)(x.name());
+main :: (fn() -> unit)({
+  mut(o) := Lone.P(x : i32(1), s : String.from("abc"));
+  wr(&mut o);
+  t := &mut o.s;
+  t.push_str("d");
+  println(`${rd(&o)} ${o.s.len()}`);
+  b := Box.new(Single.Q(only : i32(3)));
+  println(`${b.*.only} ${known} ${held(&Held(i32).H(item : i32(7)))}`);
+  // The forms the help writes.
+  mut(e) := E.S(size : i32(4));
+  match(
+    &mut e,
+    .S({ size }) => {
+      size.* = i32(6);
+    },
+    .N(..) => {}
+  );
+  println(`${e.size()} ${E.N(n : i32(1)).size()}`);
+  println(`${P(i32).Has(item : i32(8)).item(i32(0))} ${P(i32).Not.item(i32(9))}`);
+  println(`${F.X(name : i32(10)).name()} ${by_bound(&F.Y)}`);
+});
+export(main);

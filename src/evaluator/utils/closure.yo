@@ -45,6 +45,7 @@
 {
   some_resolution,
   CaptureFieldInit,
+  ExprInfo,
   new_expr_info,
   expr_info_table_get,
   expr_info_table_set,
@@ -55,7 +56,7 @@
   expr_info_index_trait_ptr_type,
   expr_info_index_method_type
 } :: import("../../expr-info.yo");
-{ get_closure_capture_info, get_func_type } :: import("../../function-value.yo");
+{ get_closure_capture_info, get_func_type, is_closure_fn, mark_as_closure_fn, register_closure_capture_info, ClosureCaptureInfo } :: import("../../function-value.yo");
 // Deterministic capture-struct ids: keyed by the closure's source position +
 // capture field signature, so the SAME closure (re-evaluated across the eval and
 // codegen passes) gets the SAME capture-struct id. A fresh `random_id` per call
@@ -78,6 +79,7 @@
   CapturedVarInfo,
   CaptureUsage,
   EvalContext,
+  enclosing_instance,
   ExpectedTypeCtx,
   set_function_value_marker_fn,
   set_closure_capture_marker_fn,
@@ -1846,6 +1848,18 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   .Ok(Rc.clone(expr.*))
 });
+/// Give the function literal `func_id`, whose record is `info`, the capture
+/// struct of a closure that captures nothing, which its C function then takes:
+/// an `io.async` call calls its body so.
+make_captureless_closure :: (
+  fn(func_id : &String, fn_ty : &TypeValue, info : &ExprInfo, env : &Environment, tok : &Token, ctx : &EvalContext, ensures(is_closure_fn(func_id))) -> unit
+)({
+  mark_as_closure_fn(func_id);
+  record := create_capture_type_and_value(Option(TypeValue).None, Option(HashMap(String, FuncCapturedVarInfo)).None, env, tok, closure_signature_key(fn_ty), &enclosing_instance(ctx));
+  match(&record.capture_type, .Some(ct) => register_closure_capture_info(func_id, ClosureCaptureInfo(capture_type : Rc.clone(ct), frame_level : env.frames_len())), .None => ());
+  expr_info_set_capture_type(info, &record.capture_type);
+});
+export(make_captureless_closure);
 export(FuncCapturedVarInfo);
 export(CaptureTypeAndValueResult);
 

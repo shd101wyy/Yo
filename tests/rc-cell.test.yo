@@ -350,14 +350,34 @@ test("an Rc of an enum whose only payload is an Rc keeps its own count", {
   assert(match(_Slot.Vacant, .Vacant => true, .Held(_) => false), "payload-free variant");
 });
 _Ctr :: enum(Zero, Active(count : i32, step : i32));
-_bump_ctr :: (fn(c : &mut _Ctr) -> unit)({
-  c.count = (c.count + i32(10));
-});
-_read_ctr :: (fn(c : &_Ctr) -> i32)(c.count);
-test("an enum parameter's field resolves against the declaring variant", {
+_bump_ctr :: (fn(c : &mut _Ctr) -> unit)(
+  match(
+    c,
+    .Active({ count }) => {
+      count.* = (count.* + i32(10));
+    },
+    .Zero => ()
+  )
+);
+_read_ctr :: (fn(c : &_Ctr) -> i32)(match(c, .Active({ count }) => count.*, .Zero => i32(0)));
+test("an enum parameter's payload is written through a match", {
   mut(c) := _Ctr.Active(count : i32(5), step : i32(1));
   _bump_ctr(&mut c);
   assert(_read_ctr(&c) == i32(15), "the write landed");
+});
+// An enum with one variant has nothing else to hold: its payload is reached by
+// the field's name, as a struct's is (E0411 with a second variant).
+_Lone :: enum(Only(count : i32, name : String));
+_bump_lone :: (fn(c : &mut _Lone) -> unit)({
+  c.count = (c.count + i32(10));
+  c.name.push_str("!");
+});
+test("the payload of a one-variant enum is a field access", {
+  mut(c) := _Lone.Only(count : i32(5), name : String.from("a"));
+  _bump_lone(&mut c);
+  r := Rc.new(c);
+  assert(r.*.count == i32(15), "the write landed");
+  assert(r.*.name == "a!", "the String payload is written in place");
 });
 test("an Rc payload may have fields named header, ref_count, gc_flags and type_id", {
   _VH :: struct(header : i32, n : i32);

@@ -63,6 +63,11 @@ impl(Name, Clear(clear : (fn(self : &Self) -> usize)(self.text.len())), Finish(f
 impl(Pair, Size(size : (fn(self : Self) -> usize)(usize(self.a + self.b))), Clear(clear : (fn(self : Self) -> usize)(usize(self.b))));
 // The `derive` that makes `Pair` a `Copy` type may follow the impl.
 derive(Pair, Copy, Clone);
+// A trait may lend a pointer to the receiver. The member takes the pointer,
+// which is `Copy` whatever it points at.
+At :: trait(at : (fn(self : &*Self) -> usize));
+impl(Name, At(at : (fn(self : *Self) -> usize)(unsafe(self.*.text.len()))));
+at_of :: (fn(d : &Dyn(At)) -> usize)(unsafe(d.*.at()));
 size_of_any :: (fn(generic(T : Type), x : &T, where(T <: Size)) -> usize)(x.size());
 test("a `Copy` receiver is copied out of the borrow a call through the trait passes", {
   (mut(p) : Pair) = Pair(a : i32(3), b : i32(4));
@@ -78,5 +83,7 @@ test("a member that borrows where the trait takes or lends exclusively", {
   (mut(n) : Name) = Name(text : `a heap string ${i32(7)}`);
   (m : &mut Dyn(Clear)) = dyn(&mut n);
   assert(m.*.clear() == usize(15), "`&Self` where the trait lends `&mut Self`");
+  (at : &Dyn(At)) = dyn(&n);
+  assert(at_of(at) == usize(15), "the pointer, where the trait lends the pointer");
   assert(name_size(n) == usize(15), "a by-value function that is no member");
 });

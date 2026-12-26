@@ -47,6 +47,7 @@
 { unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
 { AnyError } :: import("std/error");
+{ constant_place_of, is_constant_data } :: import("../../constant-object.yo");
 /// A fresh single-element PtrVal cell.
 _cell1 :: (fn(v : &EvalValue) -> ValueCell)({
   mut(c) := ArrayList(EvalValue).new();
@@ -1017,20 +1018,23 @@ evaluate_address_call :: (
   // aliasing is preserved through the aggregate's SHARED inner
   // elements list, and `target_index` selects the element within it.
   agg_ty := _aggregate_type_of(&place_arg, ctx);
+  // The constant the place lies in: the pointer is the address of that
+  // constant's object (src/constant-object.yo).
+  const_place := constant_place_of(&place_arg, &ctx.expr_info_table);
   ptr_val_from_comptime_ref := match(
     &comptime_ref_opt,
     .Some(cref) => Option(EvalValue).Some(
       match(
         cref,
         .ArrayRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .ComptimeListRef(elements, index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ComptimeListVal(Rc.clone(elements)))), index.*, agg_ty, const_place.clone())),
         .StructRef(field_values, field_index) =>
           // Treat field_values as an array to enable indexed access.
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty)),
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(field_values)))), field_index.*, agg_ty, const_place.clone())),
         .TupleRef(fields, field_index) =>
-          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty))
+          Rc.new(EvalValueNode.PtrVal(_cell1(Rc.new(EvalValueNode.ArrayVal(Rc.clone(fields)))), field_index.*, agg_ty, const_place.clone()))
       )
     ),
     .None => Option(EvalValue).None
@@ -1038,7 +1042,7 @@ evaluate_address_call :: (
   // A compile-time PLACE: `comptimeRef` first, then `sourceVariable`
   // — kept separate from the UnknownValue fallback so the ladder
   // below keeps its order.
-  ptr_place_val_opt := match(
+  ptr_mutable_place_val_opt := match(
     ptr_val_from_comptime_ref.clone(),
     .Some(_) => ptr_val_from_comptime_ref.clone(),
     .None => match(
@@ -1058,9 +1062,22 @@ evaluate_address_call :: (
       // Only an executing (CTFE) evaluation addresses the cell.
       .Some(src_var) => if(
         (src_var.*.value().len() > usize(0)) && (!(src_var.*.is_parameter() && !src_var.*.is_compile_time_only()) || ctx.is_executing),
-        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None))),
+        Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(Rc.clone(src_var.*.value()), usize(0), .None, const_place.clone()))),
         Option(EvalValue).None
       ),
+      .None => Option(EvalValue).None
+    )
+  );
+  // A field of a constant struct (`addr_of(C.f)`) has no `comptime_ref`, and
+  // another constant may hold its address. In a function body the pointer
+  // stays a run-time value: a compile-time store through it would write a
+  // copy, and codegen has the address from the place itself
+  // (`_lent_constant_address`).
+  ptr_place_val_opt := cond(
+    ptr_mutable_place_val_opt.is_some() => ptr_mutable_place_val_opt,
+    true => match(
+      arg_info.value(),
+      .Some(part) => if(const_place.is_some() && ctx.is_evaluating_function_body_or_async_block.is_none() && is_constant_data(&part), Option(EvalValue).Some(Rc.new(EvalValueNode.PtrVal(_cell1(&part), usize(0), .None, const_place.clone()))), Option(EvalValue).None),
       .None => Option(EvalValue).None
     )
   );
