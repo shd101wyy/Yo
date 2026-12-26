@@ -6,14 +6,16 @@ here, and puts anything longer in the linked doc.
 
 ## Positioning
 
-Memory-safe without a collector or region lifetimes, checks its contracts at
-run time and is building a proof kernel of its own, compiles to readable C11,
-designed for the LLM era. Yo takes Rust's ownership
+Memory-safe without a collector or region lifetimes, proves contracts at
+compile time and removes the checks it proved (a check it cannot prove still
+runs), compiles to readable C11, designed for the LLM era. Yo takes Rust's ownership
 model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts on every function and a kernel that checks their proofs
-([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md): the kernel is in the tree, and no
-build proves with it yet).
+([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
+run is checked at run time: the kernel is in the tree, and no build proves with
+it yet. Builds report what they proved from v0.2.98 (step KR), remove it on
+request from v0.2.99 (KE), and by default not before v0.3.2 (S6b).
 
 ## Now: v0.2.95 to v0.2.100, then v0.3.0
 
