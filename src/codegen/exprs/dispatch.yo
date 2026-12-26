@@ -155,6 +155,15 @@ unsized_lend_pair_code :: (fn(code : &String) -> String)({
   code.substring(usize(2), n - usize(1))
 });
 export(unsized_lend_pair_code);
+/// Run `code`, the place of a `unit` that a call names (`part(&s).*` is
+/// `(*part(&s))`, a `void` expression): `(void)(part(&s));`. No memory is
+/// read or written there, so nothing is left of the place: the result is the
+/// empty code of every `unit` value.
+run_unit_place :: (fn(code : &String, indent : &String, context : &mut FunctionGenerationContext, ensures(r.len() == usize(0))) -> (r : String))({
+  context.base.emitter.emit_string_line(`${indent}(void)(${unsized_lend_pair_code(code)});`);
+  String.new()
+});
+export(run_unit_place);
 /// The C of an index method's receiver argument (`value(i)`, `&value(i)`):
 /// `&callee`, since the method's `self : &Self` lowers to a `Self*`; or, when
 /// the method `ei` dispatches to takes an UNSIZED `Self` (`str`'s range
@@ -201,6 +210,8 @@ shared_reference_deref_pointee :: (fn(callee : &AstExpr, context : &FunctionGene
 /// through a pointer temp
 /// (issues/fixed/2026-10-17-an-assignment-through-an-index-call-runs-the-call-twice.md);
 /// a fat pair whose two words are read goes through `spliced_code_once`.
+/// The evaluator may have rewritten `part(&s).*` to the call `part(&s)`, so the
+/// step is read from the rewritten node, as its operands are.
 _place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(e)))) -> (r : bool))({
   runs := match(
     ast_rewritten_node(e),
@@ -208,7 +219,7 @@ _place_evaluation_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGeneration
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       // A field or deref step (`x.f`, `x.*`) renders its base plus a C
       // projection: only the base can call.
-      if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+      if(ast_expr_is_fn_call_of(&ast_rewritten_node(e), BF_DOT, Option(usize).Some(usize(2))), {
         return(match(args.get(usize(0)).cloned(), .Some(b) => _place_evaluation_runs_a_call(&b, context), .None => false));
       });
       // Anything else is a call. The one pure spelling is an Index dispatch

@@ -125,9 +125,11 @@ t_c_ulong :: (fn() -> TypeValue)(Rc.clone(g_t_c_ulong));
 t_c_longlong :: (fn() -> TypeValue)(Rc.clone(g_t_c_longlong));
 t_c_ulonglong :: (fn() -> TypeValue)(Rc.clone(g_t_c_ulonglong));
 t_c_longdouble :: (fn() -> TypeValue)(Rc.clone(g_t_c_longdouble));
-t_ptr :: (fn(pointee : &TypeValue) -> TypeValue)(Rc.new(TypeValueNode.Pointer(Rc.clone(pointee))));
+/// A type built over a refined one is the type over its plain type, here and in
+/// the builders below (`_compat_impl`, types/compatibility.yo).
+t_ptr :: (fn(pointee : &TypeValue) -> TypeValue)(Rc.new(TypeValueNode.Pointer(t_refine_inner(pointee))));
 t_array :: (fn(element : &TypeValue, length : usize) -> TypeValue)(
-  Rc.new(TypeValueNode.Array(Rc.clone(element), length, String.from("")))
+  Rc.new(TypeValueNode.Array(t_refine_inner(element), length, String.from("")))
 );
 /// Array type whose LENGTH is an unresolved generic variable (`Array(T, U)`
 /// with `U : usize` in a generic list). `length` is a placeholder 0; the
@@ -146,7 +148,7 @@ t_array_var :: (fn(element : &TypeValue, length_var : &String) -> TypeValue)({
     );
     eprintln(`[alen] ${shape} ${length_var}`);
   });
-  Rc.new(TypeValueNode.Array(Rc.clone(element), usize(0), length_var.clone()))
+  Rc.new(TypeValueNode.Array(t_refine_inner(element), usize(0), length_var.clone()))
 });
 /// Marker prefix of a COMPUTED array length recorded at definition time
 /// (`-> Array(u8, N + usize(1))`, `Array(u8, T.BYTES * 2)`): the length
@@ -454,11 +456,9 @@ t_dyn_payload_wrapper :: (fn(dyn_ty : &TypeValue, frame_level : usize) -> Option
     _ => Option(TypeValue).None
   )
 );
-/// `t` (a SomeT) with the SAME identity carrying the resolution `concrete`
-/// (types/definitions.yo `resolution`): a resolution learned after a SomeT is
-/// built makes a new SomeT, and the original is untouched. Non-SomeT input
-/// returns unchanged.
-t_with_resolution :: (fn(t : &TypeValue, concrete : &TypeValue) -> TypeValue)(
+/// `t` (a SomeT) with the SAME identity and the resolution `resolution`. Any
+/// other type is returned unchanged.
+_t_at_resolution :: (fn(t : &TypeValue, resolution : Option(TypeValue), ensures(type_value_tag(&r) == type_value_tag(t))) -> (r : TypeValue))(
   match(
     t,
     Rc(.SomeT(wr_id, wr_nm, wr_fl, wr_pt, wr_rtt_bnd, wr_kft, _)) => {
@@ -474,13 +474,21 @@ t_with_resolution :: (fn(t : &TypeValue, concrete : &TypeValue) -> TypeValue)(
           Rc.clone(wr_pt),
           some_t_bounds(wr_rtt.clone(), wr_rtl.clone(), wr_ntt.clone(), wr_ntl.clone()),
           wr_kft.clone(),
-          Option(TypeValue).Some(Rc.clone(concrete))
+          resolution
         )
       )
     },
     _ => Rc.clone(t)
   )
 );
+/// `t` (a SomeT) with the SAME identity carrying the resolution `concrete`
+/// (types/definitions.yo `resolution`): a resolution learned after a SomeT is
+/// built makes a new SomeT, and the original is untouched. Non-SomeT input
+/// returns unchanged.
+t_with_resolution :: (fn(t : &TypeValue, concrete : &TypeValue) -> TypeValue)(_t_at_resolution(t, Option(TypeValue).Some(Rc.clone(concrete))));
+/// `t` (a SomeT) with the SAME identity and no resolution: an `Impl(...)` result
+/// as its signature spells it, before a body gives it one.
+t_without_resolution :: (fn(t : &TypeValue, ensures(type_value_tag(&r) == type_value_tag(t))) -> (r : TypeValue))(_t_at_resolution(t, Option(TypeValue).None));
 /// The function type `ft` with its result's VALUE type replaced by `result`;
 /// a projection's result slot keeps its mode and origin (decision 43 step 2).
 /// Non-`Func` input returns unchanged.
@@ -1582,6 +1590,7 @@ export(
   t_some_t_of_kind,
   clone_some_fresh,
   t_with_resolution,
+  t_without_resolution,
   t_with_func_result,
   t_extern_opaque,
   t_comptime_list,

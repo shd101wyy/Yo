@@ -75,13 +75,13 @@
 { snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_param_slots, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
 { is_static_view_slot, get_all_some_types } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { type_intern_key } :: import("../../types/intern.yo");
 { get_func_type } :: import("../../function-value.yo");
 { type_display_name, type_to_string } :: import("../../types/string.yo");
-{ is_function_type, is_type_0, is_type_kind } :: import("../../types/guards.yo");
+{ is_function_type, is_bool_type, is_type_0, is_type_kind, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { t_type, t_some_t, t_unit, t_bool, t_i64, t_u8, builtin_type_keyword, resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { is_yo_namespace_name, is_test_harness_module } :: import("../memory-safety.yo");
@@ -1442,6 +1442,30 @@ refine_pred_chain_of :: (fn(outer_fid : &String) -> ArrayList(String))(
     .None => ArrayList(String).new()
   )
 );
+_REFINE_PREDICATE_FORM :: "the refinement predicate must be a 'logic' function — write refine(T, logic((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.";
+/// What keeps a second argument of `refine(T, p)` from being a predicate over
+/// `T`: `p` is a function with one parameter, a `T` or a reference to one, and
+/// a `bool` result. The parameter is not compared while either type is open.
+_refine_predicate_mismatch :: (fn(pred_ty : &TypeValue, inner : &TypeValue, ensures(!why.is_none() || is_function_type(pred_ty))) -> (why : Option(String)))({
+  if(!is_function_type(pred_ty), {
+    return(.Some(`the refinement predicate must be a 'logic' function over ${type_to_string(inner)}, and this is a value of type ${type_to_string(pred_ty)}`));
+  });
+  slots := fn_param_slots(pred_ty);
+  if(slots.len() != usize(1), {
+    return(.Some(`the refinement predicate must have one parameter, the value it judges, and this one has ${slots.len()}`));
+  });
+  result := fn_result_slot(pred_ty);
+  if(!is_bool_type(&result), {
+    return(.Some(`the refinement predicate must return bool, and this one returns ${type_to_string(&result)}`));
+  });
+  judged := match(slots.get(usize(0)), .Some(slot) => t_slot_pointee(&slot), .None => t_unit());
+  open := ((get_all_some_types(&judged).len() > usize(0)) || (get_all_some_types(inner).len() > usize(0)));
+  // `refine(refine(T, p), q)`: `q` judges the `T` under every refinement.
+  if(!open && !are_types_compatible(&t_refine_inner(inner), &judged), {
+    return(.Some(`the refinement predicate judges a value of type ${type_to_string(&judged)}, and the refined type is ${type_to_string(inner)}`));
+  });
+  .None
+});
 /// V6 task 3 (FORMAL_VERIFICATION.md §7): `refine(T, p)` — the refinement
 /// annotation. `T` is a type, `p` a one-parameter `logic` function VALUE (the
 /// plan's predicate-as-value). The annotation evaluates to `T` (the
@@ -1490,55 +1514,34 @@ ${ast_expr_to_string(expr)}`
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
       .Some(info) => {
         cur_env = expr_info_adopt_env(&info);
-        matched := false;
-        match(
-          info.value(),
-          .Some(v) => {
-            match(
-              v,
-              Rc(.TypeVal(tv)) => {
-                if(ai == usize(0), {
-                  inner_ty = Rc.clone(tv);
-                  matched = true;
-                });
-              },
-              Rc(.FuncVal(fvd, _)) => {
-                if((ai == usize(1)) && (fvd.*.params.len() == usize(1)), {
-                  pred_fid = fvd.*.func_id.clone();
-                  if(!is_erased_fn(pred_fid.clone()) || is_lemma_fn(pred_fid.clone()), {
-                    return(
-                      .Err(
-                        dyn(
-                          Box.new(
-                            format_error_message(
-                              ast_expr_token(&arg),
-                              String.from("the refinement predicate must be a 'logic' function — write refine(T, logic((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.")
-                            )
-                          )
-                        )
-                      )
-                    );
-                  });
-                  matched = true;
-                });
-              },
-              _ => ()
-            );
-          },
-          .None => ()
-        );
-        if(!matched && !((ai == usize(0)) || (ai == usize(1))), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_eval_failure(
-                    ast_expr_token(&arg),
-                    String.from("Failed to evaluate argument of refine(...).")
-                  )
-                )
-              )
-            )
+        if(ai == usize(0), {
+          match(
+            info.value(),
+            .Some(Rc(.TypeVal(tv))) => {
+              inner_ty = Rc.clone(tv);
+            },
+            // A type parameter with no value yet is still a type.
+            _ => if(!is_type_hierarchy_type(info.ty()), {
+              return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), `the first argument of refine(T, p) must be a type, and this one is a value of type ${type_to_string(info.ty())}`)))));
+            })
+          );
+        }, {
+          match(
+            _refine_predicate_mismatch(info.ty(), &inner_ty),
+            .Some(why) => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), &why))))),
+            .None => ()
+          );
+          match(
+            info.value(),
+            .Some(Rc(.FuncVal(fvd, _))) => {
+              pred_fid = fvd.*.func_id.clone();
+              if(!is_erased_fn(pred_fid.clone()) || is_lemma_fn(pred_fid.clone()), {
+                return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), _REFINE_PREDICATE_FORM.to_string())))));
+              });
+            },
+            // A predicate parameter with no value yet (`refine(T, p)` in the
+            // definition of an alias) is judged at each instance.
+            _ => ()
           );
         });
       },

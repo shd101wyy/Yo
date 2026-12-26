@@ -1,6 +1,7 @@
 pragma(Pragma.SkipWasm32Wasi); // no pthread support in standalone WASI
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 test("Test basic Arc with primitive type", {
   a := Arc.new(i32(42));
   val := a.*;
@@ -298,6 +299,71 @@ test("Arc.get_mut's result borrows the handle exclusively", {
     _m := Arc.get_mut(&mut h);
     _n := r.a;
   });
+});
+_arc_mod :: import("std/collections/array-list");
+_ArcAlias :: Arc;
+_ArcSelfCall :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  _ArcSelfCall(T),
+  put : (fn(self : &mut Self, v : T) -> unit)(self.xs.push(v)),
+  put_through_self : (fn(self : &mut Self, v : T) -> unit)(Self.put(self, v))
+);
+_ArcSelfCount :: struct(n : i32);
+impl(
+  _ArcSelfCount,
+  add : (fn(self : &mut Self, k : i32) -> unit)({
+    self.n = (self.n + k);
+  }),
+  add_through_self : (fn(self : &mut Self, k : i32) -> unit)({
+    Self.add(self, k);
+    _ArcSelfCount.add(self, k);
+  })
+);
+test("Self before the dot is no receiver", {
+  mut(l) := _ArcSelfCall(i32)(xs : ArrayList(i32).new());
+  l.put_through_self(i32(4));
+  assert(l.xs.len() == usize(1), "in a generic impl");
+  mut(c) := _ArcSelfCount(n : i32(1));
+  c.add_through_self(i32(2));
+  assert(c.n == i32(5), "in a concrete impl");
+});
+test("a type before the dot is no receiver", {
+  mut(a) := Arc.new(_ArcPair(a : i32(1), b : i32(2)));
+  Arc.make_mut(&mut a).a = i32(3);
+  _ArcAlias.make_mut(&mut a).b = i32(4);
+  Arc(_ArcPair).make_mut(&mut a).b = i32(5);
+  match(
+    Arc.get_mut(&mut a),
+    .Some(p) => {
+      p.a = i32(6);
+    },
+    .None => ()
+  );
+  assert((a.*.a == i32(6)) && (a.*.b == i32(5)), "an Arc, through its type");
+  mut(r) := Rc.new(i32(1));
+  Rc.make_mut(&mut r).* = i32(2);
+  assert(r.* == i32(2), "an Rc, through its type");
+  mut(xs) := ArrayList(i32).new();
+  ArrayList(i32).push(&mut xs, i32(1));
+  _arc_mod.ArrayList(i32).push(&mut xs, i32(2));
+  _arc_mod.ArrayList.push(&mut xs, i32(3));
+  assert(xs.len() == usize(3), "a list, through its type and through its module");
+});
+_arc_fill_type :: (fn(comptime(U) : Type, n : usize, b : &mut ArrayList(i32)) -> unit)({
+  while(b.len() < n, b.push(i32(1)));
+});
+_arc_fill_count :: (fn(comptime(N) : usize, b : &mut ArrayList(i32)) -> unit)({
+  while(b.len() < N, b.push(i32(1)));
+});
+test("a callee does not write an Arc's payload beside a comptime argument", {
+  a := Arc.new(ArrayList(i32).new());
+  comptime_expect_error(_arc_fill_type(u16, usize(2), &mut a.*));
+  comptime_expect_error(_arc_fill_count(usize(2), &mut a.*));
+  mut(own) := ArrayList(i32).new();
+  _arc_fill_type(u16, usize(2), &mut own);
+  _arc_fill_count(usize(3), &mut own);
+  assert((own.len() == usize(3)) && (a.*.len() == usize(0)), "only the owned list is written");
 });
 // --- ArcWeak (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3, W4): the W3 rows
 // across a thread ---

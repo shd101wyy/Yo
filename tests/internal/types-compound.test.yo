@@ -3,14 +3,14 @@
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ TypeValue, TypeValueNode, shared_list, no_types } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, some_t_bounds } :: import("../../src/types/definitions.yo");
 { t_func_simple, t_trait, t_trait_simple, t_module, t_module_simple, t_some_t, t_ptr, t_i32, t_bool, t_unit, t_usize, t_dyn, t_dyn_simple, type_value_tag } :: import("../../src/types/creators.yo");
 { is_function_type, is_trait_type, is_module_type, is_some_type } :: import("../../src/types/guards.yo");
 { TypeTag } :: import("../../src/types/tags.yo");
 { type_to_string } :: import("../../src/types/string.yo");
 { are_types_compatible } :: import("../../src/types/compatibility.yo");
 { assert, panic } :: import("std/assert");
-{ Substitution, subst_new, subst_add, subst_lookup, substitute, substitute_all }
+{ Substitution, subst_new, subst_add, subst_limit_to, subst_lookup, substitute, substitute_all }
 :: import("../../src/types/substitution.yo");
 // Helper: assert two Strings are equal, printing both on failure.
 check_str :: (fn(actual : &String, expected : &String, label : &(str, static)) -> unit)(
@@ -231,6 +231,35 @@ test("substitute: SomeT not in subst unchanged", {
   tv := t_some_t(`U`, usize(0));
   res := substitute(&mut s, &tv);
   assert(are_types_compatible(&res, &tv), "unreferenced SomeT should be unchanged");
+});
+// Each instance of a trait has its own `Self`, all of one name and level.
+test("substitute: an entry limited to an id leaves a bound's variable of the same name", {
+  member_self := t_some_t(`Self`, usize(3));
+  bound_self := t_some_t(`Self`, usize(3));
+  mut(eq_labels) := ArrayList(String).new();
+  eq_labels.push(`==`);
+  mut(lhs_label) := ArrayList(String).new();
+  lhs_label.push(`lhs`);
+  mut(lhs_type) := ArrayList(TypeValue).new();
+  lhs_type.push(bound_self);
+  mut(eq_types) := ArrayList(TypeValue).new();
+  eq_types.push(t_func_simple(lhs_label.clone(), lhs_type, t_bool()));
+  mut(bounds) := ArrayList(TypeValue).new();
+  bounds.push(t_trait(String.from(""), ArrayList(String).new(), eq_labels, eq_types));
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(1));
+  k := Rc.new(TypeValueNode.SomeT(`k_id`, `K`, usize(1), Rc.new(TypeValueNode.TypeUni(usize(0))), some_t_bounds(bounds, levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None));
+  mut(member_labels) := lhs_label.clone();
+  member_labels.push(`rhs`);
+  mut(member_types) := ArrayList(TypeValue).new();
+  member_types.push(Rc.clone(member_self));
+  member_types.push(k);
+  member := t_func_simple(member_labels, member_types, t_bool());
+  mut(s) := subst_new();
+  subst_add(&mut s, `Self`, usize(3), t_i32());
+  match(&member_self, Rc(.SomeT({ id })) => subst_limit_to(&mut s, &id.*), _ => assert(false, "Self is a SomeT"));
+  res := substitute(&mut s, &member);
+  check_str(&type_to_string(&res), `fn(lhs : &i32, rhs : &K : ((== : fn(lhs : &Self) -> bool))) -> bool`, "Self of a bound");
 });
 test("substitute: primitive unchanged", {
   mut(s) := subst_new();
