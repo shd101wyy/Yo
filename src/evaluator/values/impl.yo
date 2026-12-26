@@ -9794,8 +9794,8 @@ evaluate_module_value :: (
           // 11. where_constraint_traits
           _impl_site_string(ast_expr_token(expr)) // 12. site
         );
-        try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr)));
         try(_throw_if_outside_its_types_module(&receiver_type_pattern, &g_entry.trait_type, false, ast_expr_token(&mf_expr), &forall_env, ctx));
+        try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr)));
         register_generic_impl(&g_entry);
         note_generic_move_only_impl(&g_entry);
         // The exclusion check must run AFTER registration (at a `Copy` impl
@@ -10243,6 +10243,8 @@ evaluate_module_value :: (
                 ),
                 .None => ()
               );
+              // Before the site is recorded: a refused impl is no first impl.
+              try(_throw_if_outside_its_types_module(&receiver_ty, &ctt.*, false, ast_expr_token(&field_expr), &local_env, ctx));
               // Coherence (plans/reference/TRAIT_COHERENCE.md rules 1–2): a
               // second impl of this trait instantiation for this type —
               // here, in an imported module or in the prelude — is an error.
@@ -10270,7 +10272,6 @@ evaluate_module_value :: (
                 .None => ()
               );
               try(_check_concrete_impl_coherence(&receiver_ty, &ctt.*, _impl_site_string(&coh_tok), &local_env, &coh_tok));
-              try(_throw_if_outside_its_types_module(&receiver_ty, &ctt.*, false, ast_expr_token(&field_expr), &local_env, ctx));
               match(
                 g_register_trait_value_fn,
                 .Some(rf) => rf(receiver_type_id.clone(), &ctt.*),

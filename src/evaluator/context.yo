@@ -2514,7 +2514,8 @@ pending_answers_waited :: (fn(ensures(n == g_pending_answers_waited)) -> (n : us
 /// while the type itself is being defined, because their receiver names it.
 /// An outer module that does not declare the type is parked on an import, so
 /// its impls cannot be evaluated yet (see `_force_pending_impls_pass`): they
-/// stay recorded, for the questions that are asked once it runs again.
+/// stay recorded, for the questions that are asked once it runs again. So does
+/// an impl whose receiver is a name that a running import has not bound yet.
 _register_pending_answers :: (
   fn(
     heads : &RefCell(HashMap(String, bool)),
@@ -2544,7 +2545,7 @@ _register_pending_answers :: (
       named := (def.*.is_impl && match(def.*.state(), .Unforced => true, _ => false) && ((def.*.name == head.name) || def.*.name.is_empty()) && answers(&def.*.expr()));
       cond(
         !named => (),
-        (!reachable || (another && _names_own_type(&def))) => {
+        (!reachable || (another && _names_own_type(&def)) || !_receiver_is_bound(&walk, &def)) => {
           left = true;
         },
         in_definition => {
@@ -2640,6 +2641,45 @@ _names_own_type :: (fn(def : &PendingDef, ensures(!r || !def.*.*.name.is_empty()
     ),
     .None => false
   )
+});
+/// The name that a written type starts with: `B` of `&B.P(i32)`. Empty when it
+/// starts with none.
+_written_root :: (fn(e : &AstExpr, ensures(ast_expr_is_fn_call(e) || ast_expr_is_atom_and_operator(e) || (r == ast_expr_token(e).*.value.*))) -> (r : String))(
+  match(
+    e,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => if((_is_reference_impl_receiver(e) || ast_expr_is_fn_call_of(e, BF_DOT, .None)) && !args.is_empty(), recur(&args(usize(0))), recur(&callee.*)),
+    Rc(.Atom(..)) => if(ast_expr_is_atom_and_operator(e), String.new(), ast_expr_token(e).*.value.*.clone())
+  )
+);
+/// Whether the receiver of the pending impl or derive `def` can be evaluated in
+/// `walk` now: a name that an import binds cannot be before the import has run.
+_receiver_is_bound :: (fn(walk : &ModuleWalk, def : &PendingDef, ensures(r || ast_expr_is_fn_call(&def.*.*.expr()))) -> (r : bool))({
+  e := def.*.*.expr();
+  target := if(def.*.*.is_derive(), _derive_target(&e), _impl_receiver(&e));
+  (root : String) = match(&target, .Some(written) => _written_root(written), .None => String.new());
+  // Through the aliases that are not evaluated yet, `Q :: B.P`.
+  seen := ArrayList(String).new();
+  while(!root.is_empty() && !seen.contains(&root), {
+    (next : Option(String)) = Option(String).None;
+    declared := _find_def_by_name(&walk.*.*.defs, &root, false);
+    match(
+      &declared,
+      .Some(d) => {
+        alias := d.*.*.expr();
+        match(
+          &alias,
+          Rc(.FnCall(_, _, Rc(sides), _, _)) => if(match(d.*.*.state(), .Unforced => true, _ => false) && ast_expr_is_fn_call_of(&alias, BK_CONST, .Some(usize(2))) && (ast_expr_is_atom(&sides(usize(1))) || ast_expr_is_fn_call_of(&sides(usize(1)), BF_DOT, .None)), {
+            next = Option(String).Some(_written_root(&sides(usize(1))));
+          }),
+          Rc(.Atom(..)) => ()
+        );
+      },
+      .None => return(find_variable_in_env(&module_walk_force_env(walk), &root).is_some())
+    );
+    seen.push(root.clone());
+    root = next.unwrap_or(String.new());
+  });
+  true
 });
 /// Whether any move-only impl head is pending: lets a caller skip naming the
 /// type.
