@@ -1,0 +1,164 @@
+$ yo fix . --rest-patterns --dry-run
+fix: main.yo:8:80: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:8:102: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:12:5: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:20:50: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:20:63: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:21:58: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:25:6: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:26:6: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:26:35: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:27:19: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:30:49: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:31:64: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:31:76: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:32:66: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:33:56: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:34:62: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:81:20: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:46:5: `.Three(_, _, _)` holds a comment; left as it is, write `.Three(..)` by hand
+fix: main.yo:47:5: `.Two(_, _)` holds a comment; left as it is, write `.Two(..)` by hand
+fix: dry run — would rewrite 17 variant pattern(s) in 1 file(s)
+rc=0
+$ yo compile main.yo --optimize 2 -o before.bin
+Using system allocator
+rc=0
+$ ! ./before.bin > before.out && cat before.out && rm before.bin
+2
+true
+true
+2
+2
+2
+true
+true
+true
+two: 1
+false
+1
+true
+true
+true
+true
+.Two(_, _)
+true
+3
+rc=0
+$ yo fix . --rest-patterns
+fix: main.yo:8:80: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:8:102: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:12:5: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:20:50: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:20:63: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:21:58: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:25:6: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:26:6: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:26:35: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:27:19: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:30:49: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:31:64: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:31:76: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:32:66: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:33:56: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:34:62: `.Two(_, _)` becomes `.Two(..)`
+fix: main.yo:81:20: `.Three(_, _, _)` becomes `.Three(..)`
+fix: main.yo:46:5: `.Three(_, _, _)` holds a comment; left as it is, write `.Three(..)` by hand
+fix: main.yo:47:5: `.Two(_, _)` holds a comment; left as it is, write `.Two(..)` by hand
+Formatted 1 Yo file(s).
+fix: rewrote 17 variant pattern(s) to `.V(..)` in 1 file(s)
+rc=0
+$ ! cat main.yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+// .Two(_, _) in a comment stays as written.
+Shape :: enum(Empty, One(a : String), Two(a : String, b : String), Three(a : String, b : String, c : String));
+derive(Shape, Clone);
+Holder :: struct(shape : Shape, n : i32);
+// The forms the fix rewrites.
+plain :: (fn(s : &Shape) -> i32)(match(s, .Empty => i32(0), .One(_) => i32(1), .Two(..) => i32(2), .Three(..) => i32(3)));
+over_lines :: (fn(s : &Shape) -> bool)(
+  match(
+    s,
+    .Three(..) => true,
+    _ => false
+  )
+);
+or_pattern :: (fn(s : &Shape) -> bool)(match(s, (.Two(..) | .Three(..)) => true, _ => false));
+nested :: (fn(o : &Option(Shape)) -> i32)(match(o, .Some(.Two(..)) => i32(2), .Some(_) => i32(1), .None => i32(0)));
+guarded :: (fn(s : &Shape, t : &Shape, flag : bool) -> i32)(
+  match(
+    s,
+    (.Two(..) && flag) => i32(2),
+    (.Three(..) && match(t, .Two(..) => true, _ => false)) => i32(3),
+    _ => match(t, .Three(..) => i32(30), _ => i32(0))
+  )
+);
+whole :: (fn(s : &Shape) -> i32)(match(s, (w := .Two(..)) => plain(w), _ => i32(0)));
+in_a_tuple :: (fn(p : &Tuple(Shape, Shape)) -> bool)(match(p, (.Two(..), .Three(..)) => true, _ => false));
+in_a_struct :: (fn(h : &Holder) -> bool)(match(h, Holder(shape : .Two(..)) => true, _ => false));
+in_a_box :: (fn(b : &Box(Shape)) -> bool)(match(b, Box(.Two(..)) => true, _ => false));
+in_a_template :: (fn(s : &Shape) -> String)(`two: ${match(s, .Two(..) => i32(1), _ => i32(0))}`);
+// The forms the fix leaves alone.
+one_field :: (fn(s : &Shape) -> bool)(match(s, .One(_) => true, _ => false));
+a_binding :: (fn(s : &Shape) -> usize)(match(s, .Three(x, _, _) => x.len(), .Two(_, y) => y.len(), _ => usize(0)));
+labeled :: (fn(s : &Shape) -> bool)(match(s, .Two(a : _, b : _) => true, .Three({ a : _ }) => true, _ => false));
+a_tuple :: (fn(p : &Tuple(i32, i32)) -> bool)(match(p, (_, _) => true));
+a_struct :: (fn(h : &Holder) -> bool)(match(h, Holder(shape : _, n : _) => true));
+a_box :: (fn(b : &Box(Shape)) -> bool)(match(b, Box(_) => true));
+a_string :: (fn() -> &(str, static))(".Two(_, _)");
+with_a_comment :: (fn(s : &Shape) -> bool)(
+  match(
+    s,
+    .Three(_, /* the second */ _, _) => true,
+    .Two(
+      _, // the first
+      _
+    ) => true,
+    _ => false
+  )
+);
+main :: (fn() -> unit)({
+  s := Shape.Two(a : String.from("a"), b : String.from("b"));
+  t := Shape.Three(a : String.from("a"), b : String.from("b"), c : String.from("c"));
+  o := Option(Shape).Some(s.clone());
+  p := (s.clone(), t.clone());
+  h := Holder(shape : s.clone(), n : i32(1));
+  b := Box.new(s.clone());
+  q := (i32(1), i32(2));
+  println(plain(&s));
+  println(over_lines(&t));
+  println(or_pattern(&s));
+  println(nested(&o));
+  println(guarded(&s, &t, true));
+  println(whole(&s));
+  println(in_a_tuple(&p));
+  println(in_a_struct(&h));
+  println(in_a_box(&b));
+  println(in_a_template(&s));
+  println(one_field(&s));
+  println(a_binding(&t));
+  println(labeled(&s));
+  println(a_tuple(&q));
+  println(a_struct(&h));
+  println(a_box(&b));
+  println(a_string());
+  println(with_a_comment(&t));
+  // A consuming match: the payload it ignores is dropped as the arm is entered.
+  println(match(t, .Three(..) => i32(3), _ => i32(0)));
+});
+export(main);
+rc=0
+$ yo fix . --rest-patterns
+fix: main.yo:42:5: `.Three(_, _, _)` holds a comment; left as it is, write `.Three(..)` by hand
+fix: main.yo:43:5: `.Two(_, _)` holds a comment; left as it is, write `.Two(..)` by hand
+fix: no repairs applied
+rc=0
+$ yo fmt --check main.yo
+fmt: 1 file(s) checked, 0 unformatted
+rc=0
+$ yo compile main.yo --optimize 2 -o after.bin
+Using system allocator
+rc=0
+$ ! ./after.bin | cmp - before.out && echo 'the output is the same' && rm after.bin
+the output is the same
+rc=0

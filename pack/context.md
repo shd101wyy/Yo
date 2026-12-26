@@ -278,7 +278,7 @@ area :: (fn(s : &Shape) -> i32)(
     s, // through a reference, bindings are references
     .Circle(r) => (r.* * r.* * i32(3)),
     (.Rect({ w, h }) && (w.* > i32(0))) => (w.* * h.*), // pick fields; guard
-    .Rect(_, _) => i32(0),
+    .Rect(..) => i32(0),
     .Empty => i32(0)
   )
 );
@@ -301,10 +301,11 @@ export(main);
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
-  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
-  (`..` alone is E0609). A bare `.Rect`, `.Rect()` or `.Empty(..)` is E0626.
-- A missing case is E0607; an arm that can never run is E0608. A bare name
-  binds unless it is a `::` constant in scope.
+  `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, `.Rect(..)` (any payload; not
+  `(_, _)`, see `yo fix --rest-patterns`). Other `..`: E0609. Bare `.Rect`,
+  `.Rect()`, `.Empty(..)`: E0626.
+- A missing case is E0607, an arm that never runs E0608. A bare name binds
+  unless it is a `::` constant.
 - `e.field` needs a one-variant enum (E0411): `match` reaches a payload.
 
 ## Closures
