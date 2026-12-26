@@ -14,7 +14,7 @@
 { Path } :: import("std/path");
 fs_file :: import("std/fs/file");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference, t_value_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_u16, t_usize, t_str } :: import("../../src/types/creators.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, Callee, TypeArg, Provenance, prov } :: import("../../src/yir/body.yo");
 { step_base } :: import("../../src/yir/place-type.yo");
@@ -32,6 +32,10 @@ fs_file :: import("std/fs/file");
 /// The names of a C program that has the functions `symbols`, by instance.
 _Names :: struct(symbols : ArrayList(CSymbol));
 _c_type :: (fn(ty : &TypeValue) -> String)({
+  // As in the compiler: a slot is no type of a value.
+  if(match(ty, Rc(.ValueSlot(_)) => true, _ => false), {
+    return(`// Unknown type`);
+  });
   base := step_base(ty);
   match(
     &base,
@@ -287,7 +291,7 @@ _through :: (fn() -> Body)({
   mut(b) := _start("through", &ArrayList(TypeValue).from([Rc.clone(&shared),]), &t_i32());
   sig := _sig(&ArrayList(TypeValue).from([Rc.clone(&shared),]), &shared);
   same := b.add_fn(`same`, `same`, &sig, &sig, &ArrayList(TypeArg).new(), .Some(`same`));
-  back := b.add_local(LocalKind.Temp, &shared, .None, &_tok(u32(1)));
+  back := b.add_local(LocalKind.Temp, &t_value_slot(&shared), .None, &_tok(u32(1)));
   args := b.operand_list(&ArrayList(Operand).from([_copy(&b, u32(1)),]));
   _set(&mut b, back, Rvalue.Call(callee : Callee.Direct(f : same), args : args), u32(1));
   whole := b.place_of(back);

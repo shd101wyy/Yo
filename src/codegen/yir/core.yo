@@ -103,7 +103,9 @@ impl(
 local_c_name :: (fn(l : LocalId, ensures(name.starts_with("__yo_l"))) -> (name : String))(`__yo_l${l}`);
 /// The C type of a value of type `ty`, `.None` for one without bytes.
 c_type_of :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, ensures(match(&r, .Ok(found) => match(found, .Some(t) => (t.len() > usize(0)), .None => true), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(Option(String), Unprinted)))({
-  text := n.type_c_name(ty);
+  // A local may keep the slot of the signature it was typed by: what the
+  // slot holds is the type of the value.
+  text := match(ty, Rc(.ValueSlot(held)) => n.type_c_name(held), _ => n.type_c_name(ty));
   cond(
     (text == "void") => .Ok(.None),
     ((text.len() == usize(0)) || text.starts_with("//")) => .Err(unprinted(Why.Layout, `no C type for ${type_to_string_for_message(ty)}`)),
