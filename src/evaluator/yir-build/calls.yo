@@ -102,7 +102,8 @@
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
   spelled_origin_names,
-  capture_struct_is_fnmut
+  capture_struct_is_fnmut,
+  is_gen_struct_type
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_key } :: import("../../types/type-key.yo");
@@ -1289,6 +1290,9 @@ _trait_signature :: (
     ),
     Rc(.Atom(_, _)) => Option(TypeValue).None
   );
+  if(at_bound.is_none(), {
+    match(_hidden_member(lx, &callee, sig, &impl_member_trait(def)), .Some(read) => return(.Some(read)), .None => ());
+  });
   through_bound := at_bound.is_some();
   written := match(at_bound, .Some(t) => t, .None => match(impl_member_trait(def), .Some(of) => match(_trait_member(&of, label), .Some(t) => t, .None => return(.None)), .None => return(.None)));
   flags := get_func_param_comptime(def);
@@ -1849,32 +1853,34 @@ _written_by_bound :: (fn(bounds : &ArrayList(TypeValue), label : &String, ensure
   });
   found
 });
-/// The signature of the call `node` of a method that nothing resolved, with the
-/// type `seen`, where the receiver hides its type: `it.next()` with `it :
-/// Impl(Iterator(Item := &i32))`, whose impl the caller may not see. It is the
-/// member as the bound of a type parameter writes it (`bound_member_sig`), or
-/// as the trait of the `Impl(...)` does. The evaluator's type has the item's
-/// `&` elided, which would be a borrow of the receiver, and an item holds what
-/// the iterator holds, never the borrow that `next` is called with.
+/// The signature of a call whose receiver hides its type, `seen` being the
+/// call's own: `it.next()` with `it : Impl(Iterator(Item := &i32))`, or with a
+/// generator in `it`. It is the member as the bound of a type parameter writes it
+/// (`bound_member_sig`), as the trait of the `Impl(...)` does, or as `of` does,
+/// the trait of the member that the call was resolved to. In `seen`, and in the
+/// impl that the `Impl(...)` hides, the item's `&` is elided or has an origin
+/// that nothing here names; elided, it would be a borrow of the receiver. An
+/// item holds what the iterator holds, never the borrow that `next` is called
+/// with.
 ///
 /// `.None` for a receiver that hides nothing, and for a member that has a
 /// binder of its own, spells an origin, or takes a parameter beside the
 /// receiver: a coroutine may yield what `resume` was given.
 _hidden_member :: (
-  fn(lx : &Lower, node : &AstExpr, callee : &AstExpr, seen : &TypeValue, ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))) -> (found : Option(_Written))
+  fn(lx : &Lower, callee : &AstExpr, seen : &TypeValue, of : &Option(TypeValue), ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))) -> (found : Option(_Written))
 )({
   member := match(_member_of(callee), .Some(m) => m, .None => return(.None));
-  recv_ty := match(lx.info_opt(&member.recv), .Some(info) => run_time_type(&info), .None => return(.None));
+  recv_ty := match(lx.info_opt(&member.recv), .Some(info) => t_refine_inner(&t_slot_pointee(&run_time_type(&info))), .None => return(.None));
+  is_generator := (_hidden_type(&recv_ty).is_none() && is_gen_struct_type(&step_base(&recv_ty)));
+  if(_hidden_type(&recv_ty).is_none() && !is_generator, {
+    return(.None);
+  });
   at_bound := match(callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => bound_member_sig(&ast_expr_token(&parts(usize(1)))), Rc(.Atom(_, _)) => Option(TypeValue).None);
-  written := match(
-    at_bound,
-    .Some(t) => t,
-    .None => match(
-      &t_refine_inner(&t_slot_pointee(&recv_ty)),
-      Rc(.SomeT({ bounds })) => match(_written_by_bound(&bounds.required(), &member.label), .Some(t) => t, .None => return(.None)),
-      _ => return(.None)
-    )
-  );
+  mut(traits) := match(&recv_ty, Rc(.SomeT({ bounds })) => bounds.required(), _ => ArrayList(TypeValue).new());
+  if(is_generator, {
+    match(of, .Some(t) => traits.push(Rc.clone(t)), .None => ());
+  });
+  written := match(at_bound, .Some(t) => t, .None => match(_written_by_bound(&traits, &member.label), .Some(t) => t, .None => return(.None)));
   slots := sig_params(&written);
   insts := sig_params(seen);
   own := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
@@ -1886,14 +1892,15 @@ _hidden_member :: (
     return(.None);
   });
   self_name := match(&step_base(&t_slot_pointee(&slots(usize(0)))), Rc(.SomeT({ name : n })) => n.clone(), _ => return(.None));
-  self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
   at_call := _Sig(ty : Rc.clone(seen.*), slots : insts, result : fn_result_slot(seen));
   mut(entries) := ArrayList(TypeArg).new();
   binders := _binders_of(&written);
   (mut(i) : usize) = usize(0);
   while(i < binders.len(), i = (i + usize(1)), {
     name := binders(i).clone();
-    known := if(name == self_name, Option(TypeValue).Some(Rc.clone(self_ty)), _read_at(&written, &at_call, &name));
+    // `Self` is the `Impl(...)` itself, which is opaque to the pass: the type
+    // it hides has other positions.
+    known := if(name == self_name, Option(TypeValue).Some(Rc.clone(recv_ty)), _read_at(&written, &at_call, &name));
     match(
       known,
       .Some(ty) => entries.push(TypeArg(name : name, ty : stored_type(&ty, true))),
@@ -2464,7 +2471,7 @@ lower_call :: (
       recorded_ty,
       .Some(t) => {
         lx.note("call: a method with no resolved function");
-        by_trait := _hidden_member(lx, node, &callee, &t);
+        by_trait := _hidden_member(lx, &callee, &t, &Option(TypeValue).None);
         return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &by_trait, &args, want));
       },
       .None => ()
