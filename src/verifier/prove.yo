@@ -22,7 +22,7 @@
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_path } :: import("../utils.yo");
-{ Callee, CheckKind, Rvalue, Stmt } :: import("../yir/body.yo");
+{ BodyKind, Callee, CheckKind, Rvalue, Stmt } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
@@ -396,12 +396,14 @@ impl(
 _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, c : &CheckObligation, requires(b < bodies.all.len()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
   instance := _instance_type(&bodies.all(b).key.instance);
   kind := kind_text(c.kind);
+  // A coroutine's `accepts` is a `requires` of its body, and it is checked at each step.
+  at_entry := (bodies.all(b).kind != BodyKind.Coroutine);
   mut(key) := String.new();
   mut(by) := ArrayList(String).new();
   mut(unknown) := ArrayList(String).new();
   verdict := cond(
     empty => _Verdict(proved : false, why : `the clause is true whatever the arguments are`),
-    ((c.kind == CheckKind.Requires) && c.callee.is_none()) => _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
+    (at_entry && (c.kind == CheckKind.Requires) && c.callee.is_none()) => _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
     true => match(
       &c.answer,
       .Unreached => _Verdict(proved : false, why : `no path was followed to it`),

@@ -856,7 +856,8 @@ Each check has one line and one of four statuses:
 A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
 and has no line. Neither has a function whose body the compiler cannot hand to the prover
 yet: its checks run, and the summary does not count them. The checks of a body that
-suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved.
+suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved. A coroutine's
+`accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
 A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
 
 `runs` says nothing against the code. The search for a proof is incomplete, and a

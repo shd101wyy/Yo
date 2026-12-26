@@ -732,7 +732,8 @@ contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still 
 
 函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
 函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
-`coro`）的检查有对应的行，但都不会被证明。`logic` 函数和 `lemma`
+`coro`）的检查有对应的行，但都不会被证明。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
+`ensures`。`logic` 函数和 `lemma`
 的函数体同样没有对应的行，因为它们从不运行。
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
