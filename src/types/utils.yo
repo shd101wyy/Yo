@@ -1160,9 +1160,11 @@ opaque_results :: (fn(ft : &TypeValue, result_ty : &TypeValue, ensures(_fn_has_o
 });
 /// Record the opaque value results of the signature `ft`, just evaluated
 /// (`g_opaque_lends`). The first signature to show an id spells it; one that
-/// shows it later has it for a type parameter.
+/// shows it later has it for a type parameter. `comptime_flags` marks the
+/// `comptime` parameters: such an argument is no place, and its slot, written
+/// without a mode, reads as a borrow.
 note_declared_opaque_results :: (
-  fn(ft : &TypeValue, ensures(g_opaque_lends.with(m => m.len()) >= old(g_opaque_lends.with(m => m.len())))) -> unit
+  fn(ft : &TypeValue, comptime_flags : &ArrayList(bool), ensures(g_opaque_lends.with(m => m.len()) >= old(g_opaque_lends.with(m => m.len())))) -> unit
 )({
   spelled := ArrayList(TypeValue).new();
   met := ArrayList(TypeValue).new();
@@ -1177,6 +1179,7 @@ note_declared_opaque_results :: (
     match(
       slots.get(i),
       .Some(s) => cond(
+        comptime_flags.get(i).copied().unwrap_or(false) => (),
         (t_slot_is_borrow(&s) || type_carries_origin(&s)) => {
           lends = .Always;
           break;

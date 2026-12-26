@@ -1,0 +1,37 @@
+# A borrow is kept of the wrong argument beside a `comptime` parameter or a written type argument
+
+**Severity:** S1: safe code changes or frees a value while a reference into it is live, and no error is reported.
+**Found:** 2026-12-26 on `v0295/join3-opaque`; the released v0.2.94 has it too (not looked for in older releases).
+
+## Reproducer
+
+```yo
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(String, p)));
+hd :: (fn(comptime(U) : Type, a : &String, b : &String) -> H(b))({
+  _n := (a.len() + size_of(U));
+  H(b)(r : b)
+});
+main :: (fn() -> unit)({
+  mut(c) := String.from("a string on the heap, long enough");
+  d := String.from("other");
+  x := hd(u16, &d, &c);
+  c = String.from("another string that takes its place");
+  println(`${x.r.*}`);
+});
+export(main);
+```
+
+It compiles and prints `another string that takes its place`. Expected: E0911 at `c = …`, as without `comptime(U)`. The same
+for `comptime(N) : usize`, and for `hg(generic(u16), &d, &c)` with `hg : fn(generic(U : Type), a : &String, b : &String) -> H(b)`.
+
+The other direction is a false error: with a type that is a parameter of the caller, `rf2(V, &d, &c)` with
+`rf2 : fn(comptime(U) : Type, a : &C, b : &C) -> &(C, b)` is E0951 ("the projection borrows no argument").
+
+## Root cause
+
+The origin walks count a call's arguments and the callee's slots separately. A specialized signature has no slot for a
+`comptime` parameter, and no signature has one for a written `generic(...)`, but the written arguments hold both, so `&d` was read
+at the slot of `b`. Where the callee is not specialized the slots hold the `comptime` parameter and the run-time arguments do
+not, and the shift goes the other way.
