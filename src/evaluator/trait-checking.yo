@@ -83,7 +83,7 @@
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, negative_impl_pending_of, pending_impl_denies, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -321,9 +321,13 @@ _is_denied :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -
   (negative_impls_pending() && _pending_impl_denies(t, trait_type, env)) || has_negative_impl(type_id_or_empty(t), get_trait_key(trait_type)) || find_matching_negative_generic_impl(t, trait_type, env)
 );
 _pending_impl_denies :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -> bool)({
+  type_name := type_head_name_for_impl_forcing(t);
+  if(!negative_impl_pending_of(&type_name), {
+    return(false);
+  });
   // A marker trait has no name of its own.
   marker := _marker_name_of(trait_type, env);
-  pending_impl_denies(&type_head_name_for_impl_forcing(t), &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
+  pending_impl_denies(&type_name, &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
 });
 /// True if the on-demand re-derivation guard currently holds `key`
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
