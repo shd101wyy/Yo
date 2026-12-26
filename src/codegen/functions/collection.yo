@@ -11,7 +11,6 @@
 //! hard-generic checks, resolved-concrete lookups; and the
 //! dispose-methods-from-generic-impls collection.
 //! See issues/retired/codegen-port-type-model-gaps.md.
-pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -726,6 +725,11 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     ),
     .None => ()
   );
+  // A C function used as a value (an argument, a stored function pointer)
+  // needs its prototype as a called one does.
+  if(ast_expr_is_atom(expr) || ast_expr_is_fn_call_of(expr, BF_DOT, Option(usize).Some(usize(2))), {
+    match(&ei_opt, .Some(ei) => _register_extern_fn_callee(&ei.ty(), expr, context), .None => ());
+  });
   // Skip test / comptime_expect_error blocks — no C codegen.
   if(ast_expr_is_fn_call(expr) && (ast_expr_is_fn_call_of(expr, BK_TEST, .None) || ast_expr_is_fn_call_of(expr, BF_COMPTIME_EXPECT_ERROR, .None)), {
     return(());

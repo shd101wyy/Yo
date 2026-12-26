@@ -64,6 +64,18 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+An `impl` takes, after its receiver:
+
+- a member of the type itself, `name : value`;
+- a trait with the members it gives, `Trait(name : value)`: `Trait()` when all of its members have
+  defaults, and `Conv(i32)(...)` when the trait takes an argument;
+- a negative impl of a marker trait, `!(Send)`;
+- after `generic(...)`, the clauses `where(...)` and `duck(...)`.
+
+Any other argument is error E0640, and so is a member given twice. In particular a member is
+written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
+member the trait does not declare is E0602.
+
 ### Bounds
 
 `<:` is the bound operator: `T <: Trait` reads "`T` implements `Trait`". Several bounds on one type are a tuple, `T <: (Clone, Hash)`, and a function trait is grouped, `F <: (Fn(x : i32) -> i32)`. A `where(...)` holds one bound, and a second bound is a second clause: `where(T <: Clone), where(U <: Hash)`. The form is the same in every `where(...)`: a function's, a type constructor's, a trait's, an impl's and a derive's. In a trait, `where(Self <: Shape)` declares a supertrait and `where(Self.Item <: Clone)` bounds an associated type; an impl's `where(...)` bounds the impl's own `generic(...)` binders.
@@ -553,7 +565,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the clause and the body with `self : &mut Self` and `-> &mut Self.Output`. The bound is in `has_index`, and the clause is the trait's, restated with a text of its own:
 
 ```yo
 impl(
@@ -561,14 +573,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -723,7 +735,7 @@ O(1) random access, correctly handles ring buffer wrapping.
 
 #### String — `Index(usize)`, read-only
 
-`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and panics past the end, like `byte_at(i)`.
+`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and requires `i < s.len()`, like `byte_at(i)`.
 
 ```yo
 (s : String) = `Hello`;
@@ -735,7 +747,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-Out-of-bounds access through the Index trait causes a **panic** at runtime. This is consistent with Rust's behavior. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();

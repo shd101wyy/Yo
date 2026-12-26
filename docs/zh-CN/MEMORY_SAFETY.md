@@ -237,8 +237,6 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 
 `unsafe(...)` 不会关闭借用检查。经由原始指针得到的引用（`x := unsafe(&mut p.*)`）不被跟踪，因为指针没有可供检查器持有的所有者。其他所有引用都按同样的规则检查：经由引用的重新借用（`r := &a.*`、`r := &mut a.*`、`r := &a.*.field`）借用 `a`，在 `r` 存活期间经由 `a` 写入是 E0911。
 
-较早的文件在第一行声明的 `pragma(Pragma.AllowUnsafe);` 仍被接受，但不起任何作用。
-
 ## `unsafe(...)`：哪些操作写在里面
 
 | 操作                | 示例                                                               |
@@ -328,7 +326,7 @@ export(main);
 ```yo
 match(
   self._ptr,
-  // SAFETY: idx has been bounds-checked above (idx < self._length);
+  // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
   // _ptr points at the Rc-managed heap buffer, alive while self
   // holds the Rc.
   .Some(_ptr) => _ptr.add(idx),
@@ -349,7 +347,7 @@ $ yo unsafe-report ./std
 Unsafe surface report
 =====================
 
-Scanned 148 .yo file(s); 99 declare pragma(Pragma.AllowUnsafe);.
+Scanned 148 .yo file(s).
   unsafe(...) sites: 78
     extern-call: 64
     deref:       4

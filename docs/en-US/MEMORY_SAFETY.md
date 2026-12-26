@@ -245,8 +245,6 @@ Its callers wrap the call too, because its signature takes raw pointers: `unsafe
 
 `unsafe(...)` does not turn the borrow checker off. A reference made through a raw pointer (`x := unsafe(&mut p.*)`) is not tracked, since the pointer has no owner the checker could hold. Every other reference is checked as in any code: a reborrow through a reference (`r := &a.*`, `r := &mut a.*`, `r := &a.*.field`) borrows `a`, and a write through `a` while `r` is live is E0911.
 
-`pragma(Pragma.AllowUnsafe);`, which older files declare on their first line, is accepted and decides nothing.
-
 ## `unsafe(...)`: What Goes Inside
 
 | Operation                   | Example                                                            |
@@ -345,7 +343,7 @@ When you write `unsafe(...)`, you're claiming a specific contract holds. Documen
 ```yo
 match(
   self._ptr,
-  // SAFETY: idx has been bounds-checked above (idx < self._length);
+  // SAFETY: the clause `requires(self.has_index(&idx))` is idx < self._length;
   // _ptr points at the Rc-managed heap buffer, alive while self
   // holds the Rc.
   .Some(_ptr) => _ptr.add(idx),
@@ -366,7 +364,7 @@ $ yo unsafe-report ./std
 Unsafe surface report
 =====================
 
-Scanned 148 .yo file(s); 99 declare pragma(Pragma.AllowUnsafe);.
+Scanned 148 .yo file(s).
   unsafe(...) sites: 78
     extern-call: 64
     deref:       4

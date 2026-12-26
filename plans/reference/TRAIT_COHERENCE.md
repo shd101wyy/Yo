@@ -58,6 +58,15 @@ E0612 (`yo explain E0612`), naming both sites:
 error: Trait "Foo" is already implemented for type "P" (first impl: m.yo:3:9). A type implements a trait at most once (plans/reference/TRAIT_COHERENCE.md).
 ```
 
+## What an `impl` may contain
+
+Added 2026-12-25 (v0.2.95). Every argument of an `impl` after its receiver is a member `name : value`, a trait entry
+`Trait(...)`, a negative impl `!(Trait)` or a clause, and the arguments of a trait entry are its members. Any other
+argument, a member given twice, and a `where(...)` on an `impl` without type parameters are E0640
+(`_check_impl_arguments`, `_impl_entry_trait`). Each used to be skipped, so that a trait's default ran in place of a
+member written `n :: f`
+(`issues/fixed/2026-12-23-an-impl-member-written-with-a-double-colon-is-dropped.md`).
+
 ## Consequences for `std/` and `src/`
 
 Every duplicate the rule finds in the tree is fixed in the same change:

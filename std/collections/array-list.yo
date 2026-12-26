@@ -8,7 +8,6 @@
 //! stable merge with `sort_unstable` as the heapsort (D17). The P1 battery is
 //! complete and test-covered, and `plans/archive/STD_API_STABILIZATION.md` §4 lists
 //! nothing still open against this module, so further work here is additive.
-pragma(Pragma.AllowUnsafe);
 // V6 task 5 slice 2 (plans/backlog/FORMAL_VERIFICATION.md): the core
 // index-taking ops declare their panicking precondition as `requires(...)`,
 // and their raw-pointer bodies are `assumed()` (outside the verifiable
@@ -914,20 +913,18 @@ impl(
   Index(usize)(
     /// The output type is the element type `T`.
     Output : T,
-    /// The element at `idx`, read (a read projection). Panics if the index
-    /// is out of bounds.
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      // Bounds check via `if` + `__yo_panic` (not `assert`: this module is
-      // inside `std/assert`'s dependency cycle and cannot import it).
-      if(idx >= self._length, {
-        __yo_panic("ArrayList: index out of bounds");
-      });
+    /// Whether `idx` is below the length.
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    /// The element at `idx`, read (a read projection).
+    index : (
+      fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output
+    )(
       match(
         self._ptr,
         .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => __yo_panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 impl(
@@ -936,18 +933,17 @@ impl(
   IndexMut(usize)(
     /// The output type is the element type `T`.
     Output : T,
-    /// The element at `idx`, written (a mutable projection). Panics if the
-    /// index is out of bounds.
-    index_mut : (fn(self : &mut Self, idx : usize) -> &mut Self.Output)({
-      if(idx >= self._length, {
-        __yo_panic("ArrayList: index out of bounds");
-      });
+    /// The element at `idx`, written (a mutable projection).
+    index_mut : (
+      fn(self : &mut Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) ->
+        &mut Self.Output
+    )(
       match(
         self._ptr,
         .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => __yo_panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 impl(

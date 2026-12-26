@@ -212,6 +212,18 @@ judge_program :: (fn(path : &String, bodies : &mut Bodies, io : Io) -> bool)({
 /// The list of the fixtures that do not come out as their directory says, with
 /// the reason: `<fixture><TAB><outcome><TAB><reason>`.
 KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
+/// What a fixture's line `// expect-lowered: <outcome>` says, or "".
+_written_outcome :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))({
+  mark := "// expect-lowered: ";
+  match(
+    text.find(mark),
+    .Some(at) => {
+      rest := text.substring(at + mark.len(), text.len());
+      rest.substring(usize(0), rest.find("\n").unwrap_or(rest.len())).trim().to_string()
+    },
+    .None => String.new()
+  )
+});
 /// Whether every fixture of `tests/spec/fixtures` comes out as it must:
 /// - `negative/`, `invalid/` and `elision/*-kept`: at least one check of the
 ///   file is not proved, or the file is not a program;
@@ -220,7 +232,8 @@ KNOWN_FIXTURES :: "./tests/spec/prove-yir-known.tsv";
 /// One that does not is listed in `KNOWN_FIXTURES` with its outcome
 /// (`no-check`: the file has no check in a lowered body; `all-proved`;
 /// `unproved`; `refuted`, by a query that leaves nothing out) and the reason;
-/// a row whose fixture no longer has that outcome fails too. Only the files
+/// a row whose fixture no longer has that outcome fails too. A fixture with a
+/// line `// expect-lowered: <outcome>` has that outcome and no other. Only the files
 /// `i` with `i % stripes == stripe` are asked.
 ///
 /// All files are evaluated in one process, as `yo check` does with a list:
@@ -288,7 +301,9 @@ sweep_fixtures :: (fn(stripe : usize, stripes : usize, io : Io, requires(stripes
       });
     });
     println(`FIXTURE\t${name}\t${outcome}\t${bodies_of(&bodies, &path).len()} bodies, ${judged.len()} checks\t${open.join("; ")}`);
-    fine := if(as_it_must, listed_as.is_empty(), listed_as == outcome);
+    // A fixture may say what must come out, and then nothing else does: no line of the list excuses it.
+    written := _written_outcome(&text);
+    fine := cond(!written.is_empty() => (written == outcome), as_it_must => listed_as.is_empty(), true => (listed_as == outcome));
     if(!fine, {
       bad = (bad + usize(1));
       println(`${name} is ${outcome}, and ${KNOWN_FIXTURES} ${if(listed_as.is_empty(), "does not list it", "lists it otherwise")}`);

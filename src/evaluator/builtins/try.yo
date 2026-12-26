@@ -57,7 +57,7 @@
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Token, TokenData } :: import("../../token.yo");
+{ Token, TokenData, token_width } :: import("../../token.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { format_error_message, with_code } :: import("../../error.yo");
 { E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_TRY_IN_GEN_BODY } :: import("../../diagnostics.yo");
@@ -205,7 +205,7 @@ _last_token_in :: (fn(e : &AstExpr, at : &Token) -> Token)({
 /// operand's last token of: at most at its closing parenthesis. Not written
 /// by a person (`written` stays false).
 _token_after :: (fn(last : &Token, value : &String) -> Token)({
-  width := u32(last.*.*.value.*.len());
+  width := token_width(last);
   Rc.new(
     TokenData(
       kind : last.*.*.kind,
@@ -213,7 +213,7 @@ _token_after :: (fn(last : &Token, value : &String) -> Token)({
       row : last.*.*.row,
       column : (last.*.*.column + width),
       character : (last.*.*.character + width),
-      byte_offset : (last.*.*.byte_offset + width),
+      byte_offset : (last.*.*.byte_offset + u32(last.*.*.value.*.len())),
       module_path : Rc.clone(last.*.*.module_path),
       input : Rc.clone(last.*.*.input)
     )
@@ -544,7 +544,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       // In a body with an `ensures`, the `return` checks it (E-0b).
       built := try(check_contracted_lowering(expr, placed));
       // A diagnostic at this exit spells it `try` (the AFA-4c ruling's D3).
-      note_try_returns(&built);
+      note_try_returns(&built, &tok);
       g_try_match_expansions.with_mut({ key : key.clone(), built : Rc.clone(built) }(m) => m.insert(key, built));
       built
     }

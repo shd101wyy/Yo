@@ -52,7 +52,7 @@ A type can have the following **Kind**:
 - `ulong` (C unsigned long type)
 - `longlong` (C long long type)
 - `ulonglong` (C unsigned long long type)
-- `longdouble` (C long double type)
+- `longdouble` (C long double type). Its precision is the target's: 64 bits on x86-64 Linux and macOS, 113 on arm64 Linux and wasm32, and 53, a `double`, on arm64 macOS and with Microsoft's C compiler
 - `void` (C void type, mainly used for pointers like `*(void)`)
 
 #### Type universes:
@@ -102,7 +102,7 @@ Row :: struct(a : Array(i32, 3));
 impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a.*)));
 ```
 
-On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; an index at or past `len()` panics. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
+On `[T]` the standard library provides `len`, `is_empty`, `contains`, `split_at`, `split_at_mut`, `chunks`, `windows`, `to_owned`, element subscripts, range views, `==` and hashing. `s(i)` reads element `i` and, through a `&mut [T]`, `s(i) = v` writes it; both require `i < len()`. A RANGE of a slice is a place too: `&s(a .. b)` and `&s(a ..= b)` are `&[T]` views over those elements, borrowed with `s`'s origin, an end past `len()` clamped to it and a start past the end empty — `str`'s range policy. `s.split_at(mid)` returns the first `mid` elements and the rest as two `&[T]`, and `s.split_at_mut(mid)` as two `&mut [T]` that are live together, so a function can write one half while it reads or writes the other. Both halves borrow `s`'s owner for as long as either lives (a `push` on the list meanwhile is E0911, because it needs `&mut`), and `mid > s.len()` panics:
 
 ```yo
 { assert } :: import("std/assert");
