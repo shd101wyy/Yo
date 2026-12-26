@@ -293,7 +293,8 @@ operand    copy(place) | move(place) | const(id) | fn(id) | static(id)
 rvalue     use(operand)
            ref(mode, place)                  mode: & | &mut; a two-phase &mut names its activation statement
            addr_of(place)                    a raw pointer; no loan
-           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures
+           aggregate(kind, type, operands)   kind: struct | variant(v) | tuple | array | array-fill | captures | future-of
+                                            (future-of: `io.async(f)` over a function or closure VALUE; one operand, `f`, which the future holds and calls)
            call(callee, operands)            callee: direct(fn) | indirect(operand) | dyn(member, operand) |
                                              closure(Fn|FnMut|FnOnce, operand) | runtime(f)
                                              indirect and closure carry the callee's type twice: as it is
@@ -985,7 +986,7 @@ the one file §4.3 named, so that each family of forms has an owner.
 | `control` | `cond`, `while` and unrolled loops, `&&` and `\|\|`, `return`, `break`, `continue`, `panic` and `never` | `yir-build/control.yo` |
 | `match` | the scrutinee; per arm the test, the bindings, the guard, the `branch`; the arm's drops; a scrutinee known at compile time | `yir-build/match.yo` |
 | `calls` | calls, methods, operators, defaults, two-phase operands, indirect, `dyn` and closure calls, each with the definition's id, its type arguments and the instance | `yir-build/calls.yo` |
-| `aggregates` | constructors, tuples, arrays; closure, `io.async`, `gen` and `coro` literals as capture records; `dyn`, the casts | `yir-build/aggregates.yo` |
+| `aggregates` | constructors, tuples, arrays; closure, `io.async`, `gen` and `coro` literals as capture records, `io.async` of a function value as `future-of`; `dyn`, the casts | `yir-build/aggregates.yo` |
 | `builtins` | the `BF_*` builtins as `prim`, `cast`, calls of the runtime, `asm`, the parallelism entries | `yir-build/builtins.yo` |
 | `lowered` | the recorded lowerings (`LOAN_FACTS_PASS.md` §4.2): `try`, the clone expansion, the rewritten assignments, a run-time clause as `check`, the step pin | `yir-build/lowered.yo` |
 | `roots` | module-level initializers, statics, test bodies and the harness's `main` | `yir-build/roots.yo` |
