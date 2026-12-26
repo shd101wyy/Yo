@@ -37,8 +37,8 @@
 { assert } :: import("std/assert");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../src/expr.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
-{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_label_lists, no_discriminants, t_reference, some_t_bounds, some_t_bounds_empty } :: import("../../src/types/definitions.yo");
+{ t_usize, t_bool, t_unit, t_str, t_some_t, t_fn_trait, t_extern_opaque, t_dyn_simple, t_trait_simple, t_future_trait_simple, generate_some_type_id } :: import("../../src/types/creators.yo");
 { note_gen_struct, type_needs_drop, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_move_only_nominal_fn, note_move_only_possible, mark_fnmut_capture_struct } :: import("../../src/types/utils.yo");
 {
   Body,
@@ -666,6 +666,41 @@ _makes :: (fn(how : Wrong) -> Body)({
   b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
   b.finish()
 });
+/// How the future of a function value in `_future_of` is wrong (rule V4).
+Held :: enum(
+  Nothing,
+  /// It holds a number.
+  Number,
+  /// It holds two functions.
+  Two,
+  /// Its type is not a future.
+  NoFuture
+);
+derive(Held, Copy, Clone, Eq(Held));
+/// `held`: the parameter `f`, a function, goes into the future of
+/// `io.async(f)`, which the local `fut` holds.
+_future_of :: (fn(how : Held) -> Body)({
+  mut(bounds) := ArrayList(TypeValue).new();
+  bounds.push(t_future_trait_simple(&String.from("Future"), &t_usize()));
+  mut(levels) := ArrayList(usize).new();
+  levels.push(usize(0));
+  future := Rc.new(TypeValueNode.SomeT(generate_some_type_id(), String.from("Impl"), usize(0), Rc.new(TypeValueNode.TypeUni(usize(0))), some_t_bounds(bounds, levels, ArrayList(TypeValue).new(), ArrayList(usize).new()), Option(TypeValue).None, Option(TypeValue).None));
+  built := cond((how == Held.NoFuture) => t_usize(), true => Rc.clone(&future));
+  held := cond((how == Held.Number) => t_usize(), true => _fn_type(ArrayList(String).new(), ArrayList(TypeValue).new(), &t_usize()));
+  mut(b) := BodyBuilder.new(_key(), String.from("held"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  f := b.add_local(LocalKind.Param, &held, .Some(String.from("f")), &_tok(u32(1), u32(10)));
+  fut := b.add_local(LocalKind.Named, &built, .Some(String.from("fut")), &_tok(u32(2), u32(3)));
+  f_place := b.place_of(f);
+  fut_place := b.place_of(fut);
+  operands := b.operand_list(&_operands(Operand.Copy(place : f_place), cond((how == Held.Two) => .Some(Operand.Copy(place : f_place)), true => .None)));
+  b.assign(fut_place, Rvalue.Aggregate(kind : AggregateKind.FutureOf, ty : Rc.clone(&built), operands : operands), prov(usize(40), &_tok(u32(2), u32(3))));
+  if(how != Held.NoFuture, {
+    b.push(Stmt.Drop(place : fut_place, why : DropWhy.Scope, uses_origins : false), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  });
+  b.push(Stmt.StorageDead(local : fut), prov_synth(&_tok(u32(4), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(42), &_tok(u32(4), u32(1))));
+  b.finish()
+});
 /// A body that only returns and has two statics: the bytes of `"a\"b"`, and
 /// a `Pair(n : usize, s : &str)` whose second field is the address of the
 /// first static. `how` 0: right;
@@ -1028,6 +1063,9 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V4", "a capture record that fills an empty struct a program wrote", _makes(Wrong.EmptyStructSlot));
   _case(&mut cases, "V4", "a union literal whose operand has another field's type", _makes(Wrong.OtherFieldsType));
   _case(&mut cases, "V4", "a union literal of a field the union does not have", _makes(Wrong.NoSuchField));
+  _case(&mut cases, "V4", "a future of a function value that holds a number", _future_of(Held.Number));
+  _case(&mut cases, "V4", "a future of a function value that holds two", _future_of(Held.Two));
+  _case(&mut cases, "V4", "a future of a function value whose type is not a future", _future_of(Held.NoFuture));
   _case(&mut cases, "V4", "an eq of two enums, which is an eq of their two discriminants", _prim_of(PrimOp.Eq, &_state(), &t_bool()));
   // V5: provenance.
   mut(no_provenance) := _walk(Break.Nothing);
@@ -1203,6 +1241,13 @@ test("yir validator: a capture record fills the generated type of a gen or coro 
   found := validate(&body, Phase.Built);
   _print(&found);
   assert(found.len() == usize(0), "the validator refuses the two aggregates");
+});
+test("yir validator: the future of `io.async(f)` holds the function `f`", {
+  body := _future_of(Held.Nothing);
+  found := validate(&body, Phase.Built);
+  _print(&found);
+  assert(found.len() == usize(0), "the validator refuses the future of a function value");
+  assert(dump_body(&body).contains("future-of"), "the dump does not name the kind");
 });
 /// An `Impl(...)` slot: an opaque type with the hidden type `hidden`, or
 /// with none known yet.

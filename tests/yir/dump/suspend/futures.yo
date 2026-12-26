@@ -1,0 +1,40 @@
+// `io.async(f)` over a VALUE `f`: the future holds the function or the closure
+// and calls it (`future-of`). Over a literal of any kind the future is the
+// literal's captures, and the literal's body is an `async` body of its own.
+{ String } :: import("std/string");
+four :: (fn(_e : Io) -> i32)(i32(4));
+of_named :: (fn(io : Io) -> i32)(io.await(io.async(four)));
+of_local :: (fn(io : Io) -> i32)({
+  f := (fn(_e : Io) -> i32)(i32(10));
+  io.await(io.async(f))
+});
+of_parameter :: (fn(f : Impl(FnOnce(io : Io) -> usize), io : Io) -> Impl(Future(usize)))(io.async(f));
+of_closure :: (fn(io : Io) -> usize)({
+  t := String.from("abcd");
+  (g : Impl(Fn(e : Io) -> usize)) = ({ t }(_e : Io) => t.len());
+  io.await(io.async(g))
+});
+of_task :: (fn(io : Io) -> i32)({
+  h := io.spawn(io.async(four));
+  h.await().unwrap_or(i32(0))
+});
+never_awaited :: (fn(io : Io) -> unit)({
+  _f := io.async(four);
+});
+of_literals :: (fn(io : Io) -> i32)({
+  a := io.await(io.async((fn(_e : Io) -> i32)(i32(1))));
+  b := io.await(io.async((_e : Io) -> i32(2)));
+  c := io.await(io.async(Impl(Fn(_e : Io) -> i32)(i32(3))));
+  a + b + c
+});
+main :: (fn(io : Io) -> unit)({
+  _a := of_named(io);
+  _b := of_local(io);
+  s := String.from("abc");
+  _c := io.await(of_parameter({ s }(_e : Io) => s.len(), io));
+  _d := of_closure(io);
+  _e := of_task(io);
+  never_awaited(io);
+  _g := of_literals(io);
+});
+export(main);

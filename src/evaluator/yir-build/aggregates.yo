@@ -1026,16 +1026,27 @@ _lower_captures :: (
     true => _lower_literal(lx, node, node, BodyKind.Closure, want)
   )
 );
+/// `io.async(f)` over a function or a closure value `f`: a future that holds
+/// `f` and calls it. `f` has its own body, so none is noted here.
+_lower_future_of :: (
+  fn(lx : &mut Lower, node : &AstExpr, f : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  ty := try(lx.type_of(node));
+  mut(nodes) := ArrayList(AstExpr).with_capacity(usize(1));
+  nodes.push(f.clone());
+  mut(slots) := ArrayList(TypeValue).with_capacity(usize(1));
+  slots.push(try(lx.type_of(f)));
+  _build(lx, node, AggregateKind.FutureOf, &ty, &_parts_in_order(nodes), &slots, want)
+});
 /// `io.async(…)`, `gen(…)` and `coro(…)`: the closure they are made of is
-/// the component the evaluator recorded. A future that holds a function or a
-/// closure value and calls it (`io.async(f)`) has no form yet.
+/// the component the evaluator recorded.
 _lower_made_of :: (
   fn(lx : &mut Lower, node : &AstExpr, kind : BodyKind, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   recorded := try(_recorded(lx, node));
   match(
     recorded.get(usize(0)).cloned(),
-    .Some(literal) => if((kind == BodyKind.Async) && !is_io_async_body_literal(&literal), .Err(lx.unlowered_as(node, "io.async(a function value)")), _lower_literal(lx, node, &literal, kind, want)),
+    .Some(literal) => if((kind == BodyKind.Async) && !is_io_async_body_literal(&literal), _lower_future_of(lx, node, &literal, want), _lower_literal(lx, node, &literal, kind, want)),
     .None => .Err(lx.fault("aggregate-record", `the evaluator recorded no closure for \`${ast_expr_token(node).*.value.*}\``, node))
   )
 });

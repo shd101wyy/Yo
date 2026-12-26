@@ -21,9 +21,9 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
+{ TypeValue, TypeValueNode, SharedList, t_refine_inner } :: import("../types/definitions.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type, is_future_trait_type } :: import("../types/guards.yo");
+{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type, closure_fn_trait_of, is_closure_capture_struct, is_future_value_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -1551,10 +1551,31 @@ _same_pointer_kind :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || !is_bo
     _ => !(_is_ref(b) || _is_ptr(b))
   )
 });
+/// Whether a future can hold a value of type `ty` and call it: a function, or
+/// a closure, whose type is its trait or its own record.
+_is_function_value :: (fn(ty : &TypeValue, ensures(!callable || !is_bool_type(ty))) -> (callable : bool))({
+  base := step_base(ty);
+  !is_dyn_type(&base) && (sig_is_callable(&base) || closure_fn_trait_of(ty).is_some() || is_closure_capture_struct(&base))
+});
+/// What is wrong with the future of a function or closure value: `ty` is the
+/// future's type and `operands` holds the type of the value.
+_v4_future_of :: (
+  fn(ty : &TypeValue, operands : &ArrayList(TypeValue), ensures((operands.len() == usize(1)) || why.is_some())) -> (why : Option(String))
+)(
+  cond(
+    !(is_future_value_type(&t_refine_inner(ty)) || is_future_trait_type(&step_base(ty))) => .Some(`a future-of builds ${type_to_string_for_message(ty)}, which is not a future`),
+    (operands.len() != usize(1)) => .Some(`a future-of wants 1 operand and has ${operands.len()}`),
+    !_is_function_value(operands.index(usize(0))) => .Some(`a future-of holds ${type_to_string_for_message(operands.index(usize(0)))}, which is neither a function nor a closure`),
+    true => .None
+  )
+);
 /// What is wrong with an aggregate's operands against its type.
 _v4_aggregate :: (
   fn(kind : AggregateKind, ty : &TypeValue, operands : &ArrayList(TypeValue), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
 )({
+  if(kind == AggregateKind.FutureOf, {
+    return(_v4_future_of(ty, operands));
+  });
   base := step_base(ty);
   // The type each operand must have; `.None` when the kind cannot build
   // this type. A counted cell is not built by an aggregate: it is a call
@@ -1598,7 +1619,9 @@ _v4_aggregate :: (
         .None => .None
       ),
       _ => .None
-    )
+    ),
+    // Judged above: its operand is no field.
+    .FutureOf => .None
   );
   match(
     &fields,
@@ -1717,8 +1740,9 @@ _v4_stmt :: (
             // A capture record fills a slot that hides its type: the
             // literal's `Impl(...)`, `Dyn(...)`, closure-trait or future
             // slot. The loans pass relates the record to the slot's one
-            // position; the form only says that this pair is that case.
-            record_into_slot := (match(rv, .Aggregate(kind, _, _) => (kind.* == AggregateKind.Captures), .Use(_) => false, .Ref(_, _, _) => false, .AddrOf(_) => false, .Call(_, _) => false, .Discriminant(_) => false, .Len(_) => false, .Prim(_, _, _) => false, .Cast(_, _, _) => false, .Opaque(_, _, _) => false) && _is_opaque_slot(dest_ty));
+            // position; the form only says that this pair is that case. The
+            // future of a function value fills a future's slot the same way.
+            record_into_slot := (match(rv, .Aggregate(kind, _, _) => ((kind.* == AggregateKind.Captures) || (kind.* == AggregateKind.FutureOf)), .Use(_) => false, .Ref(_, _, _) => false, .AddrOf(_) => false, .Call(_, _) => false, .Discriminant(_) => false, .Len(_) => false, .Prim(_, _, _) => false, .Cast(_, _, _) => false, .Opaque(_, _, _) => false) && _is_opaque_slot(dest_ty));
             if(!record_into_slot && !_same_type(&rv_ty, dest_ty), {
               return(.Some(`the value has type ${type_to_string_for_message(&rv_ty)} and its destination ${place_text(body, d.*)} has type ${type_to_string_for_message(dest_ty)}`));
             });
