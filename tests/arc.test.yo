@@ -302,6 +302,32 @@ test("Arc.get_mut's result borrows the handle exclusively", {
 });
 _arc_mod :: import("std/collections/array-list");
 _ArcAlias :: Arc;
+_ArcSelfCall :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  _ArcSelfCall(T),
+  put : (fn(self : &mut Self, v : T) -> unit)(self.xs.push(v)),
+  put_through_self : (fn(self : &mut Self, v : T) -> unit)(Self.put(self, v))
+);
+_ArcSelfCount :: struct(n : i32);
+impl(
+  _ArcSelfCount,
+  add : (fn(self : &mut Self, k : i32) -> unit)({
+    self.n = (self.n + k);
+  }),
+  add_through_self : (fn(self : &mut Self, k : i32) -> unit)({
+    Self.add(self, k);
+    _ArcSelfCount.add(self, k);
+  })
+);
+test("Self before the dot is no receiver", {
+  mut(l) := _ArcSelfCall(i32)(xs : ArrayList(i32).new());
+  l.put_through_self(i32(4));
+  assert(l.xs.len() == usize(1), "in a generic impl");
+  mut(c) := _ArcSelfCount(n : i32(1));
+  c.add_through_self(i32(2));
+  assert(c.n == i32(5), "in a concrete impl");
+});
 test("a type before the dot is no receiver", {
   mut(a) := Arc.new(_ArcPair(a : i32(1), b : i32(2)));
   Arc.make_mut(&mut a).a = i32(3);
