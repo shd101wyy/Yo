@@ -15,7 +15,8 @@
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name, note_step_call } :: import("../functions/context.yo");
-{ sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
+{ sm_local_field_name, sm_temp_slot_of, sm_move_flag_of, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
+{ is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { declare_c_var_name, handle_word_label, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -340,7 +341,9 @@ _store_temp_var_to_state_machine_if_needed :: (fn(temp_var : &String, indent : &
       // drops it twice. Any other Future temp (an `io.spawn` argument) is an
       // owner like every temp: its scope-end drop reads the slot.
       if(type_implements_future(&cv.base.ty) && is_await_consumed_temp(temp_var.clone()), return(()));
-      context.base.emitter.emit_string_line(`${indent}sm->${sm_local_field_name(cv.base.id.to_string())} = ${sanitize_for_c_identifier(temp_var.clone(), false)};`);
+      slot := `sm->${sm_local_field_name(cv.base.id.to_string())}`;
+      context.base.emitter.emit_string_line(`${indent}${slot} = ${sanitize_for_c_identifier(temp_var.clone(), false)};`);
+      match(sm_move_flag_of(&slot), .Some(flag) => context.base.emitter.emit_string_line(`${indent}${flag} = 0;`), .None => ());
     }
   );
 });
@@ -624,6 +627,8 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
 ///   is not copied into a C local, which does not survive the suspension: it is
 ///   held in its task slot instead (`collect_operand_holds`, exprs/async.yo)
 ///   (issues/fixed/2026-10-25-an-operand-before-an-await-in-a-later-operand-is-read-after-the-resume.md);
+/// - (state machine) an owning temporary such an operand moves: it is read in its own
+///   task slot, which owns it until the consumer runs (`_sm_moved_arg_temp`);
 /// - a value whose type has no C spelling here (an unresolved `SomeType`).
 sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(AstExpr), index : usize, is_ptr : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   n := operands.len();
@@ -634,6 +639,7 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
     return(code);
   });
   ei := match(context.base.get_expr_info(arg), .Some(e) => e, .None => return(code));
+  match(_sm_moved_arg_temp(&code, &ei, context), .Some(read) => return(read), .None => ());
   if(_operand_code_is_settled(arg, &code, &ei) || _operand_is_constant_enum_ctor(arg, &ei, context), {
     // A settled code is safe to read after the later operands, except a
     // temp the operand's own generation declared inside a state machine: a
@@ -706,6 +712,33 @@ capture_list_entry_codes :: (
   codes
 });
 export(capture_list_entry_codes);
+/// The read of operand `code` when it is the task slot of an owning temporary
+/// that waits there for a later operand's suspension
+/// (`is_arg_temp_across_suspension`) and that its consumer takes by value; else
+/// `.None`. The slot owns the value until the line that holds the read has
+/// run: an abort before it drops the value, and the marker sets the slot's
+/// move flag after it, as `_sm_consuming_read` (exprs/atom.yo) does for a
+/// name. A copy in an operand hold left the value in both, and the abort
+/// dropped it again after its consumer had
+/// (issues/fixed/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md).
+_sm_moved_arg_temp :: (fn(code : &String, ei : &ExprInfo, context : &mut FunctionGenerationContext, ensures(r.is_none() || code.starts_with("sm->"))) -> (r : Option(String)))({
+  if(!code.starts_with("sm->"), {
+    return(.None);
+  });
+  temp := match(&ei.variable_name(), .Some(n) => n.clone(), .None => return(.None));
+  if(!is_arg_temp_across_suspension(&temp), {
+    return(.None);
+  });
+  slot := match(&context.state_machine_variables, .Some(smv) => sm_temp_slot_of(&temp, smv), .None => Option(String).None);
+  if(!match(&slot, .Some(s) => (s.* == code.*), .None => false), {
+    return(.None);
+  });
+  // No flag: the temporary owns nothing.
+  flag := match(sm_move_flag_of(code), .Some(f) => f, .None => return(.None));
+  marker := `/*yo_mv:${fresh_local_name(String.from("m"), &context.base.current_function_name)}*/`;
+  context.base.emitter.defer_move_zero(&marker, &`${flag} = 1;  // moved out: the slot's value is its new owner's`);
+  .Some(`${code.*} ${marker}`)
+});
 /// A later operand than `index` holds an `await` or a `yield`.
 _later_operand_suspends :: (fn(operands : &ArrayList(AstExpr), index : usize) -> bool)({
   (k : usize) = (index + usize(1));

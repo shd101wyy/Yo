@@ -41,7 +41,7 @@
 { get_func_type } :: import("../../function-value.yo");
 { Token } :: import("../../token.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, get_alignment_of_type, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ type_contains_some_type_deep, type_somes_all_resolve_concrete, type_needs_drop, type_contains_rc_cell_or_move_only, get_alignment_of_type, type_is_sized, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { CapturedVariable, CapturedVariableKind, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
 { get_gen_yield_analysis } :: import("../../evaluator/async/await-analysis.yo");
@@ -319,10 +319,10 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
       field := get_state_machine_field_name(&v.base.id.to_string(), &Option(HashMap(String, String)).None);
       // A by-value `&T` parameter's local holds the referent.
       fields.push(RuntimeStructField(label : field.clone(), ty : if(param_by_value_ref && (v.base.id.to_string() == param_local_id), t_slot_pointee(&info.resume), Rc.clone(v.base.ty))));
-      // A named local with drop glue: its slot holds no value until its
-      // first store, and none once moved out or dropped at its scope's end
-      // (G9). A slot with nothing to drop needs no flag.
-      if(!is_any_temp_variable_name(v.base.name.clone()) && type_needs_drop(&v.base.ty), {
+      // A local or a temporary with drop glue: its slot holds no value until
+      // its first store, and none once moved out or dropped at its scope's
+      // end (G9). A slot with nothing to drop needs no flag.
+      if(if(is_any_temp_variable_name(&v.base.name), type_contains_rc_cell_or_move_only(&v.base.ty), type_needs_drop(&v.base.ty)), {
         note_sm_move_flag_field(&field);
         fields.push(RuntimeStructField(label : `__yo_mv_${field}`, ty : t_u8()));
         move_flags.push(`__yo_mv_${field}`);

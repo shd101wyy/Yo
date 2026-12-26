@@ -1,0 +1,210 @@
+//! A temporary of a task or of a generator that ends before its body does: an
+//! abort, or a drop of the suspended generator. Its slot in the frame is
+//! dropped exactly when it holds a value of its own: not before the temporary
+//! is stored, not after its scope dropped it, and not after its consumer took it
+//! (issues/fixed/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+/// A value of plain fields: a drop of its zeros counts in `drops`.
+(g_drops : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+Plain :: struct(n : i32);
+impl(
+  Plain,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      g_drops.with_mut({ n }(d) => d.push(n));
+    })
+  )
+);
+/// A value that reaches its count through a handle: a drop of its zeros
+/// follows a null handle, and a second drop a dead one.
+Counted :: struct(n : i32, live : Rc(RefCell(i32)));
+impl(
+  Counted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      self.live.*.with_mut({ n }(l) => {
+        l.* = (l.* - n);
+      });
+    })
+  )
+);
+Pair :: struct(first : Counted, n : i32);
+impl(Counted, consume : (fn(self : Self, n : i32) -> i32)(self.n + n), peek : (fn(self : &Self, n : i32) -> i32)(self.n + n));
+Live :: Rc(RefCell(i32));
+_live :: (fn() -> Live)(Live.new(RefCell(i32).new(i32(0))));
+_count :: (fn(live : &Live) -> i32)(live.*.*.with(l => l.*));
+_counted :: (fn(n : i32, live : &Live) -> Counted)({
+  live.*.*.with_mut({ n }(l) => {
+    l.* = (l.* + n);
+  });
+  Counted(n : n, live : live.clone())
+});
+_plain :: (fn(n : i32) -> Plain)(Plain(n : n));
+_soon :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    n
+  })
+);
+_see_plain :: (fn(p : &Plain, n : i32) -> i32)(p.n + n);
+_take_plain :: (fn(p : Plain, n : i32) -> i32)(p.n + n);
+_see :: (fn(c : &Counted, n : i32) -> i32)(c.n + n);
+_take :: (fn(c : Counted, n : i32) -> i32)(c.n + n);
+_length :: (fn(s : String, n : i32) -> i32)(i32(s.len()) + n);
+/// The values dropped since the last call, as digits, the first one first.
+_dropped :: (fn() -> i32)(
+  g_drops.with_mut(d => {
+    mut(out) := i32(1);
+    for(d, n => {
+      out = ((out * i32(10)) + n.*);
+    });
+    d.clear();
+    out
+  })
+);
+/// Two temporaries of one type, one after the other, lent across an await.
+_two_lent :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    a := {
+      _see_plain(&_plain(i32(1)), io.await(_soon(i32(10), io)))
+    };
+    io.await(yield_now(io));
+    b := {
+      _see_plain(&_plain(i32(2)), io.await(_soon(i32(20), io)))
+    };
+    io.await(yield_now(io));
+    a + b
+  })
+);
+/// The same, each taken by value.
+_two_taken :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    a := _take_plain(_plain(i32(1)), io.await(_soon(i32(10), io)));
+    io.await(yield_now(io));
+    b := _take_plain(_plain(i32(2)), io.await(_soon(i32(20), io)));
+    io.await(yield_now(io));
+    a + b
+  })
+);
+/// Every way a counted temporary waits in the frame.
+_counted_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    mut(sum) := _see(&_counted(i32(1), &live), io.await(_soon(i32(0), io)));
+    sum = (sum + _take(_counted(i32(1), &live), io.await(_soon(i32(0), io))));
+    sum = (sum + _counted(i32(1), &live).peek(io.await(_soon(i32(0), io))));
+    sum = (sum + _counted(i32(1), &live).consume(io.await(_soon(i32(0), io))));
+    p := Pair(first : _counted(i32(1), &live), n : io.await(_soon(i32(1), io)));
+    sum = (sum + p.n);
+    t := (_counted(i32(1), &live), io.await(_soon(i32(1), io)));
+    sum = (sum + t.1);
+    mut(xs) := ArrayList(Counted).new();
+    xs.push(_counted(i32(1), &live));
+    xs(usize(0)) = _counted(i32(1), &live);
+    mut(i) := i32(0);
+    while(i < i32(2), i = (i + i32(1)), {
+      sum = (sum + _take(_counted(i32(1), &live), io.await(_soon(i32(0), io))));
+    });
+    io.await(yield_now(io));
+    sum
+  })
+);
+test("a temporary of plain fields is dropped only when its slot holds it", {
+  // Aborted after `steps` turns of the loop. Each value stored by then is
+  // dropped once, and no slot of zeros is.
+  mut(seen) := ArrayList(i32).new();
+  mut(steps) := i32(0);
+  while(steps < i32(12), steps = (steps + i32(1)), {
+    task := io.spawn(_two_lent(io));
+    mut(i) := i32(0);
+    while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
+    task.abort();
+    io.await(yield_now(io));
+    d := _dropped();
+    assert((d == i32(1)) || (d == i32(11)) || (d == i32(112)), "none, the first, or both: once each, and no zero");
+    seen.push(d);
+  });
+  assert(seen(usize(0)) == i32(1), "aborted before the first is stored");
+  assert(seen.iter().any(d => (d.* == i32(11))), "aborted between the two");
+  assert(seen(usize(11)) == i32(112), "ran to its end");
+});
+test("a temporary its consumer took is not dropped again", {
+  mut(steps) := i32(0);
+  mut(last) := i32(0);
+  while(steps < i32(12), steps = (steps + i32(1)), {
+    task := io.spawn(_two_taken(io));
+    mut(i) := i32(0);
+    while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
+    task.abort();
+    io.await(yield_now(io));
+    last = _dropped();
+    assert((last == i32(1)) || (last == i32(11)) || (last == i32(112)), "none, the first, or both: once each, and no zero");
+  });
+  assert(last == i32(112), "ran to its end");
+});
+test("a temporary with a handle, in every place it can wait, at every step", {
+  mut(steps) := i32(0);
+  while(steps < i32(30), steps = (steps + i32(1)), {
+    live := _live();
+    task := io.spawn(_counted_task(live.clone(), io));
+    mut(i) := i32(0);
+    while(i < steps, i = (i + i32(1)), io.await(yield_now(io)));
+    task.abort();
+    io.await(yield_now(io));
+    assert(_count(&live) == i32(0), "each value made is dropped once");
+  });
+  live := _live();
+  assert(io.await(_counted_task(live.clone(), io)) == i32(8), "a normal finish");
+  assert(_count(&live) == i32(0), "each value made is dropped once");
+});
+test("a string taken by value beside an awaited argument is released once", {
+  task := io.spawn(
+    io.async((io : Io) => {
+      _n := _length(String.from("a text long enough to be on the heap"), io.await(_soon(i32(1), io)));
+      io.await(yield_now(io));
+      io.await(yield_now(io));
+      io.await(yield_now(io));
+    })
+  );
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  task.abort();
+  io.await(yield_now(io));
+});
+_steps :: (fn(live : Live) -> Impl(Iterator(Item := i32)))(
+  gen({ live }() => {
+    a := _take(_counted(i32(1), &live), {
+      yield(i32(1));
+      i32(1)
+    });
+    yield(a);
+    b := _see(&_counted(i32(1), &live), {
+      yield(i32(3));
+      i32(3)
+    });
+    yield(b);
+  })
+);
+test("a generator dropped at each of its yields", {
+  mut(stop) := i32(0);
+  while(stop < i32(6), stop = (stop + i32(1)), {
+    live := _live();
+    {
+      mut(it) := _steps(live.clone());
+      mut(i) := i32(0);
+      while(i < stop, i = (i + i32(1)), {
+        _ := it.next();
+      });
+    };
+    assert(_count(&live) == i32(0), "each value made is dropped once");
+  });
+});

@@ -586,9 +586,10 @@ emit_async_block_struct_definition :: (
           var_type_c_name := get_type_string(&variable.base.ty, &mut context.base);
           field_name := get_state_machine_field_name(variable.base.id.to_string(), Option(HashMap(String, String)).None);
           fl.push(`  ${var_type_c_name} ${field_name};  // ${variable.base.name.clone()}`);
-          // A named local's move flag (`note_sm_move_flag_field`): set by a
-          // move out of the slot, which keeps the value readable.
-          if(!is_any_temp_variable_name(variable.base.name.clone()), {
+          // A local's move flag (`note_sm_move_flag_field`): set by a move
+          // out of the slot, which keeps the value readable. A temporary
+          // has one when it owns something.
+          if(!is_any_temp_variable_name(variable.base.name.clone()) || type_contains_rc_cell_or_move_only(&variable.base.ty), {
             note_sm_move_flag_field(field_name.clone());
             fl.push(`  uint8_t __yo_mv_${field_name};  // ${variable.base.name.clone()} was moved out`);
             move_flags.push(`__yo_mv_${field_name}`);
@@ -1132,7 +1133,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
       ordered_blocks.get(ei).cloned(),
       .Some(b) => {
         cbr := _block_cross_boundary(&b, context);
-        osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &b.*.analysis.captured_variables, &cbr.await_future_temp_var_aliases, &cbr.pattern_binding_ids, context);
+        osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &b.*.analysis.captured_variables, &cbr.await_future_temp_var_aliases, context);
         emit_async_block_struct_definition(
           AsyncBlockStructInfo(
             async_block_id : b.*.async_block_id.clone(),
@@ -2292,10 +2293,10 @@ _emit_fused_site_fields :: (fn(sites : &ArrayList(FusedAwaitSite), move_flags : 
           local_names.insert(lf.field_name.clone());
           emit_text7 := `  ${get_type_string(&lf.ty, &mut context.base)} ${lf.field_name.clone()};`;
           context.base.emitter.emit_declaration_string_line(&emit_text7);
-          // A named local's move flag, as in the wrapper's own struct: the
-          // fused body's moves and stores name the same field
+          // A local's move flag, as in the wrapper's own struct: the fused
+          // body's moves and stores name the same field
           // (`note_sm_move_flag_field`).
-          if(!is_any_temp_variable_name(lf.name.clone()), {
+          if(!is_any_temp_variable_name(lf.name.clone()) || type_contains_rc_cell_or_move_only(&lf.ty), {
             note_sm_move_flag_field(lf.field_name.clone());
             context.base.emitter.emit_declaration_string_line(`  uint8_t __yo_mv_${lf.field_name.clone()};  // ${lf.name.clone()} was moved out`);
             move_flags.push(`__yo_mv_${lf.field_name.clone()}`);
@@ -3534,7 +3535,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   // Cross-boundary analysis (segment-locals become C locals).
   cbr := _block_cross_boundary(block, context);
   await_future_temp_var_aliases := cbr.await_future_temp_var_aliases.clone();
-  osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &block.*.*.analysis.captured_variables, &await_future_temp_var_aliases, &cbr.pattern_binding_ids, context);
+  osr := compute_overlapping_slots(&cbr.cross_boundary_ids, &cbr.variable_segments, &block.*.*.analysis.captured_variables, &await_future_temp_var_aliases, context);
   overlapping_slot_aliases := osr.slot_aliases.clone();
   mut(filtered) := frame_variables(&block.*.*.analysis.captured_variables, &cbr.cross_boundary_ids, &await_future_temp_var_aliases, &overlapping_slot_aliases);
   // Register closure-param slots as state-machine variables (the atom
@@ -3705,7 +3706,7 @@ generate_deferred_async_blocks :: (fn(context : &mut FunctionGenerationContext) 
           _deferred_block_at(context, ni),
           .Some(nb) => {
             ncbr := _block_cross_boundary(&nb, context);
-            nosr := compute_overlapping_slots(&ncbr.cross_boundary_ids, &ncbr.variable_segments, &nb.*.analysis.captured_variables, &ncbr.await_future_temp_var_aliases, &ncbr.pattern_binding_ids, context);
+            nosr := compute_overlapping_slots(&ncbr.cross_boundary_ids, &ncbr.variable_segments, &nb.*.analysis.captured_variables, &ncbr.await_future_temp_var_aliases, context);
             emit_async_block_struct_definition(
               AsyncBlockStructInfo(
                 async_block_id : nb.*.async_block_id.clone(),

@@ -59,9 +59,6 @@ CrossBoundaryResult :: struct(
   await_future_temp_var_aliases : HashMap(String, String),
   /// Maps each captured variable id to the segment indices where it is referenced.
   variable_segments : HashMap(String, HashSet(usize)),
-  /// The ids of match-arm pattern bindings. A binding's slot borrows its
-  /// scrutinee's payload, so it never shares an owning slot.
-  pattern_binding_ids : HashSet(String),
   /// For each id in `cross_boundary_ids`, the kinds of the suspension points
   /// its live range crosses (plans/backlog/ASYNC_GENERATORS.md §5, K3). The
   /// field layout and slot sharing use the union, `cross_boundary_ids`; a
@@ -103,8 +100,6 @@ _LiveWalk :: struct(
   await_sites : ArrayList(String),
   await_pos : ArrayList(u64),
   await_stmt_end : ArrayList(u64),
-  /// The ids of the pattern bindings the walk declared.
-  bindings : HashSet(String),
   /// The ids declared under each source name: a read the walk cannot
   /// resolve (its node carries no environment) counts as a use of each.
   names : HashMap(String, ArrayList(String)),
@@ -434,7 +429,6 @@ _lv_pattern_bindings :: (fn(pat : &AstExpr, scope_end : u64, w : &mut _LiveWalk,
         _lv_resolve(pat, tok.*.value.*.clone(), w, context),
         .Some(v) => if((v.*.token.*.module_path == tok.*.module_path) && (v.*.token.*.row == tok.*.row) && (v.*.token.*.column == tok.*.column), {
           _lv_declare(_lv_id(&v, w), tok.*.value.*.clone(), _lv_pos(&tok, w), scope_end, w);
-          w.bindings.insert(_lv_id(&v, w));
         }),
         .None => ()
       );
@@ -937,7 +931,6 @@ compute_cross_boundary_variables :: (
     await_sites : ArrayList(String).new(),
     await_pos : ArrayList(u64).new(),
     await_stmt_end : ArrayList(u64).new(),
-    bindings : HashSet(String).new(),
     names : HashMap(String, ArrayList(String)).new(),
     precise : only_yields,
     temps : HashMap(String, _LiveVar).new(),
@@ -1133,7 +1126,6 @@ compute_cross_boundary_variables :: (
     cross_boundary_ids : all_ids,
     await_future_temp_var_aliases : HashMap(String, String).new(),
     variable_segments : segments,
-    pattern_binding_ids : replace(&mut w.bindings, HashSet(String).new()),
     crossed_kinds : crossed_kinds,
     late_entries : late_entries
   )
@@ -1192,7 +1184,6 @@ compute_overlapping_slots :: (
     variable_segments : &HashMap(String, HashSet(usize)),
     captured_variables : &ArrayList(CapturedVariable),
     await_future_temp_var_aliases : &HashMap(String, String),
-    pattern_binding_ids : &HashSet(String),
     context : &mut FunctionGenerationContext
   ) -> OverlappingStorageResult
 )({
@@ -1200,29 +1191,9 @@ compute_overlapping_slots :: (
     slot_aliases : HashMap(String, String).new(),
     slots : ArrayList(OverlappingSlot).new()
   );
-  // Eligible = cross-boundary locals, not future-aliased. An RC temporary
-  // shares too: every drop and every move of a temp's slot zeroes it, so a
-  // shared slot is non-zero exactly while it owns its current member's value,
-  // and the dispose drops it once. Three kinds of RC local stay out: a pattern
-  // binding (it borrows the scrutinee's payload), a local whose value another
-  // local also owns (either side of `is_owning_the_same_rc_value_as`), and a
-  // NAMED local, whose move keeps the value in its own slot under a move flag
-  // (`sm_move_flag_of`), which a shared slot's next member would inherit.
-  rc_owners := HashSet(String).new();
-  (o0 : usize) = usize(0);
-  while(o0 < captured_variables.len(), o0 = (o0 + usize(1)), {
-    match(
-      captured_variables.get(o0).cloned(),
-      .Some(ov) => match(
-        ov.is_owning_the_same_rc_value_as.clone(),
-        .Some(ob) => {
-          rc_owners.insert(ob.*.base.id.to_string());
-        },
-        .None => ()
-      ),
-      .None => ()
-    );
-  });
+  // Eligible = cross-boundary locals, not future-aliased, with nothing to
+  // drop. An owning slot has a move flag of its own (`sm_move_flag_of`), which
+  // a shared slot's next member would inherit.
   eligible := ArrayList(CapturedVariable).new();
   (e0 : usize) = usize(0);
   while(e0 < captured_variables.len(), {
@@ -1231,8 +1202,7 @@ compute_overlapping_slots :: (
       .Some(v) => {
         is_local := match(v.kind, .Local => true, .Outer => false);
         vid0 := v.base.id.to_string();
-        rc_shareable := (!pattern_binding_ids.contains(vid0.clone()) && is_any_temp_variable_name(v.base.name.clone()) && (v.is_owning_the_same_rc_value_as.is_none() && !rc_owners.contains(vid0.clone())));
-        if(is_local && cross_boundary_ids.contains(vid0.clone()) && !await_future_temp_var_aliases.contains_key(vid0.clone()) && (!type_contains_rc_cell_or_move_only(&v.base.ty) || rc_shareable), {
+        if(is_local && cross_boundary_ids.contains(vid0.clone()) && !await_future_temp_var_aliases.contains_key(vid0.clone()) && !type_contains_rc_cell_or_move_only(&v.base.ty), {
           eligible.push(v);
         });
       },
