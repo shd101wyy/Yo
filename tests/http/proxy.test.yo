@@ -1,0 +1,270 @@
+//! `FetchOptions.with_proxy`: requests through an HTTP proxy that the test
+//! writes itself over `TcpListener`. No outside network: every target is a
+//! `.invalid` name, so a request that did not go through the proxy fails in
+//! the resolver. The rules that choose the proxy (`from_env`, `no_proxy`) are
+//! in `std/http/proxy.test.yo`.
+pragma(Pragma.SkipWasm32Emscripten); // no network stack in WASM
+pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM
+pragma(Pragma.SkipWindows); // the same gate as server.test.yo
+{ assert } :: import("std/assert");
+{ fetch_with, FetchOptions, HttpClient, HttpResponse, HttpError, ProxyConfig } :: import("std/http");
+{ parse_proxy, open_tunnel } :: import("std/http/proxy");
+{ read_http_message_buffered, MessageKind } :: import("std/http/wire");
+{ TcpListener, TcpStream } :: import("std/net/tcp");
+{ SocketAddr } :: import("std/net/addr");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ Duration } :: import("std/time/duration");
+{ sleep } :: import("std/time/sleep");
+{ AnyError } :: import("std/error");
+{ String } :: import("std/string");
+{ Read, Write } :: import("std/io");
+import("std/fmt");
+/// What the proxy (or the target) received, one entry per message.
+_Log :: Rc(RefCell(ArrayList(String)));
+_new_log :: (fn() -> _Log)(Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())));
+_logged :: (fn(log : &_Log) -> usize)(log.*.*.with(l => l.len()));
+_entry :: (fn(log : &_Log, i : usize) -> String)(log.*.*.with({ i }(l) => l.get(i).cloned().unwrap_or(`nothing was logged`)));
+_bind :: (fn(io : Io) -> Impl(Future(TcpListener)))(
+  io.async((io : Io) => io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind a listener"))
+);
+/// Between two pieces of an answer that are written apart.
+_PAUSE :: "<pause>";
+/// Behind an answer: read what the client sends next and log it.
+_TAP :: "<tap>";
+/// Accept one connection per script and close the listener with the last, so an
+/// unexpected connection is refused. A script holds the answers to write, one
+/// per request read; each request is logged.
+_serve :: (fn(listener : TcpListener, scripts : ArrayList(ArrayList(String)), log : _Log, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener, scripts, log }(io : Io) => {
+    mut(c) := usize(0);
+    while(c < scripts.len(), {
+      stream := io.await(listener.accept(io)).expect("accept a connection");
+      c = (c + usize(1));
+      if(c == scripts.len(), {
+        io.await(listener.close(io)).expect("close the listener");
+      });
+      io.await(_answer(&stream, scripts(c - usize(1)).clone(), Rc.clone(&log), io));
+      io.await(stream.close(io)).expect("close a connection");
+    });
+  })
+);
+/// One connection of `_serve`.
+_answer :: (fn(stream : &TcpStream, answers : ArrayList(String), log : _Log, io : Io) -> Impl(Future(unit)))(
+  io.async({ stream : &stream.*, answers, log }(io : Io) => {
+    carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
+    mut(a) := usize(0);
+    while(a < answers.len(), {
+      framed := io.await(read_http_message_buffered(stream, usize(0), MessageKind.Request, &carry, io)).expect("read a request");
+      raw := framed.expect("a well-formed request");
+      log.*.with_mut({ raw }(l) => l.push(raw));
+      io.await(_write_pieces(stream, answers(a).clone(), io));
+      if(answers(a).ends_with(_TAP), {
+        mut(buf) := ArrayList(u8).new();
+        buf.resize_with_byte(usize(4096), int(0));
+        n := io.await(stream.read(&mut buf.*, io)).expect("read behind the answer");
+        buf.truncate(n);
+        tapped := String.from_bytes(buf);
+        log.*.with_mut({ tapped }(l) => l.push(tapped));
+      });
+      a = (a + usize(1));
+    });
+  })
+);
+_write_pieces :: (fn(stream : &TcpStream, answer : String, io : Io) -> Impl(Future(unit)))(
+  io.async({ stream : &stream.*, answer }(io : Io) => {
+    text := answer.replace(_TAP, "");
+    pieces := text.split(_PAUSE).map(p => p.to_owned()).collect(ArrayList(String));
+    mut(i) := usize(0);
+    while(i < pieces.len(), {
+      io.await(stream.write_all(pieces(i).as_bytes(), io)).expect("write an answer");
+      io.await(sleep(Duration.from_millis(i64(5)), io));
+      i = (i + usize(1));
+    });
+  })
+);
+/// One-answer scripts, one per connection, from answers separated by `<next>`.
+_each :: (fn(answers : &str) -> ArrayList(ArrayList(String)))(
+  answers.split("<next>").map(a => {
+    mut(one) := ArrayList(String).new();
+    one.push(a.to_owned());
+    one
+  }).collect(ArrayList(ArrayList(String)))
+);
+_ok :: (fn(body : &str) -> String)(`HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n${body}`);
+_opts :: (fn(proxy_url : &String) -> FetchOptions)(
+  FetchOptions.new().with_timeout(Duration.from_secs(i64(20))).with_proxy(ProxyConfig.new(proxy_url.as_str()).expect("a usable proxy URL"))
+);
+/// The error of a request, as text; `status N` if it succeeded.
+_failure :: (fn(url : &str, opts : &FetchOptions, io : Io) -> Impl(Future(String)))({
+  url_owned := url.to_owned();
+  io.async({ url_owned, opts : &opts.* }(io : Io) => match(
+    io.await(fetch_with(url_owned.as_str(), opts, io)),
+    .Ok(resp) => `status ${resp.status}`,
+    .Err(e) => e.*.to_string()
+  ))
+});
+_expect :: (fn(got : String, want : String) -> unit)({
+  assert(got == want, `expected ${want}, got ${got}`);
+});
+test("an http request names the whole URL to the proxy, with the proxy's credentials", {
+  log := _new_log();
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  task := io.spawn(_serve(listener, _each(_ok("through").as_str()), Rc.clone(&log), io));
+  opts := _opts(`http://alice:s%40cret@127.0.0.1:${port}`);
+  resp := io.await(fetch_with("http://user:pw@origin.invalid:8081/a/b?c=1", &opts, io)).expect("a response through the proxy");
+  _expect(resp.body.clone(), `through`);
+  task.await();
+  seen := _entry(&log, usize(0));
+  assert(seen.starts_with(`GET http://origin.invalid:8081/a/b?c=1 HTTP/1.1\r\n`), `the request line: ${seen}`);
+  // base64 of `alice:s@cret`
+  assert(seen.contains(`Proxy-Authorization: Basic YWxpY2U6c0BjcmV0\r\n`), `the credentials: ${seen}`);
+  assert(!seen.contains(`user:pw`), `the URL's own userinfo is not sent: ${seen}`);
+});
+test("an http request to a proxy that wants credentials gets its 407", {
+  log := _new_log();
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  task := io.spawn(_serve(listener, _each("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"), Rc.clone(&log), io));
+  _expect(io.await(_failure("http://origin.invalid/", _opts(`127.0.0.1:${port}`), io)), `status 407`);
+  assert(!_entry(&log, usize(0)).contains(`Proxy-Authorization`), "no credentials were given, so none are sent");
+  task.await();
+});
+test("an https request opens a tunnel and starts TLS in it for the target host", {
+  log := _new_log();
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  // A 2xx other than 200 and a `Content-Length` change nothing (RFC 9110 §9.3.6).
+  task := io.spawn(_serve(listener, _each("HTTP/1.1 201 Tunnel\r\nContent-Length: 5\r\n\r<pause>\n<tap>"), Rc.clone(&log), io));
+  // The proxy hangs up behind the first TLS message.
+  failure := io.await(_failure("https://secure.invalid/secret-path", _opts(`http://alice:secret@127.0.0.1:${port}`), io));
+  assert(failure.contains(`tls handshake failed`), `the handshake started and was cut off: ${failure}`);
+  task.await();
+  _expect(_entry(&log, usize(0)), `CONNECT secure.invalid:443 HTTP/1.1\r\nHost: secure.invalid:443\r\nProxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n`);
+  hello := _entry(&log, usize(1));
+  assert(hello.byte_at(usize(0)) == u8(0x16), "a TLS handshake record follows the CONNECT answer");
+  assert(hello.contains(`secure.invalid`), "SNI names the target");
+  assert(!hello.contains(`127.0.0.1`), "and not the proxy");
+  assert(!hello.contains(`secret`), "neither the path nor the credentials are in it");
+});
+test("the bytes behind the CONNECT answer are the tunnel's", {
+  log := _new_log();
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  task := io.spawn(_serve(listener, _each("HTTP/1.1 200 OK\r\nX-Proxy: 1\r\n\r\nfirst bytes<next>HTTP/1.1 200 OK\r\n\r\nnot a TLS record<tap>"), Rc.clone(&log), io));
+  proxy := parse_proxy("the test's proxy", `127.0.0.1:${port}`.as_str()).expect("a proxy");
+  stream := io.await(TcpStream.connect(SocketAddr.loopback(port), io)).expect("connect to the proxy");
+  early := io.await(open_tunnel(&stream, &proxy, "secure.invalid:443", io)).expect("a tunnel");
+  _expect(String.from_bytes(early), `first bytes`);
+  io.await(stream.close(io)).expect("close the tunnel");
+  // The handshake reads them: the proxy keeps the connection open, so a client
+  // that dropped them would wait for the deadline.
+  failure := io.await(_failure("https://secure.invalid/", _opts(`127.0.0.1:${port}`), io));
+  assert(failure.contains(`tls handshake failed`) && !failure.contains(`peer closed`), `the handshake read the early bytes: ${failure}`);
+  task.await();
+});
+test("a refused CONNECT names the proxy, the target and the status", {
+  log := _new_log();
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  // The last one hangs up without an answer.
+  answers := "HTTP/1.1 403 Forbidden\r\nContent-Length: 4\r\n\r\nnope<next>HTTP/1.1 407 Proxy Authentication Required\r\n\r\n<next>SSH-2.0-OpenSSH\r\n\r\n<next>";
+  task := io.spawn(_serve(listener, _each(answers), Rc.clone(&log), io));
+  opts := _opts(`http://alice:secret@127.0.0.1:${port}`);
+  _expect(io.await(_failure("https://secure.invalid:8443/", &opts, io)), `The proxy 127.0.0.1:${port} refused the connection to secure.invalid:8443: 403 Forbidden`);
+  _expect(io.await(_failure("https://secure.invalid/", &opts, io)), `The proxy 127.0.0.1:${port} refused the connection to secure.invalid:443: 407 Proxy Authentication Required (it needs credentials in its URL: http://user:password@127.0.0.1:${port})`);
+  not_http := `HTTP connection failed: the proxy 127.0.0.1:${port} did not answer the CONNECT to secure.invalid:443 with an HTTP response`;
+  _expect(io.await(_failure("https://secure.invalid/", &opts, io)), not_http.clone());
+  _expect(io.await(_failure("https://secure.invalid/", &opts, io)), not_http);
+  task.await();
+});
+test("a proxy that is not there is named, without its credentials", {
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  io.await(listener.close(io)).expect("close the listener");
+  opts := _opts(`http://alice:secret@127.0.0.1:${port}`);
+  for("http://origin.invalid/ https://secure.invalid/".split(" "), url => {
+    failure := io.await(_failure(url, &opts, io));
+    assert(failure.starts_with(`HTTP connection failed: could not connect to the proxy 127.0.0.1:${port}: `), `${failure}`);
+    assert(!failure.contains(`secret`), `${failure}`);
+  });
+});
+test("a timeout names the host, and the proxy when there is one", {
+  // Bound and never accepted: the connection succeeds and nothing answers.
+  listener := io.await(_bind(io));
+  port := listener.local_addr().port;
+  short := Duration.from_millis(i64(50));
+  _expect(
+    io.await(_failure("https://secure.invalid/", _opts(`http://alice:secret@127.0.0.1:${port}`).with_timeout(short), io)),
+    `HTTP request timed out: secure.invalid:443 through the proxy 127.0.0.1:${port}`
+  );
+  _expect(
+    io.await(_failure(`http://127.0.0.1:${port}/`.as_str(), FetchOptions.new().with_timeout(short), io)),
+    `HTTP request timed out: 127.0.0.1:${port}`
+  );
+  io.await(listener.close(io)).expect("close the listener");
+});
+test("a redirect chooses the proxy again, and the credentials stay with the proxy", {
+  proxy_log := _new_log();
+  target_log := _new_log();
+  proxy_listener := io.await(_bind(io));
+  proxy_port := proxy_listener.local_addr().port;
+  target_listener := io.await(_bind(io));
+  target_port := target_listener.local_addr().port;
+  // origin.invalid (proxied) -> 127.0.0.1 (direct) -> other.invalid (proxied).
+  proxy_answers := `HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${target_port}/direct\r\nContent-Length: 0\r\n\r\n<next>${_ok("end")}`;
+  target_answers := "HTTP/1.1 302 Found\r\nLocation: http://other.invalid/last\r\nContent-Length: 0\r\n\r\n";
+  proxy_task := io.spawn(_serve(proxy_listener, _each(proxy_answers.as_str()), Rc.clone(&proxy_log), io));
+  target_task := io.spawn(_serve(target_listener, _each(target_answers), Rc.clone(&target_log), io));
+  config := ProxyConfig.new(`http://alice:secret@127.0.0.1:${proxy_port}`.as_str()).expect("a proxy").with_no_proxy(`127.0.0.1:${target_port}`.as_str());
+  opts := FetchOptions.new().with_timeout(Duration.from_secs(i64(20))).with_proxy(config);
+  resp := io.await(fetch_with("http://origin.invalid/first", &opts, io)).expect("the last hop");
+  _expect(resp.body.clone(), `end`);
+  proxy_task.await();
+  target_task.await();
+  assert(_entry(&proxy_log, usize(0)).starts_with(`GET http://origin.invalid:80/first HTTP/1.1\r\n`), "the first hop is proxied");
+  direct := _entry(&target_log, usize(0));
+  assert(direct.starts_with(`GET /direct HTTP/1.1\r\n`), `the second hop is direct: ${direct}`);
+  assert(!direct.to_lowercase().contains(`authorization`), `the target never sees the credentials: ${direct}`);
+  last := _entry(&proxy_log, usize(1));
+  assert(last.starts_with(`GET http://other.invalid:80/last HTTP/1.1\r\n`) && last.contains(`Proxy-Authorization: Basic `), `the third hop is proxied: ${last}`);
+});
+test("HttpClient: a pooled connection is never exchanged between a proxy and none, or two proxies", {
+  target_log := _new_log();
+  proxy_log := _new_log();
+  target_listener := io.await(_bind(io));
+  target_port := target_listener.local_addr().port;
+  proxy_listener := io.await(_bind(io));
+  proxy_port := proxy_listener.local_addr().port;
+  // The proxy: two requests on its first connection, one on its second.
+  mut(proxy_scripts) := ArrayList(ArrayList(String)).new();
+  mut(two) := ArrayList(String).new();
+  two.push(_ok("alice 1"));
+  two.push(_ok("alice 2"));
+  proxy_scripts.push(two);
+  mut(one) := ArrayList(String).new();
+  one.push(_ok("bob"));
+  proxy_scripts.push(one);
+  target_task := io.spawn(_serve(target_listener, _each(_ok("direct").as_str()), Rc.clone(&target_log), io));
+  proxy_task := io.spawn(_serve(proxy_listener, proxy_scripts, Rc.clone(&proxy_log), io));
+  client := HttpClient.new();
+  url := `http://127.0.0.1:${target_port}/`;
+  alice := _opts(`http://alice:a@127.0.0.1:${proxy_port}`);
+  bob := _opts(`http://bob:b@127.0.0.1:${proxy_port}`);
+  direct := io.await(client.fetch(url.as_str(), io)).expect("a direct request");
+  _expect(direct.body.clone(), `direct`);
+  assert(client.idle_count() == usize(1), "the direct connection is pooled");
+  first := io.await(client.fetch_with(url.as_str(), &alice, io)).expect("a proxied request");
+  _expect(first.body.clone(), `alice 1`);
+  assert(client.idle_count() == usize(2), "the proxied one is pooled beside it");
+  second := io.await(client.fetch_with(url.as_str(), &alice, io)).expect("a second proxied request");
+  _expect(second.body.clone(), `alice 2`);
+  other := io.await(client.fetch_with(url.as_str(), &bob, io)).expect("a request with other credentials");
+  _expect(other.body.clone(), `bob`);
+  assert(_logged(&target_log) == usize(1), "the target saw the direct request alone");
+  assert(_logged(&proxy_log) == usize(3), "the proxy saw the other three");
+  client.close_idle();
+  target_task.await();
+  proxy_task.await();
+});
