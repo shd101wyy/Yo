@@ -189,6 +189,46 @@ yo：v0.2.85 已发布（当前为 v0.2.83）。运行 `yo upgrade` 升级，或
 - `yo lsp`、`yo version …`、`yo upgrade` 中，以及由另一个 `yo` 启动的 `yo`
   中（每条命令至多打印一次）。
 
+## 使用代理
+
+`yo upgrade`、`yo version check`、`yo version install`、后台更新检查以及锁定版本的
+下载都会经过环境变量指定的 HTTP 代理，规则与 curl 相同：
+
+| 变量                         | 含义                                            |
+| ---------------------------- | ----------------------------------------------- |
+| `https_proxy`、`HTTPS_PROXY` | `https` URL 使用的代理；`yo` 的下载都是 `https` |
+| `all_proxy`、`ALL_PROXY`     | 上面两个都未设置时使用的代理                    |
+| `no_proxy`、`NO_PROXY`       | 逗号分隔的主机列表，这些主机直接连接            |
+
+- 小写名称优先。变量设置为空值表示不使用代理。
+- 代理的写法是 `http://[user:password@]host[:port]`；可以省略协议，不写端口时为
+  1080。SOCKS 或 `https://` 代理会报错，并指出是哪个变量。
+- `no_proxy` 的每一项是一个主机、一个域名（`example.com` 与 `.example.com` 都包含
+  `example.com` 及其下的所有名称）、一个 IP 地址，或表示所有主机的 `*`。除 `*` 外，
+  每一项都可以以 `:port` 结尾。
+- 连接是一个 `CONNECT` 隧道：代理能看到主机名，TLS 在 `yo` 与目标主机之间进行。
+
+`git` 使用同样的环境，并自行读取这些变量（用于 `yo version list --remote` 和依赖）。
+
+Yo 程序用 `FetchOptions.with_proxy` 得到同样的行为；`std/http` 自身从不读取环境变量：
+
+```yo
+{ fetch_with, FetchOptions, ProxyConfig } :: import("std/http");
+{ println } :: import("std/fmt");
+{ AnyError } :: import("std/error");
+
+show :: (fn(io : Io) -> Result(unit, AnyError))({
+  opts := FetchOptions.new().with_proxy(ProxyConfig.from_env());
+  resp := try(io.await(fetch_with("https://example.com/", &opts, io)));
+  println(resp.status);
+  .Ok(())
+});
+```
+
+`ProxyConfig.from_env()` 还会读取 `http_proxy`（仅小写），用于 `http` URL。
+`ProxyConfig.new("http://127.0.0.1:8080")` 在程序中指定一个代理，
+`.with_no_proxy("localhost,.internal")` 列出不经过它的主机。
+
 ## `yo init` 集成
 
 使用 `yo init` 创建的新项目默认**不**包含 `.yo-version` 文件。初始化后如需固定版本：

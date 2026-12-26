@@ -356,6 +356,7 @@ impl(
       (self.code == u16(403)) => `Forbidden`,
       (self.code == u16(404)) => `Not Found`,
       (self.code == u16(405)) => `Method Not Allowed`,
+      (self.code == u16(407)) => `Proxy Authentication Required`,
       (self.code == u16(408)) => `Request Timeout`,
       (self.code == u16(409)) => `Conflict`,
       (self.code == u16(410)) => `Gone`,
@@ -752,8 +753,10 @@ HttpError :: enum(
   /// The URL could not be parsed.
   InvalidUrl(msg : String),
   /// The whole request (every connect, write, read and redirect hop) did not
-  /// finish within `FetchOptions.timeout`. Never raised without one.
-  Timeout,
+  /// finish within `FetchOptions.timeout`. Never raised without one. `peer` is
+  /// what the request was talking to: `host:port`, and the proxy if it went
+  /// through one.
+  Timeout(peer : String),
   /// The server kept redirecting past `FetchOptions.max_redirects` hops.
   TooManyRedirects,
   /// The URL scheme is neither `http` nor `https` (`https` speaks real TLS
@@ -773,6 +776,13 @@ HttpError :: enum(
   /// body-less message, so it is raised instead of being read as "absent".
   /// `msg` names the defect.
   MalformedContentLength(msg : String),
+  /// The proxy setting this request would use names no usable proxy. `msg`
+  /// names the setting (the environment variable, say) and never shows its
+  /// value, which can hold a password.
+  InvalidProxy(msg : String),
+  /// `proxy` answered the `CONNECT` for `target` (both `host:port`) with
+  /// `status` instead of opening the tunnel.
+  ProxyRefused(proxy : String, target : String, status : StatusCode),
   /// An unclassified HTTP error.
   Other(msg : String)
 );
@@ -786,12 +796,14 @@ impl(
           self,
           .ConnectionFailed(msg) => `HTTP connection failed: ${msg}`,
           .InvalidUrl(msg) => `Invalid URL: ${msg}`,
-          .Timeout => `HTTP request timed out`,
+          .Timeout(peer) => `HTTP request timed out: ${peer}`,
           .TooManyRedirects => `Too many redirects`,
           .UnsupportedScheme(scheme) => `Unsupported scheme: ${scheme}`,
           .ResponseTooLarge => `Response too large`,
           .MalformedChunkedBody(msg) => `Malformed chunked body: ${msg}`,
           .MalformedContentLength(msg) => `Malformed Content-Length: ${msg}`,
+          .InvalidProxy(msg) => `Invalid proxy: ${msg}`,
+          .ProxyRefused(proxy, target, status) => `The proxy ${proxy} refused the connection to ${target}: ${status} ${status.reason()}${cond((status.as_u16() == u16(407)) => ` (it needs credentials in its URL: http://user:password@${proxy})`, true => ``)}`,
           .Other(msg) => `HTTP error: ${msg}`
         )
       )

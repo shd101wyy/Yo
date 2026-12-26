@@ -1,0 +1,318 @@
+//! HTTP proxies for `./client.yo`: which proxy a request goes through, and
+//! the `CONNECT` tunnel an `https` request needs.
+//!
+//! Only `ProxyConfig` is public (`import("std/http")` re-exports it). A
+//! request uses a proxy when its options carry one; nothing in std reads the
+//! environment unless the program calls `ProxyConfig.from_env()`:
+//!
+//! ```yo
+//! { fetch_with, FetchOptions, ProxyConfig } :: import("std/http");
+//!
+//! opts := FetchOptions.new().with_proxy(ProxyConfig.from_env());
+//! resp := try(io.await(fetch_with("https://example.com/", &opts, io)));
+//! ```
+//!
+//! An `http` request is sent to the proxy with the whole URL on its request
+//! line. An `https` request opens a tunnel with `CONNECT host:port` and runs
+//! TLS inside it, with SNI and the certificate check for the target host, so
+//! the proxy sees the host and the port and nothing else.
+//!
+//! ## Stability
+//!
+//! unstable: only `http://` proxies exist (no SOCKS, no TLS to the proxy) and
+//! only `Basic` credentials. A `no_proxy` entry cannot be a CIDR range.
+{ String } :: import("../string");
+{ ArrayList } :: import("../collections/array-list");
+{ AnyError } :: import("../error");
+{ env } :: import("../env");
+{ IpAddr } :: import("../net/addr");
+{ TcpStream } :: import("../net/tcp");
+{ Url } :: import("../url");
+{ Read, Write } :: import("../io");
+percent :: import("../encoding/percent");
+base64 :: import("../encoding/base64");
+{ HttpError, StatusCode, parse_response } :: import("./http.yo");
+{ find_header_end } :: import("./wire.yo");
+// ============================================================================
+// One proxy
+// ============================================================================
+/// The port of a proxy URL that names none: curl's default.
+DEFAULT_PROXY_PORT :: u16(1080);
+/// One HTTP proxy, read from a proxy URL.
+Proxy :: struct(
+  /// The host as written; an IPv6 address keeps its brackets.
+  host : String,
+  port : u16,
+  /// The `Proxy-Authorization` value of the URL's credentials. It is sent to
+  /// the proxy and nowhere else, and no message shows it.
+  authorization : Option(String)
+);
+derive(Proxy, Clone);
+impl(
+  Proxy,
+  /// `host:port`, without the credentials: what a message may show.
+  address : (fn(self : &Self) -> String)(`${self.host}:${self.port}`)
+);
+/// `host` without the brackets of an IPv6 literal: the form a resolver and
+/// `IpAddr.parse` take.
+unbracketed :: (fn(host : &str) -> String)(
+  match(
+    host.strip_prefix("["),
+    .Some(rest) => match(rest.strip_suffix("]"), .Some(inner) => inner.to_owned(), .None => host.to_owned()),
+    .None => host.to_owned()
+  )
+);
+/// The `Basic` credentials of a URL's userinfo, `user` or `user:password`.
+/// Each half is percent-decoded; a half that does not decode stays as it is.
+_basic_authorization :: (fn(userinfo : &str) -> String)({
+  halves := match(userinfo.split_once(":"), .Some((u, p)) => (u.to_owned(), p.to_owned()), .None => (userinfo.to_owned(), String.new()));
+  user := percent.decode(halves.0.as_str()).unwrap_or(halves.0.clone());
+  password := percent.decode(halves.1.as_str()).unwrap_or(halves.1.clone());
+  `Basic ${base64.encode(&`${user}:${password}`.to_bytes())}`
+});
+/// Read a proxy URL: `http://[user[:password]@]host[:port]`, the scheme
+/// optional. `name` is what an error calls the setting. The error never shows
+/// the value, which can hold a password: at most its scheme.
+///
+/// The credentials end at the LAST `@` and may hold characters a URL does not
+/// admit, as curl reads them.
+parse_proxy :: (
+  fn(
+    name : &str,
+    value : &str,
+    ensures(match(&r, .Ok(p) => !p.host.is_empty(), .Err(_) => true))
+  ) -> (r : Result(Proxy, HttpError))
+)({
+  text := value.trim();
+  (scheme, rest) := match(
+    text.split_once("://"),
+    .Some((s, t)) => (s.to_ascii_lowercase(), t.to_owned()),
+    .None => (`http`, text.to_owned())
+  );
+  unreadable := HttpError.InvalidProxy(`${name} is not a proxy URL of the form http://[user:password@]host[:port]`);
+  if(scheme.contains(":") || scheme.contains("@"), {
+    return(.Err(unreadable));
+  });
+  if(scheme != "http", {
+    return(.Err(HttpError.InvalidProxy(`${name} names a proxy with the scheme ${scheme}://, and only http:// proxies are supported`)));
+  });
+  (credentials, address) := match(
+    rest.rfind("@"),
+    .Some(at) => (Option(String).Some(rest.substring(usize(0), at)), rest.substring(at + usize(1), rest.len())),
+    .None => (Option(String).None, rest.clone())
+  );
+  url := match(Url.parse(`http://${address}`.as_str()), .Ok(u) => u, .Err(_) => return(.Err(unreadable)));
+  host := match(url.host().clone(), .Some(h) => h, .None => return(.Err(unreadable)));
+  .Ok(
+    Proxy(
+      host : host,
+      port : url.port().unwrap_or(DEFAULT_PROXY_PORT),
+      authorization : match(
+        credentials,
+        .Some(c) => Option(String).Some(_basic_authorization(c.as_str())),
+        .None => Option(String).None
+      )
+    )
+  )
+});
+// ============================================================================
+// no_proxy
+// ============================================================================
+/// A `no_proxy` entry's host and optional port. A bare IPv6 address is a host;
+/// one with a port is written in brackets, `[::1]:8080`.
+_split_entry :: (fn(entry : &str) -> Tuple(String, Option(String)))(
+  cond(
+    IpAddr.parse(entry).is_ok() => (entry.to_owned(), Option(String).None),
+    true => match(
+      entry.rfind(":"),
+      .Some(at) => cond(
+        entry.ends_with("]") => (unbracketed(entry), Option(String).None),
+        true => {
+          whole := entry.to_owned();
+          (unbracketed(whole.substring(usize(0), at).as_str()), Option(String).Some(whole.substring(at + usize(1), whole.len())))
+        }
+      ),
+      .None => (entry.to_owned(), Option(String).None)
+    )
+  )
+);
+/// Whether the host name `host` is `domain` or a name under it. A leading dot
+/// on `domain` and a trailing dot on either change nothing, nor does case.
+_in_domain :: (fn(host : &str, domain : &str) -> bool)({
+  h := host.to_ascii_lowercase();
+  d := domain.to_ascii_lowercase();
+  h_name := h.trim_end_matches(".").to_owned();
+  d_name := d.trim_matches(".").to_owned();
+  !d_name.is_empty() && ((h_name == d_name) || h_name.ends_with(&`.${d_name}`))
+});
+/// Whether one trimmed `no_proxy` entry covers `host:port`; `host` has no
+/// brackets. An address is compared as an address, never as a domain.
+_entry_covers :: (fn(entry : &str, host : &str, port : u16) -> bool)({
+  (name, entry_port) := _split_entry(entry);
+  port_ok := match(&entry_port, .Some(p) => (p.* == `${port}`), .None => true);
+  host_ok := match(
+    IpAddr.parse(host),
+    .Ok(ip) => match(IpAddr.parse(name.as_str()), .Ok(listed) => (listed == ip), .Err(_) => false),
+    .Err(_) => _in_domain(host, name.as_str())
+  );
+  (entry == "*") || (port_ok && host_ok)
+});
+/// Whether the comma list `no_proxy` says that `host:port` is reached without
+/// a proxy. An entry is `*` (every host), a host or domain (which covers the
+/// names under it; a leading dot changes nothing), or an IP address, each with
+/// an optional `:port`.
+no_proxy_covers :: (fn(no_proxy : &str, host : &str, port : u16) -> bool)({
+  bare := unbracketed(host);
+  no_proxy.split(",").any({ bare, port }(entry) => _entry_covers(entry.trim(), bare.as_str(), port))
+});
+// ============================================================================
+// ProxyConfig
+// ============================================================================
+/// A proxy URL as it was written, with the name an error gives it. An empty
+/// value is "no proxy".
+_Setting :: struct(name : String, value : String);
+derive(_Setting, Clone);
+/// The environment variable `name`, also when it is set to nothing.
+_env_setting :: (fn(name : &str) -> Option(_Setting))(
+  match(
+    env.var(name),
+    .Ok(value) => Option(_Setting).Some(_Setting(name : name.to_owned(), value : value)),
+    .Err(_) => Option(_Setting).None
+  )
+);
+/// Which proxy each request goes through, for `FetchOptions.with_proxy`.
+///
+/// ```yo
+/// fixed := try(ProxyConfig.new("http://127.0.0.1:8080")).with_no_proxy("localhost,.internal");
+/// from_environment := ProxyConfig.from_env();
+/// ```
+///
+/// A config can hold a password, so it has no `Display` and no `Debug`.
+ProxyConfig :: struct(
+  _http : Option(_Setting),
+  _https : Option(_Setting),
+  _no_proxy : String
+);
+derive(ProxyConfig, Clone);
+impl(
+  ProxyConfig,
+  /// Every request goes through the proxy at `url`,
+  /// `http://[user:password@]host[:port]`; the scheme may be left out, and
+  /// the port is 1080 when none is written. Any other scheme (`https`,
+  /// `socks5`, ...) is `HttpError.InvalidProxy`.
+  new : (
+    fn(
+      url : &str,
+      ensures(match(&r, .Ok(c) => (c._no_proxy.is_empty() && c._http.is_some() && c._https.is_some()), .Err(_) => true))
+    ) -> (r : Result(Self, HttpError))
+  )({
+    setting := _Setting(name : `the proxy URL`, value : url.to_owned());
+    _ := try(parse_proxy(setting.name.as_str(), url));
+    .Ok(Self(_http : Option(_Setting).Some(setting.clone()), _https : Option(_Setting).Some(setting), _no_proxy : ``))
+  }),
+  /// Reach the hosts of `list` without the proxy, instead of the hosts listed
+  /// before. `list` is what the variable `no_proxy` holds: a comma list of
+  /// hosts, domains (`example.com` and `.example.com` both cover
+  /// `example.com` and every name under it) and IP addresses, each with an
+  /// optional `:port`, or `*` for every host.
+  with_no_proxy : (fn(self : Self, list : &str, ensures(r._no_proxy == list.*)) -> (r : Self))({
+    mut(c) := self;
+    c._no_proxy = list.to_owned();
+    c
+  }),
+  /// The proxies the environment names, read once, now, by curl's rules:
+  ///
+  /// - `https_proxy`, else `HTTPS_PROXY`, for an `https` URL;
+  /// - `http_proxy` for an `http` URL. The upper-case `HTTP_PROXY` is not
+  ///   read: a CGI server sets it from a request's `Proxy` header, so a client
+  ///   could choose the proxy;
+  /// - `all_proxy`, else `ALL_PROXY`, for a URL whose own variable is not set;
+  /// - `no_proxy`, else `NO_PROXY`, for the hosts to reach directly
+  ///   (`with_no_proxy` says what it holds).
+  ///
+  /// The first variable of a line that is set decides, and one set to nothing
+  /// means no proxy. A value that cannot be used (a SOCKS proxy, say) is an
+  /// error only for a request that would go through it.
+  from_env : (fn() -> Self)({
+    all := _env_setting("all_proxy").or_else(() => _env_setting("ALL_PROXY"));
+    listed := _env_setting("no_proxy").or_else(() => _env_setting("NO_PROXY"));
+    Self(
+      _http : _env_setting("http_proxy").or_else({ all : all.clone() }() => all),
+      _https : _env_setting("https_proxy").or_else(() => _env_setting("HTTPS_PROXY")).or_else({ all }() => all),
+      _no_proxy : match(&listed, .Some(s) => s.value.clone(), .None => ``)
+    )
+  }),
+  /// The proxy for a request to `host:port`, or `.None` to connect directly.
+  /// A setting that names no usable proxy is an error, never a direct
+  /// connection.
+  _proxy_for : (
+    fn(
+      self : &Self,
+      is_https : bool,
+      host : &str,
+      port : u16,
+      ensures(match(&r, .Ok(.Some(_)) => !no_proxy_covers(self._no_proxy.as_str(), host, port), _ => true))
+    ) -> (r : Result(Option(Proxy), HttpError))
+  )(
+    match(
+      cond(is_https => self._https.clone(), true => self._http.clone()),
+      .Some(s) => cond(
+        (s.value.trim().is_empty() || no_proxy_covers(self._no_proxy.as_str(), host, port)) => .Ok(Option(Proxy).None),
+        true => match(parse_proxy(s.name.as_str(), s.value.as_str()), .Ok(p) => .Ok(Option(Proxy).Some(p)), .Err(e) => .Err(e))
+      ),
+      .None => .Ok(Option(Proxy).None)
+    )
+  )
+);
+// ============================================================================
+// The CONNECT tunnel
+// ============================================================================
+/// Ceiling on the header block a proxy answers a `CONNECT` with.
+_MAX_ANSWER_BYTES :: usize(65536);
+/// Ask `proxy`, connected on `stream`, for a tunnel to `target` (`host:port`).
+/// Any 2xx answer opens it, and the tunnel starts right behind the answer's
+/// header block, whatever that block says about a body (RFC 9110 §9.3.6). The
+/// bytes that arrived behind it are the target's first bytes, and are the
+/// result. Any other answer is `HttpError.ProxyRefused`.
+open_tunnel :: (
+  fn(stream : &TcpStream, proxy : &Proxy, target : &str, io : Io) ->
+    Impl(Future(Result(ArrayList(u8), AnyError)))
+)({
+  address := proxy.address();
+  authorization := match(
+    &proxy.authorization,
+    .Some(a) => `Proxy-Authorization: ${a}\r\n`,
+    .None => ``
+  );
+  request := `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${authorization}\r\n`;
+  target_owned := target.to_owned();
+  io.async({ stream : &stream.*, address, request, target_owned }(e : Io) => {
+    try(e.await(stream.write_all(request.as_bytes(), e)));
+    mut(buf) := ArrayList(u8).with_capacity(usize(4096));
+    mut(data) := ArrayList(u8).new();
+    mut(header_end) := usize(0);
+    while(header_end == usize(0), {
+      buf.resize_with_byte(usize(4096), int(0));
+      n := try(e.await(stream.read(&mut buf.*, e)));
+      if((n == usize(0)) || (data.len() > _MAX_ANSWER_BYTES), {
+        return(.Err(dyn(Box.new(HttpError.ConnectionFailed(`the proxy ${address} did not answer the CONNECT to ${target_owned} with an HTTP response`)))));
+      });
+      buf.truncate(n);
+      data.extend(buf.clone());
+      header_end = find_header_end(&data);
+    });
+    tunnel_start := (header_end + usize(4));
+    early := data(tunnel_start .. data.len()).to_owned();
+    data.truncate(tunnel_start);
+    answer := match(
+      parse_response(String.from_bytes(data).as_str()),
+      .Ok(r) => r,
+      .Err(_) => return(.Err(dyn(Box.new(HttpError.ConnectionFailed(`the proxy ${address} did not answer the CONNECT to ${target_owned} with an HTTP response`)))))
+    );
+    if(!answer.status.is_success(), {
+      return(.Err(dyn(Box.new(HttpError.ProxyRefused(proxy : address, target : target_owned, status : answer.status)))));
+    });
+    .Ok(early)
+  })
+});
+export(ProxyConfig, Proxy, DEFAULT_PROXY_PORT, unbracketed, parse_proxy, no_proxy_covers, open_tunnel);

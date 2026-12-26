@@ -198,6 +198,51 @@ The notice is off:
 - in `yo lsp`, `yo version …` and `yo upgrade`, and in a `yo` started by another
   `yo` (each command prints it at most once).
 
+## Behind a proxy
+
+`yo upgrade`, `yo version check`, `yo version install`, the background update
+check and the download of a pinned version go through the HTTP proxy the
+environment names, by curl's rules:
+
+| Variable                     | Meaning                                                     |
+| ---------------------------- | ----------------------------------------------------------- |
+| `https_proxy`, `HTTPS_PROXY` | The proxy for `https` URLs, which every download of `yo` is |
+| `all_proxy`, `ALL_PROXY`     | The proxy when neither of the two above is set              |
+| `no_proxy`, `NO_PROXY`       | A comma list of hosts to reach directly                     |
+
+- The lower-case name wins. A variable that is set to nothing means no proxy.
+- A proxy is `http://[user:password@]host[:port]`; the scheme may be left out,
+  and the port is 1080 when none is written. A SOCKS or `https://` proxy is an
+  error that names the variable.
+- A `no_proxy` entry is a host, a domain (`example.com` and `.example.com` both
+  cover `example.com` and every name under it), an IP address, or `*` for every
+  host. Any of them but `*` may end in `:port`.
+- The connection is a `CONNECT` tunnel: the proxy sees the host name, and TLS is
+  between `yo` and the host.
+
+`git` runs with the same environment and reads these variables itself, for
+`yo version list --remote` and for dependencies.
+
+A Yo program asks for the same with `FetchOptions.with_proxy`; `std/http` never
+reads the environment on its own:
+
+```yo
+{ fetch_with, FetchOptions, ProxyConfig } :: import("std/http");
+{ println } :: import("std/fmt");
+{ AnyError } :: import("std/error");
+
+show :: (fn(io : Io) -> Result(unit, AnyError))({
+  opts := FetchOptions.new().with_proxy(ProxyConfig.from_env());
+  resp := try(io.await(fetch_with("https://example.com/", &opts, io)));
+  println(resp.status);
+  .Ok(())
+});
+```
+
+`ProxyConfig.from_env()` also reads `http_proxy` (lower case only), for `http`
+URLs. `ProxyConfig.new("http://127.0.0.1:8080")` names one proxy in the program,
+and `.with_no_proxy("localhost,.internal")` lists the hosts it does not serve.
+
 ## `yo init` Integration
 
 New projects created with `yo init` do **not** include a `.yo-version` file by default. To pin a version after initialization:
