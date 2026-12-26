@@ -6,7 +6,6 @@ Found 2026-12-25 with a stage 1 of `v0294/ir-asm-rows` (c46084309b): `YO_YIR=sur
 tests/asm-operands.test.yo --std-path ./std` counts two refused bodies.
 
 ```yo
-pragma(Pragma.AllowUnsafe);
 { arch, Arch } :: import("std/process");
 cond(
   (arch == Arch.X86_64) => global_asm(".globl my_answer", "my_answer:", "  movl $42, %eax", "  ret"),
