@@ -553,7 +553,7 @@ assert(arr(usize(1)) == i32(20), "should be 20");
 
 #### Generic Implementation
 
-For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the body with `self : &mut Self` and `-> &mut Self.Output`:
+For generic types like `ArrayList(T)`, use `generic` in the impl. std's buffers yield a raw pointer into the buffer, and the `IndexMut` impl repeats the clause and the body with `self : &mut Self` and `-> &mut Self.Output`. The bound is in `has_index`, and the clause is the trait's, restated with a text of its own:
 
 ```yo
 impl(
@@ -561,14 +561,14 @@ impl(
   ArrayList(T),
   Index(usize)(
     Output : T,
-    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
-      assert(idx < self._length, "ArrayList: index out of bounds");
+    has_index : (fn(self : &Self, idx : &usize) -> bool)(idx.* < self._length),
+    index : (fn(self : &Self, idx : usize, requires(self.has_index(&idx), "ArrayList: index out of bounds")) -> &Self.Output)(
       match(
         self._ptr,
-        .Some(_ptr) => _ptr.add(idx),
+        .Some(_ptr) => unsafe(_ptr.add(idx)),
         .None => panic("ArrayList: index on empty list")
       )
-    })
+    )
   )
 );
 ```
@@ -723,7 +723,7 @@ O(1) random access, correctly handles ring buffer wrapping.
 
 #### String — `Index(usize)`, read-only
 
-`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and panics past the end, like `byte_at(i)`.
+`String` implements `Index(usize)` with `Output : u8` and no `IndexMut`: `s(i)` reads the byte at offset `i` and requires `i < s.len()`, like `byte_at(i)`.
 
 ```yo
 (s : String) = `Hello`;
@@ -735,7 +735,7 @@ c := s.get_byte(usize(9)); // .None — the checked form
 
 ### Error Handling
 
-Out-of-bounds access through the Index trait causes a **panic** at runtime. This is consistent with Rust's behavior. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
+`[T]`, `ArrayList`, `Deque`, `String` and `JsonValue` (by position) state their bound in `has_index`, so an index out of bounds is a failed `requires` and stops the program with exit code 134. A map by key keeps the default and panics on a missing key. For checked access that returns `Option(T)`, use the `get` method on `ArrayList`:
 
 ```yo
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
