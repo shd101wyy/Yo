@@ -1,6 +1,7 @@
 pragma(Pragma.SkipWasm32Wasi); // no pthread support in standalone WASI
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 test("Test basic Arc with primitive type", {
   a := Arc.new(i32(42));
   val := a.*;
@@ -298,6 +299,21 @@ test("Arc.get_mut's result borrows the handle exclusively", {
     _m := Arc.get_mut(&mut h);
     _n := r.a;
   });
+});
+_arc_fill_type :: (fn(comptime(U) : Type, n : usize, b : &mut ArrayList(i32)) -> unit)({
+  while(b.len() < n, b.push(i32(1)));
+});
+_arc_fill_count :: (fn(comptime(N) : usize, b : &mut ArrayList(i32)) -> unit)({
+  while(b.len() < N, b.push(i32(1)));
+});
+test("a callee does not write an Arc's payload beside a comptime argument", {
+  a := Arc.new(ArrayList(i32).new());
+  comptime_expect_error(_arc_fill_type(u16, usize(2), &mut a.*));
+  comptime_expect_error(_arc_fill_count(usize(2), &mut a.*));
+  mut(own) := ArrayList(i32).new();
+  _arc_fill_type(u16, usize(2), &mut own);
+  _arc_fill_count(usize(3), &mut own);
+  assert((own.len() == usize(3)) && (a.*.len() == usize(0)), "only the owned list is written");
 });
 // --- ArcWeak (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3, W4): the W3 rows
 // across a thread ---
