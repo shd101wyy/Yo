@@ -107,7 +107,7 @@
 { trait_written_text, dyn_written_text, generic_bounds_check_on, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_duck_site, gbc_is_duck_binder, gbc_trace_call, gbc_mark, gbc_rollback_to, gbc_raised_since } :: import("../utils.yo");
 { type_key, trait_instance_key, no_value_bindings, integer_argument_text, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate, note_io_async_body_site, is_io_async_body_site } :: import("../../expr-traversal.yo");
-{ call_params, method_call_receiver, _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
+{ type_holds_closure_loans, ORIGIN_TEMPORARY_ROOT, is_temporary_operand, origin_temporary_entry, call_params, method_call_receiver, _pos_place_path, attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, reject_ambiguous_reference, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, instance_field_origin_names, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, borrow_capture_outer, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, origin_holding_parameters, lent_place_held_roots, is_lent_slot_place, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_opaque_call_result, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, local_shared_borrow_of_holder, expr_is_mut_reference_value, expr_is_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { method_call_fn_type, lb_loop_note_join_sink, place_root_binding, in_compile_time_fn_body, float_digits_at_type } :: import("../utils.yo");
 
 {
@@ -5483,14 +5483,146 @@ _register_borrowing_future :: (fn(fut_ty : &TypeValue, call_id : usize, args : &
       origin_names.push(obn);
     });
     // C passes a `&T` parameter by value: a future that reaches it through a
-    // captured closure points into the frame that returns, so it cannot be
-    // returned (§3.13 A2).
-    if(bs(ob).through_value && bs(ob).root_is_value_param, {
+    // captured value, or that borrows a field of it, points into the frame that
+    // returns, so it cannot be returned (§3.13 A2).
+    if(bs(ob).root_is_value_param && !_path_leaves_the_frame(&bs(ob).path) && !_closure_keeps_parameter(&cap_ty, bs(ob).root_id), {
       note_unreturnable_future(&fut_id, &bs(ob));
     });
   });
   note_future_roots(call_id, &roots);
   origin_names
+});
+/// The future of a closure of type `ty` may outlive the frame of a function
+/// whose `&T` parameter `root` C passes by value. The future keeps its own copy
+/// of the parameter for an entry of the closure's capture list that borrows it
+/// whole (`_lent_param_capture_fields`, src/codegen/exprs/async.yo), and a
+/// place behind a handle of the parameter (a `*` step) is not in the frame.
+/// Any other borrow of it, through a captured value or of a field, is.
+_closure_keeps_parameter :: (fn(ty : &TypeValue, root : usize, ensures(!r || capture_borrows_exist())) -> (r : bool))({
+  (kept : bool) = false;
+  match(
+    ty,
+    Rc(.Struct({ id : cap_id, field_labels : labels, field_types : types })) => {
+      own := capture_struct_borrows(&cap_id.*).unwrap_or(ArrayList(CaptureBorrow).new());
+      (i : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        field_ty := match(types.get(i), .Some(t) => t, .None => t_unit());
+        label := match(labels.get_cloned(i), .Some(l) => l, .None => String.new());
+        is_pointer := match(&field_ty, Rc(.Pointer(_)) => true, _ => false);
+        reached := ArrayList(CaptureBorrow).new();
+        if(!is_pointer, {
+          collect_type_borrows(&field_ty, &mut reached);
+        });
+        for(&own, b => {
+          if(b.label == label, {
+            reached.push(b.clone());
+          });
+        });
+        for(&reached, b => {
+          if(b.root_id == root, {
+            if(!_path_leaves_the_frame(&b.path) && (!is_pointer || !b.path.is_empty()), {
+              return(false);
+            });
+            kept = true;
+          });
+        });
+      });
+    },
+    _ => ()
+  );
+  kept
+});
+/// The place at `path` from its binding is behind a handle: a `*` step.
+_path_leaves_the_frame :: (fn(path : &ArrayList(String), ensures(!r || !path.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < path.len(), i = (i + usize(1)), {
+    if(path(i) == "*", {
+      return(true);
+    });
+  });
+  false
+});
+/// §3.13 A2 for a body given as a closure VALUE (a binding, a field, a
+/// parameter, a call's result): the future holds what the value holds, as the
+/// future of a literal holds what its captures borrow, so the same rules judge
+/// it. The places are the value's origin (`origin_of`). A closure a parameter
+/// holds borrows places of the caller, which have no root here: the parameter
+/// stands for them, as it does for a literal that captures it. A closure that
+/// borrows places nothing names is refused.
+_register_closure_value_future :: (
+  fn(fut_ty : &TypeValue, call_id : usize, body : &AstExpr, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(ns) => (ns.is_empty() || future_roots_of(call_id).is_some()), .Err(_) => true))) -> (r : Result(ArrayList(String), AnyError))
+)({
+  names := ArrayList(String).new();
+  body_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(bi) => resolution_chain_end(&bi.ty()), .None => return(.Ok(names)));
+  holds_loans := type_holds_closure_loans(&body_ty);
+  if(!holds_loans && !type_carries_origin(&body_ty), {
+    return(.Ok(names));
+  });
+  roots := ArrayList(FutureRoot).new();
+  _origin_future_roots_into(body, env, ctx, &mut roots);
+  // One of the closure's borrows, its own or a captured closure's, starts out
+  // of scope.
+  held := ArrayList(CaptureBorrow).new();
+  collect_type_borrows(&body_ty, &mut held);
+  (from_elsewhere : bool) = (roots.len() == usize(0));
+  for(&held, b => {
+    if(!b.site.is_empty() && !variable_id_in_scope(env, b.root_id), {
+      from_elsewhere = true;
+    });
+  });
+  for(
+    &origin_holding_parameters(env, ctx),
+    p => cond(
+      (holds_loans && from_elsewhere) => roots.push(FutureRoot(name : p.clone(), path : ArrayList(String).new(), is_mut : false, text : String.new())),
+      type_carries_origin(&body_ty) => names.push(p.clone()),
+      true => ()
+    )
+  );
+  if(holds_loans && (roots.len() == usize(0)), {
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            ast_expr_token(body),
+            &String.from("The closure given to `io.async` borrows places, and nothing here says which: the future would hold borrows no rule can check"),
+            Option(String).Some(String.from("write the closure at the call, `io.async({ &x }(io : Io) => ...)`, or bind it to a name first"))
+          ),
+          E_BORROW_ESCAPES
+        ),
+        ctx
+      )
+    );
+  });
+  fut_id := match(fut_ty, Rc(.SomeT({ id : fid })) => fid.clone(), _ => String.new());
+  for(&roots, r => {
+    if(!_names_list_contains(&names, &r.name), {
+      names.push(r.name.clone());
+    });
+    match(
+      get_variables_from_env(env, r.name.clone()).last().cloned(),
+      .Some(v) => {
+        if(v.*.is_imm_borrow() && !(v.*.is_parameter() && v.*.is_ref()) && (!_path_leaves_the_frame(&r.path) && !_closure_keeps_parameter(&body_ty, v.*.id())), {
+          note_unreturnable_future(
+            &fut_id,
+            &CaptureBorrow(
+              label : r.name.clone(),
+              is_mut : r.is_mut,
+              root_id : v.*.id(),
+              root_name : r.name.clone(),
+              path : r.path.clone(),
+              root_is_value_param : true,
+              through_value : true,
+              assumed : false,
+              site : String.new()
+            )
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  note_future_roots(call_id, &roots);
+  .Ok(names)
 });
 /// `names` lists `n`.
 _names_list_contains :: (fn(names : &ArrayList(String), n : &String) -> bool)({
@@ -5575,11 +5707,23 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     try(reject_await_in_gen_body(&ast_expr_token(expr)));
   });
   _note_await_graph(expr, ret_ty, args, ctx);
+  if(is_io_async_call(expr), {
+    return(
+      match(
+        args.get(usize(0)),
+        .Some(body) => if(
+          match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(bi) => match(bi.value(), .Some(Rc(.FuncVal(_, _))) => true, _ => false), .None => true),
+          .Ok(_register_borrowing_future(ret_ty, ast_expr_id(expr), args, env, ctx)),
+          _register_closure_value_future(ret_ty, ast_expr_id(expr), body, env, ctx)
+        ),
+        .None => .Ok(ArrayList(String).new())
+      )
+    );
+  });
   if(!capture_borrows_exist(), {
     return(.Ok(ArrayList(String).new()));
   });
   cond(
-    is_io_async_call(expr) => .Ok(_register_borrowing_future(ret_ty, ast_expr_id(expr), args, env, ctx)),
     is_io_await_call(expr) => {
       try(_check_awaited_future(args, ctx));
       .Ok(ArrayList(String).new())
@@ -6340,6 +6484,17 @@ _push_future_lend_roots :: (
     );
   });
 });
+/// A temporary lent to the call ends with the statement, and the future with
+/// it: a binding of the future, or a block that yields it, is rejected.
+_future_lend_temporary_into :: (
+  fn(place : &AstExpr, lent_mut : bool, via : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(_FutureLend), ensures(out.len() >= old(out.len()))) -> unit
+)(
+  if(is_temporary_operand(place, env, ctx), {
+    entry := ArrayList(OriginRootPlace).new();
+    entry.push(origin_temporary_entry(place, lent_mut));
+    _push_future_lend_roots(&entry, true, place, via, out);
+  })
+);
 /// What the lent place `place` holds, beside the place itself: the future of
 /// `h.go(io)` over `self : &Self` may read a reference out of `h`. Through a
 /// shared lend it reads them shared.
@@ -6361,6 +6516,7 @@ _future_call_lends_into :: (
         .Some(rp) => out.push(_FutureLend(place : rp, is_mut : _borrows_root_named_mut(leaf_bs, &self_label), via : via.clone(), text : String.new())),
         .None => ()
       );
+      _future_lend_temporary_into(&recv, _borrows_root_named_mut(leaf_bs, &self_label), via, env, ctx, out);
       _future_lend_held_into(&recv, _borrows_root_named_mut(leaf_bs, &self_label), via, env, ctx, out);
     });
   });
@@ -6374,6 +6530,7 @@ _future_call_lends_into :: (
         .Some(place) => {
           lent_mut := (ast_expr_is_fn_call_of(&lent, "&mut", .Some(usize(1))) || _borrows_root_named_mut(leaf_bs, &label));
           match(_lent_place_of(&place, ctx), .Some(lp) => out.push(_FutureLend(place : lp, is_mut : lent_mut, via : via.clone(), text : String.new())), .None => ());
+          _future_lend_temporary_into(&place, lent_mut, via, env, ctx, out);
           _future_lend_held_into(&place, lent_mut, via, env, ctx, out);
         },
         .None => {
@@ -6642,6 +6799,10 @@ derive(_FutureLend, Clone);
 /// field path a prefix of the other.
 _lent_places_overlap :: (fn(a : &_LentPlace, b : &_LentPlace, ctx : &EvalContext) -> bool)({
   if(ast_expr_token(&a.root).*.value.* != ast_expr_token(&b.root).*.value.*, {
+    return(false);
+  });
+  // Each lend of a temporary lends a temporary of its own.
+  if(ast_expr_is_atom_of(&a.root, ORIGIN_TEMPORARY_ROOT), {
     return(false);
   });
   match(

@@ -4159,8 +4159,8 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
   // rejects a local in it (E0912) where the result is written.
   if(is_future_value_type(ty), {
     // A `&T` parameter is copied into the future only through the body's
-    // own `{ p : &p.* }` entry; a borrowing closure the body captures points at
-    // the parameter's slot in the frame that returns.
+    // own `{ p : &p.* }` entry; any other value the body captures (a closure, a
+    // holder, a reference to a field) points into the frame that returns.
     match(
       future_unreturnable_borrow(ty),
       .Some(b) => try(
@@ -4168,7 +4168,7 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
           with_code(
             format_error_message_with_help(
               tok,
-              `This future borrows the \`&\` parameter \`${b.root_name}\` through a closure it captures (${_capture_borrow_note(&b)}), so it cannot be returned: C passes \`${b.root_name}\` by value, in the frame that returns, and a returned future keeps its own copy of a \`&\` parameter only when its own capture list borrows it.`,
+              `This future borrows the \`&\` parameter \`${b.root_name}\` through a value it captures (${_capture_borrow_note(&b)}), so it cannot be returned: C passes \`${b.root_name}\` by value, in the frame that returns, and a returned future keeps its own copy of a \`&\` parameter only when its own capture list borrows it.`,
               Option(String).Some(`borrow the parameter in the \`io.async\` body's own capture list (\`io.async({ ${b.root_name} : &${b.root_name}.* }(io : Io) => ...)\`) and read it there, or await the future inside this function`)
             ),
             E_BORROW_ESCAPES
@@ -14099,7 +14099,7 @@ _slot_held_into :: (
 );
 /// What the lent place `place` holds: its holder's roots, or for a reference
 /// binding those of the place it refers to. Empty for a place whose type
-/// carries no origin.
+/// carries no origin and is no closure that borrows.
 lent_place_held_roots :: (
   fn(
     place : &AstExpr,
@@ -14109,7 +14109,7 @@ lent_place_held_roots :: (
   ) -> (r : ArrayList(OriginRootPlace))
 )({
   (mut(out) : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
-  carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => type_carries_origin(&pi.ty()), .None => false);
+  carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => (type_carries_origin(&pi.ty()) || type_holds_closure_loans(&pi.ty())), .None => false);
   if(!carries, {
     return(out);
   });
