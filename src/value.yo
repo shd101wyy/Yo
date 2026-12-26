@@ -42,6 +42,21 @@ derive(FuncValData, Clone);
 /// - `VarRef` represents a runtime variable reference: the type is known from
 ///   the environment, but the runtime value is unknown at compile time.
 /// - `UnitVal` is the value of the `()` unit expression.
+/// One step from an aggregate to a part of it: the field of a struct, the
+/// element of a tuple or an array.
+ConstantStep :: struct(aggregate : TypeValue, index : usize);
+derive(ConstantStep, Clone);
+/// A place in a compile-time constant. `object` says which constant
+/// (`constant_object_key`, src/constant-object.yo): one key is one object of
+/// the program, and two constants with equal values are two objects. `root`
+/// is the constant's value cell and `steps` lead from it to the place.
+/// `is_untyped` says that the constant is an untyped number, or an array of
+/// them (`N :: 9`): it takes the type of the slot it is lent at, and it is one
+/// object for each such type (`constant_object_id`).
+/// Generic over the value handle, as `VariableLiveOf` is over the variable.
+ConstantPlaceOf :: (fn(comptime(V) : Type) -> comptime(Type))(
+  struct(object : String, is_untyped : bool, root : Rc(RefCell(ArrayList(V))), steps : ArrayList(ConstantStep))
+);
 EvalValueNode :: enum(
   /// The unit `()` value.
   UnitVal,
@@ -171,7 +186,17 @@ EvalValueNode :: enum(
   /// elements or fields), so codegen needs the type to emit the aggregate
   /// the pointer addresses
   /// (issues/fixed/address-of-an-element-of-a-compile-time-constant-emits-a-placeholder.md).
-  PtrVal(target_value : Rc(RefCell(ArrayList(Rc(Self)))), target_index : usize, aggregate_ty : Option(TypeValue)),
+  ///
+  /// `place` is the constant the pointer addresses, when it is the address of
+  /// a place in a `::` constant. Codegen emits the address of that constant's
+  /// object: a second constant with an equal value is another object.
+  PtrVal(target_value : Rc(RefCell(ArrayList(Rc(Self)))), target_index : usize, aggregate_ty : Option(TypeValue), place : Option(Rc(ConstantPlaceOf(Rc(Self))))),
+  /// What a reference slot of a compile-time aggregate holds when the lend
+  /// names a constant (`.Some(&C)`): the value it refers to, and which object
+  /// that is. It stands only inside the lists of an aggregate and in a
+  /// variable's cell, and their `get` reads `target`, so a reader of values
+  /// never meets it; `get_slot` returns it as it is.
+  LentVal(target : Rc(Self), place : Rc(ConstantPlaceOf(Rc(Self)))),
   /// A compile-time trait object value.
   ///
   /// `ty_name` is the trait type name (e.g. `"Display"`).
@@ -210,6 +235,7 @@ EvalValueNode :: enum(
 /// A shared, read-only handle to an `EvalValueNode` (plans/archive/VALUES_BY_DEFAULT.md
 /// V5 part B, batch 3e): a copy is `Rc.clone(v)`, one count bump.
 EvalValue :: Rc(EvalValueNode);
+ConstantPlace :: ConstantPlaceOf(EvalValue);
 /// A compile-time PLACE: the list of values a pointer or a field write
 /// reaches, shared by every holder (plans/archive/VALUES_BY_DEFAULT.md V4,
 /// `EvalValue`). Four places alias on purpose — a variable's value cell
@@ -223,14 +249,21 @@ EvalValue :: Rc(EvalValueNode);
 /// `cell.set(i, v)` (a `with_mut` body). A copy of the handle is
 /// `Rc.clone(cell)`; `value_cell_new(xs)` builds one.
 ValueCell :: Rc(RefCell(ArrayList(EvalValue)));
+/// The value a slot reads as: what `LentVal` refers to, else the value itself.
+_referent_of_slot :: (fn(slot : Option(EvalValue), ensures(r.is_some() == old(slot.is_some()))) -> (r : Option(EvalValue)))(
+  match(&slot, .Some(Rc(.LentVal(target, _))) => Option(EvalValue).Some(Rc.clone(target)), _ => slot)
+);
 impl(
   ValueCell,
   /// Number of values in the place.
   len : (fn(self : &Self) -> usize)(self.*.*.with({ self : &self.* }(xs) => xs.len())),
   /// True when the place holds no value (a runtime variable's cell).
   is_empty : (fn(self : &Self) -> bool)(self.*.*.with({ self : &self.* }(xs) => xs.is_empty())),
-  /// The value at `i`, or `.None` past the end.
-  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(self.*.*.with({ i }(xs) => xs.get(i).cloned())),
+  /// The value at `i`, or `.None` past the end. A slot that lends a constant
+  /// reads as the value it refers to.
+  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(_referent_of_slot(self.*.*.with({ i }(xs) => xs.get(i).cloned()))),
+  /// What the slot at `i` holds: `LentVal` where it lends a constant.
+  get_slot : (fn(self : &Self, i : usize, ensures(r.is_some() == (i < self.len()))) -> (r : Option(EvalValue)))(self.*.*.with({ i }(xs) => xs.get(i).cloned())),
   /// Store `v` at `i`, seen by every holder of the place; panics past the end.
   set : (fn(self : &Self, i : usize, v : EvalValue) -> unit)(
     self.*.*.with_mut(xs => {
@@ -273,8 +306,11 @@ impl(
   len : (fn(self : &Self) -> usize)(self.*.*.items.len()),
   /// True when the list holds no elements.
   is_empty : (fn(self : &Self) -> bool)(self.*.*.items.is_empty()),
-  /// The element at `i`, or `.None` past the end.
-  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(self.*.*.items.get(i).cloned()),
+  /// The element at `i`, or `.None` past the end. A slot that lends a
+  /// constant reads as the value it refers to.
+  get : (fn(self : &Self, i : usize) -> Option(EvalValue))(_referent_of_slot(self.*.*.items.get(i).cloned())),
+  /// What the slot at `i` holds: `LentVal` where it lends a constant.
+  get_slot : (fn(self : &Self, i : usize, ensures(r.is_some() == (i < self.len()))) -> (r : Option(EvalValue)))(self.*.*.items.get(i).cloned()),
   /// `xs(i)` reads the element at `i` (a read projection); panics past the end.
   Index(usize)(
     Output : EvalValue,
@@ -314,6 +350,16 @@ impl(
 ///
 /// By writing the function with `recur` for recursive cases we break the cycle:
 /// the `Eq(ArrayList(EvalValue))` impl is only exercised at call time.
+/// Whether two constant places are one place: the same steps from the same
+/// object.
+_same_constant_place :: (fn(a : &Rc(ConstantPlace), b : &Rc(ConstantPlace), ensures(!r || (a.*.*.object == b.*.*.object))) -> (r : bool))({
+  (mut(same) : bool) = ((a.*.*.object == b.*.*.object) && (a.*.*.steps.len() == b.*.*.steps.len()));
+  (mut(i) : usize) = usize(0);
+  while(same && (i < a.*.*.steps.len()), i = (i + usize(1)), {
+    same = (a.*.*.steps(i).index == b.*.*.steps(i).index);
+  });
+  same
+});
 eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
   match(
     a,
@@ -342,10 +388,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (ok : bool) = true;
               while((i < n) && ok, {
                 match(
-                  afs.get(i),
+                  afs.get_slot(i),
                   .Some(af) =>
                     match(
-                      bfs.get(i),
+                      bfs.get_slot(i),
                       .Some(bf) => {
                         ok = recur(af.as_ref(), bf.as_ref());
                       },
@@ -413,10 +459,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
                   }
                 );
                 match(
-                  avals.get(sf_i),
+                  avals.get_slot(sf_i),
                   .Some(av) =>
                     match(
-                      bvals.get(sf_i),
+                      bvals.get_slot(sf_i),
                       .Some(bv) => {
                         cond(
                           !recur(av.as_ref(), bv.as_ref()) => {
@@ -453,10 +499,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (tv_ok : bool) = true;
               while((tv_i < n_tv) && tv_ok, {
                 match(
-                  afs.get(tv_i),
+                  afs.get_slot(tv_i),
                   .Some(af) =>
                     match(
-                      bfs.get(tv_i),
+                      bfs.get_slot(tv_i),
                       .Some(bf) => {
                         tv_ok = recur(af.as_ref(), bf.as_ref());
                       },
@@ -487,10 +533,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (av_ok : bool) = true;
               while((av_i < n_av) && av_ok, {
                 match(
-                  aes.get(av_i),
+                  aes.get_slot(av_i),
                   .Some(ae) =>
                     match(
-                      bes.get(av_i),
+                      bes.get_slot(av_i),
                       .Some(be) => {
                         av_ok = recur(ae.as_ref(), be.as_ref());
                       },
@@ -510,7 +556,11 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
         _ => false
       ),
     // PtrVal: pointer alias identity is not portable; always unequal.
-    .PtrVal(_, _, _) => false,
+    .PtrVal(..) => false,
+    // Two lends are equal when they name the same place of the same constant:
+    // the specialization caches compare arguments with this, and a body made
+    // for `.Some(&A)` addresses `A`, not a `B` that holds an equal value.
+    .LentVal(at, ap) => match(b, .LentVal(bt, bp) => (_same_constant_place(ap, bp) && recur(at.*.as_ref(), bt.*.as_ref())), _ => false),
     .TraitVal(atn, afnames, afvals) =>
       match(
         b,
@@ -593,10 +643,10 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
               (cl_ok : bool) = true;
               while((cl_i < n_cl) && cl_ok, {
                 match(
-                  aes.get(cl_i),
+                  aes.get_slot(cl_i),
                   .Some(ae) =>
                     match(
-                      bes.get(cl_i),
+                      bes.get_slot(cl_i),
                       .Some(be) => {
                         cl_ok = recur(ae.as_ref(), be.as_ref());
                       },
@@ -789,7 +839,8 @@ value_to_string :: (fn(v : &EvalValue) -> String)(
         true => `[${parts_arr}]`
       )
     },
-    Rc(.PtrVal(target_value, target_index, _)) =>
+    Rc(.LentVal(target, _)) => recur(&target.*),
+    Rc(.PtrVal(target_value, target_index, _, _)) =>
       match(
         target_value.get(usize(0)),
         .Some(cell0) => match(
@@ -898,7 +949,7 @@ is_struct_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(_, _, _)) =
 is_module_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.StructVal(n, _, _)) => n.starts_with(`source_namespace_`), _ => false));
 is_tuple_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TupleVal(_)) => true, _ => false));
 is_array_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ArrayVal(_)) => true, _ => false));
-is_ptr_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.PtrVal(_, _, _)) => true, _ => false));
+is_ptr_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.PtrVal(..)) => true, _ => false));
 is_trait_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.TraitVal(_, _, _)) => true, _ => false));
 is_comptime_list_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.ComptimeListVal(_)) => true, _ => false));
 is_unknown_val :: (fn(v : &EvalValue) -> bool)(match(v, Rc(.UnknownVal(_, _)) => true, _ => false));
@@ -912,6 +963,7 @@ value_contains_unknown :: (fn(v : &EvalValue) -> bool)(
   match(
     v,
     Rc(.UnknownVal(_, _)) => true,
+    Rc(.LentVal(target, _)) => recur(&target.*),
     Rc(.EnumVal(_, fields)) => _values_contain_unknown(&fields.*.*.items),
     Rc(.StructVal(_, _, field_values)) => field_values.*.*.with(_values_contain_unknown),
     Rc(.TupleVal(fields)) => fields.*.*.with(_values_contain_unknown),
@@ -1047,7 +1099,7 @@ type_of_eval_value :: (fn(v : &EvalValue) -> TypeValue)(
     _ => t_unit()
   )
 );
-export(EvalValue, EvalValueNode, FuncValData, create_type_value, type_of_eval_value);
+export(EvalValue, EvalValueNode, ConstantStep, ConstantPlace, FuncValData, create_type_value, type_of_eval_value);
 export(ValueCell, value_cell_new, empty_value_cell, no_values, no_opt_values, shared_values, shared_opt_values);
 export(value_to_string);
 export(is_unit_val, is_bool_val, is_int_lit, is_float_lit, is_str_lit, is_var_ref);

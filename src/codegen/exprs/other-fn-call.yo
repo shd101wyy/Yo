@@ -22,7 +22,8 @@
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_fn_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
-{ generate_comptime_value, comptime_value_static_address } :: import("./comptime-value.yo");
+{ generate_comptime_value, constant_place_address } :: import("./comptime-value.yo");
+{ constant_place_of } :: import("../../constant-object.yo");
 { generate_deferred_drop_expressions, _looks_like_minted_temp } :: import("./drop-dup.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
@@ -1323,39 +1324,15 @@ lent_operand :: (
   );
   if(fat_at_thin, thin_deref_code(&`(&${storage})`, &ty), storage)
 });
-/// Whether the place `e` is rooted in a compile-time constant (`C`, `C.f`,
-/// `C(i)`; a `comptime` parameter is one too): the variable at its root has
-/// no run-time storage of its own.
-_is_constant_place :: (
-  fn(
-    e : &AstExpr,
-    context : &FunctionGenerationContext,
-    ensures(!r || match(ast_rewritten_node(e), Rc(.Atom(_, tok)) => (tok.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => true))
-  ) -> (r : bool)
-)(
-  match(
-    ast_rewritten_node(e),
-    Rc(.Atom(_, tok)) => (
-      (tok.*.kind == TokenKind.Identifier) && match(
-        context.base.get_expr_info(e),
-        .Some(ei) => match(scope_variables(ast_expr_id(e), &ei.env(), &tok.*.value.*).last().cloned(), .Some(v) => v.*.is_compile_time_only(), .None => false),
-        .None => false
-      )
-    ),
-    Rc(.FnCall(_, callee, Rc(pargs), _, _)) => cond(
-      ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => match(pargs.get(usize(0)).cloned(), .Some(b) => recur(&b, context), .None => false),
-      true => match(context.base.get_expr_info(&callee), .Some(cei) => (is_array_type(&cei.ty()) && recur(&callee, context)), .None => false)
-    )
-  )
-);
 /// The C address of the static object that a `&` lend of the compile-time
 /// constant `arg` names, or `.None` for any other operand. The borrow checker
 /// types such a lend `static` (VERDICTS-74 rule 3: a constant has no scope to
 /// outlive), so its address must be valid for the whole program: a compound
 /// literal or a spilled temporary ends with its block
 /// (issues/fixed/2026-12-22-a-lend-of-a-compile-time-constant-is-the-address-of-a-stack-temporary.md).
-/// Equal values of one C type share an object. A value that allocates has no
-/// static initializer and keeps its temporary.
+/// The object is the constant's own (`constant_place_of`): two constants with
+/// equal values are two objects. A value that allocates has no static
+/// initializer and keeps its temporary.
 _lent_constant_address :: (
   fn(
     arg : &AstExpr,
@@ -1365,11 +1342,14 @@ _lent_constant_address :: (
 )({
   ei := match(context.base.get_expr_info(arg), .Some(e) => e, .None => return(.None));
   value := match(ei.value(), .Some(v) => v, .None => return(.None));
-  ty := match(expr_info_converted_runtime_type(&ei), .Some(Rc(.Reference(p, _, _))) => Rc.clone(p), .Some(t) => t, .None => Rc.clone(ei.ty()));
-  if(is_unknown_val(&value) || (is_func_val(&value) || (!type_is_sized(&ty) || (is_comptime_string_type(&ty) || (is_unit_type(&ty) || !_is_constant_place(arg, context))))), {
+  stored := match(expr_info_converted_runtime_type(&ei), .Some(t) => t, .None => ei.ty());
+  // A field that lends a constant (`HOLDER.r`) is typed as the reference.
+  ty := if(t_slot_is_borrow(&stored), t_slot_pointee(&stored), stored);
+  if(is_unknown_val(&value) || (is_func_val(&value) || (!type_is_sized(&ty) || (is_comptime_string_type(&ty) || is_unit_type(&ty)))), {
     return(.None);
   });
-  comptime_value_static_address(&value, &ty, &mut context.base)
+  addr := match(constant_place_of(arg, &context.base.info_table), .Some(place) => constant_place_address(&place.*, &ty, &mut context.base), .None => return(.None));
+  if(addr.starts_with("(&"), .Some(addr), .None)
 });
 /// Slot `i` takes the address of the place that holds a reference
 /// (`slot_takes`).
