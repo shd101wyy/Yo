@@ -5,7 +5,6 @@
 //!   2. `Impl(Fn(...) -> T)(body)` / `Dyn(Fn(...) -> T)(body)` — closure
 //!      creation via `try_to_implement_closure_by_fn_module_type`.
 //!   3. `f(arg1, arg2, ...)` — simple FuncVal call.
-pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -46,6 +45,9 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_inout_mode_call,
   is_function_boundary_arrow,
   BF_YO_AS,
+  BF_YO_PTR_ADD,
+  BF_YO_PTR_SUB,
+  BF_YO_PTR_DIFF,
   ast_expr_strip_borrow_marker,
   AUTO_REF_RECEIVER_PATH,
   for_desugar_site_of,
@@ -141,7 +143,7 @@ pragma(Pragma.AllowUnsafe);
 { is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_opaque_impl_type, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, resolve_cell_chain, type_needs_drop, type_is_sized, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
@@ -215,7 +217,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_POINTEE_WITHOUT_SIZE, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -11951,6 +11953,50 @@ _is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// E0639: `__yo_ptr_add`, `__yo_ptr_sub` and `__yo_ptr_diff` (the bodies of a
+/// raw pointer's `add`, `sub` and `offset_from`) count in elements of the
+/// pointee, so its size has to be known to Yo. `void` and an opaque extern
+/// type have none, and neither has an unsized type. A type of size 0 has one
+/// (the emitter's `_ptr_offset`, `_ptr_distance`).
+_refuse_unmeasured_pointee :: (
+  fn(callee_ty : &TypeValue, args : &ArrayList(AstExpr), tok : &Token, env : &Environment, ctx : &EvalContext, ensures(r.is_ok() || (args.len() > usize(0)))) -> (r : Result(unit, AnyError))
+)({
+  verb := match(
+    callee_ty,
+    Rc(.Func({ meta : up_m })) => match(
+      &up_m.*.*.extern_name,
+      .Some(up_n) => cond(
+        (up_n.* == BF_YO_PTR_ADD) => "add",
+        (up_n.* == BF_YO_PTR_SUB) => "sub",
+        (up_n.* == BF_YO_PTR_DIFF) => "offset_from",
+        true => return(.Ok(()))
+      ),
+      .None => return(.Ok(()))
+    ),
+    _ => return(.Ok(()))
+  );
+  // A direct call of the builtin lends its pointer, `__yo_ptr_add(&p, n)`: the
+  // place under the marker has the type.
+  pointer := match(args.get(usize(0)), .Some(a) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(a))), .Some(i) => _resolve_some_types_deep(&i.ty(), env), .None => return(.Ok(()))), .None => return(.Ok(())));
+  pointee := match(pointer_operand_pointee(&pointer), .Some(p) => _resolve_some_types_deep(&p, env), .None => return(.Ok(())));
+  if(pointee_has_size(&pointee), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `\`${verb}\` counts in elements of the pointee, and \`${type_to_string(&pointee)}\` has no size to count in.`,
+            Option(String).Some(String.from("cast the pointer first: `(*u8)(p)` counts in bytes, and `(*T)(p)` in elements of a type `T` you name"))
+          ),
+          E_POINTEE_WITHOUT_SIZE
+        )
+      )
+    )
+  )
+});
 /// `e` with its `&` / `&mut` reference markers read through.
 _rule_p_strip_ref :: (
   fn(
@@ -19019,6 +19065,7 @@ _evaluate_function_call_unanchored :: (
             _callee_is_declared_extern(&callee_value, &callee_ty_call_rt)
           )
         );
+        try(_refuse_unmeasured_pointee(&callee_ty, &args, &tok, &call_result_rt.caller_env, ctx));
         (ret_type_rt : TypeValue) = Rc.clone(call_result_rt.return_type);
         // Narrow async result-type refinement (io.async/io.await reach
         // evaluate_function_call HERE: extern builtins dispatched via

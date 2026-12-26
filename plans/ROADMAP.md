@@ -70,10 +70,13 @@ release.
 
 ### v0.2.95, piece by piece
 
+Merged:
+
+- `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3).
+
 Open:
 
 - The bodies that are not lowered yet, the data of constants in YIR, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
-- `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3; moved from v0.2.94).
 - `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and a sweep of the tree with it comes after the YIR branches.
 - The build of Yo's own clang and lld for Linux x86_64 ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S0).
 
