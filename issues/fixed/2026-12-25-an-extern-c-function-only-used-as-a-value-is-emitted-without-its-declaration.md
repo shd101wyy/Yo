@@ -2,8 +2,9 @@
 
 **Severity:** S2 — a valid program passes `yo check` and its C does not compile.
 
+- Fixed: 2026-12-25, v0.2.94. Test: `tests/c-function-value.test.yo` ("an extern C function that is only passed is declared").
 - Filed: 2026-12-25, found while giving the YIR form the linkage of an extern callee. Reproduced on v0.2.93 and on the families branch (9991360267).
-- `issues/2026-12-06-an-import-renamed-c-function-used-as-a-value-emits-its-alias-in-the-c.md` is another cause: there the name is wrong, here it is right and undeclared.
+- `issues/fixed/2026-12-06-an-import-renamed-c-function-used-as-a-value-emits-its-alias-in-the-c.md` is another cause: there the name is wrong, here it is right and undeclared.
 
 ## Reproducer
 
@@ -31,4 +32,5 @@ The prototype of an `extern("c")` symbol is written from `context.extern_functio
 
 ## Fix
 
-Register the symbol where the collection pass meets an atom or a module field whose type is an extern function. Test: the program above, and one that takes the function from a module value (`C :: extern("c", …)`, `apply(C.toupper, …)`).
+`_find_function_calls_in_node` (`src/codegen/functions/collection.yo`) registers the symbol at every name and member read
+whose type is an extern function, as it does for a callee.

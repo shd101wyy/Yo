@@ -123,6 +123,8 @@ pragma(Pragma.AllowUnsafe);
   find_live_inout_borrowers,
   snapshot_env,
   UndoneMove,
+  SourceExtent,
+  variable_move_extent,
   variable_record_undone_move,
   variable_has_undone_move,
   is_fn_capture_value_binding,
@@ -487,12 +489,13 @@ attach_temp_variable_to_expr :: (
               !existing_var.*.is_owning_the_rc_value() => false,
               true => _is_owning_rc
             );
-            // A reference binding to an unsized place read as the fat
-            // reference itself (a `&str` binding's value read, decision 49
-            // S2) types the read, not the binding: its value type stays the
-            // referent, or the slot would become a reference to a reference
-            // and codegen would read the pair through it as a pointer.
-            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty) && !type_is_sized(&t_slot_pointee(&effective_ty))), {
+            // A reference binding read as the reference itself (`return(x)` of
+            // a `&T` parameter, a `&str` binding's value read, decision 49 S2)
+            // types the read, not the binding: its value type stays the
+            // referent. A binding retyped to a reference to its own reference
+            // was read as `&&T` by what follows
+            // (issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md).
+            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty)), {
               variable_set_value_type(&existing_var, Rc.clone(effective_ty));
             });
             existing_var.*.set_value(value_cell_of(cond(preserved_rc => Option(EvalValue).None, true => var_value)));
@@ -6437,33 +6440,52 @@ _keep_undone_move :: (fn(v : &Variable, before : &Option(Token), arm : &AstExpr)
     .Some(ct) => {
       same := match(before, .Some(b) => ((b.*.*.module_path == ct.*.module_path) && (b.*.*.character == ct.*.character)), .None => false);
       if(!same, {
-        (region : AstExpr) = Rc.clone(arm.*);
-        (walking : bool) = true;
-        while(walking, {
-          match(
-            _outer_branch_holding(&region, &ct),
-            .Some(nb) => match(
-              _arm_body_holding(&nb, &ct),
-              .Some(inner) => {
-                nb_tok := ast_expr_token(&nb);
-                _record_kept_move(v, UndoneMove(moved_at : _last_token_of(&nb, &nb_tok), until : _last_token_of(&region, &ct), inclusive : true, after : true));
-                region = inner;
-              },
-              .None => {
-                walking = false;
-              }
-            ),
-            .None => {
-              walking = false;
-            }
-          );
-        });
-        _record_kept_move(v, UndoneMove(moved_at : ct.clone(), until : _last_token_of(&region, &ct), inclusive : true));
+        _keep_move_within(v, &ct, arm);
       });
     },
     .None => ()
   )
 );
+/// The extent of `e`'s own source (`_first_token_of`, `_last_token_of`).
+_extent_of :: (fn(e : &AstExpr, ensures(r.first.*.character <= r.last.*.character)) -> (r : SourceExtent))({
+  tok := ast_expr_token(e);
+  SourceExtent(first : _first_token_of(e, &tok), last : _last_token_of(e, &tok))
+});
+/// Keep the move of `v` at `ct`, which lies in `whole` (an arm's body, a
+/// loop), along the paths of `whole` that run through it (see
+/// `_keep_undone_move`). When `ct` is the end of a branch or loop in `whole`
+/// that moved `v` inside (`variable_move_extent`), the move is in effect where
+/// that one ends, and the walk stops there: its own arms were recorded when
+/// they were joined. An extent that is not inside `whole` is an older pass's
+/// over the same loop body, and `ct` is a move of its own.
+_keep_move_within :: (fn(v : &Variable, ct : &Token, whole : &AstExpr) -> unit)({
+  start := _extent_of(whole).first.*.character;
+  (joined : Option(SourceExtent)) = match(variable_move_extent(v, ct), .Some(x) => if(x.first.*.character >= start, Option(SourceExtent).Some(x), Option(SourceExtent).None), .None => Option(SourceExtent).None);
+  loc := match(&joined, .Some(x) => Rc.clone(x.last), .None => Rc.clone(ct.*));
+  (region : AstExpr) = Rc.clone(whole.*);
+  (walking : bool) = true;
+  while(walking, {
+    walking = false;
+    match(
+      _outer_branch_holding(&region, &loc),
+      .Some(nb) => {
+        nb_extent := _extent_of(&nb);
+        around := match(&joined, .Some(x) => (nb_extent.first.*.character < x.first.*.character), .None => true);
+        match(
+          if(around, _arm_body_holding(&nb, &loc), Option(AstExpr).None),
+          .Some(inner) => {
+            _record_kept_move(v, UndoneMove(moved_at : nb_extent.last.clone(), within : _extent_of(&region), joined : Option(SourceExtent).Some(nb_extent)));
+            region = inner;
+            walking = true;
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
+  _record_kept_move(v, UndoneMove(moved_at : ct.clone(), within : _extent_of(&region), joined : joined));
+});
 /// Record the kept move `m` once (a loop body is evaluated more than once).
 _record_kept_move :: (fn(v : &Variable, m : UndoneMove) -> unit)(
   if(!variable_has_undone_move(v, &m), {
@@ -6575,7 +6597,7 @@ snapshot_loop_flow :: (fn(lc : &LoopBodyCtx, env : &Environment, site : &Token) 
 /// inside the body (an early `return`) then
 /// still owns the value, except after a move on its own path: inside the arm
 /// that made it (the branch joins keep those) or after a move the body's end
-/// still shows (`_keep_body_end_move`). The move a user wrote stays the
+/// still shows (`_keep_move_within`). The move a user wrote stays the
 /// "value moved here" note (`variable_note_arm_move`): `site` is itself the
 /// end of an inner loop or branch when the move sits inside one, so the note
 /// is the site that one recorded (`variable_move_note`).
@@ -6595,45 +6617,7 @@ _mark_moved_at_loop_end :: (fn(v : &Variable, site : &Token, loop_expr : &AstExp
     )
   );
   v.*.set_consumed_at_token(Option(Token).Some(end.clone()));
-  variable_note_arm_move(v, &end, &Option(Token).Some(note));
-});
-/// Keep the move `ct` the loop body's end still shows (the body never
-/// completes: each path after the move leaves the loop) as moved from `ct`
-/// to the end of `body`, along the paths after it only: like
-/// `_keep_undone_move`, the window enters each `cond`/`match` that holds the
-/// move and extends past `ct`, covers the arm holding it, and the code after
-/// the branch from its end. A join stands for a move in its arms at its end
-/// token (`after`: moved only past it), so the walk locates the move by the
-/// site a user wrote (`loc`, `variable_move_note`) and stops at a branch
-/// that ends at or before `ct`: nothing of it runs after the join. A move it
-/// cannot locate stops the walk early, which covers more of the body, never
-/// less.
-_keep_body_end_move :: (fn(v : &Variable, ct : &Token, loc : &Token, after : bool, body : &AstExpr) -> unit)({
-  (region : AstExpr) = Rc.clone(body.*);
-  (walking : bool) = true;
-  while(walking, {
-    match(
-      _outer_branch_holding(&region, loc),
-      .Some(nb) => {
-        nb_tok := ast_expr_token(&nb);
-        nb_end := _last_token_of(&nb, &nb_tok);
-        match(
-          if((nb_end.*.module_path == ct.*.*.module_path) && (nb_end.*.character > ct.*.*.character), _arm_body_holding(&nb, loc), Option(AstExpr).None),
-          .Some(inner) => {
-            _record_kept_move(v, UndoneMove(moved_at : nb_end, until : _last_token_of(&region, ct), inclusive : true, after : true));
-            region = inner;
-          },
-          .None => {
-            walking = false;
-          }
-        );
-      },
-      .None => {
-        walking = false;
-      }
-    );
-  });
-  _record_kept_move(v, UndoneMove(moved_at : ct.clone(), until : _last_token_of(&region, ct), inclusive : true, after : after));
+  variable_note_arm_move(v, &end, &_extent_of(loop_expr), &Option(Token).Some(note));
 });
 /// Whether a loop-flow snapshot carries the variable `id`'s state.
 _snapshot_holds :: (fn(snap : &LoopFlowSnapshot, id : usize) -> bool)({
@@ -6765,15 +6749,7 @@ check_loop_flow :: (
         if(pre.is_none() && (exit_live.len() == usize(0)) && final.is_some(), {
           match(
             body_end,
-            .Some(be) => {
-              note := variable_move_note(&v, &be);
-              joined := ((note.*.row != be.*.row) || (note.*.column != be.*.column));
-              loc := cond(
-                (joined && (note.*.module_path == be.*.module_path)) => note,
-                true => be.clone()
-              );
-              _keep_body_end_move(&v, &be, &loc, joined, loop_expr);
-            },
+            .Some(be) => _keep_move_within(&v, &be, loop_expr),
             .None => ()
           );
           match(final, .Some(ft) => _mark_moved_at_loop_end(&v, &ft, loop_expr), .None => ());
@@ -7000,8 +6976,8 @@ _drop_in_arms_that_keep :: (
             // drops (they ride the pending list codegen keeps for the arm),
             // so the early-return pass must not add a second drop there:
             // record the arm as a window in which the value counts as gone.
-            arm_tok := ast_expr_token(&body);
-            variable_record_undone_move(v, UndoneMove(moved_at : _first_token_of(&body, &arm_tok), until : _last_token_of(&body, &arm_tok), inclusive : true, arm_drop : true));
+            arm_extent := _extent_of(&body);
+            variable_record_undone_move(v, UndoneMove(moved_at : arm_extent.first.clone(), within : arm_extent, arm_drop : true));
           },
           .None => ()
         ),
@@ -7812,7 +7788,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 end_tok,
                 .Some(t) => {
                   base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
-                  variable_note_arm_move(&base_var, &t, &first_tok);
+                  variable_note_arm_move(&base_var, &t, &match(branch_expr, .Some(be) => _extent_of(&be.*), .None => SourceExtent(first : t.clone(), last : t.clone())), &first_tok);
                 },
                 .None => ()
               );
@@ -7840,7 +7816,7 @@ Conflicting initialization: ${type_to_string(&cb_cur_ty)}`
                 end_ct,
                 .Some(t) => {
                   base_var.set_consumed_at_token(Option(Token).Some(t.clone()));
-                  variable_note_arm_move(&base_var, &t, &first_ct);
+                  variable_note_arm_move(&base_var, &t, &match(branch_expr, .Some(be) => _extent_of(&be.*), .None => SourceExtent(first : t.clone(), last : t.clone())), &first_ct);
                 },
                 .None => ()
               );

@@ -2673,8 +2673,27 @@ _payload_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), payload : &TypeValue, en
 _cell_payload :: (fn(ty : &TypeValue, ensures(payload.is_none() || is_cell_primitive_type(ty))) -> (payload : Option(TypeValue)))(
   match(ty, Rc(.Struct({ field_types })) => if(is_cell_primitive_type(ty), field_types.get(usize(0)), Option(TypeValue).None), _ => .None)
 );
+/// A part of the type that `n` hides (`f0` of an `Impl(Fn() -> R)`, which a
+/// closure's `clone` reads of its capture record). `n` has one position for
+/// all that it holds, so each position of the part is that one.
+_hidden_part :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((n.*.*.head == _Head.Opaque) || match(&r, .Ok(p) => p.is_none(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
+  hidden := match(_hidden_by(n), .Type(found) => match(found, .Some(t) => t, .None => return(.Ok(Option(_PartNode).None))), _ => return(.Ok(Option(_PartNode).None)));
+  behind := try(_node(&hidden, &n.*.*.within));
+  found := match(try(_part_node(w, &behind, step)), .Some(p) => p, .None => return(.Ok(Option(_PartNode).None)));
+  indices := ArrayList(ArrayList(usize)).new();
+  (k : usize) = usize(0);
+  while(k < found.indices.len(), k = (k + usize(1)), {
+    one := ArrayList(usize).new();
+    one.push(usize(0));
+    indices.push(one);
+  });
+  .Ok(Option(_PartNode).Some(_PartNode(node : Rc.clone(found.node), indices : indices)))
+});
 _part_node :: (fn(w : &mut TypeWalk, n : &Rc(_Node), step : &TypeStep, ensures((n.*.*.head != _Head.Plain) || match(&r, .Ok(p) => p.is_none(), .Err(_) => true))) -> (r : Result(Option(_PartNode), ShapeError)))({
   head := n.*.*.head;
+  if(head == _Head.Opaque, {
+    return(_hidden_part(w, n, step));
+  });
   match(
     step,
     .Field(at) => cond(
