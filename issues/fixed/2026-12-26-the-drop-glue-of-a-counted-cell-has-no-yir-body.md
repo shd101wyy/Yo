@@ -1,6 +1,6 @@
 # The drop glue of a counted cell has no YIR body
 
-**Severity:** S3: nothing a user sees today (YIR runs under a knob). The body gets no verdict from the loan-facts pass, and the C printer from YIR has nothing to print for it.
+**Severity:** S2: under `YO_BORROW_FACTS=1` (what B4 makes the default) or `YO_YIR=all`, `yo compile` ends with a panic on every program with an `Rc` or an `Arc` of something that has a drop. Nothing without a knob.
 
 Found on 2026-12-26 by lane loans-solve.
 
@@ -34,8 +34,11 @@ semantics whose one field is the payload, so it takes the same text. In YIR a ce
 
 ## Fix
 
-Not made. The glue of a cell does one thing, the drop of its payload, and says nothing about a program's borrows, so
-the builder can leave a body registered as `__yo_drop_glue` of a cell type out and count it, and the printer takes
-the C of it from the tree emitter's leaf, as it does for the other glue (`plans/backlog/LOWERED_IR.md`, "The printer
-shares the tree emitter's leaves"). A `field(0)` that is allowed on a cell only here would give the payload two
-spellings, which is what `deref-own` exists to prevent.
+The builder leaves the body out: one that codegen wrote (`auto-generated://`) whose one parameter is a counted cell
+is counted as `skipped: drop glue of a counted cell` (`_is_cell_glue`, `src/evaluator/yir-build/build.yo`). The glue
+lends nothing, so the pass loses no verdict by it, and the printer takes the C of it from the tree emitter's leaf, as
+it does for the other glue (`plans/backlog/LOWERED_IR.md`, "The printer shares the tree emitter's leaves"). A
+`field(0)` that is allowed on a cell only here would give the payload two spellings, which is what `deref-own` exists
+to prevent.
+
+Test: `tests/cli-cases/compile-lowers-a-program-that-drops-a-counted-cell`.
