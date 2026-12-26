@@ -5472,14 +5472,64 @@ _register_borrowing_future :: (fn(fut_ty : &TypeValue, call_id : usize, args : &
       origin_names.push(obn);
     });
     // C passes a `&T` parameter by value: a future that reaches it through a
-    // captured closure points into the frame that returns, so it cannot be
-    // returned (§3.13 A2).
-    if(bs(ob).through_value && bs(ob).root_is_value_param, {
+    // captured value, or that borrows a field of it, points into the frame that
+    // returns, so it cannot be returned (§3.13 A2).
+    if(bs(ob).root_is_value_param && !_path_leaves_the_frame(&bs(ob).path) && !_closure_keeps_parameter(&cap_ty, bs(ob).root_id), {
       note_unreturnable_future(&fut_id, &bs(ob));
     });
   });
   note_future_roots(call_id, &roots);
   origin_names
+});
+/// The future of a closure of type `ty` may outlive the frame of a function
+/// whose `&T` parameter `root` C passes by value. The future keeps its own copy
+/// of the parameter for an entry of the closure's capture list that borrows it
+/// whole (`_lent_param_capture_fields`, src/codegen/exprs/async.yo), and a
+/// place behind a handle of the parameter (a `*` step) is not in the frame.
+/// Any other borrow of it, through a captured value or of a field, is.
+_closure_keeps_parameter :: (fn(ty : &TypeValue, root : usize, ensures(!r || capture_borrows_exist())) -> (r : bool))({
+  (kept : bool) = false;
+  match(
+    ty,
+    Rc(.Struct({ id : cap_id, field_labels : labels, field_types : types })) => {
+      own := capture_struct_borrows(&cap_id.*).unwrap_or(ArrayList(CaptureBorrow).new());
+      (i : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        field_ty := match(types.get(i), .Some(t) => t, .None => t_unit());
+        label := match(labels.get_cloned(i), .Some(l) => l, .None => String.new());
+        is_pointer := match(&field_ty, Rc(.Pointer(_)) => true, _ => false);
+        reached := ArrayList(CaptureBorrow).new();
+        if(!is_pointer, {
+          collect_type_borrows(&field_ty, &mut reached);
+        });
+        for(&own, b => {
+          if(b.label == label, {
+            reached.push(b.clone());
+          });
+        });
+        for(&reached, b => {
+          if(b.root_id == root, {
+            if(!_path_leaves_the_frame(&b.path) && (!is_pointer || !b.path.is_empty()), {
+              return(false);
+            });
+            kept = true;
+          });
+        });
+      });
+    },
+    _ => ()
+  );
+  kept
+});
+/// The place at `path` from its binding is behind a handle: a `*` step.
+_path_leaves_the_frame :: (fn(path : &ArrayList(String), ensures(!r || !path.is_empty())) -> (r : bool))({
+  (i : usize) = usize(0);
+  while(i < path.len(), i = (i + usize(1)), {
+    if(path(i) == "*", {
+      return(true);
+    });
+  });
+  false
 });
 /// §3.13 A2 for a body given as a closure VALUE (a binding, a field, a
 /// parameter, a call's result): the future holds what the value holds, as the
@@ -5499,9 +5549,8 @@ _register_closure_value_future :: (
   });
   roots := ArrayList(FutureRoot).new();
   _origin_future_roots_into(body, env, ctx, &mut roots);
-  // The borrows of the closure's own capture list, and whether one of the
-  // closure's borrows, its own or a captured closure's, starts out of scope.
-  own := match(&body_ty, Rc(.Struct({ id : cap_id })) => capture_struct_borrows(&cap_id.*).unwrap_or(ArrayList(CaptureBorrow).new()), _ => ArrayList(CaptureBorrow).new());
+  // One of the closure's borrows, its own or a captured closure's, starts out
+  // of scope.
   held := ArrayList(CaptureBorrow).new();
   collect_type_borrows(&body_ty, &mut held);
   (from_elsewhere : bool) = (roots.len() == usize(0));
@@ -5538,19 +5587,10 @@ _register_closure_value_future :: (
     if(!_names_list_contains(&names, &r.name), {
       names.push(r.name.clone());
     });
-    // The future keeps its own copy of a `&T` parameter that C passes by value
-    // when the closure's own capture list borrows it. Reached any other way,
-    // the parameter is in the frame that returns.
     match(
       get_variables_from_env(env, r.name.clone()).last().cloned(),
       .Some(v) => {
-        (copied : bool) = false;
-        for(&own, b => {
-          if((b.root_id == v.*.id()) && b.path.is_empty(), {
-            copied = true;
-          });
-        });
-        if(v.*.is_imm_borrow() && !(v.*.is_parameter() && v.*.is_ref()) && !copied, {
+        if(v.*.is_imm_borrow() && !(v.*.is_parameter() && v.*.is_ref()) && (!_path_leaves_the_frame(&r.path) && !_closure_keeps_parameter(&body_ty, v.*.id())), {
           note_unreturnable_future(
             &fut_id,
             &CaptureBorrow(
