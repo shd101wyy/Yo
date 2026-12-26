@@ -1285,8 +1285,8 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
 /// (`_give_half`). A literal's body is judged before the body that holds it,
 /// and the result is what it asks of its literal, which that body needs;
 /// `.None` when it has no verdict.
-_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(g_counted >= old(g_counted))) -> Option(StoresAsked))({
-  (mut(stores) : Option(StoresAsked)) = .None;
+_lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Option(String), ensures(stores.is_none() || borrow_facts_on())) -> (stores : Option(StoresAsked)))({
+  (mut(asks) : Option(StoresAsked)) = .None;
   // No position of an earlier body's stop is read as this one's.
   _stale := unlowered_at_take();
   match(
@@ -1364,7 +1364,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           _count(String.from("lowered"));
           if(borrow_facts_on(), {
             half := report_body(&built.body, &Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone()));
-            stores = half.stores.clone();
+            asks = half.stores.clone();
             _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
           });
           if(g_drop_lines, {
@@ -1409,7 +1409,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       }
     )
   );
-  stores
+  asks
 });
 /// The hook of the module walk (`evaluate_anonymous_module_begin_exprs`):
 /// the statement `stmt` of a module was evaluated and, when it initializes a
