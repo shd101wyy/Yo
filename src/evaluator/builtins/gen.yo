@@ -104,8 +104,8 @@
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
-{ Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point } :: import("../../env.yo");
-{ _m3_last_comparable_token_in_expr } :: import("../exprs/begin.yo");
+{ Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit } :: import("../../env.yo");
+{ _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
 { EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, TraitTBody, no_types, no_labels, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, t_reference, t_origin_elided, shared_list } :: import("../../types/definitions.yo");
@@ -2515,14 +2515,14 @@ _drops_at_exit :: (fn(exit : &AstExpr, c : &_BodyCheck) -> HashSet(String))({
   out := HashSet(String).new();
   tok := ast_expr_token(exit);
   at := tok.*.character;
-  last := _m3_last_comparable_token_in_expr(exit, &tok);
+  leaves := _exit_extent(exit, &_m3_last_comparable_token_in_expr(exit, &tok));
   for(&c.scope_start, (k, s0) => {
     in_scope := ((s0.* < at) && match(c.scope_end.get(k.clone()).copied(), .Some(s1) => (at <= s1), .None => false));
     owned := match(
       c.drop_vars.get(k.clone()),
       .Some(v) => (
-        match(v.*.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path.* != c.module_path) || (ct.*.character > last.*.character)), .None => true)
-        && !variable_moved_at_cleanup_point(v, &last)
+        match(v.*.*.consumed_at_token(), .Some(ct) => ((ct.*.module_path.* != c.module_path) || !variable_moved_before_exit(v, &ct, &leaves)), .None => true)
+        && !variable_moved_at_cleanup_point(v, &leaves)
       ),
       .None => true
     );

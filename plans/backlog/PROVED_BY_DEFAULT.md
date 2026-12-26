@@ -87,7 +87,7 @@ is the design, and its steps carry UW:
   `expect_err` take a `requires`, and the 702 existing sites in non-test files stay run-time
   asserts, counted by RV-1 from S6a and proved or made unsafe by S7.
 - **Steps:** UA-A (v0.2.93, moved from v0.2.92; Generation A: the compiler rules, `yo fix --unsafe-wraps`,
-  the tree's wraps swept, the pragma accepted and ignored) and UA-B (v0.2.94, because its seed must carry UA-A: the 565
+  the tree's wraps swept, the pragma accepted and ignored) and UA-B (v0.2.94 and v0.2.95, because its seed must carry UA-A: the 565
   pragma lines, the variant and the registry deleted; `Io`/`Allocator` behind
   `from_raw`; MEMORY_SAFETY, the docs in both languages, the pack, `yo explain`, the
   CLI cases). The freeze moves to v0.2.94.
@@ -102,7 +102,7 @@ is the design, and its steps carry UW:
   rules there. RV-1's count is its own file, `unsafe-baseline.tsv`
   (`yo unsafe-report <dir> --write-baseline`), which `yo build` checks for the
   building package's modules and std's.
-- **UA-B as built** (v0.2.94). `Pragma.AllowUnsafe` names no variant: a leftover line is
+- **UA-B as built** (part 1 in v0.2.94, part 2 in v0.2.95). `Pragma.AllowUnsafe` names no variant: a leftover line is
   E0402, and `yo fix` deletes it; in a fetched dependency's file the help names the
   package and its version instead. The compiler's registry of pragma files is deleted, and
   `yo unsafe-report` no longer counts them. `Io` and `Allocator` have private words, read
@@ -205,7 +205,7 @@ v0.3.0 is cut right after S6c. Stages are gated, and the releases are *Judgment*
 
 | Stage | Releases | Content | Exit |
 | --- | --- | --- | --- |
-| **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.93 and v0.2.94) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
+| **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.93 to v0.2.95) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
 | **A. Measure** | v0.3.1 to v0.3.2 | No behaviour change: reports gain `rlimit_used` and `brittle`; RV-1 counts functions that are not `ok` per package, and the count may not rise; an unsafe function is skipped by rule and listed. Beside it, as planned: std's D11a sweep, RV-2 | PD1's, PD5's and PD7's numbers are printed by every develop battery |
 | **B. Subset** | v0.3.x | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
 | **C. std clean** | 0.3.x, after K6 (it read "v0.4.x") | S6b when G1a, G1b and G2 hold. L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |

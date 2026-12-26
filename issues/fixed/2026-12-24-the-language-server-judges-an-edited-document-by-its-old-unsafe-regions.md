@@ -3,7 +3,7 @@
 **Severity:** S3 — a missing or an extra diagnostic in the editor and in a `--watch` run; a fresh command judges the file rightly.
 
 - Filed: 2026-12-24 by UA-B (VERDICTS-112), while deleting the pragma registry beside the regions cache. In v0.2.93 (UA-A, which introduced the regions).
-- Status: fixed in v0.2.94 (UA-B). Test: `tests/internal/module-invalidation.test.yo` ("unsafe regions: an edited document is judged by its own text").
+- Status: fixed in v0.2.95 (UA-B part 2). Test: `tests/internal/module-invalidation.test.yo` ("unsafe regions: an edited document is judged by its own text").
 
 ## Reproducer
 

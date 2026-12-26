@@ -96,6 +96,7 @@
   get_global_cache_dir,
   get_git_mirrors_dir,
   get_index_dir,
+  get_objects_dir,
   store_lock_path,
   projects_registry_path,
   get_install_versions_dir,
@@ -4018,9 +4019,10 @@ _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
 /// `.o` cache still applies.
 ///
 /// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
-/// emission time, the compile flags, and the compiler version) — so a flag
-/// change or a type renumbering invalidates every chunk, which is the
-/// intended behaviour. `YO_BUILD_NO_CACHE=1` disables it.
+/// emission time, the compile flags, the C compiler with its version
+/// (`_cc_identity`), and Yo's version) — so a flag change, another C compiler
+/// or a type renumbering invalidates every chunk, which is the intended
+/// behaviour. `YO_BUILD_NO_CACHE=1` disables it.
 /// A chunk's object file: `<chunk>.c` → `<chunk>.o`.
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
@@ -4142,6 +4144,98 @@ _cc_probe_lto_family :: (
 // Exported for tests/internal/chunk-lto-arg.test.yo, which pins the pure
 // argument and version-output tables.
 export(_chunk_lto_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
+/// `YO_BUILD_NO_CACHE=1`: no object file is taken from a cache.
+_object_cache_off :: (fn() -> bool)(
+  match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
+);
+/// What an object cache's key says about the C compiler: the name it is run by
+/// and what `--version` prints (its version, target and, for clang, its
+/// directory). The name alone when the command cannot be run; the compile that
+/// follows then fails and stores nothing.
+_cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : String))({
+  mut(probe) := Command.new(cc.as_str());
+  // zig's C compiler is its `cc` subcommand.
+  if(cc.* == "zig", {
+    probe = probe.arg("cc");
+  });
+  probe = probe.arg("--version");
+  match(
+    io.await(probe.output(io)),
+    .Ok(out) => `${cc}\n${String.from_bytes(out.stdout.clone())}`,
+    .Err(_) => cc.clone()
+  )
+});
+/// Is `flag` read by the linker alone? The mimalloc object is compiled with
+/// the program's own flags less these, which a `cc -c` only warns about.
+_is_link_only_flag :: (fn(flag : &String, ensures(!r || flag.starts_with("-"))) -> (r : bool))(
+  (flag.* == "-s") || (flag.* == "-shared") || flag.starts_with("-L") || flag.starts_with("-l") || flag.starts_with("-Wl,")
+);
+/// The object cache's name for the bundled mimalloc: the hash of the C
+/// compiler (`_cc_identity`), the flags, the current directory when the
+/// object records it (`-g`), and `preprocessed`, the text `cc -E -dD` prints.
+/// That text holds every header the source read, whatever directory it came
+/// from, and every macro the target, the processor and the flags define.
+_mimalloc_object_key :: (
+  fn(cc_identity : &String, flags : &ArrayList(String), cwd : &String, preprocessed : &ArrayList(u8), ensures(r.len() == usize(64))) -> (r : String)
+)({
+  debug_info := flags.iter().any(f => f.starts_with("-g"));
+  material := `${cc_identity}\n${flags.join("\n")}\n${if(debug_info, cwd.clone(), String.new())}\n`.to_bytes();
+  material.extend_from_slice(preprocessed.as_slice());
+  sha256_hex(&material)
+});
+/// The bundled mimalloc compiled for this plan's compiler and flags:
+/// `<cache>/objects/<key>.o`, compiled on a miss. mimalloc is one C file that
+/// no program changes and that takes clang seconds at `-O2`, so every program
+/// shares the object (issues/fixed/2026-12-25-every-build-that-links-mimalloc-compiles-it-again.md).
+/// `.None` when the preprocessor, the cache directory or the compile fails: the
+/// link line then compiles the source itself, and reports what is wrong with it.
+_mimalloc_object :: (
+  fn(plan : &CcPlan, io : Io, ensures(match(&r, .Ok(.Some(obj)) => obj.ends_with(".o"), _ => true))) -> (r : Result(Option(String), AnyError))
+)({
+  (pre_argv : ArrayList(String)) = plan.mimalloc_flags.clone();
+  pre_argv.push(String.from("-E"));
+  pre_argv.push(String.from("-dD"));
+  pre_argv.push(plan.mimalloc_source.clone());
+  pre := match(
+    io.await(_cc_command(plan.cc.clone(), &pre_argv).output(io)),
+    .Ok(out) => out,
+    .Err(_) => return(.Ok(.None))
+  );
+  dir := get_objects_dir(get_global_cache_dir());
+  if((pre.status.raw != i32(0)) || io.await(create_dir_all(Path.new(dir.as_str()), io)).is_err(), {
+    return(.Ok(.None));
+  });
+  cwd := match(current_dir(), .Ok(p) => p.to_string(), .Err(_) => String.new());
+  obj := `${dir}/${_mimalloc_object_key(_cc_identity(&plan.cc, io), &plan.mimalloc_flags, &cwd, &pre.stdout)}.o`;
+  if(io.await(exists(Path.new(obj.as_str()), io)), {
+    if(plan.verbose, {
+      println(`mimalloc: cached ${obj}`);
+    });
+    return(.Ok(.Some(obj)));
+  });
+  // Written under a name of this process and renamed: another build never
+  // links half an object.
+  partial := `${obj}.${process_id().to_string()}.tmp`;
+  (argv : ArrayList(String)) = plan.mimalloc_flags.clone();
+  argv.push(String.from("-c"));
+  argv.push(plan.mimalloc_source.clone());
+  argv.push(String.from("-o"));
+  argv.push(partial.clone());
+  if(plan.verbose, {
+    _print_cc_argv(plan.cc.clone(), &argv);
+  });
+  // Captured, not shown: a failure is reported by the link line's own compile.
+  done := try(io.await(_cc_command(plan.cc.clone(), &argv).output(io)));
+  if((done.status.raw != i32(0)) || io.await(rename(Path.new(partial.as_str()), Path.new(obj.as_str()), io)).is_err(), {
+    return(.Ok(.None));
+  });
+  if(plan.verbose, {
+    println(`mimalloc: compiled ${obj}`);
+  });
+  .Ok(.Some(obj))
+});
+// Exported for tests/internal/mimalloc-object-key.test.yo.
+export(_is_link_only_flag, _mimalloc_object_key);
 _compile_chunks_parallel :: (
   fn(
     cc : &String,
@@ -4158,8 +4252,9 @@ _compile_chunks_parallel :: (
   ) -> Result(ArrayList(String), AnyError)
 )({
   objs := ArrayList(String).new();
-  no_cache := (force_recompile || match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false));
+  no_cache := (force_recompile || _object_cache_off());
   flags_key := flags.join(" ");
+  cc_key := _cc_identity(cc, io);
   // Per-chunk decision: reuse the cached `.o`, or add a compile line.
   lines := ArrayList(String).new();
   stamps := ArrayList(String).new();
@@ -4171,7 +4266,7 @@ _compile_chunks_parallel :: (
     objs.push(obj.clone());
     text_hash := match(chunk_text_hashes.get(i).cloned(), .Some(h) => h, .None => String.new());
     stamp_src := ArrayList(u8).new();
-    sb := `${text_hash}\n${flags_key}\n${CURRENT_YO_VERSION}`;
+    sb := `${text_hash}\n${flags_key}\n${cc_key}\n${CURRENT_YO_VERSION}`;
     (si : usize) = usize(0);
     while(si < sb.len(), {
       stamp_src.push(match(sb.get_byte(si), .Some(x) => x, .None => u8(0)));
@@ -4656,6 +4751,11 @@ CcPlan :: struct(
   /// the exec-handoff child re-runs the plan in a fresh image where the CLI
   /// flag is gone.
   verbose : bool,
+  /// EXE / CHUNKED, when a module links the bundled mimalloc: the source as
+  /// `argv` names it, and the flags its object is compiled with
+  /// (`_mimalloc_object`). Empty otherwise.
+  mimalloc_source : String,
+  mimalloc_flags : ArrayList(String),
   /// STATIC_LIB: the object `argv` writes and the archive it goes into.
   obj_path : String,
   ar_out : String
@@ -4679,6 +4779,8 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     capture_cc : false,
     ffi_checks : get_ffi_check_errors(),
     verbose : false,
+    mimalloc_source : String.new(),
+    mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
     ar_out : String.new()
   )
@@ -4764,9 +4866,11 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`cc ${_cc_plan_escape(&plan.cc)}\n`.as_str());
   out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
   out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
+  out.push_str(`mimalloc_source ${_cc_plan_escape(&plan.mimalloc_source)}\n`.as_str());
   out.push_str(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`.as_str());
   out.push_str(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`.as_str());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
+  _cc_plan_push_list(&mut out, "mimalloc_flag", &plan.mimalloc_flags);
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
   _cc_plan_push_list(&mut out, "chunk_file", &plan.chunk_files);
   _cc_plan_push_list(&mut out, "chunk_hash", &plan.chunk_hashes);
@@ -4821,6 +4925,12 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "output") => {
             plan.output = val;
+          },
+          (key == "mimalloc_source") => {
+            plan.mimalloc_source = val;
+          },
+          (key == "mimalloc_flag") => {
+            plan.mimalloc_flags.push(val);
           },
           (key == "obj_path") => {
             plan.obj_path = val;
@@ -5254,6 +5364,23 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     });
     return(.Ok(()))
   });
+  // The bundled mimalloc: its object from the cache stands where `argv` names
+  // the source. Without an object the link line compiles the source.
+  argv := plan.argv.clone();
+  if((plan.mimalloc_source.len() > usize(0)) && !_object_cache_off(), {
+    prof_mim_t0 := Instant.now();
+    match(
+      try(_mimalloc_object(plan, io)),
+      .Some(obj) => {
+        argv = ArrayList(String).new();
+        for(&plan.argv, a => {
+          argv.push(if(a.* == plan.mimalloc_source, obj.clone(), a.clone()));
+        });
+      },
+      .None => ()
+    );
+    profile_record_phase(String.from("mimalloc object"), prof_mim_t0.elapsed().as_nanos());
+  });
   chunked := (plan.mode == _CC_PLAN_CHUNKED);
   chunk_jobs := if(plan.jobs_memory_capped, _chunk_jobs_for_memory(plan.jobs, plan.chunk_max_bytes), plan.jobs);
   (chunk_used_cache : bool) = false;
@@ -5282,9 +5409,9 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   });
   prof_link_t0 := Instant.now();
   if(plan.verbose, {
-    _print_cc_argv(cc.clone(), &plan.argv);
+    _print_cc_argv(cc.clone(), &argv);
   });
-  link_st := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, plan.capture_cc, io));
+  link_st := try(_run_c_compiler(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, io));
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
     prof_link_t0.elapsed().as_nanos()
@@ -5314,9 +5441,9 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         )
       );
       if(plan.verbose, {
-        _print_cc_argv(cc.clone(), &plan.argv);
+        _print_cc_argv(cc.clone(), &argv);
       });
-      st2 := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, io));
+      st2 := try(_run_c_compiler(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, false, io));
       if(st2.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
       });
@@ -6839,6 +6966,17 @@ run_compile :: (
     try(_finish_cc_plan(&lib_plan, profile_json.clone(), io));
     return(.Ok(()))
   });
+  // The flags of the bundled mimalloc's own object: everything recorded so
+  // far but the source itself and what only the linker reads.
+  mimalloc_source := match(link_only_sources.get(usize(0)).cloned(), .Some(src) => src, .None => String.new());
+  mimalloc_flags := ArrayList(String).new();
+  if(mimalloc_source.len() > usize(0), {
+    for(&cmd.recorded, a => {
+      if((a.* != mimalloc_source) && !_is_link_only_flag(a), {
+        mimalloc_flags.push(a.clone());
+      });
+    });
+  });
   // The OpenSSL probe's INCLUDE flags must precede the chunk compiles below —
   // a chunk that pulls `openssl/ssl.h` is compiled with `cmd.recorded` as it
   // stands here, and the probe used to run only for the link step, so
@@ -6965,6 +7103,8 @@ run_compile :: (
   plan.jobs_memory_capped = jobs_defaulted;
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
+  plan.mimalloc_source = mimalloc_source;
+  plan.mimalloc_flags = mimalloc_flags;
   try(_finish_cc_plan(&plan, profile_json.clone(), io));
   .Ok(())
 });
@@ -10706,8 +10846,8 @@ run_cache :: (
   .Ok(())
 });
 /// `yo cache clean`: remove the dependency store — `store/`, `git/`, `index/`,
-/// the store lock and the projects registry — and nothing else; `versions/`
-/// belongs to `yo version clean`.
+/// the store lock and the projects registry — and the compiled objects in
+/// `objects/`, and nothing else; `versions/` belongs to `yo version clean`.
 _cache_clean :: (
   fn(
     cache_dir : &String,
@@ -10724,6 +10864,7 @@ _cache_clean :: (
   dirs.push(cache_dir.concat("/store"));
   dirs.push(get_git_mirrors_dir(cache_dir.clone()));
   dirs.push(get_index_dir(cache_dir.clone()));
+  dirs.push(get_objects_dir(cache_dir.clone()));
   (i : usize) = usize(0);
   while(i < dirs.len(), {
     d := dirs(i).clone();
@@ -10746,11 +10887,11 @@ _cache_clean :: (
       try(io.await(remove_file(Path.new(f.as_str()), io)));
     });
   });
-  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/). versions/ is kept — 'yo version clean' removes it.`);
+  println(`Removed the dependency store under ${cache_dir} (store/, git/, index/) and objects/. versions/ is kept — 'yo version clean' removes it.`);
   .Ok(())
 });
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
-/// project's `yo.lock` references.
+/// project's `yo.lock` references, and the caches a command rebuilds.
 _cache_gc :: (
   fn(
     cache_dir : &String,
@@ -10772,7 +10913,7 @@ _cache_gc :: (
   context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
   report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
-  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
+  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
   .Ok(())
 });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
@@ -13119,9 +13260,11 @@ Manage the global dependency store (~/.cache/yo: store/, git/, index/).
 Actions:
   path                      Print the global cache directory
   clean                     Remove the dependency store (every package tree,
-                            mirror and tag list); cached Yo versions are kept
+                            mirror and tag list) and the compiled objects;
+                            cached Yo versions are kept
   gc                        Remove the trees, mirrors and tag lists no recorded
-                            project's yo.lock references
+                            project's yo.lock references, and the compiled
+                            objects
 
 Examples:
   $ yo cache path
@@ -13133,8 +13276,8 @@ Examples:
 
 动作：
   path                      打印全局缓存目录
-  clean                     删除依赖存储（所有包树、镜像和标签列表）；已缓存的 Yo 版本保留
-  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表
+  clean                     删除依赖存储（所有包树、镜像和标签列表）和已编译的目标文件；已缓存的 Yo 版本保留
+  gc                        删除没有任何已记录项目的 yo.lock 引用的包树、镜像和标签列表，以及已编译的目标文件
 
 示例：
   $ yo cache path

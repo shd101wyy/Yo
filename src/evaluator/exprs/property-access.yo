@@ -76,7 +76,7 @@
 { get_gadt_variant_args } :: import("../types/gadt-registry.yo");
 { AnyError } :: import("std/error");
 { raise_flow_violation } :: import("../../types/flowability.yo");
-{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, MethodCandidate, get_base_trait_key, _substitute_self_in_method_ty }
+{ find_methods_from_generic_impls, find_trait_methods_from_generic_impls, MethodCandidate, candidate_of_trait, get_base_trait_key, _substitute_self_in_method_ty }
 :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty, get_assoc_type_entries }
 :: import("../values/type-trait-methods.yo");
@@ -2239,29 +2239,20 @@ _evaluate_property_access_node :: (
           // a concrete receiver): the blanket-impl case the name-only scan
           // cannot match.
           tt_cands := find_trait_methods_from_generic_impls(&tt_recv_ty, &prop_name_tt, &type_val_inner, &env);
-          (tt_ci : usize) = usize(0);
-          while(tt_ci < tt_cands.len(), {
-            tt_cand := match(
-              tt_cands.get(tt_ci).cloned(),
-              .Some(c) => c,
-              .None => {
-                tt_ci = (tt_ci + usize(1));
-                continue;
-              }
-            );
-            // Trait-filtered (look up
-            // ONLY the trait's registry bucket): a same-named method on an
-            // unrelated trait must not match this witness.
-            if(tt_cand.source_trait_id == tt_trait_key, {
+          // The candidate of the instance the witness names: another instance
+          // of the same trait has a member of that name too.
+          match(
+            candidate_of_trait(&tt_cands, &type_val_inner),
+            .Some(tt_cand) => {
               out_w := new_expr_info(&env, &tt_cand.method_type);
               out_w.set_value(tt_cand.method_value.clone());
               out_w.set_is_accessing_property(Option(bool).Some(true));
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_w);
               expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_w);
               return(.Ok(Rc.clone(expr.*)));
-            });
-            tt_ci = (tt_ci + usize(1));
-          });
+            },
+            .None => ()
+          );
         },
         .None => ()
       );

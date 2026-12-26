@@ -3,7 +3,7 @@
 **Status: REFERENCE, authoritative** for the `unsafe(...)` marker and what it gates. The ownership and borrowing rules
 that make safe code safe are [`VALUES_AND_OWNERSHIP.md`](VALUES_AND_OWNERSHIP.md). The user guide is
 `docs/en-US/MEMORY_SAFETY.md`. The decision this document states is
-[`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md) (UA-A in v0.2.93, UA-B in v0.2.94). The original
+[`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md) (UA-A in v0.2.93, UA-B in v0.2.94 and v0.2.95). The original
 design with its rollout checklists is [`archive/MEMORY_SAFETY.md`](../archive/MEMORY_SAFETY.md); the phase labels A, B, D,
 E and G are kept because the compiler's comments and `plans/DECISIONS.tsv` cite them. Phase C, the per-file privilege
 gate, is gone.

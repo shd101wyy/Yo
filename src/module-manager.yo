@@ -57,6 +57,7 @@ env_mod :: import("std/env");
   def_key_module,
   def_key_index,
   finished_walk_for,
+  module_walk_key,
   reset_pending_def,
   graft_pending_def,
   def_dependents_closure,
@@ -2466,7 +2467,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   if(per_module_table, {
     minted := specialization_recording_take(mint_mark);
     if(out_vals.len() > usize(0), {
-      _summarize_module_bodies(abs.clone(), &minted, &env, &ctx.expr_info_table);
+      _summarize_module_bodies(abs.clone(), module_walk_key(&mod_exprs, &env), &minted, &env, &ctx.expr_info_table);
     });
   });
   // ALWAYS unregister — a leaked currently-loading entry poisons every
@@ -2503,12 +2504,14 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
 /// its definitions (the finished walk's), the impl members it registered and
 /// the specializations it minted — summarized against that table. A generic
 /// definition is skipped: its body is evaluated per specialization, and those
-/// are in `minted` (or in the minting module's own load).
-_summarize_module_bodies :: (fn(abs : &String, minted : &ArrayList(EvalValue), env : &Environment, table : &ExprInfoTable) -> unit)({
+/// are in `minted` (or in the minting module's own load). `walk_key` is the
+/// key the module's walk was finished under (`module_walk_key`), which is not
+/// `abs` for an entry module: its tokens carry the path as typed.
+_summarize_module_bodies :: (fn(abs : &String, walk_key : &String, minted : &ArrayList(EvalValue), env : &Environment, table : &ExprInfoTable) -> unit)({
   values := ArrayList(EvalValue).new();
   _push_non_generic_fn_values(type_trait_method_values_owned_by(abs.clone()), &mut values);
   match(
-    finished_walk_for(abs),
+    finished_walk_for(walk_key),
     .Some(walk) => _push_non_generic_fn_values(_walk_def_values(&walk.*.defs), &mut values),
     .None => ()
   );
@@ -2678,7 +2681,7 @@ mm_load_prelude_file :: (
     prelude_values := ArrayList(EvalValue).new();
     _push_non_generic_fn_values(type_trait_method_values_owned_by(prelude_owner.clone()), &mut prelude_values);
     match(
-      finished_walk_for(input_path.clone()),
+      finished_walk_for(module_walk_key(exprs, &prelude_env)),
       .Some(pw) => _push_non_generic_fn_values(_walk_def_values(&pw.*.defs), &mut prelude_values),
       .None => ()
     );
@@ -2920,7 +2923,7 @@ mm_eval_entry_exprs :: (
   if(entry_per_module_table, {
     entry_minted := specialization_recording_take(entry_mint_mark);
     if(out_vals.len() > usize(0), {
-      _summarize_module_bodies(entry_abs.clone(), &entry_minted, &env, &ctx.expr_info_table);
+      _summarize_module_bodies(entry_abs.clone(), module_walk_key(exprs, &env), &entry_minted, &env, &ctx.expr_info_table);
     });
   });
   profile_record_module(

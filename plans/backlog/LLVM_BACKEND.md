@@ -149,8 +149,13 @@ native legs is C. The release binaries are built through C until a gate of their
 
 ### 3.3 Layout
 
-Nothing in the tree computes the layout of an aggregate today (R: `src/types/utils.yo` has integers only). The C
-compiler does, from the declarations `types/generation.yo` prints, and a YIR constant may be `size_of(T)` left for it.
+**Landed for v0.2.94: `src/layout/`** (`shape.yo`, `layout.yo`, `c-unit.yo`), the first three points below. It is not
+under `src/codegen/`, because the evaluator's `size_of` is to read it too. Until then `get_size_of_type`
+(`src/types/utils.yo`) stays a second model, which the oracle compares with the first. Without a shape so far: an
+`io.async` state machine and its frame (A3) and a `Dyn` vtable.
+
+The C compiler laid out every type before, from the declarations `types/generation.yo` prints, and a YIR constant may
+be `size_of(T)` left for it.
 
 - **`type_shape(type)`** lifts what `types/generation.yo` decides while it prints into data: the fields in order, an
   enum's tag type and payload union, the dummy byte of a zero-sized type, the array wrapper, a fat pointer's two
@@ -459,13 +464,13 @@ steps, statement order as evaluation order.
 
 ## 5. The lanes
 
-A lane owns its files. `src/codegen/llvm/` and `src/codegen/layout/` are outside Z1 to Z4 of LOWERED_IR §14.7. Sizes
+A lane owns its files. `src/codegen/llvm/` and `src/layout/` are outside Z1 to Z4 of LOWERED_IR §14.7. Sizes
 are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,000 to 9,000, its frames pass 5,000 to
 7,000).
 
 | Lane | Builds | Owns | Needs | Size |
 | --- | --- | --- | --- | --- |
-| `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob | `src/codegen/layout/`; the PR that makes `types/generation.yo` print from the shape, announced, byte-identical C | nothing; starts now | 1,200 to 2,000 |
+| `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob. **Landed** for v0.2.94: `YO_LAYOUT_CHECK` on the language suites of every leg, `scripts/check-layout.sh` for every triple | `src/layout/`, `src/codegen/types/layout-check.yo`; `types/generation.yo` prints from the shape, byte-identical C | nothing | 1,045, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple | `src/codegen/llvm/abi*.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,200 to 2,000 |
 | `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue | `src/codegen/llvm/{places,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
@@ -489,7 +494,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)). The same terms hold here (LOWERED_IR §16):
 
 1. It reads bodies in phase `emit` and writes none.
-2. It lives in `src/codegen/llvm/` and `src/codegen/layout/`. It asks the interface's author for a change to
+2. It lives in `src/codegen/llvm/` and `src/layout/`. It asks the interface's author for a change to
    `src/yir/` and the campaign's lanes for a change to theirs. Its three touch points with shared files are one PR
    each, announced: the shape in `types/generation.yo`, the external helpers in `chunk-assembly.yo`, the third entry of
    the switch.

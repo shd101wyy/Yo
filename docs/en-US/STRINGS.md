@@ -124,7 +124,7 @@ decode.
 ## Element access: `s(i)` and `byte_at(i)`
 
 `byte_at(i)` returns the **byte** at offset `i` as a `u8` — byte-level access
-into the UTF-8 buffer, no boundary requirement — and panics past the end.
+into the UTF-8 buffer, no rune boundary needed — and requires `i < s.len()`.
 `get_byte(i)` is the checked form: `.None` past the end (Rust's
 `s.as_bytes().get(i)`). Both read the string in place. Decoding is `at(i)`.
 

@@ -21,7 +21,8 @@
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, ast_expr_is_atom_of, make_err_expr, clone_expr_fresh_ids, next_global_expr_id } :: import("../../expr.yo");
 { register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
 { panic } :: import("std/assert");
-{ ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
+{ trait_instance_key, integer_argument_text, OPEN_VALUE_ARGUMENT } :: import("../../types/type-key.yo");
+{ ExprInfo, expr_info_table_get, register_struct_ctor_fid, register_struct_ctor_value, lookup_struct_ctor_fid, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited } :: import("../../types/creators.yo");
@@ -1017,6 +1018,21 @@ _ctor_result_is_own :: (
 /// (which is part of a type's identity) marked as the argument's own
 /// (`t_origin_of_argument`).
 _OriginTypeArgs :: struct(bindings : ArrayList(Variable), args : ArrayList(EvalValue), marked : ArrayList(EvalValue));
+/// A trait constructor's argument as `register_trait_value_args` records it: the
+/// text of a scalar, nothing for a type, and `OPEN_VALUE_ARGUMENT` for the rest.
+_trait_value_argument :: (fn(arg : &EvalValue, ensures(!r.is_empty() || !is_unknown_val(arg))) -> (r : String))(
+  match(
+    arg,
+    Rc(.TypeVal(_)) => String.new(),
+    Rc(.IntLit(raw)) => integer_argument_text(raw),
+    Rc(.BoolVal(_) | .FloatLit(_) | .StrLit(_)) => value_to_string(arg),
+    Rc(.EnumVal(_, fields)) => cond(
+      fields.is_empty() => value_to_string(arg),
+      true => String.from(OPEN_VALUE_ARGUMENT)
+    ),
+    _ => String.from(OPEN_VALUE_ARGUMENT)
+  )
+);
 /// The type arguments of a constructor's call that hold an origin, with their
 /// parameters' bindings in `callee_env`. None for a constructor of traits: a
 /// trait's members carry its arguments' origins (O7-c).
@@ -2037,6 +2053,13 @@ evaluate_comptime_fn_call :: (
         .None => {
           register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
           register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
+          ct_values := ArrayList(String).new();
+          for(&all_arg_vals, av => ct_values.push(_trait_value_argument(av)));
+          register_trait_value_args(ct_trait_id.clone(), &ct_values);
+          ct_instance := trait_instance_key(&func_id_str, &inst_type_args.*.items, &ct_values);
+          if(!ct_instance.is_empty(), {
+            register_trait_instance(&ct_instance, &ct_trait_id);
+          });
           if(head_is_ident, {
             register_trait_ctor_head(ct_trait_id.clone(), &ctfe_display_head);
           });
