@@ -23,7 +23,7 @@
 { type_contains_rc_cell_or_move_only, type_is_sized } :: import("../../types/utils.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
-{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
+{ _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode, run_unit_place } :: import("./dispatch.yo");
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
 { sm_temp_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
@@ -62,7 +62,7 @@ _lhs_root_binder :: (fn(lhs : &AstExpr, name : &String, context : &FunctionGener
       Rc(.Atom(_, _)) => {
         return(if(ast_expr_token(&cur).*.value.* == name.*, cur, Rc.clone(lhs.*)));
       },
-      Rc(.FnCall(_, callee, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).None), {
+      Rc(.FnCall(_, callee, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(&ast_rewritten_node(&cur), BF_DOT, Option(usize).None), {
         cur = match(args.get(usize(0)).cloned(), .Some(a0) => a0, .None => Rc.clone(callee));
       }, {
         cur = Rc.clone(callee);
@@ -236,7 +236,8 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       match(
         temp_slot,
         .Some(slot) => {
-          save_line = Option(String).Some(`${indent}memcpy(&${slot}, ${place_address}, sizeof(${slot})); // Save old value for deferred drop`);
+          owned := match(sm_move_flag_of(&slot), .Some(flag) => ` ${flag} = 0;`, .None => String.new());
+          save_line = Option(String).Some(`${indent}memcpy(&${slot}, ${place_address}, sizeof(${slot}));${owned} // Save old value for deferred drop`);
           // The slot is this temp's storage, so it is declared: the
           // scope-end drop of an undeclared minted temp is skipped, which
           // leaked the old value of every such reassignment
@@ -389,6 +390,10 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
         ustmt.push_str(rhs_code.as_str());
         ustmt.push_str(";");
         context.base.emitter.emit_string_line(&ustmt);
+      });
+      // So does the call that names the place (`part_mut(&mut s).* = ()`).
+      if((lhs_code.len() > usize(0)) && _place_evaluation_runs_a_call(&lhs, context), {
+        consume(run_unit_place(&lhs_code, indent, context));
       });
     });
   });

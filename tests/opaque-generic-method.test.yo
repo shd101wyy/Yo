@@ -1,0 +1,365 @@
+// What a method of a generic type returns names `Impl(Trait)` where the
+// receiver's type argument does: `xs(usize(0))` of a list of `Impl(Num)`
+// values is an `Impl(Num)`, not the type the function that made it hides
+// (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Display } :: import("std/fmt");
+{ replace } :: import("std/mem");
+{ String } :: import("std/string");
+Num :: trait(get : (fn(self : &Self) -> i32), bump : (fn(self : &mut Self) -> unit));
+// The type's own `get` is never the trait's.
+C :: struct(n : i32);
+impl(
+  C,
+  get : (fn(self : &Self) -> i32)(self.n + i32(1000)),
+  only : (fn(self : &Self) -> i32)(i32(77))
+);
+derive(C, Clone);
+impl(
+  C,
+  Num(
+    get : (fn(self : &Self) -> i32)(self.n),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + i32(1));
+    })
+  )
+);
+// A hidden type with a drop.
+S :: struct(s : String);
+impl(S, get : (fn(self : &Self) -> i32)(i32(9000)));
+impl(
+  S,
+  Num(
+    get : (fn(self : &Self) -> i32)(i32(self.s.len())),
+    bump : (fn(self : &mut Self) -> unit)({
+      self.s.push_str("x");
+    })
+  )
+);
+mk :: (fn(n : i32) -> Impl(Num))(C(n : n));
+// Another trait over the same hidden type.
+Minus :: trait(minus : (fn(self : &Self) -> i32));
+impl(C, minus : (fn(self : &Self) -> i32)(i32(9001)));
+impl(C, Minus(minus : (fn(self : &Self) -> i32)(-self.n)));
+mkn :: (fn(n : i32) -> Impl(Minus))(C(n : n));
+mks :: (fn(s : String) -> Impl(Num))(S(s : s));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  H(T),
+  peek : (fn(self : &Self) -> &T)(&self.v),
+  same : (fn(self : Self) -> H(T))(self),
+  itself : (fn(self : Self) -> Self)(self),
+  peek_mut : (fn(self : &mut Self) -> &mut T)(&mut self.v),
+  take : (fn(self : Self) -> T)({
+    { v } := self;
+    v
+  }),
+  wrap : (fn(self : Self) -> H(H(T)))(H(H(T))(v : self)),
+  maybe : (fn(self : Self) -> Option(T))(.Some(self.take())),
+  both : (fn(self : Self, n : i32) -> Tuple(T, i32))((self.take(), n)),
+  apply : (fn(self : &Self, f : Impl(Fn(x : &T) -> i32)) -> i32)(f(&self.v)),
+  map : (fn(generic(U : Type), self : Self, f : Impl(Fn(x : T) -> U)) -> H(U))(H(U)(v : f(self.take()))),
+  put : (fn(self : &mut Self, v : T) -> T)(replace(&mut self.v, v))
+);
+Seq :: (fn(comptime(T) : Type) -> comptime(Type))(struct(xs : ArrayList(T)));
+impl(
+  generic(T : Type),
+  Seq(T),
+  Index(usize)(
+    Output : T,
+    index : (fn(self : &Self, i : usize) -> &Self.Output)(self.xs.index(i))
+  )
+);
+// An iterator of one's own over a borrowed list.
+Walk :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(xs : &(ArrayList(T), p), i : usize));
+impl(
+  generic(T : Type, p : Origin),
+  Walk(T, p),
+  Iterator(
+    Item : &(T, p),
+    next : (fn(self : &mut Self) -> Option(&(T, p)))({
+      i := self.i;
+      self.i = (i + usize(1));
+      if(i < self.xs.len(), .Some(self.xs.index(i)), .None)
+    })
+  )
+);
+walk :: (fn(generic(T : Type), xs : &ArrayList(T)) -> Walk(T, xs))(Walk(T, xs)(xs : xs, i : usize(0)));
+// A type parameter that is written out.
+given :: (fn(comptime(T) : Type, v : T) -> H(T))(H(T)(v : v));
+hold :: (fn(generic(T : Type), v : T) -> H(T))(H(T)(v : v));
+list :: (fn(generic(T : Type), a : T, b : T) -> ArrayList(T))({
+  mut(xs) := ArrayList(T).new();
+  xs.push(a);
+  xs.push(b);
+  xs
+});
+seq :: (fn(generic(T : Type), xs : ArrayList(T)) -> Seq(T))(Seq(T)(xs : xs));
+first :: (fn(generic(T : Type), xs : &ArrayList(T)) -> &T)(xs.index(usize(0)));
+ident :: (fn(generic(T : Type), v : T) -> T)(v);
+// The body calls a method that returns `T`.
+dup :: (fn(generic(T : Type), v : &T, where(T <: Clone)) -> T)(v.clone());
+mkc :: (fn(n : i32) -> Impl(Num, Clone))(C(n : n));
+// Its values borrow at one instance (`T := &i32`) and not at another.
+any :: (fn(generic(T : Type), v : T) -> Impl(Num, Clone))(C(n : i32(size_of(T))));
+word :: (fn(s : String) -> Impl(Display, Clone))(s);
+evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))((i32(0) .. n).filter(x => ((x.* % i32(2)) == i32(0))));
+sends :: (fn(generic(T : Type), v : &T, where(T <: Send)) -> i32)(i32(1));
+// The hidden type of one function, reached by more than one `return` and from
+// more than one instance.
+pick :: (fn(generic(T : Type), c : bool, v : T) -> Impl(Num))(if(c, C(n : i32(1)), C(n : i32(2))));
+sized :: (fn(comptime(T) : Type, c : bool) -> Impl(Num))({
+  if(c, {
+    return(C(n : i32(size_of(T))));
+  });
+  C(n : i32(4))
+});
+K :: struct(k : i32);
+impl(
+  K,
+  told : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Display))(match(self.k, i32(0) => i32(5), _ => f(self.k))),
+  shown : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Display))(if(self.k > i32(0), f(self.k), i32(5))),
+  num : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Num))({
+    if(self.k > i32(0), {
+      return(C(n : f(self.k)));
+    });
+    C(n : i32(5))
+  })
+);
+// A hidden type that is not `Send`.
+R :: struct(r : Rc(i32));
+impl(R, Num(get : (fn(self : &Self) -> i32)(self.r.*), bump : (fn(self : &mut Self) -> unit)(())));
+mkr :: (fn(n : i32) -> Impl(Num))(R(r : Rc.new(n)));
+// Two traits, one of which an upcast keeps.
+impl(S, Minus(minus : (fn(self : &Self) -> i32)(-i32(self.s.len()))));
+mkb :: (fn(s : String) -> Impl(Num, Minus))(S(s : s));
+boxed :: (fn() -> Box(Dyn(Num, Minus)))(dyn(Box.new(mkb(`abcd`))));
+total :: (fn(generic(T : Type), xs : &ArrayList(T), where(T <: Num)) -> i32)({
+  (mut(sum) : i32) = i32(0);
+  for(xs, x => {
+    sum = (sum + x.get());
+  });
+  sum + xs(usize(0)).get()
+});
+test("an element by index", {
+  mut(xs) := list(mk(i32(5)), mk(i32(6)));
+  assert(xs(usize(0)).get() == i32(5), "read");
+  xs(usize(1)).bump();
+  assert(xs(usize(1)).get() == i32(7), "changed in place");
+  comptime_expect_error(xs(usize(0)).only(), "No method \"only\"");
+  comptime_expect_error(xs(usize(0)).nope(), "on Impl(Num)");
+  r := xs.index(usize(0));
+  assert(r.get() == i32(5), "bound");
+});
+test("an `Index` impl of one's own", {
+  s := seq(list(mk(i32(5)), mk(i32(6))));
+  assert(s(usize(1)).get() == i32(6), "read");
+  assert(s.xs(usize(1)).get() == i32(6), "a list in a field");
+});
+test("a method that returns `&T`, `&mut T` or `T`", {
+  mut(h) := hold(mk(i32(1)));
+  assert(h.peek().get() == i32(1), "`&T`");
+  h.peek_mut().bump();
+  assert(h.peek().get() == i32(2), "`&mut T`");
+  was := h.put(mk(i32(8)));
+  assert((was.get() == i32(2)) && (h.v.get() == i32(8)), "a value in, a value out");
+  comptime_expect_error(h.peek().only(), "No method \"only\"");
+  t := h.take();
+  assert(t.get() == i32(8), "`T`");
+});
+test("a method whose result is built over `T`", {
+  w := hold(mk(i32(3))).wrap();
+  assert((hold(mk(i32(2))).same().v.get() == i32(2)) && (hold(mk(i32(2))).itself().v.get() == i32(2)), "`H(T)` and `Self`");
+  assert((w.v.v.get() == i32(3)) && (w.peek().peek().get() == i32(3)), "`H(H(T))`");
+  assert(hold(mk(i32(4))).maybe().unwrap().get() == i32(4), "`Option(T)`");
+  p := hold(mk(i32(5))).both(i32(6));
+  assert((p.0.get() == i32(5)) && (p.1 == i32(6)), "a tuple");
+});
+test("closures over `T`", {
+  h := hold(mk(i32(3)));
+  assert(h.apply(x => x.get()) == i32(3), "a parameter");
+  m := h.map(x => hold(x));
+  assert(m.v.v.get() == i32(3), "a result");
+  assert(hold(i32(2)).map(x => mk(x)).peek().get() == i32(2), "a result with a hidden type");
+});
+test("`Option(Impl(Num))`", {
+  mut(xs) := list(mk(i32(5)), mk(i32(6)));
+  match(xs.get(usize(0)), .Some(x) => assert(x.get() == i32(5), "`get`"), .None => assert(false, "an element"));
+  assert(xs.pop().unwrap().get() == i32(6), "`pop`");
+  match(xs.pop(), .Some(x) => assert(x.get() == i32(5), "matched"), .None => assert(false, "an element"));
+  o := Option(type_of(mk(i32(0)))).Some(mk(i32(9)));
+  assert(o.unwrap().get() == i32(9), "written out");
+});
+test("a walk over a list", {
+  mut(xs) := list(mk(i32(5)), mk(i32(6)));
+  (mut(sum) : i32) = i32(0);
+  for(&xs, x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(11), "by `&`");
+  for(&mut xs, x => {
+    x.bump();
+  });
+  for(xs, x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(24), "by `&mut` and by value");
+});
+test("adapters of an iterator", {
+  xs := list(mk(i32(5)), mk(i32(6)));
+  (mut(sum) : i32) = i32(0);
+  for(xs.iter().filter(x => (x.get() > i32(5))), x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(6), "filter");
+  assert(xs.into_iter().map(x => x.get()).sum() == i32(11), "map");
+});
+test("an iterator of one's own", {
+  xs := list(mk(i32(5)), mk(i32(6)));
+  mut(w) := walk(&xs);
+  assert(w.xs(usize(1)).get() == i32(6), "through its field");
+  assert(w.next().unwrap().get() == i32(5), "`next`");
+  (mut(sum) : i32) = i32(0);
+  for(w, x => {
+    sum = (sum + x.get());
+  });
+  assert(sum == i32(6), "the rest");
+  assert(xs.iter().next().unwrap().get() == i32(5), "the list's own");
+});
+test("a type parameter that is written out", {
+  c := given(C, C(n : i32(1)));
+  h := given(type_of(mk(i32(0))), mk(i32(1)));
+  assert((c.v.get() == i32(1001)) && (h.v.get() == i32(1)), "after the named type");
+  mut(xs) := ArrayList(type_of(mk(i32(0)))).new();
+  xs.push(mk(i32(4)));
+  assert(xs(usize(0)).get() == i32(4), "a list");
+});
+test("in a generic caller", {
+  xs := list(mk(i32(5)), mk(i32(6)));
+  assert(first(&xs).get() == i32(5), "its result");
+  assert(total(&xs) == i32(16), "its body");
+});
+count :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+twice :: (fn(r : Rc(i32)) -> Impl(Iterator(Item := i32)))(
+  gen({ r }() => {
+    yield(r.*);
+    yield(r.*);
+  })
+);
+test("a method in a generic body that returns the type parameter", {
+  o := mkc(i32(5));
+  p := dup(&o);
+  assert((p.get() == i32(5)) && (dup(&dup(&p)).get() == i32(5)), "`clone`");
+  w := word(`ab`);
+  v := dup(&w);
+  assert(`${v}${w}` == `abab`, "with a drop");
+  t := any(true);
+  a := dup(&t);
+  x := i32(9);
+  b := any(&x);
+  c := dup(&b);
+  assert((a.get() == i32(1)) && (c.get() == i32(size_of(&i32))), "one that borrows");
+});
+test("an adapter of an iterator that hides a closure", {
+  assert(evens(i32(7)).map(x => (x * i32(2))).sum() == i32(24), "`map`");
+  (mut(sum) : i32) = i32(0);
+  for(evens(i32(5)).skip(usize(1)), x => {
+    sum = (sum + x);
+  });
+  assert(sum == i32(6), "`skip`");
+});
+test("a reference to one, as a value", {
+  o := mk(i32(5));
+  r := ident(&o);
+  assert((r.get() == i32(5)) && (ident(&o).get() == i32(5)), "a type parameter bound to it");
+  xs := list(mk(i32(6)), mk(i32(7)));
+  q := xs.get(usize(0)).unwrap();
+  assert(q.get() == i32(6), "`unwrap`");
+});
+test("an `Impl(...)` result of a generic function", {
+  assert((pick(true, true).get() == i32(1)) && (pick(false, i32(1)).get() == i32(2)), "a type parameter");
+  assert((sized(u8, true).get() == i32(1)) && (sized(i32, false).get() == i32(4)), "a `comptime` one");
+  k := K(k : i32(1));
+  assert(k.shown(x -> (x * i32(6))).to_string() == `6`, "a method with a closure");
+  assert(k.told(x -> (x * i32(7))).to_string() == `7`, "a `match` in it");
+  assert(k.num(x -> (x * i32(6))).get() == i32(6), "a `return` in it");
+});
+test("a marker trait is judged on the hidden type", {
+  o := mk(i32(1));
+  s := mks(`a`);
+  assert((sends(&o) == i32(1)) && (sends(&hold(s)) == i32(1)), "`Send`");
+  comptime_expect_error(sends(&mkr(i32(1))), "Send");
+  assert(sends(&count(i32(1))) == i32(1), "a generator");
+  comptime_expect_error(sends(&twice(Rc.new(i32(1)))), "Send");
+});
+test("a `Box(Dyn)` of one that another function made", {
+  d := boxed();
+  assert(upcast(&d.*, Dyn(Num)).get() == i32(4), "an upcast");
+});
+test("in `Rc`, `Box` and a map", {
+  r := Rc.new(mk(i32(5)));
+  assert(r.*.get() == i32(5), "`Rc`");
+  b := Box.new(mk(i32(6)));
+  assert(b.*.get() == i32(6), "`Box`");
+  mut(m) := HashMap(i32, type_of(mk(i32(0)))).new();
+  m.insert(i32(1), mk(i32(7)));
+  assert(m.get(&i32(1)).unwrap().get() == i32(7), "a map's value");
+});
+test("a hidden type with a drop", {
+  mut(xs) := list(mks(`ab`), mks(`c`));
+  xs(usize(0)).bump();
+  assert(xs(usize(0)).get() == i32(3), "read and changed");
+  last := xs.pop().unwrap();
+  assert(last.get() == i32(1), "moved out");
+  mut(h) := hold(last);
+  was := h.put(mks(`abcd`));
+  assert((was.get() == i32(1)) && (h.take().get() == i32(4)), "replaced");
+  assert(total(&xs) == i32(6), "in a generic body");
+});
+test("the same methods over the named type, beside it", {
+  xs := list(C(n : i32(1)), C(n : i32(2)));
+  ys := list(mk(i32(1)), mk(i32(2)));
+  assert((xs(usize(0)).get() == i32(1001)) && (ys(usize(0)).get() == i32(1)), "by index");
+  assert((hold(C(n : i32(1))).peek().get() == i32(1001)) && (hold(mk(i32(1))).peek().get() == i32(1)), "`peek`");
+  assert((xs.iter().next().unwrap().get() == i32(1001)) && (ys.iter().next().unwrap().get() == i32(1)), "`iter`");
+  (mut(sum) : i32) = i32(0);
+  for(&xs, x => {
+    sum = (sum + x.get());
+  });
+  for(&ys, y => {
+    sum = (sum + y.get());
+  });
+  assert(sum == i32(2006), "walks");
+  assert(xs(usize(0)).only() == i32(77), "a named type shows all of its own");
+  hc := hold(hold(C(n : i32(1))));
+  hi := hold(hold(mk(i32(1))));
+  assert((hc.v.v.get() == i32(1001)) && (hi.v.v.get() == i32(1)) && (hi.peek().v.get() == i32(1)), "nested");
+});
+test("two traits over one hidden type", {
+  xs := list(mk(i32(1)), mk(i32(2)));
+  ys := list(mkn(i32(1)), mkn(i32(2)));
+  assert((xs(usize(1)).get() == i32(2)) && (ys(usize(1)).minus() == i32(-2)), "by index");
+  comptime_expect_error(ys(usize(0)).get(), "on Impl(Minus)");
+  (mut(sum) : i32) = i32(0);
+  for(&ys, y => {
+    sum = (sum + y.minus());
+  });
+  assert(sum == i32(-3), "a walk");
+});
+test("across an await", {
+  xs := list(mk(i32(5)), mk(i32(6)));
+  n := io.await(
+    io.async(e => {
+      h := hold(mk(i32(3)));
+      h.peek().get()
+    })
+  );
+  assert((n + xs(usize(1)).get()) == i32(9), "in the task and after it");
+});

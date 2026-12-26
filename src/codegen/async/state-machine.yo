@@ -13,6 +13,7 @@
 { lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements, expr_info_runtime_destructurings } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
 { SuspensionCapturedVariable, SuspensionKind, SuspensionKindSet, SuspensionPoint } :: import("../../evaluator/shared/suspension-analysis-types.yo");
+{ is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_io_future_type, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_strip_unsafe, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
@@ -34,14 +35,15 @@
   sm_lowering_note_moved_into_slot,
   sm_lowering_push_suspension,
   live_block_statements,
-  LateFrameEntry
+  LateFrameEntry,
+  resolve_var_name_in_context
 } :: import("../functions/context.yo");
 { await_fusion_candidate } :: import("../../expr-traversal.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { codegen_fatal } :: import("../constants.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, FrameInfo, EmbeddedChild, ScopedSlot } :: import("../utils/index.yo");
-{ get_state_machine_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of, pattern_binding_atom_key } :: import("./state-machine-naming.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, get_deferred_drop_target_atom_name, FrameInfo, EmbeddedChild, ScopedSlot } :: import("../utils/index.yo");
+{ get_state_machine_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of, sm_move_flag_of, pattern_binding_atom_key } :: import("./state-machine-naming.yo");
 { is_fnonce_capture_struct, get_func_type } :: import("../../function-value.yo");
 { awaited_future_c_type_override } :: import("../functions/declarations.yo");
 { _call_emit_fused_await } :: import("./fsm.yo");
@@ -59,9 +61,6 @@ CrossBoundaryResult :: struct(
   await_future_temp_var_aliases : HashMap(String, String),
   /// Maps each captured variable id to the segment indices where it is referenced.
   variable_segments : HashMap(String, HashSet(usize)),
-  /// The ids of match-arm pattern bindings. A binding's slot borrows its
-  /// scrutinee's payload, so it never shares an owning slot.
-  pattern_binding_ids : HashSet(String),
   /// For each id in `cross_boundary_ids`, the kinds of the suspension points
   /// its live range crosses (plans/backlog/ASYNC_GENERATORS.md §5, K3). The
   /// field layout and slot sharing use the union, `cross_boundary_ids`; a
@@ -103,8 +102,6 @@ _LiveWalk :: struct(
   await_sites : ArrayList(String),
   await_pos : ArrayList(u64),
   await_stmt_end : ArrayList(u64),
-  /// The ids of the pattern bindings the walk declared.
-  bindings : HashSet(String),
   /// The ids declared under each source name: a read the walk cannot
   /// resolve (its node carries no environment) counts as a use of each.
   names : HashMap(String, ArrayList(String)),
@@ -434,7 +431,6 @@ _lv_pattern_bindings :: (fn(pat : &AstExpr, scope_end : u64, w : &mut _LiveWalk,
         _lv_resolve(pat, tok.*.value.*.clone(), w, context),
         .Some(v) => if((v.*.token.*.module_path == tok.*.module_path) && (v.*.token.*.row == tok.*.row) && (v.*.token.*.column == tok.*.column), {
           _lv_declare(_lv_id(&v, w), tok.*.value.*.clone(), _lv_pos(&tok, w), scope_end, w);
-          w.bindings.insert(_lv_id(&v, w));
         }),
         .None => ()
       );
@@ -937,7 +933,6 @@ compute_cross_boundary_variables :: (
     await_sites : ArrayList(String).new(),
     await_pos : ArrayList(u64).new(),
     await_stmt_end : ArrayList(u64).new(),
-    bindings : HashSet(String).new(),
     names : HashMap(String, ArrayList(String)).new(),
     precise : only_yields,
     temps : HashMap(String, _LiveVar).new(),
@@ -1133,7 +1128,6 @@ compute_cross_boundary_variables :: (
     cross_boundary_ids : all_ids,
     await_future_temp_var_aliases : HashMap(String, String).new(),
     variable_segments : segments,
-    pattern_binding_ids : replace(&mut w.bindings, HashSet(String).new()),
     crossed_kinds : crossed_kinds,
     late_entries : late_entries
   )
@@ -1192,7 +1186,6 @@ compute_overlapping_slots :: (
     variable_segments : &HashMap(String, HashSet(usize)),
     captured_variables : &ArrayList(CapturedVariable),
     await_future_temp_var_aliases : &HashMap(String, String),
-    pattern_binding_ids : &HashSet(String),
     context : &mut FunctionGenerationContext
   ) -> OverlappingStorageResult
 )({
@@ -1200,29 +1193,9 @@ compute_overlapping_slots :: (
     slot_aliases : HashMap(String, String).new(),
     slots : ArrayList(OverlappingSlot).new()
   );
-  // Eligible = cross-boundary locals, not future-aliased. An RC temporary
-  // shares too: every drop and every move of a temp's slot zeroes it, so a
-  // shared slot is non-zero exactly while it owns its current member's value,
-  // and the dispose drops it once. Three kinds of RC local stay out: a pattern
-  // binding (it borrows the scrutinee's payload), a local whose value another
-  // local also owns (either side of `is_owning_the_same_rc_value_as`), and a
-  // NAMED local, whose move keeps the value in its own slot under a move flag
-  // (`sm_move_flag_of`), which a shared slot's next member would inherit.
-  rc_owners := HashSet(String).new();
-  (o0 : usize) = usize(0);
-  while(o0 < captured_variables.len(), o0 = (o0 + usize(1)), {
-    match(
-      captured_variables.get(o0).cloned(),
-      .Some(ov) => match(
-        ov.is_owning_the_same_rc_value_as.clone(),
-        .Some(ob) => {
-          rc_owners.insert(ob.*.base.id.to_string());
-        },
-        .None => ()
-      ),
-      .None => ()
-    );
-  });
+  // Eligible = cross-boundary locals, not future-aliased, with nothing to
+  // drop. An owning slot has a move flag of its own (`sm_move_flag_of`), which
+  // a shared slot's next member would inherit.
   eligible := ArrayList(CapturedVariable).new();
   (e0 : usize) = usize(0);
   while(e0 < captured_variables.len(), {
@@ -1231,8 +1204,7 @@ compute_overlapping_slots :: (
       .Some(v) => {
         is_local := match(v.kind, .Local => true, .Outer => false);
         vid0 := v.base.id.to_string();
-        rc_shareable := (!pattern_binding_ids.contains(vid0.clone()) && is_any_temp_variable_name(v.base.name.clone()) && (v.is_owning_the_same_rc_value_as.is_none() && !rc_owners.contains(vid0.clone())));
-        if(is_local && cross_boundary_ids.contains(vid0.clone()) && !await_future_temp_var_aliases.contains_key(vid0.clone()) && (!type_contains_rc_cell_or_move_only(&v.base.ty) || rc_shareable), {
+        if(is_local && cross_boundary_ids.contains(vid0.clone()) && !await_future_temp_var_aliases.contains_key(vid0.clone()) && !type_contains_rc_cell_or_move_only(&v.base.ty), {
           eligible.push(v);
         });
       },
@@ -2091,31 +2063,40 @@ _emit_child_io_store :: (fn(child : &FrameInfo, frame : String, io_code : &Strin
 /// that does not take the value over (`(a, b) := io.await(f)` reads its
 /// fields and leaves the temp to drop it) otherwise leaves the slot empty and
 /// the value unreleased
-/// (issues/fixed/a-destructured-await-result-is-never-released.md).
+/// (issues/fixed/a-destructured-await-result-is-never-released.md). The temp is
+/// declared then too, for the same scheduled drop.
 _bind_await_result_to_temp :: (fn(expr : &AstExpr, out : &String, out_is_c_local : bool, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   if(out.len() == usize(0), {
     return(out.clone());
   });
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(out.clone()));
   vn := match(&ei.variable_name(), .Some(v) => v.clone(), .None => return(out.clone()));
+  slot := match(
+    &context.state_machine_variables,
+    .Some(smv) => sm_slot_of(ast_expr_id(expr), &ei.env(), &vn, &smv.*, &context.variable_id_remapping, &context.state_machine_field_aliases, &context.sm_capture_slot),
+    .None => Option(String).None
+  );
+  flag := match(&slot, .Some(s) => sm_move_flag_of(s), .None => Option(String).None);
   (code : String) = out.clone();
-  if(out_is_c_local && type_contains_rc_cell_or_move_only(&ei.ty()), {
+  if((out_is_c_local || flag.is_some()) && type_contains_rc_cell_or_move_only(&ei.ty()), {
     cname := get_variable_name_for_codegen_at(ast_expr_id(expr), &vn, Option(Environment).Some(ei.env()));
     if(!(cname == out.*), {
       emit_text2 := `${indent}${get_variable_type_string(&ei.ty(), &cname, &mut context.base)} = ${out};`;
       context.base.emitter.emit_string_line(&emit_text2);
-      code = cname;
+      // A result in a frame field outlives the C local, so it is read there,
+      // but for an operand that waits for a later one: its read is the slot
+      // (`_sm_arg_temp_read`), which the consumer empties.
+      if(out_is_c_local || is_arg_temp_across_suspension(&vn), {
+        code = cname;
+      });
     });
   });
   match(
-    &context.state_machine_variables,
-    .Some(smv) => match(
-      sm_slot_of(ast_expr_id(expr), &ei.env(), &vn, &smv.*, &context.variable_id_remapping, &context.state_machine_field_aliases, &context.sm_capture_slot),
-      .Some(slot) => if(!(slot == code), {
-        context.base.emitter.emit_string_line(`${indent}${slot} = ${code};`);
-      }),
-      .None => ()
-    ),
+    &slot,
+    .Some(s) => if(!(s.* == code), {
+      context.base.emitter.emit_string_line(`${indent}${s.*} = ${code};`);
+      match(&flag, .Some(f) => context.base.emitter.emit_string_line(`${indent}${f.*} = 0;`), .None => ());
+    }),
     .None => ()
   );
   code
@@ -2337,12 +2318,24 @@ emit_frame_step_body :: (
             // end-of-body flush is the scope channel and only consults the
             // set.
             .Some(d) => if(!(sm_owns_fnonce_captures(context) && is_fnonce_capture_drop(ast_expr_id(&d))) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&d)), {
+              // An operand that was evaluated twice leaves the body a drop
+              // of each evaluation's temporary, and only one is ever
+              // stored: a temporary's drop asks its slot's move flag, as an
+              // exit's does (exprs/atom.yo)
+              // (issues/fixed/2026-12-26-the-end-of-a-task-drops-a-temporary-that-was-never-stored.md).
+              guard := match(
+                get_deferred_drop_target_atom_name(&d),
+                .Some(target) => if(is_any_temp_variable_name(&target), sm_move_flag_of(&resolve_var_name_in_context(&target, context)), Option(String).None),
+                .None => Option(String).None
+              );
+              match(&guard, .Some(flag) => context.base.emitter.emit_string_line(`  if (!(${flag})) {`), .None => ());
               trace_drop_at("scope", body_expr, &d);
               dc := _call_generate_expr(&d, String.from("  "), context);
               if(dc.len() > usize(0), {
                 context.base.emitter.emit_string_line(`  ${dc};`);
                 local_var_drop_codes.push(dc);
               });
+              if(guard.is_some(), context.base.emitter.emit_line("  }"));
             }),
             .None => ()
           );

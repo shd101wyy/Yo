@@ -94,7 +94,10 @@ _TraitFieldResult :: struct(
   ty : TypeValue,
   assoc_some_ty : Option(TypeValue),
   assigned_value_opt : Option(EvalValue),
-  default_value_opt : Option(EvalValue)
+  default_value_opt : Option(EvalValue),
+  /// The member has a default. A function's is not evaluated yet, so
+  /// `default_value_opt` is `.None`.
+  has_default : bool
 );
 // ---------------------------------------------------------------------------
 // Local helper: extract fn call args
@@ -635,6 +638,124 @@ _note_trait_member_observer_facts :: (fn(trait_id : &String, label : &String, ty
     ci = (ci + usize(1));
   });
 });
+/// A member's default value, `(label : Type) ?= value`, and the member's type:
+/// the declared one, or the value's own where the member declares none.
+_MemberDefault :: struct(value : EvalValue, ty : TypeValue);
+/// Evaluate the default value `dv_expr` of the member `label` of `trait_ty`,
+/// against its type `declared`.
+_evaluate_member_default :: (
+  fn(
+    dv_expr : &AstExpr,
+    label : &String,
+    declared : &Option(TypeValue),
+    self_type : &TypeValue,
+    trait_ty : &TypeValue,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.self_type.is_some() == old(ctx.self_type.is_some()))
+  ) -> Result(_MemberDefault, AnyError)
+)({
+  old_expected_type := ctx.expected_type.clone();
+  match(
+    declared,
+    .Some(fet) => {
+      ctx.expected_type = .Some(ExpectedTypeCtx(Rc.clone(fet), Rc.clone(env)));
+    },
+    .None => {
+      ctx.expected_type = Option(ExpectedTypeCtx).None;
+    }
+  );
+  old_self_type := ctx.self_type.clone();
+  old_self_trait_type := ctx.self_trait_type.clone();
+  ctx.self_type = .Some(Rc.clone(self_type));
+  ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+  // A `?=` default implements the member it defaults: it owes the
+  // member's contract.
+  old_dv_inherited_contract := ctx.inherited_contract.clone();
+  ctx.inherited_contract = match(
+    trait_ty,
+    Rc(.TraitT(_, _, dv_tid, _, _, _)) => inherited_contract_for(dv_tid, label, declared, ast_expr_id(dv_expr)),
+    _ => Option(InheritedContract).None
+  );
+  evaluated_dv_gout := ArrayList(AstExpr).new();
+  evaluated_dv_gerr := evaluate_expression_guarded(dv_expr, env, ctx, &mut evaluated_dv_gout);
+  ctx.inherited_contract = old_dv_inherited_contract;
+  ctx.expected_type = old_expected_type.clone();
+  ctx.self_type = old_self_type;
+  ctx.self_trait_type = old_self_trait_type;
+  match(evaluated_dv_gerr, .Some(evaluated_dv_ge) => return(.Err(evaluated_dv_ge)), .None => ());
+  evaluated_dv := match(evaluated_dv_gout.get(usize(0)).cloned(), .Some(evaluated_dv_g) => evaluated_dv_g, .None => make_err_expr());
+  dv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dv));
+  dv_info := match(
+    dv_info_opt,
+    .Some(i) => Rc.clone(i),
+    .None => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(dv_expr),
+                `Failed to evaluate default value expression: ${ast_expr_to_string(dv_expr)}`
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  env_adopt(&env.*, &dv_info.env());
+  dv := match(
+    dv_info.value(),
+    .Some(v) => v,
+    .None => {
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(dv_expr),
+                `Expected compile-time known value for default value, got ${ast_expr_to_string(dv_expr)}`
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  match(
+    trait_ty,
+    Rc(.TraitT(_, _, dv_cl_tid, _, _, _)) => try(
+      reject_clauseless_member_function(dv_cl_tid, label, &dv, dv_expr, &String.from("In this trait,"), &ast_expr_token(dv_expr))
+    ),
+    _ => ()
+  );
+  // Validate type compatibility
+  dv_ty := Rc.clone(dv_info.ty());
+  (member_ty : TypeValue) = Rc.clone(dv_ty);
+  match(
+    declared,
+    .Some(fet) => {
+      if(!are_types_compatible(&dv_ty, fet), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(dv_expr),
+                  `Default value type mismatch:\nExpected type: ${type_to_string(fet)}\nGiven type: ${type_to_string(&dv_ty)}`
+                )
+              )
+            )
+          )
+        );
+      });
+      member_ty = Rc.clone(fet);
+    },
+    .None => ()
+  );
+  .Ok(_MemberDefault(value : dv, ty : member_ty))
+});
 // ---------------------------------------------------------------------------
 // _evaluate_trait_field
 // ---------------------------------------------------------------------------
@@ -1026,118 +1147,17 @@ _evaluate_trait_field :: (
     },
     .None => ()
   );
-  // Phase 6: evaluate default value if present
+  // Phase 6: evaluate the default value if present. A function default is left
+  // to `evaluate_trait_type`: its body may call a member declared after it.
   (default_val_opt : Option(EvalValue)) = Option(EvalValue).None;
   match(
-    default_value_expr_opt,
-    .Some(dv_expr) => {
-      field_expected_ty_opt := match(
-        field_ty_opt,
-        .Some(ft) => Option(TypeValue).Some(Rc.clone(ft)),
-        .None => expected_field_ty_opt
-      );
-      old_expected_type := ctx.expected_type.clone();
-      match(
-        &field_expected_ty_opt,
-        .Some(fet) => {
-          ctx.expected_type = .Some(ExpectedTypeCtx(Rc.clone(fet), Rc.clone(env_mut)));
-        },
-        .None => {
-          ctx.expected_type = Option(ExpectedTypeCtx).None;
-        }
-      );
-      old_self_type := ctx.self_type.clone();
-      old_self_trait_type := ctx.self_trait_type.clone();
-      ctx.self_type = .Some(Rc.clone(self_type));
-      ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      // A `?=` default implements the member it defaults: it owes the
-      // member's contract.
-      old_dv_inherited_contract := ctx.inherited_contract.clone();
-      ctx.inherited_contract = match(
-        trait_ty,
-        Rc(.TraitT(_, _, dv_tid, _, _, _)) => inherited_contract_for(dv_tid, &label_str, &field_expected_ty_opt, ast_expr_id(&dv_expr)),
-        _ => Option(InheritedContract).None
-      );
-      evaluated_dv_gout := ArrayList(AstExpr).new();
-      evaluated_dv_gerr := evaluate_expression_guarded(&dv_expr, env_mut, ctx, &mut evaluated_dv_gout);
-      ctx.inherited_contract = old_dv_inherited_contract;
-      ctx.expected_type = old_expected_type.clone();
-      ctx.self_type = old_self_type;
-      ctx.self_trait_type = old_self_trait_type;
-      match(evaluated_dv_gerr, .Some(evaluated_dv_ge) => return(.Err(evaluated_dv_ge)), .None => ());
-      evaluated_dv := match(evaluated_dv_gout.get(usize(0)).cloned(), .Some(evaluated_dv_g) => evaluated_dv_g, .None => make_err_expr());
-      dv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dv));
-      dv_info := match(
-        dv_info_opt,
-        .Some(i) => Rc.clone(i),
-        .None => {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_eval_failure(
-                    ast_expr_token(&dv_expr),
-                    `Failed to evaluate default value expression: ${ast_expr_to_string(&dv_expr)}`
-                  )
-                )
-              )
-            )
-          )
-        }
-      );
-      env_adopt(&env_mut.*, &dv_info.env());
-      dv := match(
-        dv_info.value(),
-        .Some(v) => v,
-        .None => {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&dv_expr),
-                    `Expected compile-time known value for default value, got ${ast_expr_to_string(&dv_expr)}`
-                  )
-                )
-              )
-            )
-          )
-        }
-      );
-      match(
-        trait_ty,
-        Rc(.TraitT(_, _, dv_cl_tid, _, _, _)) => try(
-          reject_clauseless_member_function(dv_cl_tid, &label_str, &dv, &dv_expr, &String.from("In this trait,"), &ast_expr_token(&dv_expr))
-        ),
-        _ => ()
-      );
-      // Validate type compatibility
-      dv_ty := Rc.clone(dv_info.ty());
-      match(
-        field_expected_ty_opt,
-        .Some(fet) => {
-          if(!are_types_compatible(&dv_ty, &fet), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&dv_expr),
-                      `Default value type mismatch:\nExpected type: ${type_to_string(&fet)}\nGiven type: ${type_to_string(&dv_ty)}`
-                    )
-                  )
-                )
-              )
-            );
-          });
-          field_ty_opt = .Some(Rc.clone(fet));
-        },
-        .None => {
-          field_ty_opt = .Some(dv_ty);
-        }
-      );
-      default_val_opt = .Some(dv);
-    },
+    &default_value_expr_opt,
+    .Some(dv_expr) => if(!is_for_evaluating_trait_ty || !match(&field_ty_opt, .Some(ft) => is_function_type(ft), .None => false), {
+      dv_declared := match(&field_ty_opt, .Some(ft) => Option(TypeValue).Some(Rc.clone(ft)), .None => expected_field_ty_opt);
+      member_default := try(_evaluate_member_default(dv_expr, &label_str, &dv_declared, self_type, trait_ty, env_mut, ctx));
+      default_val_opt = .Some(member_default.value.clone());
+      field_ty_opt = .Some(member_default.ty.clone());
+    }),
     .None => ()
   );
   // Unwrap field type
@@ -1220,7 +1240,8 @@ _evaluate_trait_field :: (
       field_ty,
       assoc_some_ty_opt,
       assigned_val_opt,
-      default_val_opt
+      default_val_opt,
+      default_value_expr_opt.is_some()
     )
   )
 });
@@ -1246,6 +1267,15 @@ _may_call_member_of_value :: (fn(e : &AstExpr, ensures(r || (ast_expr_token(e).*
     }
   )
 );
+/// `_may_call_member_of_value` of a default's body. In `(params) -> body` the
+/// parameters are names.
+_default_may_call_member_of_value :: (fn(default : &AstExpr) -> bool)(
+  match(
+    default,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(default, "->", .Some(usize(2))), _may_call_member_of_value(&parts(usize(1))), _may_call_member_of_value(default)),
+    Rc(.Atom(..)) => _may_call_member_of_value(default)
+  )
+);
 /// Check each function default of the finished trait `trait_ty` as the generic
 /// function it is: over a type parameter bounded by the trait. A member called
 /// on `self` is then the trait's or a supertrait's, declared after the default
@@ -1254,16 +1284,17 @@ _may_call_member_of_value :: (fn(e : &AstExpr, ensures(r || (ast_expr_token(e).*
 /// the type's own of the same name
 /// (issues/fixed/2026-12-23-a-trait-defaults-body-runs-the-types-own-member.md).
 ///
-/// The evaluation in the field loop cannot record it: the trait is incomplete
-/// there, and its `Self` is the variable its members' signatures are written
-/// over, which a call's inference cannot bind to a receiver of the same `Self`.
-/// The result is dropped, and so is what the check defers: an error that does
-/// not depend on `Self` and a member no bound provides (E0634) were reported in
-/// the field loop, and any other is raised where a type takes the default.
+/// The evaluation of the default (`_evaluate_member_default`) cannot record it:
+/// its `Self` is the variable the members' signatures are written over, which a
+/// call's inference cannot bind to a receiver of the same `Self`. The result is
+/// dropped, and so is what the check defers: an error that does not depend on
+/// `Self` and a member no bound provides (E0634) were reported there, and any
+/// other is raised where a type takes the default.
 ///
 /// A parameterized trait is built once for each of its arguments, and std's
-/// `Eq(Rhs)`, `Ord(Rhs)` and `Index(Idx)` have a default. Only the defaults that
-/// can have something to record are given here (`_may_call_member_of_value`).
+/// `Eq(Rhs)`, `Ord(Rhs)` and `Index(Idx)` have defaults that call no member on a
+/// value. Such a default has nothing to record and is not checked again
+/// (`_default_may_call_member_of_value`).
 _check_defaults_as_bounded :: (
   fn(
     defaults : &ArrayList(AstExpr),
@@ -1280,6 +1311,9 @@ _check_defaults_as_bounded :: (
   (i : usize) = usize(0);
   while(i < defaults.len(), i = (i + usize(1)), {
     default := match(defaults.get(i).cloned(), .Some(d) => d, .None => make_err_expr());
+    if(!_default_may_call_member_of_value(&default), {
+      continue;
+    });
     ty := match(default_types.get(i).cloned(), .Some(t) => t, .None => t_unit());
     bounded_self := t_some_t(String.from("Self"), self_level);
     to_bounded := subst_new();
@@ -1405,6 +1439,7 @@ evaluate_trait_type :: (
   });
   function_defaults := ArrayList(AstExpr).new();
   function_default_types := ArrayList(TypeValue).new();
+  function_default_labels := ArrayList(String).new();
   // Evaluate trait fields (skip the where clauses at the end)
   (field_index : usize) = usize(0);
   (i : usize) = usize(0);
@@ -1477,16 +1512,14 @@ evaluate_trait_type :: (
       field_result.default_value_opt.clone(),
       .Some(__dv) => {
         register_trait_default(trait_id.clone(), field_result.label.clone(), &__dv);
-        default_expr := _fn_call_args(&arg)(usize(1)).clone();
-        // `(params) -> body`: the parameters are names.
-        body := if(ast_expr_is_fn_call_of(&default_expr, "->", .Some(usize(2))), _fn_call_args(&default_expr)(usize(1)).clone(), default_expr.clone());
-        if(is_function_type(&field_result.ty) && _may_call_member_of_value(&body), {
-          function_defaults.push(default_expr);
-          function_default_types.push(Rc.clone(field_result.ty));
-        });
       },
       .None => ()
     );
+    if(field_result.has_default && is_function_type(&field_result.ty), {
+      function_defaults.push(_fn_call_args(&arg)(usize(1)).clone());
+      function_default_types.push(Rc.clone(field_result.ty));
+      function_default_labels.push(field_result.label.clone());
+    });
     // Check for duplicate labels
     dup_label := field_result.label.clone();
     is_duplicate := trait_body.*.with({ dup_label }(b) => b.field_labels.contains(&dup_label));
@@ -1601,6 +1634,15 @@ evaluate_trait_type :: (
     );
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;
+  });
+  // The trait has all its members now, so a default's body may call any of them
+  // (issues/fixed/2026-12-24-a-trait-default-cannot-call-a-member-declared-after-it.md).
+  (fd_i : usize) = usize(0);
+  while(fd_i < function_defaults.len(), fd_i = (fd_i + usize(1)), {
+    fd_label := function_default_labels(fd_i).clone();
+    fd_declared := Option(TypeValue).Some(Rc.clone(function_default_types(fd_i)));
+    fd_value := try(_evaluate_member_default(&function_defaults(fd_i), &fd_label, &fd_declared, &self_type, &trait_ty, &env_mut, ctx));
+    register_trait_default(trait_id.clone(), fd_label.clone(), &fd_value.value);
   });
   _check_defaults_as_bounded(&function_defaults, &function_default_types, &trait_ty, self_frame_level, &env_mut, ctx);
   // Validate comptime function types in trait fields. This MUST run after
