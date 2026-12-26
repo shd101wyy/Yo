@@ -174,6 +174,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
+{ note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -6753,7 +6754,15 @@ _impl_member_header_origin_check :: (fn(actual : &TypeValue, receiver_ty : &Type
       `name what the result borrows from in the header, through an associated type: \`impl(generic(p : Origin), W(p), Tr(Item : &(T, p), …))\`, with the member's result spelled \`&(T, p)\` too; or return an owned value. A member that lends its receiver's own storage needs a trait whose member writes the reference (\`-> &(T, self)\`)`
     )
   );
-  .Err(dyn(Box.new(with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH))))
+  .Err(
+    dyn(
+      Box.new({
+        signature_err := with_code(format_error_message_with_help(name_tok, &text, Option(String).Some(help)), E_ORIGIN_MISMATCH);
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
+    )
+  )
 });
 /// `ty`, an impl header's `Self`, holds an origin the header does not name:
 /// one it leaves elided (`Pair(Box(i32), &i32)`), or one a definition hides
@@ -6837,8 +6846,8 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
   hidden := nominal_has_hidden_origin(receiver_ty);
   .Err(
     dyn(
-      Box.new(
-        with_code(
+      Box.new({
+        signature_err := with_code(
           format_error_message_with_help(
             name_tok,
             `Type "${shown}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" returns \`${type_to_string(&fn_result_slot(&declared))}\`, and \`Self\` holds a reference whose origin the impl header ${if(hidden, String.from("does not name"), String.from("leaves elided"))}. A caller that knows only the trait takes the result to borrow nothing of the call, and this member could lend its parameter \`${label}\` through it.`,
@@ -6851,8 +6860,10 @@ _impl_self_result_origin_wall :: (fn(actual : &TypeValue, receiver_ty : &TypeVal
             )
           ),
           E_ORIGIN_MISMATCH
-        )
-      )
+        );
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
     )
   )
 });
@@ -7384,16 +7395,18 @@ _trait_with_rigid_arguments :: (
   // Nothing to compare the members with: refused, never accepted unread.
   .Err(
     dyn(
-      Box.new(
-        with_code(
+      Box.new({
+        signature_err := with_code(
           format_error_message_with_help(
             ast_expr_token(trait_expr),
             `The elided origin in an argument of \`${type_to_string(trait_ty)}\` cannot be read at this impl, so its members cannot be checked against the trait.`,
             Option(String).Some(String.from("write the trait's arguments at the impl instead of through an alias"))
           ),
           E_ORIGIN_MISMATCH
-        )
-      )
+        );
+        note_signature_rejection(&signature_err);
+        signature_err
+      })
     )
   )
 });
@@ -7441,16 +7454,18 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
       return(
         .Err(
           dyn(
-            Box.new(
-              with_code(
+            Box.new({
+              signature_err := with_code(
                 format_error_message_with_help(
                   name_tok,
                   `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out.`,
                   Option(String).Some(`spell the member's result origin within the trait's, e.g. \`-> &(T, self)\` when the trait's is \`self\``)
                 ),
                 E_ORIGIN_MISMATCH
-              )
-            )
+              );
+              note_signature_rejection(&signature_err);
+              signature_err
+            })
           )
         )
       );
@@ -7466,16 +7481,18 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
       return(
         .Err(
           dyn(
-            Box.new(
-              with_code(
+            Box.new({
+              signature_err := with_code(
                 format_error_message_with_help(
                   name_tok,
                   `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope.`,
                   Option(String).Some(`declare the member's parameters as the trait does (each elided \`&\` its own origin), or relate them in the trait's signature`)
                 ),
                 E_ORIGIN_MISMATCH
-              )
-            )
+              );
+              note_signature_rejection(&signature_err);
+              signature_err
+            })
           )
         )
       );
