@@ -59,7 +59,7 @@ import("std/fmt");
 { is_some_type, is_trait_type, is_function_type, is_type_kind } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ subst_new, subst_add, subst_limit_to, substitute } :: import("../../types/substitution.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { find_some_type_missing_comptime_constraint } :: import("../trait-checking.yo");
 { type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
@@ -1300,6 +1300,7 @@ _check_defaults_as_bounded :: (
     defaults : &ArrayList(AstExpr),
     default_types : &ArrayList(TypeValue),
     trait_ty : &TypeValue,
+    self_type : &TypeValue,
     self_level : usize,
     env : &Environment,
     ctx : &mut EvalContext,
@@ -1318,6 +1319,8 @@ _check_defaults_as_bounded :: (
     bounded_self := t_some_t(String.from("Self"), self_level);
     to_bounded := subst_new();
     subst_add(&mut to_bounded, &String.from("Self"), self_level, &bounded_self);
+    // Not the `Self` of a trait that bounds an argument of `trait_ty`.
+    match(self_type, Rc(.SomeT({ id : self_id })) => subst_limit_to(&mut to_bounded, &self_id.*), _ => ());
     env.push_frame(false);
     add_where_clause_constraint_to_env(env, &bounded_self, trait_ty, false);
     old_expected_type := ctx.expected_type.clone();
@@ -1644,7 +1647,7 @@ evaluate_trait_type :: (
     fd_value := try(_evaluate_member_default(&function_defaults(fd_i), &fd_label, &fd_declared, &self_type, &trait_ty, &env_mut, ctx));
     register_trait_default(trait_id.clone(), fd_label.clone(), &fd_value.value);
   });
-  _check_defaults_as_bounded(&function_defaults, &function_default_types, &trait_ty, self_frame_level, &env_mut, ctx);
+  _check_defaults_as_bounded(&function_defaults, &function_default_types, &trait_ty, &self_type, self_frame_level, &env_mut, ctx);
   // Validate comptime function types in trait fields. This MUST run after
   // the pending where-clause retry above: `Self.Output <: Comptime` lands
   // on the assoc SomeT only then (and only reaches the field types at all
