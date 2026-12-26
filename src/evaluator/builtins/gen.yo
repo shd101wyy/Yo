@@ -4594,25 +4594,24 @@ _STEP_YIELDED :: "yielded";
 _STEP_RETURNED :: "returned";
 /// The type a check binds a yielded value or (`returned`) the result at. A
 /// literal's own result type spells it under `label` (`Item`, `Yield`,
-/// `Return`); an arrow function spells no result type, so it is the one its
-/// slot, the member's type, spells (`__yo_step_type`). `.None` when nothing
-/// spells it: the value is bound at its own type.
-_step_type_expr :: (fn(result_type : &Option(AstExpr), label : &str, returned : bool, result_ty : &TypeValue, env : &Environment, at : &Token, ensures(match(&r, .Some(t) => (result_type.is_some() || ast_expr_is_fn_call_of(t, BF_YO_STEP_TYPE, Option(usize).Some(usize(1)))), .None => true))) -> (r : Option(AstExpr)))(
-  match(
-    result_type,
-    .Some(rt) => _assoc_type_expr(rt, &String.from(label)),
-    .None => {
-      slot := Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env)));
-      spelled := match(_coro_slot(&slot), .Some(s) => if(returned, s.ret.is_some(), s.item.is_some()), .None => _slot_item(&slot).is_some());
-      if(!spelled, {
-        return(Option(AstExpr).None);
-      });
-      args := ArrayList(AstExpr).new();
-      args.push(contract_synth_atom(&String.from(if(returned, _STEP_RETURNED, _STEP_YIELDED)), at));
-      Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_STEP_TYPE), at), Rc.new(args), false, Rc.clone(at.*))))
-    }
-  )
-);
+/// `Return`); an arrow function spells no result type and an alias
+/// (`Impl(Steps)`) does not show it, so there it is the one the slot spells
+/// (`__yo_step_type`). `.None` when nothing spells it: the value is bound at
+/// its own type.
+_step_type_expr :: (fn(result_type : &Option(AstExpr), label : &str, returned : bool, result_ty : &TypeValue, env : &Environment, at : &Token, ensures(match(&r, .Some(t) => (result_type.is_some() || ast_expr_is_fn_call_of(t, BF_YO_STEP_TYPE, Option(usize).Some(usize(1)))), .None => true))) -> (r : Option(AstExpr)))({
+  written := match(result_type, .Some(rt) => _assoc_type_expr(rt, &String.from(label)), .None => Option(AstExpr).None);
+  if(written.is_some(), {
+    return(written);
+  });
+  slot := Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(result_ty.*), env : snapshot_env(env)));
+  spelled := match(_coro_slot(&slot), .Some(s) => if(returned, s.ret.is_some(), s.item.is_some()), .None => _slot_item(&slot).is_some());
+  if(!spelled, {
+    return(Option(AstExpr).None);
+  });
+  args := ArrayList(AstExpr).new();
+  args.push(contract_synth_atom(&String.from(if(returned, _STEP_RETURNED, _STEP_YIELDED)), at));
+  Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BF_YO_STEP_TYPE), at), Rc.new(args), false, Rc.clone(at.*))))
+});
 /// What a per-step clause states a fact about, for its messages: `item` for
 /// `yields` on an iterator, `value` for `yields` on a coroutine, `argument`
 /// for `accepts`, `result` for `completes`.
