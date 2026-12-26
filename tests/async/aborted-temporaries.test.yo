@@ -266,6 +266,10 @@ _awaited_task :: (fn(live : Live, io : Io) -> Impl(Future(i32)))(
     a := _see(&io.await(_made(i32(1), live.clone(), io)), io.await(_soon(i32(1), io)));
     b := _take(io.await(_made(i32(10), live.clone(), io)), io.await(_soon(i32(1), io)));
     joined := io.spawn(_made(i32(100), live.clone(), io));
+    // A task may join only a task that has finished: a join blocks.
+    io.await(yield_now(io));
+    io.await(yield_now(io));
+    io.await(yield_now(io));
     c := _take_joined(joined.await(), io.await(_soon(i32(1), io)));
     io.await(yield_now(io));
     a + b + c
@@ -298,6 +302,9 @@ test("an awaited or joined result that is only lent is dropped where its block e
       assert(_count(&live) == i32(0), "the awaited value is gone");
       {
         joined := io.spawn(_made(i32(10), live.clone(), io));
+        io.await(yield_now(io));
+        io.await(yield_now(io));
+        io.await(yield_now(io));
         assert(joined.await().is_some(), "joined in a task");
       };
       assert(_count(&live) == i32(0), "the joined value is gone");
