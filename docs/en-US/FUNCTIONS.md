@@ -333,6 +333,37 @@ y := mk(generic(bool)); // T = bool, explicitly
 z := mk(); // E0613: cannot infer T
 ```
 
+Written type arguments stand for the parameters in order, in a method call as in a function call, and
+`_` leaves one to be inferred. A written argument is never dropped: one that disagrees with what the
+receiver or an argument fixes is E0601, and one more than the function has parameters is E0603:
+
+```yo
+{ assert } :: import("std/assert");
+Slot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  Slot(T),
+  sizes : (fn(generic(A : Type, B : Type), self : &Slot(A), b : B) -> usize)({
+    self;
+    b;
+    (size_of(A) * usize(100)) + size_of(B)
+  })
+);
+main :: (fn() -> unit)({
+  s := Slot(i64)(v : i64(1));
+  assert(s.sizes(true) == usize(801), "both inferred");
+  assert(s.sizes(generic(_, bool), true) == usize(801), "B written");
+  assert(s.sizes(generic(i64, bool), true) == usize(801), "both written");
+  // s.sizes(generic(bool), true) is E0601: the receiver makes A i64
+});
+export(main);
+```
+
+A `generic(...)` parameter does not take the name of a type parameter in scope (E0412): the one of the
+`impl` around a member (`T` above), of the trait or type constructor around it, or of an outer generic
+function. A type or a value defined at module level is not a type parameter, and a parameter may take its
+name.
+
 A `comptime(x) : T` parameter is specialized on its VALUE, so its argument must be known at
 compile time — a literal, a `::` constant or the result of a comptime function. A runtime value is
 an error:

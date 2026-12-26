@@ -96,6 +96,10 @@ _BLOCKS :: "same :: (fn(x : i32) -> i32)({\n  x\n});\ninner :: (fn(b : Box(i32),
 /// scrutinee, a tuple), and a returned reference is the evaluator's
 /// `addr_of`, a builtin: those places are in the families' goldens.
 _PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nfield :: (fn(p : Pair) -> i32)({\n  p.b\n});\nthrough :: (fn(p : &Pair) -> i32)({\n  p.b\n});\npointee :: (fn(r : &i32) -> i32)({\n  r.*\n});\ntwice :: (fn(r : &(&i32)) -> i32)({\n  r.*.*\n});\nowned :: (fn(b : Box(Pair)) -> i32)({\n  b.*.a\n});\nheld :: (fn(t : Tuple(&i32, &Pair)) -> i32)({\n  t.1.b\n});\nsecond :: (fn(t : Tuple(i32, bool)) -> bool)({\n  t.1\n});\ncount :: (fn() -> i32)({\n  g_count\n});\n";
+/// A field a struct names `*`, the payload of a bare cell primitive, read
+/// and written (`deref-own`, as through the handle over it), and a field of
+/// an enum's one variant.
+_CELLS :: "pragma(Pragma.AllowUnsafe);\nStar :: struct((*) : i32);\nread :: (fn(s : &Star) -> i32)({\n  s.*.*\n});\nwrite :: (fn(s : &mut Star) -> unit)({\n  s.*.* = i32(3);\n});\ncell :: (fn() -> i32)({\n  c := unsafe(__yo_cell(i32))(i32(5), .None);\n  c.* = i32(6);\n  c.*\n});\ninside :: (fn(c : &unsafe(__yo_cell(Star))) -> i32)({\n  c.*.*.*\n});\nOnly :: enum(One(n : i32, m : i32));\nsole :: (fn(e : &Only) -> i32)({\n  e.m\n});\n";
 /// A raw pointer where a reference is wanted: the evaluator takes a `*(T)`
 /// as the value of a `-> &T` body (`ArrayList.index` answers
 /// `_ptr.add(idx)`) and records no step, so the delivery writes
@@ -103,7 +107,7 @@ _PLACES :: "Pair :: struct(a : i32, b : i32);\n(mut(g_count) : i32) = i32(0);\nf
 /// reference: their dumps hold the result's origin rows. A pointer that is
 /// a bare identifier (`p` for a `p : *(T)`) reaches the builder inside the
 /// evaluator's `addr_of`, a builtin, as a returned reference does.
-_POINTERS :: "pragma(Pragma.AllowUnsafe);\nCell :: struct(at : *(i32), n : i32);\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
+_POINTERS :: "Cell :: struct(at : *(i32), n : i32);\nheld :: (fn(c : &Cell) -> &i32)({\n  c.at\n});\nkept :: (fn(c : &mut Cell) -> &mut i32)({\n  c.at\n});\n";
 /// The origin table of a signature: each elided reference of a parameter
 /// has its own origin, a declared origin parameter is itself at every
 /// position that names it, a reference inside a parameter's type has its
@@ -130,6 +134,18 @@ _PIECES :: "pieces :: (fn(x : i32, y : i32) -> usize)({\n  s := `${x.to_string()
 /// whose type is the substituted one. A placeholder `'A.0` there would
 /// make `b := a` a flow of `'A.0` into `static`.
 _STATICS :: "keep :: (fn(generic(A : Type), a : A, o : &mut Option(A)) -> unit)({\n  b := a;\n  o.* = .Some(b);\n});\nwhole :: (fn() -> unit)({\n  mut(o) := Option(&(str, static)).None;\n  keep(\"a\", &mut o);\n});\n";
+/// Two instances of one method whose receivers differ by an origin alone:
+/// the evaluator makes the impl once, so both read `T := &(str, static)`
+/// in the root's scope, and types `self` for each. The receiver of the
+/// second is `&W(&str)`, and its position inside `T` is `'T.0`, not
+/// `'static` (tests/origins/unsound/static-instance-method.yo).
+_SHARED :: "W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T, n : i32));\nimpl(generic(T : Type), W(T), get : (fn(self : &Self) -> Tuple(T, i32))((self.x, self.n)));\nwhole :: (fn(v : &str) -> i32)({\n  (g : &(str, static)) = \"abc\";\n  a := W(&(str, static))(x : g, n : i32(1));\n  b := W(&str)(x : v, n : i32(2));\n  (a.get().1 + b.get().1)\n});\n";
+/// One instance, one origin for a position of `T`: `dst`'s own type says
+/// `T` is `&(X, static)`, and the evaluator typed `v` with an elided
+/// origin, because the argument is a parameter of the caller. Both are
+/// `'static`, in either order of the parameters
+/// (tests/origins/unsound/static-generic-fn-store-pos.yo).
+_STORED :: "X :: struct(n : i32);\nkeep :: (fn(generic(T : Type), dst : &mut Option(T), v : T) -> unit)({\n  dst.* = .Some(v);\n});\nkeep_first :: (fn(generic(T : Type), v : T, dst : &mut Option(T)) -> unit)({\n  dst.* = .Some(v);\n});\nfill :: (fn(slot : &mut Option(&(X, static)), g : &(X, static)) -> unit)({\n  keep(slot, g);\n  keep_first(g, slot);\n});\n";
 /// A `::` constant has one object, of static storage: where a place is
 /// asked of it (the scrutinee of `match(&C, …)`) the place is `t.*` with
 /// `t = use(static C)`, not a copy of `C` in a temporary of the frame,
@@ -175,6 +191,13 @@ test("yir build, spine: `e.f`, `e.*` through a reference, a `Box` and a referenc
   assert(run.bodies == usize(9), "a body of the program was not lowered");
   assert(_matches_golden("places", &run, io), "the dumps differ from tests/yir/dump/spine/places.yir");
 });
+test("yir build, spine: a field named `*`, the payload of a bare cell and a field of an enum's one variant are places", {
+  run := _lower("cells", _CELLS, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  assert(run.bodies == usize(5), "a body of the program was not lowered");
+  assert(_matches_golden("cells", &run, io), "the dumps differ from tests/yir/dump/spine/cells.yir");
+});
 test("yir build, spine: the origins of a signature's parameters are named", {
   run := _lower("origins", _ORIGINS, YirMode.All, io);
   assert(run.ok, "the program has a diagnostic");
@@ -194,6 +217,10 @@ test("yir build, spine: a C object a `c_include` declared is a `global` local, a
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(2), "the bodies are not `limit` and `span`");
+  // Each body says which C object its `global` local is, and where C
+  // declares it.
+  assert(run.dumps.contains("  extern _1  c header SIZE_MAX in "), "`limit` does not name `SIZE_MAX` as a header's");
+  assert(run.dumps.contains("  extern _1  c header PTRDIFF_MAX in "), "`span` does not name `PTRDIFF_MAX` as a header's");
   assert(_matches_golden("externs", &run, io), "the dumps differ from tests/yir/dump/spine/externs.yir");
 });
 test("yir build, spine: an impl's origin binder is a declared origin of a member's body", {
@@ -234,6 +261,30 @@ test("yir build, spine: what an instance binds a type variable to is `static` in
   });
   assert(!run.dumps.contains("'A.0"), "a position of `A` is a placeholder where the instance says `static`");
   assert(run.dumps.contains("      position 1 = 'static"), "the position of `o`'s `Option(A)` is not `'static`");
+});
+test("yir build, spine: an instance whose receiver is not `static` where another's is keeps the variable's origin", {
+  run := _lower("shared", _SHARED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `whole` and the two instances of `get`; the trial of `get` is skipped.
+  if((run.bodies != usize(3)) || !run.dumps.contains("      position 1 = 'static") || !run.dumps.contains("      position 1 = 'T.0"), {
+    println(&run.dumps);
+  });
+  assert(run.bodies == usize(3), "the bodies are not `whole` and the two instances of `get`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the receiver `&W(&(str, static))` is not `'static` inside `T`");
+  assert(run.dumps.contains("      position 1 = 'T.0"), "the receiver `&W(&str)` has no origin of `T` inside it");
+});
+test("yir build, spine: a type variable's position is `static` in every parameter of an instance when it is in one", {
+  run := _lower("stored", _STORED, YirMode.All, io);
+  assert(run.ok, "the program has a diagnostic");
+  assert(_no_fault(&run), "a body was refused");
+  // `fill` and the instances of `keep` and `keep_first`; the trials are skipped.
+  if((run.bodies != usize(3)) || run.dumps.contains("'T.0") || !run.dumps.contains("      position 1 = 'static"), {
+    println(&run.dumps);
+  });
+  assert(run.bodies == usize(3), "the bodies are not `fill` and the two instances");
+  assert(!run.dumps.contains("'T.0"), "a parameter keeps the variable's origin where another's own type is `static`");
+  assert(run.dumps.contains("      position 1 = 'static"), "the position of `dst`'s `Option(T)` is not `'static`");
 });
 test("yir build, spine: the place of a `::` constant is its static object", {
   run := _lower("lends", _LENDS, YirMode.All, io);

@@ -9,7 +9,6 @@
 //!
 //! A refusal is a panic, so each one runs in a child: this binary again with
 //! `YO_LLVM_MISUSE` set (the runner's `YO_TEST_INDEX` is inherited).
-pragma(Pragma.AllowUnsafe);
 // wasm has no processes to spawn.
 pragma(Pragma.SkipWasm);
 { String } :: import("std/string");
@@ -239,6 +238,7 @@ _misuses :: (fn() -> ArrayList(_Misuse))(
       _Misuse(name : `function-and-data`, message : `extern_data in @f: @f is a function already`),
       _Misuse(name : `two-bodies`, message : `begin_fn in the module: @f has a body already`),
       _Misuse(name : `two-functions-at-once`, message : `begin_fn in @f: the function before is not ended`),
+      _Misuse(name : `abandon-nothing`, message : `abandon_fn in the module: no function was begun`),
       _Misuse(name : `variadic-body`, message : `begin_fn in the module: @v is variadic; its body stays C`),
       _Misuse(name : `sret-of-a-result`, message : `signature in @f: sret is the first parameter, a ptr, of a function that returns void`),
       _Misuse(name : `unfinished-text`, message : `LLVM text: the function @f is not ended`),
@@ -367,6 +367,10 @@ _misuse :: (fn(name : &str) -> unit)({
     (name == "two-functions-at-once") => {
       g := _declare(&mut w, "g", I32);
       w.begin_fn(g);
+    },
+    (name == "abandon-nothing") => {
+      w.abandon_fn();
+      w.abandon_fn();
     },
     (name == "variadic-body") => {
       w.emit_ret(a);

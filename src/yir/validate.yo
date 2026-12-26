@@ -22,11 +22,12 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList } :: import("../types/definitions.yo");
-{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
+{ is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type } :: import("../types/guards.yo");
+{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, type_mentions_some_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
+  DataId,
   Body,
   FnRef,
   Phase,
@@ -44,7 +45,6 @@
   PrimOp,
   CastKind,
   CheckKind,
-  SuspendKind,
   Reason,
   RegionKind,
   LocalRole,
@@ -55,10 +55,15 @@
   Access,
   stmt_accesses,
   body_is_closed,
-  body_is_complete
+  body_is_complete,
+  Linkage,
+  linkage_is_extern,
+  AsmDirection,
+  AsmBlock,
+  asm_of
 }
 :: import("./body.yo");
-{ step_base, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
+{ step_base, part_type, place_type, operand_type, rvalue_type, callee_sig, sig_params, sig_result, sig_is_callable, sig_is_variadic, prim_arity, has_drop_glue } :: import("./place-type.yo");
 { Bits, Graph, build_graph } :: import("./graph.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
@@ -136,6 +141,462 @@ _operand_in_range :: (fn(body : &Body, operand : Operand, ensures(ok || (body.pl
 _list_in_range :: (fn(first : u32, count : u32, len : usize, ensures(!ok || (usize(first) <= len))) -> (ok : bool))(
   (usize(first) + usize(count)) <= len
 );
+/// What of `linkage` does not fit the body's header table, as a sentence;
+/// `.None` when it fits. A name that headers declare has one at least.
+_v1_linkage :: (fn(body : &Body, linkage : &Linkage, ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String)))(
+  match(
+    linkage,
+    .Yo => .None,
+    .CSymbol(symbol) => if(symbol.is_empty(), .Some(String.from("a C symbol with no name")), .None),
+    .CHeader(spelling, headers) => cond(
+      spelling.is_empty() => .Some(String.from("a header's name with no spelling")),
+      (headers.count == u32(0)) => .Some(`\`${spelling}\` is declared by no header`),
+      !_list_in_range(headers.first, headers.count, body.headers.len()) => .Some(`the headers of \`${spelling}\` are outside the header table`),
+      true => .None
+    ),
+    .Runtime(symbol) => if(symbol.is_empty(), .Some(String.from("a symbol of the run time with no name")), .None)
+  )
+);
+/// What of the `asm` row `block` does not fit the statement it describes,
+/// whose operand list has `ins` values and whose place list has `outs`
+/// places and which returns or not as `noreturn` says: as a sentence, and
+/// `.None` when the row fits. Each value and each place of the statement is
+/// one operand's, an operand has the values and places its direction has,
+/// and a placeholder names an operand of the block.
+_asm_misfit :: (
+  fn(body : &Body, block : &AsmBlock, first_in : u32, ins : u32, outs : u32, noreturn : bool, ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String))
+)({
+  (mut(given) : u32) = u32(0);
+  (mut(written) : u32) = u32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < block.operands.len(), i = (i + usize(1)), {
+    operand := block.operands.index(i);
+    reads := match(operand.direction, .In => true, .Out => false, .LateOut => false, .InOut => true, .InLateOut => true, .Const => true, .Sym => true);
+    writes := match(operand.direction, .In => false, .Out => true, .LateOut => true, .InOut => true, .InLateOut => true, .Const => false, .Sym => false);
+    in_text := match(operand.direction, .In => false, .Out => false, .LateOut => false, .InOut => false, .InLateOut => false, .Const => true, .Sym => true);
+    if(operand.input.is_some() != reads, {
+      return(.Some(`operand ${i} ${if(reads, "is given no value", "is given a value it does not read")}`));
+    });
+    if(operand.output.is_some() != writes, {
+      return(.Some(`operand ${i} ${if(writes, "writes no place", "writes a place and is no output")}`));
+    });
+    nowhere := match(&operand.place, .Nowhere => true, .Class(name) => name.is_empty(), .Register(name) => name.is_empty(), .Raw(constraint) => constraint.is_empty());
+    lives := match(&operand.place, .Nowhere => false, .Class(_) => true, .Register(_) => true, .Raw(_) => true);
+    if(in_text == lives, {
+      return(.Some(`operand ${i} ${if(in_text, "is written into the template and names a register", "is held in no register")}`));
+    });
+    if(!in_text && nowhere, {
+      return(.Some(`operand ${i} names an empty register or class`));
+    });
+    match(
+      operand.input,
+      .Some(at) => {
+        if(at != given, {
+          return(.Some(`operand ${i} is given value ${at} of the statement, and the next one is ${given}`));
+        });
+        given = (given + u32(1));
+        if(at < ins, {
+          shape := body.operands.index(usize(first_in + at)).*;
+          is_const := match(shape, .Copy(_) => false, .Move(_) => false, .Const(_) => true, .Func(_) => false, .Static(_) => false);
+          is_func := match(shape, .Copy(_) => false, .Move(_) => false, .Const(_) => false, .Func(_) => true, .Static(_) => false);
+          if((operand.direction == AsmDirection.Const) && !is_const, {
+            return(.Some(`operand ${i} is a constant written into the template and its value is none`));
+          });
+          if((operand.direction == AsmDirection.Sym) && !is_func, {
+            return(.Some(`operand ${i} is a symbol written into the template and its value is no function`));
+          });
+        });
+      },
+      .None => ()
+    );
+    match(
+      operand.output,
+      .Some(at) => {
+        if(at != written, {
+          return(.Some(`operand ${i} writes place ${at} of the statement, and the next one is ${written}`));
+        });
+        written = (written + u32(1));
+      },
+      .None => ()
+    );
+    match(
+      &operand.name,
+      .Some(name) => {
+        if(name.is_empty(), {
+          return(.Some(`operand ${i} has an empty name`));
+        });
+        (mut(k) : usize) = usize(0);
+        while(k < i, k = (k + usize(1)), {
+          if(match(&block.operands(k).name, .Some(other) => (other.* == name.*), .None => false), {
+            return(.Some(`operands ${k} and ${i} are both named ${name}`));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  if(given != ins, {
+    return(.Some(`its operands are given ${given} values and the statement reads ${ins}`));
+  });
+  if(written != outs, {
+    return(.Some(`its operands write ${written} places and the statement writes ${outs}`));
+  });
+  i = usize(0);
+  while(i < block.pieces.len(), i = (i + usize(1)), {
+    match(
+      &block.pieces(i),
+      .Text(text) => if(text.is_empty(), {
+        return(.Some(`piece ${i} of the template is an empty text`));
+      }),
+      .Operand(index, _) => if(usize(index.*) >= block.operands.len(), {
+        return(.Some(`piece ${i} of the template is operand ${index.*}, which the block does not have`));
+      })
+    );
+  });
+  i = usize(0);
+  while(i < block.clobbers.len(), i = (i + usize(1)), {
+    if(match(&block.clobbers(i), .Name(name) => name.is_empty(), .Abi(name) => name.is_empty()), {
+      return(.Some(`clobber ${i} has no name`));
+    });
+  });
+  if(block.options.noreturn != noreturn, {
+    return(.Some(String.from("its `noreturn` option is not the statement's")));
+  });
+  .None
+});
+/// Whether a constant of type `ty` is one no reader can write from its text:
+/// a struct, a tuple with elements, an array, an enum, a `str`, a reference
+/// to one, or a compile-time string. The lowering asks it too, for what it
+/// fills.
+const_needs_data :: (fn(ty : &TypeValue, ensures(!needs || !is_unit_type(ty))) -> (needs : bool))({
+  base := step_base(ty);
+  cond(
+    (is_unit_type(&base) || is_bool_type(&base)) => false,
+    is_tuple_type(&base) => match(&base, Rc(.Tuple({ field_types : fields })) => (fields.len() > usize(0)), _ => false),
+    (is_struct_type(&base) || is_enum_type(&base) || is_array_type(&base) || is_str_type(&base) || is_comptime_string_type(&base)) => true,
+    true => match(&base, Rc(.Reference(pointee, _, _)) => is_str_type(&step_base(pointee)), _ => false)
+  )
+});
+/// V1 for what the constants are: a constant's data is a row, a scalar has
+/// none, and where the body says that its constants are valued
+/// (`Body.consts_valued`) each one that needs data has it. The template of an
+/// asm statement has none: its row has it in pieces (`AsmBlock`).
+_v1_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < body.consts.len(), c = (c + usize(1)), {
+    constant := body.consts.index(c);
+    is_value := match(&constant.kind, .Value => true, .Made => false, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false);
+    match(
+      &constant.value,
+      .Some(v) => cond(
+        (usize(v.*) >= body.data.len()) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a known value the body does not have`),
+        _is_scalar(&constant.ty) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a scalar, whose text is its value, and has data`),
+        true => ()
+      ),
+      .None => if(body.consts_valued && is_value && const_needs_data(&constant.ty) && asm_of(body, u32(c)).is_none(), {
+        _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) of type ${type_to_string_for_message(&constant.ty)} has no data`);
+      })
+    );
+  });
+});
+/// V4 for what the constants are: a constant's data has its type. Rule V1
+/// holds.
+_v4_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(c) : usize) = usize(0);
+  while(c < body.consts.len(), c = (c + usize(1)), {
+    constant := body.consts.index(c);
+    match(
+      &constant.value,
+      .Some(v) => {
+        row := body.data.index(usize(v.*));
+        if(!_same_type(&constant.ty, &row.ty), {
+          _report(out, Rule.V4, .None, .None, `constant ${c} (${constant.text}) has type ${type_to_string_for_message(&constant.ty)} and its data has type ${type_to_string_for_message(&row.ty)}`);
+        });
+      },
+      .None => ()
+    );
+  });
+});
+/// V1 for `Body.data`: the parts of a known value are in the table and are
+/// earlier rows, a function and a static it names are the body's, what a static
+/// holds is a row, and a static object has one row.
+_v1_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    row := body.data.index(d);
+    match(
+      &row.kind,
+      .Parts(_, parts) => if(!_list_in_range(parts.first, parts.count, body.data_items.len()), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} has parts outside the table`);
+      }, {
+        (mut(k) : usize) = usize(0);
+        while(k < usize(parts.count), k = (k + usize(1)), {
+          if(usize(body.data_items(usize(parts.first) + k)) >= d, {
+            _report(out, Rule.V1, .None, .None, `part ${k} of known value d${d} is no earlier value`);
+          });
+        });
+      }),
+      .Func(f) => if(usize(f.*) >= body.fns.len(), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} is a function the body does not have`);
+      }),
+      .Address(s, _) => if(usize(s.*) >= body.statics.len(), {
+        _report(out, Rule.V1, .None, .None, `known value d${d} is the address of a static the body does not have`);
+      }),
+      .Scalar(_) => (),
+      .Bytes(_) => (),
+      .Zeroed => ()
+    );
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < body.statics.len(), s = (s + usize(1)), {
+    object := body.statics.index(s);
+    (mut(e) : usize) = usize(0);
+    while(e < s, e = (e + usize(1)), {
+      if(body.statics.index(e).id == object.id, {
+        _report(out, Rule.V1, .None, .None, `static ${s} (${object.id}) is the object of static ${e} again`);
+      });
+    });
+    match(
+      &object.value,
+      .Some(v) => if(usize(v.*) >= body.data.len(), {
+        _report(out, Rule.V1, .None, .None, `static ${s} (${object.id}) holds a known value the body does not have`);
+      }),
+      .None => ()
+    );
+  });
+});
+/// V4 for `Body.data`: a known value fits its type, a `Parts` as the
+/// aggregate of its kind does (`_v4_aggregate`), and what a static holds has
+/// the type the static's operand points at. Rule V1 holds.
+_v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(d) : usize) = usize(0);
+  while(d < body.data.len(), d = (d + usize(1)), {
+    row := body.data.index(d);
+    (why : Option(String)) = match(
+      &row.kind,
+      .Scalar(_) => cond(_is_scalar(&row.ty) => .None, true => .Some(String.from("a scalar is an integer, a float, a boolean or a raw pointer"))),
+      .Bytes(_) => cond(match(&step_base(&row.ty), Rc(.Str) => true, _ => false) => .None, true => .Some(String.from("bytes are a `str`"))),
+      .Parts(kind, parts) => {
+        mut(types) := ArrayList(TypeValue).new();
+        (mut(k) : usize) = usize(0);
+        while(k < usize(parts.count), k = (k + usize(1)), {
+          part := body.data.index(usize(body.data_items(usize(parts.first) + k)));
+          types.push(Rc.clone(&part.ty));
+        });
+        _v4_aggregate(kind.*, &row.ty, &types)
+      },
+      .Func(_) => cond(match(&step_base(&row.ty), Rc(.Func({ result : _ })) => true, _ => false) => .None, true => .Some(String.from("the address of a function has a function type"))),
+      .Address(s, path) => _v4_address(&body.statics.index(usize(s.*)).ty, path, &row.ty),
+      .Zeroed => .None
+    );
+    match(why, .Some(w) => _report(out, Rule.V4, .None, .None, `known value d${d} of type ${type_to_string_for_message(&row.ty)}: ${w}`), .None => ());
+  });
+  (mut(s) : usize) = usize(0);
+  while(s < body.statics.len(), s = (s + usize(1)), {
+    object := body.statics.index(s);
+    match(
+      &object.value,
+      .Some(v) => {
+        holds := body.data.index(usize(v.*));
+        held := &holds.ty;
+        fits := match(&step_base(&object.ty), Rc(.Reference(pointee, _, _)) => _same_type(pointee, held), Rc(.Pointer(pointee)) => _same_type(pointee, held), _ => false);
+        if(!fits, {
+          _report(
+            out,
+            Rule.V4,
+            .None,
+            .None,
+            `static ${s} (${object.id}) has type ${type_to_string_for_message(&object.ty)} and holds a value of type ${type_to_string_for_message(held)}`
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+});
+/// Why a row of type `ty` is not the address of the part of an object that
+/// `path` leads to, `object` the type of the object's own address. A slice may
+/// be the whole of an array.
+_v4_address :: (fn(object : &TypeValue, path : &ArrayList(u32), ty : &TypeValue, ensures(match(&why, .Some(w) => !w.is_empty(), .None => (_is_ref(ty) || _is_ptr(ty))))) -> (why : Option(String)))({
+  to := match(_pointee_of(ty), .Some(t) => t, .None => return(.Some(String.from("the address of a static is a reference or a raw pointer"))));
+  mut(part) := match(_pointee_of(object), .Some(t) => t, .None => return(.None));
+  (mut(i) : usize) = usize(0);
+  while(i < path.len(), i = (i + usize(1)), {
+    part = match(part_type(&part, path(i)), .Some(t) => t, .None => return(.Some(`step ${i} of its path, ${path(i)}, is no part of ${type_to_string_for_message(&part)}`)));
+  });
+  is_whole := match(&step_base(&to), Rc(.SliceT(element)) => match(&step_base(&part), Rc(.Array(own, _, _)) => _same_type(own, element), _ => false), _ => false);
+  if(is_whole || _same_type(&part, &to), .None, .Some(`the object has ${type_to_string_for_message(&part)} there`))
+});
+/// What a reference or a raw pointer points at.
+_pointee_of :: (fn(ty : &TypeValue, ensures(to.is_none() || _is_ref(ty) || _is_ptr(ty))) -> (to : Option(TypeValue)))(
+  match(&step_base(ty), Rc(.Reference(to, _, _)) => .Some(Rc.clone(to)), Rc(.Pointer(to)) => .Some(Rc.clone(to)), _ => .None)
+);
+/// V1 for `Body.slot_literals`: a row names a local of the body, once, and
+/// some statement fills the whole of that local with a `captures` record.
+_v1_slot_literals :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(r) : usize) = usize(0);
+  while(r < body.slot_literals.len(), r = (r + usize(1)), {
+    l := body.slot_literals.index(r).*;
+    if(usize(l) >= body.locals.len(), {
+      _report(out, Rule.V1, .None, .None, `slot literal ${r} is a local the body does not have`);
+    }, {
+      (mut(k) : usize) = usize(0);
+      while(k < r, k = (k + usize(1)), {
+        if(body.slot_literals.index(k).* == l, {
+          _report(out, Rule.V1, .None, .Some(l), `slot literals ${k} and ${r} are both _${l}`);
+        });
+      });
+      (mut(filled) : bool) = false;
+      (mut(s) : usize) = usize(0);
+      while(s < body.stmts.len(), s = (s + usize(1)), {
+        match(
+          &body.stmts(s),
+          .Assign(dest, rv) => match(
+            dest,
+            .Some(d) => if((usize(d.*) < body.places.len()) && (body.places(usize(d.*)).local == l) && (body.places(usize(d.*)).step_count == u32(0)), {
+              match(
+                rv,
+                .Aggregate(kind, _, _) => if(kind.* == AggregateKind.Captures, {
+                  filled = true;
+                }),
+                .Use(_) => (),
+                .Ref(_, _, _) => (),
+                .AddrOf(_) => (),
+                .Call(_, _) => (),
+                .Discriminant(_) => (),
+                .Len(_) => (),
+                .Prim(_, _, _) => (),
+                .Cast(_, _, _) => (),
+                .Opaque(_, _, _) => ()
+              );
+            }),
+            .None => ()
+          ),
+          .Read(_) => (),
+          .Drop(_, _, _) => (),
+          .StorageDead(_) => (),
+          .Check(_, _, _) => (),
+          .Suspend(_, _, _, _) => (),
+          .Asm(_, _, _, _) => (),
+          .Branch(_, _) => (),
+          .Jump(_) => (),
+          .Return => (),
+          .Diverge => ()
+        );
+      });
+      if(!filled, {
+        _report(out, Rule.V1, .None, .Some(l), `slot literal ${r} is _${l}, which no statement fills with a captures record`);
+      });
+    });
+  });
+});
+/// The `asm` rows of `body` (rule V1): every `asm` statement has a row, a
+/// row names the template of one `asm` statement, no two rows name one, and
+/// the row fits its statement (`_asm_misfit`). The statements are in range
+/// (`_v1_stmt` ran).
+_v1_asms :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(r) : usize) = usize(0);
+  while(r < body.asms.len(), r = (r + usize(1)), {
+    block := body.asms.index(r);
+    (mut(k) : usize) = usize(0);
+    while(k < r, k = (k + usize(1)), {
+      if(body.asms.index(k).template == block.template, {
+        _report(out, Rule.V1, .None, .None, `asm rows ${k} and ${r} name one template`);
+      });
+    });
+    (mut(found) : bool) = false;
+    (mut(s) : usize) = usize(0);
+    while(s < body.stmts.len(), s = (s + usize(1)), {
+      match(
+        &body.stmts(s),
+        .Asm(template, ins, outs, noreturn) => if((template.* == block.template) && !found, {
+          found = true;
+          if(_list_in_range(ins.first, ins.count, body.operands.len()), {
+            match(_asm_misfit(body, block, ins.first, ins.count, outs.count, noreturn.*), .Some(why) => _report(out, Rule.V1, .Some(u32(s)), .None, `s${s}: the asm row: ${why}`), .None => ());
+          });
+        }),
+        .Assign(_, _) => (),
+        .Read(_) => (),
+        .Drop(_, _, _) => (),
+        .StorageDead(_) => (),
+        .Check(_, _, _) => (),
+        .Suspend(_, _, _, _) => (),
+        .Branch(_, _) => (),
+        .Jump(_) => (),
+        .Return => (),
+        .Diverge => ()
+      );
+    });
+    if(!found, {
+      _report(out, Rule.V1, .None, .None, `asm row ${r} names the template of no asm statement`);
+    });
+  });
+  // Every asm statement has its row: a reader has nothing else to print it from.
+  (mut(s) : usize) = usize(0);
+  while(s < body.stmts.len(), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Asm(template, _, _, _) => if(asm_of(body, template.*).is_none(), {
+        _report(out, Rule.V1, .Some(u32(s)), .None, `s${s}: the asm statement has no row`);
+      }),
+      .Assign(_, _) => (),
+      .Read(_) => (),
+      .Drop(_, _, _) => (),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      .Suspend(_, _, _, _) => (),
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
+    );
+  });
+});
+/// The externs of `body` (rule V1): a linkage fits the header table; an
+/// extern callee has no instance and its `sig` is an extern's; a C object's
+/// row names a `global` local, once, and says what the object is. Once the
+/// body says its externs are named (`Body.externs_named`), a callee whose
+/// `sig` is an extern's has a linkage that says so.
+_v1_externs :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  (mut(i) : usize) = usize(0);
+  while(i < body.fns.len(), i = (i + usize(1)), {
+    found := body.fns.index(i);
+    match(_v1_linkage(body, &found.linkage), .Some(why) => _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}): ${why}`), .None => ());
+    typed_extern := match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false);
+    named_extern := linkage_is_extern(&found.linkage);
+    if(named_extern && found.instance.is_some(), {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) is an extern by its linkage and names an instance`);
+    });
+    if(named_extern && !typed_extern, {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) is an extern by its linkage and its signature is no extern's`);
+    });
+    if(body.externs_named && typed_extern && !named_extern, {
+      _report(out, Rule.V1, .None, .None, `function ${i} (${found.name}) has an extern's signature and the body, which says its externs are named, gives it no linkage`);
+    });
+  });
+  i = usize(0);
+  while(i < body.c_objects.len(), i = (i + usize(1)), {
+    row := body.c_objects.index(i);
+    if(usize(row.local) >= body.locals.len(), {
+      _report(out, Rule.V1, .None, .None, `C object ${i} is a local the body does not have`);
+    }, {
+      kind := body.locals.index(usize(row.local)).kind;
+      if((kind != LocalKind.Global) && (kind != LocalKind.GlobalMut), {
+        _report(out, Rule.V1, .None, .Some(row.local), `C object ${i} is _${row.local}, which is no global`);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < i, k = (k + usize(1)), {
+        if(body.c_objects.index(k).local == row.local, {
+          _report(out, Rule.V1, .None, .Some(row.local), `C objects ${k} and ${i} are both _${row.local}`);
+        });
+      });
+    });
+    if(!linkage_is_extern(&row.linkage), {
+      _report(out, Rule.V1, .None, .None, `C object ${i} has the program's own linkage`);
+    });
+    match(_v1_linkage(body, &row.linkage), .Some(why) => _report(out, Rule.V1, .None, .None, `C object ${i}: ${why}`), .None => ());
+  });
+});
 /// What of statement `s` is out of range, as a sentence; `.None` when all
 /// of it is in range.
 _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(match(&why, .Some(w) => (w.len() > usize(0)), .None => true))) -> (why : Option(String)))({
@@ -170,7 +631,7 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
           callee_ok := match(
             callee,
             .Direct(f) => (usize(f.*) < body.fns.len()),
-            .Indirect(target) => _operand_in_range(body, target.*),
+            .Indirect(target, _) => _operand_in_range(body, target.*),
             .Dyn(member, recv) => ((usize(member.*) < body.members.len()) && _operand_in_range(body, recv.*)),
             .Closure(_, recv, _, _) => _operand_in_range(body, recv.*),
             .Runtime(_, _) => true
@@ -225,7 +686,10 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
         return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
-    .Suspend(_, _, value, dest) => {
+    .Suspend(kind, _, value, dest) => {
+      if(match(kind.*, .Await(io) => !_operand_in_range(body, io), .Yield => false), {
+        return(.Some(String.from("its `io` names an id the body does not have")));
+      });
       if(match(value, .Some(operand) => !_operand_in_range(body, operand.*), .None => false), {
         return(.Some(String.from("its value names an id the body does not have")));
       });
@@ -504,6 +968,11 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
       _report(out, Rule.V1, .None, .None, `function ${i} has type arguments outside the type-argument table`);
     });
   });
+  _v1_externs(body, out);
+  _v1_asms(body, out);
+  _v1_slot_literals(body, out);
+  _v1_data(body, out);
+  _v1_consts(body, out);
   // The statements.
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -875,6 +1344,10 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 /// one C type, and whether the predicate holds is the verifier's subject.
 /// So the pointees of two references of one mutability are compared the
 /// same way, and the refined type stays on the local and in the signature.
+///
+/// The labels of a tuple are names for its fields and no part of what it is:
+/// `(t2 : Tuple(a : i32, b : bool)) = t` copies the value of `t : Tuple(i32,
+/// bool)`. Two tuples are one type when their fields are, in order.
 _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
   x := step_base(a);
   y := step_base(b);
@@ -883,6 +1356,18 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_typ
     Rc(.Reference(x_pointee, x_mut, _)) => match(
       &y,
       Rc(.Reference(y_pointee, y_mut, _)) => ((x_mut.* == y_mut.*) && recur(x_pointee, y_pointee)),
+      _ => are_types_compatible_exact(&x, &y)
+    ),
+    Rc(.Tuple(_, x_fields)) => match(
+      &y,
+      Rc(.Tuple(_, y_fields)) => {
+        (mut(equal) : bool) = (x_fields.len() == y_fields.len());
+        (mut(i) : usize) = usize(0);
+        while(equal && (i < x_fields.len()), i = (i + usize(1)), {
+          equal = match(x_fields.get(i), .Some(xf) => match(y_fields.get(i), .Some(yf) => recur(&xf, &yf), .None => false), .None => false);
+        });
+        equal
+      },
       _ => are_types_compatible_exact(&x, &y)
     ),
     _ => are_types_compatible_exact(&x, &y)
@@ -1064,14 +1549,19 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
     .IntToPtr => (_is_int(from) && _is_ptr(to)),
     .RefToPtr => (_is_ref(from) && _is_ptr(to)),
     .Unsize => _same_pointer_kind(from, to),
-    .DynErase => _same_pointer_kind(from, to),
-    .DynUpcast => _same_pointer_kind(from, to),
+    .DynErase => (_same_pointer_kind(from, to) && _views_a_dyn(to)),
+    .DynUpcast => (_same_pointer_kind(from, to) && _views_a_dyn(to)),
     .DynDowncast => _same_pointer_kind(from, to),
     .Transparent => true,
     .Foreign => ((_is_extern(from) && (_is_scalar(to) || _is_extern(to))) || (_is_scalar(from) && _is_extern(to)))
   );
   cond(ok => .None, true => .Some(`cast(${name}) from ${type_to_string_for_message(from)} to ${type_to_string_for_message(to)}: the kind does not fit these types`))
 });
+/// Whether `ty`, where it is a reference, is one to a `Dyn` itself: not to a
+/// reference to one.
+_views_a_dyn :: (fn(ty : &TypeValue, ensures(views || _is_ref(ty))) -> (views : bool))(
+  match(&step_base(ty), Rc(.Reference(to, _, _)) => is_dyn_type(&step_base(to)), _ => true)
+);
 /// Both are references of one mutability, both raw pointers, or neither is
 /// a reference or a raw pointer (two owning handles): a cast that keeps the
 /// pointer kind.
@@ -1172,7 +1662,13 @@ _v4_call :: (
   match(
     callee,
     .Direct(_) => (),
-    .Indirect(_) => (),
+    .Indirect(_, def_sig) => if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != params.len()), {
+      return(
+        .Some(
+          `an indirect call's target is written ${type_to_string_for_message(def_sig)} in the definition and is ${type_to_string_for_message(&sig)} here: both are a function type with one number of parameters`
+        )
+      );
+    }),
     .Dyn(_, recv) => operands.push(recv.*),
     .Closure(trait_, recv, slot_sig, def_sig) => {
       if(!sig_is_callable(def_sig) || (sig_params(def_sig).len() != sig_params(slot_sig).len()), {
@@ -1367,7 +1863,7 @@ _v4_stmt :: (
         .None => .None
       )
     },
-    .Suspend(kind, _, value, _) => cond((value.is_none() && (kind.* == SuspendKind.Await)) => .Some(String.from("suspend(await) names no future")), true => .None),
+    .Suspend(kind, _, value, _) => cond((value.is_none() && match(kind.*, .Await(_) => true, .Yield => false)) => .Some(String.from("suspend(await) names no future")), true => .None),
     .Asm(_, _, _, _) => .None,
     .Branch(operand, targets) => match(
       operand_type(body, operand.*),
@@ -2064,7 +2560,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
         .Call(callee, args) => match(
           callee,
           .Direct(_) => (),
-          .Indirect(_) => (),
+          .Indirect(_, _) => (),
           .Dyn(_, _) => (),
           .Closure(trait_, recv, _, _) => match(
             trait_.*,
@@ -2088,9 +2584,7 @@ _v7_taken :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len(
       .Check(_, _, _) => (),
       .Suspend(kind, _, value, _) => match(
         value,
-        .Some(operand) => if(kind.* == SuspendKind.Await, {
-          _v7_must_move(body, s, operand.*, "the future an await polls", out);
-        }),
+        .Some(operand) => match(kind.*, .Await(_) => _v7_must_move(body, s, operand.*, "the future an await polls", out), .Yield => ()),
         .None => ()
       ),
       .Asm(_, _, _, _) => (),
@@ -2417,6 +2911,8 @@ validate :: (fn(body : &Body, phase : Phase, ensures((body.regions.len() > usize
   typed := (out.len() == before_v3);
   if(typed, {
     _v4(body, &cx, &mut out);
+    _v4_data(body, &mut out);
+    _v4_consts(body, &mut out);
   });
   _v5(body, &mut out);
   _v6(body, &cx, &mut out);
@@ -2550,6 +3046,93 @@ _any_has_glue :: (fn(fields : &ArrayList(TypeValue), ensures(!any || (fields.len
   });
   false
 });
+/// The glue of `ty` is that of its parts and none is its own, so that a value
+/// whose parts hold nothing holds nothing.
+_glue_is_of_parts :: (fn(ty : &TypeValue, ensures(!of_parts || !is_bool_type(ty))) -> (of_parts : bool))({
+  if(type_declares_drop(ty), {
+    return(false);
+  });
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => (!is_ref.* && _any_has_glue(&_types_of(fts))),
+    Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => {
+      (mut(of_a_field) : bool) = false;
+      (mut(v) : usize) = usize(0);
+      while(!of_a_field && (v < vfs.len()), v = (v + usize(1)), {
+        of_a_field = match(vfs.get(v), .Some(fts) => _any_has_glue(&_types_of(&fts)), .None => false);
+      });
+      !is_ref.* && of_a_field
+    },
+    Rc(.Tuple(_, _)) => true,
+    Rc(.Array(_, _, _)) => true,
+    _ => false
+  )
+});
+/// The known value `d` holds nothing with drop glue, whatever its type says:
+/// the `.None` of an `Option(String)`. A value of a type with a `Drop` impl of
+/// its own has that to run. Rule V1 holds, so its parts are earlier rows.
+_v8_known_empty :: (fn(body : &Body, d : DataId, requires(usize(d) < body.data.len()), ensures(empty || !is_bool_type(&body.data(usize(d)).ty)), decreases(usize(d))) -> (empty : bool))({
+  row := body.data.index(usize(d));
+  if(!has_drop_glue(&row.ty), {
+    return(true);
+  });
+  match(
+    &row.kind,
+    .Parts(_, parts) => {
+      if(!_glue_is_of_parts(&row.ty), {
+        return(false);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < usize(parts.count), k = (k + usize(1)), {
+        if(!recur(body, body.data_items(usize(parts.first) + k)), {
+          return(false);
+        });
+      });
+      true
+    },
+    .Scalar(_) => false,
+    .Bytes(_) => false,
+    .Func(_) => false,
+    .Address(_, _) => false,
+    .Zeroed => false
+  )
+});
+/// `o` gives a value that holds nothing with drop glue.
+_v8_empty_operand :: (fn(body : &Body, cx : &_Cx, o : &Operand, ensures(match(o, .Func(_) => empty, .Static(_) => empty, _ => true))) -> (empty : bool))(
+  match(
+    o,
+    .Copy(p) => match(&cx.types(usize(p.*)), .Some(t) => !has_drop_glue(t), .None => false),
+    .Move(p) => match(&cx.types(usize(p.*)), .Some(t) => !has_drop_glue(t), .None => false),
+    .Const(c) => {
+      constant := body.consts.index(usize(c.*));
+      !has_drop_glue(&constant.ty) || match(&constant.value, .Some(d) => _v8_known_empty(body, d.*), .None => false)
+    },
+    .Func(_) => true,
+    .Static(_) => true
+  )
+);
+/// Statement `s` stores a value that holds nothing with drop glue: a constant
+/// such as `.None`, or a construction of such operands.
+_v8_stores_nothing :: (fn(body : &Body, cx : &_Cx, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!nothing || match(&body.stmts(usize(s)), .Assign(_, _) => true, _ => false))) -> (nothing : bool))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(_, .Use(o)) => _v8_empty_operand(body, cx, o),
+    .Assign(_, .Aggregate(_, ty, operands)) => {
+      if(!_glue_is_of_parts(ty), {
+        return(false);
+      });
+      (mut(k) : usize) = usize(0);
+      while(k < usize(operands.count), k = (k + usize(1)), {
+        if(!_v8_empty_operand(body, cx, body.operands.index(usize(operands.first) + k)), {
+          return(false);
+        });
+      });
+      true
+    },
+    _ => false
+  )
+);
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an
 /// enum. A field with no place of its own was never moved out separately,
@@ -2719,6 +3302,10 @@ _v8_transfer :: (
         _v8_close_up(body, cx, state, place);
       },
       (class == usize(2)) => {
+        // The old value of a local is taken out before a store replaces it.
+        if(reporting && ((cx.roles(l) == LocalRole.Owned) || (cx.roles(l) == LocalRole.Param)) && (body.places.index(usize(place)).step_count == u32(0)), {
+          _v8_check(body, cx, state, s, l, "where a store replaces it", out);
+        });
         // A place that contains this one and held nothing holds this part
         // now, and its other parts still hold nothing.
         (mut(k) : usize) = usize(cx.local_places_first(l));
@@ -2744,6 +3331,11 @@ _v8_transfer :: (
             state.clear(usize(other));
             _v8_forget_variant(cx, state, other);
           });
+        });
+        // `.None` is a value and holds nothing to drop.
+        if(_v8_stores_nothing(body, cx, s), {
+          state.set(usize(place));
+          _v8_close_up(body, cx, state, place);
         });
       },
       (class == usize(4)) => {
@@ -2917,7 +3509,13 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
   (mut(f) : usize) = usize(0);
   while(f < body.fns.len(), f = (f + usize(1)), {
     found := body.fns.index(f);
-    is_extern := match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false);
+    // Until the body says its externs are named, the signature's mark is
+    // all that says a callee is one.
+    is_extern := (
+      linkage_is_extern(&found.linkage) || (
+        !body.externs_named && match(&found.sig, Rc(.Func({ meta : meta })) => meta.*.*.is_extern.is_some(), _ => false)
+      )
+    );
     resolved := match(&found.instance, .Some(id) => instances.contains(id), .None => false);
     if(!is_extern && !resolved, {
       _report(&mut out, Rule.V12, .None, .None, `the callee ${found.name} names no instance that exists and is not an extern`);
@@ -2936,7 +3534,7 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
         .Call(callee, _) => match(
           callee,
           .Direct(_) => (),
-          .Indirect(_) => match(
+          .Indirect(_, _) => match(
             callee_sig(body, callee),
             .Ok(sig) => if(!match(&sig, Rc(.Func({ meta : _ })) => true, _ => false), {
               _report(&mut out, Rule.V12, .Some(u32(s)), .None, `s${s} calls through a value of type ${type_to_string_for_message(&sig)}, which is not an exact function type`);
@@ -2967,4 +3565,4 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.compl
   });
   out
 });
-export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12);
+export(Rule, RULE_COUNT, rule_name, all_rules, Violation, validate, validate_resolved, report_v8, report_v12, const_needs_data);

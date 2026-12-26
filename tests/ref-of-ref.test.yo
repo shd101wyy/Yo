@@ -2,7 +2,6 @@
 //! `&r` on a reference binding `r` lends `r` itself, a reference to a
 //! reference, and `&mut r` on a `mut(r)` binding a `&mut &T`. Nothing coerces
 //! a `&&T` to a `&T`: the reborrow of the referent is spelled `&r.*`.
-pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -954,4 +953,16 @@ rr_static_all :: (fn(g : &(i32, static), f : &(_RrFoo, static)) -> unit)({
 test("a parameter over a reference to a static reference", {
   rr_static_all(&rr_g_int, &rr_g_foo);
   assert(io.await(rr_static_task(&rr_g_int, io)) == i32(15), "in a task, and kept in a future's frame");
+});
+// issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md
+rr_static_pick :: (fn(x : &(_RrFoo, static), early : bool) -> &(_RrFoo, static))({
+  if(early, {
+    return(x);
+  });
+  assert(x.n == i32(8), "a field, after a `return` of the parameter");
+  x
+});
+test("a static reference parameter is still what it refers to after a return of it", {
+  assert(rr_static_pick(&rr_g_foo, true).n == i32(8), "returned early");
+  assert(rr_static_pick(&rr_g_foo, false).n == i32(8), "returned last");
 });

@@ -66,15 +66,15 @@
   BK_COND,
   BK_INIT_ASSIGN
 } :: import("../../expr.yo");
-{ is_contract_exit_name, lookup_clause_check } :: import("../../expr-info.yo");
+{ is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
 { TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
-{ CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ BodyKind, CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
 { ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
 { get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
 { lower_const } :: import("./places.yo");
-{ lower_scoped } :: import("./drops.yo");
+{ drops_before_exit_check, lower_scoped } :: import("./drops.yo");
 /// What a recorded lowering is, by the node as written and the node it
 /// became.
 RecordKind :: enum(
@@ -325,13 +325,21 @@ lower_recorded :: (
 /// an error. They are read by the definition's id (`_signature_id`), so an
 /// instance has its definition's clauses, and a literal that takes its
 /// contract from a trait's member has the member's. A body that is no
-/// function's has none.
+/// function's has none, and a function's without an id does not say that its
+/// rows are complete.
 ///
 /// `runs` is the splice's own answer (`requires_enforced_flags`,
 /// `ensures_spliced_flags`). A clause about the steps of a generator or a
 /// coroutine does not run in this body: its checks are in the literal's.
 declare_clauses :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.clauses.len() >= old(lx.b.body.signature.clauses.len()))) -> unit)({
-  id := match(_signature_id(lx), .Some(registered) => registered, .None => return(()));
+  id := match(
+    _signature_id(lx),
+    .Some(registered) => registered,
+    .None => {
+      if(lx.spec.kind == BodyKind.Function, lx.lose_clause());
+      return(());
+    }
+  );
   if(has_func_assumed_body(&id), {
     lx.b.assume();
   });
@@ -513,6 +521,9 @@ lower_clause_check :: (
   decided := match(lx.info_opt(&tested), .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false), .None => false);
   if(decided, {
     return(.Ok(lx.deliver_unit(node, want)));
+  });
+  if(is_exit_check_label(&check.label), {
+    try(drops_before_exit_check(lx));
   });
   from := lx.b.body.stmts.len();
   first := lx.b.body.locals.len();

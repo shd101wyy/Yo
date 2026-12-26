@@ -136,7 +136,7 @@ test("ArrayVal: value_to_string singleton (trailing comma)", {
 // ---------------------------------------------------------------------------
 // PtrVal
 // ---------------------------------------------------------------------------
-// `PtrVal(target_value : ValueCell, target_index : usize, aggregate_ty)` — the first
+// `PtrVal(target_value : ValueCell, target_index : usize, aggregate_ty, place)` — the first
 // field is the shared mutable CELL (the same one-element list a `Variable` holds
 // as its `value`), not a bare `EvalValue`. `value_to_string` reads `cell.get(0)`
 // and, only if that element is an `ArrayVal`, indexes into it with
@@ -148,18 +148,18 @@ _ptr_cell :: (fn(target : &EvalValue) -> ValueCell)({
   value_cell_new(cell)
 });
 test("PtrVal: always unequal", {
-  p1 := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("42")))), usize(0), Option(TypeValue).None));
-  p2 := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("42")))), usize(0), Option(TypeValue).None));
+  p1 := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("42")))), usize(0), Option(TypeValue).None, .None));
+  p2 := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("42")))), usize(0), Option(TypeValue).None, .None));
   // Pointer alias identity is not portable; always false.
   assert(!(p1 == p2), "PtrVal equality is always false");
 });
 test("PtrVal: predicates", {
-  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.UnitVal)), usize(0), Option(TypeValue).None));
+  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.UnitVal)), usize(0), Option(TypeValue).None, .None));
   assert(is_ptr_val(&p), "is_ptr_val true");
   assert(!is_array_val(&p), "is_array_val false for PtrVal");
 });
 test("PtrVal: value_to_string scalar target", {
-  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("7")))), usize(0), Option(TypeValue).None));
+  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.IntLit(String.from("7")))), usize(0), Option(TypeValue).None, .None));
   assert(value_to_string(&p) == "<ptr to 7>", "ptr to scalar");
 });
 test("PtrVal: value_to_string array element", {
@@ -167,7 +167,7 @@ test("PtrVal: value_to_string array element", {
   elems.push(Rc.new(EvalValueNode.IntLit(String.from("10"))));
   elems.push(Rc.new(EvalValueNode.IntLit(String.from("20"))));
   // The ArrayVal lives INSIDE the cell; `target_index` then selects the element.
-  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.ArrayVal(value_cell_new(elems)))), usize(1), Option(TypeValue).None));
+  p := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.ArrayVal(value_cell_new(elems)))), usize(1), Option(TypeValue).None, .None));
   assert(value_to_string(&p) == "<ptr to 20>", "ptr to array element");
 });
 // ---------------------------------------------------------------------------
@@ -306,7 +306,7 @@ test("predicates are exclusive across all variants", {
   varref_v := Rc.new(EvalValueNode.VarRef(String.from("x")));
   tuple_v := Rc.new(EvalValueNode.TupleVal(value_cell_new(ArrayList(EvalValue).new())));
   array_v := Rc.new(EvalValueNode.ArrayVal(value_cell_new(ArrayList(EvalValue).new())));
-  ptr_v := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.UnitVal)), usize(0), Option(TypeValue).None));
+  ptr_v := Rc.new(EvalValueNode.PtrVal(_ptr_cell(Rc.new(EvalValueNode.UnitVal)), usize(0), Option(TypeValue).None, .None));
   trait_v := Rc.new(EvalValueNode.TraitVal(String.from("T"), no_labels(), no_opt_values()));
   cl_v := Rc.new(EvalValueNode.ComptimeListVal(value_cell_new(ArrayList(EvalValue).new())));
   assert(is_unit_val(&unit_v), "unit → is_unit_val");
@@ -336,7 +336,7 @@ test("ValueCell: a write through one handle is seen by every holder", {
   elems.push(Rc.new(EvalValueNode.IntLit(String.from("2"))));
   cell := value_cell_new(elems);
   arr := Rc.new(EvalValueNode.ArrayVal(Rc.clone(cell)));
-  ptr := Rc.new(EvalValueNode.PtrVal(_ptr_cell(&arr), usize(1), Option(TypeValue).None));
+  ptr := Rc.new(EvalValueNode.PtrVal(_ptr_cell(&arr), usize(1), Option(TypeValue).None, .None));
   cell.set(usize(1), Rc.new(EvalValueNode.IntLit(String.from("20"))));
   assert(cell.len() == usize(2), "the place keeps its length");
   assert(value_to_string(&arr) == "[1, 20]", "the array value reads the write");

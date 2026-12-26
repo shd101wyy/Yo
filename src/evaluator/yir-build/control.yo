@@ -36,6 +36,7 @@
 //!   condition is known true is, and `while(true)` has no way out but its
 //!   exits.
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom_of, ast_expr_is_fn_call_of, ast_expr_token, while_code_args, while_parts, BK_BEGIN, BK_COMPTIME } :: import("../../expr.yo");
 { expr_info_comptime_unrolled_bodies, expr_info_comptime_unrolled_steps, lookup_skipped_operand_drops } :: import("../../expr-info.yo");
@@ -305,16 +306,19 @@ lower_while :: (
   });
   test_node := _strip_comptime(&parts(usize(0)));
   body := Rc.clone(parts(parts.len() - usize(1)));
-  forever := (_known_bool(&lx.*, &test_node) == Option(bool).Some(true));
+  known := _known_bool(&lx.*, &test_node);
+  forever := (known == Option(bool).Some(true));
+  skipped := (known == Option(bool).Some(false));
   _around := lx.open_region(RegionKind.Block, node);
-  test_home := if(forever, Option(PlaceId).None, try(_test_home(lx, &test_node)));
+  test_home := if(known.is_some(), Option(PlaceId).None, try(_test_home(lx, &test_node)));
   end := lx.forward_target();
   step_at := lx.forward_target();
   region := lx.open_region(RegionKind.Loop, node);
   try(_declare_loop(lx, region, node));
   head := lx.loop_head();
   if(!forever, {
-    tested := try(_lower_test(lx, &test_node, test_home));
+    // The evaluator records no value for the literal of `while(false, …)`.
+    tested := cond(skipped => _bool_const(lx, &test_node, false), true => try(_lower_test(lx, &test_node, test_home)));
     entry := lx.forward_target();
     branch_bool(lx, &test_node, tested, entry, end);
     lx.patch(entry);
@@ -325,6 +329,9 @@ lower_while :: (
     if(lx.reachable && (parts.len() == usize(3)), {
       _got := try(lower_scoped(lx, &parts(usize(1)), RegionKind.Block, Want.Effect));
     });
+    // The temporary of a step that is a value nothing uses (`f(s)`) is a local
+    // of the loop region, and each iteration has its own.
+    lx.leave_scopes(lx.scopes.len() - usize(1));
     back := lx.node_prov(node);
     _j := lx.jump(head, back);
   });
@@ -455,7 +462,13 @@ lower_return :: (
   result := lx.result_place();
   match(
     args.get(usize(0)).cloned(),
-    .Some(value) => try(lower_into(lx, result, &value)),
+    .Some(value) => {
+      // The contract checks in the value come after the drops of the body's
+      // locals (`drops_before_exit_check`).
+      outer := replace(&mut lx.return_at, Option(AstExpr).Some(Rc.clone(node.*)));
+      try(lower_into(lx, result, &value));
+      lx.return_at = outer;
+    },
     .None => {
       _u := lx.deliver_unit(node, Want.Into(dest : result));
     }

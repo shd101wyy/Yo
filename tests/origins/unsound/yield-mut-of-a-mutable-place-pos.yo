@@ -1,0 +1,38 @@
+// expect: accept
+// The three places through a `&mut` capture: a list element, a field, the referent.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+P :: struct(a : i32, b : i32);
+elems :: (fn(xs : &mut ArrayList(i32)) -> Impl(Iterator(Item := &mut i32)))(
+  gen({ xs }() => {
+    yield(&mut xs(usize(0)));
+  })
+);
+fields :: (fn(p : &mut P) -> Impl(Iterator(Item := &mut i32)))(
+  gen({ p }() => {
+    yield(&mut p.a);
+    yield(&mut p.b);
+  })
+);
+whole :: (fn(p : &mut i32) -> Impl(Iterator(Item := &mut i32)))(
+  gen({ p }() => {
+    yield(&mut p.*);
+  })
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  for(elems(&mut xs), x => {
+    x.* = i32(7);
+  });
+  mut(p) := P(a : i32(1), b : i32(2));
+  for(fields(&mut p), x => {
+    x.* = (x.* + i32(10));
+  });
+  mut(n) := i32(1);
+  for(whole(&mut n), x => {
+    x.* = i32(9);
+  });
+  println(`${xs(usize(0))} ${p.a} ${p.b} ${n}`);
+});
+export(main);

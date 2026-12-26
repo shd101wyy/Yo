@@ -67,17 +67,17 @@
 { is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_spelled_names, t_reference, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, TypeView, Position, ResultUnion, VariableSlot, bind_by_name, result_unions, capture_stores, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
-{ t_unit } :: import("../../types/creators.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
 { type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
@@ -105,16 +105,18 @@
   BodyBuilder,
   OriginId,
   OriginKind,
+  StaticId,
   Known,
   PositionOrigin,
   Access,
   stmt_accesses,
   prov,
   prov_synth,
-  token_position
+  token_position,
+  TypeArg
 } :: import("../../yir/body.yo");
-{ place_type, step_base, step_type } :: import("../../yir/place-type.yo");
-{ YirKind } :: import("./kinds.yo");
+{ place_type, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
+{ AggregateForm, YirKind, runs_when_known, yir_kind_of_head } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
 // ---------------------------------------------------------------------------
@@ -290,8 +292,12 @@ BodySpec :: struct(
   (instance_fn : Option(String)) ?= .None,
   /// In an instance, the function type of the DEFINITION (the registry's,
   /// by the original function's id): the slots the signature's origin rows
-  /// are read from (`Lower.definition_slot`).
+  /// are read from (`Lower.definition_slot`). In a literal written as an
+  /// argument, the slot that it fills, as the callee's definition writes it:
+  /// `Fn(x : &T) -> T` says that the result holds what `T` does and not `x`.
   (def_fn_ty : Option(TypeValue)) ?= .None,
+  /// In such a literal, what the variables of the slot are at the call.
+  (slot_args : Option(ArrayList(TypeArg))) ?= .None,
   /// The function id under which the definition's signature is registered
   /// (its clauses, its parameters' type expressions): the published one,
   /// where `func_value` is a stand-in made for the evaluation of the body.
@@ -299,9 +305,26 @@ BodySpec :: struct(
   (signature_fn : Option(String)) ?= .None,
   /// The body is a `logic` function's or a `lemma`'s: it never runs, so no
   /// clause of its signature does (`declare_clauses`, lowered.yo).
-  (erased : bool) ?= false
+  (erased : bool) ?= false,
+  /// In the body of a `gen` or a `coro`, the type of what each `yield` hands
+  /// out, and the type of what a resume passes in (`unit` in a `gen`): the
+  /// generator's own type says both (`GenTypeInfo`).
+  (item_ty : Option(TypeValue)) ?= .None,
+  (resume_ty : Option(TypeValue)) ?= .None
 );
 derive(BodySpec, Clone);
+/// The key in `Lower.origin_ids` of a type variable's position.
+_variable_key :: (fn(slot : &VariableSlot, ensures(key.len() > slot.id.len())) -> (key : String))(`variable ${slot.id}.${slot.at}`);
+/// Whether the parser or the evaluator minted the variable `v`
+/// (`__yo_tpl_<n>`, `__yo_try_s_<n>`, `__yo_contract_ret_<n>`,
+/// `__yo_contract_old_<n>`, `__yo_discard_<n>`, `__yo_pin_<n>`): its name is
+/// in the `__yo_` namespace and the program did not write it. The prefix alone
+/// is not the test: std may bind a `__yo_` name it wrote. Nor is a token that
+/// the lexer made (`TokenData.written`): a `_` and a pin are declared at a token
+/// of the source, whose text is another name.
+is_minted :: (
+  fn(v : &Variable, ensures(!minted || !v.*.*.token.*.written || (v.*.*.token.*.value.* != v.*.*.name))) -> (minted : bool)
+)(v.*.*.name.starts_with("__yo_") && !(v.*.*.token.*.written && (v.*.*.token.*.value.* == v.*.*.name)));
 /// The lowering context of one body.
 ///
 /// - `b` is the body under construction. A family interns through it and
@@ -329,6 +352,9 @@ Lower :: struct(
   scopes : ArrayList(Scope),
   vars : HashMap(String, LocalId),
   loops : ArrayList(LoopFrame),
+  /// The `return` whose value is being lowered, until the first contract
+  /// check in it (`drops.yo`'s `drops_before_exit_check`).
+  return_at : Option(AstExpr),
   reachable : bool,
   init : ArrayList(bool),
   /// Per field of the capture record this body owns (empty when it owns
@@ -342,6 +368,10 @@ Lower :: struct(
   label_init : ArrayList(Option(ArrayList(bool))),
   literals : ArrayList(BodySpec),
   events : ArrayList(String),
+  /// What each static of `b.body.statics` holds, by its index
+  /// (`enter_static`). `fill_statics` writes them as data when the walk is
+  /// done.
+  static_values : ArrayList(EvalValue),
   /// What `positions(T)` has learnt of the types of this body's locals.
   types : TypeWalk,
   /// The named origins that are found by name: a declared origin parameter,
@@ -354,7 +384,8 @@ Lower :: struct(
   /// How many type variables of the body are written with each name.
   variable_names : HashMap(String, usize),
   /// A local is being declared whose type the program did not write
-  /// (`declare_inferred`): its positions get no bound row.
+  /// (`declare_inferred`): only a type variable's position gets a row, and one
+  /// that the type's declaration spells `static`.
   inferring : bool,
   /// A clause the program wrote in this body left no row
   /// (`lose_clause`), so the body does not say that its rows are complete.
@@ -363,6 +394,8 @@ Lower :: struct(
   /// this instance (`bind_instance`): the tables of the signature are read
   /// from the function type's slots under them.
   bindings : ArrayList(TypeBinding),
+  /// What the bounds of an instance's type variables say of their origins.
+  bound_flows : ArrayList(BoundFlow),
   /// The origin names the instance's arguments brought in, each with the
   /// origin of the body it stands for (`_bring_in`): `.None` when it stands
   /// for several.
@@ -372,6 +405,18 @@ Lower :: struct(
   /// locals: what `result_unions` reads to say what the result holds.
   param_tables : ArrayList(TypePositions),
   param_locals : ArrayList(LocalId),
+  /// The locals of the variables the evaluator minted (`is_minted`), by the
+  /// variable's name: such a local has no name in the body, and an origin
+  /// that spells the name still means it (`_local_named`).
+  minted : HashMap(String, LocalId),
+  /// The parameters `declare_param` added whose rows are not entered yet,
+  /// each with its slot in the function type (`enter_param_rows`).
+  pending_params : ArrayList(LocalId),
+  pending_slots : ArrayList(TypeValue),
+  /// The positions of type variables that are `static` in this instance,
+  /// each by its key (`_variable_key`): those at which the own type of one
+  /// parameter at least is `static` (`_note_static_slots`).
+  static_slots : ArrayList(String),
   /// A whole local that an operand list moved into a settling temporary,
   /// and that temporary (`_settle_operand`). A scheduled drop of the local
   /// met while it holds nothing drops the temporary, if that still holds
@@ -385,6 +430,12 @@ Lower :: struct(
   /// `_r := f(n - i32(1))` in `f :: (fn(n : i32) -> Impl(Fn() -> i32))`.
   /// `opened` reads such a type as this one.
   own_hidden : Option(TypeValue),
+  /// The first local that took a yielded item (`item_local`): the others
+  /// have its origin rows.
+  item : Option(LocalId),
+  /// The local that holds the argument of the resume in progress, while the
+  /// work of a resume's entry is lowered (`suspend.yo`).
+  resume_arg : Option(LocalId),
   /// The node `lower` was last asked for, with its own rewrite read and its
   /// children as the program wrote them. The dispatch is given the view,
   /// whose children are read through their rewrites: there a statement
@@ -448,6 +499,102 @@ _start_sig :: (
     )
   )
 });
+/// `ty` as a value of it is stored when the program runs. The evaluator
+/// leaves the elements of a table untyped (`_NAMES :: ["ab", "cd"]` is an
+/// `Array(comptime_str, 2)`, `[1, 2]` an `Array(comptime_int, 2)`), and the
+/// fields of a record too. The program stores a `comptime_int` as an `i32`
+/// (one that does not fit is E1102), a `comptime_float` as an `f64` and a
+/// `comptime_str` as a `&(str, static)`: what codegen/utils/index.yo spells
+/// in C.
+///
+/// This is the one place with that rule. Each type that enters a body goes
+/// through it, and each type of a node that a place is compared with
+/// (`run_time_type`): a table and the read of its element then agree.
+///
+/// `whole` is false for a type whose own top may stay untyped: a known
+/// `5` takes the type of the slot it is stored in (`_type_const_as`). What
+/// an array, a slice, a tuple or a record holds has no such slot.
+stored_type :: (
+  fn(ty : &TypeValue, whole : bool, ensures(!whole || !(is_comptime_int_type(&stored) || is_comptime_float_type(&stored) || is_comptime_string_type(&stored)))) -> (stored : TypeValue)
+)(
+  cond(
+    is_comptime_int_type(ty) => if(whole, t_i32(), Rc.clone(ty)),
+    is_comptime_float_type(ty) => if(whole, t_f64(), Rc.clone(ty)),
+    is_comptime_string_type(ty) => if(whole, t_static_str_ref(), Rc.clone(ty)),
+    !_holds_untyped(ty) => Rc.clone(ty),
+    true => match(
+      ty,
+      Rc(.Array(element, length, length_var)) => Rc.new(TypeValueNode.Array(recur(element, true), length.*, length_var.clone())),
+      Rc(.SliceT(element)) => Rc.new(TypeValueNode.SliceT(recur(element, true))),
+      Rc(.Tuple(labels, types)) => Rc.new(TypeValueNode.Tuple(Rc.clone(labels), _stored_parts(types))),
+      Rc(.Struct({ id, name, field_labels, field_types, is_reference_semantics, is_atomic_rc, is_newtype, constructor_func_id, type_arguments, is_source_namespace })) => Rc.new(
+        TypeValueNode.Struct(
+          id : id.clone(),
+          name : name.clone(),
+          field_labels : Rc.clone(field_labels),
+          field_types : _stored_parts(field_types),
+          is_reference_semantics : is_reference_semantics.*,
+          is_atomic_rc : is_atomic_rc.*,
+          is_newtype : is_newtype.*,
+          constructor_func_id : constructor_func_id.clone(),
+          type_arguments : Rc.clone(type_arguments),
+          is_source_namespace : is_source_namespace.*
+        )
+      ),
+      Rc(.Reference(pointee, mutable, origin)) => t_reference_with_origin(&recur(pointee, whole), mutable.*, origin),
+      Rc(.Pointer(pointee)) => Rc.new(TypeValueNode.Pointer(recur(pointee, whole))),
+      Rc(.ValueSlot(inner)) => Rc.new(TypeValueNode.ValueSlot(recur(inner, whole))),
+      _ => Rc.clone(ty)
+    )
+  )
+);
+/// `stored_type` of each of `types`, the parts of a tuple or a record.
+_stored_parts :: (fn(types : &SharedList(TypeValue), ensures(parts.len() == types.len())) -> (parts : SharedList(TypeValue)))({
+  mut(out) := ArrayList(TypeValue).with_capacity(types.len());
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    out.push(stored_type(&types.*.*.items(i), true));
+  });
+  shared_list(out)
+});
+/// Whether `ty` is untyped or holds an untyped part that `stored_type`
+/// reaches: through arrays, slices, tuples, records (the type of `.{ … }`,
+/// which has no name) and what is behind a reference. A type with a name
+/// declares its fields' types.
+_holds_untyped :: (fn(ty : &TypeValue, ensures(holds || !(is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)))) -> (holds : bool))(
+  cond(
+    (is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)) => true,
+    true => match(
+      ty,
+      Rc(.Array(element, _, _)) => recur(element),
+      Rc(.SliceT(element)) => recur(element),
+      Rc(.Tuple(_, types)) => _any_untyped(types),
+      Rc(.Struct({ name, field_types, is_reference_semantics, is_source_namespace })) => (name.is_empty() && !is_reference_semantics.* && !is_source_namespace.* && _any_untyped(field_types)),
+      Rc(.Reference(pointee, _, _)) => recur(pointee),
+      Rc(.Pointer(pointee)) => recur(pointee),
+      Rc(.ValueSlot(inner)) => recur(inner),
+      _ => false
+    )
+  )
+);
+/// `_holds_untyped` of one of `types`.
+_any_untyped :: (fn(types : &SharedList(TypeValue), ensures(!any || (types.len() > usize(0)))) -> (any : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < types.len(), i = (i + usize(1)), {
+    if(_holds_untyped(&types.*.*.items(i)), {
+      return(true);
+    });
+  });
+  false
+});
+/// The type the evaluator gave the node of `info`, as the program stores a
+/// value of it (`stored_type`). An untyped number or string stays untyped
+/// while its value is known, since the slot it is stored in types it; one
+/// whose value is not known was read from a table.
+run_time_type :: (fn(info : &ExprInfo, ensures(info.value().is_some() || !(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty)))) -> (ty : TypeValue))({
+  known := match(info.value(), .Some(v) => !is_unknown_val(&v), .None => false);
+  stored_type(&info.ty(), !known)
+});
 /// How many `&` a type starts with, through the slots and refinements a
 /// step looks through (`step_base`).
 ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
@@ -498,7 +645,7 @@ impl(
   )({
     at := site_token(&spec.root);
     key := BodyKey(root : ast_expr_id(&spec.root), at : at.clone(), instance : spec.instance.clone(), function : spec.instance_fn.clone());
-    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, result_ty, &at);
+    b := BodyBuilder.new(key, spec.name.clone(), spec.kind, &stored_type(result_ty, true), &at);
     mut(scopes) := ArrayList(Scope).new();
     scopes.push(Scope(region : u32(0), kind : RegionKind.Body, node : Rc.clone(spec.root), locals : ArrayList(LocalId).new()));
     mut(init) := ArrayList(bool).new();
@@ -510,12 +657,14 @@ impl(
       scopes : scopes,
       vars : HashMap(String, LocalId).new(),
       loops : ArrayList(LoopFrame).new(),
+      return_at : Option(AstExpr).None,
       reachable : true,
       init : init,
       capture_init : ArrayList(bool).new(),
       label_init : ArrayList(Option(ArrayList(bool))).new(),
       literals : ArrayList(BodySpec).new(),
       events : ArrayList(String).new(),
+      static_values : ArrayList(EvalValue).new(),
       types : type_walk_new(.Some(ctor_origin_param_names)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
@@ -523,10 +672,17 @@ impl(
       inferring : false,
       lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
+      bound_flows : ArrayList(BoundFlow).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
       param_locals : ArrayList(LocalId).new(),
+      minted : HashMap(String, LocalId).new(),
+      pending_params : ArrayList(LocalId).new(),
+      pending_slots : ArrayList(TypeValue).new(),
+      static_slots : ArrayList(String).new(),
       settled : HashMap(LocalId, LocalId).new(),
+      item : Option(LocalId).None,
+      resume_arg : Option(LocalId).None,
       own_hidden : match(result_ty, Rc(.SomeT({ resolution : hidden })) => if(hidden.is_some(), Option(TypeValue).Some(Rc.clone(result_ty.*)), Option(TypeValue).None), _ => Option(TypeValue).None),
       as_built : Option(AstExpr).None
     )
@@ -563,12 +719,13 @@ impl(
       .None => Rc.clone(ty.*)
     )
   ),
-  /// The type the evaluator gave `node` (`ExprInfo.ty`), read through
-  /// `opened`.
+  /// The type of `node` when the program runs (`run_time_type`), read through
+  /// `opened`. The two are independent: `stored_type` leaves an `Impl(...)`
+  /// as it is.
   type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
-      .Some(i) => .Ok(self.opened(&i.ty())),
+      .Some(i) => .Ok(self.opened(&run_time_type(&i))),
       .None => .Err(self.fault("no-record", `the node \`${head_of(node)}\` has no ExprInfo`, node))
     )
   ),
@@ -636,7 +793,7 @@ impl(
       ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
     ) -> (l : LocalId)
   )({
-    l := self.b.add_local(kind, &self.opened(ty), name, decl);
+    l := self.b.add_local(kind, &stored_type(&self.opened(ty), true), name, decl);
     owned := match(
       kind,
       .Param => false,
@@ -669,6 +826,14 @@ impl(
   ///
   /// A variable declared twice is a fault: a loop body lowered once declares
   /// each of its locals once.
+  ///
+  /// A name the program did not write is no name of the body: a variable
+  /// the parser or the evaluator minted (`is_minted`) gets a local with no
+  /// name, `hidden` where it would be `named` (`_add_declared`), and the
+  /// rows of a local whose type the program did not write
+  /// (`declare_inferred`). A counter in a name would make two dumps of one
+  /// program differ, and a minted local with a name would be read as a
+  /// written position by the bound rows.
   declare : (
     fn(
       self : &mut Self,
@@ -683,15 +848,40 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
-    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, kind, &ty);
     _old := self.vars.insert(key, l);
-    try(self.enter_origins(l));
+    was := self.inferring;
+    self.inferring = (was || is_minted(v));
+    entered := self.enter_origins(l);
+    self.inferring = was;
+    try(entered);
     .Ok(l)
   }),
+  /// `_add` for the local of the variable `v`, of type `ty`: its name and
+  /// declaration token are the variable's. A minted variable's local has no
+  /// name and is `hidden` where `kind` says `named`; its name is kept
+  /// beside the body (`Lower.minted`) for an origin that spells it.
+  _add_declared : (
+    fn(
+      self : &mut Self,
+      v : &Variable,
+      kind : LocalKind,
+      ty : &TypeValue,
+      requires((kind != LocalKind.Result) && (kind != LocalKind.Frame) && (self.scopes.len() > usize(0))),
+      ensures((usize(l) == old(self.b.body.locals.len())) && (self.init.len() == self.b.body.locals.len()))
+    ) -> (l : LocalId)
+  )({
+    if(!is_minted(v), {
+      return(self._add(kind, ty, .Some(v.*.*.name.clone()), &v.*.*.token));
+    });
+    l := self._add(if(kind == LocalKind.Named, LocalKind.Hidden, kind), ty, .None, &v.*.*.token);
+    _old := self.minted.insert(v.*.*.name.clone(), l);
+    l
+  }),
   /// `declare` for a binding whose type the program did not write (`x := e`,
-  /// a pattern's binding): the origins its type names were inferred, so no
-  /// position of the local gets a bound row, and each is a plain variable. A
-  /// bound is what the program wrote over a place
+  /// a pattern's binding): the origins its type names were inferred, so only a
+  /// type variable's position of the local gets a row, and every other one is a
+  /// plain variable. A bound is what the program wrote over a place
   /// (`(ra : &(i32, x)) = …`), which `declare` enters.
   declare_inferred : (
     fn(
@@ -709,7 +899,9 @@ impl(
   }),
   /// Add the local of a parameter: as `declare` with `LocalKind.Param`, and
   /// its origin rows are read from `sig`, the parameter's slot in the body's
-  /// function type (`enter_param_origins`).
+  /// function type (`enter_param_origins`). The rows are entered when every
+  /// parameter has its local (`enter_param_rows`): what a type variable's
+  /// position is in this instance is read from all of them.
   declare_param : (
     fn(
       self : &mut Self,
@@ -724,10 +916,69 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
-    l := self._add(LocalKind.Param, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, LocalKind.Param, &ty);
     _old := self.vars.insert(key, l);
-    try(self.enter_param_origins(l, sig));
+    self.pending_params.push(l);
+    self.pending_slots.push(Rc.clone(sig.*));
     .Ok(l)
+  }),
+  /// Enter the origin rows of the parameters `declare_param` added since
+  /// the last call, in the order they were declared, each followed by what
+  /// its slot says stands inside a reference (`_enter_inside`). First each
+  /// one's own type is read for the positions of type variables that are
+  /// `static` in this instance (`_note_static_slots`), so that a position
+  /// of a variable has one origin in every parameter, whichever comes first.
+  enter_param_rows : (
+    fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.pending_params.is_empty() && (self.b.body.positions.len() >= old(self.b.body.positions.len()))), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    locals := self.pending_params.clone();
+    slots := self.pending_slots.clone();
+    self.pending_params = ArrayList(LocalId).new();
+    self.pending_slots = ArrayList(TypeValue).new();
+    (mut(i) : usize) = usize(0);
+    while((i < locals.len()) && (i < slots.len()), i = (i + usize(1)), {
+      self._note_static_slots(locals(i), &slots(i));
+    });
+    (mut(j) : usize) = usize(0);
+    while((j < locals.len()) && (j < slots.len()), j = (j + usize(1)), {
+      try(self.enter_param_origins(locals(j), &slots(j)));
+      try(self._enter_inside(locals(j), &slots(j)));
+    });
+    .Ok(())
+  }),
+  /// Note the positions of type variables at which the own type of the
+  /// parameter `l` is `static`, where `sig`, its slot in the function type,
+  /// has the shape of that type under the instance's bindings. The own type
+  /// is what the evaluator typed the parameter with in THIS instance, and
+  /// the evaluator makes one instance for each set of positions at which
+  /// the parameters' types are `static`: a body may rely on `static` there
+  /// and nowhere else. The value a binder has in the root's scope is not
+  /// read for it: two instances whose type arguments differ by an origin
+  /// alone (`W(&(str, static))` and `W(&str)`) can read one value there
+  /// (tests/origins/unsound/static-instance-method.yo).
+  _note_static_slots : (
+    fn(self : &mut Self, l : LocalId, sig : &TypeValue, requires(usize(l) < self.b.body.locals.len()), ensures(self.static_slots.len() >= old(self.static_slots.len()))) -> unit
+  )({
+    local_ty := Rc.clone(self.b.body.locals(usize(l)).ty);
+    own := match(positions(&mut self.types, &type_view(&local_ty)), .Ok(t) => t, .Err(_) => return(()));
+    slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => t, .Err(_) => return(()));
+    if(declared.positions.len() != own.positions.len(), {
+      return(());
+    });
+    (mut(k) : usize) = usize(0);
+    while(k < declared.positions.len(), k = (k + usize(1)), {
+      match(
+        &declared.positions(k).variable,
+        .Some(found) => {
+          key := _variable_key(found);
+          if(is_static_origin(&own.positions(k).origin) && !self.static_slots.contains(&key), {
+            self.static_slots.push(key);
+          });
+        },
+        .None => ()
+      );
+    });
   }),
   /// Add the local of a declaration that the evaluator gives the slot type
   /// `T` and that holds a borrow: a pattern binding below a `Box`, an `Rc`,
@@ -751,9 +1002,12 @@ impl(
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := t_reference(&variable_slot_type(v), is_mut);
-    l := self._add(kind, &ty, .Some(v.*.*.name.clone()), &v.*.*.token);
+    l := self._add_declared(v, kind, &ty);
     _old := self.vars.insert(key, l);
-    try(self.enter_origins(l));
+    self.inferring = true;
+    entered := self.enter_origins(l);
+    self.inferring = false;
+    try(entered);
     .Ok(l)
   }),
   /// Add the capture record's local of a literal's body: `captures`, of the
@@ -821,7 +1075,7 @@ impl(
   /// the variable's identity and printed with the binder's name (`'F.0`), so
   /// two variables of one body that are written alike stay two origins.
   _variable_origin : (fn(self : &mut Self, slot : &VariableSlot, ensures(usize(id) < self.b.body.signature.origins.len())) -> (id : OriginId))({
-    key := `variable ${slot.id}.${slot.at}`;
+    key := _variable_key(slot);
     match(
       self.origin_ids.get(&key).copied(),
       .Some(o) => {
@@ -886,8 +1140,16 @@ impl(
     )
   ),
   /// The local the source names `name` here: the last declared of the
-  /// innermost open scope that has one, else a parameter.
+  /// innermost open scope that has one, else a parameter. A minted name,
+  /// which no local carries, is its variable's local (`Lower.minted`).
   _local_named : (fn(self : &Self, name : &String, ensures(match(l, .Some(x) => (usize(x) < self.b.body.locals.len()), .None => true))) -> (l : Option(LocalId)))({
+    match(
+      self.minted.get(name).copied(),
+      .Some(found) => if(usize(found) < self.b.body.locals.len(), {
+        return(.Some(found));
+      }),
+      .None => ()
+    );
     (mut(s) : usize) = self.scopes.len();
     while(s > usize(0), s = (s - usize(1)), {
       (mut(i) : usize) = self.scopes(s - usize(1)).locals.len();
@@ -974,12 +1236,17 @@ impl(
         while(d < declared.*.items.len(), d = (d + usize(1)), {
           slots.push(Rc.clone(&declared.*.items(d)));
         });
-        slots.push(fn_result_slot(&definition));
+        match(sig_result(&definition), .Some(found) => slots.push(found), .None => ());
       },
       .None => ()
     );
     self.bindings = match(
       bind_by_name(&slots, &of_types, &bound),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
+    );
+    self.bound_flows = match(
+      bound_flows(&slots, &self.bindings),
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
@@ -1014,11 +1281,15 @@ impl(
   /// An elided one is the body's `'result`, or `'result.in` when it is one
   /// with them (`u.equal`: an invariant position below a reference, which
   /// types a place the caller has); a type variable's keeps its own origin.
-  /// The `known` rows are entered once for each origin.
+  /// The `known` rows are entered once for each origin. The item a `yield`
+  /// hands out is read the same way, with `'yield.item` for `'result`: `label`
+  /// is the name and `out` the kind.
   _enter_union : (
     fn(
       self : &mut Self,
       l : LocalId,
+      label : &String,
+      out : OriginKind,
       k : usize,
       p : &Position,
       u : &ResultUnion,
@@ -1030,7 +1301,7 @@ impl(
     o := match(
       &p.variable,
       .Some(slot) => self._variable_origin(slot),
-      .None => self._named_origin(if(u.equal, String.from("result.in"), String.from("result")), OriginKind.Result)
+      .None => self._named_origin(if(u.equal, `${label.*}.in`, label.clone()), out)
     );
     mut(seen) := ArrayList(OriginId).new();
     (mut(i) : usize) = usize(0);
@@ -1064,13 +1335,16 @@ impl(
   /// `positions(T)`:
   ///
   /// - a position inside a type variable or `Self`: the variable's own named
-  ///   origin `'T.i`, the same in every local; where the instance binds the
-  ///   variable to a type that is `static` there, `'static`; in a local
+  ///   origin `'T.i`, the same in every local; where the own type of a
+  ///   parameter of the instance is `static` at that position of the
+  ///   variable (`_note_static_slots`), `'static` in every local; in a local
   ///   outside the signature, no row unless the signature entered that
   ///   origin (the variable is another function's);
   /// - `static`, and every position of a module-level binding: `'static`;
   /// - one declared origin parameter `p`, the function's own or its impl's
   ///   (`_is_origin_binding`): `'p`;
+  /// - neither of these two in a local whose type the program did not write
+  ///   (`declare_inferred`, `declare_borrowed`): no row;
   /// - elided, in a parameter: a fresh named origin `'<param>.<k>` (rigid);
   ///   in the capture record, `'captures.<k>`; in any other local: no row,
   ///   an ordinary variable;
@@ -1100,12 +1374,7 @@ impl(
   enter_origins : (
     fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
   )({
-    local := self.b.body.locals(usize(l)).clone();
-    table := match(
-      positions(&mut self.types, &type_view(&local.ty)),
-      .Ok(t) => t,
-      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
-    );
+    table := try(self._table_of(l));
     self._enter_table(l, &table);
     .Ok(())
   }),
@@ -1128,7 +1397,7 @@ impl(
         params := fn_param_slots(&definition);
         match(params.*.items.get(i).cloned(), .Some(found) => found, .None => return(Rc.clone(own.*)))
       },
-      .None => fn_result_slot(&definition)
+      .None => match(sig_result(&definition), .Some(found) => found, .None => return(Rc.clone(own.*)))
     );
     wanted := match(positions(&mut self.types, &type_view(ty)), .Ok(t) => t.positions.len(), .Err(_) => return(Rc.clone(own.*)));
     view := TypeView(ty : Rc.clone(&declared), bindings : self.bindings.clone());
@@ -1176,15 +1445,52 @@ impl(
   )({
     local := self.b.body.locals(usize(l)).clone();
     label := match(&local.name, .Some(n) => n.clone(), .None => match(local.kind, .Result => String.from("result"), .Captures => String.from("captures"), _ => `_${l}`));
-    unions := if(local.kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
+    // What a resume passes to a `coro` is lent for that one resume.
+    per_resume := ((local.kind == LocalKind.Param) && (self.spec.kind == BodyKind.Coroutine));
+    fresh := cond(
+      (local.kind == LocalKind.Result) => OriginKind.Result,
+      (local.kind == LocalKind.Captures) => OriginKind.Capture,
+      per_resume => OriginKind.PerResume,
+      true => OriginKind.Param
+    );
+    self._enter_rows(l, local.kind, &label, fresh, table);
+    if(local.kind == LocalKind.Captures, {
+      self._enter_capture_stores(l, table);
+    });
+    // A result and an item hold nothing that one resume lends (COROUTINES
+    // C16), so the parameter of a `coro` is none of what they may hold.
+    if(((local.kind == LocalKind.Param) && !per_resume) || (local.kind == LocalKind.Captures), {
+      self.param_tables.push(table.clone());
+      self.param_locals.push(l);
+    });
+  }),
+  /// Enter the rows of the local `l`, read as one of kind `kind`, for the
+  /// positions of `table`. A position that needs an origin of its own gets one
+  /// of kind `fresh`, named after `label`.
+  _enter_rows : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      kind : LocalKind,
+      label : &String,
+      fresh : OriginKind,
+      table : &TypePositions,
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.positions.len() >= old(self.b.body.positions.len()))
+    ) -> unit
+  )({
+    unions := if(kind == LocalKind.Result, result_unions(&self.param_tables, table), ArrayList(ResultUnion).new());
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
-      // What the instance binds a type variable to is `static` at this
-      // position (`A := &(str, static)`, the pointee of a `Dyn`): the
-      // position is `'static`, as it is in every local of the instance,
-      // whose types are the substituted ones.
-      static_here := (p.variable.is_some() && is_static_origin(&p.origin));
+      // A position inside a type variable that is `static` in this
+      // instance (`A := &(str, static)`, the pointee of a `Dyn`) is
+      // `'static` in every local, as the variable's own origin would be the
+      // same in every local: what the parameters' own types say
+      // (`_note_static_slots`), all of them, so `v : T` is `'static` where
+      // `dst : &mut Option(T)` is, although the evaluator typed `v` with an
+      // elided origin (tests/origins/unsound/static-generic-fn-store-pos.yo).
+      static_here := match(&p.variable, .Some(found) => self.static_slots.contains(&_variable_key(found)), .None => false);
       if(!p.per_call && static_here, {
         o := self._named_origin(String.from("static"), OriginKind.Static);
         self._row_named(l, k, o);
@@ -1197,16 +1503,67 @@ impl(
             own_union = .Some(unions(u).clone());
           });
         });
-        match(own_union, .Some(found) => self._enter_union(l, k, &p, &found), .None => self._enter_position(l, local.kind, &label, k, &p));
+        match(own_union, .Some(found) => self._enter_union(l, label, fresh, k, &p, &found), .None => self._enter_position(l, kind, label, fresh, k, &p));
       });
     });
-    if(local.kind == LocalKind.Captures, {
-      self._enter_capture_stores(l, table);
+  }),
+  /// The hidden local that takes the item of the `yield` at `token`. The item
+  /// is what the body hands out, so its positions are read as a result's
+  /// (`result_unions` over the capture record): `'yield.item` holds what the
+  /// captures hold, and nothing that a resume lends. One set of origins serves
+  /// every `yield` of the body, since each hands out the one item type.
+  item_local : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    l := self._add(LocalKind.Hidden, ty, .None, token);
+    match(
+      self.item,
+      .Some(first) => {
+        (mut(i) : usize) = usize(0);
+        rows := self.b.body.positions.len();
+        while(i < rows, i = (i + usize(1)), {
+          row := self.b.body.positions(i);
+          match(row.what, .Named(o) => if(row.local == first, self._row_named(l, usize(row.position), o)), .Bound(_) => ());
+        });
+      },
+      .None => {
+        table := try(self._table_of(l));
+        self._enter_rows(l, LocalKind.Result, &String.from("yield.item"), OriginKind.Item, &table);
+        self.item = .Some(l);
+      }
+    );
+    .Ok(l)
+  }),
+  /// The hidden local that takes the argument of the resume that enters after
+  /// the `yield` at `token`: its positions are lent for that one resume
+  /// (`OriginKind.PerResume`), an origin set of its own for each `yield`. With
+  /// `kept` the body owns its storage, and otherwise the innermost region: the
+  /// checks of a clause read the argument until the next `yield`, wherever
+  /// that one stands.
+  resume_local : (
+    fn(self : &mut Self, ty : &TypeValue, token : &Token, kept : bool, requires(self.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop))
+  )({
+    l := self._add(LocalKind.Hidden, ty, .None, token);
+    top := (self.scopes.len() - usize(1));
+    if(kept && (top > usize(0)), {
+      _moved := self.scopes(top).locals.pop();
+      self.scopes(usize(0)).locals.push(l);
+      self.b.body.locals(usize(l)).storage = self.scopes(usize(0)).region;
     });
-    if((local.kind == LocalKind.Param) || (local.kind == LocalKind.Captures), {
-      self.param_tables.push(table.clone());
-      self.param_locals.push(l);
-    });
+    table := try(self._table_of(l));
+    self._enter_rows(l, LocalKind.Param, &`resume.${l}`, OriginKind.PerResume, &table);
+    own := Rc.clone(self.b.body.locals(usize(l)).ty);
+    try(self._enter_inside(l, &own));
+    .Ok(l)
+  }),
+  /// The origin positions of the type of the local `l`.
+  _table_of : (fn(self : &mut Self, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(TypePositions, Stop))({
+    local := self.b.body.locals(usize(l)).clone();
+    match(
+      positions(&mut self.types, &type_view(&local.ty)),
+      .Ok(t) => .Ok(t),
+      .Err(e) => .Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl)))
+    )
   }),
   /// What the body of a literal may put from one of its captures into
   /// another (LOAN_FACTS_PASS §5.6): for each pair relate.yo's
@@ -1226,7 +1583,19 @@ impl(
       ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
     ) -> unit
   )({
-    pairs := capture_stores(table);
+    self._grant(l, &capture_stores(table));
+  }),
+  /// For each of `pairs`, positions of the local `l`: the origin at `a` is known
+  /// to be held at `b`.
+  _grant : (
+    fn(
+      self : &mut Self,
+      l : LocalId,
+      pairs : &ArrayList(PositionPair),
+      requires(usize(l) < self.b.body.locals.len()),
+      ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()), self.b.body.positions.len() == old(self.b.body.positions.len()))
+    ) -> unit
+  )({
     (mut(i) : usize) = usize(0);
     while(i < pairs.len(), i = (i + usize(1)), {
       match(
@@ -1245,11 +1614,53 @@ impl(
       );
     });
   }),
+  /// What stands inside a reference in the type of the parameter `l`, read from
+  /// its slot `sig`, is held at that reference too (`inside_pairs`): `xs :
+  /// &(ArrayList(T), p)` says that `'p` holds what `'T.0` does, and each call of
+  /// the function makes that true.
+  _enter_inside : (
+    fn(self : &mut Self, l : LocalId, sig : &TypeValue, requires(usize(l) < self.b.body.locals.len()), ensures(match(&r, .Ok(_) => (self.b.body.signature.known.len() >= old(self.b.body.signature.known.len())), .Err(_) => true))) -> (r : Result(unit, Stop))
+  )({
+    slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
+    pairs := match(
+      inside_pairs(&mut self.types, &slot),
+      .Ok(found) => found,
+      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(self.b.body.locals(usize(l)).decl))))
+    );
+    // The rows of the local are the slot's only when the two have one shape
+    // (`enter_param_origins`).
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => t.positions.len(), .Err(_) => usize(0));
+    own := match(positions(&mut self.types, &type_view(&self.b.body.locals(usize(l)).ty)), .Ok(t) => t.positions.len(), .Err(_) => usize(0));
+    if(declared == own, self._grant(l, &pairs));
+    .Ok(())
+  }),
+  /// What the bounds of the type variables let the body put from one into
+  /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
+  /// what `s` leads to, and each call of the function makes that true.
+  _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
+    pairs := bound_stores(&self.param_tables, &self.bound_flows);
+    (mut(i) : usize) = usize(0);
+    while(i < pairs.len(), i = (i + usize(1)), {
+      // A position that is `'static` in this instance has no origin here.
+      match(
+        self.origin_ids.get(&_variable_key(&pairs(i).from)).copied(),
+        .Some(sub) => match(
+          self.origin_ids.get(&_variable_key(&pairs(i).into)).copied(),
+          .Some(sup) => if((sub != sup) && !self.b.body.signature.known.contains(&Known(sub : sub, sup : sup)), {
+            self.b.add_known(sub, sup);
+          }),
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+  }),
   /// The parameters are declared: enter the result's origin positions,
   /// read from the function type's result slot as a parameter's are from
   /// its own (`enter_param_origins`); what the signature names nowhere is
   /// `_enter_union`'s.
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
+    self._enter_bound_stores();
     result := self.b.body.signature.result;
     match(
       &self.spec.fn_ty,
@@ -1262,13 +1673,15 @@ impl(
       _ => self.enter_origins(result)
     )
   }),
-  /// One position of `enter_origins`.
+  /// One position of `enter_origins`, of the local `l` read as one of kind
+  /// `kind`; an origin it adds is of kind `fresh_kind` and named after `label`.
   _enter_position : (
     fn(
       self : &mut Self,
       l : LocalId,
       kind : LocalKind,
       label : &String,
+      fresh_kind : OriginKind,
       k : usize,
       p : &Position,
       requires(usize(l) < self.b.body.locals.len()),
@@ -1285,7 +1698,7 @@ impl(
         // (`g := keep(f)` with `keep :: fn(generic(F : Type), f : F) -> F`
         // leaves `F` in the type of `g`) holds no origin of this body
         // there: an ordinary variable.
-        if(!in_signature && self.origin_ids.get(&`variable ${slot.id}.${slot.at}`).is_none(), {
+        if(!in_signature && self.origin_ids.get(&_variable_key(slot)).is_none(), {
           return(());
         });
         o := self._variable_origin(slot);
@@ -1308,12 +1721,23 @@ impl(
       },
       .None => ()
     );
+    // What a local holds whose type the program did not write is known from the
+    // statement that fills it. A name in that type can be the CALLEE's own
+    // (`into_iter(ts)` is an `ArrayListIter(T, p)` with the `p` of the
+    // iterator's declaration), and the text does not tell it from this body's
+    // `p`; a `static` can be the impl's, where the call is read by its trait.
+    // A `static` that the type's own declaration spells (`struct(r : &(X, static))`)
+    // is in every value of it.
+    declared_static := ((p.kind == PositionKind.Held) && is_static_origin(&p.origin));
+    if(self.inferring && !in_signature && !declared_static, {
+      self.note("origin row left out: an inferred position");
+      return(());
+    });
     if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut) || is_static_origin(&p.origin), {
       o := self._named_origin(String.from("static"), OriginKind.Static);
       self._row_named(l, k, o);
       return(());
     });
-    fresh_kind := match(kind, .Result => OriginKind.Result, .Captures => OriginKind.Capture, _ => OriginKind.Param);
     names := match(
       t_origin_spelled_names(&p.origin),
       .Some(ns) => ns,
@@ -1439,9 +1863,9 @@ impl(
       },
       !declared.is_empty() => self.note("origin row left out: a bound that names an origin parameter beside a local"),
       // A bound is what the program wrote over a place. The type of a
-      // temporary or a hidden local is inferred, and so is that of a binding
-      // declared with `declare_inferred`: its position is a plain variable.
-      ((kind != LocalKind.Named) || self.inferring) => self.note("origin row left out: an inferred position"),
+      // temporary or a hidden local is inferred: its position is a plain
+      // variable.
+      (kind != LocalKind.Named) => self.note("origin row left out: an inferred position"),
       true => {
         mut(places) := lent.clone();
         (mut(n) : usize) = usize(0);
@@ -1848,7 +2272,7 @@ impl(
   wants_reference : (
     fn(self : &Self, node : &AstExpr, dest : PlaceId, requires(usize(dest) < self.b.body.places.len()), ensures(!wants || (self.b.body.places.len() > usize(0)))) -> (wants : bool)
   )({
-    node_ty := match(self.info_opt(node), .Some(i) => i.ty(), .None => return(false));
+    node_ty := match(self.info_opt(node), .Some(i) => run_time_type(&i), .None => return(false));
     match(place_type(&self.b.body, dest), .Ok(dest_ty) => (ref_depth(&dest_ty) == (ref_depth(&node_ty) + usize(1))), .Err(_) => false)
   }),
   /// A constant the evaluator typed at compile time (`5` is a
@@ -2339,6 +2763,22 @@ impl(
       true => .None
     )
   ),
+  /// The literal of `root` fills `slot`, a function trait as the callee's
+  /// definition writes it, whose variables are `args` at the call: its body is
+  /// judged by that. `false` when no literal of `root` waits.
+  literal_fills : (
+    fn(self : &mut Self, root : &AstExpr, slot : &TypeValue, args : &ArrayList(TypeArg), ensures(self.literals.len() == old(self.literals.len()))) -> (found : bool)
+  )({
+    (mut(i) : usize) = usize(0);
+    while(i < self.literals.len(), i = (i + usize(1)), {
+      if((self.literals(i).kind == BodyKind.Closure) && (ast_expr_id(&self.literals(i).root) == ast_expr_id(root)), {
+        self.literals(i).def_fn_ty = .Some(Rc.clone(slot.*));
+        self.literals(i).slot_args = .Some(args.clone());
+        return(true);
+      });
+    });
+    false
+  }),
   /// The walk reached a closure, `io.async`, `gen` or `coro` literal whose
   /// capture record is the aggregate the caller just built: its body is
   /// lowered as a body of its own, with a `captures` local of type
@@ -2351,6 +2791,24 @@ impl(
   /// to hold it. `Signature.clauses_recorded` stays false then.
   lose_clause : (fn(self : &mut Self, ensures(self.lost_clause)) -> unit)({
     self.lost_clause = true;
+  }),
+  /// Enter the static object `id` of the known value `value` (`Static`):
+  /// `ty` is the type of its address and `text` what the dump prints for it.
+  /// An object the body names already has its row and its value.
+  enter_static : (
+    fn(
+      self : &mut Self,
+      id : String,
+      ty : &TypeValue,
+      text : String,
+      value : &EvalValue,
+      ensures((usize(s) < self.b.body.statics.len()) && (self.static_values.len() <= (old(self.static_values.len()) + usize(1))))
+    ) -> (s : StaticId)
+  )({
+    rows := self.b.body.statics.len();
+    s := self.b.add_static(id, ty, text);
+    if(self.b.body.statics.len() > rows, self.static_values.push(Rc.clone(value.*)));
+    s
   }),
   /// Record one event for the run's report: the builder counts it under
   /// `what` when the body is built (`[yir] <what>: <n>`).
@@ -2405,7 +2863,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------
@@ -2488,6 +2946,28 @@ lower_effect :: (
   _got := try(lower(lx, node, Want.Effect));
   .Ok(())
 });
+/// Whether `node`, whose value the evaluator knows, is code all the same: a
+/// head that runs whatever is known of it (`runs_when_known`). A closure
+/// literal is one where it captures something: its value is its function, and
+/// `{ t : &mut acc.total }() => …` lends a place. One that captures nothing
+/// touches none, and `&` of a literal is as the literal.
+_known_and_runs :: (fn(lx : &Lower, node : &AstExpr, info : &ExprInfo, ensures(!runs || !ast_expr_is_atom(node))) -> (runs : bool))({
+  (kind, args) := match(
+    node,
+    Rc(.FnCall(_, func, Rc(args), infix, _)) => (match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args.len(), infix.*).ok(), Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None), args.clone()),
+    Rc(.Atom(_, _)) => return(false)
+  );
+  match(
+    kind,
+    .Some(k) => cond(
+      // `&(literal)`: the literal is what runs.
+      (match(k, .Ref(_) => true, _ => false) && (args.len() == usize(1))) => !lowers_to_no_statement(lx, &args(usize(0))),
+      (k == YirKind.Aggregate(AggregateForm.Captures)) => match(&step_base(&info.ty()), Rc(.Struct({ field_types })) => (field_types.len() > usize(0)), _ => true),
+      true => runs_when_known(k)
+    ),
+    .None => false
+  )
+});
 /// Whether `node` lowers to no statement: a constant, an identifier, or a
 /// path of fields and dereferences from one that no record rewrote. Any
 /// other node is taken to lower to a statement. The answer is given before
@@ -2497,7 +2977,7 @@ lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || exp
     expr_info_table_get(&lx.infos, ast_expr_id(node)),
     .Some(i) => cond(
       (expr_info_lowered_to(&i).is_some() || lookup_lowering(ast_expr_id(node)).is_some()) => false,
-      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => true,
+      match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => !_known_and_runs(lx, node, &i),
       true => match(
         node,
         Rc(.Atom(_, _)) => true,
@@ -2630,6 +3110,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, future_start_due, unlowered_at_take, site_token);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, Lower, var_key, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);

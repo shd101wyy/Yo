@@ -37,10 +37,13 @@
   AstExpr,
   ast_expr_id,
   ast_expr_is_atom,
+  ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
   ast_expr_is_local_borrow_mode_call,
   ast_expr_text,
   ast_expr_token,
+  BF_ADDRESS_OF,
+  BK_BORROW_MUT,
   BK_COLON
 }
 :: import("../../expr.yo");
@@ -56,21 +59,21 @@
 :: import("../../expr-info.yo");
 { is_unknown_val } :: import("../../value.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { positions, type_view } :: import("../loans/relate.yo");
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
 { is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_temp_variable_name, is_hidden_local_name } :: import("../../utils.yo");
+{ is_temp_variable_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
 { consuming_destructure_source_at, variable_is_reference_binding } :: import("../utils.yo");
 { CastKind, Callee, DropWhy, LocalId, LocalKind, Operand, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt } :: import("../../yir/body.yo");
 { has_drop_glue, place_type, step_base } :: import("../../yir/place-type.yo");
 { YirKind, StmtForm } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
-{ field_index, lower_const, place_of_variable } :: import("./places.yo");
+{ Lower, Lowered, Reach, Stop, Want, head_of, lower_effect, lower_into, lower_operand_before, lower_place, ref_depth } :: import("./walk.yo");
+{ field_index, lower_const, payload_step, place_of_variable } :: import("./places.yo");
 { drop_target, place_drop } :: import("./drops.yo");
 // ---------------------------------------------------------------------------
 // What the forms share
@@ -83,12 +86,12 @@ _arg :: (fn(lx : &Lower, node : &AstExpr, i : usize, ensures(match(&r, .Ok(_) =>
     Rc(.Atom(_, _)) => .Err(lx.fault("shape", `a binding is not an atom`, node))
   )
 );
-/// The name a binder binds: the atom itself, or the first argument of
-/// `(x : T)` and of a borrow's binder (`__yo_mut(y)`, `__yo_imm(y, T)`).
-_name_atom :: (fn(lx : &Lower, binder : &AstExpr, ensures(match(&r, .Ok(a) => ast_expr_is_atom(a), .Err(_) => true))) -> (r : Result(AstExpr, Stop)))({
-  atom := if(ast_expr_is_atom(binder), Rc.clone(binder.*), try(_arg(lx, binder, usize(0))));
-  if(ast_expr_is_atom(&atom), .Ok(atom), .Err(lx.fault("shape", `a binder binds no name`, binder)))
-});
+/// The name a binder binds: the atom itself, or the innermost first argument of
+/// `(x : T)`, of a borrow's binder (`__yo_mut(y)`, `__yo_imm(y, T)`) and of
+/// `(comptime(x) : T)`.
+_name_atom :: (fn(lx : &Lower, binder : &AstExpr, ensures(match(&r, .Ok(a) => ast_expr_is_atom(a), .Err(_) => true))) -> (r : Result(AstExpr, Stop)))(
+  if(ast_expr_is_atom(binder), .Ok(Rc.clone(binder.*)), _name_atom(lx, &try(_arg(lx, binder, usize(0)))))
+);
 /// The variable `name` that the binding `node` made: the innermost one of
 /// that name in the scope `node` was recorded in, which holds what `node`
 /// binds (the binder's own record is older than the binding).
@@ -101,45 +104,94 @@ _variable_named :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(mat
   )
 });
 /// The variable `node` binds to the name `atom`. `_` is bound to a name the
-/// evaluator made, which the atom's record holds.
+/// evaluator made, which the atom's record holds. A binding that is a whole
+/// body (`(fn() -> unit)(x := f())`) shares its node with the body, whose
+/// record is of the scope after the body ended: `x` is not in it, and a
+/// variable of that name in it is an outer one. The atom's record holds the
+/// scope just after the binding, so it is asked when the node's has no
+/// variable the atom declares.
 _bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
   written := ast_expr_text(atom).*.clone();
-  name := match(lx.info_opt(atom), .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
-  _variable_named(lx, node, &name)
+  own := lx.info_opt(atom);
+  name := match(&own, .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
+  found := _variable_named(lx, node, &name);
+  if(match(&found, .Ok(v) => _declares(atom, v), .Err(_) => false), {
+    return(found);
+  });
+  match(
+    own,
+    .Some(ai) => match(
+      scope_variables(ast_expr_id(atom), &ai.env(), &name).last().cloned(),
+      .Some(v) => if(_declares(atom, &v), .Ok(v), found),
+      .None => found
+    ),
+    .None => found
+  )
+});
+/// Whether `atom` is the name that declares `v`.
+_declares :: (fn(atom : &AstExpr, v : &Variable, ensures(!r || (ast_expr_token(atom).*.row == v.*.*.token.*.row))) -> (r : bool))({
+  at := ast_expr_token(atom);
+  (at.*.row == v.*.*.token.*.row) && (at.*.column == v.*.*.token.*.column) && (at.*.module_path.* == v.*.*.token.*.module_path.*)
 });
 /// Whether the binder spells the type of what it binds: `(x : T)`, and
 /// `(y : &T) = &p`, which the parser makes `__yo_imm(y, T)`.
 _writes_type :: (fn(binder : &AstExpr, ensures(!writes || !ast_expr_is_atom(binder))) -> (writes : bool))(
   match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(_, _)) => false)
 );
-/// Whether the right side of a binding writes the type of what it builds
-/// with an origin in it: a constructor application whose callee is itself
-/// an application that spells an origin argument (`Hp(z)(r : &z, n :
-/// i32(0))`). The holder declares that origin (VERDICTS-78 Q1 edge 4), as
-/// a written `(h : Hp(z))` does: a later store of a reference into the
-/// holder is held to it. A name the evaluator inferred from a referent
-/// (`r := &x`, `H(r : &z)`) declares nothing.
-_spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_expr_is_atom(rhs))) -> (spells : bool))({
-  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(false));
-  if(ast_expr_is_atom(&callee), {
-    return(false);
+/// The type expression that the right side `rhs` of a binding builds a value
+/// of, where `rhs` writes one: `T` in `T(…)`, `T.V(…)` and `T.V`, with `T` an
+/// application (`Hp(z)`, `Option(&(X, static))`). `.None` for anything else:
+/// a bare name says nothing beside the type it names.
+_type_written :: (fn(rhs : &AstExpr, ensures(match(&t, .Some(e) => !ast_expr_is_atom(e), .None => true))) -> (t : Option(AstExpr)))({
+  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => if(head_of(rhs) == ".", Rc.clone(rhs.*), Rc.clone(func)), Rc(.Atom(_, _)) => return(.None));
+  named := match(&callee, Rc(.FnCall(_, _, Rc(args), _, _)) => if(head_of(&callee) == ".", args.get(usize(0)).cloned(), Option(AstExpr).Some(Rc.clone(callee))), Rc(.Atom(_, _)) => return(.None));
+  match(named, .Some(e) => if(ast_expr_is_atom(&e), Option(AstExpr).None, Option(AstExpr).Some(e)), .None => .None)
+});
+/// Whether the type expression `e` writes an origin that is no name: a
+/// `static` argument, or the second argument of a `&(T, o)`, where `()` is
+/// `static` too.
+_writes_static :: (fn(e : &AstExpr, ensures(!writes || !ast_expr_is_atom(e))) -> (writes : bool))({
+  args := match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  if((ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, .None) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, .None)) && (args.len() > usize(1)), {
+    return(true);
   });
-  built := match(lx.info_opt(&callee), .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => Rc.clone(&ty), _ => return(false)), .None => return(false));
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    if(ast_expr_is_atom_of(&args(i), "static") || recur(&args(i)), {
+      return(true);
+    });
+  });
+  false
+});
+/// Whether the right side of a binding writes the type of what it builds
+/// with an origin in it: a construction from an application that spells an
+/// origin (`Hp(z)(r : &z, n : i32(0))`, `Option(&(X, static)).None`). The
+/// holder declares that origin (VERDICTS-78 Q1 edge 4), as a written
+/// `(h : Hp(z))` does: a later store of a reference into the holder is held
+/// to it. A name the evaluator inferred from a referent (`r := &x`, `H(r :
+/// &z)`) declares nothing, and neither does a `static` that is only in what
+/// a type variable of an instance stands for.
+_spells_origin :: (fn(lx : &mut Lower, rhs : &AstExpr, ensures(!spells || !ast_expr_is_atom(rhs))) -> (spells : bool))({
+  spelled := match(_type_written(rhs), .Some(t) => t, .None => return(false));
+  built := match(lx.info_opt(&spelled), .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => Rc.clone(&ty), _ => return(false)), .None => return(false));
   table := match(positions(&mut lx.types, &type_view(&built)), .Ok(t) => t, .Err(_) => return(false));
+  has_static := _writes_static(&spelled);
   (mut(k) : usize) = usize(0);
   (mut(spells) : bool) = false;
   while((k < table.positions.len()) && !spells, k = (k + usize(1)), {
     at := table.positions(k).clone();
-    spells = match(t_origin_spelled_names(&at.origin), .Some(names) => (names.*.items.len() > usize(0)), .None => false);
+    spells = match(t_origin_spelled_names(&at.origin), .Some(names) => ((names.*.items.len() > usize(0)) || has_static), .None => false);
   });
   spells
 });
-/// The local of the variable `v` that the binding `node` made. A name the evaluator made (`_`'s,
-/// an unbound part's, a pin's) is a hidden local. The origins of a type the
-/// program did not write (`written` false) bind nothing.
+/// The local of the variable `v` that the binding `node` made. A temporary
+/// the evaluator named (an unbound part's) is a hidden local; a variable it
+/// minted (`_`'s, a pin's) is one too, which `Lower.declare` sees to. The
+/// origins of a type the program did not write (`written` false) bind
+/// nothing.
 _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(l) => (usize(l.*) == old(lx.b.body.locals.len())), .Err(_) => true))) -> (r : Result(LocalId, Stop)))({
   info := try(lx.info(node));
-  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name) && !is_hidden_local_name(&v.*.*.name), {
+  if(!is_temp_variable_name(&info.env().module_path().*, &v.*.*.name), {
     return(if(written, lx.declare(v, LocalKind.Named), lx.declare_inferred(v, LocalKind.Named)));
   });
   l := lx.hidden(LocalKind.Hidden, &variable_slot_type(v), &v.*.*.token);
@@ -398,35 +450,6 @@ _lower_declaration :: (
 // ---------------------------------------------------------------------------
 // Destructuring
 // ---------------------------------------------------------------------------
-/// The position of `label` in `labels`.
-_label_index :: (fn(labels : &SharedList(String), label : &String, ensures(match(index, .Some(i) => (usize(i) < labels.*.len()), .None => true))) -> (index : Option(u32)))({
-  (mut(i) : usize) = usize(0);
-  while(i < labels.*.len(), i = (i + usize(1)), {
-    if(match(labels.*.get(i), .Some(l) => (l == label.*), .None => false), {
-      return(Option(u32).Some(u32(i)));
-    });
-  });
-  .None
-});
-/// The step from a value of type `source` to its part `label`: a struct's,
-/// a union's or a tuple's field, or a field of the one variant the enum's
-/// type says the value holds. A variant's fields are named by number.
-_part_step :: (fn(source : &TypeValue, label : &String, ensures(match(step, .Some(s) => match(s, .Field(_) => true, .Payload(_, _) => true, _ => false), .None => true))) -> (step : Option(Step)))({
-  base := step_base(source);
-  match(
-    &base,
-    Rc(.EnumT(_, _, names, _, selected, _, _, _, _, _)) => match(
-      label.parse(usize),
-      .Ok(n) => match(
-        selected,
-        .Some(name) => match(_label_index(names, name), .Some(v) => .Some(Step.Payload(variant : v, i : u32(n))), .None => .None),
-        .None => .None
-      ),
-      .Err(_) => .None
-    ),
-    _ => match(field_index(&base, label), .Some(i) => .Some(Step.Field(i : i)), .None => .None)
-  )
-});
 /// The names of a destructuring and its unbound parts, one `assign` each
 /// from a part of the source `src`, in the order the evaluator recorded: a
 /// `move`, or a `copy` at a `Copy` type. A `&mut` part taken through a `&`
@@ -441,7 +464,13 @@ _bind_parts :: (
   while(i < parts.len(), i = (i + usize(1)), {
     part := parts(i).clone();
     if(part.variable_name != "_", {
-      step := match(_part_step(&src_ty, &part.label), .Some(s) => s, .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))));
+      // The drop function that codegen writes for a counted cell takes its `*`.
+      payload := if(part.label == "*", payload_step(&lx.b.body, &src_ty), Option(Step).None);
+      step := match(
+        payload,
+        .Some(own) => own,
+        .None => match(field_index(&step_base(&src_ty), &part.label), .Some(i) => Step.Field(i : i), .None => return(.Err(lx.fault("shape", `\`${type_to_string(&src_ty)}\` has no part \`${part.label}\``, pattern))))
+      );
       from := lx.b.project(src, step);
       part_ty := try(_type_of_place(lx, from, pattern));
       v := try(_variable_named(lx, node, &part.variable_name));
@@ -533,12 +562,20 @@ _lower_target :: (
   .Ok(place)
 });
 /// Whether something drops the old value `name` of the assignment `node`
-/// when nothing uses it: the assignment itself (the recorded drop), or a
+/// when nothing uses it: the assignment itself (the recorded drop, or for a
+/// loop's step its own list, whose drop marks the name consumed), or a
 /// block's list. `consume(p = v)` marks it consumed and nothing drops it,
 /// since `p` held no value: the assignment only stores.
 _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
   if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
     return(.Ok(true));
+  });
+  own := match(lx.info_opt(node), .Some(info) => info.deferred_drop_expressions().unwrap_or(ArrayList(AstExpr).new()), .None => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < own.len(), i = (i + usize(1)), {
+    if(match(drop_target(lx, &own(i)), .Some(v) => (v.*.name == name.*), .None => false), {
+      return(.Ok(true));
+    });
   });
   v := try(_variable_named(lx, node, name));
   .Ok(v.*.consumed_at_token().is_none())
@@ -546,6 +583,17 @@ _drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(ma
 // ---------------------------------------------------------------------------
 // Assignment
 // ---------------------------------------------------------------------------
+/// Whether `value` copies what a reference leads to.
+_reads_through :: (fn(lx : &Lower, value : Operand, ensures(!through || match(value, .Copy(_) => true, _ => false))) -> (through : bool))({
+  place := match(value, .Copy(p) => lx.b.body.places(usize(p)), _ => return(false));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    if(match(lx.b.body.steps(usize(place.first_step + i)), .DerefRef(_) => true, _ => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// `p = e` (see the module's head for the order).
 ///
 /// An assignment the evaluator gives no old value (its node has no
@@ -581,9 +629,18 @@ _lower_assignment :: (
   });
   ty := try(_type_of_place(lx, place, target));
   rhs_ty := try(lx.type_of(rhs));
-  started := try(lx.start_future(value, &rhs_ty, &ty, node));
   has_value := (!is_unit_type(&ty) && !is_unit_type(&info.ty()));
   used := (has_value && (want != Want.Effect));
+  // A value read through a reference is read before the old value is taken:
+  // the reference may be to the place itself (`p := (c.n = c.bump().*)`).
+  read := if(used && old_name.is_some() && _reads_through(lx, value), {
+    t := lx.temp(&rhs_ty, &ast_expr_token(rhs));
+    out := lx.b.place_of(t);
+    at := lx.node_prov(rhs);
+    _s := lx.assign(out, Rvalue.Use(operand : value), at);
+    Operand.Copy(place : out)
+  }, value);
+  started := try(lx.start_future(read, &rhs_ty, &ty, node));
   (mut(saved) : Option(PlaceId)) = Option(PlaceId).None;
   match(
     &old_name,
