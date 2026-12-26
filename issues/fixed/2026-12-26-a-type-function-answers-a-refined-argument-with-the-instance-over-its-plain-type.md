@@ -31,9 +31,11 @@ contracts: 1 clause(s) unchecked — nothing checks them at run time, and no com
 
 The memo of a type function's calls (`src/evaluator/calls/comptime-fn.yo`) compared its arguments with `are_types_compatible_exact`, which takes the outermost refinement off both sides first. `Wrap(Pos)` was the call `Wrap(i32)`, which had an answer.
 
+The cache of specialized functions had the same comparison (`eval_value_eq`, `src/value.yo`): `first(&pos)` of an `ArrayList(Pos)` took the specialization of `first(&plain)`.
+
 ## Fix
 
-The memo compares with `are_types_identical` (`src/types/compatibility.yo`), which reads the refinements. Two consequences are part of the fix:
+The memo and the cache compare with `are_types_identical` (`src/types/compatibility.yo`), which reads the refinements. Two consequences are part of the fix:
 
 - A tuple and an array hold values in place, so a refinement of a part flows as one of the whole value does: `(a, b)` is a `Tuple(i32, Pos)`. `HashMap(i32, Pos).insert` writes such a tuple.
 - A constructor of traits takes the type under a refinement: `Eq(Pos)` is `Eq(i32)`. A type implements the one exactly when it implements the other.

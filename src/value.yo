@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_bool, t_comptime_int, t_comptime_float, t_comptime_string, t_type, t_some_t_of_kind } :: import("./types/creators.yo");
 { is_type_kind } :: import("./types/guards.yo");
 { AstExpr } :: import("./expr.yo");
-{ are_types_compatible, are_types_compatible_exact } :: import("./types/compatibility.yo");
+{ are_types_compatible, are_types_identical } :: import("./types/compatibility.yo");
 { RefCell } :: import("std/sync/refcell");
 /// Non-`Self`-referencing fields of `EvalValue.FuncVal`, factored out and stored
 /// behind an `Rc` (P2 memory). These reference only `String`/`AstExpr`/`TypeValue`
@@ -378,7 +378,8 @@ eval_value_node_eq :: (fn(a : &EvalValueNode, b : &EvalValueNode) -> bool)(
       // but NOT identical — a lenient key let `Self._alloc_with_capacity`'s specialization
       // for one V be reused for the other, so the callee's `Result<Self>` return type
       // disagreed with the call site (stage-2 Family-C incompatible-type cluster).
-      match(b, .TypeVal(bt) => are_types_compatible_exact(&at.*, &bt.*), _ => false),
+      // A refinement is part of the identity: `V = refine(i32, p)` is not `V = i32`.
+      match(b, .TypeVal(bt) => are_types_identical(&at.*, &bt.*), _ => false),
     .StructVal(atn, anames, avals) =>
       match(
         b,
