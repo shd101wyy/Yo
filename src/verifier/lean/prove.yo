@@ -26,7 +26,7 @@
 { Session, Report } :: import("../../kernel/driver.yo");
 { Graph } :: import("./graph.yo");
 { SLICE_SHA256, stated_theorems } :: import("./slice.yo");
-{ Limits, default_limits, Search } :: import("./search.yo");
+{ Limits, default_limits, Search, Cert } :: import("./search.yo");
 { eprintln } :: import("std/fmt");
 { Instant } :: import("std/time/instant");
 { state, prove_term } :: import("./emit.yo");
@@ -69,6 +69,28 @@ derive(Outcome, Clone);
 /// and one part in `SHARE` of the search's limits.
 ROUNDS :: usize(3);
 SHARE :: usize(8);
+/// Marks the premises that `c` closes a case with.
+_named :: (fn(c : &Cert, keep : &mut ArrayList(bool), ensures(keep.len() == old(keep.len()))) -> unit)(
+  match(
+    c,
+    .Prem(at) => {
+      keep(usize(at.*)) = true;
+    },
+    .Split(_, yes, no) => {
+      _named(&yes.*.*, keep);
+      _named(&no.*.*, keep);
+    },
+    .Ne(_, _, _, greater, less) => {
+      _named(&greater.*.*, keep);
+      _named(&less.*.*, keep);
+    },
+    .Cut(_, _, yes, no) => {
+      _named(&yes.*.*, keep);
+      _named(&no.*.*, keep);
+    },
+    _ => ()
+  )
+);
 _share :: (fn(l : Limits, ensures(r.cases <= l.cases)) -> (r : Limits))(
   Limits(cases : (l.cases / SHARE), pivots : (l.pivots / SHARE), visits : (l.visits / SHARE), steps : l.steps, terms : l.terms)
 );
@@ -134,20 +156,19 @@ impl(
       if((part.premises.len() >= least) && (part.premises.len() < g.premises.len()), {
         least = (part.premises.len() + usize(1));
         match(
-          self._try(part.inline(), _share(limits), &mut spent),
+          self._try(part.inline(), _share(limits), &mut spent, true),
           .Proved(p, t, e) => return(.Proved(p, t, e)),
           .NotProved(_, _) => ()
         );
       });
     });
-    self._try(g.inline(), limits, &mut spent)
+    self._try(g.inline(), limits, &mut spent, true)
   }),
-  _try : (fn(self : &mut Self, g : Graph, limits : Limits, spent : &mut Effort, ensures(spent.cases >= old(spent.cases))) -> (r : Outcome))({
+  _try : (fn(self : &mut Self, g : Graph, limits : Limits, spent : &mut Effort, narrow : bool, ensures(spent.cases >= old(spent.cases))) -> (r : Outcome))({
     t0 := Instant.now();
     self.session.ck.st.release(self._base);
     spent.nodes = g.nodes.len();
     spent.dropped = g.dropped;
-    said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
     t1 := t0.elapsed().as_micros();
     mut(search) := Search.new(g, limits);
     found := search.run();
@@ -161,6 +182,22 @@ impl(
         .NotProved(.Open(search.why.clone()), spent.*)
       },
       .Some(cert) => {
+        if(narrow, {
+          mut(keep) := ArrayList(bool).new();
+          keep.resize(search.g.premises.len(), &false);
+          _named(&cert.*, &mut keep);
+          part := search.g.only(&keep);
+          eprintln(`KRCUT\t${search.g.nodes.len()}\t${part.nodes.len()}\t${search.g.premises.len()}\t${part.premises.len()}`);
+          if(part.nodes.len() < search.g.nodes.len(), {
+            match(
+              self._try(part, limits, spent, false),
+              .Proved(p, t, e) => return(.Proved(p, t, e)),
+              .NotProved(_, _) => ()
+            );
+          });
+        });
+        self.session.ck.st.release(self._base);
+        said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g);
         term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
         spent.terms = (self.session.ck.st.term_count() - self._base.terms);
         t3 := t0.elapsed().as_micros();
