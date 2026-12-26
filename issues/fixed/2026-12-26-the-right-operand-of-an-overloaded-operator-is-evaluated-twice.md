@@ -45,11 +45,14 @@ It is evaluated again, as before, when
 
 - it has another type or none without the parameter's (`0`, `.Variant`);
 - both operands name one run-time binding and either operand may move: the left operand of `a + f(&a)` moves `a` when it is
-  passed, and the right one is judged after that.
+  passed, and the right one is judged after that;
+- its type is an open type variable `T` and the slot is `&T`: the call takes an evaluated argument whose type fits the slot for a
+  reference value, and an open `T` fits `&T`.
 
 ## Not fixed here
 
-An operand that is an error is still evaluated twice at each level, because the parameter's type could have made it valid.
+An unknown name is reported from the first evaluation. An operand with any other error is still evaluated twice at each level, because
+the parameter's type could have made it valid.
 See `issues/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md`.
 
 ## Test
