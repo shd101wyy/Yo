@@ -489,12 +489,13 @@ attach_temp_variable_to_expr :: (
               !existing_var.*.is_owning_the_rc_value() => false,
               true => _is_owning_rc
             );
-            // A reference binding to an unsized place read as the fat
-            // reference itself (a `&str` binding's value read, decision 49
-            // S2) types the read, not the binding: its value type stays the
-            // referent, or the slot would become a reference to a reference
-            // and codegen would read the pair through it as a pointer.
-            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty) && !type_is_sized(&t_slot_pointee(&effective_ty))), {
+            // A reference binding read as the reference itself (`return(x)` of
+            // a `&T` parameter, a `&str` binding's value read, decision 49 S2)
+            // types the read, not the binding: its value type stays the
+            // referent. A binding retyped to a reference to its own reference
+            // was read as `&&T` by what follows
+            // (issues/fixed/2026-12-26-a-returned-reference-parameter-reads-as-a-reference-to-a-reference-after-it.md).
+            if(!(variable_is_reference_binding(&existing_var) && is_reference_read(ast_expr_id(expr)) && t_slot_is_borrow(&effective_ty)), {
               variable_set_value_type(&existing_var, Rc.clone(effective_ty));
             });
             existing_var.*.set_value(value_cell_of(cond(preserved_rc => Option(EvalValue).None, true => var_value)));
