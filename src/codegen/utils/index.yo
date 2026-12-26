@@ -103,6 +103,7 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ExprId,
   ast_expr_id,
   ast_expr_is_atom,
+  ast_expr_is_atom_of,
   ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_token,
@@ -1455,6 +1456,11 @@ is_function_value_with_only_builtin_yo_inline_function_call :: (
 arm_variant_name :: (fn(case_value : &AstExpr) -> Option(String))(
   match(case_value, Rc(.FnCall(_, func, Rc(args), _, _)) => match(func, Rc(.Atom(_, tok)) => if((tok.*.*.value.* == BF_DOT) && (args.len() >= usize(1)), match(args.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None), Rc(.FnCall(_, ffunc, Rc(fargs), _, _)) => if(match(ffunc, Rc(.Atom(_, ft)) => (ft.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false) && (fargs.len() == usize(1)), match(fargs.get(usize(0)).cloned(), .Some(v) => Option(String).Some(ast_expr_text(&v).*.clone()), .None => Option(String).None), Option(String).None)), Rc(.Atom(_, _)) => Option(String).None)
 );
+/// Whether `args`, the parentheses of a variant pattern, are the `..` of
+/// `.V(..)`, which stands for the whole payload (VERDICTS-88).
+_is_rest_payload :: (fn(args : &ArrayList(AstExpr), ensures(!r || (args.len() == usize(1)))) -> (r : bool))(
+  (args.len() == usize(1)) && ast_expr_is_atom_of(&args(usize(0)), "..")
+);
 /// The destructuring params of a tagged-union arm: `args[1..]` for form 1
 /// (func is the `.` atom) or all `args` for form 2 (func is `.Variant`).
 arm_params :: (fn(case_value : &AstExpr) -> ArrayList(AstExpr))(
@@ -1478,9 +1484,10 @@ arm_params :: (fn(case_value : &AstExpr) -> ArrayList(AstExpr))(
         });
         out
       },
-      Rc(.FnCall(_, _, _, _, _)) => args.clone()
+      // `.V(..)` has no sub-pattern: its `..` is no binder.
+      Rc(.FnCall(..)) => if(_is_rest_payload(args), ArrayList(AstExpr).new(), args.clone())
     ),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
 /// The two variants of a nullable-pointer enum (`can_optimize_as_nullable_pointer`):
