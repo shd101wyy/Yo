@@ -209,9 +209,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SPC-1 | can | A claim about code, stated outside it | `law(fn(x : i64, ensures(abs_value(x) >= i64(0))) -> unit)` | unchecked: `cli/check-counts-a-test-files-law-unchecked` | none | proved: `valid/law-abs-nonneg.yo#abs_doubles_nonneg` | K6 | |
-| SPC-2 | can | A lemma by induction | `lemma(...)` with `decreases(n)` | unchecked: not tested | none | proved: `valid/lemma-member-frame.yo#member_frame` | K6 | You write the induction as a recursive call |
+| SPC-2 | can | A lemma by induction | `lemma(...)` with `decreases(n)` | unchecked: not tested | none | proved: `valid/lemma-member-frame.yo#member_frame`, `valid/lemma-member-frame-bounded.yo#member_frame` | K6 | You write the induction as a recursive call |
 | SPC-3 | can | A refined parameter type | `denom : refine(i32, non_zero)` | unchecked: `cli/check-counts-each-call-and-refinement-unchecked` | none | proved: `valid/refine-nonzero.yo#caller_ok`, `valid/spec-alias-generic.yo#band_caller` | K6 | It never runs. Use `requires` where you need the check today |
-| SPC-4 | can | A recursive `logic` function | `ensures(!r \|\| all_pos(n))` | unchecked: not tested | none | proved: `valid/dml-member.yo#contains`, `valid/ghost-fn-recursive.yo#check_all` | K6 | |
+| SPC-4 | can | A recursive `logic` function | `ensures(!r \|\| all_pos(n))` | unchecked: not tested | none | proved: `valid/dml-member.yo#contains`, `valid/ghost-fn-recursive.yo#check_all`, `valid/ghost-fn-recursive-bounded.yo#check_all` | K6 | It takes no `requires`, so an index in its body is proved to be in bounds only when the body guards it (`n > xs.len()`): `valid/ghost-fn-recursive-bounded.yo` does, `valid/ghost-fn-recursive.yo` does not |
 | LIM-1 | cannot | The contract says what you meant | none | no clause | none | none | never | In principle: only a reader can tell. A contract that claims nothing is accepted in silence today ([the issue](../../issues/2026-12-22-a-contract-that-claims-nothing-is-accepted-in-silence.md)) |
 | LIM-2 | cannot | A proof is found for every true clause | none | no clause | none | none | never | In principle. What is not proved stays a check |
 

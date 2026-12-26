@@ -101,4 +101,4 @@ written out.
 parameter alone, the type passed as a value, a static function, a method, and the hand-written non-generic twin);
 `tests/cli-cases/an-argument-of-another-type-at-a-generic-parameter-is-e0601` holds the code and the position.
 A function value of another signature at an `Impl(Fn(…))` slot is a bug of its own:
-`issues/2026-12-25-a-function-value-of-another-signature-fills-an-impl-fn-or-dyn-fn-slot.md`.
+`issues/fixed/2026-12-25-a-function-value-of-another-signature-fills-an-impl-fn-or-dyn-fn-slot.md`.

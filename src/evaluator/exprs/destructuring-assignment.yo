@@ -3,7 +3,6 @@
 //! Supports:
 //!   - struct/union/module destructuring: `_(x, y) := point`
 //!   - tuple destructuring:               `tuple(a, b) := pair`
-//!   - enum variant destructuring:        `_(v) := some_val`
 //!   - labeled rename:                    `_(label : new_name) := point`
 //!   - spread:                            `_(...) := point`
 { String } :: import("std/string");
@@ -24,7 +23,7 @@
   alloc_global_expr_id
 } :: import("../../expr.yo");
 { unsafe_gate, raw_operation_error, union_member_read_why, reject_reserved_binder } :: import("../memory-safety.yo");
-{ Environment, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
+{ Environment, Variable, variable_set_constant_object, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { EvalContext, record_module_member_read, sns_module_of, in_def_time_trial } :: import("../context.yo");
@@ -50,11 +49,12 @@
 { reject_private_destructure } :: import("./pattern-compile.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
-{ E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
+{ E_USE_OF_MOVED_VALUE, E_PAYLOAD_BY_FIELD } :: import("../../diagnostics.yo");
 { unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only, type_requires_comptime_modifier, get_all_some_types } :: import("../../types/utils.yo");
 { is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow, with_declared_origins } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
+{ member_object } :: import("../../constant-object.yo");
 { AnyError } :: import("std/error");
 // ---------------------------------------------------------------------------
 // Return type
@@ -119,6 +119,11 @@ _record_destructured_read :: (fn(env : &Environment, rhs_type : &TypeValue, labe
     _ => ()
   );
 });
+/// A constant taken out of a module names the module's object: an import
+/// makes no second one (src/constant-object.yo).
+_note_imported_constant :: (fn(v : &Variable, rhs_type : &TypeValue, label : &String) -> unit)(
+  match(member_object(rhs_type, label), .Some(object) => variable_set_constant_object(v, object), .None => ())
+);
 /// The no-shadowing rule at a destructuring binding site — the same check
 /// `binding.yo` and `initialization-assignment.yo` run for an atom LHS (the
 /// check lives at the user binding-introduction sites, not inside
@@ -237,7 +242,7 @@ _find_field_index :: (fn(field_labels : &ArrayList(String), label : &String) -> 
 // ---------------------------------------------------------------------------
 // handle_member_destructuring
 // ---------------------------------------------------------------------------
-/// Handle struct / union / module / tuple / enum-variant destructuring.
+/// Handle struct / union / module / tuple destructuring.
 handle_member_destructuring :: (
   fn(
     lhs_func : &AstExpr,
@@ -469,7 +474,7 @@ ${rhs_type_str}`
           // An adopted C type is already bound under this name — leave it.
           if(!lends && !_is_adopted_extern_c_field(rhs_type, &fval_opt), {
             try(_reject_shadowing(env, flab.clone(), ast_expr_token(&lhs_field), ctx));
-            _spread_added := add_variable_to_env(
+            spread_added := add_variable_to_env(
               env,
               flab.clone(),
               &fty,
@@ -483,6 +488,7 @@ ${rhs_type_str}`
               // is_implicit
               ast_expr_token(&lhs_field)
             );
+            match(&spread_added, .Some(spread_var) => _note_imported_constant(spread_var, rhs_type, flab.clone()), .None => ());
           });
         });
         j = (j + usize(1));
@@ -748,6 +754,7 @@ ${rhs_type_str}`
               match(
                 added_var_opt,
                 .Some(added_var) => {
+                  _note_imported_constant(&added_var, rhs_type, rhs_field_label.clone());
                   added_var.*.set_is_created_from_destructuring_atom_variable(is_destructuring_atom_variable);
                   match(
                     ref_elem,
@@ -1001,96 +1008,21 @@ destructure_type :: (
       )
     );
   });
-  // -------------------------------------------------------------------
-  // Enum variant destructuring
-  // -------------------------------------------------------------------
-  if(is_enum_type(&rhs_type) && ast_expr_is_fn_call(lhs), {
-    svn_opt := match(&rhs_type, Rc(.EnumT(_, _, _, _, svn, _, _, _, _, _)) => svn.clone(), _ => Option(String).None);
-    match(
-      &svn_opt,
-      .None => {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(rhs),
-                  `Expected enum variant name to be determined, got ${type_to_string(&rhs_type)}`
-                )
-              )
-            )
-          )
-        );
-      },
-      .Some(_) => ()
-    );
-    svn := match(svn_opt, .Some(s) => s, .None => String.from(""));
-    // Find the variant index.
-    vnames := match(&rhs_type, Rc(.EnumT(_, _, vn, _, _, _, _, _, _, _)) => Rc.clone(vn), _ => no_labels());
-    vfields := match(&rhs_type, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
-    vi_opt := _find_field_index(&vnames.*.items, svn.clone());
-    match(
-      vi_opt,
-      .None => {
-        return(
-          .Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(rhs),
-                  `Expected enum variant "${svn}" to be defined, got ${type_to_string(&rhs_type)}`
-                )
-              )
-            )
-          )
-        );
-      },
-      .Some(_) => ()
-    );
-    vi := match(vi_opt, .Some(idx) => idx, .None => usize(0));
-    selected_fields := match(vfields.get(vi), .Some(vf) => vf, .None => no_types());
-    if(selected_fields.len() == usize(0), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(rhs),
-                `Cannot destructure enum variant "${svn}" without fields, got ${type_to_string(&rhs_type)}`
-              )
-            )
-          )
-        )
-      );
-    });
-    // Enum variant fields are positional — generate labels "0", "1", etc.
-    field_labels := ArrayList(String).new();
-    field_types := selected_fields;
-    (fi : usize) = usize(0);
-    while(fi < field_types.len(), {
-      field_labels.push(fi.to_string());
-      fi = (fi + usize(1));
-    });
-    lhs_func := match(lhs, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, tok)) => Rc.new(AstExprNode.Atom(ast_expr_id(lhs), Rc.clone(tok.*))));
-    lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), _ => ArrayList(AstExpr).new());
+  // An enum value is taken apart by `match`: which variant it holds is not
+  // in its type (E0411).
+  if(is_enum_type(&rhs_type), {
     return(
-      .Ok(
-        try(
-          handle_member_destructuring(
-            &lhs_func,
-            &lhs_args,
-            &field_labels,
-            &field_types.*.items,
-            rhs_value,
-            &rhs_type,
-            lhs,
-            env,
-            ctx,
-            is_compile_time_only,
-            is_rhs_atom,
-            consumes,
-            lends,
-            through_shared
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(rhs),
+                &`A destructuring takes the parts of a struct or a tuple; which variant a value of the enum ${type_to_string(&rhs_type)} holds is not in its type.`,
+                Option(String).Some(`a payload is reached by \`match\`: \`match(${ast_expr_to_string(rhs)}, .V(a, b) => {}, _ => {})\`, with \`V\` the variant to take apart`)
+              ),
+              E_PAYLOAD_BY_FIELD
+            )
           )
         )
       )
@@ -1099,7 +1031,7 @@ destructure_type :: (
   // -------------------------------------------------------------------
   // Error: unsupported type
   // -------------------------------------------------------------------
-  if(!(is_tuple_type(&rhs_type) || is_struct_type(&rhs_type) || is_union_type(&rhs_type) || is_module_type(&rhs_type) || is_enum_type(&rhs_type)), {
+  if(!(is_tuple_type(&rhs_type) || is_struct_type(&rhs_type) || is_union_type(&rhs_type) || is_module_type(&rhs_type)), {
     return(
       .Err(
         dyn(

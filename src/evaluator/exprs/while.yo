@@ -700,6 +700,7 @@ _unroll_comptime_loop :: (
       });
       body = clone_expr_fresh_ids(&parts.body);
       lc.env = Rc.clone(env);
+      lc.copy = `${first_lc.copy}#${bodies.len()}`;
       lc.break_states = ArrayList(LoopFlowSnapshot).new();
       lc.continue_states = ArrayList(LoopFlowSnapshot).new();
       enclosing := replace(&mut ctx.is_evaluating_loop_body, Option(LoopBodyCtx).Some(lc.clone()));
@@ -955,7 +956,11 @@ evaluate_while :: (
     log_start : loop_log_start,
     break_states : ArrayList(LoopFlowSnapshot).new(),
     continue_states : ArrayList(LoopFlowSnapshot).new(),
-    for_clauses : for_clauses
+    for_clauses : for_clauses,
+    copy : {
+      outer := match(&ctx.is_evaluating_loop_body, .Some(around) => around.copy.clone(), .None => String.new());
+      if(comptime_iteration_count > usize(0), `${outer}#${comptime_iteration_count}`, outer)
+    }
   );
   // The state the condition leaves: the normal way out sees it.
   cond_exit := snapshot_loop_flow(&loop_ctx, &env, ast_expr_token(&inner_cond_expr));

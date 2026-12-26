@@ -1,0 +1,206 @@
+//! An `ensures` and a coroutine's `completes` hold of what the caller finds:
+//! at a `return`, as at the body's end, they are checked after the drops of
+//! the body's locals and before those of the parameters.
+//! issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md
+{ assert } :: import("std/assert");
+{ Cell } :: import("std/sync/cell");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+/// Adds `by` to its counter when it is dropped; the name makes the value own
+/// memory, so the sanitizer sees a drop too many and one too few.
+Plus :: struct(at : &mut i32, by : i32, name : String);
+impl(
+  Plus,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      assert(self.name.len() > usize(0), "the guard is whole when it is dropped");
+      self.at.* = (self.at.* + self.by);
+    })
+  )
+);
+
+/// Every clause holds only once the guard has run, wherever the body leaves.
+_leaves :: (fn(a : &mut i32, k : i32, s : String, ensures(a.* == (old(a.*) + i32(3))), ensures(s.len() == usize(5)), ensures(r.len() > usize(0))) -> (r : String))({
+  _g := Plus(at : &mut a.*, by : i32(3), name : String.from("guard"));
+  owned := String.from("local");
+  if(k == i32(1), return(owned));
+  moved := String.from("moved");
+  if(k == i32(2), {
+    inner := String.from("inner");
+    return(inner);
+  });
+  (mut(i) : i32) = i32(0);
+  while(i < i32(10), i = (i + i32(1)), {
+    t := String.from("loop");
+    if((k == i32(3)) && (i == i32(4)), return(t));
+  });
+  mut(out) := ArrayList(String).new();
+  out.push(moved);
+  match(out.pop(), .Some(x) => x, .None => s.clone())
+});
+test("each `return` of a body with a guard", {
+  mut(x) := i32(5);
+  names := [String.from("moved"), String.from("local"), String.from("inner"), String.from("loop")];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(4), k = (k + i32(1)), {
+    r := _leaves(&mut x, k, String.from("param"));
+    assert(r == names(usize(k)), "the exit's value is unchanged");
+    assert(x == (i32(8) + (k * i32(3))), "the guard ran once");
+  });
+});
+
+/// Two guards run in the reverse of their order, then the clause.
+_two :: (fn(a : &mut i32, b : &mut i32, early : bool, ensures((a.* + b.*) == i32(30))) -> (r : i32))({
+  _g := Plus(at : &mut a.*, by : i32(10), name : String.from("first"));
+  if(early, {
+    _h := Plus(at : &mut b.*, by : i32(20), name : String.from("second"));
+    return(i32(1));
+  });
+  _h := Plus(at : &mut b.*, by : i32(20), name : String.from("second"));
+  i32(2)
+});
+test("the guards of an inner block and of the body", {
+  mut(a) := i32(0);
+  mut(b) := i32(0);
+  assert(_two(&mut a, &mut b, true) == i32(1), "the early exit");
+  a = i32(0);
+  b = i32(0);
+  assert(_two(&mut a, &mut b, false) == i32(2), "the body's end");
+});
+
+_tries :: (fn(a : &mut i32, v : Option(i32), ensures(a.* == i32(7))) -> (r : Option(i32)))({
+  _g := Plus(at : &mut a.*, by : i32(7), name : String.from("guard"));
+  x := try(v);
+  .Some(x + i32(1))
+});
+_stops :: (fn(a : &mut i32, stop : bool, ensures(a.* == i32(9))) -> unit)({
+  _g := Plus(at : &mut a.*, by : i32(9), name : String.from("guard"));
+  if(stop, return());
+  assert(!stop, "the end");
+});
+_lends :: (fn(a : &mut i32, b : &i32, stop : bool, ensures((a.* == i32(1)) && (r.* == b.*))) -> (r : &(i32, b)))({
+  _g := Plus(at : &mut a.*, by : i32(1), name : String.from("guard"));
+  if(stop, return(&b.*));
+  &b.*
+});
+_nested :: (fn(a : &mut i32, k : i32, ensures(a.* == i32(4))) -> (r : i32))({
+  _g := Plus(at : &mut a.*, by : i32(4), name : String.from("guard"));
+  return({
+    s := String.from("in");
+    if(k > i32(0), return(i32(1)));
+    i32(s.len())
+  });
+});
+test("a failed `try`, a bare `return`, a returned reference, a `return` in a `return`", {
+  mut(x) := i32(0);
+  assert(_tries(&mut x, .None).is_none(), "the failure leaves");
+  x = i32(0);
+  assert(_tries(&mut x, .Some(i32(3))) == Option(i32).Some(i32(4)), "the end");
+  x = i32(0);
+  _stops(&mut x, true);
+  x = i32(0);
+  _stops(&mut x, false);
+  y := i32(8);
+  x = i32(0);
+  assert(_lends(&mut x, &y, true).* == i32(8), "the place is the caller's");
+  x = i32(0);
+  assert(_nested(&mut x, i32(1)) == i32(1), "the inner return");
+  x = i32(0);
+  assert(_nested(&mut x, i32(0)) == i32(2), "the outer return");
+});
+
+/// The clause reads parameters the body owns, on a path that moves another.
+_owned :: (fn(a : String, b : String, k : i32, ensures((r > usize(0)) && (a.len() == usize(1)))) -> (r : usize))({
+  l := String.from("local");
+  take :: (fn(s : String) -> usize)(s.len());
+  if(k == i32(1), return(take(b)));
+  if(k == i32(2), return(l.len()));
+  take(l) + take(b)
+});
+test("a clause that reads an owned parameter", {
+  assert(_owned(String.from("a"), String.from("bb"), i32(0)) == usize(7), "the end");
+  assert(_owned(String.from("a"), String.from("bb"), i32(1)) == usize(2), "moves a parameter");
+  assert(_owned(String.from("a"), String.from("bb"), i32(2)) == usize(5), "moves nothing");
+});
+
+/// Sets the shared cell when it is dropped.
+SetCell :: struct(at : Rc(Cell(i32)), to : i32);
+impl(
+  SetCell,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.at.*.set(self.to);
+    })
+  )
+);
+_steps :: (fn(at : Rc(Cell(i32)), ensures(completes(g, (a, r) => (at.*.get() == i32(3))))) -> (g : Impl(Coroutine(i32)(Yield := usize, Return := Option(i32)))))(
+  coro({ at }(first : i32) => {
+    s := String.from("held");
+    _b := SetCell(at : at.clone(), to : i32(3));
+    next := yield(s.len());
+    if(next == i32(1), return(.Some(first)));
+    v := try(if(next == i32(2), Option(i32).None, Option(i32).Some(next)));
+    .Some(v + first)
+  })
+);
+test("each exit of a coroutine: `return`, a failed `try`, the end", {
+  (mut(k) : i32) = i32(1);
+  while(k < i32(4), k = (k + i32(1)), {
+    at := Rc.new(Cell(i32).new(i32(0)));
+    mut(c) := _steps(at.clone());
+    match(c.resume(i32(10)), .Yielded(n) => assert(n == usize(4), "the first step"), .Complete(..) => assert(false, "yields first"));
+    assert(at.*.get() == i32(0), "the guard is live across the yield");
+    r := match(c.resume(k), .Yielded(..) => Option(i32).Some(i32(-1)), .Complete(v) => v);
+    assert(r == cond((k == i32(1)) => Option(i32).Some(i32(10)), (k == i32(2)) => Option(i32).None, true => Option(i32).Some(i32(13))), "the result");
+    assert(at.*.get() == i32(3), "the guard ran");
+  });
+});
+
+/// The returned value is made from temporaries: each is dropped once, and
+/// before the clause, as a local of the body is.
+_len_of :: (fn(p : &Plus) -> usize)(p.name.len());
+_kept :: (fn(names : &Rc(ArrayList(String))) -> Rc(ArrayList(String)))(names.clone());
+_listed :: (fn(n : String) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(n);
+  out
+});
+_shares :: (fn(k : i32, ensures((k < i32(9)) || r.is_none())) -> (r : Option(Rc(ArrayList(String)))))({
+  if(k == i32(9), return(.None));
+  local := String.from("local");
+  if(k == i32(1), return(.Some(_kept(&Rc.new(_listed(local.clone()))))));
+  if(k == i32(2), {
+    inner := _listed(local);
+    return(.Some(_kept(&Rc.new(inner))));
+  });
+  (mut(i) : i32) = i32(0);
+  while(i < i32(5), i = (i + i32(1)), {
+    if((k == i32(3)) && (i == i32(2)), return(.Some(_kept(&Rc.new(_listed(String.from("loop")))))));
+  });
+  if((k == i32(4)) && (_kept(&Rc.new(_listed(String.from("test")))).*.len() == usize(1)), {
+    return(cond((k > i32(3)) => .Some(_kept(&Rc.new(_listed(String.from("arm"))))), true => .None));
+  });
+  .Some(_kept(&Rc.new(_listed(String.from("end")))))
+});
+test("a returned value that shares a temporary's object", {
+  names := [String.from("end"), String.from("local"), String.from("local"), String.from("loop"), String.from("arm")];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    got := _shares(k).expect("a list");
+    assert(Rc.strong_count(&got) == usize(1), "the temporary's own handle is gone, and only it");
+    assert(got.*(usize(0)) == names(usize(k)), "the list is whole");
+  });
+  assert(_shares(i32(9)).is_none(), "nothing");
+});
+_through :: (fn(a : &mut i32, early : bool, ensures(a.* == i32(6))) -> (r : usize))({
+  if(early, return(_len_of(&Plus(at : &mut a.*, by : i32(6), name : String.from("temp")))));
+  a.* = i32(6);
+  usize(0)
+});
+test("a temporary of the returned value that has a `Drop`", {
+  mut(x) := i32(0);
+  assert(_through(&mut x, true) == usize(4), "the temporary was read");
+  assert(x == i32(6), "it was dropped once");
+  assert(_through(&mut x, false) == usize(0), "the end");
+});

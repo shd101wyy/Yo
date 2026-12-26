@@ -762,6 +762,9 @@ value and on each `return(...)` that leaves the function (a `return` inside a
 nested function or closure literal leaves that literal and is not one of
 them). A `return(...)` that `try(...)` puts in the body counts as written
 there. These are all of a function's exits ([One kind of exit](#one-kind-of-exit)).
+The check runs after the drops of the body's own locals and before those of the
+parameters, so a clause holds of what the caller finds, whatever a local's
+`Drop` writes. A coroutine's `completes` is checked in the same order.
 A body whose every path returns never reaches its end, so it has no value to
 check: its `return`s are its only exits. A function that returns a reference
 (`-> (r : &T)`, `-> (r : &mut T)`) is checked the same way: `r` is the
