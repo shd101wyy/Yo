@@ -292,7 +292,8 @@ Writer :: struct(
   _first_param : u32,
   _first_block : u32,
   _first_alloca : u32,
-  _first_order : u32
+  _first_order : u32,
+  _first_inst : u32
 );
 /// Stop: the printer called `op` wrongly, as `why` says. A function and no
 /// method: a match arm takes a `never` call of the one and not of the other
@@ -325,7 +326,8 @@ impl(
       _first_param : u32(0),
       _first_block : u32(0),
       _first_alloca : u32(0),
-      _first_order : u32(0)
+      _first_order : u32(0),
+      _first_inst : u32(0)
     )
   ),
   // -------------------------------------------------------------------------
@@ -667,6 +669,7 @@ impl(
     self._first_block = u32(self.blocks.len());
     self._first_alloca = u32(self.allocas.len());
     self._first_order = u32(self.order.len());
+    self._first_inst = u32(self.insts.len());
     for(sig.params.indices(), i => {
       self._value(sig.params(i).ty, f.id, ValueDef.Param(u32(i)));
     });
@@ -707,6 +710,22 @@ impl(
         blocks : Rows(first : self._first_order, count : (u32(self.order.len()) - self._first_order))
       )
     );
+    self.current = NO_FN;
+  }),
+  /// Drop the function being written, in whatever state it is: its symbol
+  /// stays declared, and `begin_fn` may start it again. For a printer that
+  /// finds in the middle of a body that it cannot print it. What the body
+  /// declared and the constants it made stay in the module, where a
+  /// declaration nothing uses is no symbol of the object file.
+  abandon_fn : (fn(self : &mut Self, ensures((self.current == NO_FN) && self._open.is_none())) -> unit)({
+    if(self.current == NO_FN, {
+      _refuse(self, "abandon_fn", String.from("no function was begun"));
+    });
+    self.insts.truncate(usize(self._first_inst));
+    self.blocks.truncate(usize(self._first_block));
+    self.allocas.truncate(usize(self._first_alloca));
+    self.order.truncate(usize(self._first_order));
+    self._open = .None;
     self.current = NO_FN;
   }),
   /// A new block of the function being written, to jump to now and to start
