@@ -26,6 +26,10 @@ test("a type that does not implement the bound", {
 test("the bound names another associated type", {
   comptime_expect_error(impl(_R2, IntoIterator(Item : u8, IntoIter : _It(i32), into_iter : (fn(self : Self) -> _It(i32))(_It(i32)(v : i32(0))))), "has `Item : i32`, not `u8`");
 });
+test("the bound names another associated type, over an open parameter", {
+  comptime_expect_error(impl(generic(T : Type), where(T <: Clone), _RG(T), IntoIterator(Item : i64, IntoIter : _It(T), into_iter : (fn(self : Self) -> _It(T))(_It(T)(v : self.v)))), "has `Item : T`, not `i64`");
+  comptime_expect_error(impl(generic(T : Type), _RG(T), IntoIterator(Item : T, IntoIter : _It(i64), into_iter : (fn(self : Self) -> _It(i64))(_It(i64)(v : i64(0))))), "has `Item : i64`, not `T`");
+});
 test("an impl states the bounds its iterator needs", {
   // `_It(T)` is an iterator for a `T` that is `Clone`.
   comptime_expect_error(impl(generic(T : Type), _RG(T), IntoIterator(Item : T, IntoIter : _It(T), into_iter : (fn(self : Self) -> _It(T))(_It(T)(v : self.v)))), "requires `Self.IntoIter <: Iterator`");
@@ -41,15 +45,15 @@ _name_of :: (fn(generic(H : Type), h : &H, where(H <: _Holder)) -> i32)({
 _named_item :: (fn(generic(I : Type), i : I, where(I <: IntoIterator), where(I.Item <: _Named)) -> i32)(i32(0));
 _L :: struct(v : i32);
 impl(_L, IntoIterator(Item : i32, IntoIter : _It(i32), into_iter : (fn(self : Self) -> _It(i32))(_It(i32)(v : self.v))));
-// The body of the `Iterator` impl needs an impl of `_L`, which registers all of
-// them: the one whose `IntoIter` is `_LIt` is judged when the first has ended.
-_L :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
-_LIt :: (fn(comptime(T) : Type) -> comptime(Type))(struct(l : _L(T), at : usize));
+// The body of the `Iterator` impl needs an impl of `_Src`, which registers all of
+// them: the one whose `IntoIter` is `_SrcIt` is judged when the first has ended.
+_Src :: (fn(comptime(T) : Type) -> comptime(Type))(struct(a : T));
+_SrcIt :: (fn(comptime(T) : Type) -> comptime(Type))(struct(l : _Src(T), at : usize));
 _Len :: trait(len_of : (fn(self : &Self) -> usize));
 _measure :: (fn(generic(X : Type), x : &X, where(X <: _Len)) -> usize)(x.len_of());
 impl(
   generic(T : Type),
-  _LIt(T),
+  _SrcIt(T),
   Iterator(
     Item : T,
     next : (fn(self : &mut Self) -> Option(T))({
@@ -58,10 +62,10 @@ impl(
     })
   )
 );
-impl(generic(T : Type), _L(T), IntoIterator(Item : T, IntoIter : _LIt(T), into_iter : (fn(self : Self) -> _LIt(T))(_LIt(T)(l : self, at : usize(0)))));
-impl(generic(T : Type), _L(T), _Len(len_of : (fn(self : &Self) -> usize)(usize(3))));
+impl(generic(T : Type), _Src(T), IntoIterator(Item : T, IntoIter : _SrcIt(T), into_iter : (fn(self : Self) -> _SrcIt(T))(_SrcIt(T)(l : self, at : usize(0)))));
+impl(generic(T : Type), _Src(T), _Len(len_of : (fn(self : &Self) -> usize)(usize(3))));
 test("the impl that meets the bound needs the one that states it", {
-  mut(it) := _L(i32)(a : i32(1)).into_iter();
+  mut(it) := _Src(i32)(a : i32(1)).into_iter();
   assert(it.next().is_none() && (it.at == usize(3)), "both impls are registered");
 });
 test("impls that meet the bounds", {
