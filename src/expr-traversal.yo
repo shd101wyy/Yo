@@ -16,6 +16,7 @@
 //! (lowerings, io-builtin markers) is not reachable from a raw
 //! `AstExpr` and is not consulted.
 { String } :: import("std/string");
+{ AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 {
@@ -27,6 +28,7 @@
   ast_expr_is_fn_call_of,
   ast_call_args_unmarked,
   is_function_boundary_arrow,
+  is_function_literal,
   nested_body_capture_list,
   make_err_expr,
   BK_BREAK,
@@ -37,6 +39,12 @@
   BK_WHILE,
   BK_FOR,
   BK_CONTINUE,
+  BK_IMPL_UPPER,
+  ast_expr_is_fn_call,
+  BK_FN,
+  BK_GENERIC,
+  BK_COMPTIME,
+  BK_IMPL_LOWER,
   BF_YIELD,
   BF_GEN,
   BF_CORO
@@ -45,6 +53,9 @@
 { codegen_tables_enabled, canonical_module_path } :: import("./utils.yo");
 { is_io_await_call, is_io_async_call } :: import("./evaluator/async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
+{ Token } :: import("./token.yo");
+{ TokenAndError, format_error_messages_with_help, with_code } :: import("./error.yo");
+{ E_TYPE_BINDER_SHADOWS } :: import("./diagnostics.yo");
 /// Traverse an evaluated expression tree checking for a `return` usage.
 /// Skips new function/closure boundaries; recurses into cond/match
 /// branches.
@@ -706,12 +717,19 @@ _body_site_key :: (fn(body : &AstExpr) -> String)({
   tok := ast_expr_token(body);
   `${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`
 });
+/// `Impl(Fn(...) -> R)(body)`, a closure literal written with its type.
+_is_applied_impl :: (fn(e : &AstExpr, ensures(!applied || ast_expr_is_fn_call(e))) -> (applied : bool))(
+  match(e, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_is_fn_call_of(&callee.*, BK_IMPL_UPPER, Option(usize).Some(usize(1))), Rc(.Atom(..)) => false)
+);
+/// A literal an `io.async` call may be written with, whose body is then the
+/// future's.
+is_io_async_body_literal :: (fn(e : &AstExpr, ensures(!literal || ast_expr_is_fn_call(e))) -> (literal : bool))(is_function_literal(e) || _is_applied_impl(e));
 /// Record the closure body of the `io.async` call `call`, which the
 /// evaluator is about to evaluate.
 note_io_async_body_site :: (fn(call : &AstExpr) -> unit)(
   match(
     ast_call_args_unmarked(call).get(usize(0)).cloned(),
-    .Some(closure) => if(is_function_boundary_arrow(&closure), {
+    .Some(closure) => if(is_io_async_body_literal(&closure), {
       match(
         function_boundary_body(&closure),
         .Some(body) => {
@@ -731,7 +749,134 @@ is_io_async_body_site :: (fn(body : &AstExpr) -> bool)({
   k := _body_site_key(body);
   g_io_async_body_sites.with({ k }(m) => m.contains_key(&k))
 });
+/// Whether `e` is the signature `fn(...) -> R`.
+_is_fn_signature :: (fn(e : &AstExpr, ensures(!is_signature || !ast_expr_is_atom(e))) -> (is_signature : bool))(
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => (ast_expr_is_fn_call_of(e, "->", .Some(usize(2))) && (args.len() > usize(0)) && ast_expr_is_fn_call_of(&args(usize(0)), BK_FN, .None)),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// The name a parameter entry declares: `T`, `T : Type`, `(T : Type) ?= d`.
+/// `.None` for an entry that names none.
+_declared_name :: (fn(entry : &AstExpr, ensures(match(&name, .Some(t) => !t.*.*.value.*.is_empty(), .None => true))) -> (name : Option(Token)))(
+  match(
+    entry,
+    Rc(.Atom(_, tok)) => if(tok.*.*.value.*.is_empty(), Option(Token).None, Option(Token).Some(Rc.clone(tok))),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ((args.len() == usize(2)) && (ast_expr_is_fn_call_of(entry, ":", .None) || ast_expr_is_fn_call_of(entry, "?=", .None))) => recur(&args(usize(0))),
+      true => Option(Token).None
+    )
+  )
+);
+/// Adds the names a `generic(...)` entry declares to `scope`, or fails with
+/// E0412 at the first one that `scope` already holds.
+_enter_generic_binders :: (fn(entry : &AstExpr, scope : &mut ArrayList(Token), ensures(scope.len() >= old(scope.len()))) -> Result(unit, AnyError))({
+  // A binder is compared with the names outside its own list.
+  outer := scope.len();
+  args := match(entry, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  (mut(i) : usize) = usize(0);
+  while(i < args.len(), i = (i + usize(1)), {
+    match(
+      _declared_name(&args(i)),
+      .Some(name) => {
+        (mut(j) : usize) = usize(0);
+        while(j < outer, j = (j + usize(1)), {
+          if(scope(j).*.value.* == name.*.value.*, {
+            places := ArrayList(TokenAndError).new();
+            places.push(TokenAndError(token : Rc.clone(name), error_message : `The type parameter \`${name.*.value.*}\` takes the name of a type parameter in scope.`));
+            places.push(TokenAndError(token : Rc.clone(scope(j)), error_message : `\`${name.*.value.*}\` is declared here`));
+            return(.Err(dyn(Box.new(with_code(format_error_messages_with_help(&places, Option(String).Some(String.from("rename the inner parameter; to mean the outer one, use its name without declaring it again"))), E_TYPE_BINDER_SHADOWS)))));
+          });
+        });
+        scope.push(name);
+      },
+      .None => ()
+    );
+  });
+  .Ok(())
+});
+/// Adds the type parameters that the signature `sig` declares to `scope`: its
+/// `generic(...)` binders, each judged, and its `comptime(...)` parameters.
+_enter_signature :: (fn(sig : &AstExpr, scope : &mut ArrayList(Token), requires(_is_fn_signature(sig)), ensures(scope.len() >= old(scope.len()))) -> Result(unit, AnyError))({
+  params := match(
+    sig,
+    Rc(.FnCall(_, _, Rc(sides), _, _)) => match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    if(ast_expr_is_fn_call_of(&params(i), BK_GENERIC, .None), {
+      try(_enter_generic_binders(&params(i), scope));
+    });
+  });
+  i = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    match(
+      &params(i),
+      Rc(.FnCall(_, _, Rc(sides), _, _)) => if(ast_expr_is_fn_call_of(&params(i), ":", .Some(usize(2))) && ast_expr_is_fn_call_of(&sides(usize(0)), BK_COMPTIME, .Some(usize(1))), {
+        match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(inner), _, _)) => match(_declared_name(&inner(usize(0))), .Some(name) => scope.push(name), .None => ()), Rc(.Atom(_, _)) => ());
+      }),
+      Rc(.Atom(_, _)) => ()
+    );
+  });
+  .Ok(())
+});
+/// The walk of `check_type_binder_names`: `scope` holds the type parameters
+/// declared around `e`, outermost first, and is left as it was found.
+_check_binders_in :: (fn(e : &AstExpr, scope : &mut ArrayList(Token), ensures(match(&r, .Ok(_) => (scope.len() == old(scope.len())), .Err(_) => true))) -> (r : Result(unit, AnyError)))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      mark := scope.len();
+      if(_is_fn_signature(e), {
+        try(_enter_signature(e, scope));
+      });
+      // `(fn(...) -> R)(body)`: the signature's names reach the body, so its
+      // sides are walked here, under names entered once.
+      match(
+        &func.*,
+        Rc(.FnCall(_, _, Rc(sides), _, _)) => if(_is_fn_signature(&func.*), {
+          try(_enter_signature(&func.*, scope));
+          (mut(s) : usize) = usize(0);
+          while(s < sides.len(), s = (s + usize(1)), {
+            try(recur(&sides(s), scope));
+          });
+        }, {
+          try(recur(&func.*, scope));
+        }),
+        Rc(.Atom(_, _)) => ()
+      );
+      if(ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None) && ((args.len() > usize(0)) && ast_expr_is_fn_call_of(&args(usize(0)), BK_GENERIC, .None)), {
+        try(_enter_generic_binders(&args(usize(0)), scope));
+      });
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        try(recur(&args(i), scope));
+      });
+      scope.truncate(mark);
+      .Ok(())
+    }
+  )
+);
+/// E0412: a `generic(...)` binder anywhere in `exprs`, a module's statements,
+/// with the name of a type parameter in scope there. In scope are the binders
+/// of the impl around it and the `generic(...)` and `comptime(...)` parameters
+/// of every signature around it: a trait or type constructor's, an outer
+/// function's. The rule is about names in the text, so it is judged on the
+/// syntax, once, before anything is evaluated: a signature is evaluated again
+/// at each instance, where the outer name is bound to a type.
+check_type_binder_names :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(_) => true, .Err(_) => !exprs.is_empty()))) -> (r : Result(unit, AnyError)))({
+  mut(scope) := ArrayList(Token).new();
+  (mut(i) : usize) = usize(0);
+  while(i < exprs.len(), i = (i + usize(1)), {
+    try(_check_binders_in(&exprs(i), &mut scope));
+  });
+  .Ok(())
+});
 export(
+  is_io_async_body_literal,
   note_io_async_body_site,
   is_io_async_body_site,
   expr_tree_contains_return,
@@ -746,3 +891,4 @@ export(
   record_await_fusion_candidate,
   await_fusion_candidate
 );
+export(check_type_binder_names);

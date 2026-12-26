@@ -23,11 +23,10 @@
 { type_contains_rc_cell_or_move_only, type_is_sized } :: import("../../types/utils.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
-{ CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
 { _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
-{ sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
+{ sm_temp_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { expr_info_is_compile_time_only_assignment, expr_info_index_method_value, scope_variables, lookup_immediate_old_value_drop, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
@@ -206,108 +205,51 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
   // every non-null slot — a save written first held the pointer the LHS still
   // owns, and both were released (the `fetch` UnsupportedScheme escape). A RHS
   // that moves the old value out zeroes its slot, so the late save reads NULL.
-  (mut(sm_save_line) : Option(String)) = Option(String).None;
-  // The by-bytes save of any other place, with `deferred_save_c_name` (its
-  // temp's C name, for the block-scope stack push below).
-  (mut(deferred_save_line) : Option(String)) = Option(String).None;
-  (mut(deferred_save_c_name) : String) = String.from("");
+  (mut(save_line) : Option(String)) = Option(String).None;
+  // The temp's C name when it is a C local (for the block-scope stack push
+  // below); empty when it is a slot of the task's frame.
+  (mut(save_c_name) : String) = String.from("");
   // Save the old value into the result temp (for a deferred drop of it).
   match(
     &ei.variable_name(),
-    .Some(temp_var_name) => {
-      // A place reached through a slot holding its pointer (`(*sm->var_y)`:
-      // a local borrow, a `mut` match place) is a slot write too: a save
-      // into a C local before an awaiting RHS is garbage at the drop, which
-      // reads the temp's slot
-      // (issues/fixed/a-mut-match-place-binding-cannot-live-across-an-await.md).
-      in_sm := match(&context.in_async_state_machine, .Some(_) => (lhs_code.starts_with("sm->") || lhs_code.starts_with("(*sm->")), .None => false);
-      if(
-        !in_sm,
-        if(!is_unit_type(&lhs_type), {
-          // Copy the bytes, never a typed load: the destination may be
-          // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
-          // fresh memory), and a typed load of it is undefined behavior for a
-          // `bool` or an enum. Copying indeterminate bytes is defined, and the
-          // temp is read only by the drop of an RC-bearing old value or by a
-          // consuming parent, both of which see an initialized slot. At -O1
-          // and above the copy is the same load
-          // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
-          // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
-          mut(save) := indent.clone();
-          save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-          save.push_str("; memcpy(&");
-          save.push_str(temp_var_name.as_str());
-          save.push_str(", ");
-          save.push_str(match(&place_ptr, .Some(pp) => pp.clone(), .None => `&(${lhs_code})`).as_str());
-          save.push_str(", sizeof(");
-          save.push_str(temp_var_name.as_str());
-          save.push_str(")); // Save old value by bytes");
-          deferred_save_line = Option(String).Some(save);
-          deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
-        }),
-        // The LHS is an sm-> slot. When the old-value temp was itself lowered
-        // into the
-        // state struct, save the old value into ITS OWN sm field — the
-        // deferred drop reads it there. When it was NOT (the drop is
-        // same-state), a plain LOCAL temp is the correct home. This branch
-        // previously emitted NOTHING, so the deferred drop either dropped
-        // calloc zero (silent leak) or referenced an undeclared temp.
-        if(!is_unit_type(&lhs_type), {
-          (mut(sm_field) : Option(String)) = Option(String).None;
-          match(
-            &context.state_machine_variables,
-            .Some(smv) => {
-              (mut(found_cv) : Option(CapturedVariable)) = smv.get(temp_var_name.clone()).cloned();
-              if(found_cv.is_none(), {
-                // First-match-by-name reading ENTRY fields — never derive
-                // emitted names from map keys (the PR #92 capture lesson).
-                for(&smv, (_k, cv) => {
-                  if(cv.base.name == temp_var_name.*, {
-                    found_cv = Option(CapturedVariable).Some(cv.clone());
-                    break;
-                  });
-                });
-              });
-              match(
-                found_cv,
-                .Some(cv2) => match(
-                  cv2.kind,
-                  .Outer => (),
-                  .Local => {
-                    sm_field = Option(String).Some(sm_local_field_name(cv2.base.id.to_string()));
-                  }
-                ),
-                .None => ()
-              );
-            },
-            .None => ()
-          );
-          mut(save_sm) := indent.clone();
-          match(
-            sm_field,
-            .Some(fld) => {
-              save_sm.push_str("sm->");
-              save_sm.push_str(fld.as_str());
-              save_sm.push_str(" = ");
-              save_sm.push_str(place_read_code.as_str());
-              save_sm.push_str("; // Save old value for deferred drop");
-              // The slot is this temp's storage, so it is declared: the
-              // scope-end drop of an undeclared minted temp is skipped, which
-              // leaked the old value of every such reassignment
-              // (issues/fixed/reassigned-heap-local-in-an-arm-after-a-loop-await-leaks.md).
-              declare_c_var_name(&context.base, temp_var_name.clone());
-            },
-            .None => {
-              save_sm.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
-              save_sm.push_str(" = ");
-              save_sm.push_str(place_read_code.as_str());
-              save_sm.push_str("; // Save old value for later use (not an sm-> slot)");
-            }
-          );
-          sm_save_line = Option(String).Some(save_sm);
-        })
+    .Some(temp_var_name) => if(!is_unit_type(&lhs_type), {
+      // Where the TEMP is stored decides, not how the place is spelled: the
+      // drop reads the temp's slot when it has one, whether the place is a
+      // slot too (`sm->var_x`), is reached through a pointer (`(*m).d`) or is
+      // an element (`xs(i)`, `(*__yo_place_ptr_1)`)
+      // (issues/fixed/2026-12-26-a-store-through-a-mut-reference-in-an-async-body-leaks-the-old-value.md).
+      temp_slot := match(
+        &context.in_async_state_machine,
+        .Some(_) => match(&context.state_machine_variables, .Some(smv) => sm_temp_slot_of(temp_var_name, smv), .None => Option(String).None),
+        .None => Option(String).None
       );
-    },
+      place_address := match(&place_ptr, .Some(pp) => pp.clone(), .None => `&(${lhs_code})`);
+      // Copy the bytes, never a typed load: the destination may be
+      // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
+      // fresh memory), and a typed load of it is undefined behavior for a
+      // `bool` or an enum. Copying indeterminate bytes is defined, and the
+      // temp is read only by the drop of an RC-bearing old value or by a
+      // consuming parent, both of which see an initialized slot. At -O1
+      // and above the copy is the same load
+      // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
+      // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
+      match(
+        temp_slot,
+        .Some(slot) => {
+          save_line = Option(String).Some(`${indent}memcpy(&${slot}, ${place_address}, sizeof(${slot})); // Save old value for deferred drop`);
+          // The slot is this temp's storage, so it is declared: the
+          // scope-end drop of an undeclared minted temp is skipped, which
+          // leaked the old value of every such reassignment
+          // (issues/fixed/reassigned-heap-local-in-an-arm-after-a-loop-await-leaks.md).
+          declare_c_var_name(&context.base, temp_var_name.clone());
+        },
+        .None => {
+          save_c_name = sanitize_for_c_identifier(temp_var_name, false);
+          declared := get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base);
+          save_line = Option(String).Some(`${indent}${declared}; memcpy(&${save_c_name}, ${place_address}, sizeof(${save_c_name})); // Save old value by bytes`);
+        }
+      );
+    }),
     .None => ()
   );
   // While generating the RHS, mark the save-old-value temp so escape drops
@@ -324,7 +266,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     },
     .None => ()
   );
-  saves_old_value := (sm_save_line.is_some() || deferred_save_line.is_some());
+  saves_old_value := save_line.is_some();
   // Array assignment uses direct struct copy; everything else is scalar.
   if(is_array_type(&lhs_type), {
     mut(rhs_code) := _call_generate_expr(&rhs, indent.clone(), context);
@@ -350,17 +292,16 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       },
       .None => ()
     );
-    match(sm_save_line, .Some(sl) => context.base.emitter.emit_string_line(&sl), .None => ());
     match(
-      deferred_save_line,
-      .Some(ds) => {
-        context.base.emitter.emit_string_line(&ds);
-        // Put the temp on the block-scope stack, as a typed `T temp = lhs;`
+      save_line,
+      .Some(sl) => {
+        context.base.emitter.emit_string_line(&sl);
+        // Put a C local on the block-scope stack, as a typed `T temp = lhs;`
         // does through the emitter's line scan: that scan records only
         // `<type> <name> = …`, and the escape gate skips a pending drop whose
         // target is not in C scope
         // (issues/fixed/2026-10-15-an-assignments-old-value-save-by-bytes-is-never-released.md).
-        context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
+        if(save_c_name.len() > usize(0), context.base.emitter.mark_declared_in_scope(&save_c_name));
       },
       .None => ()
     );
@@ -408,12 +349,11 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       },
       .None => ()
     );
-    match(sm_save_line, .Some(sl) => context.base.emitter.emit_string_line(&sl), .None => ());
     match(
-      deferred_save_line,
-      .Some(ds) => {
-        context.base.emitter.emit_string_line(&ds);
-        context.base.emitter.mark_declared_in_scope(&deferred_save_c_name);
+      save_line,
+      .Some(sl) => {
+        context.base.emitter.emit_string_line(&sl);
+        if(save_c_name.len() > usize(0), context.base.emitter.mark_declared_in_scope(&save_c_name));
       },
       .None => ()
     );

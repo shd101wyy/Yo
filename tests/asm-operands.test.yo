@@ -19,6 +19,19 @@ cond(
   true => ()
 );
 extern("Yo", yo_test_module_answer : (fn() -> i32));
+// An escape of a string is decoded once: `\\n` is a backslash and an `n`, so
+// everything after the comment character is a comment. Decoded twice, it is a
+// newline, and the second instruction runs.
+cond(
+  ((arch == Arch.X86_64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_escape_answer", "_yo_test_escape_answer:", "  movl $7, %eax # a\\n  movl $9, %eax", "  ret"),
+  (arch == Arch.X86_64) => global_asm(".globl yo_test_escape_answer", "yo_test_escape_answer:", "  movl $7, %eax # a\\n  movl $9, %eax", "  ret"),
+  ((arch == Arch.Aarch64) && (platform == Platform.Macos)) =>
+    global_asm(".globl _yo_test_escape_answer", ".p2align 2", "_yo_test_escape_answer:", "  mov w0, #7 // a\\n  mov w0, #9", "  ret"),
+  (arch == Arch.Aarch64) => global_asm(".globl yo_test_escape_answer", ".p2align 2", "yo_test_escape_answer:", "  mov w0, #7 // a\\n  mov w0, #9", "  ret"),
+  true => ()
+);
+extern("Yo", yo_test_escape_answer : (fn() -> i32));
 test("an out never shares a register with an input", {
   // The block writes the output before it reads the input.
   x := runtime(i32(7));
@@ -379,4 +392,73 @@ test("global_asm", {
   assert(_global_in_function(i32(1)) == i32(1), "in a function of i32");
   assert(_global_in_function(i64(2)) == i64(2), "in a function of i64");
   comptime_expect_error(global_asm("nop", runtime(i32(1))), "must be compile-time strings");
+});
+// `global_asm` in a function: codegen reads the strings, not the evaluator.
+_escape_in_function :: (fn(x : i32) -> i32)({
+  cond(
+    ((arch == Arch.X86_64) && (platform == Platform.Macos)) =>
+      global_asm(".globl _yo_test_function_escape", "_yo_test_function_escape:", "  movl $7, %eax # a\\n  movl $9, %eax", "  ret"),
+    (arch == Arch.X86_64) => global_asm(".globl yo_test_function_escape", "yo_test_function_escape:", "  movl $7, %eax # a\\n  movl $9, %eax", "  ret"),
+    ((arch == Arch.Aarch64) && (platform == Platform.Macos)) =>
+      global_asm(".globl _yo_test_function_escape", ".p2align 2", "_yo_test_function_escape:", "  mov w0, #7 // a\\n  mov w0, #9", "  ret"),
+    (arch == Arch.Aarch64) => global_asm(".globl yo_test_function_escape", ".p2align 2", "yo_test_function_escape:", "  mov w0, #7 // a\\n  mov w0, #9", "  ret"),
+    true => ()
+  );
+  x
+});
+extern("Yo", yo_test_function_escape : (fn() -> i32));
+test("the escapes of a string are decoded once", {
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl $7, {0} # a\\nmovl $9, {0}", out(reg, i32)));
+      assert(r == i32(7), "in the template of an asm");
+      assert(unsafe(yo_test_escape_answer()) == i32(7), "in a global_asm at the top level of a module");
+      assert(_escape_in_function(i32(0)) == i32(0), "the function that holds a global_asm");
+      assert(unsafe(yo_test_function_escape()) == i32(7), "in a global_asm in a function");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("mov {0:w}, #7 // a\\nmov {0:w}, #9", out(reg, i32)));
+      assert(r == i32(7), "in the template of an asm");
+      assert(unsafe(yo_test_escape_answer()) == i32(7), "in a global_asm at the top level of a module");
+      assert(_escape_in_function(i32(0)) == i32(0), "the function that holds a global_asm");
+      assert(unsafe(yo_test_function_escape()) == i32(7), "in a global_asm in a function");
+    },
+    true => ()
+  );
+});
+_COMPUTED_PART :: (" # " + "a computed part");
+test("a template that is computed at compile time is emitted", {
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl $7, {0}" + " # a computed template", out(reg, i32)));
+      assert(r == i32(7), "a concatenation as the template");
+      s := unsafe(asm("movl $8, {0}" + _COMPUTED_PART, "addl $1, {0}" + _COMPUTED_PART, out(reg, i32)));
+      assert(s == i32(9), "two computed parts");
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("mov {0:w}, #7" + " // a computed template", out(reg, i32)));
+      assert(r == i32(7), "a concatenation as the template");
+      s := unsafe(asm("mov {0:w}, #8" + " // a part", "add {0:w}, {0:w}, #1" + " // a part", out(reg, i32)));
+      assert(s == i32(9), "two computed parts");
+    },
+    true => ()
+  );
+});
+test("an argument after the value of an operand is an error", {
+  x := runtime(i32(7));
+  comptime_expect_error(unsafe(asm("nop", in(reg, x, x))), "takes no argument after its value");
+  comptime_expect_error(unsafe(asm("nop", in("v", reg, x, x))), "expects 1 to 3 arguments");
+  comptime_expect_error(unsafe(asm("nop", out(reg, i32, x))), "takes no argument after its value");
+  comptime_expect_error(unsafe(asm("nop", inout(reg, x, x))), "takes no argument after its value");
+  comptime_expect_error(unsafe(asm("nop", const_val(i32(1), i32(2)))), "takes no argument after its value");
+  comptime_expect_error(unsafe(asm("nop", sym(_plus_one, _plus_one))), "takes no argument after its value");
+});
+test("an option that another one would discard is an error", {
+  comptime_expect_error(unsafe(asm("nop", asm_options(nomem), asm_options(nostack))), "takes one `asm_options(…)`");
+  comptime_expect_error(unsafe(asm("nop", asm_options(noreturn), asm_options(nomem))), "takes one `asm_options(…)`");
+  comptime_expect_error(unsafe(asm("nop", asm_options(pure, volatile))), "`pure` and `volatile` contradict");
+  comptime_expect_error(unsafe(asm("nop", asm_options(intel_syntax, att_syntax))), "`intel_syntax` and `att_syntax` contradict");
+  comptime_expect_error(unsafe(asm("nop", clobber_abi("Rust"))), "`clobber_abi` takes the one ABI");
+  comptime_expect_error(unsafe(asm("nop", clobber_abi("C", "C"))), "`clobber_abi` takes the one ABI");
+  comptime_expect_error(unsafe(asm("nop", clobber_abi())), "`clobber_abi` takes the one ABI");
 });

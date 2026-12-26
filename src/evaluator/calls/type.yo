@@ -45,7 +45,8 @@
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
+{ lent_slot_value } :: import("../../constant-object.yo");
+{ type_is_sized, same_name_note, origin_beyond_n2b, origin_beyond_n2b_error, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
@@ -604,7 +605,8 @@ try_to_call_type_with_arguments :: (
     // call through the field trusts.
     try(raise_function_value_origin_mismatch(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx));
     // Store the result.
-    values(member_element_position_index) = arg_info.value();
+    // A reference field that lends a constant keeps which constant it is.
+    values(member_element_position_index) = if(t_slot_is_borrow(&member_element.ty) && type_is_sized(&t_slot_pointee(&member_element.ty)), lent_slot_value(arg_info.value(), &evaluated_arg, &ctx.expr_info_table), arg_info.value());
     runtime_arg_exprs_in_order(member_element_position_index) = evaluated_arg;
     arg_types(member_element_position_index) = Option(TypeValue).Some(arg_type);
     checked_indices.insert(member_element_position_index, true);

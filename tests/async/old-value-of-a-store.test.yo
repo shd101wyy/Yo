@@ -1,0 +1,172 @@
+//! The value a store replaces, in a body that suspends. It is saved where its
+//! drop reads it, in the task's frame, whether the place is a local, is
+//! reached through a reference or is an element
+//! (issues/fixed/2026-12-26-a-store-through-a-mut-reference-in-an-async-body-leaks-the-old-value.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+Log :: Rc(RefCell(ArrayList(i32)));
+/// Its drop writes `n` to the log, which it reaches through a handle: a drop
+/// of a zeroed value has none to reach.
+Noted :: struct(n : i32, text : String, log : Log);
+impl(
+  Noted,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      self.log.*.with_mut({ n }(l) => l.push(n));
+    })
+  )
+);
+Holder :: struct(noted : Noted);
+_log :: (fn() -> Log)(Log.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new())));
+_noted :: (fn(n : i32, log : &Log) -> Noted)(Noted(n : n, text : String.from("a text long enough to be on the heap"), log : log.clone()));
+/// The log is `n` digits, the first drop first: `12` is a drop of 1, then of 2.
+_dropped :: (fn(log : &Log) -> i32)(
+  log.*.*.with(l => {
+    mut(out) := i32(0);
+    for(l, n => {
+      out = ((out * i32(10)) + n.*);
+    });
+    out
+  })
+);
+test("a store through a reference drops the old value once", {
+  log := _log();
+  io.await(
+    io.async({ log : &log }(io : Io) => {
+      mut(a) := Holder(noted : _noted(i32(1), log));
+      m := &mut a;
+      m.noted = _noted(i32(2), log);
+      assert(_dropped(log) == i32(1), "at the store");
+      io.await(yield_now(io));
+    })
+  );
+  assert(_dropped(&log) == i32(12), "at the end");
+});
+test("a store to an element drops the old value once", {
+  log := _log();
+  io.await(
+    io.async({ log : &log }(io : Io) => {
+      mut(xs) := ArrayList(Noted).new();
+      xs.push(_noted(i32(1), log));
+      xs(usize(0)) = _noted(i32(2), log);
+      assert(_dropped(log) == i32(1), "at the store");
+      io.await(yield_now(io));
+      xs(usize(0)) = {
+        io.await(yield_now(io));
+        _noted(i32(3), log)
+      };
+      assert(_dropped(log) == i32(12), "at the store of a value that was awaited");
+    })
+  );
+  assert(_dropped(&log) == i32(123), "at the end");
+});
+test("a store to a field of an element, to an array's element and to a box's payload", {
+  log := _log();
+  io.await(
+    io.async({ log : &log }(io : Io) => {
+      mut(xs) := ArrayList(Holder).new();
+      xs.push(Holder(noted : _noted(i32(1), log)));
+      xs(usize(0)).noted = _noted(i32(2), log);
+      mut(pair) := Array(Noted, usize(1))(_noted(i32(3), log));
+      pair(usize(0)) = _noted(i32(4), log);
+      mut(b) := Box(Holder).new(Holder(noted : _noted(i32(5), log)));
+      b.*.noted = _noted(i32(6), log);
+      io.await(yield_now(io));
+    })
+  );
+  assert(_dropped(&log) == i32(135642), "each once");
+});
+test("a store in a loop that awaits and returns early", {
+  log := _log();
+  io.await(
+    io.async({ log : &log }(io : Io) => {
+      mut(a) := Holder(noted : _noted(i32(1), log));
+      mut(i) := i32(2);
+      while(i < i32(6), i = (i + i32(1)), {
+        m := &mut a;
+        m.noted = _noted(i, log);
+        if(i == i32(4), {
+          return(());
+        });
+        io.await(yield_now(io));
+      });
+    })
+  );
+  assert(_dropped(&log) == i32(1234), "each once");
+});
+// Strings: the leak verdict judges. The abort also drops the empty slot of a
+// temporary, which runs a `Drop` on zeros
+// (issues/2026-11-05-an-aborted-task-drops-a-temporary-s-slot-before-it-is-stored.md).
+test("a task aborted between two stores releases each string", {
+  task := io.spawn(
+    io.async((io : Io) => {
+      mut(xs) := ArrayList(String).new();
+      xs.push(String.from("the first text, long enough to be on the heap"));
+      xs(usize(0)) = String.from("the second text, long enough to be on the heap");
+      io.await(yield_now(io));
+      io.await(yield_now(io));
+      io.await(yield_now(io));
+      xs(usize(0)) = String.from("a text that is never made");
+    })
+  );
+  io.await(yield_now(io));
+  task.abort();
+  io.await(yield_now(io));
+});
+test("the old value as the value of the store lives across an await", {
+  log := _log();
+  io.await(
+    io.async({ log : &log }(io : Io) => {
+      mut(xs) := ArrayList(Noted).new();
+      xs.push(_noted(i32(1), log));
+      was := (xs(usize(0)) = _noted(i32(2), log));
+      io.await(yield_now(io));
+      assert((was.n == i32(1)) && (_dropped(log) == i32(0)), "the old value is `was`");
+    })
+  );
+  assert(_dropped(&log) == i32(12), "each once");
+});
+_stores :: (fn(log : Log) -> Impl(Iterator(Item := i32)))(
+  gen({ log }() => {
+    mut(a) := Holder(noted : _noted(i32(1), &log));
+    m := &mut a;
+    m.noted = _noted(i32(2), &log);
+    yield(_dropped(&log));
+    mut(xs) := ArrayList(Noted).new();
+    xs.push(_noted(i32(3), &log));
+    xs(usize(0)) = _noted(i32(4), &log);
+    yield(_dropped(&log));
+  })
+);
+test("the stores of a generator", {
+  log := _log();
+  mut(seen) := i32(0);
+  for(_stores(log.clone()), n => {
+    seen = ((seen * i32(100)) + n);
+  });
+  assert(seen == i32(113), "one drop at each store");
+  assert(_dropped(&log) == i32(1342), "each once");
+});
+_swaps :: (fn(log : Log) -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+  coro({ log }(first : i32) => {
+    mut(xs) := ArrayList(Noted).new();
+    xs.push(_noted(i32(1), &log));
+    xs(usize(0)) = _noted(first, &log);
+    next := yield(_dropped(&log));
+    xs(usize(0)) = _noted(next, &log);
+    _dropped(&log)
+  })
+);
+test("the stores of a coroutine", {
+  log := _log();
+  {
+    mut(c) := _swaps(log.clone());
+    match(c.resume(i32(2)), .Yielded(n) => assert(n == i32(1), "at the first store"), .Complete(_) => assert(false, "not done"));
+    match(c.resume(i32(3)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == i32(12), "at the second store"));
+  };
+  assert(_dropped(&log) == i32(123), "each once");
+});
