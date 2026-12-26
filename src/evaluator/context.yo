@@ -2107,6 +2107,17 @@ set_force_pending_def_fn :: (fn(f : ForcePendingDefFn) -> unit)({
   g_force_pending_def_fn = Option(ForcePendingDefFn).Some(f);
   ()
 });
+/// What is judged of an impl's type once no impl statement of it is running:
+/// `values/impl.yo` installs it, and `after_impl_statement` calls it.
+AfterImplStatementFn :: (fn() -> Result(unit, AnyError));
+(mut(g_after_impl_statement_fn) : Option(AfterImplStatementFn)) = Option(AfterImplStatementFn).None;
+set_after_impl_statement_fn :: (fn(f : AfterImplStatementFn, ensures(match(g_after_impl_statement_fn, .Some(_) => true, .None => false))) -> unit)({
+  g_after_impl_statement_fn = Option(AfterImplStatementFn).Some(f);
+});
+/// An `impl` or `derive` statement has left the forcing stack.
+after_impl_statement :: (fn(ensures(r.is_ok() || match(g_after_impl_statement_fn, .Some(_) => true, .None => false))) -> (r : Result(unit, AnyError)))(
+  match(g_after_impl_statement_fn, .Some(f) => f(), .None => .Ok(()))
+);
 /// What the module walk tells the YIR builder: a statement of a module was
 /// evaluated and, when it initializes a module-level binding, recorded with
 /// its drops. The walk reaches the builder through this slot because the
@@ -3353,12 +3364,16 @@ force_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String
   // (empty stack) record nothing.
   record_def_dependency(def_key(&walk.*.*.module_path, def.*.*.index, &def.*.*.name));
   push_forcing_def(def);
-  result := match(
+  ran := match(
     g_force_pending_def_fn,
     .Some(f) => f(walk, def),
     .None => Option(String).Some(String.from("internal error: pending-definition forcer not installed"))
   );
   pop_forcing_def();
+  result := cond(
+    (ran.is_none() && def.*.*.is_impl) => match(after_impl_statement(), .Ok(_) => Option(String).None, .Err(e) => Option(String).Some(e.to_string())),
+    true => ran
+  );
   match(
     &result,
     .None => {
@@ -3709,6 +3724,16 @@ _impl_expr_names_trait :: (fn(expr : &AstExpr, trait_name : &String) -> bool)(
     Rc(.Atom(_, _)) => false
   )
 );
+/// Is an `impl` statement of the type head `type_name` being evaluated? The
+/// statement outlasts its record in `g_impls_in_flight`. A derive in flight is
+/// not such a statement: each impl it generates registers whole.
+_impl_is_forcing :: (fn(type_name : &String, ensures(!r || (g_forcing_stack.with(_c_len_4) > usize(0)))) -> (r : bool))(
+  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => (d.*.*.is_impl && !d.*.*.is_derive() && (d.*.*.name == type_name.*))))
+);
+/// Is an `impl` or a `derive` statement of `type_name` being evaluated?
+impl_or_derive_is_forcing :: (fn(type_name : &String, ensures(!r || (g_forcing_stack.with(_c_len_4) > usize(0)))) -> (r : bool))(
+  g_forcing_stack.with({ type_name }(xs) => xs.iter().any({ type_name }(d) => (d.*.*.is_impl && (d.*.*.name == type_name.*))))
+);
 /// Force the Unforced pending impls and derives of `type_name` that name the
 /// trait `trait_name`, across the active walks, as
 /// `force_pending_impls_for_type_name` does for a trait-satisfaction check.
@@ -3728,16 +3753,8 @@ force_pending_trait_impls_for_type_name :: (fn(type_name : &String, trait_name :
   });
   // An impl of this type in flight owns its own registration, exactly as
   // for an unnamed trait-satisfaction miss in `force_pending_impls_for_type_name`.
-  (fi : usize) = usize(0);
-  while(fi < g_forcing_stack.with(_c_len_4), {
-    match(
-      g_forcing_stack.with(xs => xs.get(fi).cloned()),
-      .Some(fd) => if((fd.*.is_impl && !fd.*.is_derive()) && (fd.*.name == type_name.*), {
-        return(PendingImplOutcome.NoneForced);
-      }),
-      .None => ()
-    );
-    fi = (fi + usize(1));
+  if(_impl_is_forcing(type_name), {
+    return(PendingImplOutcome.NoneForced);
   });
   _force_pending_impls_pass(type_name, Option(String).None, false, Option(String).Some(trait_name.clone()))
 });
@@ -3970,6 +3987,12 @@ pop_impl_in_flight :: (fn() -> unit)({
   g_impls_in_flight.with_mut(xs => xs.pop());
   ()
 });
+/// How often `force_pending_copy_kind_impls_of` left a pending impl alone
+/// because its type is being registered. An answer about a type's copy kind
+/// given across such a refusal holds only until the registration ends, so it
+/// is not remembered (`type_lacks_copy_for_flip`).
+(mut(g_copy_kind_forces_declined) : usize) = usize(0);
+copy_kind_forces_declined :: (fn(ensures(n == g_copy_kind_forces_declined)) -> (n : usize))(g_copy_kind_forces_declined);
 /// Force the unforced pending impls and derives of `ty`'s head that name
 /// `Copy` or `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): a
 /// type's copy kind decides how every copy of it is evaluated, so a
@@ -3978,7 +4001,7 @@ pop_impl_in_flight :: (fn() -> unit)({
 /// (issues/fixed/2026-12-18-a-derive-copy-below-a-function-that-copies-an-element-is-not-forced.md).
 /// The head is named only while some copy-kind impl is pending. True when
 /// one was forced. It sits after `g_impls_in_flight`, the runtime binding
-/// `_impl_in_flight_for_head` reads.
+/// `impl_in_flight_for_head` reads.
 force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   if(g_pending_copy_kind_heads.with(_c_len_2) == usize(0), {
     return(false);
@@ -3995,7 +4018,8 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   // `derive(T, Eq(T), Hash, Clone)` registers `Clone`, fails its
   // `Copy: Clone` check (tests/derive.test.yo's `Flags`). The head stays
   // recorded, so a copy after the registration forces it.
-  if(_impl_in_flight_for_head(&type_name), {
+  if(impl_in_flight_for_head(&type_name) || _impl_is_forcing(&type_name), {
+    g_copy_kind_forces_declined = (g_copy_kind_forces_declined + usize(1));
     return(false);
   });
   type_name_owned := type_name.clone();
@@ -4006,7 +4030,7 @@ force_pending_copy_kind_impls_of :: (fn(ty : &TypeValue) -> bool)({
   copy_forced || clone_forced
 });
 /// Is an impl whose receiver head is `type_name` being registered now?
-_impl_in_flight_for_head :: (fn(type_name : &String) -> bool)({
+impl_in_flight_for_head :: (fn(type_name : &String, ensures(!r || (g_impls_in_flight.with(_c_len_5) > usize(0)))) -> (r : bool))({
   (i : usize) = g_impls_in_flight.with(_c_len_5);
   while(i > usize(0), {
     i = (i - usize(1));
@@ -4765,6 +4789,10 @@ export(
   ImplInFlightHeader,
   push_impl_in_flight,
   pop_impl_in_flight,
+  impl_in_flight_for_head,
+  impl_or_derive_is_forcing,
+  set_after_impl_statement_fn,
+  after_impl_statement,
   truncate_impls_in_flight,
   ForcingDepths,
   forcing_depths,
@@ -4804,6 +4832,7 @@ export(
   force_pending_move_only_impls,
   move_only_impls_pending,
   force_pending_copy_kind_impls_of,
+  copy_kind_forces_declined,
   note_borrowing_argument,
   closure_literal_is_borrowed,
   CopyTraitBlockersFn,
