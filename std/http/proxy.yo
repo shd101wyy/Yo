@@ -51,7 +51,7 @@ derive(Proxy, Clone);
 impl(
   Proxy,
   /// `host:port`, without the credentials: what a message may show.
-  address : (fn(self : &Self) -> String)(`${self.host}:${self.port}`)
+  address : (fn(self : &Self, ensures(r.starts_with(self.host.as_str()))) -> (r : String))(`${self.host}:${self.port}`)
 );
 /// `host` without the brackets of an IPv6 literal: the form a resolver and
 /// `IpAddr.parse` take.
@@ -64,7 +64,7 @@ unbracketed :: (fn(host : &str) -> String)(
 );
 /// The `Basic` credentials of a URL's userinfo, `user` or `user:password`.
 /// Each half is percent-decoded; a half that does not decode stays as it is.
-_basic_authorization :: (fn(userinfo : &str) -> String)({
+_basic_authorization :: (fn(userinfo : &str, ensures(r.starts_with("Basic "))) -> (r : String))({
   halves := match(userinfo.split_once(":"), .Some((u, p)) => (u.to_owned(), p.to_owned()), .None => (userinfo.to_owned(), String.new()));
   user := percent.decode(halves.0.as_str()).unwrap_or(halves.0.clone());
   password := percent.decode(halves.1.as_str()).unwrap_or(halves.1.clone());
@@ -143,7 +143,11 @@ _in_domain :: (fn(host : &str, domain : &str) -> bool)({
   d := domain.to_ascii_lowercase();
   h_name := h.trim_end_matches(".").to_owned();
   d_name := d.trim_matches(".").to_owned();
-  !d_name.is_empty() && ((h_name == d_name) || h_name.ends_with(&`.${d_name}`))
+  !d_name.is_empty() && match(
+    h_name.strip_suffix(d_name.as_str()),
+    .Some(rest) => (rest.is_empty() || rest.ends_with(".")),
+    .None => false
+  )
 });
 /// Whether one trimmed `no_proxy` entry covers `host:port`; `host` has no
 /// brackets. An address is compared as an address, never as a domain.
