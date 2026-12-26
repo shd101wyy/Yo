@@ -673,7 +673,7 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   root := _operand_local_root(arg, &code, context);
   // A code that still runs a call does so before anything a later operand
   // reads or runs.
-  (mut(must) : bool) = (_operand_may_write(arg, context) && _later_operand_is_evaluated(operands, index));
+  (mut(must) : bool) = (_operand_may_write(arg, context) && _code_may_run_a_call(&code) && _later_operand_is_evaluated(operands, index, context));
   (mut(j) : usize) = (index + usize(1));
   while((j < n) && !must, {
     match(
@@ -702,13 +702,30 @@ sequence_operand :: (fn(arg : &AstExpr, code : String, operands : &ArrayList(Ast
   context.base.emitter.emit_string_line(&emit_text2);
   _operand_hold_read_code(arg, &code, &tmp, context)
 });
-/// An operand after `index` runs or reads anything: it is no literal.
-_later_operand_is_evaluated :: (fn(operands : &ArrayList(AstExpr), index : usize, ensures(!r || ((index + usize(1)) < operands.len()))) -> (r : bool))({
+/// An operand after `index` runs or reads anything: it is no literal and no
+/// compile-time value.
+_later_operand_is_evaluated :: (fn(operands : &ArrayList(AstExpr), index : usize, context : &FunctionGenerationContext, ensures(!r || ((index + usize(1)) < operands.len()))) -> (r : bool))({
   (mut(j) : usize) = (index + usize(1));
   while(j < operands.len(), j = (j + usize(1)), {
-    literal := (ast_expr_is_atom(&operands(j)) && (ast_expr_token(&operands(j)).*.kind != TokenKind.Identifier));
-    if(!literal, {
+    if(!match(context.base.get_expr_info(&operands(j)), .Some(ei) => (!is_unit_type(&ei.ty()) && _operand_code_is_settled(&operands(j), &String.new(), &ei)), .None => false), {
       return(true);
+    });
+  });
+  false
+});
+/// The C expression `code` may still run a call: a name or a parenthesized
+/// callee stands before a `(`. The answer is `false` only for reads (`t.f`,
+/// `(*(p + 3))`): the calls of such an operand were emitted as statements, and
+/// what is left can move past a later read. A cast `((T)(x))` reads as a call.
+_code_may_run_a_call :: (fn(code : &String, ensures(!r || (code.len() > usize(1)))) -> (r : bool))({
+  (mut(i) : usize) = usize(1);
+  while(i < code.len(), i = (i + usize(1)), {
+    if(code.byte_at(i) == u8(40), {
+      before := code.byte_at(i - usize(1));
+      // A name's last byte, `)` or `]`.
+      if(_is_word_byte(before) || ((before == u8(41)) || (before == u8(93))), {
+        return(true);
+      });
     });
   });
   false
@@ -773,7 +790,7 @@ _address_before_later_operands :: (
   if(_operand_code_is_c_temp(&code) || !_is_computed_place(&place, context) || !_is_addressable_c_expr(code.clone()), {
     return(code);
   });
-  (mut(must) : bool) = (_operand_may_write(&place, context) && _later_operand_is_evaluated(operands, index));
+  (mut(must) : bool) = (_operand_may_write(&place, context) && _code_may_run_a_call(&code) && _later_operand_is_evaluated(operands, index, context));
   (mut(j) : usize) = (index + usize(1));
   while((j < operands.len()) && !must, j = (j + usize(1)), {
     must = _operand_may_write(&operands(j), context);
