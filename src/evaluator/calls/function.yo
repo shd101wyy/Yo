@@ -221,7 +221,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject, primary_is_at_token, with_primary_message } :: import("../../error.yo");
-{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_POINTEE_WITHOUT_SIZE, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
+{ E_DYN_UNCALLABLE, E_INTERNAL_COMPILER_ERROR, E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, E_VARIABLE_NOT_FOUND, float_method_import_hint, E_NO_MATCHING_CALL, E_POINTEE_WITHOUT_SIZE, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -11899,15 +11899,15 @@ _try_eval_operand_type :: (
   // state is put back afterwards
   // (issues/fixed/a-move-inside-an-overloaded-operators-operand-is-a-use-after-move.md).
   moves := open_move_log(env);
-  _probe_operand_type(arg, env, ctx, out);
+  _error := _probe_operand_type(arg, env, ctx, out);
   undo_move_log(&moves);
 });
-/// The probe itself: a failure returns from THIS function, so the caller's
+/// The probe itself: a failure is this function's result, so the caller's
 /// restore runs on both outcomes.
 _probe_operand_type :: (
-  fn(arg : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> unit
+  fn(arg : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> Option(AnyError)
 )({
-  oe_evaled := match(evaluate_expression_raw(arg, env, ctx), .Ok(v) => v, .Err(_e) => return(()));
+  oe_evaled := match(evaluate_expression_raw(arg, env, ctx), .Ok(v) => v, .Err(e) => return(.Some(e)));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&oe_evaled)),
     .Some(si) => {
@@ -11915,7 +11915,13 @@ _probe_operand_type :: (
     },
     .None => ()
   );
+  .None
 });
+/// Whether `err` is an unknown name (E0401). No parameter's type makes a name
+/// known, so an operand with this error is not evaluated again.
+_is_unknown_name_error :: (fn(err : &AnyError) -> bool)(
+  match(primary_diagnostic_code(err), .Some(c) => (c == E_VARIABLE_NOT_FOUND), .None => false)
+);
 /// Whether the evaluation that read the type of an operator's right operand
 /// `snd` is the operand's evaluation for the call too, so that nesting on the
 /// right does not double the work at each level
@@ -15302,8 +15308,17 @@ _evaluate_function_call_unanchored :: (
         snd_saved := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
         snd_ty_holder := ArrayList(TypeValue).new();
         snd_moves := open_move_log(env);
-        _probe_operand_type(&snd_arg, env, ctx, &mut snd_ty_holder);
+        snd_error := _probe_operand_type(&snd_arg, env, ctx, &mut snd_ty_holder);
         ctx.expected_type = snd_saved;
+        match(
+          snd_error,
+          .Some(e) => if(_is_unknown_name_error(&e), {
+            undo_move_log(&snd_moves);
+            unmark_node_preevaluated(ast_expr_id(&first_arg));
+            return(.Err(e));
+          }),
+          .None => ()
+        );
         // Only refine when the 2nd operand evaluated to a concrete type; a
         // shorthand operand left `snd_ty_holder` empty → keep the first overload.
         match(

@@ -50,7 +50,7 @@ It is evaluated again, as before, when
 ## Not fixed here
 
 An operand that is an error is still evaluated twice at each level, because the parameter's type could have made it valid.
-A misspelled name below 14 levels costs 186 G instructions; without the error the same nesting costs 20 G in v0.2.94.
+See `issues/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md`.
 
 ## Test
 
