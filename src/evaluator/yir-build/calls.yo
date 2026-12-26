@@ -205,7 +205,9 @@ _with_hidden :: (fn(declared : &TypeValue, hidden : &TypeValue, ensures(is_funct
 /// the instance's body is asked, as the emitter asks it for the prototype.
 /// Where that body was evaluated for another module and this table has no
 /// record of it, the call's own node answers: the evaluator typed it by that
-/// body. A future keeps the type registered for it.
+/// body. So it does where the instance is still open, its body being the one
+/// that holds this call (a generator that calls its own function). A future
+/// keeps the type registered for it.
 _with_body_result :: (
   fn(lx : &Lower, node : &AstExpr, value : &EvalValue, is_own : bool, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(sig))) -> (opened : TypeValue)
 )({
@@ -216,7 +218,8 @@ _with_body_result :: (
   if(is_own, {
     return(_own_sig(lx, sig));
   });
-  if(specialized_base_of(&_func_id_of(value)).is_none(), {
+  fid := _func_id_of(value);
+  if(specialized_base_of(&fid).is_none() && open_instance_base_of(&fid).is_none(), {
     return(Rc.clone(sig.*));
   });
   of_body := match(value, Rc(.FuncVal(data, _)) => match(lx.info_opt(&data.*.*.body), .Some(info) => _known_type(&info.ty()), .None => .None), _ => Option(TypeValue).None);
