@@ -13,7 +13,8 @@ ask(&h, i32(7));      // 32
 ask(&both, true);     // 32, and 1 without the call before it
 ```
 
-With a member that takes an `A` the second call was E0601 on a right program.
+With a member that takes an `A` the second call was E0601 on a right program. A
+method of a generic `impl` over such a value did the same to later calls of it.
 
 ## Cause
 

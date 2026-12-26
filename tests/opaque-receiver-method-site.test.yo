@@ -31,6 +31,35 @@ test("A generic call with an opaque value does not reject the next one", {
   assert(pass_of(&b, true) == i32(1), "Gate(bool)");
   assert(pass_of(&b, i32(7)) == i32(32), "Gate(i32)");
 });
+Tagged :: (fn(comptime(G) : Type, comptime(A) : Type) -> comptime(Type))(struct(g : G, a : A));
+impl(
+  generic(G : Type, A : Type),
+  where(G <: Tag(A)),
+  Tagged(G, A),
+  go : (fn(self : &Self) -> i32)(self.g.tag())
+);
+wrap_tag :: (fn(generic(G : Type, A : Type), g : G, a : A) -> Tagged(G, A))(Tagged(G, A)(g : g, a : a));
+Gated :: (fn(comptime(G) : Type, comptime(A) : Type) -> comptime(Type))(struct(g : G, a : A));
+impl(
+  generic(G : Type, A : Type),
+  where(G <: Gate(A)),
+  where(A <: Copy),
+  Gated(G, A),
+  go : (fn(self : &Self) -> i32)(self.g.pass(self.a))
+);
+wrap_gate :: (fn(generic(G : Type, A : Type), g : G, a : A) -> Gated(G, A))(Gated(G, A)(g : g, a : a));
+test("A method of a generic impl over an opaque value does not change the impl of the next one", {
+  h := wrap_tag(tagged(), i32(7));
+  b := wrap_tag(Both(k : i32(0)), true);
+  assert(h.go() == i32(33), "the opaque value's own");
+  assert(b.go() == i32(1), "Tag(bool)");
+});
+test("A method of a generic impl over an opaque value does not reject the next one", {
+  h := wrap_gate(gated(), i32(7));
+  b := wrap_gate(Both(k : i32(0)), true);
+  assert(h.go() == i32(33), "the opaque value's own");
+  assert(b.go() == i32(1), "Gate(bool)");
+});
 numbers :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(Range(i32)(start : i32(0), end : n));
 test("An iterator adaptor over an opaque iterator and then over a named one", {
   mut(xs) := ArrayList(i64).new();
