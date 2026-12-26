@@ -85,6 +85,7 @@
 {
   ExprInfo,
   new_expr_info,
+  is_type_qualified_call,
   expr_info_table_set,
   expr_info_table_get,
   ExprInfoTable,
@@ -141,7 +142,7 @@
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, result_chain_leaves_into, variable_is_reference_binding, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin, place_require_mut, reject_write_through_rc } :: import("../utils.yo");
+{ call_params, method_call_receiver, LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin, place_require_mut, reject_write_through_rc, result_chain_leaves_into, variable_is_reference_binding } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
@@ -1977,11 +1978,13 @@ _arg_slot :: (fn(x : &AstExpr, k : usize, ctx : &EvalContext) -> Option(TypeValu
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee.*)),
       .Some(ci) => match(
         &ci.ty(),
-        Rc(.Func({ param_types : pts })) => cond(
-          (ast_expr_is_fn_call_of(&callee.*, ".", Option(usize).Some(usize(2))) && (pts.len() == (args.len() + usize(1)))) => pts.get(k + usize(1)),
-          (pts.len() == args.len()) => pts.get(k),
-          true => Option(TypeValue).None
-        ),
+        Rc(.Func({ param_types : pts })) => {
+          passes_receiver := (
+            ast_expr_is_fn_call_of(&callee.*, ".", Option(usize).Some(usize(2))) && !is_type_qualified_call(ast_expr_id(x)) && ((pts.len() == (args.len() + usize(1))) || method_call_receiver(x, ctx).is_some())
+          );
+          filled := call_params(x, &Option(TypeValue).Some(ci.ty()), ctx).of_written(args, passes_receiver);
+          match(filled(k), .Some(p) => pts.get(p), .None => Option(TypeValue).None)
+        },
         _ => Option(TypeValue).None
       ),
       .None => Option(TypeValue).None

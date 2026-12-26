@@ -52,6 +52,7 @@
 {
   type_implements_runtime_builtin,
   get_all_some_types,
+  is_opaque_value_type,
   type_mentions_some_type,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -83,7 +84,7 @@
   type_identity_slot_holds,
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
-{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
+{ force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, negative_impl_pending_of, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
@@ -321,9 +322,14 @@ _is_denied :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -
   (negative_impls_pending() && _pending_impl_denies(t, trait_type, env)) || has_negative_impl(type_id_or_empty(t), get_trait_key(trait_type)) || find_matching_negative_generic_impl(t, trait_type, env)
 );
 _pending_impl_denies :: (fn(t : &TypeValue, trait_type : &TypeValue, env : &Environment) -> bool)({
-  // A marker trait has no name of its own.
+  head := type_head_of(t);
+  negative_impl_pending_of(&head.name) && pending_impl_denies(&head, _denied_trait_name(trait_type, env))
+});
+/// The name a negative impl writes for `trait_type`. A marker trait has none of
+/// its own.
+_denied_trait_name :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
   marker := _marker_name_of(trait_type, env);
-  pending_impl_denies(&type_head_name_for_impl_forcing(t), &if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker))
+  if(marker.is_empty(), type_head_name_for_impl_forcing(trait_type), marker)
 });
 /// True if the on-demand re-derivation guard currently holds `key`
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
@@ -1193,7 +1199,7 @@ _first_non_copy_part :: (fn(target : &TypeValue, copy_tt : &TypeValue, env : &En
     // (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): force it first.
     if(!part_is_copy, {
       match(
-        force_pending_impls_for_type_name(type_head_name_for_impl_forcing(&part), Option(String).None),
+        force_pending_impls_for_type_name(type_head_of(&part), Option(String).None),
         .Forced => {
           part_is_copy = type_implements_trait(&part, copy_tt, env).implemented;
         },
@@ -1301,7 +1307,7 @@ _copy_without_clone_msg :: (fn(target_type : &TypeValue, env : &Environment) -> 
       // (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): force it first.
       if(!has_clone, {
         match(
-          force_pending_impls_for_type_name(type_head_name_for_impl_forcing(target_type), Option(String).None),
+          force_pending_impls_for_type_name(type_head_of(target_type), Option(String).None),
           .Forced => {
             has_clone = type_implements_trait(target_type, &clone_tt, env).implemented;
           },
@@ -1741,6 +1747,20 @@ _trait_or_supertrait_is :: (fn(bound : &TypeValue, wanted : &TypeValue, depth : 
   );
   false
 });
+/// The type variable `t` carries the negative bound `!(trait_type)`.
+_bounds_deny_trait :: (fn(t : &TypeValue, trait_type : &TypeValue, ensures(!denied || is_some_type(t))) -> (denied : bool))(
+  match(
+    t,
+    Rc(.SomeT({ bounds })) => {
+      (denied : bool) = false;
+      for(bounds.negative(), n => {
+        denied = (denied || (_trait_type_id(&n) == _trait_type_id(trait_type)));
+      });
+      denied
+    },
+    _ => false
+  )
+);
 // ---------------------------------------------------------------------------
 // type_implements_trait
 // ---------------------------------------------------------------------------
@@ -1760,7 +1780,9 @@ type_implements_trait :: (
     env : &Environment
   ) -> TraitCheckResult
 )({
-  (target : TypeValue) = Rc.clone(target_type);
+  // A refinement `refine(T, p)` implements what its `T` does (the erasure
+  // rule), as a type argument or a part too: `Tuple(i32, R)` is `Copy`.
+  (target : TypeValue) = t_refine_inner(target_type);
   // A recursive enum's `Self` placeholder carries NO impls. Unlike a struct
   // shell — which reuses the final's `struct_id`, so every id-keyed lookup
   // treats shell and final as one type for free (creators.yo:605-615) — an
@@ -1794,9 +1816,11 @@ type_implements_trait :: (
   // value knows (`function_value_marker`); as a type, the wrapper keeps the
   // SomeT rule below
   // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
+  // An opaque value type is no function: every marker, `Send` and `Sync` too,
+  // is a fact about the hidden type's fields, which its bounds do not list.
   if(is_bound_closure_identity(&target), {
     cim := _marker_name_of(trait_type, env);
-    if((cim == "Runtime") || (cim == "Comptime") || (cim == "Acyclic"), {
+    if((cim == "Runtime") || (cim == "Comptime") || (cim == "Acyclic") || (!cim.is_empty() && is_opaque_value_type(&target) && !_bounds_deny_trait(&target, trait_type)), {
       return(type_implements_trait(resolve_cell_chain(&target), trait_type, env));
     });
   });
@@ -2433,6 +2457,10 @@ type_implements_trait :: (
   if(is_some_type(&target), {
     resolved := get_value_of_some_type_from_env(env, &target);
     if(is_some_type(&resolved), {
+      // A variable bound to an opaque type is that type.
+      if(is_opaque_value_type(&resolved) && !is_opaque_value_type(&target), {
+        return(recur(&resolved, trait_type, env));
+      });
       return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
     });
     target = resolved;
@@ -2645,7 +2673,7 @@ check_self_constraints_violation_msg :: (
         // impl of the target type before rejecting.
         if(!sc_implemented, {
           match(
-            force_pending_supertrait_impls(type_head_name_for_impl_forcing(target_type), &constraint),
+            force_pending_supertrait_impls(type_head_of(target_type), &constraint),
             .Forced => {
               sc_implemented = type_implements_trait_bool(target_type, &constraint, env);
             },
@@ -3560,7 +3588,9 @@ impl_param_unmet_trait :: (fn(param_type : &TypeValue, arg_type : &TypeValue, en
     Rc(.SomeT({ name : ip_nm, bounds : ip_req_bnd })) => {
       ip_req := ip_req_bnd.required();
       cond(
-        ((ip_nm.* != "Impl") || (get_all_some_types(arg_type).len() > usize(0))) => Option(TypeValue).None,
+        // A parameter typed by an opaque value type (the `Self` of a member
+        // called through it) names that type, and its argument is compared.
+        ((ip_nm.* != "Impl") || is_opaque_value_type(param_type) || (get_all_some_types(arg_type).len() > usize(0))) => Option(TypeValue).None,
         true => {
           (ip_miss : Option(TypeValue)) = Option(TypeValue).None;
           (ip_i : usize) = usize(0);

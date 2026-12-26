@@ -1,0 +1,22 @@
+// expect: E0910
+// `L` names a type and is no receiver: the list is lent `&mut` at the first argument, and `s` is one of
+// its elements, which the pushes free.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+L :: struct(xs : ArrayList(String));
+impl(
+  L,
+  grow : (fn(self : &mut Self, s : &String) -> usize)({
+    while(self.xs.len() < usize(64), self.xs.push(String.from("a string on the heap, long enough")));
+    s.len()
+  })
+);
+main :: (fn() -> unit)({
+  mut(l) := L(xs : ArrayList(String).new());
+  l.xs.push(String.from("a string on the heap, long enough"));
+  other := String.from("another string on the heap, long enough");
+  consume(other.len());
+  println(`OUT: ${L.grow(&mut l, &l.xs(usize(0)))}`);
+});
+export(main);

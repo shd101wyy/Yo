@@ -605,18 +605,36 @@ cv_controller :: (
     });
   })
 );
-/// Accepts only a `Send` value: the bound, not `Type.impls`, is where a
-/// generated coroutine's `Send` is judged
-/// (issues/2026-12-14-type-impls-says-a-generated-generator-or-coroutine-is-not-send.md).
+/// `cv_controller` over a plain number: nothing it holds stays on one thread.
+cv_threshold :: (
+  fn(
+    limit : i64,
+    ensures(accepts(c, load => (load >= i64(0)))),
+    ensures(yields(c, (load, over) => (over == (load > limit))))
+  ) -> (c : Impl(Coroutine(i64)(Yield := bool, Return := unit)))
+)(
+  coro({ limit }(first : i64) => {
+    mut(load) := first;
+    while(true, {
+      load = yield(load > limit);
+    });
+  })
+);
 cv_needs_send :: (fn(generic(T : Type), x : &T, where(T <: Send)) -> unit)(());
-test("a coroutine whose clauses read a borrowed argument stays Send (CV-1a)", {
+test("a coroutine whose clauses read a borrowed argument (CV-1a)", {
   mut(c) := cv_controller(i64(100));
   a := World(tick : u64(0), load : i64(50));
   b := World(tick : u64(1), load : i64(150));
   assert(match(c.resume(&a), .Yielded(v) => !v, .Complete(_) => false), "50 is not over");
   assert(match(c.resume(&b), .Yielded(v) => v, .Complete(_) => false), "150 is over");
-  // The checks add no frame field: the same coroutine without them is Send.
+  // C7: `world` is a reference that lives across a `yield`.
+  comptime_assert(!Type.impls(type_of(c), Send), "a held reference is not Send");
+});
+test("the checks of a coroutine's clauses add no frame field: it stays Send (CV-1a)", {
+  mut(c) := cv_threshold(i64(100));
+  assert(match(c.resume(i64(50)), .Yielded(v) => !v, .Complete(_) => false), "50 is not over");
   cv_needs_send(&c);
+  comptime_assert(Type.impls(type_of(c), Send), "the query agrees with the bound");
 });
 /// A `yield` in an `if` condition is a resume point like any other: its
 /// `yields` check runs, and the resume that enters there binds the `a` the

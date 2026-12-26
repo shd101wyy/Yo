@@ -16,8 +16,9 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
-{ TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("./types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_is_borrow, t_slot_pointee } :: import("./types/definitions.yo");
 { is_array_type, is_module_type, is_comptime_int_type, is_comptime_float_type } :: import("./types/guards.yo");
+{ t_i32, t_f64 } :: import("./types/creators.yo");
 { type_key } :: import("./types/type-key.yo");
 { EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep, value_cell_new, is_unknown_val, is_func_val, is_type_val, is_module_val } :: import("./value.yo");
 { Variable, variable_constant_object, variable_value_type } :: import("./env.yo");
@@ -220,11 +221,23 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r,
 constant_object_id :: (fn(place : &ConstantPlace, ty : &TypeValue, ensures(id.starts_with(place.object.as_str()))) -> (id : String))(
   if(place.is_untyped, `${place.object} as ${type_key(&constant_root_type(place, ty))}`, place.object.clone())
 );
-/// The type of the whole constant that `place` lies in, when the place has
-/// the type `ty`.
-constant_root_type :: (fn(place : &ConstantPlace, ty : &TypeValue, ensures(!place.steps.is_empty() || (is_array_type(&r) == is_array_type(ty)))) -> (r : TypeValue))(
-  if(place.steps.is_empty(), Rc.clone(ty.*), Rc.clone(place.steps(usize(0)).aggregate))
+/// The type of a number at a place of type `ty`: `ty`, or what its innermost
+/// elements are. A number that nothing types is stored as an `i32` or an `f64`.
+_number_type :: (fn(ty : &TypeValue, ensures(!is_array_type(&r) && !is_comptime_int_type(&r) && !is_comptime_float_type(&r))) -> (r : TypeValue))(
+  match(ty, Rc(.Array(element, _, _)) => recur(&element.*), _ => cond(is_comptime_int_type(ty) => t_i32(), is_comptime_float_type(ty) => t_f64(), true => Rc.clone(ty.*)))
 );
+/// The array type `shape` with `number` for its innermost elements.
+_array_of :: (fn(shape : &TypeValue, number : &TypeValue, ensures(is_array_type(&r) == (is_array_type(shape) || is_array_type(number)))) -> (r : TypeValue))(
+  match(shape, Rc(.Array(element, length, length_var)) => Rc.new(TypeValueNode.Array(recur(&element.*, number), length.*, length_var.clone())), _ => Rc.clone(number.*))
+);
+/// The type of the whole constant that `place` lies in, when the place has
+/// the type `ty`. Each number of an untyped one has the type the place gives
+/// it: `NUMS(1)` at an `i32` lies in the same `Array(i32, 2)` as `NUMS` lent
+/// whole.
+constant_root_type :: (fn(place : &ConstantPlace, ty : &TypeValue, ensures(!place.steps.is_empty() || (is_array_type(&r) == is_array_type(ty)))) -> (r : TypeValue))({
+  whole := if(place.steps.is_empty(), Rc.clone(ty.*), Rc.clone(place.steps(usize(0)).aggregate));
+  if(place.is_untyped, _array_of(&whole, &_number_type(ty)), whole)
+});
 export(constant_object_id, constant_root_type);
 /// What a reference slot of a compile-time aggregate holds for the argument
 /// `arg` whose value is `value`: the value with the constant that `arg`

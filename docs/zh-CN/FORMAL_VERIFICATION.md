@@ -634,6 +634,10 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T.from_int_literal(0)))));
 ```
 
+精化不属于建立在它之上的类型：`ArrayList(NonZeroI32)` 就是 `ArrayList(i32)`，
+`*NonZeroI32` 就是 `*i32`。这样的容器里存放的值既不检查也不计数；请用 `requires`
+或 `ensures` 写明。函数类型保留其参数和结果的精化。
+
 组合——`refine(refine(T, p), q)`——作为链中每个谓词的合取（类型本身保持嵌套区分）。值通过
 运行时门函数构造——`check_non_zero(x)` / `check_bounded(x, lo, hi)` 返回
 `Option(Refined)`——或通过受信转换 `unchecked_non_zero(x)` / `unchecked(p, x)`（在

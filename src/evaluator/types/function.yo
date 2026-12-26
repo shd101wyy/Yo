@@ -48,7 +48,7 @@
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
 { Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker, is_contract_signature } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_of, call_function_value_marker, is_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
@@ -69,12 +69,14 @@
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
   is_opaque_value_type,
+  is_type_variable,
   resolve_cell_chain,
   type_mentions_some_type,
   fn_type_unrepresentable_impl,
   fn_type_unrepresentable_impl_message,
   fn_type_unrepresentable_impl_help,
   note_origin_types_exist,
+  note_declared_opaque_results,
   escapable_bound_error,
   trivial_drop_bound_error,
   type_is_sized,
@@ -102,6 +104,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Token, TokenKind, empty_token_text, TokenData } :: import("../../token.yo");
+{ register_func_param_comptime, copy_func_param_comptime, get_func_param_comptime, func_param_comptime_count } :: import("../../function-value.yo");
 { set_func_contract_hooks, set_refine_annotation_hook, record_owned_func_id } :: import("../values/type-trait-methods.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -112,7 +115,6 @@
 _c_len_2 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
 _c_len_3 :: (fn(m : &HashMap(String, ArrayList(Option(EvalValue)))) -> usize)(m.len());
 _c_len_4 :: (fn(m : &HashMap(String, VariadicParamEntry)) -> usize)(m.len());
-_c_len_5 :: (fn(m : &HashMap(String, ArrayList(bool))) -> usize)(m.len());
 _c_len_6 :: (fn(m : &HashMap(String, AstExpr)) -> usize)(m.len());
 _c_len_7 :: (fn(m : &HashMap(String, FuncParamDefaultExprs)) -> usize)(m.len());
 _c_len_8 :: (fn(m : &HashMap(String, ArrayList(Option(AstExpr)))) -> usize)(m.len());
@@ -264,49 +266,6 @@ get_func_param_assigned_values :: (fn(func_id : &String) -> ArrayList(Option(Eva
     .None => ArrayList(Option(EvalValue)).new()
   )
 );
-// Per-parameter `is_compile_time_only` flags (the `comptime(name) : T` param
-// modifier). `TypeValue.Func`/`FuncMeta` do NOT carry a per-param comptime bit
-// (a parameter's mode is its slot type), so — like the defaults above — it
-// rides a func-id-keyed side table. The call site (helper.yo) reads it for
-// the comptime→runtime argument-type conversion guard: a RUNTIME parameter
-// that receives a
-// comptime-only argument (e.g. the operator `neg`'s `self : _Self` given
-// `comptime_float`) must lower the arg to its runtime type, or the specialized
-// body dispatches to the COMPTIME impl (`__yo_comptime_float_neg`, undeclared).
-// Keyed/copied like the defaults (fn-type-expr id → FuncVal id).
-(g_func_param_comptime : RefCell(HashMap(String, ArrayList(bool)))) = RefCell(HashMap(String, ArrayList(bool))).new(HashMap(String, ArrayList(bool)).new());
-register_func_param_comptime :: (fn(func_id : &String, flags : &ArrayList(bool)) -> unit)({
-  // Keep the table sparse — only register when at least one param is comptime.
-  (any_ct : bool) = false;
-  (i : usize) = usize(0);
-  while((i < flags.len()) && !any_ct, {
-    match(
-      flags.get(i).copied(),
-      .Some(f) => if(f, {
-        any_ct = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  if(any_ct, {
-    record_owned_func_id(func_id.clone());
-    func_id_owned := func_id.clone();
-    flags_owned := flags.clone();
-    g_func_param_comptime.with_mut({ func_id_owned, flags_owned }(m) => m.insert(func_id_owned.clone(), flags_owned));
-  });
-});
-copy_func_param_comptime :: (fn(from_id : &String, to_id : &String) -> unit)({
-  match(
-    g_func_param_comptime.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
-    .Some(flags) => {
-      to_id_owned := to_id.clone();
-      flags_owned := flags.clone();
-      g_func_param_comptime.with_mut({ to_id_owned, flags_owned }(m) => m.insert(to_id_owned.clone(), flags_owned));
-    },
-    .None => ()
-  );
-});
 // Side-table: the declared RETURN TYPE EXPRESSION (the normalized `-> RET`
 // AST), keyed/copied like the defaults (fn-type-expr id → FuncVal id).
 // Specialization RE-EVALUATES it in the specialized env so a generic
@@ -334,9 +293,6 @@ copy_func_return_type_expr :: (fn(from_id : &String, to_id : &String) -> unit)({
 });
 get_func_return_type_expr :: (fn(func_id : &String) -> Option(AstExpr))(
   g_func_return_type_expr.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
-);
-get_func_param_comptime :: (fn(func_id : &String) -> ArrayList(bool))(
-  match(g_func_param_comptime.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()), .Some(f) => f, .None => ArrayList(bool).new())
 );
 // Parallel side-table: per-parameter default-value EXPRESSIONS (the `?= EXPR`
 // AST). The value table above suffices for the call-site count check and the
@@ -3426,7 +3382,7 @@ _unmet_trait_message :: (fn(concrete : &TypeValue, tv : &TypeValue, env : &Envir
     label := match(labels.get_cloned(i), .Some(l) => l, .None => String.new());
     want := match(wants.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     i = (i + usize(1));
-    if(!is_some_type(&want) && (get_all_some_types(&want).len() == usize(0)), {
+    if(!is_type_variable(&want) && (get_all_some_types(&want).len() == usize(0)), {
       match(
         resolve_assoc_type_for_target(concrete, label.clone(), env),
         .Some(got) => if(!are_types_compatible(&got, &want), {
@@ -3613,7 +3569,7 @@ validate_concrete_type_constraints :: (
       // in its module may satisfy the bound — force and re-check first.
       if(!tc_res.implemented && !negated, {
         match(
-          force_pending_impls_for_type_name(type_head_name_for_impl_forcing(concrete_type), Option(String).None),
+          force_pending_impls_for_type_name(type_head_of(concrete_type), Option(String).None),
           .Forced => {
             tc_res = type_implements_trait(concrete_type, &tv, env_mut);
           },
@@ -3768,7 +3724,7 @@ apply_single_trait_constraint :: (
     });
     env_adopt(&env_mut.*, &info.env());
     lhs_ty = match(info.value(), .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
-    if(is_some_type(&lhs_ty), {
+    if(is_type_variable(&lhs_ty), {
       some_ty_opt = .Some(lhs_ty);
     }, {
       // Concrete type — a hard failure: returned with `try`
@@ -4056,7 +4012,7 @@ parse_where_clause_constraints :: (
       if(is_type_application_type(&lhs_tv), {
         type_app_lhs = Option(TypeValue).Some(lhs_tv);
       }, {
-        if(is_some_type(&lhs_tv), {
+        if(is_type_variable(&lhs_tv), {
           some_ty_opt = .Some(lhs_tv);
         }, {
           // Concrete type — a hard failure: returned with `try`.
@@ -6136,6 +6092,7 @@ evaluate_function_type :: (
       shared_list(vts_mint)
     )
   );
+  note_declared_opaque_results(&func_type, &param_comptime_flags);
   // Set expr info on the expr
   out_info := new_expr_info(&env_mut, type_of_type(&func_type));
   out_info.set_value(.Some(create_type_value(&func_type)));
@@ -6413,7 +6370,7 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
           // The env may bind the slot to ANOTHER SomeT (a per-spec rebuild or
           // a per-call output): read the resolution that VALUE carries — the
           // `_env_rebound_to_another_some` rule in `_resolve_some_types_deep`.
-          if(_env_rebound_to_another_some(&c, &r), {
+          if(_env_rebound_to_another_some(&c, &r) && !is_opaque_value_type(&r), {
             match(
               some_resolution(&r),
               .Some(r_res) => {
@@ -6426,7 +6383,7 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
           // pipeline's unresolved-SomeT registrations) or soft-failed to unit
           // keeps its occurrence: substituting it would clobber the identity
           // async codegen registered.
-          if(!is_some_type(&r) && !is_unit_type(&r), {
+          if(!is_type_variable(&r) && !is_unit_type(&r), {
             subst_add(&mut ns, &c_name.*, c_lvl.*, &r);
             any = true;
           });
@@ -6503,7 +6460,7 @@ _resolve_some_types_deep :: (
     while(nti < nested.len(), {
       nst := match(nested.get(nti).cloned(), .Some(t) => t, .None => t_unit());
       (nres : TypeValue) = get_value_of_some_type_from_env(env, &nst);
-      if(_env_rebound_to_another_some(&nst, &nres), {
+      if(_env_rebound_to_another_some(&nst, &nres) && !is_opaque_value_type(&nres), {
         // The env bound the slot to ANOTHER SomeType (a per-spec rebuild or
         // a per-call output): read the resolution that VALUE carries. The
         // old "skip E" guard existed only because the id-keyed registry was
@@ -6517,7 +6474,7 @@ _resolve_some_types_deep :: (
           .None => ()
         );
       });
-      if(!is_some_type(&nres), {
+      if(!is_type_variable(&nres), {
         match(
           nst,
           Rc(.SomeT(_, nst_name, nst_lvl, _, _, _, _)) => {
@@ -6548,8 +6505,13 @@ _resolve_some_types_deep :: (
     // return type concretize `T` to the spawned future's actual output so the
     // `handle.await` generic-impl match can bind it. See
     // issues/fixed/yo-self-async-await-struct-result-eval.md.
+    // An opaque value type is a type of its own, whose hidden type stays out:
+    // `H(T)` with `T := Impl(Num)` is `H(Impl(Num))`, as a bare `T` is
+    // `Impl(Num)`
+    // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
     (rebound_to_some : bool) = _env_rebound_to_another_some(&st, &resolved);
-    if(rebound_to_some, {
+    resolved_opaque := is_opaque_value_type(&resolved);
+    if(rebound_to_some && !resolved_opaque, {
       match(
         some_resolution(&resolved),
         .Some(c) => {
@@ -6561,7 +6523,7 @@ _resolve_some_types_deep :: (
     // A closure identity is its capture struct: `*(T)` with
     // `T := <k's Impl>` is `*(<k's capture>)`, not the unbound `*(T)`
     // (issues/fixed/a-container-of-a-closure-type-does-not-compile.md).
-    if(is_bound_closure_identity(&resolved), {
+    if(!resolved_opaque && is_bound_closure_identity(&resolved), {
       resolved = resolve_cell_chain(&resolved);
     });
     // A slot the env rebound to ANOTHER SomeType with no concrete resolution
@@ -6573,7 +6535,7 @@ _resolve_some_types_deep :: (
     // then rejected `*(T)` against `*(U)` — the prelude's `GcTracer.visit`
     // failed its definition-time trial on every `check`
     // (issues/fixed/a-generic-extern-called-from-a-generic-impl-member-fails-its-trial.md).
-    if(!is_some_type(&resolved) || rebound_to_some, {
+    if((!is_some_type(&resolved) || rebound_to_some) && !is_opaque_value_type(&st), {
       match(
         st,
         Rc(.SomeT(_, st_name, st_lvl, _, _, _, _)) => {
@@ -6772,7 +6734,8 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
         // in `Self`'s type arguments) rewrote the outer one too, so
         // `ch.map(f).filter(g)` returned `StreamFilter(_, <f's capture>)`.
         (tas_own : bool) = false;
-        if(is_some_type(&tas_r), {
+        // An opaque value type in an argument slot is the argument.
+        if(is_type_variable(&tas_r), {
           match(
             &tas_st,
             Rc(.SomeT({ resolution : tas_cell })) => match(
@@ -6786,7 +6749,7 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
             _ => ()
           );
         });
-        if(is_some_type(&tas_r), {
+        if(is_type_variable(&tas_r), {
           match(
             some_resolution(&tas_r),
             .Some(tas_g) => {
@@ -6799,7 +6762,7 @@ _resolve_type_arg_somes :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue
             .None => ()
           );
         });
-        if(!is_some_type(&tas_r), {
+        if(!is_type_variable(&tas_r) && !is_opaque_value_type(&tas_st), {
           match(
             tas_st,
             Rc(.SomeT(tas_id, tas_name, tas_lvl, _, _, _, _)) => {
@@ -6883,8 +6846,6 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
         _r3 := g_func_variadic_params.with_mut({ id_r3 }(m) => m.remove(&id_r3));
         id_r4 := id.clone();
         _r4 := g_func_param_assigned_values.with_mut({ id_r4 }(m) => m.remove(&id_r4));
-        id_r5 := id.clone();
-        _r5 := g_func_param_comptime.with_mut({ id_r5 }(m) => m.remove(&id_r5));
         id_r6 := id.clone();
         _r6 := g_func_return_type_expr.with_mut({ id_r6 }(m) => m.remove(&id_r6));
         id_r7 := id.clone();
@@ -6944,7 +6905,7 @@ caller_site_param :: (
 });
 export(caller_site_param);
 /// Total entries across the per-function side tables (the B2 plateau test's probe).
-function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_binder_vars.with(m => m.len()) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
+function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + func_param_comptime_count() + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_binder_vars.with(m => m.len()) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_gen_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
 export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
