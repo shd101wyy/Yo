@@ -156,3 +156,51 @@ test("each exit of a coroutine: `return`, a failed `try`, the end", {
     assert(at.*.get() == i32(3), "the guard ran");
   });
 });
+
+/// The returned value is made from temporaries: each is dropped once, and
+/// before the clause, as a local of the body is.
+_len_of :: (fn(p : &Plus) -> usize)(p.name.len());
+_kept :: (fn(names : &Rc(ArrayList(String))) -> Rc(ArrayList(String)))(names.clone());
+_listed :: (fn(n : String) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(n);
+  out
+});
+_shares :: (fn(k : i32, ensures((k < i32(9)) || r.is_none())) -> (r : Option(Rc(ArrayList(String)))))({
+  if(k == i32(9), return(.None));
+  local := String.from("local");
+  if(k == i32(1), return(.Some(_kept(&Rc.new(_listed(local.clone()))))));
+  if(k == i32(2), {
+    inner := _listed(local);
+    return(.Some(_kept(&Rc.new(inner))));
+  });
+  (mut(i) : i32) = i32(0);
+  while(i < i32(5), i = (i + i32(1)), {
+    if((k == i32(3)) && (i == i32(2)), return(.Some(_kept(&Rc.new(_listed(String.from("loop")))))));
+  });
+  if((k == i32(4)) && (_kept(&Rc.new(_listed(String.from("test")))).*.len() == usize(1)), {
+    return(cond((k > i32(3)) => .Some(_kept(&Rc.new(_listed(String.from("arm"))))), true => .None));
+  });
+  .Some(_kept(&Rc.new(_listed(String.from("end")))))
+});
+test("a returned value that shares a temporary's object", {
+  names := [String.from("end"), String.from("local"), String.from("local"), String.from("loop"), String.from("arm")];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(5), k = (k + i32(1)), {
+    got := _shares(k).expect("a list");
+    assert(Rc.strong_count(&got) == usize(1), "the temporary's own handle is gone, and only it");
+    assert(got.*(usize(0)) == names(usize(k)), "the list is whole");
+  });
+  assert(_shares(i32(9)).is_none(), "nothing");
+});
+_through :: (fn(a : &mut i32, early : bool, ensures(a.* == i32(6))) -> (r : usize))({
+  if(early, return(_len_of(&Plus(at : &mut a.*, by : i32(6), name : String.from("temp")))));
+  a.* = i32(6);
+  usize(0)
+});
+test("a temporary of the returned value that has a `Drop`", {
+  mut(x) := i32(0);
+  assert(_through(&mut x, true) == usize(4), "the temporary was read");
+  assert(x == i32(6), "it was dropped once");
+  assert(_through(&mut x, false) == usize(0), "the end");
+});
