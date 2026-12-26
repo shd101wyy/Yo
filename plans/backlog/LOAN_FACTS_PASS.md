@@ -846,13 +846,13 @@ With the three sites of E0909 going on, no row is `cut-short`. Before that there
 owned entry: in 21 the second is another code on the same line (E0923 where a spelled origin is widened, then E0911
 where the referent dies first), in 10 the same code on later lines, in one another code on the next line.
 
-**Measured again 2026-12-25** at 7bfa9915f2, on develop ca5ff5db39, over the 901 files that now expect an owned code:
-851 / 4 / 44 / 2 in the rows of the table above. The 4 are the files whose caller fails with E0909. The 2 stop in the YIR
+**Measured again 2026-12-25** at 7bfa9915f2, on develop ca5ff5db39, over the 901 files that then expected an owned code:
+851 / 4 / 44 / 2 in the rows of the table above. The 4 are the files whose caller fails with E0909. The 2 stopped in the YIR
 builder, which runs under the knob since #2745 (`static-value-result-returns-param`: rule `place-type`;
-`element-read-own-index`: rule `type-argument`); under `YO_YIR=survey` both record their expected code. A trait default is checked a second
-time over an open `Self` (`_check_defaults_as_bounded`): that is a trial, and a rejection there has `skip=abstract`. Five
-std defaults had such a line, for a false E0912 since fixed
-(`issues/fixed/2026-12-25-an-arrow-member-whose-future-captures-self-is-e0912.md`).
+`element-read-own-index`: rule `type-argument`). With the families merged (fd6ba34a96, 2026-12-26) both end and record their
+expected code, and `YO_BORROW_FACTS=1 yo check` over `./src` (331 files) and `./std` (212) ends without a fault and prints no line.
+A trait default is checked a second time over an open `Self` (`_check_defaults_as_bounded`): that is a trial, and a rejection
+there has `skip=abstract`.
 
 A run of B2 checks one file a process. Checked together in one process, 11 of these files got another first code,
 with the knob and without it: a file's verdict depended on the files checked before it
