@@ -1,0 +1,198 @@
+//! The operands of a call run in the order written, also where an operand is a
+//! call that returns a reference. Such a call is spliced into the C of the
+//! outer call, where C gives its arguments no order.
+//! issues/fixed/2026-12-26-operands-that-are-calls-returning-a-reference-run-out-of-order.md
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+
+(mut(g_log) : i64) = i64(0);
+_say :: (fn(digit : i64) -> unit)({
+  g_log = ((g_log * i64(10)) + digit);
+});
+_said :: (fn() -> i64)({
+  log := g_log;
+  g_log = i64(0);
+  log
+});
+_shared :: (fn(digit : i64, n : &i32) -> &(i32, n))({
+  _say(digit);
+  n
+});
+_exclusive :: (fn(digit : i64, n : &mut i32) -> &mut(i32, n))({
+  _say(digit);
+  n
+});
+Pair :: struct(a : i32, b : i32);
+derive(Pair, Copy, Clone);
+impl(
+  Pair,
+  plus : (fn(self : &Self, n : i32) -> i32)(self.a + n),
+  plus_all : (fn(self : &Self, n : i32, m : &i32) -> i32)(self.a + n + m.*),
+  raise : (fn(self : &mut Self, n : i32) -> unit)({
+    self.a = (self.a + n);
+  }),
+  part : (fn(self : &Self, n : i32) -> &(i32, self))(if(n > i32(0), &self.a, &self.b))
+);
+_pair :: (fn(digit : i64, p : &Pair) -> &(Pair, p))({
+  _say(digit);
+  p
+});
+_pair_mut :: (fn(digit : i64, p : &mut Pair) -> &mut(Pair, p))({
+  _say(digit);
+  p
+});
+_by_value :: (fn(a : i32, b : i32) -> i32)((a * i32(10)) + b);
+_by_reference :: (fn(a : &i32, b : &i32) -> i32)((a.* * i32(10)) + b.*);
+_store :: (fn(to : &mut i32, n : i32) -> unit)({
+  to.* = n;
+});
+_copy :: (fn(to : &mut i32, from : &mut i32) -> unit)({
+  to.* = from.*;
+});
+_first :: (fn(a : &i32, _b : i32) -> &(i32, a))(a);
+_text :: (fn(digit : i64, s : &str) -> &(str, s))({
+  _say(digit);
+  s
+});
+_lengths :: (fn(a : &str, b : &str) -> usize)((a.len() * usize(10)) + b.len());
+test("two calls that return a reference are the arguments of a function", {
+  x := i32(3);
+  y := i32(4);
+  assert(_by_value(_shared(i64(1), &x).*, _shared(i64(2), &y).*) == i32(34), "read by value");
+  assert(_said() == i64(12), "read by value, in order");
+  assert(_by_reference(_shared(i64(1), &x), _shared(i64(2), &y)) == i32(34), "lent");
+  assert(_said() == i64(12), "lent, in order");
+  assert(_first(_shared(i64(1), &x), _shared(i64(2), &y).*).* == i32(3), "lent, then read");
+  assert(_said() == i64(12), "lent, then read, in order");
+  assert(_lengths(_text(i64(1), "a"), _text(i64(2), "bc")) == usize(12), "two texts");
+  assert(_said() == i64(12), "two texts, in order");
+});
+test("a place lent with `&mut` is computed before a later argument runs", {
+  mut(x) := i32(3);
+  mut(y) := i32(4);
+  _store(_exclusive(i64(1), &mut x), _shared(i64(2), &y).*);
+  assert((x == i32(4)) && (_said() == i64(12)), "then a read");
+  _store(&mut _exclusive(i64(1), &mut x).*, _shared(i64(2), &i32(7)).*);
+  assert((x == i32(7)) && (_said() == i64(12)), "written as a lend");
+  _copy(_exclusive(i64(1), &mut x), _exclusive(i64(2), &mut y));
+  assert((x == i32(4)) && (_said() == i64(12)), "then another place");
+});
+test("a receiver that a call returns runs before the arguments", {
+  p := Pair(a : i32(1), b : i32(2));
+  x := i32(5);
+  assert(_pair(i64(1), &p).plus(_shared(i64(2), &x).*) == i32(6), "a shared receiver");
+  assert(_said() == i64(12), "a shared receiver, in order");
+  assert(_pair(i64(1), &p).plus_all(_shared(i64(2), &x).*, _shared(i64(3), &x)) == i32(11), "two arguments");
+  assert(_said() == i64(123), "two arguments, in order");
+  assert(_pair(i64(1), &p).part(_shared(i64(2), &x).*).* == i32(1), "a method that returns a reference");
+  assert(_said() == i64(12), "a method that returns a reference, in order");
+  mut(q) := Pair(a : i32(1), b : i32(2));
+  _pair_mut(i64(1), &mut q).raise(_shared(i64(2), &x).*);
+  assert((q.a == i32(6)) && (_said() == i64(12)), "an exclusive receiver");
+});
+test("the operands of an operator, a tuple and a constructor run in order", {
+  x := i32(3);
+  y := i32(4);
+  assert((_shared(i64(1), &x).* - _shared(i64(2), &y).*) == i32(-1), "a difference");
+  assert(_said() == i64(12), "a difference, in order");
+  assert(_shared(i64(1), &x).* < _shared(i64(2), &y).*, "a comparison");
+  assert(_said() == i64(12), "a comparison, in order");
+  t := (_shared(i64(1), &x).*, _shared(i64(2), &y).*);
+  assert((t.0 == i32(3)) && (t.1 == i32(4)) && (_said() == i64(12)), "a tuple");
+  p := Pair(b : _shared(i64(1), &x).*, a : _shared(i64(2), &y).*);
+  assert((p.a == i32(4)) && (p.b == i32(3)) && (_said() == i64(12)), "a constructor, as written");
+});
+(mut(g_seen) : i32) = i32(0);
+_note :: (fn(n : &i32) -> &(i32, n))({
+  g_seen = (g_seen + i32(1));
+  n
+});
+test("what a call writes is seen by a later operand", {
+  x := i32(3);
+  assert(_by_value(_note(&x).*, g_seen) == i32(31), "a function's argument");
+  p := Pair(a : i32(1), b : i32(2));
+  assert(p.plus(_note(&x).*) == i32(4), "a method's argument");
+  assert(((_note(&x).* * i32(10)) + g_seen) == i32(33), "an operator's");
+});
+test("an index is computed before a later argument writes the index", {
+  next :: (fn(i : &mut usize) -> i32)({
+    i.* = (i.* + usize(1));
+    i32(9)
+  });
+  mut(i) := usize(0);
+  mut(a) := Array(i32, usize(3)).fill(i32(0));
+  _store(&mut a(i), next(&mut i));
+  assert((a(usize(0)) == i32(9)) && (a(usize(1)) == i32(0)), "an array");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  mut(j) := usize(0);
+  _store(&mut xs(j), next(&mut j));
+  assert((xs(usize(0)) == i32(9)) && (xs(usize(1)) == i32(2)), "a list");
+});
+test("a computed raw pointer is computed before a later argument writes its operand", {
+  mut(xs) := Array(i32, usize(3)).fill(i32(0));
+  base := (*i32)(unsafe(addr_of(xs)));
+  mut(i) := usize(1);
+  _store(&mut unsafe(base.add(i).*), {
+    i = usize(2);
+    i32(6)
+  });
+  assert((xs(usize(1)) == i32(6)) && (xs(usize(2)) == i32(0)), "the element before the write");
+});
+test("a unit place lent to a parameter runs its call", {
+  U :: struct(u : unit, n : i32);
+  unit_of :: (fn(s : &mut U) -> &mut unit)({
+    s.n = (s.n + i32(1));
+    &mut s.u
+  });
+  takes :: (fn(_u : &mut unit) -> unit)(());
+  mut(s) := U(u : (), n : i32(0));
+  takes(unit_of(&mut s));
+  assert(s.n == i32(1), "run once");
+});
+_later :: (fn(io : Io, digit : i64, n : i32) -> Impl(Future(i32)))(
+  io.async(io => {
+    io.await(yield_now(io));
+    _say(digit);
+    n
+  })
+);
+test("an operand that is a call runs before a later one suspends", {
+  io.await(
+    io.async(io => {
+      x := i32(3);
+      mut(y) := i32(4);
+      mut(p) := Pair(a : i32(1), b : i32(2));
+      assert(_by_value(_shared(i64(1), &x).*, io.await(_later(io, i64(2), i32(5)))) == i32(35), "read by value");
+      assert(_said() == i64(12), "read by value, in order");
+      _store(_exclusive(i64(1), &mut y), io.await(_later(io, i64(2), i32(5))));
+      assert((y == i32(5)) && (_said() == i64(12)), "an exclusive place");
+      assert(_first(_shared(i64(1), &x), io.await(_later(io, i64(2), i32(5)))).* == i32(3), "a shared place");
+      assert(_said() == i64(12), "a shared place, in order");
+      _pair_mut(i64(1), &mut p).raise(io.await(_later(io, i64(2), i32(5))));
+      assert((p.a == i32(6)) && (_said() == i64(12)), "a receiver");
+      _store(&mut _pair_mut(i64(1), &mut p).b, io.await(_later(io, i64(2), i32(7))));
+      assert((p.b == i32(7)) && (_said() == i64(12)), "a field of one");
+    })
+  );
+});
+// A receiver lent across a `yield` is E0942, so the operands here are values.
+_echo :: (fn() -> Impl(Coroutine(i32)(Yield := i32, Return := i32)))(
+  coro((_start : i32) => {
+    x := i32(3);
+    first := _by_value(_shared(i64(1), &x).*, yield(_shared(i64(2), &x).*));
+    second := (_shared(i64(4), &x).* - yield(i32(0)));
+    (first * i32(10)) + second
+  })
+);
+test("an operand that is a call runs before a later one yields", {
+  mut(c) := _echo();
+  match(c.resume(i32(0)), .Yielded(n) => assert(n == i32(3), "the first yield"), .Complete(_) => assert(false, "not done"));
+  assert(_said() == i64(12), "the operand, then the yielded value");
+  match(c.resume(i32(7)), .Yielded(n) => assert(n == i32(0), "the second yield"), .Complete(_) => assert(false, "not done"));
+  assert(_said() == i64(4), "the operand before the second yield");
+  match(c.resume(i32(1)), .Yielded(_) => assert(false, "done"), .Complete(n) => assert(n == i32(372), "the result"));
+  assert(_said() == i64(0), "nothing runs again");
+});

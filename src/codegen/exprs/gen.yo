@@ -81,6 +81,7 @@
   frame_variables,
   frame_local_drop_lines,
   collect_operand_holds,
+  operand_hold_ids,
   _build_async_capture_struct_literal,
   _find_capture_type_c_name,
   _owned_capture_fields,
@@ -90,7 +91,7 @@
   _make_sm_captured_variable,
   _capture_struct_fields
 } :: import("./async.yo");
-{ operand_hold_field, bind_owning_result_temp } :: import("./other-fn-call.yo");
+{ bind_owning_result_temp } :: import("./other-fn-call.yo");
 { register_gen_frame_fields } :: import("../types/generation.yo");
 { collect_type } :: import("../types/collection.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
@@ -332,7 +333,7 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   holds := collect_operand_holds(&info.body, context);
   (hi : usize) = usize(0);
   while(hi < holds.len(), hi = (hi + usize(1)), {
-    fields.push(RuntimeStructField(label : operand_hold_field(holds(hi).expr_id), ty : Rc.clone(holds(hi).ty)));
+    fields.push(RuntimeStructField(label : holds(hi).field(), ty : Rc.clone(holds(hi).ty)));
   });
   register_gen_frame_fields(&struct_id, _by_alignment(&fields));
   // Every type the frame and its functions name is collected before the
@@ -917,13 +918,9 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
     .None => ()
   );
   saved_field_aliases := replace(&mut context.state_machine_field_aliases, Option(HashMap(String, String)).Some(field_aliases));
-  hold_ids := HashSet(usize).new();
   holds := collect_operand_holds(&frame.info.body, context);
-  (hi : usize) = usize(0);
-  while(hi < holds.len(), hi = (hi + usize(1)), {
-    hold_ids.insert(holds(hi).expr_id);
-  });
-  saved_operand_holds := replace(&mut context.sm_operand_holds, Option(HashSet(usize)).Some(hold_ids));
+  saved_operand_holds := replace(&mut context.sm_operand_holds, Option(HashSet(usize)).Some(operand_hold_ids(&holds, false)));
+  saved_address_holds := replace(&mut context.sm_address_holds, Option(HashSet(usize)).Some(operand_hold_ids(&holds, true)));
   // The step is its own C function: its own declared names and scopes,
   // seeded with its parameter `sm`.
   prev_declared := Rc.clone(context.base.declared_c_var_names);
@@ -994,6 +991,7 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.state_machine_variables = saved_sm_vars;
   context.state_machine_field_aliases = saved_field_aliases;
   context.sm_operand_holds = saved_operand_holds;
+  context.sm_address_holds = saved_address_holds;
   opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
   if(frame.info.is_coro, {
     // resume: one step with the argument; a `yield` is `.Yielded`, the end
