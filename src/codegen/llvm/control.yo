@@ -1,0 +1,226 @@
+//! One body as one function: its blocks, its parameters and its result
+//! (plans/backlog/LLVM_BACKEND.md §5, lane `ll-body`).
+//!
+//! `print_body` writes a whole function or nothing. A body with a statement
+//! another family prints (a call, a drop, a suspension, an `asm`) comes back
+//! as `Unprinted`, and the module is as if the function had not been started.
+//!
+//! The signature is the part the C ABI decides. Until lane `ll-abi` gives the
+//! printer a C prototype, a parameter and a result are scalars here, and every
+//! other type is `Why.Abi`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ integer_layout } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ Body, StmtId, Operand, TargetList } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ Graph, build_graph } :: import("../../yir/graph.yo");
+{ IrType, I1, IrBlock, IrFn, AbiAttr, Slot, FnAttr, SwitchCase, NO_FN } :: import("./writer.yo");
+{ Why, Unprinted, unprinted, Printer, Held, kept_of, load, store, slot_of, spot_of } :: import("./places.yo");
+{ operand_word, rvalue, check } :: import("./ops.yo");
+// ---------------------------------------------------------------------------
+// The signature
+// ---------------------------------------------------------------------------
+/// The slot of a parameter or a result of type `ty`, void for a type without
+/// bytes. A definition promises what is true under every ABI: it does not rely
+/// on the caller having widened a small parameter, and it widens a small
+/// result.
+_scalar_slot :: (fn(p : &Printer, ty : &TypeValue, is_result : bool, ensures(match(&r, .Ok(slot) => (is_result || (slot.abi == AbiAttr.None)), .Err(_) => true))) -> (r : Result(Slot, Unprinted)))({
+  kept := try(kept_of(p, ty));
+  match(
+    kept.hold,
+    .Nothing => .Ok(Slot(ty : IrType.Void, abi : AbiAttr.None)),
+    .Word(word) => {
+      narrow := match(word, .Int(bits) => (bits < u32(32)), _ => false);
+      signed := match(integer_layout(&step_base(ty)), .Some(l) => l.signed, .None => false);
+      cond(
+        ((word == IrType.X86Fp80) || (word == IrType.Fp128)) => .Err(unprinted(Why.Abi, String.from("a long double"))),
+        (is_result && narrow) => .Ok(Slot(ty : word, abi : if(signed, AbiAttr.SignExt, AbiAttr.ZeroExt))),
+        true => .Ok(Slot(ty : word, abi : AbiAttr.None))
+      )
+    },
+    _ => .Err(unprinted(Why.Abi, `${type_to_string_for_message(ty)} by value`))
+  )
+});
+/// Declare `symbol` with the signature of `body`.
+_declare :: (fn(p : &mut Printer, body : &Body, symbol : &str, ensures(p.w.current == old(p.w.current))) -> Result(IrFn, Unprinted))({
+  mut(params) := ArrayList(Slot).new();
+  for(&body.signature.params, l => {
+    ty := Rc.clone(body.locals.index(usize(l.*)).ty);
+    slot := try(_scalar_slot(p, &ty, false));
+    if(slot.ty == IrType.Void, {
+      return(.Err(unprinted(Why.Abi, `a parameter of type ${type_to_string_for_message(&ty)}`)));
+    });
+    params.push(slot);
+  });
+  result := try(_scalar_slot(p, &body.locals.index(usize(body.signature.result)).ty, true));
+  sig := p.w.signature(&params, result, false);
+  .Ok(p.w.declare_fn(symbol, sig, &ArrayList(FnAttr).new()))
+});
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+/// The block that starts at each statement a reachable jump goes to.
+_blocks :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(blocks_.len() == body.stmts.len())) -> (blocks_ : ArrayList(Option(IrBlock))))({
+  mut(blocks) := ArrayList(Option(IrBlock)).new();
+  for(body.stmts.indices(), _i => {
+    blocks.push(Option(IrBlock).None);
+  });
+  for(body.stmts.indices(), s => {
+    jumps := match(&body.stmts(s), .Branch(_, _) => true, .Jump(_) => true, _ => false);
+    if(jumps && g.reachable.get(s), {
+      for(usize(0) .. g.succ_count(u32(s)), i => {
+        t := usize(g.succ_at(u32(s), i));
+        if(blocks(t).is_none(), {
+          blocks(t) = .Some(p.w.new_block());
+        });
+      });
+    });
+  });
+  blocks
+});
+_target :: (fn(body : &Body, blocks : &ArrayList(Option(IrBlock)), at : usize) -> Result(IrBlock, Unprinted))(
+  match(
+    blocks.get(usize(body.targets(at))).copied(),
+    .Some(.Some(b)) => .Ok(b),
+    _ => .Err(unprinted(Why.Form, String.from("a jump to no statement")))
+  )
+);
+/// `branch`: on a `bool`, to the first target when it is true; on a variant's
+/// index, to the target it counts, and to a trap for an index of none.
+_branch :: (fn(p : &mut Printer, body : &Body, operand : Operand, targets : TargetList, blocks : &ArrayList(Option(IrBlock)), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  v := try(operand_word(p, body, operand));
+  ty := p.w.type_of_value(v);
+  first := usize(targets.first);
+  if(ty == I1, {
+    if(targets.count != u32(2), {
+      return(.Err(unprinted(Why.Form, `a branch on a bool has ${targets.count} targets`)));
+    });
+    p.w.emit_cond_br(v, try(_target(body, blocks, first)), try(_target(body, blocks, first + usize(1))));
+    return(.Ok(()));
+  });
+  if(match(ty, .Int(_) => false, _ => true), {
+    return(.Err(unprinted(Why.Form, String.from("a branch on a value that is no index"))));
+  });
+  mut(cases) := ArrayList(SwitchCase).new();
+  for(usize(0) .. usize(targets.count), i => {
+    value := p.w.const_int(ty, i64(i));
+    cases.push(SwitchCase(value : value, target : try(_target(body, blocks, first + i))));
+  });
+  none := p.w.new_block();
+  p.w.emit_switch(v, none, &cases);
+  p.w.start_block(none);
+  p.w.emit_trap();
+  .Ok(())
+});
+_statement :: (fn(p : &mut Printer, body : &Body, s : StmtId, blocks : &ArrayList(Option(IrBlock)), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+  match(
+    &body.stmts(usize(s)),
+    .Assign(dest, rv) => {
+      v := try(rvalue(p, body, rv));
+      match(
+        dest,
+        .Some(place) => {
+          spot := try(spot_of(p, body, place.*));
+          kept := try(kept_of(p, &spot.ty));
+          store(p, v, &kept, spot.at)
+        },
+        .None => .Ok(())
+      )
+    },
+    // An access no statement uses the value of.
+    .Read(_) => .Ok(()),
+    .StorageDead(_) => .Ok(()),
+    .Drop(_, _, _) => .Err(unprinted(Why.Drop, String.from("a drop"))),
+    .Check(_, operand, fail) => check(p, body, operand.*, fail, &body.provenance.index(usize(s)).token),
+    .Suspend(_, _, _, _) => .Err(unprinted(Why.Suspend, String.from("a suspension"))),
+    .Asm(_, _, _, _) => .Err(unprinted(Why.Asm, String.from("an asm statement"))),
+    .Branch(operand, targets) => _branch(p, body, operand.*, targets.*, blocks),
+    .Jump(target) => match(
+      blocks.get(usize(target.*)).copied(),
+      .Some(.Some(b)) => {
+        p.w.emit_br(b);
+        .Ok(())
+      },
+      _ => .Err(unprinted(Why.Form, String.from("a jump to no statement")))
+    ),
+    .Return => {
+      result := body.signature.result;
+      kept := try(kept_of(p, &body.locals.index(usize(result)).ty));
+      slot := try(slot_of(p, body, result));
+      match(
+        load(p, &kept, slot),
+        .Word(v) => p.w.emit_ret(v),
+        _ => p.w.emit_ret_void()
+      );
+      .Ok(())
+    },
+    // It follows a call that does not return.
+    .Diverge => {
+      p.w.emit_trap();
+      .Ok(())
+    }
+  )
+);
+/// Write the body of `f`.
+_write :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  for(body.signature.params.indices(), i => {
+    l := body.signature.params(i);
+    kept := try(kept_of(p, &body.locals.index(usize(l)).ty));
+    slot := try(slot_of(p, body, l));
+    v := p.w.param(u32(i));
+    try(store(p, Held.Word(v : v), &kept, slot));
+  });
+  blocks := _blocks(p, body, g);
+  for(body.stmts.indices(), s => {
+    if(g.reachable.get(s), {
+      match(
+        blocks(s),
+        .Some(b) => {
+          if(p.w.is_open(), {
+            p.w.emit_br(b);
+          });
+          p.w.start_block(b);
+        },
+        .None => ()
+      );
+      try(_statement(p, body, u32(s), &blocks));
+    });
+  });
+  .Ok(())
+});
+/// Print `body` as the function `symbol`, or say why this printer cannot. The
+/// symbol is then declared and has no body, as the caller of a C function
+/// wants it.
+print_body :: (fn(p : &mut Printer, body : &Body, symbol : &str, ensures(p.w.current == NO_FN)) -> Result(IrFn, Unprinted))({
+  match(
+    body.kind,
+    .Function => (),
+    .Init => (),
+    .Test => (),
+    .Closure => return(.Err(unprinted(Why.Closure, String.from("a closure's body")))),
+    .Async => return(.Err(unprinted(Why.Suspend, String.from("an async body")))),
+    .Generator => return(.Err(unprinted(Why.Suspend, String.from("a gen body")))),
+    .Coroutine => return(.Err(unprinted(Why.Suspend, String.from("a coro body"))))
+  );
+  g := build_graph(body);
+  if((body.stmts.len() == usize(0)) || (g.falls_off.len() > usize(0)), {
+    return(.Err(unprinted(Why.Form, String.from("the body falls off its end"))));
+  });
+  f := try(_declare(p, body, symbol));
+  p.start_body(body);
+  p.w.begin_fn(f);
+  match(
+    _write(p, body, &g),
+    .Ok(_) => {
+      p.w.end_fn();
+      .Ok(f)
+    },
+    .Err(why) => {
+      p.w.abandon_fn();
+      .Err(why)
+    }
+  )
+});
+export(print_body);
