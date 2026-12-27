@@ -1220,7 +1220,7 @@ _check_comptime_call_depth :: (fn(func_id : &String, running : &ArrayList(_MemoP
     return(.Ok(()));
   });
   match(
-    g_comptime_depth_exceeded.with({ func_id : &func_id.* }(d) => match(d, .Some(x) => if(x.func_id == func_id.*, .Some(x.error.clone()), Option(YoError).None), .None => .None)),
+    g_comptime_depth_exceeded.with({ func_id : &func_id.* }(d) => match(d, .Some(x) => if(x.func_id == func_id.*, Option(YoError).Some(x.error.clone()), Option(YoError).None), .None => Option(YoError).None)),
     .Some(known) => return(.Err(dyn(Box.new(known)))),
     .None => ()
   );
@@ -1228,13 +1228,13 @@ _check_comptime_call_depth :: (fn(func_id : &String, running : &ArrayList(_MemoP
   if(running.len() < limit, {
     return(.Ok(()));
   });
-  tok := ast_expr_token(match(callee, .Some(c) => c, .None => body));
+  tok := match(callee, .Some(c) => ast_expr_token(c), .None => ast_expr_token(body));
   base := with_code(&format_error_message(&tok, &`evaluating \`${match(callee, .Some(c) => ast_expr_to_string(c), .None => String.from("this function"))}\` at compile time is ${limit.to_string()} calls deep and has not reached its end`), E_SPECIALIZATION_DEPTH);
   (mut(ds) : ArrayList(Diagnostic)) = base.diagnostics.clone();
   first := running(usize(0));
-  first_callee := g_constructor_frames.with({ func_id : &func_id.* }(fs) => match(fs.iter().find(f => (f.func_id == func_id.*)), .Some(f) => f.callee.clone(), .None => Option(AstExpr).None));
+  first_callee := g_constructor_frames.with({ func_id : &func_id.* }(fs) => match(fs.iter().find({ func_id }(f) => (f.func_id == func_id.*)), .Some(f) => f.callee.clone(), .None => Option(AstExpr).None));
   first_args := g_comptime_fn_caches.with({ first }(xs) => xs(first.bucket).caches(first.entry).arg_values.clone());
-  ds.push(note_diagnostic_of_token(&ast_expr_token(match(&first_callee, .Some(c) => c, .None => body)), &`first: ${_comptime_call_text(&first_callee, &first_args)}`));
+  ds.push(note_diagnostic_of_token(&match(&first_callee, .Some(c) => ast_expr_token(c), .None => ast_expr_token(body)), &`first: ${_comptime_call_text(&first_callee, &first_args)}`));
   // The calls since the last one of this function: a mutual recursion's others.
   between := g_constructor_frames.with({ func_id : &func_id.* }(fs) => {
     mut(names) := ArrayList(String).new();
