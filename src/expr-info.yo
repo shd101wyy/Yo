@@ -50,7 +50,7 @@
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
 { Token, tokens_of_one_source } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
-{ codegen_tables_enabled, debug_knob } :: import("./utils.yo");
+{ codegen_tables_enabled, debug_knob, canonical_module_file, is_std_module_key, std_module_key } :: import("./utils.yo");
 { Diagnostic } :: import("./diagnostics.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -2340,6 +2340,14 @@ _mg_canon :: (fn(module_path : &String) -> String)({
   // `/C:/a/b` while the CLI spelling `./x` prepends a backslashed cwd
   // (`C:\a\b/x`) — the module-global registry (the capture exclusion and
   // the C-name mangling both key on this) then missed on windows only.
+  if(is_std_module_key(module_path), {
+    return(module_path.clone());
+  });
+  // A module of std has one name, which is no path: an entry file of std, as
+  // typed, is named by it too.
+  if(!module_path.starts_with("file://"), {
+    match(std_module_key(&canonical_module_file(module_path)), .Some(key) => return(key), .None => ());
+  });
   (p : String) = module_path.replace(String.from("\\"), "/").replace(String.from("file://"), "");
   if(!p.starts_with(String.from("/")), {
     // A drive-letter absolute (C:/...) skips the cwd-prepend and joins the
