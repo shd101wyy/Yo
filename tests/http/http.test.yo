@@ -277,6 +277,26 @@ _redirect_to :: (fn(location : &String) -> String)(
 _ok_body :: (fn(body : &String) -> String)(
   `HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`
 );
+// The request's `Host` is the URL's authority (RFC 9110 §7.2): the port when
+// the URL writes one, and the caller's own `Host` in place of it, never both.
+test("fetch sends the URL's port in Host, and one Host", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
+  mut(responses) := ArrayList(String).new();
+  responses.push(_ok_body(`a`));
+  responses.push(_ok_body(`b`));
+  seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
+  _first := io.await(fetch_with(`http://user@127.0.0.1:${port}/x`.as_str(), FetchOptions.new(), io)).expect("the first fetch");
+  opts := FetchOptions.new().with_header("host", "example.test");
+  _second := io.await(fetch_with(`http://127.0.0.1:${port}/y`.as_str(), &opts, io)).expect("the second fetch");
+  first := seen.*.with(xs => (xs(usize(0))).clone());
+  assert(first.contains(`Host: 127.0.0.1:${port}\r\n`), `Host must carry the port: ${first}`);
+  second := seen.*.with(xs => (xs(usize(1))).clone());
+  assert(second.contains(`host: example.test\r\n`) || second.contains(`Host: example.test\r\n`), `the caller's Host: ${second}`);
+  assert(!second.contains(`127.0.0.1:${port}\r\n`), `no second Host line: ${second}`);
+  server.await();
+});
 test("fetch follows redirects, resolving relative and absolute-path Locations", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("unexpected error");
   port := listener.local_addr().port;

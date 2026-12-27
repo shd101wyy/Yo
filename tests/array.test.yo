@@ -2,6 +2,7 @@
 { String } :: import("std/string");
 { HashMap } :: import("std/collections/hash-map");
 { ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 test("Test Array declaration with inferred length", {
   {
     arr1 := Array(i32, _)(1, 2, 3);
@@ -191,6 +192,101 @@ test("Array - mutate via index writes", {
   assert(arr(0) == i32(10), "first element should be 10");
   assert(arr(1) == i32(20), "second element should be 20");
   assert(arr(2) == i32(30), "third element should be 30");
+});
+// The borrowed walks, `for(&arr, …)` and `for(&mut arr, …)`, and the value
+// form over move-only elements, which move out of the array one by one.
+_ArrayTok :: struct(id : i32, drops : Rc(RefCell(ArrayList(i32))));
+impl(
+  _ArrayTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.drops.*.with_mut({ id : self.id }(xs) => xs.push(id));
+    })
+  )
+);
+_toks :: (fn(drops : &Rc(RefCell(ArrayList(i32)))) -> Array(_ArrayTok, usize(3)))(
+  Array(_ArrayTok, usize(3))(
+    _ArrayTok(id : i32(1), drops : Rc.clone(drops)),
+    _ArrayTok(id : i32(2), drops : Rc.clone(drops)),
+    _ArrayTok(id : i32(4), drops : Rc.clone(drops))
+  )
+);
+// The ids dropped so far, as `1,2,4`, in drop order.
+_dropped :: (fn(drops : &Rc(RefCell(ArrayList(i32)))) -> String)(
+  drops.*.*.with(xs => {
+    mut(text) := String.new();
+    mut(i) := usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      text = `${text}${xs(i)};`;
+    });
+    text
+  })
+);
+test("Array iter - borrowed walks read and write in place", {
+  mut(arr) := [i32(1), i32(2), i32(3)];
+  mut(sum) := i32(0);
+  for(&arr, x => {
+    sum = (sum + x.*);
+  });
+  assert(sum == i32(6), "for over &Array");
+  for(&mut arr, x => {
+    x.* = (x.* * i32(2));
+  });
+  assert((arr(usize(0)) == i32(2)) && (arr(usize(2)) == i32(6)), "for over &mut Array");
+  empty := Array(i32, 0)();
+  for(&empty, _x => {
+    assert(false, "an empty array yields nothing");
+  });
+});
+test("Array iter - borrowed walk over move-only elements drops nothing", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(toks) := _toks(&drops);
+    mut(sum) := i32(0);
+    for(&toks, k => {
+      sum = (sum + k.id);
+    });
+    for(&mut toks, k => {
+      k.id = (k.id * i32(10));
+    });
+    assert(sum == i32(7), "read each");
+    assert(toks(usize(2)).id == i32(40), "wrote each");
+    assert(_dropped(&drops) == "", "a borrowed walk drops no element");
+  };
+  assert(_dropped(&drops) == "10;20;40;", `dropped with the array: ${_dropped(&drops)}`);
+});
+test("Array iter - value form moves move-only elements out, each dropped once", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(sum) := i32(0);
+    for(_toks(&drops), k => {
+      sum = (sum + k.id);
+    });
+    assert(sum == i32(7), "every element is yielded");
+  };
+  assert(_dropped(&drops) == "1;2;4;", `walked: ${_dropped(&drops)}`);
+});
+test("Array iter - an abandoned walk drops the elements it did not yield", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(it) := _toks(&drops).into_iter();
+    front := it.next();
+    back := it.next_back();
+    assert(front.is_some() && back.is_some(), "both ends yield");
+    assert(_dropped(&drops) == "", "the yielded values are still alive");
+  };
+  text := _dropped(&drops);
+  assert((text.len() == "1;2;4;".len()) && text.contains("1;") && text.contains("2;") && text.contains("4;"), `each once: ${text}`);
+});
+_array_of :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+test("Array iter - value form over an array of references", {
+  base := i32(7);
+  r := &base;
+  mut(sum) := i32(0);
+  for(_array_of(r), x => {
+    sum = (sum + x.*);
+  });
+  assert(sum == i32(7), "each element is the reference");
 });
 // ===== Range-copy Iterator Tests =====
 test("Range copy iter - reads elements by value", {

@@ -129,3 +129,9 @@ and are unaffected.
 
 No — the emitted header becomes the RFC-conformant one. Anything recording
 raw request bytes as a golden must be re-recorded.
+
+## Fixed, 2026-12-28
+
+`std/http/client` sends the URL's authority without its userinfo: `host:port` when the URL
+writes a port, the bare host otherwise. Tests: `tests/http/http.test.yo`, "fetch sends the
+URL's port in Host, and one Host", and two assertions in `tests/http/proxy.test.yo`.

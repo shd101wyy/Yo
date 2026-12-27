@@ -787,3 +787,18 @@ test("HashSet(String) set operations clone the elements they copy", {
   assert((s.len() == usize(2)) && s.contains("apple") && s.contains("pear"), "symmetric_difference");
   assert((a.len() == usize(2)) && (b.len() == usize(2)), "the operands are kept");
 });
+// A walk by value moves each element out of the set's table.
+test("HashSet of a move-only type is walked by value, whole or abandoned", {
+  { String } :: import("std/string");
+  mut(s) := HashSet(String).new();
+  _ := s.insert(`a`);
+  _ := s.insert(`bb`);
+  _ := s.insert(`ccc`);
+  mut(total) := usize(0);
+  for(s.clone(), x => {
+    total = (total + x.len());
+  });
+  assert(total == usize(6), "every element is yielded");
+  mut(it) := s.into_iter();
+  assert(it.next().is_some(), "one taken, the rest dropped with the iterator");
+});

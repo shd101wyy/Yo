@@ -12,7 +12,7 @@ form feed stringified to bytes no conforming parser accepts. Measured with a
 tree-built binary: `json.stringify(JsonValue.Str(<0x01 0x08 0x0C>))` was the
 5 bytes `"<0x01><0x08><0x0C>"`. std's own `parse_string` accepted it only
 because of its separately documented leniency
-(`issues/stddoc-io-json-parse-string-accepts-raw-control-bytes.md`), which
+(`issues/fixed/stddoc-io-json-parse-string-accepts-raw-control-bytes.md`), which
 hid the defect from every round-trip test.
 
 ## Fix

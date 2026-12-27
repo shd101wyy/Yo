@@ -23,12 +23,10 @@
 //!
 //! ## Stability
 //!
-//! unstable, and it is the least finished module in `std/net`. Two things
-//! have to be decided before the two functions here can be frozen: the
+//! unstable, and it is the least finished module in `std/net`. One thing has
+//! to be decided before the two functions here can be frozen: the
 //! blocking-on-the-loop behaviour above (a fix changes no signature, but it
-//! is the reason this surface should not attract callers yet); and the
-//! result list, which today repeats each address once per socket type
-//! (`issues/stddoc-io-dns-lookup-host-returns-duplicate-addresses.md`). The
+//! is the reason this surface should not attract callers yet). The
 //! error carries its reason (`NetError.DNSFailed(host, reason)`, `DnsError`).
 //! Reverse lookup is absent even though `getnameinfo` is plumbed one layer
 //! down in `std/sys/dns`.
@@ -40,7 +38,7 @@ import("../fmt");
 { NetError, DnsError } :: import("./errors");
 { IpAddr, SocketAddr } :: import("./addr");
 IO_dns :: import("../sys/dns");
-{ AF_INET, AF_INET6 } :: import("../sys/socket");
+{ AF_INET, AF_INET6, SOCK_STREAM } :: import("../sys/socket");
 // ============================================================================
 // DNS lookup
 // ============================================================================
@@ -53,12 +51,8 @@ IO_dns :: import("../sys/dns");
 /// `reason` tells a retryable `DnsError.TryAgain` from a permanent
 /// `DnsError.NotFound`.
 ///
-/// The list can REPEAT an address: `getaddrinfo` is called without hints, so
-/// each resolved address comes back once per supported socket type — two
-/// entries per address on macOS, three where `SOCK_RAW` is included. A caller
-/// that walks the list to connect will therefore try the same address twice
-/// before moving on. Both families are included, IPv6 first as the resolver
-/// orders them.
+/// Each address is listed once: the resolver is asked for stream sockets only.
+/// Both families are included, in the order the resolver gives them.
 /// The `DnsError` a `DNS_ERR_*` code (`std/sys/dns`) names.
 _dns_error_of :: (fn(code : i32) -> DnsError)(
   cond(
@@ -75,7 +69,18 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
     host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))));
     host_cstr := host_cstr_bytes.ptr().unwrap();
     result_ptr := IO_dns.alloc_result();
-    ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e)));
+    // Without hints every address comes back once per socket type. Ask for
+    // streams, as Rust's `ToSocketAddrs` does. `ai_socktype` is the third
+    // `int` of `struct addrinfo` on every platform; WebAssembly has no
+    // resolver and reports the struct as empty.
+    (mut(hints) : ?*u8) = .None;
+    if(IO_dns.addrinfo_size() > usize(0), {
+      h := IO_dns.alloc_hints();
+      unsafe((*i32)(h.add(usize(8))).* = SOCK_STREAM);
+      hints = .Some(h);
+    });
+    ret := e.await(unsafe(IO_dns.getaddrinfo(host_cstr, .None, hints, result_ptr, e)));
+    match(hints, .Some(h) => unsafe(IO_dns.free_hints(h)), .None => ());
     cond(
       (ret != i32(0)) => {
         unsafe(IO_dns.free_result(result_ptr));
@@ -136,9 +141,7 @@ lookup_host :: (fn(host : &str, io : Io) -> Impl(Future(Result(ArrayList(IpAddr)
 });
 /// Resolve a hostname and pair every result with `port` — the
 /// `SocketAddr`-shaped form of `lookup_host`, and what a caller about to
-/// connect actually wants. Inherits everything above, INCLUDING the repeated
-/// addresses: `port` is attached to each entry as it comes, so a duplicated
-/// IP yields two identical `SocketAddr`s.
+/// connect actually wants. Inherits everything above.
 resolve :: (fn(host : &str, port : u16, io : Io) -> Impl(Future(Result(ArrayList(SocketAddr), NetError))))({
   host_owned := host.to_owned();
   io.async(e => {

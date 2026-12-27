@@ -8,13 +8,25 @@
 //! ```yo
 //! { ArgParser } :: import("std/cli/arg-parser");
 //! { args } :: import("std/env");
+//! { println, eprintln } :: import("std/fmt");
+//! { exit } :: import("std/process");
 //!
-//! mut(parser) := ArgParser.new(`myapp`, `A sample CLI tool`);
-//! parser.add_flag(`--verbose`, `-v`, `Enable verbose output`);
-//! parser.add_option(`--output`, `-o`, `Output file`, `out.txt`);
-//! parsed := parser.parse(args()).unwrap();
-//! verbose := parsed.get_flag(`--verbose`);
-//! output := parsed.get_option(`--output`);
+//! mut(parser) := ArgParser.new("myapp", "A sample CLI tool");
+//! parser.add_flag("--verbose", "-v", "Enable verbose output");
+//! parser.add_option("--output", "-o", "Output file", "out.txt");
+//! match(
+//!   parser.parse(&args()),
+//!   .Ok(parsed) => {
+//!     verbose := parsed.get_flag("--verbose");
+//!     output := parsed.get_option("--output");
+//!   },
+//!   // `--help` is not a mistake: print the screen and succeed.
+//!   .Err(.HelpRequested(help)) => println(&help),
+//!   .Err(e) => {
+//!     eprintln(&e);
+//!     exit(usize(1));
+//!   }
+//! );
 //! ```
 //!
 //! ## The command line
@@ -31,18 +43,50 @@
 //!
 //! ## Stability
 //!
-//! unstable — `parse` returns `Result(ParsedArgs, String)`, and a
-//! stringly-typed error is a D1 violation (`plans/archive/STD_API_STABILIZATION.md`
-//! §1 counts five of them; this one is not on that list, so it has not been
-//! scheduled). Freezing the module would freeze the error channel, and with
-//! it the thing that makes the channel wrong: `--help` is delivered as an
-//! `.Err` whose payload is the help screen, so "the user asked for help" and
-//! "the user made a mistake" are the same value and the same exit path. A
-//! typed `ArgError` with a `HelpRequested` arm is what a caller needs, and it
-//! cannot be added without changing `parse`'s signature. Freezing follows
-//! the typed error, not a release count.
+//! unstable — `parse`'s error is typed (`ArgError`); short-flag clusters and
+//! attached short values are still missing.
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
+{ Error } :: import("../error");
+{ Display } :: import("../fmt");
+/// Why `parse` returned no `ParsedArgs`, as clap's error kinds name it. Its
+/// `Display` text is what to show the user.
+ArgError :: enum(
+  /// `--help` or `-h`. `help` is the help screen of the parser that read it,
+  /// the subcommand's when it followed one. Not a mistake: print it to stdout
+  /// and succeed.
+  HelpRequested(help : String),
+  /// A token starting with `-` that names nothing registered.
+  UnknownArgument(token : String),
+  /// A registered option with nothing after it.
+  MissingValue(name : String),
+  /// A flag written as `--flag=value`.
+  FlagTakesNoValue(name : String),
+  /// A required positional left empty.
+  MissingArgument(name : String)
+);
+derive(ArgError, Clone);
+impl(
+  ArgError,
+  Display(
+    fmt : (
+      (self, f) -> f.write(
+        &match(
+          self,
+          .HelpRequested(help) => help.clone(),
+          .UnknownArgument(token) => `Unknown argument: ${token}`,
+          .MissingValue(name) => `Missing value for option: ${name}`,
+          .FlagTakesNoValue(name) => `Flag takes no value: ${name}`,
+          .MissingArgument(name) => `Missing required argument: ${name}`
+        )
+      )
+    )
+  )
+);
+impl(
+  ArgError,
+  Error()
+);
 /// Kind of command-line argument.
 ArgKind :: enum(
   /// Boolean flag (e.g. `--verbose`).
@@ -320,7 +364,7 @@ impl(
   ///
   /// The next token is taken as it is, so `--output --verbose` takes
   /// `--verbose` as the value. If there is no next token, `parse` fails
-  /// with `Missing value for option: <long_name>`.
+  /// with `ArgError.MissingValue(long_name)`.
   ///
   /// `default_value` is written into the result for any run that did not
   /// pass the option, the empty string too, so `get_option` answers
@@ -345,7 +389,7 @@ impl(
   /// filled in registration order from the non-flag tokens.
   ///
   /// The argument is required: `parse` fails with
-  /// `Missing required argument: <name>` when the slot stays empty. Pass
+  /// `ArgError.MissingArgument(name)` when the slot stays empty. Pass
   /// `required : false` for one that may be left out, and register those
   /// after the required ones, since slots fill in order. A chosen
   /// subcommand lifts the requirement.
@@ -562,28 +606,20 @@ impl(
   /// scanning starts at index 1, so passing a pre-stripped list silently
   /// loses the first real argument.
   ///
-  /// ## `--help` comes back as an `.Err`
+  /// ## `--help`
   ///
-  /// `--help` or `-h` anywhere on the line stops the scan and returns
-  /// `.Err(help_text())`. The help screen IS the error payload, so a
-  /// caller that prints the `.Err` and exits non-zero prints the right
-  /// text with the wrong exit status, and cannot tell a help request
-  /// from a usage mistake. Compare the `.Err` against `help_text()` if
-  /// that distinction matters. This is deliberate today only in the
-  /// sense that nothing better was written — see the module's Stability
-  /// note.
+  /// `--help` or `-h` stops the scan and returns
+  /// `.Err(.HelpRequested(help))`, as clap's `ErrorKind::DisplayHelp` does:
+  /// there is nothing to run, and the caller decides where `help` goes.
   ///
   /// ## What else fails
   ///
   /// - a token starting with `-` that matches no registered name →
-  ///   `Unknown argument: <token>`. A bare `-` and every token after `--`
+  ///   `.UnknownArgument(token)`. A bare `-` and every token after `--`
   ///   are positionals.
-  /// - a registered option with nothing after it →
-  ///   `Missing value for option: <long_name>`.
-  /// - a flag written as `--flag=value` →
-  ///   `Flag takes no value: <long_name>`.
-  /// - a required positional left empty →
-  ///   `Missing required argument: <name>`.
+  /// - a registered option with nothing after it → `.MissingValue(long_name)`.
+  /// - a flag written as `--flag=value` → `.FlagTakesNoValue(long_name)`.
+  /// - a required positional left empty → `.MissingArgument(name)`.
   ///
   /// ## Subcommands consume the remainder
   ///
@@ -593,23 +629,23 @@ impl(
   /// parent scan. No token after `--` is a subcommand name. Flags written
   /// after the subcommand name therefore
   /// belong to the SUBCOMMAND, not the parent, and an `.Err` from the
-  /// sub-parser is returned unchanged — including its help text. The
+  /// sub-parser is returned unchanged, its `.HelpRequested` included. The
   /// match is tried on every non-flag token until one hits, not only the
   /// first, so a positional value that happens to equal a subcommand
   /// name is taken as the subcommand.
   ///
   /// Option defaults are applied last, after the scan succeeds, and the
   /// parent's defaults are applied even when a subcommand ran.
-  parse : (fn(self : &Self, args : &ArrayList(String)) -> Result(ParsedArgs, String))({
+  parse : (fn(self : &Self, args : &ArrayList(String)) -> Result(ParsedArgs, ArgError))({
     mut(parsed) := ParsedArgs.new();
     arg_defs_len := self._args.len();
     mut(idx) := usize(1);
     args_len := args.len();
     mut(positional_idx) := usize(0);
-    (mut(err_msg) : Option(String)) = .None;
+    (mut(failure) : Option(ArgError)) = .None;
     // Set by `--`: every later token is a positional.
     mut(positional_only) := false;
-    while((idx < args_len) && err_msg.is_none(), {
+    while((idx < args_len) && failure.is_none(), {
       match(
         args.get(idx).cloned(),
         .Some(current_arg) => {
@@ -623,7 +659,7 @@ impl(
               positional_only = true;
             },
             ((current_arg == `--help`) || (current_arg == `-h`)) => {
-              err_msg = .Some(self.help_text());
+              failure = .Some(.HelpRequested(self.help_text()));
             },
             current_arg.starts_with(`-`) => {
               mut(found) := self._find_arg_index(current_arg.as_str());
@@ -653,7 +689,7 @@ impl(
                         .Flag => {
                           cond(
                             inline_value.is_some() => {
-                              err_msg = .Some(`Flag takes no value: ${def._long_name}`);
+                              failure = .Some(.FlagTakesNoValue(def._long_name.clone()));
                             },
                             true => parsed._set_flags.push(def._long_name.clone())
                           );
@@ -674,7 +710,7 @@ impl(
                                   parsed._option_values.push(val);
                                 },
                                 .None => {
-                                  err_msg = .Some(`Missing value for option: ${def._long_name}`);
+                                  failure = .Some(.MissingValue(def._long_name.clone()));
                                 }
                               );
                             }
@@ -682,7 +718,7 @@ impl(
                         },
                         // A positional's name is a label, not a token.
                         .Positional => {
-                          err_msg = .Some(`Unknown argument: ${current_arg}`);
+                          failure = .Some(.UnknownArgument(current_arg.clone()));
                         }
                       );
                     },
@@ -690,7 +726,7 @@ impl(
                   );
                 },
                 .None => {
-                  err_msg = .Some(`Unknown argument: ${current_arg}`);
+                  failure = .Some(.UnknownArgument(current_arg.clone()));
                 }
               );
             },
@@ -734,7 +770,7 @@ impl(
                             is_subcmd = true;
                           },
                           .Err(sub_err) => {
-                            err_msg = .Some(sub_err);
+                            failure = .Some(sub_err);
                             is_subcmd = true;
                           }
                         );
@@ -761,9 +797,9 @@ impl(
     });
     // Check for errors
     match(
-      err_msg,
-      .Some(msg) => {
-        return(.Err(msg));
+      failure,
+      .Some(err) => {
+        return(.Err(err));
       },
       .None => ()
     );
@@ -806,7 +842,7 @@ impl(
                 .Positional => {
                   cond(
                     ((slot >= positional_idx) && def._required) => {
-                      return(.Err(`Missing required argument: ${def._long_name}`));
+                      return(.Err(.MissingArgument(def._long_name.clone())));
                     },
                     true => ()
                   );
@@ -828,6 +864,7 @@ impl(
 // `ArgKind`/`ArgDef` are internal: they appear only inside `ArgParser`'s
 // private `_args` field, never in a public signature.
 export(
+  ArgError,
   ParsedArgs,
   ArgParser
 );

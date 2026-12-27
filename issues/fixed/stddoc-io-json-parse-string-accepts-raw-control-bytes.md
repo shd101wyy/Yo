@@ -2,7 +2,7 @@
 
 **Severity:** S2 — the JSON parser accepts raw control bytes and unvalidated UTF-8 — malformed JSON rivals reject parses `.Ok`
 
-**Status:** open. Found while writing `///` docs for `std/encoding/json.yo`
+**Status:** fixed. Found while writing `///` docs for `std/encoding/json.yo`
 (the 2026-09-11 std doc sweep). Documentation-only PR — filed, not fixed.
 Documented at `_Parser.parse_string` and in the module's `## Stability`
 section rather than changed, because tightening it is breaking.
@@ -93,3 +93,10 @@ parser text from a source that emits raw newlines inside strings — a
 hand-written config, a log line — would break. `std/encoding/json.yo`'s
 `## Stability` section names it as one of the module's two open questions so
 the marker stays honest until it is decided.
+
+## Fixed, 2026-12-28
+
+As `serde_json`: `parse_string` answers `.Err(.UnexpectedChar(c, pos))` for a byte below
+0x20, and validates the string's bytes as UTF-8 (`.Err(.InvalidUnicode)`). Tests:
+`tests/encoding/json.test.yo`, "json.parse rejects a raw control byte in a string" and
+"json.parse rejects a string that is not UTF-8".
