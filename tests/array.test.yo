@@ -1,6 +1,7 @@
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { HashMap } :: import("std/collections/hash-map");
+{ ArrayList } :: import("std/collections/array-list");
 test("Test Array declaration with inferred length", {
   {
     arr1 := Array(i32, _)(1, 2, 3);
@@ -614,4 +615,32 @@ test("an array of str, of a payload-free enum and of Dyn references declares its
   (d : &Dyn(ArrayLeafArea)) = dyn(&q);
   ds := [d, d];
   assert(ds(usize(1)).area() == i32(9), "an array of Dyn references");
+});
+// `[x]` is the slice type, so a one-element array value is written `[x,]`, at
+// any depth; the refusal of `[[1, 2]]` says so, whatever type is expected
+// (issues/fixed/2026-12-27-an-array-literal-with-one-array-element-is-read-as-a-slice-type.md).
+test("an array literal with one array element", {
+  (a : Array(Array(i32, usize(3)), usize(1))) = [[i32(1), i32(2), i32(3)],];
+  b := [[i32(1), i32(2), i32(3)],];
+  r := [i32(4), i32(5), i32(6)];
+  c := [r,];
+  assert((a(usize(0))(usize(1)) == i32(2)) && (b(usize(0))(usize(2)) == i32(3)), "written in place");
+  assert(c(usize(0))(usize(0)) == i32(4), "a bound array");
+  comptime_expect_error({
+    (d : Array(Array(i32, usize(3)), usize(1))) = [[i32(1), i32(2), i32(3)]];
+  }, "Expected a type for the slice's element");
+});
+// The wrapper of an array of an owned type waits for the element's definition,
+// and a list's pointer to it does not
+// (issues/fixed/2026-12-27-a-list-of-arrays-of-an-owned-type-uses-the-arrays-c-type-before-it-is-defined.md).
+_Held :: struct(f : Array(String, usize(2)));
+test("a list of arrays of an owned type", {
+  mut(xs) := ArrayList(Array(String, usize(2))).new();
+  xs.push([String.from("a"), String.from("b")]);
+  mut(nested) := ArrayList(Array(Array(String, usize(2)), usize(2))).new();
+  nested.push([[String.from("c"), String.from("d")], [String.from("e"), String.from("f")]]);
+  h := _Held(f : [String.from("g"), String.from("h")]);
+  assert(xs(usize(0))(usize(1)) == "b", "one level");
+  assert(nested(usize(0))(usize(1))(usize(0)) == "e", "two levels");
+  assert(h.f(usize(1)) == "h", "a field");
 });

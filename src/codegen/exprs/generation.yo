@@ -109,7 +109,7 @@
 { type_is_sized } :: import("../../types/utils.yo");
 { get_type_trait_methods_for_type, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { FunctionGenerationContext, enter_initializer, leave_initializer } :: import("../functions/context.yo");
-{ set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee } :: import("./dispatch.yo");
+{ set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code, shared_reference_deref_pointee, unsized_lend_pair_code } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom, atom_reads_through_its_reference } :: import("./atom.yo");
 { generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
@@ -520,7 +520,16 @@ _generate_inline_call :: (fn(expr : &AstExpr, indent : &String, context : &mut F
     match(
       arg_exprs.get(i).cloned(),
       .Some(arg) => {
-        final_code := _call_generate_expr(&arg, indent.clone(), context);
+        raw_code := _call_generate_expr(&arg, indent.clone(), context);
+        // A builtin's `&str` parameter takes the fat pair itself. An unsized
+        // place reads as `(*pair)` (a reference field, `it.name`), so the
+        // lend folds it back, as a call's argument does
+        // (issues/fixed/2026-12-25-str-len-and-str-ptr-of-a-field-do-not-compile-as-c.md).
+        final_code := match(
+          context.base.get_expr_info(&arg),
+          .Some(arg_ei) => if(type_is_sized(&arg_ei.ty()), raw_code, unsized_lend_pair_code(&raw_code)),
+          .None => raw_code
+        );
         // Sequenced against the later operands (`sequence_operand`,
         // other-fn-call.yo): `(h.tag + eat(h))` read `h->tag` after `eat(h)`
         // released `h`.

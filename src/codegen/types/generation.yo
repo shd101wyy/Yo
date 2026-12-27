@@ -98,12 +98,13 @@ _array_wrapper_names_sorted :: (fn(context : &CodeGenContext) -> ArrayList(Strin
 _emit_zst_dummy :: (fn(context : &mut CodeGenContext) -> unit)(
   context.emitter.emit_declaration_line("  uint8_t _zst_dummy; // member-less aggregate: 1 byte on every target (an empty struct is 4 on MSVC, 0 on GNU)")
 );
-/// Emit one array-wrapper typedef.
+/// Emit the definition of one array wrapper. Its name is declared already
+/// (`_forward_declare_array_wrappers`).
 _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> unit)({
   match(
     context.array_struct_types.get(name.clone()).cloned(),
     .Some(info) => {
-      context.emitter.emit_declaration_line("typedef struct { // Array wrapper struct");
+      context.emitter.emit_declaration_string_line(`struct ${name}_struct { // Array wrapper struct`);
       shape := array_shape(&info.element, usize(info.length));
       note_declared_type(name, &shape, .Some(Rc.new(TypeValueNode.Array(Rc.clone(&info.element), usize(info.length), String.new()))));
       match(
@@ -115,12 +116,21 @@ _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> uni
         ),
         _ => ()
       );
-      context.emitter.emit_declaration_string_line(`} ${name};`);
+      context.emitter.emit_declaration_line("};");
       context.emitter.emit_declaration_line("");
     },
     .None => ()
   );
 });
+/// Declare the name of every wrapper in `names`. A wrapper waits for its
+/// element's definition, but a pointer to it does not: the `_ptr` of an
+/// `ArrayList(Array(String, 2))` is written before `String`
+/// (issues/fixed/2026-12-27-a-list-of-arrays-of-an-owned-type-uses-the-arrays-c-type-before-it-is-defined.md).
+_forward_declare_array_wrappers :: (fn(context : &mut CodeGenContext, names : &ArrayList(String), ensures(context.types.len() == old(context.types.len()))) -> unit)(
+  for(names, name => {
+    context.emitter.emit_declaration_string_line(`typedef struct ${name}_struct ${name}; // Forward declaration`);
+  })
+);
 /// The type a C pointer type points to, by name: `T` of `T*`, `T const *` or
 /// `T**`; the whole text when it is no pointer.
 _pointer_spelling_name :: (fn(c_type : &String, ensures(r.len() <= c_type.len())) -> (r : String))({
@@ -272,7 +282,14 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
       match(
         &shape,
         // Newtype: zero-cost typedef over the single underlying type.
-        .Same(underlying) => {
+        // A newtype of `unit` has values, and C's `void` declares none: it is a
+        // struct with no byte, as an `Array(T, 0)` is, so `size_of` stays 0
+        // (issues/fixed/2026-12-26-a-value-of-a-newtype-over-unit-emits-a-void-c-variable.md).
+        .Same(underlying) => if(is_unit_type(underlying), {
+          context.emitter.emit_declaration_string_line(`typedef struct { uint8_t _zst[0]; } ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype of unit)`);
+          note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
+          context.emitter.emit_declaration_line("");
+        }, {
           uts := get_type_string(underlying, context);
           // `get_type_string` renders a type that has no C form as the LINE
           // COMMENT `// Unknown type: …` (utils/index.yo). Interpolated into
@@ -297,7 +314,7 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
           context.emitter.emit_declaration_string_line(`typedef ${uts} ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype - zero-cost abstraction)`);
           note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
           context.emitter.emit_declaration_line("");
-        },
+        }),
         .Record(names, members) => {
           // Before ANY line of this struct is emitted — see the helper's header.
           _prewarm_member_types(&shape, context);
@@ -2017,6 +2034,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   array_available := HashSet(String).new();
   array_deferred := _deferred_decl_cnames(context, &array_pending);
   array_newtypes := _deferred_newtype_cnames(context);
+  _forward_declare_array_wrappers(context, &array_pending);
   _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred, &array_newtypes);
   // Second pass: collect structs, complex enums, tuples for topological sorting.
   entries := ArrayList(_TypeWalkEntry).new();

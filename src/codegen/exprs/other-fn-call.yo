@@ -3426,12 +3426,18 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 },
                 .None => String.from("")
               );
-              mut(nt_out) := String.from("((");
-              nt_out.push_str(vs_cname.as_str());
-              nt_out.push_str(")(");
-              nt_out.push_str(inner.as_str());
-              nt_out.push_str("))");
-              nt_out
+              // A newtype of `unit` has no value to cast: its C type is a
+              // struct with no byte (`generate_struct_declaration`).
+              if(is_unit_type(&match(rt_fields.get(usize(0)).cloned(), .Some(f) => Rc.clone(f.ty), .None => t_unit())), {
+                `((${vs_cname}){})`
+              }, {
+                mut(nt_out) := String.from("((");
+                nt_out.push_str(vs_cname.as_str());
+                nt_out.push_str(")(");
+                nt_out.push_str(inner.as_str());
+                nt_out.push_str("))");
+                nt_out
+              })
             },
             true => {
               mut(cl_out) := String.from("(");

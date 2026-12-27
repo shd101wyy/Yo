@@ -1734,13 +1734,23 @@ extern_ref :: (
   if(!_names_extern(lx, node, &declared), {
     return(.None);
   });
-  symbol := match(&declared, Rc(.Func({ meta : m })) => m.*.*.extern_name.clone().unwrap_or(String.new()), _ => return(.None));
+  extern_row(lx, &declared, match(_member_of(node), .Some(member) => .Some(member.label.clone()), .None => .Some(head_of(node))))
+});
+/// The entry of the body's table for the extern function of type `declared`,
+/// which says which one it is: the compile-time value of a C function is no
+/// more than a value of its type. `label` is the name the program gives it,
+/// its symbol when `.None`. `.None` for a type that names no extern, and for a
+/// builtin that codegen spells inline, which has no address.
+extern_row :: (
+  fn(lx : &mut Lower, declared : &TypeValue, label : Option(String), ensures(match(&r, .Some(f) => (usize(f.*) < lx.b.body.fns.len()), .None => true))) -> (r : Option(FnRefId))
+)({
+  symbol := match(declared, Rc(.Func({ meta : m })) => match(&m.*.*.extern_name, .Some(n) => if(m.*.*.is_extern.is_some(), n.clone(), return(.None)), .None => return(.None)), _ => return(.None));
   if(is_builtin_yo_inline_function(&symbol), {
     return(.None);
   });
-  name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
-  f := lx.b.add_fn(name, symbol, &declared, &declared, &ArrayList(TypeArg).new(), Option(String).None);
-  linkage := _linkage_of(lx, &declared);
+  name := match(label, .Some(n) => n, .None => symbol.clone());
+  f := lx.b.add_fn(name, symbol, declared, declared, &ArrayList(TypeArg).new(), Option(String).None);
+  linkage := _linkage_of(lx, declared);
   lx.b.set_fn_linkage(f, linkage);
   .Some(f)
 });
@@ -2580,4 +2590,4 @@ lower_call :: (
     }
   )
 });
-export(function_ref, function_row, extern_ref, lower_call);
+export(function_ref, function_row, extern_ref, extern_row, lower_call);

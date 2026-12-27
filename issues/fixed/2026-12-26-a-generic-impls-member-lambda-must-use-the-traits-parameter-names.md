@@ -2,6 +2,8 @@
 
 **Severity:** S2: a valid program is refused with E0401.
 
+**Status:** fixed (v0.2.96)
+
 - Filed: 2026-12-26 by lane impl-resolution. Seen on a compiler of `develop` 7c281c71f9. Open.
 
 ## Reproducer
@@ -29,3 +31,14 @@ Not looked into. The body of the member appears to be evaluated with the paramet
 ## Workaround
 
 Use the trait's parameter names, or write the member with its own signature, `(fn(me : &Self, n : i32) -> i32)(n)`.
+
+## Fix (2026-12-27)
+
+A literal member is evaluated with the trait's signature as its expected type, so its function type carried the
+trait's parameter names. A concrete impl registers the literal's own names; a generic impl did not, and a generic
+impl's member is instantiated at the call site, where each argument was bound under the signature's label. Two
+changes: the generic path registers the literal's names, which C emission reads (`_c2_eval_inner_field`,
+`src/evaluator/values/impl.yo`), and the call binds each run-time argument of such a member under the name its body
+reads (`_member_body_param_names`, `src/evaluator/calls/helper.yo`). The registration alone did not fix it.
+
+Test: `tests/impl.test.yo`, "a generic impl's member names its own parameters".

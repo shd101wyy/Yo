@@ -571,12 +571,16 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           (is_newtype.* && (field_types.len() == usize(1)) && (field_values.len() == usize(1))) => {
             uty := match(field_types.get(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             uval := match(field_values.get_slot(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
-            out := String.from("((");
-            out.push_str(c_name.as_str());
-            out.push_str(")(");
-            out.push_str(_component_code(&uval, &uty, context).as_str());
-            out.push_str("))");
-            out
+            if(is_unit_type(&uty), {
+              `((${c_name}){})`
+            }, {
+              out := String.from("((");
+              out.push_str(c_name.as_str());
+              out.push_str(")(");
+              out.push_str(_component_code(&uval, &uty, context).as_str());
+              out.push_str("))");
+              out
+            })
           },
           is_reference_semantics.* => {
             out := String.from("__yo_new_");
