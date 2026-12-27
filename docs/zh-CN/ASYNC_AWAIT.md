@@ -696,7 +696,8 @@ while(c, {
 
 在 `io.async` 的 lambda 内部，`recur` 指的是**这个 lambda**，而不是返回它的那个函数。
 lambda 的签名是 `(io : Io) => …`，所以在那里写 `recur(n, io)` 会得到
-`E0603: Argument count mismatch: expected 1 arguments, got 2`。应当按名字调用外层的
+`E0603: Argument count mismatch: expected 1 arguments, got 2`；而 `recur(io)` 只有在
+lambda 的体从不 await 时才会再次运行它，在会 await 的体中是 E0936。应当按名字调用外层的
 `::` 函数：
 
 ```yo

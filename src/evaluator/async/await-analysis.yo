@@ -35,9 +35,9 @@
 { type_to_string } :: import("../../types/string.yo");
 { TokenKind, Token } :: import("../../token.yo");
 { format_error_message_with_help, with_code } :: import("../../error.yo");
-{ E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_CORO, BF_YIELD, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
-{ ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT, E_UNBOXED_AWAIT_CYCLE } :: import("../../diagnostics.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_CORO, BF_YIELD, BF_RECUR, BK_COND, BK_MATCH, ast_call_args_unmarked, ast_expr_to_string, is_function_literal } :: import("../../expr.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_method_callee_type, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
 {
@@ -735,6 +735,55 @@ register_await_points :: (fn(func_id : &String, body : &AstExpr, table : &ExprIn
   });
   points.has_awaits
 });
+/// The first `recur(...)` in `e` that calls the body `e` belongs to: outside
+/// every nested literal, and a call (`evaluate_recur` records its callee's
+/// type), not the `recur(T)` of a type's own definition.
+_own_recur_in :: (fn(e : &AstExpr, in_branch : bool, ensures(match(&r, .Some(c) => ast_expr_is_fn_call_of(c, BF_RECUR, Option(usize).None), .None => true))) -> (r : Option(AstExpr)))({
+  if(!in_branch && is_function_literal(e), {
+    return(.None);
+  });
+  if(ast_expr_is_fn_call_of(e, BF_RECUR, Option(usize).None) && lookup_method_callee_type(ast_expr_id(e)).is_some(), {
+    return(Option(AstExpr).Some(Rc.clone(e.*)));
+  });
+  match(
+    e,
+    Rc(.Atom(..)) => .None,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      // An arm (`c => body`) of a `cond` or a `match` is no closure literal.
+      arms := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+      (found : Option(AstExpr)) = recur(&callee.*, false);
+      (i : usize) = usize(0);
+      while((i < args.len()) && found.is_none(), i = (i + usize(1)), {
+        found = recur(&args(i), arms);
+      });
+      found
+    }
+  )
+});
+/// E0936 for a `recur` in the `io.async` body `body`, which suspends. The body
+/// is a state machine and no function: a call of it would be awaited in its own
+/// frame, which cannot contain itself. (A body that does not suspend is a
+/// function, and its `recur` is a plain call.)
+reject_recur_of_suspending_body :: (fn(body : &AstExpr) -> Result(unit, AnyError))(
+  match(
+    _own_recur_in(body, false),
+    .Some(call) => .Err(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(&call),
+              String.from("`recur` in an `io.async` body that awaits: the body would await itself in its own frame, and a frame cannot contain its own frame."),
+              Option(String).Some(String.from("call the function that returns this future by its name, and box the call: `io.await(BoxFuture.new(f(...)))`"))
+            ),
+            E_UNBOXED_AWAIT_CYCLE
+          )
+        )
+      )
+    ),
+    .None => .Ok(())
+  )
+);
 /// The await analysis recorded for `func_id`, if any.
 get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
   g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
@@ -1564,6 +1613,7 @@ export(
   AwaitPointExtra,
   register_closure_await_analysis,
   register_await_points,
+  reject_recur_of_suspending_body,
   get_closure_await_analysis,
   // The await graph (AFA-1)
   AwaitGraphSite,

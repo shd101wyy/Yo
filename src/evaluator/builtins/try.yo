@@ -57,7 +57,7 @@
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Token, TokenData, token_width } :: import("../../token.yo");
+{ Token, TokenData, token_after } :: import("../../token.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { format_error_message, with_code } :: import("../../error.yo");
 { E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_TRY_IN_GEN_BODY } :: import("../../diagnostics.yo");
@@ -200,25 +200,6 @@ _last_token_in :: (fn(e : &AstExpr, at : &Token) -> Token)({
   );
   best
 });
-/// A token at the end of `last` (its start plus its text's width), carrying
-/// the text `value`. It lies within the `try(...)` call `last` is the
-/// operand's last token of: at most at its closing parenthesis. Not written
-/// by a person (`written` stays false).
-_token_after :: (fn(last : &Token, value : &String) -> Token)({
-  width := token_width(last);
-  Rc.new(
-    TokenData(
-      kind : last.*.*.kind,
-      value : Rc.new(value.clone()),
-      row : last.*.*.row,
-      column : (last.*.*.column + width),
-      character : (last.*.*.character + width),
-      byte_offset : (last.*.*.byte_offset + u32(last.*.*.value.*.len())),
-      module_path : Rc.clone(last.*.*.module_path),
-      input : Rc.clone(last.*.*.input)
-    )
-  )
-});
 /// `template` with every node re-minted at `at`'s position (fresh ids, each
 /// token keeping its own text and kind) and the atom `hole` replaced by
 /// `operand`, which keeps its own nodes. Nodes that share an id in
@@ -345,7 +326,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       binds := if(in_compile_time_fn_body(ctx), String.from("::"), String.from(":="));
       template := try(generate_expr_from_code(&`{ ${subject} ${binds} ${hole}; ${BF_TRY_MATCH}(${subject}) }`));
       // Every synthesized node sits just past the operand's last token.
-      at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
+      at := token_after(&_last_token_in(&op, &tok), &String.from("try"));
       mut(ids) := HashMap(ExprId, ExprId).new();
       built := _place_template(&template, &at, &hole, &Option(AstExpr).Some(Rc.clone(op)), &mut ids);
       g_try_expansions.with_mut({ call_id, built : Rc.clone(built) }(m) => m.insert(call_id, built));

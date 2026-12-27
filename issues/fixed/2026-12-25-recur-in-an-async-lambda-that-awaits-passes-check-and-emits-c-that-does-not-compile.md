@@ -1,6 +1,8 @@
 # `recur(e)` in an `io.async` lambda that awaits passes the check and emits C that does not compile
 
-**Severity:** S2 — a valid program is accepted by `yo check` and the C compiler rejects what is emitted; nothing is miscompiled.
+**Severity:** S1: in a `coro` body the call is left out and the coroutine completes with its argument (found while fixing); S2 in the reported form, where the C does not compile.
+
+**Status:** fixed (v0.2.96).
 
 - Filed: 2026-12-25, found while checking what the builder of lowered bodies may say of a future's own `recur`.
 - Affects: the seed v0.2.93 (run). Status: open.
@@ -49,3 +51,14 @@ Not traced. The value of `recur(e)` in a suspending body is read from the state 
 ## Notes for the builder of lowered bodies
 
 `_call_own_closure` (`src/evaluator/yir-build/calls.yo`) counts `recur` in the body of a future or a generator as unlowered.
+
+## Fix
+
+A body that awaits is a state machine, so there is no function that `recur` could call: the emitter wrote the call's arguments without a
+callee, `(sm->__yo_param_0)`. In a `gen` or a `coro` body it was the same, and there the types could agree: a coroutine whose resume and
+result types are both `i32` compiled, and `return(recur(a))` completed it with `a`. That was wrong code.
+
+A suspending call of the body would await its own frame inside itself, which E0936 rejects for a call by name. So `recur` in an
+`io.async` body that awaits is E0936 (`reject_recur_of_suspending_body`), and in a `gen` or `coro` body E0943
+(`reject_recur_in_gen_body`). The help says to call the function that returns the future by its name, boxed. A body that never awaits is
+a plain function and keeps its `recur`. Test: `tests/cli-cases/check-a-recur-in-a-body-that-suspends-is-rejected`.

@@ -168,16 +168,20 @@ test("the common ordering — owner drops its waker handle first, worker wakes l
   while(round < i32(5), {
     p := Park.new(io);
     w := p.waker();
-    {
+    worker := {
       wc := w.clone();
       _owner := w;
-      _worker := Thread(unit).spawn({ wc }(tio : Io) => {
+      Thread(unit).spawn({ wc }(tio : Io) => {
         sleep_blocking(Duration.from_millis(i64(5)));
         wc.wake();
         ()
-      });
+      })
     };
     io.await(p.wait(io));
+    // The worker releases its handle after its wake, and only this loop can
+    // consume that release: a detached worker's comes after the process ended
+    // (issues/fixed/2026-12-27-a-worker-that-drops-its-waker-after-main-ends-leaks-the-park-future.md).
+    worker.join();
     round = (round + i32(1));
   });
   assert(round == i32(5), "every park woken after the owner's release resumed");

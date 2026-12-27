@@ -1,0 +1,54 @@
+//! A type the program defines under the name of a callee's type variable is
+//! another type: the result of a closure or an `io.async` body whose type is
+//! not known yet is not taken for it.
+//! issues/fixed/2026-12-26-a-module-type-named-t-is-taken-for-the-result-type-of-an-io-async-body.md
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+/// `io.async`'s own type variable is named `T`.
+T :: struct(n : i32);
+_three :: (fn(io : Io) -> Impl(Future(i32)))(io.async((_io : Io) => i32(3)));
+test("a module type named like the type variable of `io.async`", {
+  t := T(n : i32(10));
+  got := io.await(
+    io.async((io : Io) => {
+      if(t.n == i32(10), return(io.await(_three(io)) + i32(1)));
+      i32(2)
+    })
+  );
+  assert(got == i32(4), "the operator's result is an `i32`");
+  u := T(n : i32(10));
+  other := io.await(
+    io.async((io : Io) => {
+      io.await(yield_now(io));
+      if(u.n != i32(10), return(T(n : (u.n - i32(1)))));
+      T(n : (u.n + i32(1)))
+    })
+  );
+  assert(other.n == i32(11), "and `T` still names the module's type");
+});
+Box1 :: struct(k : i32);
+impl(Box1, apply : (fn(generic(R : Type), self : &Self, f : Impl(Fn(a : i32) -> R)) -> R)(f(self.k)));
+_apply :: (fn(generic(Q : Type), a : i32, f : Impl(Fn(a : i32) -> Q)) -> Q)(f(a));
+test("a local type named like the type variable of a method or a function", {
+  R :: struct(n : i32);
+  Q :: struct(n : i32);
+  b := Box1(k : i32(1));
+  got := b.apply(a => {
+    if(a == i32(1), return(a + i32(1)));
+    a
+  });
+  assert(got == i32(2), "a method's");
+  made := b.apply(a => {
+    if(a == i32(2), return(R(n : a)));
+    R(n : (a + i32(5)))
+  });
+  assert(made.n == i32(6), "whose result is the local type");
+  assert(
+    _apply(i32(3), a => {
+      if(a == i32(3), return(a * i32(2)));
+      a
+    }) == i32(6),
+    "a function's"
+  );
+  assert(_apply(i32(3), a => Q(n : a)).n == i32(3), "whose result is the local type");
+});
