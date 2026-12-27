@@ -8253,3 +8253,52 @@ test("a str or slice local keeps its value across an await", {
   n := io.await(view_lengths_after_await(&s, io));
   assert(n == usize(397), `3 * 100 + 'a' (97), got ${n.to_string()}`);
 });
+// A returned future that holds a `&` parameter inside another value (an
+// `Option`, a struct over an origin, what a function or a method made of one)
+// holds the caller's place. The parameter was passed by value, so the future
+// read the frame of a function that had returned
+// (issues/fixed/2026-12-27-a-returned-future-that-holds-a-reference-parameter-inside-a-value-reads-the-callees-dead-frame.md).
+_HeldText :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(text : &(String, p), extra : usize));
+_held_option_length :: (fn(generic(p : Origin), t : Option(&(String, p)), io : Io) -> Impl(Future(usize)))(
+  io.async({ t }(io : Io) => {
+    io.await(yield_now(io));
+    match(t, .Some(x) => x.len(), .None => usize(0))
+  })
+);
+_held_struct_length :: (fn(generic(p : Origin), v : _HeldText(p), io : Io) -> Impl(Future(usize)))(
+  io.async({ v }(io : Io) => {
+    io.await(yield_now(io));
+    v.text.len() + v.extra
+  })
+);
+_held_text_of :: (fn(t : &String) -> _HeldText(t))(_HeldText(t)(text : t, extra : usize(1)));
+_length_through_an_option :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_option_length(.Some(kept), io));
+_length_through_a_struct :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_struct_length(_HeldText(kept)(text : kept, extra : usize(1)), io));
+_length_through_a_calls_result :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_struct_length(_held_text_of(kept), io));
+_overwritten_stack :: (fn(k : i32) -> i32)({
+  a := Array(i32, usize(256)).fill(&k);
+  a(usize(3)) + a(usize(200))
+});
+test("a returned future that holds a `&` parameter inside another value reads the caller's place", {
+  s := String.from("a text that is long enough for the heap");
+  n := s.len();
+  a := _length_through_an_option(&s, io);
+  b := _length_through_a_struct(&s, io);
+  c := _length_through_a_calls_result(&s, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the three calls are written over");
+  assert(io.await(a) == n, "through an Option");
+  assert(io.await(b) == (n + usize(1)), "through a struct over an origin");
+  assert(io.await(c) == (n + usize(1)), "through what a function made");
+});
+test("such a future is awaited in an async body, over a local and over a temporary", {
+  outer := io.async((io : Io) => {
+    local := String.from("a text that is long enough for the heap");
+    f := _length_through_an_option(&local, io);
+    k := _overwritten_stack(i32(7));
+    x := io.await(f);
+    y := io.await(_length_through_a_struct(&String.from("another text that is long enough for the heap"), io));
+    x + y + if(k == i32(14), usize(0), usize(1000))
+  });
+  assert(io.await(outer) == usize(85), "39 and 45 bytes, and 1");
+});
