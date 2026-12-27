@@ -16,7 +16,7 @@
 { read, write } :: import("std/fs/file");
 { create_dir_all, rename } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
-{ walk } :: import("std/fs/walker");
+{ walk, remove_dir_all } :: import("std/fs/walker");
 { Command } :: import("std/process/command");
 { tls_available } :: import("std/crypto/tls");
 { sha256_hex } :: import("std/crypto/sha256");
@@ -117,9 +117,17 @@ install_toolchain_file :: (
   try(io.await(create_dir_all(&parent, io)));
   // Beside `dest`: a rename does not cross file systems.
   staging := try(io.await(TempDir.new_in(&parent, io)));
-  staging_dir := staging.path().to_string();
+  done := _unpack_toolchain(file, &tar, staging.path().to_string(), dest, io);
+  // A `TempDir` takes only an empty directory away.
+  try(io.await(remove_dir_all(staging.path(), io)));
+  done
+});
+/// The rest of `install_toolchain_file`, in a directory that its caller takes away.
+_unpack_toolchain :: (
+  fn(file : &String, tar : &ArrayList(u8), staging_dir : String, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
   tar_path := `${staging_dir}/toolchain.tar`;
-  try(io.await(write(Path.new(tar_path.as_str()), &tar, io)));
+  try(io.await(write(Path.new(tar_path.as_str()), tar, io)));
   tree := `${staging_dir}/tree`;
   try(io.await(create_dir_all(Path.new(tree.as_str()), io)));
   // The archive holds one directory, which gives its place to `tree`.
@@ -148,13 +156,20 @@ fetch_toolchain :: (
   // On stderr: `yo compile`'s stdout is the program's build and nothing else.
   eprintln(`Fetching the C toolchain ${TOOLCHAIN_ID} (${pin.bytes / usize(1000000)} MB), once for every project...`);
   tmp := try(io.await(TempDir.new(io)));
-  file := `${tmp.path().to_string()}/${toolchain_archive_name(pin)}.tar.xz`;
+  done := _download_and_install(pin, &`${tmp.path().to_string()}/${toolchain_archive_name(pin)}.tar.xz`, dest, io);
+  try(io.await(remove_dir_all(tmp.path(), io)));
+  done
+});
+/// The rest of `fetch_toolchain`: the archive goes to `file`, in a directory that its caller takes away.
+_download_and_install :: (
+  fn(pin : &ToolchainPin, file : &String, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
   url := toolchain_archive_url(pin);
-  status := try(io.await(download_file(&url, &file, io)));
+  status := try(io.await(download_file(&url, file, io)));
   if(status != "200", {
     return(.Err(dyn(Box.new(`toolchain: HTTP ${status} for ${url}`))));
   });
-  install_toolchain_file(&file, pin, dest, io)
+  install_toolchain_file(file, pin, dest, io)
 });
 /// Bring the toolchain here when `yo` was not told to stay off the network and an archive is published for this
 /// machine. The compile that follows says what is missing when it is still not there.

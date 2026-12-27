@@ -6,7 +6,7 @@
 { assert } :: import("std/assert");
 { Path } :: import("std/path");
 { TempDir } :: import("std/fs/temp");
-{ create_dir_all } :: import("std/fs/dir");
+{ create_dir_all, read_dir } :: import("std/fs/dir");
 { write, write_string, read_to_string } :: import("std/fs/file");
 { env } :: import("std/env");
 base64 :: import("std/encoding/base64");
@@ -133,6 +133,10 @@ test(
     assert(install_toolchain_file(&file, &pin, &dest, io).is_ok(), "the pinned one is unpacked");
     assert(io.await(read_to_string(Path.new(`${dest}/bin/yo-cc`.as_str()), io)).expect("yo-cc") == "#!/bin/sh\n", "and is whole");
     assert(install_toolchain_file(&file, &pin, &dest, io).is_ok(), "a second install finds the first");
+    _write(`${dir}/toolchains/taken/file`, "", io);
+    assert(install_toolchain_file(&file, &pin, &`${dir}/toolchains/taken`, io).is_err(), "a directory of something else is not replaced");
+    places := io.await(read_dir(Path.new(`${dir}/toolchains`.as_str()), io)).expect("the directory is read");
+    assert(places.len() == usize(2), "what was unpacked on the way is gone, after a failure too");
   })
 );
 test(
