@@ -1,0 +1,148 @@
+//! The bundled toolchain (src/toolchain.yo): where it is looked for, how it is
+//! run for each target, and what it refuses. The command lines of a real
+//! `yo compile --cc bundled` are the CLI cases `cc-bundled-*`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ Path } :: import("std/path");
+{ TempDir } :: import("std/fs/temp");
+{ create_dir_all } :: import("std/fs/dir");
+{ write, write_string, read_to_string } :: import("std/fs/file");
+{ env } :: import("std/env");
+base64 :: import("std/encoding/base64");
+{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
+{ TargetInfo, Os, host_target, is_target_musl, parse_target, zig_triple } :: import("../../src/target.yo");
+_target :: (fn(triple : &(str, static)) -> TargetInfo)(parse_target(String.from(triple)).unwrap());
+_write :: (fn(path : String, text : &(str, static), io : Io) -> unit)({
+  dir := Path.new(path.as_str()).parent().unwrap();
+  io.await(create_dir_all(&dir, io)).expect("the directory is made");
+  io.await(write_string(Path.new(path.as_str()), text, io)).expect("the file is written");
+});
+test(
+  "the toolchain's name is the one toolchain.lock builds",
+  (fn(io : Io) -> unit)({
+    lock := io.await(read_to_string(Path.new("toolchain.lock"), io)).expect("toolchain.lock is read");
+    assert(lock.contains(`\ntoolchain-id ${TOOLCHAIN_ID}\n`), "TOOLCHAIN_ID is toolchain.lock's toolchain-id");
+  })
+);
+test("zig is given its own spelling of a target", {
+  assert(zig_triple(&_target("x86_64-unknown-linux-musl")) == "x86_64-linux-musl", "Linux musl");
+  assert(zig_triple(&_target("aarch64-unknown-linux-gnu")) == "aarch64-linux-gnu", "Linux glibc");
+  assert(zig_triple(&_target("aarch64-apple-darwin")) == "aarch64-macos", "macOS");
+  assert(zig_triple(&_target("x86_64-pc-windows-gnu")) == "x86_64-windows-gnu", "Windows, MinGW");
+  assert(zig_triple(&_target("x86_64-pc-windows-msvc")) == "x86_64-windows-msvc", "Windows, MSVC");
+  assert(zig_triple(&_target("x86_64-unknown-freebsd")) == "x86_64-freebsd", "FreeBSD");
+  assert(zig_triple(&_target("wasm32-wasip1")) == "wasm32-wasi", "WASI");
+});
+test("a compiler that is one tool of its executable is run by its first argument", {
+  assert(cc_subcommand(String.from("zig")) == .Some(String.from("cc")), "zig cc");
+  assert(cc_subcommand(String.from("/t/bin/yo-cc")) == .Some(String.from("clang")), "yo-cc clang");
+  assert(cc_subcommand(String.from("clang")).is_none(), "clang is itself");
+});
+test(
+  "the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it has a C library for",
+  (fn(io : Io) -> unit)({
+    tmp := io.await(TempDir.new(io)).expect("a directory");
+    dir := tmp.path().to_string();
+    _write(toolchain_program(&dir), "", io);
+    _write(`${dir}/sysroot/x86_64-unknown-linux-musl/lib/libc.a`, "", io);
+    _write(`${dir}/sysroot/${host_target().triple}/lib/libc.a`, "", io);
+    _set := env.set_var("YO_TOOLCHAIN_DIR", dir.as_str());
+    assert(find_toolchain() == .Some(dir.clone()), "the directory it names");
+    none := String.new();
+    musl := bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, false).unwrap();
+    assert(musl.flags.contains(&String.from("--target=x86_64-unknown-linux-musl")), "the target");
+    assert(musl.flags.contains(&`--sysroot=${dir}/sysroot/x86_64-unknown-linux-musl`), "its C library");
+    assert(musl.link_flags.contains(&String.from("-static")), "musl is linked statically");
+    assert(bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, true).is_err(), "no shared library of musl");
+    mac := bundled_cc(&_target("aarch64-apple-darwin"), &none, false, false);
+    assert(match(mac, .Err(why) => why.contains("aarch64-apple-darwin"), .Ok(_) => false), "a target with no C library in the toolchain");
+    own := bundled_cc(&_target("x86_64-unknown-freebsd"), &String.from("/freebsd"), false, false).unwrap();
+    assert(!own.flags.iter().any(f => f.starts_with("--sysroot")), "the user's sysroot is not the toolchain's");
+    assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
+    host := host_target();
+    if((host.os == Os.Linux) && !is_target_musl(&host), {
+      native := bundled_cc(&host, &none, false, false).unwrap();
+      assert(native.flags.contains(&String.from("-idirafter/usr/include")), "the machine's headers come after the sysroot's");
+      assert(native.link_flags.contains(&String.from("-Wl,-L/usr/lib")), "and so do its libraries");
+      assert(bundled_cc(&host, &none, true, false).is_err(), "there is no static glibc");
+    });
+    _unset := env.set_var("YO_TOOLCHAIN_DIR", "");
+  })
+);
+test(
+  "the shipped mimalloc serves a plain optimized build of the same source",
+  (fn(io : Io) -> unit)({
+    tmp := io.await(TempDir.new(io)).expect("a directory");
+    dir := tmp.path().to_string();
+    source := `${dir}/mimalloc`;
+    _write(`${source}/include/a.h`, "a", io);
+    _write(`${source}/src/b.c`, "b", io);
+    hash := mimalloc_source_hash(&source, io).unwrap();
+    // sha256("ab"): the files one after the other, by path.
+    assert(hash == "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603", "the hash build-sysroots.sh writes");
+    _write(toolchain_program(&dir), "", io);
+    _write(`${dir}/sysroot/x86_64-unknown-linux-musl/lib/libc.a`, "", io);
+    _write(`${dir}/runtime/x86_64-unknown-linux-musl/mimalloc.o`, "", io);
+    _write(`${dir}/runtime/mimalloc/source.sha256`, "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603\n", io);
+    _set := env.set_var("YO_TOOLCHAIN_DIR", dir.as_str());
+    target := _target("x86_64-unknown-linux-musl");
+    cc := bundled_cc(&target, &String.new(), false, false).unwrap();
+    mut(flags) := ArrayList(String).from([`clang`, `-std=c11`, `-O2`, `-Wno-everything`, `-DMI_BUILD_RELEASE`]);
+    assert(bundled_mimalloc_object(&cc, &target, &flags, &source, io) == .Some(`${dir}/runtime/x86_64-unknown-linux-musl/mimalloc.o`), "a plain build takes it");
+    flags.push(String.from("-fsanitize=undefined"));
+    assert(bundled_mimalloc_object(&cc, &target, &flags, &source, io).is_none(), "a sanitizer compiles its own");
+    plain_debug := ArrayList(String).from([`clang`, `-std=c11`, `-O0`]);
+    assert(bundled_mimalloc_object(&cc, &target, &plain_debug, &source, io).is_none(), "so does -O0");
+    flags = ArrayList(String).from([`clang`, `-O2`]);
+    _write(`${source}/src/b.c`, "c", io);
+    assert(bundled_mimalloc_object(&cc, &target, &flags, &source, io).is_none(), "and another source of mimalloc");
+    _unset := env.set_var("YO_TOOLCHAIN_DIR", "");
+  })
+);
+test("a sanitizer with no runtime for the target is refused", {
+  host := host_target();
+  cross := _target(if(host.triple.starts_with("x86_64"), "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"));
+  assert(bundled_sanitizer_problem(&String.from("address"), &cross).is_some(), "no runtime for another machine");
+  if(host.os == Os.Linux, {
+    gnu := _target(if(host.triple.starts_with("x86_64"), "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"));
+    musl := _target(if(host.triple.starts_with("x86_64"), "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"));
+    assert(bundled_sanitizer_problem(&String.from("address"), &gnu).is_none(), "ASan on glibc");
+    assert(bundled_sanitizer_problem(&String.from("thread"), &gnu).is_none(), "TSan on glibc");
+    assert(bundled_sanitizer_problem(&String.from("address"), &musl).is_some(), "no ASan on musl");
+    assert(bundled_sanitizer_problem(&String.from("undefined"), &musl).is_none(), "UBSan on musl");
+  });
+});
+/// A `.tar.xz` with `yo-toolchain/bin/yo-cc`, a link to it and nothing else, and its SHA-256.
+_ARCHIVE :: "/Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4Cf/AKhdADybwaXaAbrZ2MrtPbu1DqC95QOnG5mzT9ppGo/PJlBV0zUv2iP90M7o1ovcV0rSksmAEpU/d7VQbdbRzc4DACtfes2H8Ff9j7Tth546hkl8NOlDS7WH9pvKWzhy8mj2kFptiEKteIX+QXAwkBYmJbCctgYWmGFC1zhPMhRNc0VzyH11qLXsOmsJAW903Swu1xBZuq/7wizJNh2M7FCKymVIkCNgEaqz+gBnBZcTInV21AABxAGAUAAARDmp9bHEZ/sCAAAAAARZWg==";
+_ARCHIVE_SHA256 :: "b644b3140e1a8f84142ad0475dfd7c6f85f4247c33aced2ee39d9b9c427f0637";
+test(
+  "an archive is unpacked only when it has the pinned hash",
+  (fn(io : Io) -> unit)({
+    tmp := io.await(TempDir.new(io)).expect("a directory");
+    dir := tmp.path().to_string();
+    file := `${dir}/toolchain.tar.xz`;
+    dest := `${dir}/toolchains/here`;
+    bytes := base64.decode(_ARCHIVE).unwrap();
+    io.await(write(Path.new(file.as_str()), &bytes, io)).expect("the archive is written");
+    other := ToolchainPin(triple : String.from("test"), sha256 : String.from("0000000000000000000000000000000000000000000000000000000000000000"), bytes : bytes.len());
+    refused := install_toolchain_file(&file, &other, &dest, io);
+    assert(match(refused, .Err(why) => why.to_string().contains(_ARCHIVE_SHA256), .Ok(_) => false), "another hash is refused, and the error names the file's own");
+    assert(io.await(read_to_string(Path.new(toolchain_program(&dest).as_str()), io)).is_err(), "nothing was unpacked");
+    pin := ToolchainPin(triple : String.from("test"), sha256 : String.from(_ARCHIVE_SHA256), bytes : bytes.len());
+    assert(install_toolchain_file(&file, &pin, &dest, io).is_ok(), "the pinned one is unpacked");
+    assert(io.await(read_to_string(Path.new(`${dest}/bin/yo-cc`.as_str()), io)).expect("yo-cc") == "#!/bin/sh\n", "and is whole");
+    assert(install_toolchain_file(&file, &pin, &dest, io).is_ok(), "a second install finds the first");
+  })
+);
+test(
+  "the pins are the archives toolchain.lock names",
+  (fn(io : Io) -> unit)({
+    lock := io.await(read_to_string(Path.new("toolchain.lock"), io)).expect("toolchain.lock is read");
+    mut(hosts) := ArrayList(String).new();
+    for(lock.split("\n"), line => if(line.starts_with("host "), hosts.push(line.to_string())));
+    mut(pinned) := ArrayList(String).new();
+    for(&toolchain_pins(), pin => pinned.push(`host ${pin.triple} ${pin.sha256} ${pin.bytes}`));
+    assert(hosts == pinned, "the same lines in the same order");
+  })
+);

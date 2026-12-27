@@ -64,7 +64,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `doc/`, `doc-command.yo`, `context-command.yo` | `yo doc`; `yo context` |
 | `fix-generic-bounds.yo` | `yo fix --generic-bounds` (the other migrations are in `cli.yo`) |
 | `unsafe-report.yo`, `public-safe-report.yo` | `yo unsafe-report`, `yo public-safe-report` |
-| `xz.yo` | A decoder for `.xz` files, for the bundled toolchain's archive ([`BUNDLED_TOOLCHAIN.md`](../plans/backlog/BUNDLED_TOOLCHAIN.md) §7) |
+| `toolchain.yo`, `xz.yo` | The bundled C toolchain ([`BUNDLED_TOOLCHAIN.md`](../plans/backlog/BUNDLED_TOOLCHAIN.md)): where it is, its flags for a target, the fetch and its check, `yo toolchain`; a decoder for its `.tar.xz` |
 | `init.yo`, `cli-lang.yo`, `version.yo`, `version-cache.yo`, `pkg-config.yo`, `target.yo` | `yo init`, `--lang`/`YO_LANG`, `.yo-version`, the release-bundle cache, pkg-config, target triples |
 
 The compiler's own tests are in `tests/internal/`. Each file compiles the compiler, so run one at a time.
