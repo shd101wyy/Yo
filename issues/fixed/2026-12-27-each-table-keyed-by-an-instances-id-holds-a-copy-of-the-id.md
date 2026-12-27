@@ -43,7 +43,11 @@ cell, so a second holder costs a pointer and a lookup does not hash the text
 again. Two ids of one text are equal whichever cell holds them. The names in the
 C and every output stay as they were.
 
-@@NUMBERS@@
+`check src/main.yo` of develop 3a48530357 on Linux went from 3,894,508 to
+3,020,232 kB of max RSS (-22.4%), and from 3,967.6 to 3,550.1 billion
+instructions (-10.5%). The four sites above explain about 200 MB of that. The
+ids had more holders, which the same census shows as other copies of long
+strings: 1,345 MB in 314,653 blocks, those four sites included.
 
 A type constructor's id stays a `String`, since types hold it by its text. So do
 the C emitter's table of functions and its set of step calls: the order they are

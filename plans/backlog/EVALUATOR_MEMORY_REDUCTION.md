@@ -2287,12 +2287,17 @@ built on this table, and needs an LSP/`--watch` purge story first.
 **One stored id per instance (v0.2.96).** Since `String` is a value, "every
 function-id-keyed registry shares the id handle" no longer held: each key was a
 copy of the text. `check src/main.yo` makes about 19,500 instances whose ids
-spell their types, 5.4 KB on average, and held about 200 MB of repeated ids. The
-id is now a `FuncId` (`src/func-id.yo`): one counted cell of the text and its
-hash, which the function's value and the tables share. Same tree, one compiler
-before and one after: @@NUMBERS@@ The C emitter's table of functions and its set
-of step calls stay keyed by text, because the order they are walked in is in the
-C; they go with the emitter (v0.2.99).
+spell their types, 5.4 KB on average. The id is now a `FuncId`
+(`src/func-id.yo`): one counted cell of the text and its hash, which the
+function's value and the tables share. `check src/main.yo` of develop 3a48530357
+on Linux, with freed memory given back at once (`MIMALLOC_PURGE_DELAY=0`, no huge
+pages): max RSS **3,894,508 -> 3,020,232 kB (-22.4 %)**, instructions 3,967.6 ->
+3,550.1 G (-10.5 %). The site census had named four copies, about 200 MB of
+repeated text. The same census has 1,345 MB in 314,653 strings over 1.5 KB that
+`String.clone` made, so the ids had more holders than those four; they were not
+told apart one by one. The C emitter's table of functions and its set of step
+calls stay keyed by text, because the order they are walked in is in the C; they
+go with the emitter (v0.2.99).
 
 ### 0.24 One `TokenSource` per lexing: built, measured, rejected (2026-09-29)
 
