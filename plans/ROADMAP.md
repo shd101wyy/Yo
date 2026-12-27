@@ -68,6 +68,12 @@ Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
+**Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
+2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
+program: std is evaluated once per toolchain and stored (Linux in v0.2.97, macOS
+and Windows in v0.2.98). Beside it the compiler's own build, from v0.2.96. None
+holds a release.
+
 ### v0.2.95, piece by piece
 
 Merged:
