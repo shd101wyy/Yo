@@ -1,0 +1,137 @@
+//! Prototypes over random shapes, as the units `scripts/abi-oracle.sh` puts to
+//! clang (`src/codegen/llvm/abi-unit.yo`): one unit per target the backend has
+//! an ABI family for. The seed is fixed, so every run asks the same.
+//!
+//! The shapes are small and lean to floats, because that is where the rules
+//! differ: a size around 8 and 16 bytes, unions, arrays without elements,
+//! `long double`, padding.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ TypeValue } :: import("../../src/types/definitions.yo");
+{ t_bool, t_u8, t_i16, t_i32, t_i64, t_f32, t_f64, t_usize, t_ptr, t_c_long, t_c_longdouble, t_array } :: import("../../src/types/creators.yo");
+{ TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../src/target.yo");
+{ MemberName, ScalarKind, TypeShape } :: import("../../src/layout/shape.yo");
+{ CValue } :: import("../../src/codegen/llvm/abi-parts.yo");
+{ abi_family } :: import("../../src/codegen/llvm/abi.yo");
+{ AbiUnit } :: import("../../src/codegen/llvm/abi-unit.yo");
+/// How many prototypes a unit has.
+_PROTOTYPES :: usize(4000);
+Random :: struct(state : u64);
+impl(
+  Random,
+  /// A number below `n`.
+  below : (fn(self : &mut Self, n : u64, requires(n > u64(0)), ensures(r < n)) -> (r : u64))({
+    self.state = self.state.wrapping_mul(u64(6364136223846793005)).wrapping_add(u64(1442695040888963407));
+    (self.state >> u32(33)) % n
+  })
+);
+/// What the scalars of one shape are drawn from.
+Theme :: enum(Floats, Doubles, Any);
+derive(Theme, Copy, Clone);
+_scalar_type :: (fn(r : &mut Random, theme : Theme) -> TypeValue)(
+  match(
+    theme,
+    .Floats => t_f32(),
+    .Doubles => t_f64(),
+    .Any => match(
+      r.below(u64(14)),
+      u64(0) => t_bool(),
+      u64(1) => t_u8(),
+      u64(2) => t_i16(),
+      u64(3) => t_i32(),
+      u64(4) => t_i32(),
+      u64(5) => t_i64(),
+      u64(6) => t_f32(),
+      u64(7) => t_f32(),
+      u64(8) => t_f64(),
+      u64(9) => t_usize(),
+      u64(10) => t_ptr(t_u8()),
+      u64(11) => t_c_long(),
+      u64(12) => t_c_longdouble(),
+      _ => t_u8()
+    )
+  )
+);
+_names :: (fn(n : usize) -> ArrayList(MemberName))((usize(0) .. n).map(i => MemberName.Fixed(name : `m${i}`)).collect(ArrayList(MemberName)));
+_members :: (fn(r : &mut Random, theme : Theme, depth : u32, most : u64) -> ArrayList(TypeShape))({
+  n := (r.below(most) + u64(1));
+  mut(out) := ArrayList(TypeShape).new();
+  for(u64(0) .. n, _i => {
+    m := _shape(r, theme, depth);
+    out.push(m);
+  });
+  out
+});
+/// A shape at most `depth` aggregates deep.
+_shape :: (fn(r : &mut Random, theme : Theme, depth : u32) -> TypeShape)({
+  choice := cond((depth == u32(0)) => u64(0), true => r.below(u64(10)));
+  cond(
+    (choice < u64(5)) => TypeShape.Same(ty : _scalar_type(r, theme)),
+    (choice < u64(7)) => {
+      members := _members(r, theme, depth - u32(1), u64(3));
+      TypeShape.Record(names : _names(members.len()), members : members)
+    },
+    (choice < u64(8)) => {
+      members := _members(r, theme, depth - u32(1), u64(3));
+      TypeShape.Overlay(names : _names(members.len()), members : members)
+    },
+    true => {
+      element := _scalar_type(r, theme);
+      count := usize(r.below(u64(6)));
+      cond(
+        (choice == u64(8)) => TypeShape.Elements(elem : element, count : count),
+        true => TypeShape.Elements(elem : t_array(&element, usize(2)), count : count)
+      )
+    }
+  )
+});
+/// A value: a scalar, or a struct or union as Yo's own types have.
+_value :: (fn(r : &mut Random) -> CValue)({
+  signed := (r.below(u64(2)) == u64(0));
+  theme := match(r.below(u64(5)), u64(0) => Theme.Floats, u64(1) => Theme.Doubles, _ => Theme.Any);
+  if(r.below(u64(3)) == u64(0), {
+    return(CValue(shape : TypeShape.Same(ty : _scalar_type(r, theme)), signed : signed));
+  });
+  if(r.below(u64(12)) == u64(0), {
+    return(CValue(shape : TypeShape.Scalar(kind : ScalarKind.Tag(wide : signed)), signed : false));
+  });
+  members := _members(r, theme, u32(2), u64(4));
+  names := _names(members.len());
+  CValue(shape : cond((r.below(u64(6)) == u64(0)) => TypeShape.Overlay(names : names, members : members), true => TypeShape.Record(names : names, members : members)), signed : false)
+});
+/// A value that fits in registers while any are left.
+_small :: (fn(r : &mut Random) -> CValue)({
+  theme := match(r.below(u64(3)), u64(0) => Theme.Floats, u64(1) => Theme.Doubles, _ => Theme.Any);
+  members := _members(r, theme, u32(0), u64(3));
+  CValue(shape : TypeShape.Record(names : _names(members.len()), members : members), signed : false)
+});
+_unit :: (fn(target : &TargetInfo) -> AbiUnit)({
+  mut(unit_file) := AbiUnit.new(target);
+  mut(r) := Random(state : u64(20261227));
+  for(usize(0) .. _PROTOTYPES, i => {
+    mut(params) := ArrayList(CValue).new();
+    // One in four has a long list of small values, which runs out of registers.
+    long := ((i % usize(4)) == usize(3));
+    n := cond(long => (r.below(u64(14)) + u64(6)), true => r.below(u64(11)));
+    for(u64(0) .. n, _p => {
+      v := cond((long && (r.below(u64(3)) != u64(0))) => _small(&mut r), true => _value(&mut r));
+      params.push(v);
+    });
+    result := cond(((i % usize(7)) == usize(0)) => CValue(shape : TypeShape.Erased, signed : false), true => _value(&mut r));
+    variadic := (((i % usize(50)) == usize(0)) && !params.is_empty());
+    unit_file.add(&params, &result, variadic);
+  });
+  unit_file
+});
+main :: (fn(io : Io) -> unit)(
+  for(
+    SUPPORTED_TARGETS.split(","),
+    triple => match(
+      parse_target(&String.from(triple.trim())),
+      .Ok(target) => if(abi_family(&target).is_some(), println(_unit(&target).text())),
+      .Err(why) => println(`// ${why}`)
+    )
+  )
+);
+export(main);

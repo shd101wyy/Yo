@@ -1,0 +1,224 @@
+//! The System V ABI of x86-64: Linux, FreeBSD and macOS
+//! (plans/backlog/LLVM_BACKEND.md §3.4).
+//!
+//! An aggregate of up to 16 bytes has a class per eight bytes and crosses in
+//! registers of those classes, two at most; a larger one is copied to the
+//! stack (`byval`). An aggregate that needs more registers than are left goes
+//! to the stack whole, so a parameter depends on the ones before it.
+//!
+//! The rules are §3.2.3 of the psABI. The IR type of an eightbyte is clang's
+//! choice among types that use the same register: `scripts/abi-oracle.sh`
+//! compares it, so that a call from C and one from IR have one signature.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TargetInfo, Os } :: import("../../target.yo");
+{ ScalarKind, TypeShape } :: import("../../layout/shape.yo");
+{ shape_layout } :: import("../../layout/layout.yo");
+{ IrType, AbiAttr, Slot, Writer } :: import("./writer.yo");
+{ CValue, Part, Passing, plain, by_pointer, one_part, scalar_ir_type, scalar_of, whole, members_of, has_data, scalar_at } :: import("./abi-parts.yo");
+// ---------------------------------------------------------------------------
+// Classes
+// ---------------------------------------------------------------------------
+/// The class of eight bytes of a value. The vector classes and the one of a
+/// complex `long double` have no Yo type.
+_Class :: enum(Empty, Integer, Sse, X87, X87Up, Memory);
+derive(_Class, Copy, Clone, Eq(_Class));
+_Classes :: struct(low : _Class, high : _Class);
+derive(_Classes, Copy, Clone);
+_IN_MEMORY :: _Classes(low : _Class.Memory, high : _Class.Memory);
+/// Two members in one eightbyte. The order of the arms is the psABI's.
+_merge :: (fn(a : _Class, b : _Class) -> _Class)(
+  cond(
+    (a == b) => a,
+    (a == _Class.Empty) => b,
+    (b == _Class.Empty) => a,
+    ((a == _Class.Memory) || (b == _Class.Memory)) => _Class.Memory,
+    ((a == _Class.Integer) || (b == _Class.Integer)) => _Class.Integer,
+    // One of them is x87's, and the other is not the same.
+    true => _Class.Memory
+  )
+);
+/// The classes of `shape`, whose first byte is byte `at` of the value.
+_classify :: (fn(shape : &TypeShape, target : &TargetInfo, at : usize, ensures((at < usize(16)) || match(&r, .Ok(c) => (c.low == _Class.Empty), .Err(_) => true))) -> (r : Result(_Classes, String)))({
+  match(
+    scalar_of(shape),
+    .Some(kind) => {
+      class := match(
+        kind,
+        .CLongDouble => return(.Ok(_Classes(low : _Class.X87, high : _Class.X87Up))),
+        .Float(_) => _Class.Sse,
+        _ => _Class.Integer
+      );
+      return(
+        .Ok(
+          cond(
+            (at < usize(8)) => _Classes(low : class, high : _Class.Empty),
+            true => _Classes(low : _Class.Empty, high : class)
+          )
+        )
+      );
+    },
+    .None => ()
+  );
+  if(try(shape_layout(shape, target)).size > usize(16), {
+    return(.Ok(_IN_MEMORY));
+  });
+  (mut(low) : _Class) = _Class.Empty;
+  (mut(high) : _Class) = _Class.Empty;
+  members := try(members_of(shape, target));
+  for(&members, m => {
+    c := try(recur(&m.shape, target, at + m.at));
+    low = _merge(low, c.low);
+    high = _merge(high, c.high);
+  });
+  // macOS keeps the rule of the psABI's first edition for the last case.
+  torn := ((high == _Class.X87Up) && (low != _Class.X87) && (target.os != Os.Macos));
+  .Ok(cond((torn || (low == _Class.Memory) || (high == _Class.Memory)) => _IN_MEMORY, true => _Classes(low : low, high : high)))
+});
+// ---------------------------------------------------------------------------
+// The type of an eightbyte
+// ---------------------------------------------------------------------------
+_bits :: (fn(ty : IrType) -> u32)(match(ty, .Int(bits) => bits, .Ptr => u32(64), _ => u32(0)));
+/// The integer that carries the eightbyte at `at` of a value of `size` bytes:
+/// the value's own when the rest of the eightbyte is padding, else one of the
+/// bytes that are left.
+_integer_part :: (fn(shape : &TypeShape, target : &TargetInfo, at : usize, size : usize, requires(at < size), ensures(match(&r, .Ok(ty) => ((_bits(ty.*) > u32(0)) && (_bits(ty.*) <= u32(64))), .Err(_) => true))) -> (r : Result(IrType, String)))({
+  match(
+    try(scalar_at(shape, target, at)),
+    .Some(kind) => {
+      own := match(scalar_ir_type(kind, target), .Int(bits) => IrType.Int(bits.max(u32(8))), other => other);
+      bytes := usize(_bits(own) / u32(8));
+      if((bytes > usize(0)) && !try(has_data(shape, target, at + bytes, at + usize(8))), {
+        return(.Ok(own));
+      });
+    },
+    .None => ()
+  );
+  .Ok(IrType.Int(u32((size - at).min(usize(8)) * usize(8))))
+});
+/// The type of the float that starts at `at`, `.None` when none does.
+_float_at :: (fn(shape : &TypeShape, target : &TargetInfo, at : usize, ensures(match(&r, .Ok(.Some(ty)) => ((ty.* == IrType.Float) || (ty.* == IrType.Double)), _ => true))) -> (r : Result(Option(IrType), String)))(
+  .Ok(
+    match(
+      try(scalar_at(shape, target, at)),
+      .Some(.Float(bytes)) => Option(IrType).Some(cond((bytes == u8(4)) => IrType.Float, true => IrType.Double)),
+      _ => Option(IrType).None
+    )
+  )
+);
+/// The float that carries the eightbyte at `at`: two `f32` in one register are
+/// a vector.
+_float_part :: (fn(w : &mut Writer, shape : &TypeShape, target : &TargetInfo, at : usize, size : usize, ensures(match(&r, .Ok(ty) => (ty.* != IrType.Void), .Err(_) => true))) -> (r : Result(IrType, String)))({
+  first := try(_float_at(shape, target, at));
+  if(first != .Some(IrType.Float), {
+    return(.Ok(IrType.Double));
+  });
+  second := cond(((at + usize(4)) < size) => try(_float_at(shape, target, at + usize(4))), true => Option(IrType).None);
+  .Ok(cond(second.is_some() => w.vector_type(u32(2), IrType.Float), true => IrType.Float))
+});
+/// The type of the low part beside a high part of type `high`. In the struct
+/// of both the high one must lie at 8, so a low one that ends before the high
+/// one's alignment would put it there is widened.
+_beside :: (fn(low : IrType, high : IrType) -> IrType)({
+  align := match(high, .Int(bits) => cond((bits <= u32(8)) => u32(1), (bits <= u32(16)) => u32(2), (bits <= u32(32)) => u32(4), true => u32(8)), .Float => u32(4), _ => u32(8));
+  match(
+    low,
+    .Float => cond((align < u32(8)) => IrType.Double, true => low),
+    .Int(bits) => cond((((bits / u32(8)) <= u32(4)) && (align <= u32(4))) => IrType.Int(u32(64)), true => low),
+    _ => low
+  )
+});
+// ---------------------------------------------------------------------------
+// A value
+// ---------------------------------------------------------------------------
+/// The registers left for parameters.
+Registers :: struct(integer : u32, float : u32);
+derive(Registers, Copy, Clone);
+/// What a function's parameters start with. The address of a result in memory
+/// takes the first integer register.
+registers :: (fn(result : &Passing) -> Registers)(
+  Registers(integer : match(result, .Memory(_) => u32(5), _ => u32(6)), float : u32(8))
+);
+/// The parts of an aggregate of the classes `c`, and the registers they take.
+_in_registers :: (fn(w : &mut Writer, shape : &TypeShape, target : &TargetInfo, c : _Classes, size : usize, ensures(match(&r, .Ok(parts) => (parts.len() <= usize(2)), .Err(_) => true))) -> (r : Result(ArrayList(Part), String)))({
+  mut(parts) := ArrayList(Part).new();
+  low := match(
+    c.low,
+    .Integer => try(_integer_part(shape, target, usize(0), size)),
+    .Sse => try(_float_part(w, shape, target, usize(0), size)),
+    .X87 => IrType.X86Fp80,
+    (.Empty | .X87Up | .Memory) => IrType.Void
+  );
+  high := match(
+    c.high,
+    .Integer => try(_integer_part(shape, target, usize(8), size)),
+    .Sse => try(_float_part(w, shape, target, usize(8), size)),
+    // The upper half of `low`, and on macOS half of a torn `long double`.
+    .X87Up => cond((c.low == _Class.X87) => IrType.Void, true => IrType.Double),
+    (.Empty | .X87 | .Memory) => IrType.Void
+  );
+  if(low != IrType.Void, {
+    parts.push(Part(slot : plain(cond((high == IrType.Void) => low, true => _beside(low, high))), at : usize(0)));
+  });
+  if(high != IrType.Void, {
+    parts.push(Part(slot : plain(high), at : usize(8)));
+  });
+  .Ok(parts)
+});
+/// How many eightbytes have the class `class`.
+_count :: (fn(c : _Classes, class : _Class) -> u32)(
+  cond((c.low == class) => u32(1), true => u32(0)) + cond((c.high == class) => u32(1), true => u32(0))
+);
+/// How a result crosses.
+x86_64_result :: (fn(w : &mut Writer, value : &CValue, target : &TargetInfo, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(Passing, String)))({
+  match(scalar_of(&value.shape), .Some(kind) => return(.Ok(whole(value, kind, target, true))), .None => ());
+  layout := try(shape_layout(&value.shape, target));
+  c := try(_classify(&value.shape, target, usize(0)));
+  if(c.low == _Class.Memory, {
+    return(.Ok(by_pointer(AbiAttr.SRet(size : layout.size, align : layout.align))));
+  });
+  parts := try(_in_registers(w, &value.shape, target, c, layout.size));
+  .Ok(cond(parts.is_empty() => Passing.Nothing, true => Passing.Parts(parts : parts, room : layout.size)))
+});
+/// How a parameter crosses when the registers `free` are left, which it takes
+/// its own from.
+x86_64_param :: (fn(w : &mut Writer, value : &CValue, target : &TargetInfo, free : &mut Registers, ensures((free.integer <= old(free.integer)) && (free.float <= old(free.float)))) -> Result(Passing, String))({
+  match(
+    scalar_of(&value.shape),
+    .Some(kind) => {
+      match(
+        kind,
+        // On the stack, whatever is free.
+        .CLongDouble => (),
+        .Float(_) => {
+          free.float = (free.float - free.float.min(u32(1)));
+        },
+        _ => {
+          free.integer = (free.integer - free.integer.min(u32(1)));
+        }
+      );
+      return(.Ok(whole(value, kind, target, true)));
+    },
+    .None => ()
+  );
+  layout := try(shape_layout(&value.shape, target));
+  c := try(_classify(&value.shape, target, usize(0)));
+  if((c.low == _Class.Empty) && (c.high == _Class.Empty), {
+    return(.Ok(Passing.Nothing));
+  });
+  integer := _count(c, _Class.Integer);
+  // A torn `long double` of macOS has its upper half in a float register.
+  float := (_count(c, _Class.Sse) + cond(((c.high == _Class.X87Up) && (c.low != _Class.X87)) => u32(1), true => u32(0)));
+  if((c.low == _Class.Memory) || (c.low == _Class.X87) || (integer > free.integer) || (float > free.float), {
+    // A small one that would lie on the stack anyway is an integer there.
+    if((free.integer == u32(0)) && (layout.align <= usize(8)) && (layout.size <= usize(8)), {
+      return(.Ok(one_part(plain(IrType.Int(u32(layout.size * usize(8)))), layout.size)));
+    });
+    return(.Ok(by_pointer(AbiAttr.ByVal(size : layout.size, align : layout.align.max(usize(8))))));
+  });
+  free.integer = (free.integer - integer);
+  free.float = (free.float - float);
+  parts := try(_in_registers(w, &value.shape, target, c, layout.size));
+  .Ok(Passing.Parts(parts : parts, room : layout.size))
+});
+export(Registers, registers, x86_64_result, x86_64_param);
