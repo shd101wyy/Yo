@@ -12017,6 +12017,85 @@ impl(
     )
   )
 );
+// The borrowed walks of an array, `for(&arr, x => …)` and `for(&mut arr, …)`,
+// as Rust's `IntoIterator for &[T; N]` does: over the array's `[T]` view.
+_SliceIter :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &([T], p),
+    _index : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  _SliceIter(T, p),
+  Iterator(
+    Item : &(T, p),
+    next : (fn(self : &mut Self) -> Option(&(T, p)))(
+      cond(
+        (self._index >= __yo_slice_len(&self._src.*)) => .None,
+        true => {
+          at := self._index;
+          self._index = (at + usize(1));
+          .Some(self._src.index(at))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  [T],
+  _walk : (fn(self : &Self) -> _SliceIter(T, self))(_SliceIter(T, self)(_src : self, _index : usize(0)))
+);
+impl(
+  generic(T : Type, N : usize, p : Origin),
+  &(Array(T, N), p),
+  IntoIterator(
+    Item : &(T, p),
+    IntoIter : _SliceIter(T, p),
+    into_iter : (fn(self : Self) -> _SliceIter(T, p))(self.*.*._walk())
+  )
+);
+// The write walk. The position only moves forward, so no two yielded
+// references alias.
+_SliceIterMut :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _src : &mut([T], p),
+    _index : usize
+  )
+);
+impl(
+  generic(T : Type, p : Origin),
+  _SliceIterMut(T, p),
+  Iterator(
+    Item : &mut(T, p),
+    next : (fn(self : &mut Self) -> Option(&mut(T, p)))(
+      cond(
+        (self._index >= __yo_slice_len(&self._src.*)) => .None,
+        true => {
+          at := self._index;
+          self._index = (at + usize(1));
+          // SAFETY: `at < len`, and the slice is lent exclusively for `p`.
+          unsafe(.Some(&mut __yo_slice_ptr(&self._src.*).add(at).*))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(T : Type),
+  [T],
+  _walk_mut : (fn(self : &mut Self) -> _SliceIterMut(T, self))(_SliceIterMut(T, self)(_src : self, _index : usize(0)))
+);
+impl(
+  generic(T : Type, N : usize, p : Origin),
+  &mut(Array(T, N), p),
+  IntoIterator(
+    Item : &mut(T, p),
+    IntoIter : _SliceIterMut(T, p),
+    into_iter : (fn(self : Self) -> _SliceIterMut(T, p))(self.*.*._walk_mut())
+  )
+);
 /// TryFrom trait — fallible conversion from one type to another.
 /// From trait — infallible conversion FROM another type, taking the source by
 /// value as Rust's does (plans/archive/STD_API_AUDIT.md D3.2; the fallible pair

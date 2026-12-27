@@ -274,7 +274,7 @@ Ranks 1 to 10 are the audit's top ten; N11 to N16 are unranked. "Slot" is the au
 | - | N13 | Scoped projections with an epilogue (**closed 2026-12-22**: the `entry` question found a library answer, the stored-loan `HashMapEntry` built in v0.2.91) | Hylo subscripts, Swift `_read`/`_modify` | Investigate only if the `entry` question (`issues/fixed/hashmap-entry-has-no-sound-post-v2b-shape.md`) finds no library answer | 0.4+ |
 | - | N14 | Half-open ranges `(a ..)`, `(.. b)`, patterns first | Rust, Swift, C# | Investigate (reopens a refusal for indexing, `INDEX_TRAIT.md:370`; VERDICTS-88 keeps the spelling free) | 0.4 |
 | - | N15 | `Wrapping(T)`, `Saturating(T)` | Rust `std::num` | Adopt as std filler | any |
-| - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
+| - | N16 | Borrowed walk over `Array(T, N)` | Rust | Adopt. Issue: [`borrowed for over an array`](../../issues/fixed/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md) | 0.3.1 |
 
 The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: tuples are a compiler builtin, containers are std impls); G5 under N6; G7 as [`container method parity`](../../issues/fixed/2026-12-16-container-method-parity-stops-at-arraylist-and-hashmap.md) (built in v0.2.91 with G1's impls, G2 and G4); G8 as a second occurrence on the existing E0401 issue. One observation was not run to ground: `comptime_print(...)` in a function body printed nothing under `yo check`, where `comptime_assert` in the same position fired; it may be by design.
 

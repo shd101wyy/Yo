@@ -41,4 +41,4 @@ Over `ArrayList(&T)` the loop checks.
 
 ## Workaround
 
-Walk the indices: `x := xs(i)`. A borrowed `for(&xs, …)` over an array is E0610 (`issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`).
+Walk the indices: `x := xs(i)`. A borrowed `for(&xs, …)` over an array was E0610 (`issues/fixed/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`).
