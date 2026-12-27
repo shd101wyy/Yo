@@ -1,0 +1,17 @@
+// expect: E0911
+// The future borrows the caller's `s`, so `s` is frozen until the future ends.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+S :: struct(a : i64);
+_make :: (fn(s : &S, io : Io) -> Impl(Future(i64)))({
+  (g : Impl(Fn(e : Io) -> i64)) = ({ s }(_e : Io) => s.a);
+  (f : Impl(Fn(e : Io) -> i64)) = ({ g }(e : Io) => g(e));
+  io.async(f)
+});
+main :: (fn(io : Io) -> unit)({
+  (mut(s) : S) = S(a : i64(7));
+  n := _make(&s, io);
+  s.a = i64(9);
+  println(io.await(n));
+});
+export(main);
