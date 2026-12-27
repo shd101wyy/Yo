@@ -1,7 +1,8 @@
 # FFI：`c_include` 与 `extern`
 
 Yo 通过两种声明形式访问 C。任何文件都可以书写它们，而每一次对 `extern "c"` 或
-`c_include` 函数的调用都要在调用处包上 `unsafe(...)`（见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)）。
+`c_include` 函数的调用都要在调用处包上 `unsafe(...)`（见 [MEMORY_SAFETY.md](MEMORY_SAFETY.md)），把这样的函数当作值
+使用时也一样（见下文）。
 
 - `c_include("<header.h>", name : Type, ...)` 声明某个 C 头文件提供的符号。代码生成会在用到
   它们的地方 `#include` 该头文件。
@@ -63,6 +64,26 @@ c_include("<stdlib.h>", abs : (fn(x : int) -> int));
 
 解决办法是限定访问（`libc :: c_include(...)`，然后 `libc.abs`）或重命名
 （`{ abs : c_abs } :: c_include(...)`）。
+
+## 把 C 函数当作值
+
+通过函数值（参数、字段、元素、变量）进行的调用不需要 `unsafe(...)`，无论该值持有哪个
+函数。因此，用 C 函数制造这个值才是原始操作，写在 `unsafe(...)` 之外是错误 E1001：
+
+```yo
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
+
+// SAFETY: toupper 对 EOF 和 0..=255 有定义，97 在其中。
+upper := apply(unsafe(C.toupper), i32(97));
+```
+
+写下 `unsafe(C.toupper)` 的代码要为此后调用该函数的每个实参负责。做不到时，请传入一个先检查
+参数再进行调用的 Yo 函数。签名接收原始指针的函数值，在调用处同样需要 `unsafe(...)`，与任何
+接收原始指针的函数一样。
+
+`upper :: C.toupper` 不产生值：它是该 C 函数的另一个名字，因此 `upper(c)` 是一次 C 调用；
+`type_of(C.toupper)` 只读取类型。
 
 ## 定义顺序
 
@@ -325,7 +346,7 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 // 保持安全 — 它们不解引用，因此不被门控。
 ```
 
-**需要 `unsafe(...)` 的操作**：指针解引用（`.*`）、`consume(p.* = v)`、指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`）、`addr_of(x)`、C 调用、`asm(...)`、读取 union 成员，以及把原始指针传给签名接收它的函数。
+**需要 `unsafe(...)` 的操作**：指针解引用（`.*`）、`consume(p.* = v)`、指针算术（`.add(n)`、`.sub(n)`、`.offset_from(q)`）、`addr_of(x)`、C 调用、把 C 函数变成函数值、`asm(...)`、读取 union 成员，以及把原始指针传给签名接收它的函数。
 
 **不需要包装的操作**：书写指针类型、存储和返回指针、指针比较（`<`、`==` 等）、指针类型转换（`(*u8)(p)`）。
 

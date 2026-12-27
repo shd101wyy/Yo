@@ -135,9 +135,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | unchecked: `cli/fix-loop-clauses-moves-clauses-into-the-head` | none | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It does not run, so a wrong one is not noticed today |
+| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | runs: `cli/a-loop-invariant-is-checked-at-run-time` | runs: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It is checked on entry and after every turn |
 | LOP-2 | not yet | A function whose loop has no `invariant` | `ensures(r >= n)` | runs: `cli/contracts-runtime-ensures` | none | refused: `internal/verifier-negative.test.yo#a decreases on a body with a while loop the walk cannot enter` | KR | From KR the function is tried, with nothing known of what the loop changed. No release plans to guess the invariant |
-| LOP-3 | can | A `for` over a list | `invariant(out == produced(xs.*))` | unchecked: `cli/fix-loop-clauses-moves-clauses-into-the-head` | none | proved: `valid/for-produced.yo#copy`, `valid/for-produced.yo#index_of` | K6 | |
+| LOP-3 | can | A `for` over a list | `invariant(out == produced(xs.*))` | unchecked: `cli/a-loop-invariant-is-checked-at-run-time` | none | proved: `valid/for-produced.yo#copy`, `valid/for-produced.yo#index_of` | K6 | |
 | LOP-4 | not yet | A `for` over a range, `indices()`, `&mut xs`, a map, any other iterator | `invariant(acc >= x)` | runs: `cli/contracts-runtime-ensures` | runs: `valid/unwalked-callee-is-runtime-checked.yo#grow` | refused: `valid/unwalked-callee-is-runtime-checked.yo#grow` | KR | The builds' generator will see every `for` as a loop |
 | REC-1 | can | What a recursive function returns | `ensures(result >= i32(0))` | runs: `cli/contracts-runtime-ensures` | runs: `valid/recursion-decreases.yo#sum_down` | proved: `valid/recursion-decreases.yo#sum_down` | KR | |
 | REC-2 | can | A recursion ends | `decreases(n)` | unchecked: not tested | none | proved: `valid/recursion-decreases.yo#sum_down`, `valid/mutual-recursion.yo#is_even`, `valid/decreases-lexicographic.yo#walk` | K6 | |
@@ -176,7 +176,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SUS-1 | can | Each item a generator yields | `ensures(yields(g, v => (v >= i32(0))))` | runs: `cli/contracts-runtime-yields-fails-at-an-item` | runs: `valid/yields-next-arm.yo#first_even` | proved: `valid/yields-evens.yo#evens`, `valid/yields-next-arm.yo#first_even` | L6 | |
+| SUS-1 | can | Each item a generator yields | `ensures(yields(g, v => (v >= i32(0))))` | runs: `cli/contracts-runtime-yields-fails-at-an-item` | runs: `valid/yields-evens.yo#evens`, `valid/yields-next-arm.yo#first_even` | proved: `valid/yields-evens.yo#evens`, `valid/yields-next-arm.yo#first_even` | L6 | |
 | SUS-2 | can | Each step of a coroutine | `accepts(c, a => ..), yields(c, (a, v) => ..), completes(c, (a, r) => ..)` | runs: `cli/contracts-runtime-coro-accepts-fails-at-a-resume`, `cli/contracts-runtime-coro-completes-fails-at-each-exit` | none | proved: `valid/coro-exchange.yo#exchange`, `valid/coro-mean.yo#running_mean` | L6 | |
 | SUS-3 | not yet | How many items come | none | no clause | none | none | no plan | A step clause speaks of one step |
 | ASY-1 | not yet | What an async function asks of its caller | `requires(n > i32(0))` | runs: not tested | none | not tested | L6 | |

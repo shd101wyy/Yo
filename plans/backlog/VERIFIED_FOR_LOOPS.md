@@ -16,7 +16,7 @@ What is true today, in the tree:
 - The `for` over a generator verifies under G15b and requires an `invariant(...)` clause.
 - An `invariant(...)` clause in a `for` head parses and type-checks for every source, with the binder's names in scope (`tests/spec/contracts-phase0.test.yo`, over a range, a list and a map); what is missing is the verifier's walk of the source, not the syntax.
 - `for(&mut xs, …)`, a range, `xs.indices()`, a field-path source, a map or set and any other `Iterator` are subset errors today.
-- `invariant` emits no code in any loop (`src/codegen/exprs/generation.yo:973`), so a written invariant in a loop nothing walks is checked by nothing ([`the question`](../../issues/questions/2026-12-16-a-written-invariant-in-a-loop-nothing-walks-is-checked-by-nothing.md)).
+- Since v0.2.95 an `invariant` that can run is checked at the head of its loop, whether or not the verifier walks it (`PROOF_KERNEL.invariant-runs`). One that cannot run, in a loop nothing walks, is checked by nothing and counted `unchecked` ([`the question`](../../issues/questions/2026-12-16-a-written-invariant-in-a-loop-nothing-walks-is-checked-by-nothing.md)).
 
 Counts, from the ruling: 909 `for(` against 8,261 `while(` (`src/` 379 against 5,626, `std/` 46 against 762, `tests/` 484 against 1,873); about 3,188 of `src/`'s `while` loops are `while(i < xs.len()` index loops.
 
@@ -26,7 +26,7 @@ Counts, from the ruling: 909 `for(` against 8,261 `while(` (`src/` 379 against 5
 | --- | --- | --- |
 | `for(xs)`, `for(&xs)` over a list variable | built (R2 task 4): ghost index, `produced(xs)`, optional invariant | none |
 | `for(f(args))` over a generator | built (G15b): `yields` clauses, invariant required | none |
-| ranges `a..b`, `a..=b`, `xs.indices()` | the `while` rule over the loop variable; implicit bounds; no invariant, overflow or `decreases` owed; the loop variable nameable in the loop's `invariant(...)` clause, reading as the next value (the end bound at exit), as in Dafny and Verus | VF-1 |
+| ranges `a..b`, `a..=b`, `xs.indices()` | the `while` rule over the loop variable; implicit bounds; no invariant, overflow or `decreases` owed; the loop variable nameable in the loop's `invariant(...)` clause, reading as the next value (the end bound at exit), as in Dafny and Verus. The run-time check of such a clause stands at the start of each turn and says nothing at the exit, so at the exit VF-1 owes the clause and may not take it as checked | VF-1 |
 | `for(&mut xs, x => …)`, field-path sources (`&self.items`, 91 `src/` sites) | `x.* = v` a store at the ghost index; implicit: length unchanged, unvisited suffix equals the entry list; `produced(xs)` the written prefix | VF-2 (waits for the struct-field model) |
 | any other `Iterator` | G15b's rule with no clauses: a fresh unconstrained item per step, an implicit `break` at the head, an invariant required as for `while`, `produced(it)` a ghost `Seq`; places the iterator holds `&mut` to are havoced at exit (from its origins) | VF-3 (makes PD1 true for `for`) |
 | maps and sets | `produced(m)` a `Seq` of distinct entries, a permutation at exit | VF-4 (waits for SELF_VERIFICATION L4's map model) |
@@ -48,7 +48,7 @@ Counts, from the ruling: 909 `for(` against 8,261 `while(` (`src/` 379 against 5
 Two edges for S6a (DEFAULT_ON_VERIFICATION D14 item 2a and D17), from the ruling:
 
 - A function with a clause that cannot run (`forall`, `seq_of`, a `logic` call) and an unwalkable `for` fails the build. This is the one place the gap forces a rewrite to `while`, and VF-1 is first for it.
-- A written `invariant` in a loop nothing walks is checked by nothing, for `while` and `for` alike. D17's census in v0.2.91 counts these loops and S6a's report names them per `runtime-checked` function; it is not a failure in 0.3.
+- A written `invariant` that cannot run, in a loop nothing walks, is checked by nothing, for `while` and `for` alike. D17's census in v0.2.91 counts these loops and S6a's report names them per `runtime-checked` function; it is not a failure in 0.3.
 
 ## 4. What stays a subset error
 

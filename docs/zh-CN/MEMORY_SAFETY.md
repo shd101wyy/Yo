@@ -60,6 +60,7 @@ main :: (fn() -> unit)({
 | 指针算术 | `p.add(n)`、`p.sub(n)`、`p.offset_from(q)` | 在 `ArrayList(T)` / `Array(T, N)` 上使用索引 |
 | 传递原始指针的调用：被调用者声明的签名接收一个暴露 `*(T)` 的类型 | `read_at(p, n)`、`drop_in_place(p)` | 以集合和引用为参数的 API |
 | C 调用 | 由 `extern "c"` 或 `c_include` 声明的 `abs(int(-2))` | 标准库包装（`std/sys`、`std/fs`） |
+| 把 C 函数变成函数值 | `f := C.toupper`、`apply(C.toupper, n)` | 一个检查参数后再进行调用的 Yo 函数 |
 | 内联汇编 | `asm("nop")` | 无 |
 | 读取 union 成员 | `u.x`、`{ x } := u` | 使用 `enum` 加 `match`：union 不记录最后写入的是哪个成员，把其他成员的字节当作 `bool`、枚举或引用读取是未定义行为。构造 union 和写入成员仍然合法 |
 | 手工声明 `Send` 或 `Sync` | `unsafe(impl(T, Send()))` | 编译器根据类型的结构推导两者 |
@@ -248,6 +249,7 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 | 原地销毁一个值      | `unsafe(drop_in_place(p))`                                         |
 | 指针算术            | `unsafe(p.add(n))`、`unsafe(p.sub(n))`、`unsafe(p.offset_from(q))` |
 | extern "c" 函数调用 | `unsafe(strlen(cstr))`、`unsafe(memcpy(dst, src, n))`              |
+| C 函数作为值 | `f := unsafe(C.toupper)`                                           |
 | 取地址              | `unsafe(addr_of(x))`                                               |
 | 把指针传下去        | `unsafe(read_at(p, n))`                                            |
 | 声明 `Send`/`Sync`  | `unsafe(impl(T, Send()))`                                          |
@@ -269,7 +271,8 @@ copy_bytes :: (fn(dst : *u8, src : *u8, n : usize) -> unit)({
 - 持有原始指针、把它存进 struct 字段、返回它（`xs.ptr()`）
 - 指针比较：`p == q`、`p < q` 等
 - 指针类型转换：`(*u8)(p)`
-- `extern(...)` / `c_include(...)` _声明_（只有*调用处*需要包装）
+- `extern(...)` / `c_include(...)` _声明_（*调用*需要包装，把 C 函数当作值使用也需要）
+- 通过函数值进行的调用，无论它持有哪个函数，除非其签名接收原始指针
 
 原始指针值（`*T`、`?*T`）不携带来源：它是 unsafe 边界，而不是借用。绑定、传递、存储或返回它都不会冻结任何位置，持有它的 struct 也不是持有者——把它放进 `Rc` 是允许的。名义类型仍然携带其**类型实参**的来源：`HashMap(K, &T)` 和 `Deque(&T)` 会被拒绝（E0909），因为来源在类型实参里，而不在被指向者里；`ArrayList(&T)` 的 `_ptr : ?*T` 与 `Box(&T)` 的 `_cell : *T` 同样是原始指针，它们像字段一样通过类型实参携带 `T` 的来源，`UnsafeCell` 之下的来源则是不变的（见下文）。解引用原始指针是 unsafe 代码的承诺，检查器从不替它担保。
 

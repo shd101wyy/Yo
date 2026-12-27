@@ -1,0 +1,28 @@
+// Which invariants cannot run: one that quantifies, one over `produced`, one
+// that names a ghost binding, one that calls a `logic` function. The others of
+// the same heads run, and are not counted.
+{ ArrayList } :: import("std/collections/array-list");
+small :: logic((fn(n : i32) -> bool)(n < i32(100)));
+copy :: (fn(xs : &ArrayList(i32)) -> ArrayList(i32))({
+  mut(out) := ArrayList(i32).new();
+  for(&xs.*, invariant(out == produced(xs.*)), invariant(out.len() <= xs.len()), x => {
+    out.push(x.*);
+  });
+  out
+});
+climb :: (fn(n : i32) -> i32)({
+  ghost(top := n);
+  mut(i) := i32(0);
+  while(i < n, invariant(i <= top), invariant(small(i) || (i <= n)), invariant(i >= i32(0)), decreases(n - i), {
+    i = (i + i32(1));
+  });
+  i
+});
+fill :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < xs.len(), invariant(forall(k : usize, (k < i) ==> (xs(k) == i32(0)))), invariant(xs.len() == old(xs.len())), {
+    xs(i) = i32(0);
+    i = (i + usize(1));
+  });
+});
+export(copy, climb, fill);
