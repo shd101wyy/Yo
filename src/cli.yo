@@ -4271,6 +4271,17 @@ impl(
     ()
   })
 );
+/// For a build that watches the heap: clang must not treat the allocator's
+/// calls as its own. From -O1 on it removes a `malloc` whose block nobody reads
+/// together with its `free`s, before the sanitizer sees either, so a double free
+/// or a leak of such a block went unreported
+/// (issues/fixed/2026-12-25-sanitize-address-misses-a-double-free-of-a-block-clang-removes.md).
+_keep_heap_calls :: (fn(cmd : &mut CcArgv, ensures(cmd.recorded.len() == (old(cmd.recorded.len()) + usize(4)))) -> unit)({
+  cmd.arg("-fno-builtin-malloc");
+  cmd.arg("-fno-builtin-calloc");
+  cmd.arg("-fno-builtin-realloc");
+  cmd.arg("-fno-builtin-free");
+});
 /// Build a runnable `Command` from a recorded argv.
 _cc_command :: (fn(program : &String, argv : &ArrayList(String)) -> Command)({
   mut(c) := Command.new(program.as_str());
@@ -7209,12 +7220,14 @@ run_compile :: (
       if(bundled.is_some() || _asan_runtime_is_usable(&output, cc.clone(), io), {
         cmd.arg("-fsanitize=address");
         cmd.arg("-fno-omit-frame-pointer");
+        _keep_heap_calls(&mut cmd);
       }, {
         eprintln(String.from("AddressSanitizer is not functional with this compiler setup (likely a version mismatch between clang and the ASAN runtime library). Skipping sanitizer. Install a matching ASAN runtime or use --cc with a compatible compiler."));
       });
     },
     (sanitize == "leak") => {
-      _arg_c := cmd.arg("-fsanitize=leak");
+      cmd.arg("-fsanitize=leak");
+      _keep_heap_calls(&mut cmd);
     },
     (sanitize == "thread") => {
       cmd.arg("-fsanitize=thread");
