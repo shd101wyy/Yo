@@ -95,7 +95,7 @@ _count_unsafe_calls :: (
   fn(
     e : &AstExpr,
     // A name holds no call.
-    ensures(match(e, Rc(.Atom(_, _)) => (r == usize(0)), Rc(.FnCall(_, _, _, _, _)) => true))
+    ensures(match(e, Rc(.Atom(..)) => (r == usize(0)), Rc(.FnCall(..)) => true))
   ) -> (r : usize)
 )(
   match(
@@ -117,7 +117,7 @@ _count_unsafe_calls :: (
       });
       n
     },
-    Rc(.Atom(_, _)) => usize(0)
+    Rc(.Atom(..)) => usize(0)
   )
 );
 /// The clauses `requires(...)` / `ensures(...)` written in a function type
@@ -143,7 +143,7 @@ _contract_clauses :: (
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   )
 );
 /// The function type of a function literal `(fn(...) -> T)(body)`: its
@@ -152,17 +152,17 @@ _fn_literal_type :: (
   fn(
     e : &AstExpr,
     // Only a call is a literal.
-    ensures(r.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))
+    ensures(r.is_none() || match(e, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))
   ) -> (r : Option(AstExpr))
 )(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => if(
-      (args.len() == usize(1)) && (ast_expr_is_fn_call_of(f, "fn", .None) || (ast_expr_is_fn_call_of(f, "->", .Some(usize(2))) && match(f, Rc(.FnCall(_, _, Rc(fa), _, _)) => match(fa.get(usize(0)).cloned(), .Some(p) => ast_expr_is_fn_call_of(&p, "fn", .None), .None => false), Rc(.Atom(_, _)) => false))),
+      (args.len() == usize(1)) && (ast_expr_is_fn_call_of(f, "fn", .None) || (ast_expr_is_fn_call_of(f, "->", .Some(usize(2))) && match(f, Rc(.FnCall(_, _, Rc(fa), _, _)) => match(fa.get(usize(0)).cloned(), .Some(p) => ast_expr_is_fn_call_of(&p, "fn", .None), .None => false), Rc(.Atom(..)) => false))),
       Option(AstExpr).Some(Rc.clone(f.*)),
       Option(AstExpr).None
     ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// The name a binding's left side binds: `f` of `f`, `(f : T)` and
@@ -181,7 +181,7 @@ _binder_name :: (
       match(la.get(usize(0)).cloned(), .Some(first) => recur(&first), .None => ast_expr_to_string(l)),
       ast_expr_to_string(l)
     ),
-    Rc(.Atom(_, _)) => ast_expr_to_string(l)
+    Rc(.Atom(..)) => ast_expr_to_string(l)
   )
 );
 /// Record `rhs` as the function `name` (at `tok`) when it contains
@@ -230,7 +230,7 @@ _note_impl_members :: (
       ast_expr_is_fn_call_of(a, ":", .Some(usize(2))) => match(
         a,
         Rc(.FnCall(_, _, Rc(pair), _, _)) => match((pair.get(usize(0)).cloned(), pair.get(usize(1)).cloned()), (.Some(l), .Some(r)) => _note_unsafe_function(file, &`${target}.${ast_expr_to_string(&l)}`, &ast_expr_token(&l), &r, out), _ => ()),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       ),
       true => match(
         a,
@@ -241,7 +241,7 @@ _note_impl_members :: (
           });
           recur(file, target, &nested, out);
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       )
     );
   });
@@ -262,7 +262,7 @@ _collect_unsafe_functions :: (
       (ast_expr_is_fn_call_of(e, "::", .Some(usize(2))) || ast_expr_is_fn_call_of(e, ":=", .Some(usize(2))) || ast_expr_is_fn_call_of(e, "=", .Some(usize(2)))) => match(
         e,
         Rc(.FnCall(_, _, Rc(pair), _, _)) => match((pair.get(usize(0)).cloned(), pair.get(usize(1)).cloned()), (.Some(l), .Some(r)) => _note_unsafe_function(file, &_binder_name(&l), &ast_expr_token(&l), &r, out), _ => ()),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       ),
       ast_expr_is_fn_call_of(e, "impl", .None) => match(
         e,
@@ -283,12 +283,12 @@ _collect_unsafe_functions :: (
           });
           _note_impl_members(file, &target, &members, out);
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       ),
       ast_expr_is_fn_call_of(e, "test", .None) => match(
         e,
         Rc(.FnCall(_, _, Rc(targs), _, _)) => _note_unsafe_function(file, &`test ${match(targs.get(usize(0)).cloned(), .Some(t0) => ast_expr_to_string(&t0), .None => String.new())}`, &ast_expr_token(e), e, out),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       ),
       true => _note_unsafe_function(file, &String.from("(top level)"), &ast_expr_token(e), e, out)
     );

@@ -422,9 +422,9 @@ _is_extern_future :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r :
   match(
     t,
     Rc(.SomeT({ resolution : .Some(r) })) => cond(
-      match(r, Rc(.ExternOpaqueT(_, _)) => true, _ => false) => some_t_requires_future(t),
+      match(r, Rc(.ExternOpaqueT(..)) => true, _ => false) => some_t_requires_future(t),
       // The chain's end is an extern type: the chain ends, so this does.
-      (is_some_type(r) && match(resolution_chain_end(r), Rc(.ExternOpaqueT(_, _)) => true, _ => false)) => recur(r),
+      (is_some_type(r) && match(resolution_chain_end(r), Rc(.ExternOpaqueT(..)) => true, _ => false)) => recur(r),
       true => false
     ),
     _ => false
@@ -446,7 +446,7 @@ _pointer_shape :: (fn(pointee : &TypeValue, ensures(!type_is_sized(pointee) || m
     type_is_sized(pointee) => _scalar(.Pointer),
     true => match(
       _representation_of(pointee),
-      Rc(.DynT(_, _, _, _)) => dyn_pointer_shape(),
+      Rc(.DynT(..)) => dyn_pointer_shape(),
       Rc(.SomeT({ name })) => TypeShape.Unknown(why : `a pointer to the open type variable ${name}, which may be unsized`),
       _ => slice_pointer_shape()
     )
@@ -520,11 +520,11 @@ type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erase
     Rc(.CLongDouble) => _scalar(.CLongDouble),
     Rc(.Pointer(pointee)) => _pointer_shape(pointee),
     Rc(.Reference(pointee, _, _)) => _pointer_shape(pointee),
-    Rc(.Func(_, _, _, _, _, _, _)) => _scalar(.Pointer),
+    Rc(.Func(..)) => _scalar(.Pointer),
     // `Str` and `DynT` name unsized types; where one stands as a value it is
     // the pointer that carries it.
     Rc(.Str) => slice_pointer_shape(),
-    Rc(.DynT(_, _, _, _)) => dyn_pointer_shape(),
+    Rc(.DynT(..)) => dyn_pointer_shape(),
     Rc(.Array(elem, count, length_var)) => cond(
       (length_var.len() > usize(0)) => TypeShape.Unknown(why : `the length ${length_var} is an open variable`),
       true => array_shape(elem, count.*)

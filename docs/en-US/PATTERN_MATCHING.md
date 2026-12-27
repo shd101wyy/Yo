@@ -178,7 +178,7 @@ leaves :: (fn(t : Tree) -> i32)(
   match(
     t,
     .Node(Rc(.Leaf(a)), Rc(.Leaf(b))) => (a + b),
-    .Node(_, _) => i32(-1),
+    .Node(..) => i32(-1),
     .Leaf(n) => n
   )
 );

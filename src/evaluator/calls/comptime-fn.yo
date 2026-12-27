@@ -985,7 +985,7 @@ _ctor_result_is_own :: (
   fn(
     v : &EvalValue,
     func_id : &String,
-    ensures(match(v, Rc(.TypeVal(Rc(.Reference(_, _, _)))) => !own, Rc(.TypeVal(_)) => true, _ => own))
+    ensures(match(v, Rc(.TypeVal(Rc(.Reference(..)))) => !own, Rc(.TypeVal(_)) => true, _ => own))
   ) -> (own : bool)
 )(
   match(
@@ -995,8 +995,8 @@ _ctor_result_is_own :: (
       enum_fid := lookup_enum_cfid(own_eid);
       (enum_fid.len() == usize(0)) || (enum_fid == func_id.*)
     },
-    Rc(.TypeVal(Rc(.TraitT(_, _, _, _, _, _)))) => true,
-    Rc(.TypeVal(Rc(.SomeT(_, _, _, _, _, _, _)))) => true,
+    Rc(.TypeVal(Rc(.TraitT(..)))) => true,
+    Rc(.TypeVal(Rc(.SomeT(..)))) => true,
     Rc(.TypeVal(_)) => false,
     _ => true
   )
@@ -1058,7 +1058,7 @@ _origin_type_args :: (
   });
   (i : usize) = usize(0);
   while((i < arg_vals.len()) && (i < params.len()), i = (i + usize(1)), {
-    t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(_, _)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
+    t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
     if(type_carries_origin(&t) || type_has_origin_position(&t), {
       match(
         get_variables_from_env(callee_env, &params(i)).last().cloned(),
@@ -1248,7 +1248,7 @@ _static_at_own_place :: (fn(frames : &ArrayList(_ConstructorFrame), func_id : &S
 /// parameters in order and for no other. The call may stand in another
 /// constructor's body (`A(p)` holds a `B(p)`, and `B(r)` an `A(r)`): its names
 /// are read back to `func_id`'s own.
-_recursive_origin_changed :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), ensures(match(function_value, Rc(.FuncVal(_, _)) => true, _ => r.is_none()))) -> (r : Option(String)))({
+_recursive_origin_changed :: (fn(func_id : &String, function_value : &EvalValue, arg_vals : &ArrayList(EvalValue), ensures(match(function_value, Rc(.FuncVal(..)) => true, _ => r.is_none()))) -> (r : Option(String)))({
   params := _constructor_params(function_value);
   given := _argument_origins(arg_vals);
   frames := g_constructor_frames.with(fs => fs.clone());
@@ -1257,7 +1257,7 @@ _recursive_origin_changed :: (fn(func_id : &String, function_value : &EvalValue,
     (k : usize) = usize(0);
     while(k < given(i).len(), k = (k + usize(1)), {
       if(is_static_origin(&given(i)(k)), {
-        if(!_static_at_own_place(&frames, func_id, i, k, match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(_, _)))) => true, _ => false)), {
+        if(!_static_at_own_place(&frames, func_id, i, k, match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => true, _ => false)), {
           return(Option(String).Some(params(i).clone()));
         });
       }, {
@@ -1311,7 +1311,7 @@ _has_origin_argument :: (
 )({
   (i : usize) = usize(0);
   while(i < arg_vals.len(), i = (i + usize(1)), {
-    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => true, _ => false), {
+    if(match(arg_vals.get(i).cloned(), .Some(Rc(.TypeVal(Rc(.OriginSet(..))))) => true, _ => false), {
       return(true);
     });
   });
@@ -2191,7 +2191,7 @@ evaluate_comptime_fn_call :: (
       Rc(.FnCall(_, ce_fn, Rc(ce_args), ce_infix, _)) => cond(
         (ce_infix.* && (ce_args.len() == usize(2)) && ast_expr_is_atom_of(&ce_fn.*, ".")) => match(
           ce_args.get(usize(1)).cloned(),
-          .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
+          .Some(member) => match(member, Rc(.Atom(_, m_tok)) => m_tok.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
           .None => String.from("")
         ),
         true => String.from("")
@@ -2242,7 +2242,7 @@ evaluate_comptime_fn_call :: (
               });
               match(
                 all_arg_vals.get(tpl_i).cloned(),
-                .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
+                .Some(Rc(.TypeVal(Rc(.OriginSet(..))))) => tpl.push_str(DISPLAY_ORIGIN_MARK),
                 .Some(tav) => tpl.push_str(value_to_string(&tav).as_str()),
                 .None => ()
               );

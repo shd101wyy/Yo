@@ -450,7 +450,7 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.BoolT) => .Ok(_plain(t, cx)),
     Rc(.Void) => .Ok(_plain(t, cx)),
     Rc(.Str) => .Ok(_plain(t, cx)),
-    Rc(.Int(_, _)) => .Ok(_plain(t, cx)),
+    Rc(.Int(..)) => .Ok(_plain(t, cx)),
     Rc(.Float(_)) => .Ok(_plain(t, cx)),
     Rc(.Usize) => .Ok(_plain(t, cx)),
     Rc(.Isize) => .Ok(_plain(t, cx)),
@@ -531,7 +531,7 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.FutureTraitT(_, _, origin)) => .Ok(_opaque(t, origin, cx)),
     // `Dyn(Trait)` is `Dyn(Trait, static)` (REFERENCES_AND_ORIGINS O4, O10):
     // a payload is erased only when it holds nothing that ends.
-    Rc(.DynT(_, _, _, _)) => .Ok(_opaque(t, &t_origin_static(), cx)),
+    Rc(.DynT(..)) => .Ok(_opaque(t, &t_origin_static(), cx)),
     Rc(.SomeT({ id, name, parent_type, bounds, resolution })) => cond(
       is_origin_kind(parent_type) => .Ok(_origin_node(t, &_origin_variable(t, id, resolution, cx), cx)),
       // `Impl(...)`, and the nameless wrapper of a `dyn(...)` payload: opaque
@@ -554,7 +554,7 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     // Erased at run time, and a mode of a slot: the type inside.
     Rc(.RefineT(inner, _)) => _node(inner, cx),
     Rc(.ValueSlot(inner)) => _node(inner, cx),
-    Rc(.OriginSet(_, _)) => .Ok(_origin_node(t, t, cx))
+    Rc(.OriginSet(..)) => .Ok(_origin_node(t, t, cx))
   )
 );
 _binding_of :: (fn(id : &String, bindings : &ArrayList(TypeBinding), ensures(match(r, .Some(at) => (at < bindings.len()), .None => true))) -> (r : Option(usize)))({
@@ -727,7 +727,7 @@ _arguments_of :: (fn(t : &TypeValue, own : &SharedList(TypeValue), recorded : &S
   shell := is_substituted_shell(t);
   extra := match(
     own.get(own.len() - usize(1)),
-    .Some(last) => match(&last, Rc(.OriginSet(_, _)) => ((own.len() == (recorded.len() + usize(1))) && (!recorded.is_empty() || _is_rigid(&last))), _ => false),
+    .Some(last) => match(&last, Rc(.OriginSet(..)) => ((own.len() == (recorded.len() + usize(1))) && (!recorded.is_empty() || _is_rigid(&last))), _ => false),
     .None => false
   );
   kept := cond(
@@ -1701,7 +1701,7 @@ _all_at_values :: (
 });
 _is_or_hides_reference :: (fn(ty : &TypeValue, ensures(yes || !is_some_type(ty))) -> (yes : bool))({
   base := _referent_slot(ty);
-  is_some_type(&base) || match(&base, Rc(.Reference(_, _, _)) => true, _ => false)
+  is_some_type(&base) || match(&base, Rc(.Reference(..)) => true, _ => false)
 });
 /// `ty`, or what a slot hands by value.
 _referent_slot :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.ValueSlot(_)) => true, _ => (is_some_type(&base) == is_some_type(ty))))) -> (base : TypeValue))(match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty.*)));
@@ -1786,7 +1786,7 @@ slot_lends :: (fn(params : &ArrayList(TypePositions), record : Option(usize), en
       (k : usize) = usize(0);
       while(k < params(i).positions.len(), k = (k + usize(1)), {
         p := params(i).positions(k).clone();
-        if(!p.per_call && p.variable.is_none() && match(&p.of, Rc(.TypeAppT(_, _)) => false, _ => true), {
+        if(!p.per_call && p.variable.is_none() && match(&p.of, Rc(.TypeAppT(..)) => false, _ => true), {
           return(true);
         });
       });
@@ -2326,7 +2326,7 @@ _calls_by_bound :: (
   .Ok(())
 });
 /// `ty` without the references it is behind, or the slot that hands it by value.
-_referent :: (fn(ty : &TypeValue, ensures(match(&to, Rc(.Reference(_, _, _)) => false, Rc(.ValueSlot(_)) => false, _ => true))) -> (to : TypeValue))(match(ty, Rc(.Reference(inner, _, _)) => recur(inner), Rc(.ValueSlot(inner)) => recur(inner), _ => Rc.clone(ty.*)));
+_referent :: (fn(ty : &TypeValue, ensures(match(&to, Rc(.Reference(..)) => false, Rc(.ValueSlot(_)) => false, _ => true))) -> (to : TypeValue))(match(ty, Rc(.Reference(inner, _, _)) => recur(inner), Rc(.ValueSlot(inner)) => recur(inner), _ => Rc.clone(ty.*)));
 /// Bind the variable `v`, when nothing does, as the one of its name is.
 _bind_as_named :: (fn(v : &TypeValue, met : &ArrayList(TypeValue), bindings : &mut ArrayList(TypeBinding), ensures(bindings.len() <= (old(bindings.len()) + usize(1)))) -> unit)({
   (id, _) := match(_id_and_name(v), .Some(x) => x, .None => return(()));
@@ -2822,7 +2822,7 @@ static_positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .
 /// Two indices in the order of two walks.
 _Pair :: struct(a : usize, b : usize);
 derive(_Pair, Copy, Clone, Eq(_Pair));
-_differ :: (fn(a : &Rc(_Node), b : &Rc(_Node), ensures(match(&e, .Differ(_, _, _, _) => true, _ => false))) -> (e : ShapeError))(
+_differ :: (fn(a : &Rc(_Node), b : &Rc(_Node), ensures(match(&e, .Differ(..) => true, _ => false))) -> (e : ShapeError))(
   ShapeError.Differ(a : Rc.clone(a.*.*.ty), b : Rc.clone(b.*.*.ty), at_a : Rc.clone(a.*.*.ty), at_b : Rc.clone(b.*.*.ty))
 );
 /// What an opaque node hides.
@@ -2844,12 +2844,12 @@ _hidden_by :: (fn(n : &Rc(_Node), ensures((n.*.*.head == _Head.Opaque) || match(
     _Hidden.Nothing,
     match(
       &n.*.*.ty,
-      Rc(.DynT(_, _, _, _)) => _Hidden.Payload,
+      Rc(.DynT(..)) => _Hidden.Payload,
       Rc(.SomeT({ resolution })) => _Hidden.Type(found : match(resolution, .Some(t) => Option(TypeValue).Some(Rc.clone(t)), .None => Option(TypeValue).None)),
       Rc(.Struct({ id })) => _Hidden.Frame(id : id.clone()),
       Rc(.TraitT({ id : _ })) => _Hidden.Implementor,
       Rc(.FnTraitT({ base_name : _ })) => _Hidden.Implementor,
-      Rc(.FutureTraitT(_, _, _)) => _Hidden.Implementor,
+      Rc(.FutureTraitT(..)) => _Hidden.Implementor,
       // `_node` makes no other type opaque; one it did would have no rule.
       _ => _Hidden.Nothing
     )

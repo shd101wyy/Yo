@@ -91,7 +91,7 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
         .None => .Err(_no_text(text, ty))
       )
     ),
-    .Pair(_, _) => {
+    .Pair(..) => {
       pointee := _pointee(&base);
       is_text := match(&pointee, Rc(.Str) => true, Rc(.ComptimeString) => true, _ => false);
       quoted := ((text.len() >= usize(2)) && text.starts_with("\"") && text.ends_with("\""));
@@ -411,7 +411,7 @@ prim :: (fn(p : &mut Printer, body : &Body, op : PrimOp, ty : &TypeValue, list :
 _tail_count :: (
   fn(
     ty : &TypeValue,
-    ensures(n.is_none() || match(step_base(ty), Rc(.Array(_, _, _)) => true, Rc(.Struct({ id : _ })) => true, _ => false))
+    ensures(n.is_none() || match(step_base(ty), Rc(.Array(..)) => true, Rc(.Struct({ id : _ })) => true, _ => false))
   ) -> (n : Option(usize))
 )(
   match(
@@ -445,13 +445,13 @@ cast :: (fn(p : &mut Printer, body : &Body, kind : CastKind, operand : Operand, 
   });
   v := match(held, .Word(w) => w, _ => return(.Err(refused)));
   if(kind == CastKind.Unsize, {
-    is_slice := match(step_base(&_pointee(&step_base(ty))), Rc(.DynT(_, _, _, _)) => false, _ => true);
+    is_slice := match(step_base(&_pointee(&step_base(ty))), Rc(.DynT(..)) => false, _ => true);
     return(
       match(
         _tail_count(&_pointee(&step_base(&from_ty))),
         .Some(count) => match(
           to.hold,
-          .Pair(_, _) => if(is_slice, .Ok(Held.Pair(first : v, second : p.size(count))), .Err(refused)),
+          .Pair(..) => if(is_slice, .Ok(Held.Pair(first : v, second : p.size(count))), .Err(refused)),
           _ => .Err(refused)
         ),
         .None => .Err(refused)
@@ -647,7 +647,7 @@ rvalue :: (fn(p : &mut Printer, body : &Body, rv : &Rvalue, ensures(p.w.current 
     .Ref(_, place, _) => _address(p, body, place.*),
     .AddrOf(place) => _address(p, body, place.*),
     .Aggregate(kind, ty, list) => _aggregate(p, body, kind.*, ty, list.*),
-    .Call(_, _) => .Err(unprinted(Why.Call, String.from("a call"))),
+    .Call(..) => .Err(unprinted(Why.Call, String.from("a call"))),
     .Discriminant(place) => {
       spot := try(spot_of(p, body, place.*));
       .Ok(Held.Word(v : try(variant_index(p, &spot))))

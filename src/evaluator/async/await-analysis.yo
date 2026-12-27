@@ -90,16 +90,16 @@ derive(AwaitPointExtra, Clone);
 _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : &(str, static)) -> bool)(
   match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, outer_func_box, _, _, _)) => match(
       outer_func_box,
-      Rc(.Atom(_, _)) => false,
+      Rc(.Atom(..)) => false,
       Rc(.FnCall(_, dot_func_box, Rc(dot_args), is_infix, _)) => cond(
         (is_infix.* == false) => false,
         (dot_args.len() != usize(2)) => false,
         true => match(
           dot_func_box,
-          Rc(.FnCall(_, _, _, _, _)) => false,
+          Rc(.FnCall(..)) => false,
           Rc(.Atom(_, dot_tok)) => cond(
             (dot_tok.*.*.kind != TokenKind.Dot) => false,
             true => {
@@ -120,13 +120,13 @@ _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : 
                     (inner_args.len() != usize(2)) => false,
                     true => match(
                       inner_fb,
-                      Rc(.FnCall(_, _, _, _, _)) => false,
+                      Rc(.FnCall(..)) => false,
                       Rc(.Atom(_, inner_tok)) => cond(
                         (inner_tok.*.kind != TokenKind.Dot) => false,
                         true => match(
                           inner_args.get(usize(1)).cloned(),
                           .None => false,
-                          .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+                          .Some(Rc(.FnCall(..))) => false,
                           .Some(Rc(.Atom(_, itok))) => (itok.*.value.* == obj_name)
                         )
                       )
@@ -140,7 +140,7 @@ _is_dot_access :: (fn(expr : &AstExpr, obj_name : &(str, static), method_name : 
                 true => match(
                   dot_args.get(usize(1)).cloned(),
                   .None => false,
-                  .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+                  .Some(Rc(.FnCall(..))) => false,
                   .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == method_name)
                 )
               )
@@ -222,22 +222,22 @@ is_join_handle_await_call :: (fn(expr : &AstExpr) -> bool)({
   // source and a suspected trigger for the intermittent RC freelist corruption.
   is_method_await := match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, outer_func_box, _, _, _)) => match(
       outer_func_box,
-      Rc(.Atom(_, _)) => false,
+      Rc(.Atom(..)) => false,
       Rc(.FnCall(_, dot_func_box, Rc(dot_args), is_infix, _)) => cond(
         (is_infix.* == false) => false,
         (dot_args.len() != usize(2)) => false,
         true => match(
           dot_func_box,
-          Rc(.FnCall(_, _, _, _, _)) => false,
+          Rc(.FnCall(..)) => false,
           Rc(.Atom(_, dot_tok)) => cond(
             (dot_tok.*.*.kind != TokenKind.Dot) => false,
             true => match(
               dot_args.get(usize(1)).cloned(),
               .None => false,
-              .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+              .Some(Rc(.FnCall(..))) => false,
               .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == "await")
             )
           )
@@ -265,7 +265,7 @@ get_future_variable_id_ :: (
   // Extract the token from the await_arg; must be an Identifier Atom
   await_tok := match(
     await_arg.clone(),
-    Rc(.FnCall(_, _, _, _, _)) => {
+    Rc(.FnCall(..)) => {
       return(Option(String).None);
     },
     Rc(.Atom(_, tok)) => Rc.clone(tok)
@@ -325,7 +325,7 @@ detect_await_expr_ :: (
   expr_for_sp := expr.clone();
   match(
     expr,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     // unreachable: is_io_await_call already confirmed FnCall
     Rc(.FnCall(_, _, _, _, tok)) => {
       // Get the first argument (the future being awaited), through its
@@ -515,7 +515,7 @@ analyze_await_points :: (
           }, {
             unwrapping = false;
           }),
-          Rc(.Atom(_, _)) => {
+          Rc(.Atom(..)) => {
             unwrapping = false;
           }
         );
@@ -1009,7 +1009,7 @@ impl_coroutine_bound_of :: (fn(t : &TypeValue) -> Option(String))(
           req.get(i).cloned(),
           .Some(tt) => match(
             &tt,
-            Rc(.TraitT(_, _, _, _, _, _)) => if(is_coroutine_trait(&tt), {
+            Rc(.TraitT(..)) => if(is_coroutine_trait(&tt), {
               found = Option(String).Some(coroutine_bound_text(&tt));
             }),
             _ => ()
@@ -1205,7 +1205,7 @@ _ag_operand_kind :: (fn(a : &AwaitGraphSite) -> u8)({
   while(hops < usize(64), hops = (hops + usize(1)), {
     match(
       some_resolution(&cur),
-      .Some(Rc(.ExternOpaqueT(_, _))) => return(u8(1)),
+      .Some(Rc(.ExternOpaqueT(..))) => return(u8(1)),
       .Some(next) => {
         cur = next;
       },
