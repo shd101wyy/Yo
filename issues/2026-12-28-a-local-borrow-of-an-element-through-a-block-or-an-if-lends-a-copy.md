@@ -1,0 +1,53 @@
+# A local borrow of a collection's element, taken as the value of a block, an `if`, a `cond` or a `match`, lends a copy
+
+**Severity:** S1 (writes through the borrow are lost, with no diagnostic; the borrow points at a dead temporary)
+**Status:** open
+**Found:** 2026-12-28, in v0.2.95 and develop, while changing `src/codegen/chunk-assembly.yo`: a test of it stopped with ASan's `stack-use-after-scope`
+
+## Reproducer
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+main :: (fn() -> unit)({
+  mut(lists) := ArrayList(ArrayList(u8)).new();
+  lists.push(ArrayList(u8).new());
+  mut(rest) := ArrayList(u8).new();
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    into := if(i < usize(2), &mut lists(usize(0)), &mut rest);
+    into.push(u8(i));
+  });
+  println(`${lists(usize(0)).len()} ${rest.len()}`);
+});
+export(main);
+```
+
+It prints `0 2`; `2 2` is right. With `--sanitize address` it stops at the `push` with `stack-use-after-scope`.
+
+| `into :=` | Result |
+| --- | --- |
+| `&mut lists(usize(0))` | refused, E0927: a local borrow needs a place |
+| `{ &mut lists(usize(0)) }` | accepted, `0 0` |
+| `if(…, &mut lists(usize(0)), &mut rest)`, and the same with `cond` | accepted, `0 2` |
+| `match(i, usize(0) => &mut lists(usize(0)), _ => &mut rest)` | accepted, `0 3` |
+| `if(…, &mut a, &mut rest)` over two locals | right |
+
+## Root cause
+
+E0927 looks at the initializer's own shape: `&mut lists(0)` is no place, because the element comes from `Index`'s
+projection, and is refused. The same expression as the tail of a block or an arm is not looked at. The emitter then
+lends a copy whose scope is the arm:
+
+```c
+if (__yo_v_i < 2ULL) {
+  T tmp = (*index(&__yo_v_lists, 0ULL));
+  into = &tmp;
+}
+```
+
+## Fix
+
+Ask the question of E0927 of the value each arm yields, or lower a projection in that position to the pointer the
+projection returns, which is what an argument `f(&mut lists(0))` gets. The second accepts the program and is right.
+Either way the emitter must never take the address of a temporary for a borrow that outlives its block.
