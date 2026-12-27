@@ -5,6 +5,10 @@
 //!                    -> lean/prove.yo: a term, and the kernel's verdict on it
 //!                    -> one `CheckRow` for each check
 //!
+//! An invariant at the head of its loop has an obligation for each way there,
+//! on entry and after a turn. They are one check and one row, `proved` when
+//! each of them is.
+//!
 //! `proved` has one meaning: the kernel accepted a term for the check's
 //! obligation in this process. Nothing here removes a check: a proved one
 //! runs like every other.
@@ -27,7 +31,7 @@ json :: import("std/encoding/json");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
-{ Bodies, CheckAnswer, CheckObligation, body_obligations } :: import("./yir/gen.yo");
+{ Bodies, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file } :: import("./lean/slice.yo");
 { Prover, Outcome, Reason, default_limits } :: import("./lean/prove.yo");
@@ -393,37 +397,85 @@ impl(
     match(self.of.get(&n), .Some(es) => es.get(k).copied().unwrap_or(false), .None => false)
   })
 );
-_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, c : &CheckObligation, requires(b < bodies.all.len()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
+/// What came of one obligation: `key` is the sha256 of its text, or "" when
+/// nothing was asked.
+_Asked :: struct(verdict : _Verdict, key : String, unknown : ArrayList(String), through : ArrayList(String));
+_unasked :: (fn(why : String, requires(!why.is_empty()), ensures(!r.verdict.proved)) -> (r : _Asked))(
+  _Asked(verdict : _Verdict(proved : false, why : why), key : String.new(), unknown : ArrayList(String).new(), through : ArrayList(String).new())
+);
+_ask_one :: (fn(judge : &mut _Judge, answer : &CheckAnswer, ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))(
+  match(
+    answer,
+    .Unreached => _unasked(`no path was followed to it`),
+    .NotAttempted(why) => _unasked(`not tried: the prover does not know ${_gap_text(why)}`),
+    .Query(q, lost, through) => match(
+      Graph.of(q),
+      .Err(why) => _unasked(`the prover does not read it: ${why}`),
+      .Ok(g) => {
+        key := sha256_hex(&g.text().into_bytes());
+        v := judge.ask(g, &key);
+        unknown := if(v.proved, ArrayList(String).new(), _gaps_text(lost));
+        _Asked(verdict : v, key : key, unknown : unknown, through : through.clone())
+      }
+    )
+  )
+);
+/// Adds to `into` what of `more` it does not have.
+_add_new :: (fn(into : &mut ArrayList(String), more : &ArrayList(String), ensures(into.len() >= old(into.len()))) -> unit)(
+  for(more, m => if(!into.contains(m), into.push(m.clone())))
+);
+/// The obligations `ways` of one check as one: it is proved when each of them
+/// is, and otherwise `why` says which way into the loop is not.
+_ask_all :: (fn(judge : &mut _Judge, checks : &ArrayList(CheckObligation), ways : &ArrayList(usize), requires(!ways.is_empty()), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))({
+  mut(proved) := true;
+  mut(whys) := ArrayList(String).new();
+  mut(keys) := ArrayList(String).new();
+  mut(unknown) := ArrayList(String).new();
+  mut(through) := ArrayList(String).new();
+  for(ways, n => {
+    c := checks.index(n.*);
+    one := _ask_one(judge, &c.answer);
+    keys.push(one.key.clone());
+    _add_new(&mut through, &one.through);
+    if(!one.verdict.proved, {
+      proved = false;
+      _add_new(&mut unknown, &one.unknown);
+      way := match(c.edge, .None => String.new(), .Entry => `on entry to the loop: `, .Turn => `after a turn of the loop: `);
+      why := `${way}${one.verdict.why}`;
+      if(!whys.contains(&why), whys.push(why));
+    });
+  });
+  _Asked(verdict : _Verdict(proved : proved, why : whys.join("; ")), key : keys.join("+"), unknown : unknown, through : through)
+});
+/// The obligations of the check that `checks(nth)` belongs to, `.None` when an
+/// earlier one of them stands for it.
+_ways_of :: (fn(checks : &ArrayList(CheckObligation), nth : usize, requires(nth < checks.len()), ensures(match(&r, .Some(ways) => !ways.is_empty(), .None => (checks(nth).edge != HeadEdge.None)))) -> (r : Option(ArrayList(usize))))({
+  mut(ways) := ArrayList(usize).new();
+  if(checks(nth).edge == HeadEdge.None, {
+    ways.push(nth);
+    return(.Some(ways));
+  });
+  for(checks.indices(), n => {
+    if((checks(n).edge != HeadEdge.None) && (checks(n).stmt == checks(nth).stmt), {
+      if(n < nth, {
+        return(.None);
+      });
+      ways.push(n);
+    });
+  });
+  .Some(ways)
+});
+/// The row of the check whose obligations are `ways`, the first of them `nth`.
+_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, checks : &ArrayList(CheckObligation), ways : &ArrayList(usize), requires((b < bodies.all.len()) && (nth < checks.len()) && !ways.is_empty()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
+  c := checks.index(nth);
   instance := _instance_type(&bodies.all(b).key.instance);
   kind := kind_text(c.kind);
   // A coroutine's `accepts` is a `requires` of its body, and it is checked at each step.
   at_entry := (bodies.all(b).kind != BodyKind.Coroutine);
-  mut(key) := String.new();
-  mut(by) := ArrayList(String).new();
-  mut(unknown) := ArrayList(String).new();
-  verdict := cond(
-    empty => _Verdict(proved : false, why : `the clause is true whatever the arguments are`),
-    (at_entry && (c.kind == CheckKind.Requires) && c.callee.is_none()) => _Verdict(proved : false, why : `it is checked at the function's entry, for every caller`),
-    true => match(
-      &c.answer,
-      .Unreached => _Verdict(proved : false, why : `no path was followed to it`),
-      .NotAttempted(why) => _Verdict(proved : false, why : `not tried: the prover does not know ${_gap_text(why)}`),
-      .Query(q, lost, through) => {
-        by = through.clone();
-        match(
-          Graph.of(q),
-          .Err(why) => _Verdict(proved : false, why : `the prover does not read it: ${why}`),
-          .Ok(g) => {
-            key = sha256_hex(&g.text().into_bytes());
-            v := judge.ask(g, &key);
-            if(!v.proved, {
-              unknown = _gaps_text(lost);
-            });
-            v
-          }
-        )
-      }
-    )
+  asked := cond(
+    empty => _unasked(`the clause is true whatever the arguments are`),
+    (at_entry && (c.kind == CheckKind.Requires) && c.callee.is_none()) => _unasked(`it is checked at the function's entry, for every caller`),
+    true => _ask_all(judge, checks, ways)
   );
   CheckRow(
     at : c.at.clone(),
@@ -431,11 +483,11 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     instance : instance.clone(),
     kind : kind.clone(),
     callee : c.callee.clone(),
-    status : cond(empty => CheckStatus.Empty, verdict.proved => CheckStatus.Proved, true => CheckStatus.Runs),
-    why : verdict.why.clone(),
-    unknown : unknown,
-    through : by,
-    id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${key}`
+    status : cond(empty => CheckStatus.Empty, asked.verdict.proved => CheckStatus.Proved, true => CheckStatus.Runs),
+    why : asked.verdict.why.clone(),
+    unknown : asked.unknown.clone(),
+    through : asked.through.clone(),
+    id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${asked.key}`
   )
 });
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
@@ -461,6 +513,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
     mut(at) := usize(0);
     mut(owed) := usize(0);
     for(found.checks.indices(), nth => {
+      ways := match(_ways_of(&found.checks, nth), .Some(w) => w, .None => continue);
       mut(empty) := false;
       if(found.checks(nth).kind == CheckKind.Requires, {
         s := usize(found.checks(nth).stmt);
@@ -482,7 +535,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
           owed = (owed + usize(1));
         });
       });
-      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found.checks(nth));
+      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found.checks, &ways);
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
