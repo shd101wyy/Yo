@@ -12,6 +12,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
+{ minted_number_at } :: import("./utils.yo");
 { open_sync, close_sync, write_sync } :: import("std/sys/file");
 { panic } :: import("std/assert");
 { O_WRONLY, O_CREAT, O_TRUNC, O_CLOEXEC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
@@ -334,7 +335,10 @@ impl(
       .None => usize(0)
     )
   }),
-  /// `text` with each minted temporary's name as this emission writes it.
+  /// `text` with each minted temporary's name as this emission writes it. A
+  /// string or character literal is the program's own text and stays; the lexer
+  /// refuses an identifier of the program that `minted_number_at` would take
+  /// for a minted one.
   renumber : (fn(self : &mut Self, text : &String, ensures(r.len() <= text.len())) -> (r : String))({
     if(!text.contains("_9"), {
       return(text.clone());
@@ -342,24 +346,46 @@ impl(
     n := text.len();
     mut(out) := String.new();
     (mut(from) : usize) = usize(0);
-    (mut(i) : usize) = usize(1);
+    // `/` in a comment that ends with its line, `*` in the other kind, else 0.
+    // A quote in a comment starts no literal.
+    (mut(comment) : u8) = u8(0);
+    (mut(i) : usize) = usize(0);
     while(i < n, {
-      if((text.byte_at(i) == u8(57)) && (text.byte_at(i - usize(1)) == u8(95)), {
-        (mut(end) : usize) = (i + usize(1));
-        while((end < n) && (text.byte_at(end) >= u8(48)) && (text.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
-        // `9`, twenty digits, at least one.
-        if((end > (i + usize(21))) && _ends_a_minted_role(text, i), {
-          site_end := (i + usize(21));
-          m := self.number(_decimal(text, i + usize(1), site_end), _decimal(text, site_end, end));
-          out.push_str(text.substring(from, i).as_str());
-          out.push_str(text.substring(i + usize(1), site_end).as_str());
-          out.push_str(m.to_string().as_str());
-          from = end;
-        });
-        i = end;
-      }, {
-        i = (i + usize(1));
-      });
+      b := text.byte_at(i);
+      next := if((i + usize(1)) < n, text.byte_at(i + usize(1)), u8(0));
+      cond(
+        ((comment == u8(0)) && ((b == u8(34)) || (b == u8(39)))) => {
+          i = _end_of_literal(text, i);
+        },
+        ((comment == u8(0)) && (b == u8(47)) && ((next == u8(47)) || (next == u8(42)))) => {
+          comment = next;
+          i = (i + usize(2));
+        },
+        (((comment == u8(47)) && (b == u8(10))) || ((comment == u8(42)) && (b == u8(42)) && (next == u8(47)))) => {
+          i = (i + if(comment == u8(42), usize(2), usize(1)));
+          comment = u8(0);
+        },
+        _emitter_is_ident_byte(b) => {
+          (mut(name_end) : usize) = i;
+          while((name_end < n) && _emitter_is_ident_byte(text.byte_at(name_end)), name_end = (name_end + usize(1)), {});
+          (mut(at) : usize) = minted_number_at(text, i, i, name_end);
+          while(at < name_end, {
+            (mut(digits_end) : usize) = at;
+            while((digits_end < name_end) && (text.byte_at(digits_end) >= u8(48)) && (text.byte_at(digits_end) <= u8(57)), digits_end = (digits_end + usize(1)), {});
+            site_end := (at + usize(21));
+            m := self.number(_decimal(text, at + usize(1), site_end), _decimal(text, site_end, digits_end));
+            out.push_str(text.substring(from, at).as_str());
+            out.push_str(text.substring(at + usize(1), site_end).as_str());
+            out.push_str(m.to_string().as_str());
+            from = digits_end;
+            at = minted_number_at(text, i, digits_end, name_end);
+          });
+          i = name_end;
+        },
+        true => {
+          i = (i + usize(1));
+        }
+      );
     });
     if(from == usize(0), {
       return(text.clone());
@@ -368,14 +394,25 @@ impl(
     out
   })
 );
-/// Whether `text` up to `at` ends in the part of a minted name that stands
-/// before its digits (`generate_new_temp_variable_name`, `hidden_local_name`).
-_ends_a_minted_role :: (fn(text : &String, at : usize, ensures(!r || (at >= usize(5)))) -> (r : bool))(
-  _ends_with_at(text, at, "_temp_") || _ends_with_at(text, at, "_pin_") || _ends_with_at(text, at, "_discard_")
-);
-_ends_with_at :: (fn(text : &String, at : usize, role : &str, ensures(!r || (at >= role.len()))) -> (r : bool))(
-  (at >= role.len()) && text.substring(at - role.len(), at).starts_with(role)
-);
+/// The end of the C string or character literal that starts at `start`: past its
+/// closing quote, or the end of the line that does not close it.
+_end_of_literal :: (fn(text : &String, start : usize, ensures((end > start) || (start >= text.len()))) -> (end : usize))({
+  n := text.len();
+  (mut(i) : usize) = (start + usize(1));
+  while(i < n, i = (i + usize(1)), {
+    b := text.byte_at(i);
+    if(b == text.byte_at(start), {
+      return(i + usize(1));
+    });
+    if(b == u8(10), {
+      return(i);
+    });
+    if(b == u8(92), {
+      i = (i + usize(1));
+    });
+  });
+  n
+});
 /// The number that the decimal digits `[start, end)` of `text` spell.
 _decimal :: (fn(text : &String, start : usize, end : usize, ensures((start < end) || (v == u64(0)))) -> (v : u64))({
   (mut(v) : u64) = u64(0);
