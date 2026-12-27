@@ -14,9 +14,9 @@ model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts on every function and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
-run is checked at run time: the kernel is in the tree, and no build proves with
-it yet. Builds report what they proved from v0.2.98 (step KR), remove it on
-request from v0.2.99 (KE), and by default not before v0.3.2 (S6b). Every program
+run is checked at run time, and `--report` says which checks the kernel proved
+(step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
+default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and the C backend stays maintained.
 
