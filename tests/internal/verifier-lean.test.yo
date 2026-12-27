@@ -23,7 +23,7 @@
 { Graph } :: import("../../src/verifier/lean/graph.yo");
 { Cert, Item, Search, default_limits, Limits } :: import("../../src/verifier/lean/search.yo");
 { CORE_NAMES, state, prove_term } :: import("../../src/verifier/lean/emit.yo");
-{ Prover, Outcome } :: import("../../src/verifier/lean/prove.yo");
+{ Prover, Outcome, only_named } :: import("../../src/verifier/lean/prove.yo");
 { slice_file } :: import("../../src/verifier/lean/slice.yo");
 
 _var :: (fn(name : &str, width : usize) -> VcTerm)(
@@ -246,6 +246,39 @@ test("a goal outside the fragment is not encoded, with the reason", {
   x := _var("x", usize(32));
   mut(s) := Search.new(_graph(&_query(&ps, vc_eq(&x, &_lit(u64(0), usize(32))))), default_limits());
   assert(s.run().is_none(), "a premise that is not read must not prove");
+});
+test("a proof is stated with the premises that its certificate names, and with every node that it names", {
+  mut(p) := Prover.shipped(&slice_file("./std"), io).expect("std ships the slice");
+  x := _var("x", usize(32));
+  y := _var("y", usize(32));
+  z := _var("z", usize(32));
+  ten := _lit(u64(10), usize(32));
+  mut(ps) := ArrayList(VcTerm).new();
+  ps.push(_op2(.BvUlt, &z, &x));
+  ps.push(_op2(.BvUlt, &x, &y));
+  ps.push(_op2(.BvUle, &z, &ten));
+  ps.push(_op2(.BvUlt, &y, &ten));
+  ps.push(_op2(.BvUlt, &z, &y));
+  g := _graph(&_query(&ps, _op2(.BvUlt, &x, &ten)));
+  mut(s) := Search.new(g.clone(), default_limits());
+  found := s.run().expect("x < y < 10");
+  // The certificate says nothing of `z <= 10`, or it is told to: then the node stays, and the premise goes.
+  apart := g.premises(usize(2));
+  mut(certs) := ArrayList(Rc(Cert)).new();
+  certs.push(Rc.clone(&found));
+  certs.push(Rc.new(Cert.Split(node : apart, yes : Rc.clone(&found), no : Rc.clone(&found))));
+  for(&certs, c => {
+    named := only_named(&g, c);
+    assert(named.g.premises.len() < g.premises.len(), `${named.g.premises.len()} of the 5 premises`);
+    said := state(&mut p.session.ck.st, &mut p.session.ck.sc, &named.g);
+    term := prove_term(&mut p.session.ck.st, &mut p.session.ck.sc, &named.g, &said, &named.cert);
+    assert(p.session.judge(said.prop, term).is_ok(), "the certificate fits its new numbers");
+  });
+  alone := only_named(&g, &certs(usize(0)));
+  assert(alone.g.nodes.len() < g.nodes.len(), "no node of a premise that is not named");
+  split := only_named(&g, &certs(usize(1)));
+  assert(split.g.premises.len() == alone.g.premises.len(), "a named node does not bring its premise back");
+  assert(split.g.nodes.len() > alone.g.nodes.len(), "but it is there");
 });
 test("the kernel accepts a proof of every query that holds, refuses a false certificate, and keeps the limits", {
   mut(p) := Prover.shipped(&slice_file("./std"), io).expect("std ships the slice");
