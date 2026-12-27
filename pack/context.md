@@ -317,7 +317,7 @@ apply_twice :: (fn(f : Impl(Fn(x : i32) -> i32), x : i32) -> i32)(f(f(x)));
 
 main :: (fn() -> unit)({
   k := i32(10);
-  // No capture list: the closure captures what it names, by value.
+  // No capture list: it captures what it names, by value (`&T`: the reference).
   assert(apply_twice(x => (x + k), i32(1)) == i32(21), "captured k");
 
   mut(total) := i32(0);

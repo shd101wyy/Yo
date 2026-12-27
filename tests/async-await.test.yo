@@ -7810,22 +7810,19 @@ test("a match arm cannot bind a borrowing future, and _ := cannot discard one (ย
     ()
   }, "it borrows, so it cannot be discarded");
 });
-// A future that borrows a `&T` parameter keeps its own copy only through its
-// own capture-list entry; through a captured closure it would point at the
-// parameter's slot in the frame that returns
+// A returned future that borrows a `&T` parameter through a captured closure
+// points at the caller's place, which the function takes by pointer; it once
+// pointed at the parameter's slot in the frame that returns
 // (issues/fixed/a-returned-future-borrows-a-parameter-through-a-captured-closure.md).
 _A2Pair :: struct(n : i32, m : i32);
-comptime_expect_error(
-  _a2_via_closure :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))({
-    (f : Impl(Fn() -> i32)) = ({ c : &c.* }() => (c.n + c.m));
-    io.async((io : Io) => {
-      io.await(yield_now(io));
-      f()
-    })
-  }),
-  "through a value it captures"
-);
-/// The future's own entry is the accepted spelling.
+_a2_via_closure :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))({
+  (f : Impl(Fn() -> i32)) = ({ c : &c.* }() => (c.n + c.m));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    f()
+  })
+});
+/// Through the future's own entry.
 _a2_via_entry :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &c.* }(io : Io) => {
     io.await(yield_now(io));
@@ -7843,7 +7840,11 @@ _a2_run_body :: (fn(body : &Impl(Fn() -> i32), io : Io) -> Impl(Future(i32)))(
 );
 test("a returned future borrows a parameter through its own entry, or the closure a parameter lends (ยง3.13 A2)", {
   p := _A2Pair(n : i32(20), m : i32(22));
-  assert(io.await(_a2_via_entry(&p, io)) == i32(42), "the future's own `{ &c }` entry is copied");
+  assert(io.await(_a2_via_entry(&p, io)) == i32(42), "the future's own `{ &c }` entry");
+  f := _a2_via_closure(&p, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frame of the call is written over");
+  assert(io.await(f) == i32(42), "a closure that the future captures");
   s := i32(41);
   assert(io.await(_a2_run_body({ &s }() => (s.* + i32(1)), io)) == i32(42), "a borrowing closure lent to a `&Impl(Fn)` parameter");
 });
@@ -8252,4 +8253,170 @@ test("a str or slice local keeps its value across an await", {
   s := `abc`;
   n := io.await(view_lengths_after_await(&s, io));
   assert(n == usize(397), `3 * 100 + 'a' (97), got ${n.to_string()}`);
+});
+// A returned future that holds a `&` parameter inside another value (an
+// `Option`, a struct over an origin, what a function or a method made of one)
+// holds the caller's place. The parameter was passed by value, so the future
+// read the frame of a function that had returned
+// (issues/fixed/2026-12-27-a-returned-future-that-holds-a-reference-parameter-inside-a-value-reads-the-callees-dead-frame.md).
+_HeldText :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(text : &(String, p), extra : usize));
+_held_option_length :: (fn(generic(p : Origin), t : Option(&(String, p)), io : Io) -> Impl(Future(usize)))(
+  io.async({ t }(io : Io) => {
+    io.await(yield_now(io));
+    match(t, .Some(x) => x.len(), .None => usize(0))
+  })
+);
+_held_struct_length :: (fn(generic(p : Origin), v : _HeldText(p), io : Io) -> Impl(Future(usize)))(
+  io.async({ v }(io : Io) => {
+    io.await(yield_now(io));
+    v.text.len() + v.extra
+  })
+);
+_held_text_of :: (fn(t : &String) -> _HeldText(t))(_HeldText(t)(text : t, extra : usize(1)));
+_length_through_an_option :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_option_length(.Some(kept), io));
+_length_through_a_struct :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_struct_length(_HeldText(kept)(text : kept, extra : usize(1)), io));
+_length_through_a_calls_result :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(_held_struct_length(_held_text_of(kept), io));
+_overwritten_stack :: (fn(k : i32) -> i32)({
+  a := Array(i32, usize(256)).fill(&k);
+  a(usize(3)) + a(usize(200))
+});
+test("a returned future that holds a `&` parameter inside another value reads the caller's place", {
+  s := String.from("a text that is long enough for the heap");
+  n := s.len();
+  a := _length_through_an_option(&s, io);
+  b := _length_through_a_struct(&s, io);
+  c := _length_through_a_calls_result(&s, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the three calls are written over");
+  assert(io.await(a) == n, "through an Option");
+  assert(io.await(b) == (n + usize(1)), "through a struct over an origin");
+  assert(io.await(c) == (n + usize(1)), "through what a function made");
+});
+test("such a future is awaited in an async body, over a local and over a temporary", {
+  outer := io.async((io : Io) => {
+    local := String.from("a text that is long enough for the heap");
+    f := _length_through_an_option(&local, io);
+    k := _overwritten_stack(i32(7));
+    x := io.await(f);
+    y := io.await(_length_through_a_struct(&String.from("another text that is long enough for the heap"), io));
+    x + y + if(k == i32(14), usize(0), usize(1000))
+  });
+  assert(io.await(outer) == usize(85), "39 and 45 bytes, and 1");
+});
+// An `io.async` body that names a `&` parameter captures the reference, as
+// `{ name }` does (VERDICTS-44 R-CAP-1), so its future holds the caller's
+// place: the caller keeps the place while the future lives.
+_length_named_in_the_body :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.len()
+  })
+);
+_length_listed :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(
+  io.async({ kept }(io : Io) => {
+    io.await(yield_now(io));
+    kept.len()
+  })
+);
+_number_named_in_the_body :: (fn(kept : &i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.*
+  })
+);
+_number_with_no_await :: (fn(kept : &i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => kept.*));
+_clone_named_in_the_body :: (fn(generic(T : Type), kept : &T, io : Io, where(T <: Clone)) -> Impl(Future(T)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.clone()
+  })
+);
+_KeptName :: struct(text : String);
+impl(
+  _KeptName,
+  length : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+    io.async((io : Io) => {
+      io.await(yield_now(io));
+      self.text.len()
+    })
+  ),
+  length_of_the_field : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(_length_through_an_option(&self.text, io))
+);
+_length_by_a_function :: (fn(make : &Impl(Fn(kept : &String, io : Io) -> Impl(Future(usize))), kept : &String, io : Io) -> usize)({
+  f := make(kept, io);
+  k := _overwritten_stack(i32(7));
+  io.await(f) + usize(k - i32(14))
+});
+_kept_text :: (fn() -> String)(String.from("a text that is long enough for the heap"));
+test("an `io.async` body that names a `&` parameter reads the caller's place", {
+  s := _kept_text();
+  n := i32(41);
+  a := _length_named_in_the_body(&s, io);
+  b := _length_listed(&s, io);
+  c := _number_named_in_the_body(&n, io);
+  d := _number_with_no_await(&n, io);
+  e := _clone_named_in_the_body(&s, io);
+  f := _clone_named_in_the_body(&n, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the calls are written over");
+  assert(io.await(a) == usize(39), "a String");
+  assert(io.await(b) == usize(39), "a String of a capture list");
+  assert(io.await(c) == i32(41), "an i32");
+  assert(io.await(d) == i32(41), "an i32, with nothing to wait for");
+  assert(io.await(e) == s, "a type variable that is a String");
+  assert(io.await(f) == n, "a type variable that is an i32");
+  assert(io.await(_length_named_in_the_body(&_kept_text(), io)) == usize(39), "a temporary lives to the end of the await");
+});
+test("a method's `self` and the parameter of a function value are the caller's places too", {
+  s := _kept_text();
+  p := _KeptName(text : _kept_text());
+  a := p.length(io);
+  b := p.length_of_the_field(io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the calls are written over");
+  assert(io.await(a) == usize(39), "`self` named in the body");
+  assert(io.await(b) == usize(39), "a field of `self` inside another value");
+  assert(_length_by_a_function(&_length_named_in_the_body, &s, io) == usize(39), "a function whose body names it");
+  assert(_length_by_a_function(&_length_through_an_option, &s, io) == usize(39), "a function whose future holds the place inside another value");
+});
+test("the place that such a future holds is kept while the future lives", {
+  mut(n) := i32(41);
+  f := _number_named_in_the_body(&n, io);
+  comptime_expect_error({
+    n = i32(5);
+  }, "is still live");
+  assert(io.await(f) == i32(41), "the future reads n");
+  n = i32(5);
+  assert(n == i32(5), "the future has ended");
+  comptime_expect_error({
+    g := _length_named_in_the_body(&_kept_text(), io);
+    _ := io.await(g);
+  }, "temporary");
+  comptime_expect_error({
+    s := _kept_text();
+    _ := io.spawn(_length_named_in_the_body(&s, io));
+  }, "borrows");
+  comptime_expect_error({
+    s := _kept_text();
+    _ := BoxFuture.new(_length_named_in_the_body(&s, io));
+  }, "cannot be boxed");
+});
+_KeptPair :: struct(first : i32, second : i32);
+derive(_KeptPair, Copy, Clone);
+_pair_later :: (fn(first : i32, io : Io) -> Impl(Future(_KeptPair)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    _KeptPair(first : first, second : (first + i32(1)))
+  })
+);
+test("the result of an await lent to a future lives in the task", {
+  n := i32(41);
+  nested := io.async((io : Io) => {
+    a := io.await(_number_named_in_the_body(&io.await(_number_named_in_the_body(&n, io)), io));
+    b := io.await(_number_named_in_the_body(&(io.await(_number_named_in_the_body(&n, io)) + i32(1)), io));
+    c := io.await(_number_named_in_the_body(&io.await(_pair_later(n, io)).second, io));
+    d := io.await(_number_named_in_the_body(&if(n == i32(41), io.await(_number_named_in_the_body(&n, io)), n), io));
+    a + b + c + d
+  });
+  assert(io.await(nested) == i32(166), "41 + 42 + 42 + 41");
 });
