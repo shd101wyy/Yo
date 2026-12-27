@@ -168,13 +168,13 @@ _int_of :: (fn(ty : &TypeValue, ensures(match(int, .Some(i) => (i.bits >= u32(8)
 // ---------------------------------------------------------------------------
 /// The type of a place; a fault when a step of it does not fit.
 _place_ty :: (
-  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
 )(
   match(place_type(&lx.b.body, place), .Ok(ty) => .Ok(ty), .Err(why) => .Err(lx.fault("place-type", `a step of the place does not fit: ${why.message}`, node)))
 );
 /// The type of an operand.
 _operand_ty :: (
-  fn(lx : &Lower, operand : Operand, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+  fn(lx : &Lower, operand : Operand, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
 )(
   match(operand_type(&lx.b.body, operand), .Ok(ty) => .Ok(ty), .Err(why) => .Err(lx.fault("operand-type", `an operand has no type: ${why.message}`, node)))
 );
@@ -253,10 +253,10 @@ _nth :: (
 );
 /// Argument `i` of a call as written; a fault when it has fewer.
 _arg :: (
-  fn(lx : &Lower, node : &AstExpr, i : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(AstExpr, Stop))
+  fn(lx : &Lower, node : &AstExpr, i : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(AstExpr, Stop))
 )(
   match(
-    match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
+    match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(..)) => Option(AstExpr).None),
     .Some(a) => .Ok(a),
     .None => .Err(lx.fault("arity", `the builtin has no argument ${i}`, node))
   )
@@ -381,13 +381,13 @@ _lent :: (
 /// list, or, for a builtin with an evaluator of its own, every argument that
 /// is not a type.
 _runtime_args :: (
-  fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop))
+  fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop))
 )({
   info := try(lx.info(node));
   args := match(
     info.runtime_arg_exprs_in_order(),
     .Some(listed) => listed,
-    .None => match(node, Rc(.FnCall(_, _, Rc(written), _, _)) => written.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+    .None => match(node, Rc(.FnCall(_, _, Rc(written), _, _)) => written.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
   );
   mut(kept) := ArrayList(AstExpr).new();
   (mut(i) : usize) = usize(0);
@@ -491,7 +491,7 @@ check_bounds :: (
     .Some(kind) => Rvalue.Cast(kind : kind, operand : read, ty : t_usize()),
     .None => Rvalue.Use(operand : read)
   );
-  at := _store(lx, node, &if(match(&held, .Cast(_, _, _) => true, _ => false), t_usize(), ty), held);
+  at := _store(lx, node, &if(match(&held, .Cast(..) => true, _ => false), t_usize(), ty), held);
   len := _store(lx, node, &t_usize(), Rvalue.Len(place : base));
   holds := _prim2(lx, node, PrimOp.Lt, &t_bool(), Operand.Copy(place : at), Operand.Copy(place : len));
   _check(lx, node, CheckKind.Bounds, holds, String.from("index out of bounds"), Option(CheckShown).Some(CheckShown(found : Operand.Copy(place : at), limit : Operand.Copy(place : len))));
@@ -730,7 +730,7 @@ _is_pointer_wide :: (fn(ty : &TypeValue, ensures(!wide || !is_bool_type(ty))) ->
 /// A type declared by an `extern` or a `c_include`: only C knows its layout.
 _is_extern :: (fn(ty : &TypeValue, ensures(!extern_ || !is_bool_type(ty))) -> (extern_ : bool))({
   base := step_base(ty);
-  match(&base, Rc(.ExternOpaqueT(_, _)) => true, _ => false)
+  match(&base, Rc(.ExternOpaqueT(..)) => true, _ => false)
 });
 // ---------------------------------------------------------------------------
 // Casts
@@ -1100,7 +1100,7 @@ _apply_address :: (
 /// The signature a run-time function is called through: the operands' types
 /// and the node's.
 _runtime_sig :: (
-  fn(lx : &Lower, node : &AstExpr, operands : &ArrayList(Operand), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+  fn(lx : &Lower, node : &AstExpr, operands : &ArrayList(Operand), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
 )({
   mut(params) := ArrayList(TypeValue).with_capacity(operands.len());
   mut(labels) := ArrayList(String).with_capacity(operands.len());
@@ -1274,7 +1274,7 @@ _lower_release :: (
 /// The name of an `asm` part: `in`, `out`, `clobber`, … and empty for a part
 /// that is not a call of a name.
 _part_name :: (fn(part : &AstExpr, ensures((name.len() == usize(0)) || !ast_expr_is_atom(part))) -> (name : String))(
-  match(part, Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), Rc(.Atom(_, _)) => String.new())
+  match(part, Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => String.new()), Rc(.Atom(..)) => String.new())
 );
 /// The compile-time string a node of an `asm` holds, without the quotes its
 /// value keeps. A name that is a word of `asm` itself (`reg`, `memory`,
@@ -1310,7 +1310,7 @@ _asm_where :: (
   if(ast_expr_is_atom(node), {
     return(.Ok(AsmWhere.Class(name : ast_expr_token(node).*.value.*.clone())));
   });
-  written := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  written := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
   match(
     written,
     .Some(arg) => match(_string_of(lx, &arg), .Some(constraint) => return(.Ok(AsmWhere.Raw(constraint : constraint))), .None => ()),
@@ -1326,7 +1326,7 @@ _AsmPart :: struct(node : AstExpr, direction : AsmDirection, name : Option(Strin
 _asm_part :: (
   fn(lx : &Lower, part : &AstExpr, direction : AsmDirection, ensures(match(&r, .Ok(taken) => (taken.direction == direction), .Err(_) => true))) -> (r : Result(_AsmPart, Stop))
 )({
-  args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   name := if(args.len() >= usize(2), _string_of(lx, &args(usize(0))), Option(String).None);
   (mut(at) : usize) = if(name.is_some(), usize(1), usize(0));
   (mut(place) : AsmWhere) = AsmWhere.Nowhere;
@@ -1347,7 +1347,7 @@ _asm_part :: (
 /// What a `clobber(…)` or a `clobber_abi(…)` part lists: strings, and the
 /// bare words `memory` and `cc`.
 _asm_clobbers :: (fn(lx : &Lower, part : &AstExpr, is_abi : bool, out : &mut ArrayList(AsmClobber), ensures(out.len() >= old(out.len()))) -> unit)({
-  args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(part, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     name := match(_string_of(lx, &args(i)), .Some(text) => text, .None => ast_expr_token(&args(i)).*.value.*.clone());
@@ -1422,7 +1422,7 @@ _asm_out :: (
 _lower_asm :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
-  written := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an \`asm\` is not an atom`, node))));
+  written := match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `an \`asm\` is not an atom`, node))));
   mut(shown) := String.new();
   mut(text) := String.new();
   mut(parts) := ArrayList(_AsmPart).new();
@@ -1446,7 +1446,7 @@ _lower_asm :: (
       .None => cond(
         ((name == "clobber") || (name == "clobber_abi")) => _asm_clobbers(lx, &part, name == "clobber_abi", &mut clobbers),
         (name == "asm_options") => {
-          options = _asm_options(&match(&part, Rc(.FnCall(_, _, Rc(words), _, _)) => words.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+          options = _asm_options(&match(&part, Rc(.FnCall(_, _, Rc(words), _, _)) => words.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()));
         },
         // A piece of the template.
         true => {

@@ -1934,7 +1934,7 @@ _member_token :: (fn(e : &AstExpr, ensures(r.*.row == ast_expr_token(e).*.row)) 
       .Some(n) => if(ast_expr_is_atom(n) && (ast_expr_token(n).*.row == ast_expr_token(e).*.row), ast_expr_token(n), ast_expr_token(e)),
       .None => ast_expr_token(e)
     ),
-    Rc(.Atom(_, _)) => ast_expr_token(e)
+    Rc(.Atom(..)) => ast_expr_token(e)
   )
 );
 /// The value of a `name : value` member argument, with its name.
@@ -1950,7 +1950,7 @@ _member_pair :: (fn(e : &AstExpr) -> Option(Tuple(String, AstExpr)))(
       ),
       Option(Tuple(String, AstExpr)).None
     ),
-    Rc(.Atom(_, _)) => Option(Tuple(String, AstExpr)).None
+    Rc(.Atom(..)) => Option(Tuple(String, AstExpr)).None
   )
 );
 /// Is `e` a function literal `(fn(…) -> R)(body)` or `(fn(…))(body)`? The
@@ -1960,7 +1960,7 @@ _is_fn_literal :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, f, Rc(args), _, _)) => ((args.len() == usize(1)) && (ast_expr_is_fn_call_of(f, "fn", Option(usize).None) || _is_arrow_from_fn(f))),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// Is `e` the signature `fn(…) -> R`?
@@ -1968,14 +1968,14 @@ _is_arrow_from_fn :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) && match(
     e,
     Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get(usize(0)), .Some(lhs) => ast_expr_is_fn_call_of(lhs, "fn", Option(usize).None), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// The head name of a type expression: `ArrayList` of `ArrayList(T)`.
 _type_head_name :: (fn(e : &AstExpr) -> String)(
   match(
     e,
-    Rc(.Atom(_, _)) => ast_expr_text(e).*.clone(),
+    Rc(.Atom(..)) => ast_expr_text(e).*.clone(),
     Rc(.FnCall(_, f, _, _, _)) => recur(f)
   )
 );
@@ -2026,7 +2026,7 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
               ast_expr_is_fn_call_of(&v, "trait", Option(usize).None) => match(
                 &v,
                 Rc(.FnCall(_, _, Rc(targs), _, _)) => _index_members(targs, &nm, "trait", &mut out),
-                Rc(.Atom(_, _)) => ()
+                Rc(.Atom(..)) => ()
               ),
               true => ()
             );
@@ -2045,7 +2045,7 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
                 match(
                   a,
                   Rc(.FnCall(_, _, Rc(targs), _, _)) => _index_members(targs, &owner, "trait", &mut out),
-                  Rc(.Atom(_, _)) => ()
+                  Rc(.Atom(..)) => ()
                 );
               });
             });
@@ -2054,7 +2054,7 @@ _spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
         },
         true => ()
       ),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   // Every other module-level literal: bound by `:=`, an element of a
@@ -2100,12 +2100,12 @@ _index_other_fns :: (
               _index_other_fns(&arm(usize(1)), &inner, out),
               _index_other_fns(a, &inner, out)
             ),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           )
         );
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   ()
 });
@@ -2114,7 +2114,7 @@ _index_other_fns :: (
 _bound_name :: (fn(lhs : &AstExpr, owner : &String, ensures(owner.is_empty() || r.starts_with(owner.as_str()))) -> (r : String))(
   match(
     lhs,
-    Rc(.Atom(_, _)) => if(owner.is_empty(), ast_expr_text(lhs).*.clone(), `${owner.*}.${ast_expr_text(lhs).*}`),
+    Rc(.Atom(..)) => if(owner.is_empty(), ast_expr_text(lhs).*.clone(), `${owner.*}.${ast_expr_text(lhs).*}`),
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(a) => _bound_name(a, owner), .None => owner.clone())
   )
 );
@@ -2498,7 +2498,7 @@ _uncontracted_gap :: (
 _calls_itself :: (fn(body : &AstExpr, name : &String, ensures(!r || !ast_expr_is_atom(body))) -> (r : bool))(
   match(
     body,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       callee := ast_expr_to_string(&f.*).replace("(", "").replace(")", "");
       parts := name.split(".").map(piece => piece.to_string()).collect(ArrayList(String));
@@ -2554,7 +2554,7 @@ _trait_methods :: (fn(path : &String, ensures(match(r.get(usize(0)), .Some(m) =>
           _ => ()
         )
       ),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     )
   );
   out
@@ -2569,7 +2569,7 @@ _trait_declaration :: (
     _is_fn_literal(v) => match(
       v,
       Rc(.FnCall(_, _, Rc(body), _, _)) => if(ast_expr_is_fn_call_of(&body(usize(0)), "trait", Option(usize).None), Option(AstExpr).Some(body(usize(0)).clone()), Option(AstExpr).None),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     ),
     true => Option(AstExpr).None
   )
@@ -2585,7 +2585,7 @@ _member_signature :: (
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(e, "?=", Option(usize).Some(usize(2))), {
       return(recur(&args(usize(0))));
     }),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   pair := match(_member_pair(e), .Some(p) => p, .None => return(none));
   match(
@@ -2595,7 +2595,7 @@ _member_signature :: (
       (_is_arrow_from_fn(&pair.1) || ast_expr_is_fn_call_of(&pair.1, "fn", Option(usize).None)) => Option(Tuple(String, AstExpr)).Some((pair.0.clone(), pair.1.clone())),
       true => none
     ),
-    Rc(.Atom(_, _)) => none
+    Rc(.Atom(..)) => none
   )
 });
 /// The arguments of a signature's `fn(…)`, and its result type as written
@@ -2606,11 +2606,11 @@ _signature_parts :: (
   match(
     sig,
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(_is_arrow_from_fn(sig), {
-      params := match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      params := match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       ret := match(_member_pair(&args(usize(1))), .Some(p) => p.1.clone(), .None => args(usize(1)).clone());
       (params, Option(AstExpr).Some(ret))
     }, (args.clone(), Option(AstExpr).None)),
-    Rc(.Atom(_, _)) => (ArrayList(AstExpr).new(), Option(AstExpr).None)
+    Rc(.Atom(..)) => (ArrayList(AstExpr).new(), Option(AstExpr).None)
   )
 );
 /// Is `p` a parameter `x : &mut T`, as the parser leaves it: `__yo_mut(x) : T`
@@ -2623,7 +2623,7 @@ _is_mut_param :: (fn(p : &AstExpr, ensures(!r || !ast_expr_is_atom(p))) -> (r : 
       ast_expr_is_fn_call_of(p, ":", Option(usize).Some(usize(2))) => ast_expr_is_fn_call_of(&args(usize(0)), BK_MUT, Option(usize).Some(usize(1))),
       true => false
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// Does a trait method with this signature owe a contract? It declares no
@@ -2664,7 +2664,7 @@ _declares :: (fn(args : &ArrayList(AstExpr), clause : &(str, static), ensures(!r
 _written_type_has_no_value :: (fn(t : &AstExpr, ensures(!ast_expr_is_atom(t) || (r == ((ast_expr_text(t).* == "unit") || (ast_expr_text(t).* == "never"))))) -> (r : bool))(
   match(
     t,
-    Rc(.Atom(_, _)) => ((ast_expr_text(t).* == "unit") || (ast_expr_text(t).* == "never")),
+    Rc(.Atom(..)) => ((ast_expr_text(t).* == "unit") || (ast_expr_text(t).* == "never")),
     Rc(.FnCall(_, _, Rc(args), _, _)) => (
       (ast_expr_is_fn_call_of(t, "Result", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(t, "Option", Option(usize).Some(usize(1)))) && ast_expr_is_atom(&args(usize(0))) && (ast_expr_text(&args(usize(0))).* == "unit")
     )
@@ -3159,7 +3159,7 @@ _holds_loop_decreases :: (
 )(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None), {
         return(true);
@@ -3907,7 +3907,7 @@ _clause_calls_in :: (
 )(
   match(
     e,
-    Rc(.Atom(_, _)) => usize(0),
+    Rc(.Atom(..)) => usize(0),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       (n : usize) = if(ast_expr_is_fn_call_of(e, name, Option(usize).None), usize(1), usize(0));
       n = (n + recur(f, name));
@@ -3924,7 +3924,7 @@ _clause_calls_in :: (
 _invariants_that_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(bool), ensures(out.len() >= old(out.len()))) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BF_INVARIANT, Option(usize).None), {
         out.push(args.iter().all({ table }(p) => ensures_is_runtime_checkable(p, table)));

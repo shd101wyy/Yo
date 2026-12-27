@@ -475,7 +475,7 @@ _h_get_fn_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   )
 );
 // ---------------------------------------------------------------------------
@@ -651,7 +651,7 @@ _refine_wrapper_fn_result :: (fn(ty : &TypeValue, new_result : &TypeValue) -> Ty
       });
       Rc.new(TypeValueNode.SomeT(rf_id.clone(), rf_nm.clone(), rf_fl.*, Rc.clone(rf_pt), some_t_bounds(new_rtt, rf_rtl.clone(), rf_ntt.clone(), rf_ntl.clone()), rf_kft.clone(), rf_rc.clone()))
     },
-    Rc(.FnTraitT(_, _, _, _, _, _)) => _refine_one_fn_trait_result(ty, new_result),
+    Rc(.FnTraitT(..)) => _refine_one_fn_trait_result(ty, new_result),
     _ => Rc.clone(ty)
   )
 );
@@ -936,7 +936,7 @@ _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
       reference_field_read_type(ast_expr_id(e)).is_some() => _MarkerPlace.Borrow,
       ast_expr_is_fn_call_of(e, ".", .Some(usize(2))) => match(
         mp_args.get(usize(1)).cloned(),
-        .Some(Rc(.Atom(_, _))) => match(
+        .Some(Rc(.Atom(..))) => match(
           recur(match(mp_args.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), env, ctx),
           .NotAPlace => _MarkerPlace.NotAPlace,
           _ => _MarkerPlace.Place
@@ -1098,7 +1098,7 @@ _lend_place_root_name :: (fn(e : &AstExpr) -> Option(String))({
     cur = match(
       Rc.clone(cur),
       Rc(.FnCall(_, _, d_args, _, _)) => match(d_args.*.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
   });
   cond(
@@ -1123,7 +1123,7 @@ t9_lend_type :: (fn(slot : &TypeValue, evaled_arg : &AstExpr, actual_arg : &AstE
     slot,
     Rc(.Reference(_, t9_mut, _)) => match(
       &arg_info.ty(),
-      Rc(.Reference(_, _, _)) => cond(
+      Rc(.Reference(..)) => cond(
         is_reference_self_place(ast_expr_id(evaled_arg)) => lend_place_reference_type(evaled_arg, arg_info, t9_mut.*, ctx),
         // A reference field read whose field is a reference to a reference
         // (`t.0` with `t.0 : &&U`): the read is the place it refers to, of
@@ -1512,7 +1512,7 @@ apply_call_site_borrow_markers :: (
               l_new.push(place);
               Rc.new(AstExprNode.FnCall(l_id, Rc.clone(l_fn), Rc.new(l_new), l_infix, Rc.clone(l_tok)))
             },
-            Rc(.Atom(_, _)) => place
+            Rc(.Atom(..)) => place
           ),
           place
         )
@@ -1817,10 +1817,10 @@ _arg_rule_throw_types :: (fn(tok : &Token, msg : &String, a : &TypeValue, b : &T
 _place_first_token :: (fn(e : &AstExpr) -> Token)(
   match(
     e,
-    Rc(.Atom(_, _)) => ast_expr_token(e),
+    Rc(.Atom(..)) => ast_expr_token(e),
     Rc(.FnCall(_, pf, Rc(pargs), _, _)) => cond(
       ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => match(pargs.get(usize(0)).cloned(), .Some(b) => recur(&b), .None => ast_expr_token(e)),
-      match(pf, Rc(.Atom(_, pft)) => ((pft.*.*.kind != TokenKind.Operator) && (pft.*.*.kind != TokenKind.Dot)), Rc(.FnCall(_, _, _, _, _)) => true) => recur(&pf.*),
+      match(pf, Rc(.Atom(_, pft)) => ((pft.*.*.kind != TokenKind.Operator) && (pft.*.*.kind != TokenKind.Dot)), Rc(.FnCall(..)) => true) => recur(&pf.*),
       true => ast_expr_token(e)
     )
   )
@@ -3609,7 +3609,7 @@ specialization_flat_capture_count :: (fn() -> usize)({
 _static_positions_into :: (fn(t : &TypeValue, at : usize, out : &mut String, on_path : &mut ArrayList(String), ensures(next >= at)) -> (next : usize))(
   match(
     t,
-    Rc(.OriginSet(_, _)) => {
+    Rc(.OriginSet(..)) => {
       if(is_static_origin(t), {
         out.push_str(`_${at.to_string()}`.as_str());
       });
@@ -3714,7 +3714,7 @@ _static_instance_key :: (
   while(i < compile_time_args.len(), i = (i + usize(1)), {
     match(
       compile_time_args.get(i).cloned(),
-      .Some(Rc(.TypeVal(Rc(.OriginSet(_, _))))) => (),
+      .Some(Rc(.TypeVal(Rc(.OriginSet(..))))) => (),
       .Some(Rc(.TypeVal(t))) => {
         at := _static_positions(&t);
         if(at.len() > usize(0), {
@@ -3900,7 +3900,7 @@ specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &Stri
 /// the argument is a place of that type, lent. Both the mint and the
 /// in-progress signature of a recursive call read it.
 _ref_value_arg_takes_declared_pointee :: (fn(arg_ty : &TypeValue, declared_pt : &TypeValue) -> bool)(
-  (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(_, _, _)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(_, _, _)) => true, _ => false)
+  (is_comptime_string_type(arg_ty) || match(t_refine_inner(arg_ty), Rc(.Reference(..)) => true, _ => false)) && !type_contains_some_type(declared_pt) && !match(t_refine_inner(declared_pt), Rc(.Reference(..)) => true, _ => false)
 );
 /// The signature of a specialization whose body is still being evaluated:
 /// `func_type` with its binders dropped, each parameter slot over the
@@ -8268,7 +8268,7 @@ collect_somes_with_fn_sigs :: (fn(t : &TypeValue) -> ArrayList(TypeValue))({
         (fi : usize) = usize(0);
         while(fi < ft_parts.len(), {
           part := match(ft_parts.get(fi).cloned(), .Some(x) => x.clone(), .None => t_unit());
-          match(&part, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(part)), _ => ());
+          match(&part, Rc(.SomeT(..)) => somes.push(Rc.clone(part)), _ => ());
           part_somes := get_all_some_types(&part);
           (pk : usize) = usize(0);
           while(pk < part_somes.len(), {
@@ -8416,7 +8416,7 @@ _restore_rt_spans :: (fn(list : &ArrayList(AstExpr), span_param : &ArrayList(usi
 /// included when it is one).
 _unresolved_some_count :: (fn(t : &TypeValue) -> usize)({
   somes := get_all_some_types(t);
-  match(t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
+  match(t, Rc(.SomeT(..)) => somes.push(Rc.clone(t)), _ => ());
   (n : usize) = usize(0);
   (i : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
@@ -8428,7 +8428,7 @@ _unresolved_some_count :: (fn(t : &TypeValue) -> usize)({
 });
 unresolved_own_binder :: (fn(t : &TypeValue, binder_ids : &ArrayList(String), bound_names : &ArrayList(String)) -> Option(String))({
   somes := get_all_some_types(t);
-  match(t, Rc(.SomeT(_, _, _, _, _, _, _)) => somes.push(Rc.clone(t)), _ => ());
+  match(t, Rc(.SomeT(..)) => somes.push(Rc.clone(t)), _ => ());
   (si : usize) = usize(0);
   while(si < somes.len(), {
     match(
@@ -8915,7 +8915,7 @@ unsolved_argument_error :: (fn(arg : &AstExpr, arg_ty : &TypeValue, ensures(matc
 _spells_projection :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall({ func : f, args : fargs })) => {
       if(ast_expr_is_fn_call_of(e, BF_DOT, .Some(usize(2))) || _spells_projection(&f.*), {
         return(true);
@@ -9213,7 +9213,7 @@ try_to_call_function_with_arguments :: (
       written_args := adjusted_args.clone();
       adjusted_args = try(apply_call_site_borrow_markers(&adjusted_args, &pt.*.*.items, &pref.*.items, &pio.*.items, &pl.*.items, is_method_call));
       // An operator's operands take no marker (decision 34).
-      call_is_operator := match(expr, Rc(.FnCall(_, op_f, _, op_infix, _)) => (op_infix.* || match(op_f, Rc(.Atom(_, op_t)) => (op_t.*.*.kind == TokenKind.Operator), _ => false)), Rc(.Atom(_, _)) => false);
+      call_is_operator := match(expr, Rc(.FnCall(_, op_f, _, op_infix, _)) => (op_infix.* || match(op_f, Rc(.Atom(_, op_t)) => (op_t.*.*.kind == TokenKind.Operator), _ => false)), Rc(.Atom(..)) => false);
       // ----------------------------------------------------------------
       // Step 3: Argument count check.
       //
@@ -9924,7 +9924,7 @@ try_to_call_function_with_arguments :: (
                       ew_fvars.last().cloned(),
                       .Some(ew_fvar) => match(
                         ew_fvar.*.value().get(usize(0)),
-                        .Some(Rc(.UnknownVal(_, _))) => {
+                        .Some(Rc(.UnknownVal(..))) => {
                           ew_is_unknown = true;
                         },
                         .Some(_) => (),
@@ -10959,7 +10959,7 @@ try_to_call_function_with_arguments :: (
             st10_skip := (
               match(
                 &et.ty,
-                Rc(.Func(_, _, _, _, _, _, _)) => !is_function_type(&return_type),
+                Rc(.Func(..)) => !is_function_type(&return_type),
                 _ => false
               ) || (
                 is_pointer_type(&et.ty)
@@ -11261,7 +11261,7 @@ try_to_call_function_with_arguments :: (
       if(!callee_is_extern && !ctx.is_evaluating_function_type, {
         s12_own_ids := ArrayList(String).new();
         s12_somes := collect_somes_with_fn_sigs(&ret_b);
-        match(&ret_b, Rc(.SomeT(_, _, _, _, _, _, _)) => s12_somes.push(Rc.clone(ret_b)), _ => ());
+        match(&ret_b, Rc(.SomeT(..)) => s12_somes.push(Rc.clone(ret_b)), _ => ());
         (s12_i : usize) = usize(0);
         while(s12_i < s12_somes.len(), {
           match(
@@ -11429,7 +11429,7 @@ try_to_call_function_with_arguments :: (
         mutual_is_some := mutual_info.is_some();
         is_concrete_fv := match(
           func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(_, _)) => true, _ => false),
+          .Some(fv) => match(fv, Rc(.FuncVal(..)) => true, _ => false),
           .None => false
         );
         match(

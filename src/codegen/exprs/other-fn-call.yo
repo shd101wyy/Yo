@@ -766,7 +766,7 @@ _is_computed_place :: (fn(place : &AstExpr, context : &FunctionGenerationContext
   node := ast_rewritten_node(place);
   match(
     &node,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))), {
         base := ast_rewritten_node(&args(usize(0)));
@@ -1282,7 +1282,7 @@ _is_primitive_operator_symbol :: (fn(op : &String) -> bool)(
 _operand_may_write :: (fn(e : &AstExpr, context : &FunctionGenerationContext) -> bool)(
   match(
     ast_rewritten_node(e),
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, f, Rc(args), _, _)) => {
       // `part(&s).*` may stand for the call `part(&s)`: the shape is read from
       // the same node as the operands.
@@ -1301,7 +1301,7 @@ _operand_may_write :: (fn(e : &AstExpr, context : &FunctionGenerationContext) ->
         ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))) => recur(&a0, context),
         ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(1))) => false,
         true => {
-          op := match(f, Rc(.Atom(_, ft)) => ft.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
+          op := match(f, Rc(.Atom(_, ft)) => ft.*.value.*.clone(), Rc(.FnCall(..)) => String.new());
           is_label := ((op == ":") && (n == usize(2)) && ast_expr_is_atom(&a0));
           is_ctor := match(context.base.get_expr_info(&f), .Some(fei) => match(fei.value(), .Some(Rc(.TypeVal(_))) => true, _ => false), .None => false);
           is_prim_op := (
@@ -1889,7 +1889,7 @@ _ctor_args_from_labeled :: (fn(wrapped : &TypeValue, fncall_args : &ArrayList(As
       match(
         fncall_args.get(ai).cloned(),
         .Some(arg) => if(ast_expr_is_fn_call_of(&arg, ":", Option(usize).Some(usize(2))), {
-          ca := match(arg, Rc(.FnCall(_, _, Rc(ca2), _, _)) => ca2.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          ca := match(arg, Rc(.FnCall(_, _, Rc(ca2), _, _)) => ca2.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
           lbl := match(ca.get(usize(0)).cloned(), .Some(l) => if(ast_expr_is_atom(&l), ast_expr_text(&l).*.clone(), String.from("")), .None => String.from(""));
           if(lbl == flabel, {
             found = match(ca.get(usize(1)).cloned(), .Some(v) => Option(AstExpr).Some(v), .None => Option(AstExpr).None);
@@ -1927,8 +1927,8 @@ _no_cast_by_value_param :: (fn(t : &TypeValue) -> bool)(
     t,
     Rc(.Struct({ is_reference_semantics : s_ref })) => !s_ref.*,
     Rc(.EnumT({ is_reference_semantics : e_ref })) => !e_ref.*,
-    Rc(.Tuple(_, _)) => true,
-    Rc(.Union(_, _, _)) => true,
+    Rc(.Tuple(..)) => true,
+    Rc(.Union(..)) => true,
     Rc(.Str) => true,
     _ => false
   )
@@ -2266,7 +2266,7 @@ _cell_alloc_scope :: (fn(alloc_arg : &AstExpr, call : &AstExpr, indent : &String
 _constructor_written_order :: (fn(expr : &AstExpr, labels : &ArrayList(String), ensures(r.len() == labels.len())) -> (r : ArrayList(usize)))({
   n := labels.len();
   mut(order) := ArrayList(usize).new();
-  written := match(expr, Rc(.FnCall(_, _, Rc(wo_args), _, _)) => wo_args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  written := match(expr, Rc(.FnCall(_, _, Rc(wo_args), _, _)) => wo_args.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
   while(i < written.len(), i = (i + usize(1)), {
     label := match(
@@ -2276,7 +2276,7 @@ _constructor_written_order :: (fn(expr : &AstExpr, labels : &ArrayList(String), 
         match(wo_pair.get(usize(0)), .Some(wo_l) => if(ast_expr_is_atom(wo_l), Option(String).Some(ast_expr_text(wo_l).*.clone()), Option(String).None), .None => Option(String).None),
         Option(String).None
       ),
-      Rc(.Atom(_, _)) => Option(String).None
+      Rc(.Atom(..)) => Option(String).None
     );
     (mut(field) : usize) = i;
     match(
@@ -2370,7 +2370,7 @@ _constructor_field_codes :: (
 _constructed_variant_name :: (fn(expr : &AstExpr, ei : &ExprInfo, ensures(!r.starts_with(".") || r.starts_with(".."))) -> (r : String))({
   from_val := match(ei.value(), .Some(ev) => match(ev, Rc(.EnumVal(vr, _)) => vr.clone(), _ => String.new()), .None => String.new());
   from_ty := match(&ei.ty(), Rc(.EnumT({ selected_variant_name })) => match(selected_variant_name, .Some(v) => v.clone(), .None => String.new()), _ => String.new());
-  from_callee := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_expr_to_string(&f.*), Rc(.Atom(_, _)) => String.new());
+  from_callee := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_expr_to_string(&f.*), Rc(.Atom(..)) => String.new());
   raw := if(from_val.len() > usize(0), from_val, if(from_ty.len() > usize(0), from_ty, from_callee));
   if(raw.starts_with("."), raw.substring(usize(1), raw.len()), raw)
 });
@@ -2576,7 +2576,7 @@ _names_assignable_function :: (fn(callee : &AstExpr, context : &FunctionGenerati
       .Some(nf_ei) => (is_function_type(&nf_ei.ty()) && match(scope_variables(ast_expr_id(callee), &nf_ei.env(), &nf_tok.*.*.value.*).last().cloned(), .Some(nf_v) => nf_v.*.is_reassignable(), .None => false)),
       .None => false
     ),
-    Rc(.FnCall(_, _, _, _, _)) => false
+    Rc(.FnCall(..)) => false
   )
 );
 export(_names_assignable_function);
@@ -2653,7 +2653,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       .Some(ecfei) => match(ecfei.value(), .Some(ecfv) => match(ecfv, Rc(.TypeVal(ewb)) => is_enum_type(&ewb), _ => false), .None => false),
       .None => false
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   );
   if(is_enum_type(&ei.ty()) && oc_has_runtime_args && callee_is_enum_ctor, {
     variant := _constructed_variant_name(expr, &ei);
@@ -2679,12 +2679,12 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   });
   // The callee as the evaluator rewrote it (`w.m` → `w.*.m`, a payload
   // method; `ast_rewritten_node`).
-  func_expr := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_rewritten_node(&f.*), Rc(.Atom(_, _)) => return(Option(String).None));
+  func_expr := match(expr, Rc(.FnCall(_, f, _, _, _)) => ast_rewritten_node(&f.*), Rc(.Atom(..)) => return(Option(String).None));
   // `(T <: CloneInto).clone_into(src, dst)` at `T = Dyn(..., Clone)` (decision
   // 49 S2): the vtable's `clone_into` slot writes the payload's clone at the
   // destination's address.
   if(is_dyn_clone_into_witness(ast_expr_id(&func_expr)), {
-    ci_args := match(expr, Rc(.FnCall(_, _, Rc(cia), _, _)) => cia.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    ci_args := match(expr, Rc(.FnCall(_, _, Rc(cia), _, _)) => cia.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     ci_src := match(
       ci_args.get(usize(0)).cloned(),
       .Some(a) => {
@@ -2705,7 +2705,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // [receiver, ...explicit]; we lower to `(recv).vtable->method((recv).data,
   // explicit...)`.
   if(ast_expr_is_fn_call_of(&func_expr, BF_DOT, Option(usize).Some(usize(2))), {
-    dmethod_args := match(Rc.clone(func_expr), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    dmethod_args := match(Rc.clone(func_expr), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     dm_runtime := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
     // `recv_is_dyn` = is the prepended runtime-arg[0] itself a Dyn? Used ONLY by
     // the concrete-dispatch branch below to exclude a function-typed FIELD call like
@@ -3240,7 +3240,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         wrapped := _constructed_struct_type(&wrapped_box, &ei.ty());
         if(is_reference_struct_type(&wrapped), {
           cname := match(context.base.get_type_c_name(type_key(wrapped.clone())), .Some(cn) => cn, .None => String.from("__yo_unknown_obj"));
-          obj_fncall_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          obj_fncall_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
           // Prefer the recorded runtime arg exprs; fall back to reconstructing
           // them from the FnCall's labeled args when empty (ctor inside a
           // specialized body — see _ctor_args_from_labeled).
@@ -3359,11 +3359,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         // union but never construct one (tests/basic.test.yo arm 14).
         if(is_union_type(&wrapped), {
           u_cname := match(context.base.get_type_c_name(type_key(wrapped.clone())), .Some(cn) => cn, .None => String.from("__yo_unknown_union"));
-          u_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          u_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
           match(
             u_args.get(usize(0)).cloned(),
             .Some(u_arg) => if(ast_expr_is_fn_call_of(&u_arg, ":", Option(usize).Some(usize(2))), {
-              u_pair := match(u_arg, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+              u_pair := match(u_arg, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
               u_label_e := match(u_pair.get(usize(0)).cloned(), .Some(le) => le, .None => make_err_expr());
               u_field_e := match(u_pair.get(usize(1)).cloned(), .Some(fe) => fe, .None => make_err_expr());
               if(ast_expr_is_atom(&u_label_e), {
@@ -3414,7 +3414,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // ("unexpected type name '__yo_tN'"). When the counts disagree, re-derive
           // the runtime-field values by matching the ctor call's labeled args to the
           // runtime fields by name (the same matcher as the empty-args fallback).
-          vs_fncall_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          vs_fncall_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
           vs_args := if(vs_args_raw.len() == rt_fields.len(), vs_args_raw, _ctor_args_from_labeled(wrapped.clone(), &vs_fncall_args));
           vs_value := cond(
             (vs_is_newtype && (rt_fields.len() == usize(1)) && (vs_args.len() == usize(1))) => {
@@ -3508,7 +3508,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     // An element of a constant array is a place in the constant's static
     // object, so a lend of it (`&C(i)`) outlives the block.
     arr_code := match(_lent_constant_address(&func_expr, context), .Some(ca) => `(*${ca})`, .None => _call_generate_expr(&func_expr, indent.clone(), context));
-    idx_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    idx_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     match(
       idx_args.get(usize(0)).cloned(),
       .Some(idx_expr) => {
@@ -3551,7 +3551,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // ctor `_ctor_args_from_labeled` fallback above). Reconstruct from the
   // FnCall's own arg exprs so the closure call keeps its runtime arguments.
   if(cc_early_hit && (runtime_args.len() == usize(0)), {
-    cc_ast_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    cc_ast_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     if(cc_ast_args.len() > usize(0), {
       runtime_args = cc_ast_args;
     });

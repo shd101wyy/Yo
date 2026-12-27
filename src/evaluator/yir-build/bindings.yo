@@ -83,7 +83,7 @@ _arg :: (fn(lx : &Lower, node : &AstExpr, i : usize, ensures(match(&r, .Ok(_) =>
   match(
     node,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(i).cloned(), .Some(a) => .Ok(a), .None => .Err(lx.fault("shape", `a binding has no operand ${i}`, node))),
-    Rc(.Atom(_, _)) => .Err(lx.fault("shape", `a binding is not an atom`, node))
+    Rc(.Atom(..)) => .Err(lx.fault("shape", `a binding is not an atom`, node))
   )
 );
 /// The name a binder binds: the atom itself, or the innermost first argument of
@@ -110,7 +110,7 @@ _variable_named :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(mat
 /// variable of that name in it is an outer one. The atom's record holds the
 /// scope just after the binding, so it is asked when the node's has no
 /// variable the atom declares.
-_bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
+_bound_variable :: (fn(lx : &Lower, node : &AstExpr, atom : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
   written := ast_expr_text(atom).*.clone();
   own := lx.info_opt(atom);
   name := match(&own, .Some(ai) => match(ai.variable_name(), .Some(n) => n, .None => written), .None => written);
@@ -136,22 +136,22 @@ _declares :: (fn(atom : &AstExpr, v : &Variable, ensures(!r || (ast_expr_token(a
 /// Whether the binder spells the type of what it binds: `(x : T)`, and
 /// `(y : &T) = &p`, which the parser makes `__yo_imm(y, T)`.
 _writes_type :: (fn(binder : &AstExpr, ensures(!writes || !ast_expr_is_atom(binder))) -> (writes : bool))(
-  match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(_, _)) => false)
+  match(binder, Rc(.FnCall(_, _, Rc(args), _, _)) => (args.len() > usize(1)), Rc(.Atom(..)) => false)
 );
 /// The type expression that the right side `rhs` of a binding builds a value
 /// of, where `rhs` writes one: `T` in `T(…)`, `T.V(…)` and `T.V`, with `T` an
 /// application (`Hp(z)`, `Option(&(X, static))`). `.None` for anything else:
 /// a bare name says nothing beside the type it names.
 _type_written :: (fn(rhs : &AstExpr, ensures(match(&t, .Some(e) => !ast_expr_is_atom(e), .None => true))) -> (t : Option(AstExpr)))({
-  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => if(head_of(rhs) == ".", Rc.clone(rhs.*), Rc.clone(func)), Rc(.Atom(_, _)) => return(.None));
-  named := match(&callee, Rc(.FnCall(_, _, Rc(args), _, _)) => if(head_of(&callee) == ".", args.get(usize(0)).cloned(), Option(AstExpr).Some(Rc.clone(callee))), Rc(.Atom(_, _)) => return(.None));
+  callee := match(rhs, Rc(.FnCall(_, func, _, _, _)) => if(head_of(rhs) == ".", Rc.clone(rhs.*), Rc.clone(func)), Rc(.Atom(..)) => return(.None));
+  named := match(&callee, Rc(.FnCall(_, _, Rc(args), _, _)) => if(head_of(&callee) == ".", args.get(usize(0)).cloned(), Option(AstExpr).Some(Rc.clone(callee))), Rc(.Atom(..)) => return(.None));
   match(named, .Some(e) => if(ast_expr_is_atom(&e), Option(AstExpr).None, Option(AstExpr).Some(e)), .None => .None)
 });
 /// Whether the type expression `e` writes an origin that is no name: a
 /// `static` argument, or the second argument of a `&(T, o)`, where `()` is
 /// `static` too.
 _writes_static :: (fn(e : &AstExpr, ensures(!writes || !ast_expr_is_atom(e))) -> (writes : bool))({
-  args := match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  args := match(e, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(false));
   if((ast_expr_is_fn_call_of(e, BF_ADDRESS_OF, .None) || ast_expr_is_fn_call_of(e, BK_BORROW_MUT, .None)) && (args.len() > usize(1)), {
     return(true);
   });
@@ -200,7 +200,7 @@ _declare_bound :: (fn(lx : &mut Lower, node : &AstExpr, v : &Variable, written :
 });
 /// The type of `place`; a fault when a step does not fit.
 _type_of_place :: (
-  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
 )(
   match(
     place_type(&lx.b.body, place),
@@ -573,7 +573,7 @@ _lower_target :: (
 /// loop's step its own list, whose drop marks the name consumed), or a
 /// block's list. `consume(p = v)` marks it consumed and nothing drops it,
 /// since `p` held no value: the assignment only stores.
-_drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
+_drops_old_value :: (fn(lx : &Lower, node : &AstExpr, name : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(bool, Stop)))({
   if(lookup_immediate_old_value_drop(ast_expr_id(node)).is_some(), {
     return(.Ok(true));
   });

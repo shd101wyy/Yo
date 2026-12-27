@@ -408,9 +408,9 @@ type_implements_comptime_builtin :: (fn(ty : &TypeValue) -> Option(bool))(
     Rc(.FutureTraitT(base_name : _)) => Option(bool).Some(true),
     Rc(.ComptimeListT(_)) => Option(bool).Some(true),
     // Runtime-only types — not comptime.
-    Rc(.DynT(_, _, _, _)) => Option(bool).Some(false),
+    Rc(.DynT(..)) => Option(bool).Some(false),
     Rc(.Void) => Option(bool).Some(false),
-    Rc(.Union(_, _, _)) => Option(bool).Some(false),
+    Rc(.Union(..)) => Option(bool).Some(false),
     Rc(.CChar) => Option(bool).Some(false),
     Rc(.CShort) => Option(bool).Some(false),
     Rc(.CUShort) => Option(bool).Some(false),
@@ -426,7 +426,7 @@ type_implements_comptime_builtin :: (fn(ty : &TypeValue) -> Option(bool))(
     Rc(.BoolT) => Option(bool).Some(true),
     Rc(.Usize) => Option(bool).Some(true),
     Rc(.Isize) => Option(bool).Some(true),
-    Rc(.Int(_, _)) => Option(bool).Some(true),
+    Rc(.Int(..)) => Option(bool).Some(true),
     Rc(.Float(_)) => Option(bool).Some(true),
     Rc(.Str) => Option(bool).Some(true),
     Rc(.Func({ result : _ })) => Option(bool).Some(true),
@@ -467,7 +467,7 @@ type_implements_send_builtin :: (fn(ty : &TypeValue) -> Option(bool))(
     Rc(.BoolT) => Option(bool).Some(true),
     Rc(.Usize) => Option(bool).Some(true),
     Rc(.Isize) => Option(bool).Some(true),
-    Rc(.Int(_, _)) => Option(bool).Some(true),
+    Rc(.Int(..)) => Option(bool).Some(true),
     Rc(.Float(_)) => Option(bool).Some(true),
     Rc(.Str) => Option(bool).Some(true),
     Rc(.CChar) => Option(bool).Some(true),
@@ -490,7 +490,7 @@ type_implements_acyclic_builtin :: (fn(ty : &TypeValue) -> Option(bool))(
     Rc(.BoolT) => Option(bool).Some(true),
     Rc(.Usize) => Option(bool).Some(true),
     Rc(.Isize) => Option(bool).Some(true),
-    Rc(.Int(_, _)) => Option(bool).Some(true),
+    Rc(.Int(..)) => Option(bool).Some(true),
     Rc(.Float(_)) => Option(bool).Some(true),
     Rc(.Str) => Option(bool).Some(true),
     Rc(.CChar) => Option(bool).Some(true),
@@ -611,8 +611,8 @@ _acy_expand :: (fn(t_in : &TypeValue, nodes : &mut ArrayList(TypeValue), leaves 
     ),
     Rc(.DynT(required_trait_types : _)) => leaves.push(t.clone()),
     Rc(.TypeAppT(constructor : _)) => leaves.push(t.clone()),
-    Rc(.FnTraitT(_, _, _, _, _, _)) => leaves.push(t.clone()),
-    Rc(.FutureTraitT(_, _, _)) => leaves.push(t.clone()),
+    Rc(.FnTraitT(..)) => leaves.push(t.clone()),
+    Rc(.FutureTraitT(..)) => leaves.push(t.clone()),
     // Primitives, functions (a code pointer), extern opaque C types,
     // comptime lists, types and origins hold no Yo reference.
     _ => ()
@@ -782,7 +782,7 @@ _acyclic_by_reach :: (fn(target : &TypeValue, at : &TypeValue, env : &Environmen
     Rc(.Union({ field_types : _ })) => _acy_expand(&t, &mut nodes, &mut leaves),
     Rc(.Array({ element : _ })) => _acy_expand(&t, &mut nodes, &mut leaves),
     Rc(.Pointer(_)) => _acy_expand(&t, &mut nodes, &mut leaves),
-    Rc(.RefineT(_, _)) => _acy_expand(&t, &mut nodes, &mut leaves),
+    Rc(.RefineT(..)) => _acy_expand(&t, &mut nodes, &mut leaves),
     Rc(.Reference({ pointee : _ })) => _acy_expand(&t, &mut nodes, &mut leaves),
     Rc(.Func({ result : _ })) => {
       return(Option(bool).Some(true));
@@ -1551,7 +1551,7 @@ _clone_runs_no_user_code_inner :: (fn(ty_in : &TypeValue, clone_tt : &TypeValue,
 type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   // A refinement `refine(T, p)` copies as its `T` (the erasure rule).
   (ty : TypeValue) = Rc.clone(ty_in);
-  while(match(&ty, Rc(.RefineT(_, _)) => true, _ => false), {
+  while(match(&ty, Rc(.RefineT(..)) => true, _ => false), {
     ty = t_refine_inner(&ty);
   });
   // A reference is plain data: `&T` is `Copy` and `&mut T` is not
@@ -1586,7 +1586,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   );
   // A `union` copies its raw bits, as in C, and `derive` cannot give it
   // `Copy`, so it keeps copying implicitly, like a C opaque type.
-  if(is_some_type(&ty) || match(&ty, Rc(.ExternOpaqueT(_, _)) => true, Rc(.Union(name : _, field_labels : _, field_types : _)) => true, _ => false), {
+  if(is_some_type(&ty) || match(&ty, Rc(.ExternOpaqueT(..)) => true, Rc(.Union(name : _, field_labels : _, field_types : _)) => true, _ => false), {
     return(false);
   });
   if(g_lacks_copy_memo_epoch != trait_impl_epoch(), {
@@ -1760,7 +1760,7 @@ _copy_blockers_into :: (fn(ty_in : &TypeValue, copy_tt : &TypeValue, env : &Envi
       _ => ()
     );
   });
-  if(match(&ty, Rc(.ExternOpaqueT(_, _)) => true, _ => false), {
+  if(match(&ty, Rc(.ExternOpaqueT(..)) => true, _ => false), {
     shown := type_to_string(&ty);
     if(!out.contains(&shown), {
       out.push(shown);
@@ -1917,7 +1917,7 @@ type_implements_trait :: (
   // value. std cannot state these as impls: the seed that
   // compiles std reads an extern `X : Type` as a SomeT, so `impl(X, Send())`
   // would be a blanket impl. Any other trait needs a real impl.
-  if(match(&target, Rc(.ExternOpaqueT(_, _)) => true, _ => false), {
+  if(match(&target, Rc(.ExternOpaqueT(..)) => true, _ => false), {
     eom := _marker_name_of(trait_type, env);
     if((eom == "Runtime") || (eom == "Send") || (eom == "Sync") || (eom == "Acyclic"), {
       return(TraitCheckResult(implemented : true, env : Rc.clone(env)));
@@ -3170,7 +3170,7 @@ extract_fn_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
     Rc(.FnTraitT(base_name : _)) => Option(TypeValue).Some(Rc.clone(ty)),
     // A `Box(Dyn(Fn(...)))` is called through its payload (decision 49 S2).
     (eb_ty := Rc(.Struct({ id : _ }))) => match(unique_box_payload_type(&eb_ty.*), .Some(eb_p) => if(is_dyn_type(&eb_p), extract_fn_trait_from_type(&eb_p), Option(TypeValue).None), .None => Option(TypeValue).None),
-    Rc(.SomeT(_, _, _, _, _, _, _)) => {
+    Rc(.SomeT(..)) => {
       // Walk the SomeT and its `resolution` chain: a where-clause `F`
       // whose Fn bound was
       // stripped by freshening still resolves through `__impl_fn` (which
@@ -3628,7 +3628,7 @@ _function_flow_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &A
     return(Option(String).None);
   });
   // A literal's elements, each against its own part of the slot.
-  args := match(&bare, Rc(.FnCall(_, _, Rc(own), _, _)) => own.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(&bare, Rc(.FnCall(_, _, Rc(own), _, _)) => own.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   target := match(slot, Rc(.ValueSlot(held)) => Rc.clone(held), _ => Rc.clone(slot));
   parts := match(
     &target,

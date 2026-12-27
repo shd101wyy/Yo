@@ -55,7 +55,7 @@ ModuleStatement :: enum(Nothing, Init, Lost);
 derive(ModuleStatement, Copy, Clone, Eq(ModuleStatement));
 /// Argument `i` of `node`, `.None` for an atom or a missing argument.
 _arg_of :: (fn(node : &AstExpr, i : usize, ensures(arg.is_none() || !ast_expr_is_atom(node))) -> (arg : Option(AstExpr)))(
-  match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(_, _)) => .None)
+  match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(i).cloned(), Rc(.Atom(..)) => .None)
 );
 /// The name a binding statement binds: the atom left of `:=`, or `x` of
 /// `(x : T) = e`. `.None` for a destructuring, an assignment and any other
@@ -120,14 +120,14 @@ _decided_arm :: (fn(stmt : &AstExpr, infos : &ExprInfoTable, ensures(body.is_non
 module_statement_kind :: (
   fn(stmt : &AstExpr, infos : &ExprInfoTable, ensures((kind == ModuleStatement.Nothing) || !ast_expr_is_atom(stmt))) -> (kind : ModuleStatement)
 )({
-  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(), Rc(.Atom(_, _)) => return(ModuleStatement.Nothing));
+  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(), Rc(.Atom(..)) => return(ModuleStatement.Nothing));
   if(_is_recorded(stmt), {
     return(ModuleStatement.Init);
   });
   head := match(
     stmt,
-    Rc(.FnCall(_, func, _, infix, _)) => match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args, infix.*).ok(), Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None),
-    Rc(.Atom(_, _)) => Option(YirKind).None
+    Rc(.FnCall(_, func, _, infix, _)) => match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args, infix.*).ok(), Rc(.FnCall(..)) => Option(YirKind).None),
+    Rc(.Atom(..)) => Option(YirKind).None
   );
   if(match(head, .Some(kind) => match(kind, .NoStep(_) => true, .Const(_) => true, _ => false), .None => false), {
     return(ModuleStatement.Nothing);
@@ -158,7 +158,7 @@ module_statement_kind :: (
 });
 /// Whether every statement of the block `block` is one that does not run.
 _all_nothing :: (fn(block : &AstExpr, infos : &ExprInfoTable, ensures(!all || !ast_expr_is_atom(block))) -> (all : bool))({
-  stmts := match(block, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(_, _)) => return(false));
+  stmts := match(block, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => return(false));
   (mut(i) : usize) = usize(0);
   while(i < stmts.len(), i = (i + usize(1)), {
     if(module_statement_kind(&stmts(i), infos) != ModuleStatement.Nothing, {
@@ -269,7 +269,7 @@ is_static_address :: (fn(info : &ExprInfo, ensures(is_address || !is_comptime_st
 _says :: (fn(node : &AstExpr, ensures(!ast_expr_is_fn_call_of(&says, BK_BEGIN, .None) || !ast_expr_is_atom(node))) -> (says : AstExpr))({
   (mut(at) : AstExpr) = Rc.clone(node.*);
   while(ast_expr_is_fn_call_of(&at, BK_BEGIN, .None), {
-    last := match(&at, Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(), Rc(.Atom(_, _)) => .None);
+    last := match(&at, Rc(.FnCall(_, _, Rc(args), _, _)) => args.last().cloned(), Rc(.Atom(..)) => .None);
     match(
       last,
       .Some(inner) => {

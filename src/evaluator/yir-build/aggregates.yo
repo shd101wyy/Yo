@@ -86,7 +86,7 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 );
 /// The type of `place`; a fault at `node` when a step of it does not fit.
 _type_of_place :: (
-  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
+  fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop))
 )(
   match(
     place_type(&lx.b.body, place),
@@ -101,7 +101,7 @@ _is_temporary :: (fn(lx : &Lower, place : PlaceId, requires(usize(place) < lx.b.
 });
 /// The arguments of the call `node`.
 _args_of :: (fn(node : &AstExpr, ensures(!ast_expr_is_atom(node) || (args.len() == usize(0)))) -> (args : ArrayList(AstExpr)))(
-  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
 /// The list of one operand.
 _one :: (fn(lx : &mut Lower, operand : Operand, ensures(list.count == u32(1))) -> (list : OperandList))({
@@ -201,7 +201,7 @@ _consumed_here :: (fn(lx : &Lower, node : &AstExpr, ensures(!here || ast_expr_is
 _names_local :: (fn(lx : &Lower, node : &AstExpr, ensures(!local || ast_expr_is_atom(node) || ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))))) -> (local : bool))(
   match(
     node,
-    Rc(.Atom(_, _)) => match(lx.info_opt(node), .Some(info) => match(info.source_variable(), .Some(v) => lx.has_local(&v), .None => false), .None => false),
+    Rc(.Atom(..)) => match(lx.info_opt(node), .Some(info) => match(info.source_variable(), .Some(v) => lx.has_local(&v), .None => false), .None => false),
     Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
       ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))) => match(args.get(usize(0)).cloned(), .Some(object) => recur(lx, &object), .None => false),
       true => false
@@ -422,7 +422,7 @@ _as_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures((ast_expr_id(&part) ==
 /// evaluator recorded, and for a construction that it knows the value of and
 /// recorded none (`.Some(&LIMIT)`), what is written, when that fills each of the
 /// `count` fields.
-_recorded_fields :: (fn(lx : &Lower, node : &AstExpr, labels : &ArrayList(String), count : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+_recorded_fields :: (fn(lx : &Lower, node : &AstExpr, labels : &ArrayList(String), count : usize, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
   recorded := _recorded(lx, node);
   written := _args_of(node);
   if(recorded.is_ok() || (written.len() != count), {
@@ -514,7 +514,7 @@ _build :: (
   lx.deliver_rvalue(node, Rvalue.Aggregate(kind : kind, ty : Rc.clone(ty), operands : list), want)
 });
 /// The components the evaluator recorded for `node`.
-_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
+_recorded :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(ArrayList(AstExpr), Stop)))({
   info := try(lx.info(node));
   match(
     &info.runtime_arg_exprs_in_order(),
@@ -538,7 +538,7 @@ _selected :: (fn(ty : &TypeValue, ensures(variant.is_none() || !is_struct_type(t
 _built_variant :: (fn(lx : &Lower, node : &AstExpr, base : &TypeValue, ensures(index.is_none() || is_enum_type(base))) -> (index : Option(u32)))({
   info := match(lx.info_opt(node), .Some(i) => i, .None => return(Option(u32).None));
   by_value := match(info.value(), .Some(Rc(.EnumVal(name, _))) => Option(String).Some(name.clone()), _ => Option(String).None);
-  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => Option(ExprInfo).None);
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(..)) => Option(ExprInfo).None);
   by_callee := match(&callee, .Some(ci) => match(ci.value(), .Some(Rc(.TypeVal(ty))) => _selected(&ty), _ => Option(String).None), .None => Option(String).None);
   name := cond(
     by_value.is_some() => by_value,
@@ -617,7 +617,7 @@ _lower_ctor :: (
   callee_ty := match(
     node,
     Rc(.FnCall(_, func, _, _, _)) => match(try(lx.info(func)).value(), .Some(Rc(.TypeVal(ty))) => step_base(&ty), _ => Rc.clone(node_ty)),
-    Rc(.Atom(_, _)) => Rc.clone(node_ty)
+    Rc(.Atom(..)) => Rc.clone(node_ty)
   );
   ty := _constructed(&callee_ty, &node_ty);
   match(
@@ -642,7 +642,7 @@ _lower_ctor :: (
       parts := try(_ctor_parts(lx, node, &labels, &recorded, &ArrayList(TypeField).new()));
       _build(lx, node, AggregateKind.Variant(v : v), &ty, &parts, &slots, want)
     },
-    Rc(.Array(_, _, _)) => _lower_array(lx, node, want),
+    Rc(.Array(..)) => _lower_array(lx, node, want),
     Rc(.Union(_, labels, fts)) => _lower_union(lx, node, &ty, &labels.*.*.items, &fts.*.*.items, want),
     _ => .Err(lx.unlowered(node))
   )
@@ -742,7 +742,7 @@ _borrow_entry :: (
 /// The variable the field `label` of the capture record `id` holds, at the
 /// literal `node`: the binding of that name the evaluator recorded for the
 /// field by its declaration site.
-_captured_variable :: (fn(lx : &Lower, node : &AstExpr, id : &String, label : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
+_captured_variable :: (fn(lx : &Lower, node : &AstExpr, id : &String, label : &String, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(Variable, Stop)))({
   info := try(lx.info(node));
   found := scope_variables(ast_expr_id(node), &info.env(), label);
   (mut(i) : usize) = found.len();
@@ -961,7 +961,7 @@ _hides_its_value :: (fn(ty : &TypeValue, ensures(!hides || !is_struct_type(ty)))
   match(
     &step_base(ty),
     Rc(.SomeT({ id : _ })) => true,
-    Rc(.DynT(_, _, _, _)) => true,
+    Rc(.DynT(..)) => true,
     Rc(.FnTraitT({ base_name : _ })) => true,
     Rc(.FutureTraitT({ base_name : _ })) => true,
     _ => false

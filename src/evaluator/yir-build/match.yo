@@ -93,8 +93,8 @@
 { Lower, Lowered, Reach, Stop, Want, ref_depth, lower, lower_into, lower_place, lower_value, lowers_to_no_statement } :: import("./walk.yo");
 { drop_target, place_drop, scope_end_drops, lower_scoped, home_of, want_of, answer, drop_own_temporaries } :: import("./drops.yo");
 /// The arguments of a call; none for an atom.
-_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
-  match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (args : ArrayList(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
 /// The `bool` the evaluator knows `node` to be, if it knows it.
 _known_bool :: (fn(lx : &Lower, node : &AstExpr, ensures(b.is_none() || (lx.scopes.len() > usize(0)))) -> (b : Option(bool)))(
@@ -139,7 +139,7 @@ _arms_of :: (fn(lx : &Lower, node : &AstExpr, ensures(match(&r, .Ok(arms) => (ar
 // Places inside the scrutinee
 // ---------------------------------------------------------------------------
 /// The type of `place`; a fault when a step of it does not fit.
-_type_at :: (fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
+_type_at :: (fn(lx : &Lower, place : PlaceId, node : &AstExpr, requires(usize(place) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
   match(
     place_type(&lx.b.body, place),
     .Ok(ty) => .Ok(step_base(&ty)),
@@ -191,7 +191,7 @@ _part_of :: (fn(lx : &mut Lower, p : &Pattern, i : usize, at : PlaceId, node : &
     p,
     .Variant(_, idx, field_idx, _, _, _, _) => match(field_idx.get(i).copied(), .Some(f) => Option(Step).Some(Step.Payload(variant : u32(idx.*), i : u32(f))), .None => Option(Step).None),
     .Struct(_, field_idx, _, _) => match(field_idx.get(i).copied(), .Some(f) => Option(Step).Some(Step.Field(i : u32(f))), .None => Option(Step).None),
-    .Tuple(_, _) => Option(Step).Some(Step.Field(i : u32(i))),
+    .Tuple(..) => Option(Step).Some(Step.Field(i : u32(i))),
     _ => Option(Step).None
   );
   match(
@@ -365,7 +365,7 @@ _value_test :: (
 _first_atom :: (fn(e : &AstExpr, ensures(match(&atom, .Some(a) => ast_expr_is_atom(a), .None => true))) -> (atom : Option(AstExpr)))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(e.*)),
+    Rc(.Atom(..)) => Option(AstExpr).Some(Rc.clone(e.*)),
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => _first_atom(&a), .None => Option(AstExpr).None)
   )
 );
@@ -380,7 +380,7 @@ _tests :: (
   match(
     p,
     .Wildcard => .Ok(()),
-    .Bind(_, _, _) => .Ok(()),
+    .Bind(..) => .Ok(()),
     .Const(_, _, _, _, test_) => if(tested, _value_test(lx, t, test_, place), .Ok(())),
     .Range(_, _, test_, _, _, _, _) => if(tested, _value_test(lx, t, test_, place), .Ok(())),
     .At(_, _, _, Box(sub)) => _tests(lx, t, &sub.*, place, tested),
@@ -405,11 +405,11 @@ _tests :: (
       });
       _sub_tests(lx, t, p, at, tested)
     },
-    .Tuple(_, _) => {
+    .Tuple(..) => {
       at := try(_through(lx, place, &at_node));
       _sub_tests(lx, t, p, at, tested)
     },
-    .Struct(_, _, _, _) => {
+    .Struct(..) => {
       at := try(_through(lx, place, &at_node));
       _sub_tests(lx, t, p, at, tested)
     }
@@ -494,7 +494,7 @@ _variable_of :: (fn(lx : &Lower, atom : &AstExpr, ensures(v.is_none() || ast_exp
 /// other): the arm owns a second value made of the part's own fields.
 _How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent, Rebuild);
 derive(_How, Copy, Clone, Eq(_How));
-_how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(usize(part) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(_How, Stop)))({
+_how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, requires(usize(part) < lx.b.body.places.len()), ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(_How, Stop)))({
   slot := step_base(&variable_slot_type(v));
   part_ty := try(_type_at(lx, part, node));
   slot_depth := ref_depth(&slot);
@@ -536,7 +536,7 @@ _rebuild :: (
   fn(lx : &mut Lower, from : PlaceId, to : PlaceId, node : &AstExpr, requires((lx.scopes.len() > usize(0)) && (usize(from) < lx.b.body.places.len())), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   ty := try(_type_at(lx, from, node));
-  kind := if(match(&ty, Rc(.Tuple(_, _)) => true, _ => false), AggregateKind.Tuple, AggregateKind.Struct);
+  kind := if(match(&ty, Rc(.Tuple(..)) => true, _ => false), AggregateKind.Tuple, AggregateKind.Struct);
   fields := match(
     &ty,
     Rc(.Struct({ field_types : fts, is_reference_semantics : false })) => Option(usize).Some(fts.len()),
@@ -835,9 +835,9 @@ _head_of :: (fn(lx : &mut Lower, p : &Pattern, place : PlaceId, node : &AstExpr,
   match(
     p,
     .Wildcard => .Ok(_Head.Any),
-    .Bind(_, _, _) => .Ok(_Head.Any),
-    .Const(_, _, _, _, _) => .Ok(_Head.More),
-    .Range(_, _, _, _, _, _, _) => .Ok(_Head.More),
+    .Bind(..) => .Ok(_Head.Any),
+    .Const(..) => .Ok(_Head.More),
+    .Range(..) => .Ok(_Head.More),
     .At(_, _, _, Box(sub)) => _head_of(lx, &sub.*, place, node),
     .ThroughBox(_, _, Box(sub)) => {
       payload := try(_payload_of(lx, place, node));
@@ -878,8 +878,8 @@ _head_of :: (fn(lx : &mut Lower, p : &Pattern, place : PlaceId, node : &AstExpr,
       });
       .Ok(match(at, .Some(here) => _Head.Among(at : here, variants : variants), .None => _Head.More))
     },
-    .Tuple(_, _) => .Ok(if(pattern_is_irrefutable(p), _Head.Any, _Head.More)),
-    .Struct(_, _, _, _) => .Ok(if(pattern_is_irrefutable(p), _Head.Any, _Head.More))
+    .Tuple(..) => .Ok(if(pattern_is_irrefutable(p), _Head.Any, _Head.More)),
+    .Struct(..) => .Ok(if(pattern_is_irrefutable(p), _Head.Any, _Head.More))
   )
 );
 /// The one `branch` that decides the match: the enum place, and for each

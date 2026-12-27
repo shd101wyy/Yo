@@ -55,26 +55,26 @@ pragma_kind_from_variant_name :: (fn(name : &String) -> Option(Pragma))(
 recognize_pragma_arg :: (fn(arg : &AstExpr) -> Option(Pragma))(
   match(
     arg,
-    Rc(.Atom(_, _)) => Option(Pragma).None,
+    Rc(.Atom(..)) => Option(Pragma).None,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       is_dot := match(
         func_box,
         Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Dot),
-        Rc(.FnCall(_, _, _, _, _)) => false
+        Rc(.FnCall(..)) => false
       );
       if(!is_dot, return(Option(Pragma).None));
       if(args.len() != usize(2), return(Option(Pragma).None));
       lhs_is_pragma := match(
         args.get(usize(0)).cloned(),
         .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == "Pragma"),
-        .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+        .Some(Rc(.FnCall(..))) => false,
         .None => false
       );
       if(!lhs_is_pragma, return(Option(Pragma).None));
       match(
         args.get(usize(1)).cloned(),
         .Some(Rc(.Atom(_, tok))) => pragma_kind_from_variant_name(tok.*.value.*.clone()),
-        .Some(Rc(.FnCall(_, _, _, _, _))) => Option(Pragma).None,
+        .Some(Rc(.FnCall(..))) => Option(Pragma).None,
         .None => Option(Pragma).None
       )
     }
@@ -85,24 +85,24 @@ recognize_pragma_arg :: (fn(arg : &AstExpr) -> Option(Pragma))(
 _pragma_arg_variant_name :: (fn(arg : &AstExpr) -> Option(String))(
   match(
     arg,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(..)) => Option(String).None,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       is_dot := match(
         func_box,
         Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Dot),
-        Rc(.FnCall(_, _, _, _, _)) => false
+        Rc(.FnCall(..)) => false
       );
       lhs_is_pragma := match(
         args.get(usize(0)).cloned(),
         .Some(Rc(.Atom(_, tok))) => (tok.*.value.* == "Pragma"),
-        .Some(Rc(.FnCall(_, _, _, _, _))) => false,
+        .Some(Rc(.FnCall(..))) => false,
         .None => false
       );
       if(!is_dot || (args.len() != usize(2)) || !lhs_is_pragma, return(Option(String).None));
       match(
         args.get(usize(1)).cloned(),
         .Some(Rc(.Atom(_, tok))) => Option(String).Some(tok.*.value.*.clone()),
-        .Some(Rc(.FnCall(_, _, _, _, _))) => Option(String).None,
+        .Some(Rc(.FnCall(..))) => Option(String).None,
         .None => Option(String).None
       )
     }
@@ -129,7 +129,7 @@ _reject_deleted_pragma :: (
   head := match(
     expr,
     Rc(.FnCall(_, f, _, _, _)) => ast_expr_token(&f.*),
-    Rc(.Atom(_, _)) => ast_expr_token(expr)
+    Rc(.Atom(..)) => ast_expr_token(expr)
   );
   input := head.*.input.*.clone();
   start := usize(head.*.byte_offset);
@@ -204,7 +204,7 @@ pre_scan_for_skip_prelude :: (fn(program : &ArrayList(AstExpr)) -> bool)({
               ),
               .None => ()
             ),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
       },
@@ -231,7 +231,7 @@ evaluate_pragma :: (
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(args.len() != usize(1), {
     return(

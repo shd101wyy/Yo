@@ -252,7 +252,7 @@ linkage_is_extern :: (fn(linkage : &Linkage, ensures(is_extern == match(linkage,
     linkage,
     .Yo => false,
     .CSymbol(_) => true,
-    .CHeader(_, _) => true,
+    .CHeader(..) => true,
     .Runtime(_) => true
   )
 );
@@ -1176,7 +1176,7 @@ call_operands :: (
     .Indirect(target, _) => out.push(target.*),
     .Dyn(_, recv) => out.push(recv.*),
     .Closure(_, recv, _, _) => out.push(recv.*),
-    .Runtime(_, _) => ()
+    .Runtime(..) => ()
   );
   (mut(i) : u32) = u32(0);
   while(i < args.count, i = (i + u32(1)), {
@@ -1189,7 +1189,7 @@ rvalue_operands :: (fn(body : &Body, rv : &Rvalue, out : &mut ArrayList(Operand)
   match(
     rv,
     .Use(operand) => out.push(operand.*),
-    .Ref(_, _, _) => (),
+    .Ref(..) => (),
     .AddrOf(_) => (),
     .Aggregate(_, _, operands) => _push_operand_list(body, operands.*, out),
     .Call(callee, args) => call_operands(body, callee, args.*, out),
@@ -1223,7 +1223,7 @@ _push_index_reads :: (fn(body : &Body, place : PlaceId, out : &mut ArrayList(Acc
     match(
       body.steps(usize(pl.first_step + i)),
       .Field(_) => (),
-      .Payload(_, _) => (),
+      .Payload(..) => (),
       .Index(at) => out.push(Access(place : body.locals(usize(at)).place, kind : AccessKind.Index)),
       .DerefRef(_) => (),
       .DerefOwn(_) => (),
@@ -1271,13 +1271,13 @@ stmt_accesses :: (
         .Use(_) => (),
         .Ref(is_mut, place, _) => _push_place_access(body, place.*, AccessKind.Ref(is_mut.*), out),
         .AddrOf(place) => _push_place_access(body, place.*, AccessKind.AddrOf, out),
-        .Aggregate(_, _, _) => (),
-        .Call(_, _) => (),
+        .Aggregate(..) => (),
+        .Call(..) => (),
         .Discriminant(place) => _push_place_access(body, place.*, AccessKind.Read, out),
         .Len(place) => _push_place_access(body, place.*, AccessKind.Read, out),
-        .Prim(_, _, _) => (),
-        .Cast(_, _, _) => (),
-        .Opaque(_, _, _) => ()
+        .Prim(..) => (),
+        .Cast(..) => (),
+        .Opaque(..) => ()
       );
       match(dest, .Some(d) => _push_place_access(body, d.*, AccessKind.Assign, out), .None => ());
     },
@@ -1375,14 +1375,14 @@ clause_checks :: (fn(body : &Body, clause : ClauseId, ensures(stmts.len() <= bod
   while(s < body.stmts.len(), s = (s + usize(1)), {
     tested := match(
       &body.stmts(s),
-      .Assign(_, _) => Option(ClauseId).None,
+      .Assign(..) => Option(ClauseId).None,
       .Read(_) => Option(ClauseId).None,
-      .Drop(_, _, _) => Option(ClauseId).None,
+      .Drop(..) => Option(ClauseId).None,
       .StorageDead(_) => Option(ClauseId).None,
       .Check(_, _, fail) => fail.id,
-      .Suspend(_, _, _, _) => Option(ClauseId).None,
-      .Asm(_, _, _, _) => Option(ClauseId).None,
-      .Branch(_, _) => Option(ClauseId).None,
+      .Suspend(..) => Option(ClauseId).None,
+      .Asm(..) => Option(ClauseId).None,
+      .Branch(..) => Option(ClauseId).None,
       .Jump(_) => Option(ClauseId).None,
       .Return => Option(ClauseId).None,
       .Diverge => Option(ClauseId).None
@@ -2135,24 +2135,24 @@ impl(
             .None => Option(Stmt).None
           ),
           .AddrOf(_) => Option(Stmt).None,
-          .Aggregate(_, _, _) => Option(Stmt).None,
-          .Call(_, _) => Option(Stmt).None,
+          .Aggregate(..) => Option(Stmt).None,
+          .Call(..) => Option(Stmt).None,
           .Discriminant(_) => Option(Stmt).None,
           .Len(_) => Option(Stmt).None,
-          .Prim(_, _, _) => Option(Stmt).None,
-          .Cast(_, _, _) => Option(Stmt).None,
-          .Opaque(_, _, _) => {
+          .Prim(..) => Option(Stmt).None,
+          .Cast(..) => Option(Stmt).None,
+          .Opaque(..) => {
             complete = false;
             Option(Stmt).None
           }
         ),
         .Read(_) => Option(Stmt).None,
-        .Drop(_, _, _) => Option(Stmt).None,
+        .Drop(..) => Option(Stmt).None,
         .StorageDead(_) => Option(Stmt).None,
-        .Check(_, _, _) => Option(Stmt).None,
-        .Suspend(_, _, _, _) => Option(Stmt).None,
-        .Asm(_, _, _, _) => Option(Stmt).None,
-        .Branch(_, _) => Option(Stmt).None,
+        .Check(..) => Option(Stmt).None,
+        .Suspend(..) => Option(Stmt).None,
+        .Asm(..) => Option(Stmt).None,
+        .Branch(..) => Option(Stmt).None,
         .Jump(label) => Option(Stmt).Some(Stmt.Jump(target : b._resolve(label.*))),
         .Return => Option(Stmt).None,
         .Diverge => Option(Stmt).None
@@ -2232,23 +2232,23 @@ body_is_complete :: (fn(body : &Body, ensures(complete || (body.stmts.len() > us
       .Assign(_, rv) => match(
         rv,
         .Use(_) => false,
-        .Ref(_, _, _) => false,
+        .Ref(..) => false,
         .AddrOf(_) => false,
-        .Aggregate(_, _, _) => false,
-        .Call(_, _) => false,
+        .Aggregate(..) => false,
+        .Call(..) => false,
         .Discriminant(_) => false,
         .Len(_) => false,
-        .Prim(_, _, _) => false,
-        .Cast(_, _, _) => false,
-        .Opaque(_, _, _) => true
+        .Prim(..) => false,
+        .Cast(..) => false,
+        .Opaque(..) => true
       ),
       .Read(_) => false,
-      .Drop(_, _, _) => false,
+      .Drop(..) => false,
       .StorageDead(_) => false,
-      .Check(_, _, _) => false,
-      .Suspend(_, _, _, _) => false,
-      .Asm(_, _, _, _) => false,
-      .Branch(_, _) => false,
+      .Check(..) => false,
+      .Suspend(..) => false,
+      .Asm(..) => false,
+      .Branch(..) => false,
       .Jump(_) => false,
       .Return => false,
       .Diverge => false
