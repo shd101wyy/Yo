@@ -34,6 +34,7 @@ phase() {
 # pin is moved on purpose.
 # shellcheck disable=SC2046 # one word for each package
 apk add --no-cache $(awk '$1 == "apk" { print $2 "=" $3 }' toolchain.lock)
+sh scripts/toolchain/apk-set.sh yo-cc
 export PATH="/usr/lib/ninja-build/bin:/usr/lib/llvm22/bin:$PATH"
 clang --version
 phase packages

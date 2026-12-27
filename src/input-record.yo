@@ -26,11 +26,12 @@
 //! reader shares the writer's cwd, and the build runner reads it from wherever
 //! `yo build` was invoked.
 { String } :: import("std/string");
+{ Path } :: import("std/path");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
+{ current_dir } :: import("std/env");
 { RefCell } :: import("std/sync/refcell");
-{ canonical_module_path, module_fs_path } :: import("./utils.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -74,17 +75,31 @@ set_input_hashing :: (fn(enabled : bool) -> unit)({
   g_input_hashing = enabled;
 });
 input_hashing_enabled :: (fn() -> bool)(g_input_hashing);
+/// Absolutize against the cwd (when relative) and fold `.`/`..` LEXICALLY —
+/// the same treatment the std path gets. Lexical only: this runs inside the
+/// module loader, which is synchronous, and symlink resolution is not.
+_canonicalize :: (fn(p : &String) -> String)({
+  path := Path.new(p.as_str());
+  if(!path.is_absolute(), {
+    match(
+      current_dir(),
+      .Ok(base) => {
+        path = base.join(&path);
+      },
+      .Err(_) => ()
+    );
+  });
+  path.normalize().to_string()
+});
 /// Record `path` as an input of this compile, together with the sha256 of the
 /// bytes the caller just read. A repeat is ignored, so the list is the SET of
-/// inputs in first-open order. The record keeps the module's key, so what a
-/// cached module of std touched names no directory; `input_files` and
-/// `input_file_entries` give paths.
+/// inputs in first-open order.
 ///
 /// `content_sha256` must be the hash of the bytes THIS COMPILE CONSUMED — the
 /// disk bytes, never an editor overlay applied on top of them, because the next
 /// build hashes the disk. Pass `""` when hashing is disabled.
 record_input_file :: (fn(path : &String, content_sha256 : &String) -> unit)({
-  fs := canonical_module_path(path);
+  fs := _canonicalize(path.replace(String.from("file://"), ""));
   if(fs.len() == usize(0), {
     return(());
   });
@@ -218,7 +233,7 @@ _replay_touch :: (fn(t : &String) -> unit)({
   );
 });
 /// The files read so far, in first-open order.
-input_files :: (fn() -> ArrayList(String))(g_input_files.with(_c_clone_strings).iter().map(p => module_fs_path(p)).collect(ArrayList(String)));
+input_files :: (fn() -> ArrayList(String))(g_input_files.with(_c_clone_strings));
 /// The inputs as `<sha256> <absolute path>` lines, in first-open order — the
 /// depfile's format. The hash comes FIRST so a path containing spaces still
 /// parses by splitting at the first space.
@@ -229,7 +244,7 @@ input_file_entries :: (fn() -> ArrayList(String))({
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < g_input_files.with(_c_len_1), {
-    path := match(g_input_files.with(xs => xs.get(i).cloned()), .Some(p) => module_fs_path(&p), .None => String.new());
+    path := match(g_input_files.with(xs => xs.get(i).cloned()), .Some(p) => p, .None => String.new());
     h := match(g_input_hashes.with(xs => xs.get(i).cloned()), .Some(x) => x, .None => String.new());
     marker := cond(
       (h.len() > usize(0)) => h,

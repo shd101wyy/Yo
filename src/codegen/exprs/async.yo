@@ -39,7 +39,7 @@
 } :: import("../../types/guards.yo");
 { is_closure_capture_struct, type_contains_some_type, type_needs_drop, fn_trait_call_func_type, type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle, type_is_sized } :: import("../../types/utils.yo");
 { io_call_operands } :: import("./await.yo");
-{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, operand_hold_type, operand_hold_field, operand_address_field, computed_place_address_type } :: import("./other-fn-call.yo");
+{ capture_list_entry_codes, constructor_operands_as_written, _names_assignable_function, sequence_operand, lent_operand, _apply_ref_amp, operand_hold_type, operand_hold_field, operand_address_field, computed_place_address_type } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
   CapturedVariableKind,
@@ -74,6 +74,7 @@
   ImplClosureCallInfo,
   can_optimize_as_nullable_pointer,
   get_variable_type_string,
+  pointer_c_type_string,
   get_variable_name_for_codegen_at,
   scope_stack_contains,
   mark_uses_parallelism,
@@ -2613,6 +2614,17 @@ _back_to_caller_scope :: (fn(scope : _CallerScope, context : &mut FunctionGenera
     context.pending_deferred_drops = pe;
   })
 );
+/// The capture entries of the closure literal that the call `io_async(f)` takes:
+/// those its list writes, and the references its body names.
+_operand_field_inits :: (fn(io_async : &AstExpr, context : &FunctionGenerationContext, ensures(r.is_none() || context.base.get_expr_info(io_async).is_some())) -> (r : Option(ArrayList(CaptureFieldInit))))({
+  ei := match(context.base.get_expr_info(io_async), .Some(e) => e, .None => return(.None));
+  literal := match(&ei.runtime_arg_exprs_in_order(), .Some(args) => args.get(usize(0)).cloned(), .None => .None);
+  match(
+    literal,
+    .Some(f) => match(context.base.get_expr_info(&f), .Some(info) => expr_info_capture_field_inits(&info), .None => .None),
+    .None => .None
+  )
+});
 /// Lower `await_expr` as a fused site, or return `.None` to leave it to the
 /// ordinary suspension. Returns the C code of the await's value.
 emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
@@ -2670,17 +2682,22 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
   // initialized only after every argument has been generated.
   fused_ft := get_func_type(site.wrapper_fid.clone());
   fused_abi_ptr := fn_abi_param_is_ptr(&fused_ft);
+  fused_slots := fn_param_slots(&fused_ft);
   (mut(ai) : usize) = usize(0);
   while(ai < rargs.len(), ai = (ai + usize(1)), {
     match(
       rargs.get(ai).cloned(),
       .Some(a) => {
+        is_ptr := fused_abi_ptr.get(ai).copied().unwrap_or(false);
         code := _call_generate_expr(&a, indent.clone(), context);
-        arg_codes.push(sequence_operand(&a, code, &rargs, ai, match(fused_abi_ptr.get(ai).copied(), .Some(r) => r, .None => false), indent, context));
+        arg_codes.push(lent_operand(&a, sequence_operand(&a, code, &rargs, ai, is_ptr, indent, context), &fused_slots.get(ai), is_ptr, indent, context));
       },
       .None => ()
     );
   });
+  // A pointer parameter takes the caller's place, which the block's captures
+  // then refer to, as at an ordinary call.
+  arg_codes = _apply_ref_amp(&arg_codes, &fused_abi_ptr, &fused_slots, &rargs, indent, context);
   // 2. The wrapper's parameters, prologue and capture construction, in a C
   // block of their own (their names are the wrapper's), with no
   // state-machine variables in scope: they are the wrapper function's locals,
@@ -2717,7 +2734,13 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
         label := match(wmeta.*.param_labels.get(pi), .Some(l) => l, .None => `param${pi.to_string()}`);
         cname := sanitize_for_c_identifier(&label, false);
         code := match(arg_codes.get(pi).cloned(), .Some(c) => c, .None => String.from("0"));
-        emit_text10 := `${inner}${get_variable_type_string(&pt, cname.clone(), &mut context.base)} = ${code};`;
+        // Spelled as the wrapper's prototype spells it (`generate_function_prototype`).
+        declaration := if(
+          fused_abi_ptr.get(pi).copied().unwrap_or(false),
+          `${pointer_c_type_string(&pt, &mut context.base)} ${cname}`,
+          get_variable_type_string(&pt, &cname, &mut context.base)
+        );
+        emit_text10 := `${inner}${declaration} = ${code};`;
         context.base.emitter.emit_string_line(&emit_text10);
         context.base.emitter.emit_string_line(`${inner}(void)${cname.clone()};`);
         declare_c_var_name(&context.base, &cname);
@@ -2730,7 +2753,8 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
   match(
     &site.block.*.capture_type,
     .Some(ct) => {
-      lit := _build_async_capture_struct_literal(&site.io_async_call, &ct.*, _find_capture_type_c_name(&ct.*, context), inner.clone(), context);
+      field_inits := _operand_field_inits(&site.io_async_call, context);
+      lit := _build_async_capture_struct_literal(&site.io_async_call, &ct.*, _find_capture_type_c_name(&ct.*, context), inner.clone(), context, &field_inits);
       context.base.emitter.emit_string_line(`${inner}sm->${site.prefix}capture = ${lit};`);
     },
     .None => ()

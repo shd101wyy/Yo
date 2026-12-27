@@ -10,7 +10,6 @@
 //! 0-based internally (the `Token` basis) and RUNE columns, not bytes; the
 //! `+1` is display-only, and the caret padding counts runes so the underline
 //! lands under the right character on lines with multibyte text before it.
-{ is_std_module_key, module_fs_path } :: import("./utils.yo");
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -923,7 +922,10 @@ _severity_ansi :: (fn(sev : Severity) -> &(str, static))(
 /// scheme and any trailing separator, so the same resolver output spelled
 /// either way compares equal.
 _normalize_path_prefix :: (fn(p : &String) -> String)({
-  out := module_fs_path(p);
+  out := p.clone();
+  if(out.starts_with(String.from("file://")), {
+    out = out.substring(usize(7), out.len());
+  });
   while((out.len() > usize(1)) && (out.substring(out.len() - usize(1), out.len()) == "/"), {
     out = out.substring(usize(0), out.len() - usize(1));
   });
@@ -994,10 +996,12 @@ flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
 /// A span path as a person reads it: a demand-loaded module's key is a
 /// `file://` URI, which the human and short renderers print as the plain path
 /// (the JSON and SARIF renderers keep the path as recorded).
-_display_path :: (fn(p : &String) -> String)(module_fs_path(p));
-/// A span path as the JSON and SARIF reports write it: a module of std by the
-/// `file://` spelling of its file, any other path as recorded.
-_report_path :: (fn(p : &String, ensures(!is_std_module_key(&r))) -> (r : String))(if(is_std_module_key(p), `file://${module_fs_path(p)}`, p.clone()));
+_display_path :: (fn(p : &String) -> String)(
+  cond(
+    p.starts_with(`file://`) => p.substring(usize(7), p.len()),
+    true => p.clone()
+  )
+);
 Diagnostic :: struct(
   code : Option(String),
   severity : Severity,
@@ -1397,7 +1401,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
         span_keys := ArrayList(String).new();
         span_vals := ArrayList(JsonValue).new();
         span_keys.push(String.from("file"));
-        span_vals.push(JsonValue.Str(value : _report_path(&d.span.path)));
+        span_vals.push(JsonValue.Str(value : d.span.path.clone()));
         span_keys.push(String.from("row"));
         span_vals.push(JsonValue.Number(value : f64(d.span.row)));
         span_keys.push(String.from("col"));
@@ -1432,7 +1436,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
               rk := ArrayList(String).new();
               rv := ArrayList(JsonValue).new();
               rk.push(String.from("file"));
-              rv.push(JsonValue.Str(value : _report_path(&r.span.path)));
+              rv.push(JsonValue.Str(value : r.span.path.clone()));
               rk.push(String.from("row"));
               rv.push(JsonValue.Number(value : f64(r.span.row)));
               rk.push(String.from("col"));
@@ -1591,7 +1595,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
           lkeys := ArrayList(String).new();
           lvals := ArrayList(JsonValue).new();
           lkeys.push(String.from("uri"));
-          lvals.push(JsonValue.Str(value : _report_path(&d.span.path)));
+          lvals.push(JsonValue.Str(value : d.span.path.clone()));
           pkeys := ArrayList(String).new();
           pvals := ArrayList(JsonValue).new();
           pkeys.push(String.from("artifactLocation"));
@@ -1621,7 +1625,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
             alkeys := ArrayList(String).new();
             alvals := ArrayList(JsonValue).new();
             alkeys.push(String.from("uri"));
-            alvals.push(JsonValue.Str(value : _report_path(&r.span.path)));
+            alvals.push(JsonValue.Str(value : r.span.path.clone()));
             rkeys := ArrayList(String).new();
             rvals := ArrayList(JsonValue).new();
             rkeys.push(String.from("deletedRegion"));

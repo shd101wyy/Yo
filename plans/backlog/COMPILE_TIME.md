@@ -503,18 +503,34 @@ There a clean build is within reach through B2 to B5, and an edit only through A
 
 ## 9. The benchmark
 
-`scripts/bench/compile-time.sh`, and one job that runs it by hand, weekly, and at each release. It reports and gates
-nothing; the instruction ratchet gates.
+`scripts/bench/compile-time.py` compares Yo with rustc and zig on one machine. It reports and gates nothing; the
+instruction ratchet gates.
 
-- **Programs**, fixed in `tests/bench/compile-time/`: an empty `main`; `println`; `println` with `ArrayList` and
-  `HashMap`; the Rust and Zig programs that print the same; markdown-yo at a pinned commit beside `comrak` at a pinned
-  version. The compiler itself only at a release.
-- **Steps**: check; clean debug build; clean release build; build with nothing changed; build after one function's body
-  changed.
-- **For each**: the median wall time of five, the CPU time, the instructions where the machine counts them, and the bytes
-  in the output directory. Once: the bytes of the installed toolchain and of the cache after the run.
-- **Output**: one JSON line per step, and a table of Yo ÷ rustc from the same run. The ratio is what is compared between
-  releases, because hosted runners differ.
+- **Programs**, in `tests/bench/compile-time/`, each in the three languages: an empty `main`; `println`; `println` with
+  `ArrayList` and `HashMap`.
+- **Steps**: check, debug build and release build of each; and for the last one as a project of `yo build` and `cargo
+  build`: a clean build, a build with nothing changed, a build after one string in `main` changed.
+- **For each**: the median wall and CPU time, the bytes in the output directory, and the ratio Yo ÷ rustc of the same
+  run. `--json` appends one line per step. The ratio is what is compared between releases, because machines differ.
+
+One run each on 2026-12-28 with the compiler of v0.2.95's last gate, load 17 on 32 threads (M, wall seconds). It says where Yo stands before A1; it
+is one run, so read the ratios to one digit:
+
+| | Yo | rustc 1.97 | zig 0.16 | Yo ÷ rustc |
+| --- | ---: | ---: | ---: | ---: |
+| `println`, check | 13.8 | 0.40 | 1.3 | 35 |
+| `println`, debug build | 14.5 | 1.6 | 1.4 | 9 |
+| collections, check | 18.0 | 0.55 | 1.2 | 33 |
+| collections, debug build | 19.5 | 1.7 | 1.4 | 12 |
+| project, clean | 24.9 | 7.9 | | 3 |
+| project, nothing changed | 5.8 | 3.9 | | 1.5 |
+| project, one string changed | 23.9 | 5.3 | | 4.5 |
+
+rustc links with the C compiler's linker here, not lld, so its builds are slower than the 0.3 s of §8; and `cargo` is
+rustup's, which adds to each of its commands. Its CPU time for the project was 3.0, 0.3 and 0.9 s.
+
+Not in it yet: markdown-yo beside `comrak`, the compiler itself, the bytes of the installed toolchain, and a job that
+runs it weekly and at each release.
 
 ## 10. Not checked
 

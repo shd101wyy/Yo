@@ -3472,6 +3472,22 @@ _fd_atom :: (fn(kind : TokenKind, value : &(str, static), at : &Token) -> AstExp
 _fd_name :: (fn(name : &Rc(String), at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok_s(TokenKind.Identifier, Rc.clone(name), at)))
 );
+/// A fresh atom that names `name`, at the position of `at`.
+name_atom_at :: (fn(name : &String, at : &Token, ensures(ast_expr_is_atom(&atom))) -> (atom : AstExpr))(_fd_name(&intern_token_str(name), at));
+/// The names of `names` that an atom of `e` spells, each once.
+spelled_names_of :: (fn(e : &AstExpr, names : &ArrayList(String), out : &mut ArrayList(String), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => if((tok.*.*.kind == TokenKind.Identifier) && names.contains(&tok.*.*.value.*) && !out.contains(&tok.*.*.value.*), {
+      out.push(tok.*.*.value.*.clone());
+    }),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      recur(f, names, out);
+      for(&args.*, a => recur(a, names, out));
+    }
+  )
+);
+export(name_atom_at, spelled_names_of);
 /// `head(args...)`.
 _fd_call :: (fn(head : &(str, static), args : ArrayList(AstExpr), at : &Token) -> AstExpr)({
   htok := _synth_desugar_tok(TokenKind.Identifier, head, at);
