@@ -75,4 +75,4 @@ its own argv handling and does not use this module.
 ## Related
 
 Two neighbouring gaps in the same function, filed separately:
-`issues/stddoc-io-arg-parser-positionals-are-never-required.md`.
+`issues/fixed/stddoc-io-arg-parser-positionals-are-never-required.md`.

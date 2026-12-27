@@ -1,5 +1,7 @@
 # A repeated option in `std/cli` yields its FIRST value — later occurrences are stored but no accessor can reach them
 
+**Status: FIXED** (2026-12-28). `get_option` returns the last value; `get_options` lists them all and `get_flag_count` counts a repeated flag. Test: `tests/cli/arg-parser.test.yo`.
+
 **Severity:** S2 — repeated options silently keep the first value — overrides ignored, later occurrences unreachable
 
 **Found**: 2026-09-04, by the std-API-audit re-measurement of the `cli` row.

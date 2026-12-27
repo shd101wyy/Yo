@@ -1426,3 +1426,18 @@ test("Regex's text parameters take a &str: a literal as is, a String through as_
   assert(re.split("a-1,b-2").len() == usize(7), "split takes a literal");
   assert(Regex.escape("a.b") == `a\\.b`, "escape takes a literal");
 });
+test("the g flag makes replace and replace_with replace every match", {
+  re := Regex.new_with_flags("a", "g").unwrap();
+  assert(re.replace("banana", "X") == `bXnXnX`, "replace");
+  assert(re.replace_with("banana", m => `<${m.value()}>`) == `b<a>n<a>n<a>`, "replace_with");
+  assert(re.replace("xyz", "X") == `xyz`, "no match");
+  first := Regex.new("a").unwrap();
+  assert(first.replace("banana", "X") == `bXnana`, "without g, the first match only");
+  sticky := Regex.new_with_flags("a", "gy").unwrap();
+  assert(sticky.replace("aaba", "X") == `XXba`, "with y, only the matches that touch");
+});
+test("the u flag asks for what the engine always does: whole runes", {
+  re := Regex.new_with_flags("^.$", "u").unwrap();
+  assert(re.is_match("é"), "a two-byte rune is one character");
+  assert(Regex.new("^.$").unwrap().is_match("é"), "also without u");
+});

@@ -34,19 +34,33 @@
 //! once). `unlock` hands the lock to the front waiter rather than freeing it
 //! for a re-check, so acquisition is FIFO across event loops too.
 //!
+//! A section is scoped, as `std/sync`'s is: `with_lock` takes a synchronous
+//! body and `with_lock_async` takes the future of a section that awaits, and
+//! both release the lock however the section ends.
+//!
 //! ```yo
 //! { Mutex } :: import("std/async/mutex");
+//! { yield_now } :: import("std/async/waker");
 //! m := Arc.new(Mutex(i64).new(i64(0)));
-//! io.await(m.*.lock(io));
-//! // ... awaits allowed here — the section stays exclusive ...
-//! m.*.set(m.*.get() + i64(1));
-//! m.*.unlock();
+//! io.await(
+//!   m.*.with_lock_async(
+//!     io.async({ m : Arc.clone(m) }(io : Io) => {
+//!       io.await(yield_now(io)); // the section stays exclusive across awaits
+//!       m.*.set(m.*.get() + i64(1));
+//!     }),
+//!     io
+//!   )
+//! );
 //! ```
+//!
+//! `lock` and `unlock` are the two halves for a section that no scope holds.
+//! Nothing ties them together: an early `try` or `return` between them leaves
+//! the lock held.
 //!
 //! ## Stability
 //!
-//! unstable — `new`, `lock`, `with_lock`, `try_lock`, `unlock`, `is_locked`,
-//! `get` and `set` are intended to keep their names and meanings, over a
+//! unstable — `new`, `lock`, `with_lock`, `with_lock_async`, `try_lock`,
+//! `unlock`, `is_locked`, `get` and `set` are intended to keep their names and meanings, over a
 //! waiter queue with FIFO acquisition. The mutex is a move-only value shared
 //! as `Arc(Mutex(T))`.
 { ArrayList } :: import("../collections/array-list");
@@ -309,7 +323,7 @@ impl(
   ),
   /// Run `body` under the lock as one critical section: acquire, run to
   /// completion, release. `body` is a synchronous closure and cannot await;
-  /// for a section that spans awaits call `lock`/`unlock` directly. Only the
+  /// a section that spans awaits is `with_lock_async`'s. Only the
   /// async lock is held while `body` runs, never the guard, so a waiter on
   /// another thread parks instead of blocking its loop, and `body` may call
   /// `is_locked`/`try_lock` on this mutex (`get`/`set` too, though it has the
@@ -330,6 +344,32 @@ impl(
       _release := _AsyncUnlocker(_core : Arc.clone(self._core));
       r := body(&mut unsafe(vp.*));
       return(r);
+    })
+  ),
+  /// Run the future `section` under the lock: acquire, start and await
+  /// `section`, release, and resolve to its value. This is `with_lock` for a
+  /// section that spans awaits. The lock is released however the section ends:
+  /// its value, an early `return` or `try` inside it, or the abort of the
+  /// task that awaits it. `section` is cold, so it starts only once the lock
+  /// is held; it reaches the value through its own handle on the mutex:
+  ///
+  /// ```yo
+  /// { Mutex } :: import("std/async/mutex");
+  /// m := Arc.new(Mutex(i64).new(i64(0)));
+  /// io.await(
+  ///   m.*.with_lock_async(
+  ///     io.async({ m : Arc.clone(m) }(io : Io) => {
+  ///       m.*.set(m.*.get() + i64(1));
+  ///     }),
+  ///     io
+  ///   )
+  /// );
+  /// ```
+  with_lock_async : (fn(generic(R : Type), self : &Self, section : Impl(Future(R)), io : Io) -> Impl(Future(R)))(
+    io.async({ self : &self.*, section }(io : Io) => {
+      io.await(self.lock(io));
+      _release := _AsyncUnlocker(_core : Arc.clone(self._core));
+      io.await(section)
     })
   ),
   /// Acquire the lock without suspending: true on success. A lock being

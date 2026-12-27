@@ -96,6 +96,6 @@ suites unchanged.
 the grammar has no non-finite literal. This fix only makes the token
 *consistent*; deciding what the serializer should do (serde_json emits `null`)
 belongs to
-`issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, which
+`issues/fixed/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`, which
 stays open. This doc's point 3 correctly framed the spelling as a
 *prerequisite* for that decision rather than as the decision itself.

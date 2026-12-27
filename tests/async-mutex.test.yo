@@ -117,3 +117,105 @@ test("a contended lock suspends the waiter, and the loop stays live", {
   assert(m.*.get() == i64(11), "both critical sections ran");
   assert(!m.*.is_locked(), "released");
 });
+
+// A section that spans an await used to be `lock` ... `unlock` by hand, so an
+// early `try` between them left the mutex locked for good
+// (issues/fixed/2026-12-17-an-early-try-or-return-between-an-async-mutex-lock-and-unlock-leaves-the-lock-held.md).
+Fail :: enum(Bad);
+step :: (fn(ok : bool) -> Result(unit, Fail))(
+  cond(ok => .Ok(()), true => .Err(.Bad))
+);
+// The section: it spans a turn of the loop, and `try` may leave it early.
+add_section :: (fn(m : &Arc(Mutex(i64)), ok : bool, io : Io) -> Impl(Future(Result(unit, Fail))))(
+  io.async({ m : m.clone(), ok }(io : Io) => {
+    io.await(yield_now(io));
+    try(step(ok));
+    m.*.set(m.*.get() + i64(1));
+    .Ok(())
+  })
+);
+test("with_lock_async releases the lock on an early try", {
+  m := Arc.new(Mutex(i64).new(i64(0)));
+  failed := io.await(m.*.with_lock_async(add_section(&m, false, io), io));
+  assert(match(failed, .Ok(_) => false, .Err(_) => true), "the section's error is the value");
+  assert(!m.*.is_locked(), "released after the early try");
+  r := io.await(m.*.with_lock_async(add_section(&m, true, io), io));
+  assert(match(r, .Ok(_) => true, .Err(_) => false), "the next section runs");
+  assert(m.*.get() == i64(1), "and wrote the value");
+  assert(!m.*.is_locked(), "released after the whole section");
+});
+
+test("with_lock_async releases the lock on an early return", {
+  m := Arc.new(Mutex(i64).new(i64(0)));
+  r := io.await(
+    m.*.with_lock_async(
+      io.async({ m : Arc.clone(m) }(io : Io) => {
+        io.await(yield_now(io));
+        if(m.*.get() == i64(0), {
+          return(i32(1));
+        });
+        i32(2)
+      }),
+      io
+    )
+  );
+  assert(r == i32(1), "the early return's value");
+  assert(!m.*.is_locked(), "released after the early return");
+});
+
+test("with_lock_async holds the lock across the section's awaits, in order", {
+  m := Arc.new(Mutex(i64).new(i64(1)));
+  first := io.spawn(
+    io.async({ m : Arc.clone(m) }(io : Io) => {
+      io.await(
+        m.*.with_lock_async(
+          io.async({ m : Arc.clone(m) }(io : Io) => {
+            io.await(sleep(u64(10), io));
+            m.*.set(m.*.get() + i64(1));
+          }),
+          io
+        )
+      );
+    })
+  );
+  second := io.spawn(
+    io.async({ m : Arc.clone(m) }(io : Io) => {
+      io.await(
+        m.*.with_lock_async(
+          io.async({ m : Arc.clone(m) }(io : Io) => {
+            m.*.set(m.*.get() * i64(10));
+          }),
+          io
+        )
+      );
+    })
+  );
+  first.await();
+  second.await();
+  assert(m.*.get() == i64(20), "the second section ran after the first had written");
+  assert(!m.*.is_locked(), "released");
+});
+
+test("with_lock_async releases the lock when its task is aborted", {
+  m := Arc.new(Mutex(i64).new(i64(0)));
+  holder := io.spawn(
+    io.async({ m : Arc.clone(m) }(io : Io) => {
+      io.await(
+        m.*.with_lock_async(
+          io.async((io : Io) => {
+            io.await(sleep(u64(60000), io));
+          }),
+          io
+        )
+      );
+    })
+  );
+  mut(turns) := i32(0);
+  while(!m.*.is_locked() && (turns < i32(1000)), turns = (turns + i32(1)), {
+    io.await(yield_now(io));
+  });
+  assert(m.*.is_locked(), "the holder is inside its section");
+  holder.abort();
+  io.await(holder.join(io));
+  assert(!m.*.is_locked(), "the aborted section let the lock go");
+});

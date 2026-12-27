@@ -38,6 +38,13 @@ Expected: `true` twice. Without the import the first line prints `true`. With it
 stands for the `TryFrom` impls between them. `std/big-nat.yo` writes `impl(u8, TryFrom(BigNat)(…))`, a trait impl for the
 concrete `u8`, and its `try_from` is then the one the name finds; the argument's type is not used to choose between the two.
 
+## It is the evaluator's (2026-12-28)
+
+`std/big-nat` is not needed: a program's own `impl(u8, TryFrom(Small)(...))`, for a struct `Small`, gives the same E0601 at
+`u8.try_from(i32(300))`. So method lookup takes the `try_from` of a trait impl for the concrete type and stops, instead of
+also considering the generic inherent `try_from` of the integers. No change to `std` keeps both `u8.try_from(n)` and
+`u8.try_from(big)`; the fix is in method resolution (`src/evaluator`).
+
 ## Test
 
 The reproducer, and the same with each of the types `std/big-nat.yo` converts to.

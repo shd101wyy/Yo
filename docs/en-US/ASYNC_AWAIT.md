@@ -1776,8 +1776,15 @@ longest waiter. It follows Rust's `tokio::sync::Mutex`:
 
 - a `Mutex` is a move-only value (copying one is E0901), and tasks share one
   as `Arc(Mutex(T))`, each holding its own handle on the `Arc`;
-- `lock(self : &Self, io)` and `with_lock` return a Future that borrows the
-  mutex, so it is awaited where it is made, through the handle:
+- a section is scoped, as with `std/sync`'s lock: `with_lock(body, io)` runs a
+  synchronous body, and `with_lock_async(section, io)` runs the future of a
+  section that awaits. Both release the lock however the section ends, an
+  early `return`, a `try` or the abort of the awaiting task included;
+- `lock` and `unlock` are the two halves for a section no scope holds. Nothing
+  ties them together: an early `try` or `return` between them leaves the lock
+  held;
+- `lock(self : &Self, io)`, `with_lock` and `with_lock_async` return a Future
+  that borrows the mutex, so it is awaited where it is made, through the handle:
   `io.await(m.*.lock(io))` (a shared borrow through an `Arc` may cross the
   suspension, see "Borrowing Futures" above);
 - it is `Send` and `Sync` when `T` is `Send`: a short blocking guard protects
@@ -1797,16 +1804,23 @@ main :: (fn(io : Io) -> unit)({
   worker := Arc.clone(m); // another handle on the same mutex
   h := io.spawn(
     io.async({ worker }(io : Io) => {
-      io.await(worker.*.lock(io));
-      before := worker.*.get();
-      io.await(sleep(u64(1), io)); // the section stays exclusive across the await
-      worker.*.set(before + i64(1));
-      worker.*.unlock();
+      io.await(
+        worker.*.with_lock_async(
+          io.async({ worker : worker.clone() }(io : Io) => {
+            before := worker.*.get();
+            io.await(sleep(u64(1), io)); // the section stays exclusive across the await
+            worker.*.set(before + i64(1));
+          }),
+          io
+        )
+      );
     })
   );
-  io.await(m.*.lock(io));
-  m.*.set(m.*.get() + i64(1));
-  m.*.unlock();
+  io.await(
+    m.*.with_lock(v => {
+      v.* = (v.* + i64(1));
+    }, io)
+  );
   h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });

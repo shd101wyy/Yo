@@ -1,5 +1,7 @@
 # `add_positional` marks an argument required and `parse` never checks; and there is no `--` separator
 
+**Status: FIXED** (2026-12-28). Both parts: a required positional left empty is an error, and `--` ends the options (`std/cli/arg-parser.yo`). Test: `tests/cli/arg-parser.test.yo`.
+
 **Severity:** S2 — a missing "required" positional parses `.Ok`, and without a `--` separator a `-5` value is unusable
 
 Found during the `std/` `///` doc sweep while documenting
