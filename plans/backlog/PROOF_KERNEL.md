@@ -667,6 +667,40 @@ K4 and K5 are no longer steps in front of the builds. K4 is what is left of the 
 ghost collections, `logic` as Lean definitions, `lemma` as theorems, and `yo check --lean-export`. K5 is the passes
 in §11.8's order. Both go on beside KR and KE and raise the count.
 
+> **KR as built (2026-12-25).** `src/verifier/prove.yo` gives one row for each check of a function of the package, in
+> each instance: KY's obligation, KL's prover, the kernel's verdict. `yo check --report` prints the rows, `--format json` and
+> `--explain <fn>` as named above; `yo compile --report` and `yo build --report` print the line, and `yo build` counts a
+> check two artifacts share once. The line says `every check still runs`, because it does.
+>
+> - A function's own `requires` is a row that `runs`. At a call the callee's `requires` is a row of its own, and can be proved.
+> - A `requires` that the kernel proves with no fact at all is true for every argument and asks nothing of a call. It is
+>   counted on its own, `nothing to prove`, and neither as proved nor as not proved (coordinator, 2026-12-26). Between #2760 and
+>   #2770 every index of a list was such a clause, over a panic in the body, and it had passed for a proof.
+> - An `invariant` at the head of its loop has an obligation for each way there, on entry and by each way back (#2790). It is
+>   one check, so it is one row, `proved` when every one of them is; the row names the way that is not. KE may erase it only then.
+> - A `logic` function and a `lemma` never run, so what their bodies hold (an index, a subtraction) is no check and has no row.
+> - A row that is not proved says what the prover does not know. It never says "refuted": the search gives no values, and
+>   an obligation can fail on values that no run reaches (§11.5).
+> - The set's name is the first 8 digits of the sha256 of the proved rows' ids. An id has the position from the package's
+>   root, the kind, the instance's type and the sha256 of the obligation's text, so no absolute path and no clock is in it.
+> - There is no cache. If one is needed it holds only the answers "not proved", which can hide a proof and cannot make one.
+> - N1 is `tests/internal/verifier-lean.test.yo`; N2 and N3 are `prove-yir*.test.yo`, where Z3 now judges the kernel's answer
+>   to each obligation too; N4 is `yo test --prove-checks`; N6 is `prove-yir-ops.test.yo`.
+> - **N5's second kernel is Lean's own.** `--proofs-to` writes the accepted theorems in Lean's export format and
+>   `scripts/lean-slice/check-proofs.sh` gives each to `addDecl` of the pinned Lean, over Lean's compiled core.
+>   `nanoda_lib` was tried first: it does not read export format 3.2, which K-D15's Lean writes.
+> - **Opt-in until the cost allows it** (coordinator, 2026-12-26). In v0.2.95 a command proves only with `--report`:
+>   `yo check ./std` takes 183 s of CPU without it and 1,810 s with it (Linux, a loaded machine). This is a step and not
+>   the end state, which stays: contracts are proved and erased at compile time. What has to change first:
+>   1. **Where the 1,627 s go**: the ten most expensive functions, and the share spent on the checks that end not proved
+>      (1,550 of 3,786). The first thing to try is a budget of steps for each function: stop early and count the rest as
+>      not proved.
+>   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
+>      contracts of what it calls, the compiler's version and the target. By K-D11 a cached proof is a term that the
+>      kernel checks again; a cached "not proved" is an answer, because a wrong one hides a proof and makes none.
+>   3. **The memory of a large run**
+>      ([issue](../../issues/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)).
+
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
 above edits its rows. At KR the part a user needs moves to `docs/en-US/FORMAL_VERIFICATION.md` and `docs/zh-CN/`, not

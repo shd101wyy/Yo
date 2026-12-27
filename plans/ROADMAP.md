@@ -14,9 +14,9 @@ model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
 contracts on every function and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
-run is checked at run time: the kernel is in the tree, and no build proves with
-it yet. Builds report what they proved from v0.2.98 (step KR), remove it on
-request from v0.2.99 (KE), and by default not before v0.3.2 (S6b). Every program
+run is checked at run time, and `--report` says which checks the kernel proved
+(step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
+default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and the C backend stays maintained.
 
@@ -40,10 +40,10 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.95 | **Function bodies are lowered to YIR, those that suspend too**, with none refused in std and the compiler, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). A loop's `invariant` is checked when the program runs. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
+| v0.2.95 | **Function bodies are lowered to YIR, those that suspend too**, with none refused in std and the compiler, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `--report` on `yo check`, `yo compile` and `yo build` says which checks are proved (step KR); every check still runs. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). A loop's `invariant` is checked when the program runs. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. The builds report which checks they proved (step KR). `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5). KR has its own gate and holds no release |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
 | v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
@@ -89,7 +89,7 @@ Open fixes, each an S1:
 - A function fills an `Fn(…)` slot only with the slot's signature, and an `impl` takes its receiver by value only where the trait does or the type is `Copy`.
 - Two generic impls that match one type are refused, and a type that differs in a value parameter alone has members of its own.
 
-Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) is merged, in tests only. KR (a build reports what it proved) is open.
+Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) and KR (`--report`: what a build proved) are merged; the kernel proves 2,231 of std's 3,923 checks (Linux, 2026-12-27; 29 more have nothing to prove).
 
 ### Rules until v0.3.0
 

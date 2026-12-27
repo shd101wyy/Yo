@@ -4,8 +4,9 @@ A contract is checked at run time. `requires`, `ensures` and the other clauses
 on this page are written in a function's signature (or a loop's head),
 type-checked by every command, and asserted when the program runs: a
 `requires` on entry, an `ensures` at every return. A violated clause stops the
-program. No command proves a contract in this release: `check`, `compile` and
-`build` call no solver, and a clause that cannot run is counted, not proved
+program. `check`, `compile` and `build` can also try to prove those checks and
+report which ones they proved ([What is proved](#what-is-proved)); a proved
+check still runs. A clause that cannot run is counted
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
 
 What a section below says a proof owes is what the clause states: the
@@ -841,6 +842,89 @@ that run and counts none. A test file (`*.test.yo`) is run: under `check`,
 counted. A function whose body did not type-check when its module loaded
 fails the run (`the body did not load`), contracted or not.
 
+## What is proved
+
+`--report` makes `yo check`, `yo compile` and `yo build` try to prove every check
+that a function of the package runs: its `ensures`, the `requires` of each call it
+makes, the `invariant`s of its loops, its `assert`s, and the guards the compiler adds (an index in bounds, an
+operation that does not overflow, a divisor that is not zero, a shift count and a
+narrowing cast in range).
+
+**The program is the same with and without `--report`.** A proved check still runs.
+
+```yo
+at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
+first :: (fn(n : i32) -> i32)(at_least(n));
+second :: (fn(n : i32) -> i32)(if(n > i32(5), at_least(n), i32(0)));
+export(first, second);
+```
+
+```text
+$ yo check src/table.yo --report
+src/table.yo:1:37: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:58: at_least: ensures: proved
+src/table.yo:1:85: at_least: overflow: proved
+src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
+src/table.yo:3:47: second: requires of at_least: proved
+contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
+```
+
+`second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
+Nothing says so in `first`.
+
+Each check has one line and one of four statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `proved` | the compiler found a proof, and the [proof kernel](#checking-a-lean-proof-yo-kernel-check) in this process accepted it for exactly this check |
+| `runs` | the check runs and is not proved; the text in parentheses says why |
+| `nothing to prove` | a `requires` that is true whatever the arguments are, so it says nothing of the call. The `requires` of a map's `index` is one: a missing key is a panic inside `index`, and no check |
+| `cannot run` | nothing checks the clause at run time ([What runs and what is counted](#what-runs-and-what-is-counted)), and no command proves it in this release |
+
+A panic that a function reaches by itself (`panic`, `unwrap` of `.None`) is no check
+and has no line. Neither has a function whose body the compiler cannot hand to the prover
+yet: its checks run, and the summary does not count them. The checks of a body that
+suspends (`io.async`, `gen`, `coro`) have lines, and none of them is proved. A coroutine's
+`accepts` is listed as a `requires`, and `yields` and `completes` as an `ensures`.
+A `logic` function and a `lemma` have no lines for their bodies either, because they never run.
+
+`runs` says nothing against the code. The search for a proof is incomplete, and a
+fact that is true but written in no clause is unknown to it: a private field that a
+module always keeps below 64 is one. Writing that fact as a `requires`, or as the
+`ensures` of the function that gives the value, is often what lets the check be
+proved. For a loop it is an `invariant` that runs: the checks in the loop and after it
+may use it. The invariant itself has one line. It is `proved` when it is proved on entry
+and again after a turn, by every way back to the head; otherwise the line says which of
+these has no proof. No verdict is an error, and none changes the exit code.
+
+These are the common things the prover does not follow, and a row names the ones it met:
+what a loop changes and no `invariant` says, a raw pointer, a call through a function value, a recursive or a
+long callee, memory that was written through a reference, and a product of two values.
+
+A function's own `requires` is always `runs`: any caller can break it. The same
+clause is a check of its own at each call, named `requires of <callee>`, and there it
+can be proved. An `ensures` has a line for each way out of the function. A generic
+function has its lines once for each instance whose checks differ.
+
+- `--explain <function>` prints that function's checks alone, with the contracted
+  functions whose bodies a proof read.
+- `--format json` prints one object: `summary` (`checks`, `proved`,
+  `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
+  `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
+
+Both are flags of `yo check`; `yo compile --report` and `yo build --report` print the
+summary line. `yo build` prints one line for all its artifacts and counts a check two
+artifacts share once.
+
+The `set` in the summary names the set of proved checks. It is a hash of their
+positions in the package and of what each states, so the same source, compiler and
+target give the same one on every machine. No verdict depends on time: each limit of
+the search is a number of steps.
+
+`yo test` proves nothing and runs every check. `yo test --prove-checks` proves the
+checks of the test program first and fails a test in which a proved check fails. Such a
+failure is a fault in the compiler, never in the test.
+
 ## Written specs
 
 A package can ask every function for a written spec: what it returns, or what it
@@ -903,7 +987,7 @@ nothing or does not exist is E0953 too. `yo fix <path> --spec-baseline` removes
 such lines and never adds one; `--dry-run` prints the file it would write.
 
 The rule reads the form of a function. It does not judge whether a clause says
-enough, and no command proves the clause in this release.
+enough.
 
 ## One kind of exit
 
