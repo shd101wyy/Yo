@@ -42,6 +42,7 @@
 //! (`Walk.raw`) may have handed it to anyone, so there every call and every
 //! drop with glue is a write through a raw pointer.
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -68,6 +69,7 @@
   PlaceId,
   PrimOp,
   Region,
+  RegionId,
   RegionKind,
   Rvalue,
   Step,
@@ -113,10 +115,18 @@
 CheckAnswer :: enum(Query(q : VcQuery, lost : ArrayList(String), through : ArrayList(String)), Unreached, NotAttempted(why : String));
 derive(CheckAnswer, Clone);
 /// One `check` statement of a body, or the `requires` of a function that
-/// statement `stmt` calls (`callee`: its name).
-CheckObligation :: struct(stmt : StmtId, kind : CheckKind, at : String, callee : Option(String), answer : CheckAnswer);
+/// statement `stmt` calls (`callee`: its name). The check of an invariant at
+/// the head of its loop has two, told apart by `edge`: that the clause holds
+/// where the loop is entered, and that it holds again after a turn (one for
+/// each way back to the head). The check is proved when each is.
+CheckObligation :: struct(stmt : StmtId, kind : CheckKind, at : String, callee : Option(String), edge : HeadEdge, answer : CheckAnswer);
+/// The way into the head of a loop that an obligation is about; `None` for a
+/// check that is not at a loop's head.
+HeadEdge :: enum(None, Entry, Turn);
+derive(HeadEdge, Copy, Clone, Eq(HeadEdge));
 derive(CheckObligation, Clone);
-/// The obligations of a body, one for each `check` in statement order.
+/// The obligations of a body, in the order the walk met them: one for each
+/// `check`, and one for each way into the head for an invariant's.
 /// `skipped` says why a body was not walked; its checks are then all
 /// `NotAttempted`.
 BodyObligations :: struct(name : String, skipped : Option(String), checks : ArrayList(CheckObligation));
@@ -197,6 +207,8 @@ Walk :: struct(
   next_fact : usize,
   next_name : usize,
   next_epoch : usize,
+  /// The way into the head whose invariants are being asked for (`check_head`).
+  edge : HeadEdge,
   out : ArrayList(CheckObligation)
 );
 /// The call that opened the outermost callee frame: its statement and what
@@ -249,6 +261,7 @@ impl(
       next_fact : usize(0),
       next_name : usize(0),
       next_epoch : usize(1),
+      edge : HeadEdge.None,
       out : ArrayList(CheckObligation).new()
     )
   ),
@@ -1134,16 +1147,64 @@ _path_is_counted :: (fn(body : &Body, place : PlaceId, requires(usize(place) < b
 });
 /// The jump from `s` to `target` goes back to the head of a loop that holds
 /// it, the one kind of jump back the form has.
-_goes_to_loop_head :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (body.regions.len() > usize(0)))) -> (ok : bool))({
-  (mut(r) : usize) = usize(0);
-  while(r < body.regions.len(), r = (r + usize(1)), {
+_goes_to_loop_head :: (fn(body : &Body, s : usize, target : StmtId, ensures(!ok || (body.regions.len() > usize(0)))) -> (ok : bool))(_loop_at(body, s, target).is_some());
+/// The loop that holds statement `s` and has its head at `target`.
+_loop_at :: (fn(body : &Body, s : usize, target : StmtId, ensures(match(at, .Some(r) => (body.regions(usize(r)).first == target), .None => true))) -> (at : Option(RegionId)))({
+  for(body.regions.indices(), r => {
     reg := body.regions(r);
     if((reg.kind == RegionKind.Loop) && (reg.first == target) && (usize(reg.first) <= s) && (s < usize(reg.end)), {
-      return(true);
+      return(.Some(u32(r)));
     });
   });
-  false
+  .None
 });
+/// The loop whose written invariant the check at `s` tests.
+_invariant_of :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(match(loop, .Some(r) => (usize(r) < body.regions.len()), .None => true))) -> (loop : Option(RegionId)))(
+  match(
+    &body.stmts(s),
+    .Check(kind, _, fail) => match(fail.id, .Some(c) => if(kind.* == CheckKind.Invariant, body.signature.clauses(usize(c)).region, Option(RegionId).None), .None => Option(RegionId).None),
+    _ => .None
+  )
+);
+/// One past the last check of an invariant of the loop `r` that every way
+/// into the loop's head passes: from the head to it, no statement goes past
+/// it. Zero when there is none. The check of a `for` clause about the element
+/// comes after the branch that takes one, so it is not at the head.
+head_checks_end :: (fn(body : &Body, r : RegionId, requires(usize(r) < body.regions.len()), ensures(end <= body.stmts.len())) -> (end : usize))({
+  region := body.regions(usize(r));
+  (mut(end) : usize) = usize(0);
+  (mut(farthest) : usize) = usize(region.first);
+  (mut(s) : usize) = usize(region.first);
+  while((s < usize(region.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
+    match(
+      &body.stmts(s),
+      .Check(_, _, _) => if((farthest <= s) && (_invariant_of(body, s) == Option(RegionId).Some(r)), {
+        end = (s + usize(1));
+      }),
+      .Jump(target) => {
+        if(usize(target.*) <= s, {
+          return(end);
+        });
+        farthest = farthest.max(usize(target.*));
+      },
+      .Branch(_, targets) => {
+        (mut(i) : u32) = u32(0);
+        while(i < targets.count, i = (i + u32(1)), {
+          farthest = farthest.max(usize(body.targets(usize(targets.first + i))));
+        });
+      },
+      .Return => {
+        return(end);
+      },
+      _ => ()
+    );
+  });
+  end
+});
+/// Whether the check at `s` is one of `head_checks_end`'s.
+_is_head_check :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!at_head || _invariant_of(body, s).is_some())) -> (at_head : bool))(
+  match(_invariant_of(body, s), .Some(r) => (s < head_checks_end(body, r)), .None => false)
+);
 /// A jump from `s` to `target` enters a loop somewhere else than at its head,
 /// where the walk forgets what a turn writes.
 _enters_loop_inside :: (fn(body : &Body, s : usize, target : StmtId, ensures(!enters || (body.regions.len() > usize(0)))) -> (enters : bool))({
@@ -1420,7 +1481,7 @@ impl(
   /// has as an ordinary call: its first argument is what must hold. The
   /// callee's body then says that it held.
   _user_assert : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
-    if(!self.frames.is_empty() || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
+    if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
       return(());
     });
     id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(()));
@@ -1430,7 +1491,7 @@ impl(
     });
     goal := self.term_of(&args(usize(0)));
     answer := self.ask(st, &goal, &`${body.name} s${self.now_at}`);
-    self.out.push(CheckObligation(stmt : self.now_at, kind : CheckKind.Assert, at : token_position(&body.provenance(usize(self.now_at)).token), callee : .None, answer : answer));
+    self.out.push(CheckObligation(stmt : self.now_at, kind : CheckKind.Assert, at : token_position(&body.provenance(usize(self.now_at)).token), callee : .None, edge : HeadEdge.None, answer : answer));
   }),
   /// Walk the body of the function `f` names, with `args` for its
   /// parameters, on the state `st` of a call. The value it returned; `.None`
@@ -1515,7 +1576,7 @@ impl(
   /// A call that is not followed still owes the `requires` of its callee:
   /// each is an obligation the walk does not attempt.
   _owe : (fn(self : &mut Self, bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
-    if(!self.frames.is_empty(), {
+    if(!self.frames.is_empty() || (self.edge != HeadEdge.None), {
       return(());
     });
     id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(()));
@@ -1530,6 +1591,7 @@ impl(
             kind : CheckKind.Requires,
             at : token_position(&body.provenance(usize(self.now_at)).token),
             callee : .Some(body.fns(usize(f)).name.clone()),
+            edge : HeadEdge.None,
             answer : CheckAnswer.NotAttempted(why : `callee: ${self.declined}`)
           )
         );
@@ -1647,6 +1709,33 @@ impl(
     });
     self.forget(st, reach);
   }),
+  /// Ask, in the state `st` in which the head of the loop `r` is reached by
+  /// `edge`, for each invariant checked there. The walk of the head itself
+  /// starts from what every turn keeps (`enter_loop`) and takes them as facts:
+  /// each holds there because its check ran, or because it is proved for every
+  /// way into the head. Nothing is asked in a callee, whose checks are its own.
+  check_head : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, r : RegionId, edge : HeadEdge, requires(usize(r) < body.regions.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
+    end := head_checks_end(body, r);
+    first := usize(body.regions(usize(r)).first);
+    if((end <= first) || !self.frames.is_empty(), {
+      return(());
+    });
+    outer := replace(&mut self.edge, edge);
+    at := self.now_at;
+    mut(waiting) := ArrayList(ArrayList(State)).with_capacity(body.stmts.len());
+    for(body.stmts.indices(), _s => waiting.push(ArrayList(State).new()));
+    mut(returned) := ArrayList(State).new();
+    waiting(first).push(st.clone());
+    for(first .. end, s => {
+      if(!waiting(s).is_empty(), {
+        self.now_at = u32(s);
+        now := self.join(body, &waiting(s));
+        self.statement(bodies, body, s, now, &mut waiting, &mut returned);
+      });
+    });
+    self.now_at = at;
+    self.edge = outer;
+  }),
   /// Walk the statements of `body` from the state `entry`: the states in
   /// which it returned.
   run : (fn(self : &mut Self, bodies : &Bodies, body : &Body, entry : State, ensures(returned.is_empty() || (body.stmts.len() > usize(0)))) -> (returned : ArrayList(State)))({
@@ -1675,6 +1764,7 @@ impl(
       while(r < body.regions.len(), r = (r + usize(1)), {
         region := body.regions(r);
         if((region.kind == RegionKind.Loop) && (usize(region.first) == s) && (region.end > region.first), {
+          self.check_head(bodies, body, &st, u32(r), HeadEdge.Entry);
           self.enter_loop(body, &mut st, &region);
         });
       });
@@ -1686,12 +1776,13 @@ impl(
   unreached : (fn(self : &mut Self, body : &Body, s : usize, requires(s < body.stmts.len()), ensures(self.out.len() >= old(self.out.len()))) -> unit)(
     match(
       &body.stmts(s),
-      .Check(kind, _, _) => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, answer : CheckAnswer.Unreached)),
+      .Check(kind, _, _) => self.out.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.Unreached)),
       _ => ()
     )
   ),
   /// Run statement `s` in `st` and leave the state after it where control
-  /// goes. A jump back is not followed: the head of its loop holds for it.
+  /// goes. A jump back is not followed: the head of its loop holds for it, once
+  /// the invariants checked there are asked for.
   statement : (fn(self : &mut Self, bodies : &Bodies, body : &Body, s : usize, st : State, waiting : &mut ArrayList(ArrayList(State)), returned : &mut ArrayList(State), requires((s < body.stmts.len()) && (waiting.len() == body.stmts.len())), ensures(self.out.len() >= old(self.out.len()))) -> unit)({
     mut(now) := st;
     (mut(falls) : bool) = true;
@@ -1732,9 +1823,12 @@ impl(
         // Of a callee's checks a call must keep the `requires`; every other
         // one is the callee's own.
         (stmt, where_at, callee) := match(&self.call, .Some(call) => (call.stmt, call.at.clone(), Option(String).Some(call.name.clone())), .None => (u32(s), at, Option(String).None));
-        if(callee.is_none() || ((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1))), {
+        // An invariant at the head of its loop is asked for on each way there
+        // (`check_head`), and there nothing else is.
+        at_head := (callee.is_none() && _is_head_check(body, s));
+        if((at_head == (self.edge != HeadEdge.None)) && (callee.is_none() || ((kind.* == CheckKind.Requires) && (self.frames.len() == usize(1)))), {
           answer := self.ask(&now, &goal, &`${body.name} s${s}`);
-          self.out.push(CheckObligation(stmt : stmt, kind : kind.*, at : where_at, callee : callee, answer : answer));
+          self.out.push(CheckObligation(stmt : stmt, kind : kind.*, at : where_at, callee : callee, edge : self.edge, answer : answer));
         });
         match(goal, .Some(t) => self.add_fact(&mut now, t, false), .None => _lose(&mut now, String.from("operand")));
       },
@@ -1766,6 +1860,9 @@ impl(
       },
       .Jump(target) => {
         falls = false;
+        if((usize(target.*) <= s) && (self.edge == HeadEdge.None), {
+          match(_loop_at(body, s, target.*), .Some(r) => self.check_head(bodies, body, &now, r, HeadEdge.Turn), .None => ());
+        });
         _send(waiting, s, target.*, now.clone());
       },
       .Return => {
@@ -1942,7 +2039,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
       while(s < body.stmts.len(), s = (s + usize(1)), {
         match(
           &body.stmts(s),
-          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
+          .Check(kind, _, _) => checks.push(CheckObligation(stmt : u32(s), kind : kind.*, at : token_position(&body.provenance(s).token), callee : .None, edge : HeadEdge.None, answer : CheckAnswer.NotAttempted(why : why.clone()))),
           _ => ()
         );
       });
@@ -1964,4 +2061,4 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : w.out.clone())
 });
-export(CheckAnswer, CheckObligation, BodyObligations, Bodies, skip_reason, body_obligations);
+export(CheckAnswer, CheckObligation, HeadEdge, BodyObligations, Bodies, skip_reason, body_obligations);
