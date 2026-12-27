@@ -2,7 +2,7 @@
 
 **Severity:** S3 (a wrong program is accepted; the value is dropped, and nothing unsafe follows)
 
-**Status:** open. Found 2026-12-27 on develop `4b7d538657` while removing the clauses of a copy of `src/` to measure
+**Status:** fixed (v0.2.96)
 what they cost ([`COMPILE_TIME`](../plans/backlog/COMPILE_TIME.md)): the copy did not check, because a clause had
 hidden the error.
 
@@ -42,3 +42,13 @@ its body is the `Option` that `HashMap.insert` returns. The sweep of the fix mus
 
 Not traced. The likely place is the rewrite of a body under a run-time `ensures`, which binds the result before the
 clause: for `unit` it has to discard a statement's value only when the body is a block, as the plain path does.
+
+## Fix (2026-12-27)
+
+Under a run-time `ensures`, the body and each `return` are rewritten to bind the value and then check the clauses. For
+`unit` the value was pushed as a statement, which discards a value of any type. It is bound at `unit` now, as a value
+of any other type is bound at its declared type (`_checked_exit`, `src/evaluator/builtins/contracts.yo`). `src/` and
+`std/` check with it.
+
+Test: `tests/contracts-every-return.test.yo`, the two `comptime_expect_error` definitions and "a unit function under an
+ensures runs its statements and its returns".
