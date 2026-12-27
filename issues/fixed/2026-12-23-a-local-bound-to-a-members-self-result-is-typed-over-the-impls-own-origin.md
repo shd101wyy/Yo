@@ -1,9 +1,11 @@
 # A local bound to a member's `Self` result is typed over the impl's own origin, so a second assignment is E0923
 
+**Status:** fixed (v0.2.95, #2773). Tests: `tests/origins/unsound/o7d-self-result-assigned-twice-pos.yo` and its refused twin.
+
 **Severity:** S2: a right program is refused, in the declared form of a holder (`H(p)`).
 
 - Filed: 2026-12-23, found while O7-d respelled `tests/origins/unsound/ref-place-method-store-pos.yo` in that form.
-- Status: open. Present in v0.2.92.
+- Present in v0.2.92.
 - An entry condition of O2-d (v0.2.94, `plans/verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md` §6): it makes the declared form the only one. The elided twin (`H :: struct(v : &i32)`, `impl(H, …)`) is accepted today.
 
 ## Reproducer

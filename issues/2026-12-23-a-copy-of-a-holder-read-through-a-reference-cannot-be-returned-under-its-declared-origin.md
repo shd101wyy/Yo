@@ -2,7 +2,7 @@
 
 **Severity:** S2: a right program is refused.
 
-- Filed: 2026-12-23, found beside `issues/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`.
+- Filed: 2026-12-23, found beside `issues/fixed/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`.
 - Status: open. Present in v0.2.92.
 
 ## Reproducer

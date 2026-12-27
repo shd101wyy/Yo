@@ -1,5 +1,7 @@
 # The value behind an element that is a reference cannot be read as `xs(i).*`
 
+**Status:** fixed (v0.2.93). Test: `tests/ref-of-ref.test.yo`, "xs(i).* and xs(i).*.n".
+
 **Severity:** S2. A correct program is rejected, with a message that does not say why. The workaround is to bind the element first: `q := xs(usize(0)); q.*`.
 
 Found 2026-12-23. v0.2.92 rejects it too; v0.2.91 did with `.to_string()` behind it, as E0610.

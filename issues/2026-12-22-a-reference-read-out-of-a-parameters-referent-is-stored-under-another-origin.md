@@ -66,3 +66,56 @@ An origin parameter the value holds must reach the containment check even when t
 ## Test
 
 The reproducer moves to `tests/origins/unsound/` with `// expect: E0923` with the fix. The list above is the acceptance set: a row for each of the 19 shapes, and its `p` twin as a positive control.
+
+## A field of a by-value holder through a local, and a by-value `Option`'s payload (2026-12-27)
+
+Each is accepted by the tree of the v0.2.95 cut and by v0.2.94, and each is a stack-use-after-scope under ASan.
+
+The direct `a.* = h.r` is E0923. Through a local it is accepted:
+
+```yo
+{ println } :: import("std/fmt");
+T :: struct(n : i32, m : i32);
+H :: struct(r : &T);
+_put :: (fn(generic(p : Origin), a : &mut&(T, p), h : H) -> unit)({
+  t := h.r;
+  a.* = t;
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(7), m : i32(0));
+  mut(o) := &base;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    _put(&mut o, H(r : &xs));
+  };
+  println(&o.n);
+});
+export(main);
+```
+
+The payload of an `Option` taken by value, stored in the arm:
+
+```yo
+{ println } :: import("std/fmt");
+T :: struct(n : i32, m : i32);
+_put :: (fn(generic(p : Origin, q : Origin), a : &mut&(T, p), o : Option(&(T, q))) -> unit)({
+  match(
+    o,
+    .Some(w) => {
+      a.* = w;
+    },
+    .None => ()
+  );
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(7), m : i32(0));
+  mut(out) := &base;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    _put(&mut out, .Some(&xs));
+  };
+  println(&out.n);
+});
+export(main);
+```
+

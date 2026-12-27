@@ -1906,3 +1906,43 @@ test("a coroutine nothing calls declares its resume type after the types its fie
   world := UncalledWorld(load : i64(3));
   assert(world.load == i64(3), "the file compiles with two uncalled coroutines in it");
 });
+// A coroutine returned by a trait's default, or by an arrow member of a
+// generic `impl`, is resumed
+// (issues/fixed/2026-12-23-a-coroutine-returned-by-a-trait-default-cannot-be-resumed.md).
+_CoroDefault :: trait(
+  tag : (fn(self : &Self) -> i32),
+  (m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))) ?=
+    (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+);
+_CoroDefaulted :: struct(a : i32);
+impl(_CoroDefaulted, _CoroDefault(tag : (fn(self : &Self) -> i32)(self.a)));
+_CoroBoxed :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+_CoroMember :: trait(m : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+impl(
+  generic(U : Type),
+  _CoroBoxed(U),
+  _CoroMember(
+    m : (
+      (self, d) -> coro({ d }(a : i32) => {
+        b := yield(d);
+        b
+      })
+    )
+  )
+);
+_coro_value :: (fn(s : CoroutineState(i32, i32)) -> i32)(match(s, .Yielded(z) => z, .Complete(z) => z));
+test("a coroutine of a trait default and of a generic impl's arrow member resumes", {
+  x := _CoroDefaulted(a : i32(1));
+  mut(it) := x.m(i32(4));
+  assert(_coro_value(it.resume(i32(3))) == i32(4), "yields d");
+  assert(_coro_value(it.resume(i32(5))) == i32(5), "completes with the resumed value");
+  y := _CoroBoxed(i32)(a : i32(1));
+  mut(jt) := y.m(i32(6));
+  assert(_coro_value(jt.resume(i32(3))) == i32(6), "yields d");
+  assert(_coro_value(jt.resume(i32(7))) == i32(7), "completes with the resumed value");
+});

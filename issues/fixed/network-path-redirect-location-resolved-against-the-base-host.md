@@ -1,10 +1,10 @@
 # A network-path `Location` (`//host/path`) is sent to the base host with the new authority glued on as a path
 
+**Status:** fixed (#508): a `Location` is resolved by `Url.join`. Test: `tests/url/url.test.yo`, the RFC 3986 §5.4 examples.
+
 **Severity:** S2 — a protocol-relative redirect goes to the base host with the new authority glued on as a path — the client talks to the wrong origin
 
-## Status
-
-**OPEN** — found 2026-09-04 during the std-API audit re-measurement of the
+Found 2026-09-04 during the std-API audit re-measurement of the
 `url` row. **Severity: wrong-value** (the request silently goes to the wrong
 server, and the response is accepted as if it came from the right one).
 Reproduced at runtime with v0.2.24.

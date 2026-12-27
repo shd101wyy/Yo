@@ -1,10 +1,10 @@
 # A relative `Location` whose query carries an absolute URL is mistaken for absolute, then fails to parse
 
+**Status:** fixed (#508): a `Location` is resolved by `Url.join`. Test: `tests/url/url.test.yo`, "a query that holds a URL stays relative".
+
 **Severity:** S2 — a legal redirect whose query holds an absolute URL is misclassified by `contains(://)` — fetch fails `MissingScheme`
 
-## Status
-
-**OPEN** — found 2026-09-04 during the std-API audit re-measurement of the
+Found 2026-09-04 during the std-API audit re-measurement of the
 `url` row. **Severity: wrong-value** (a legal redirect turns into a hard
 `UrlError.MissingScheme` failure). Reproduced at runtime with v0.2.24.
 

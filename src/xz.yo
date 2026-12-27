@@ -1,0 +1,350 @@
+//! A decoder for `.xz` files, so that `yo` unpacks the bundled toolchain on a machine with no `xz`
+//! (plans/backlog/BUNDLED_TOOLCHAIN.md §7): one stream, any number of blocks, the LZMA2 filter alone, which is what
+//! `xz` and Python's `lzma` write. The whole output is in memory.
+//!
+//! The integrity fields inside the file (CRC32 of a header, CRC64 of a block) are not checked: the caller has compared
+//! the SHA-256 of the whole file with a pin. A file that is cut short or malformed is an error, never a wrong read.
+//!
+//! The names follow Igor Pavlov's LZMA specification, which is in the public domain.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+// Every probability is in one array; these are where each table starts.
+_IS_MATCH :: usize(0);
+_IS_REP :: usize(192);
+_IS_REP_G0 :: usize(204);
+_IS_REP_G1 :: usize(216);
+_IS_REP_G2 :: usize(228);
+_IS_REP0_LONG :: usize(240);
+_POS_SLOT :: usize(432);
+_POS_SPECIAL :: usize(688);
+_POS_ALIGN :: usize(816);
+_LEN :: usize(832);
+_REP_LEN :: usize(1346);
+_LITERAL :: usize(1860);
+_PROBS :: usize(14148);
+_Lzma :: struct(
+  /// Where the next byte is read, and the end of the chunk it may be read from.
+  at : usize,
+  end : usize,
+  /// A read past `end`: every later answer is void.
+  short : bool,
+  range : u32,
+  code : u32,
+  probs : ArrayList(u16),
+  lc : u32,
+  lp : u32,
+  pb : u32,
+  state : usize,
+  rep0 : usize,
+  rep1 : usize,
+  rep2 : usize,
+  rep3 : usize,
+  /// The output's length when the dictionary was last reset: no match reaches behind it.
+  base : usize
+);
+impl(
+  _Lzma,
+  byte : (fn(self : &mut Self, input : &ArrayList(u8), ensures(r < u32(256))) -> (r : u32))({
+    if(self.at >= self.end, {
+      self.short = true;
+      return(u32(0));
+    });
+    b := input(self.at);
+    self.at = (self.at + usize(1));
+    u32(b)
+  }),
+  reset_state : (fn(self : &mut Self, ensures(self.probs.len() == _PROBS)) -> unit)({
+    self.probs.clear();
+    (i : usize) = usize(0);
+    while(i < _PROBS, i = (i + usize(1)), self.probs.push(u16(1024)));
+    self.state = usize(0);
+    self.rep0 = usize(0);
+    self.rep1 = usize(0);
+    self.rep2 = usize(0);
+    self.rep3 = usize(0);
+  }),
+  normalize : (fn(self : &mut Self, input : &ArrayList(u8), ensures(self.range >= u32(16777216))) -> unit)(
+    if(self.range < u32(16777216), {
+      self.range = (self.range << u32(8));
+      self.code = ((self.code << u32(8)) | self.byte(input));
+    })
+  ),
+  /// One bit with the probability at `p`.
+  bit : (fn(self : &mut Self, input : &ArrayList(u8), p : usize, ensures(b <= usize(1))) -> (b : usize))({
+    self.normalize(input);
+    prob := u32(self.probs(p));
+    bound := ((self.range >> u32(11)) * prob);
+    if(self.code < bound, {
+      self.range = bound;
+      self.probs(p) = u16(prob + ((u32(2048) - prob) >> u32(5)));
+      usize(0)
+    }, {
+      self.range = (self.range - bound);
+      self.code = (self.code - bound);
+      self.probs(p) = u16(prob - (prob >> u32(5)));
+      usize(1)
+    })
+  }),
+  /// `count` bits, each as likely as not.
+  direct_bits : (fn(self : &mut Self, input : &ArrayList(u8), count : usize, ensures(r < (usize(1) << count))) -> (r : usize))({
+    (value : usize) = usize(0);
+    (i : usize) = usize(0);
+    while(i < count, i = (i + usize(1)), {
+      self.normalize(input);
+      self.range = (self.range >> u32(1));
+      one := (self.code >= self.range);
+      if(one, {
+        self.code = (self.code - self.range);
+      });
+      value = ((value << usize(1)) | if(one, usize(1), usize(0)));
+    });
+    value
+  }),
+  /// A tree of `bits` levels at `p`, the highest bit first.
+  tree : (fn(self : &mut Self, input : &ArrayList(u8), p : usize, bits : usize, ensures(r < (usize(1) << bits))) -> (r : usize))({
+    (m : usize) = usize(1);
+    (i : usize) = usize(0);
+    while(i < bits, i = (i + usize(1)), {
+      m = ((m << usize(1)) | self.bit(input, p + m));
+    });
+    m - (usize(1) << bits)
+  }),
+  /// The same, the lowest bit first.
+  reverse_tree : (fn(self : &mut Self, input : &ArrayList(u8), p : usize, bits : usize, ensures(r < (usize(1) << bits))) -> (r : usize))({
+    (m : usize) = usize(1);
+    (value : usize) = usize(0);
+    (i : usize) = usize(0);
+    while(i < bits, i = (i + usize(1)), {
+      b := self.bit(input, p + m);
+      m = ((m << usize(1)) | b);
+      value = (value | (b << i));
+    });
+    value
+  }),
+  /// A match's length less 2, from the length tables at `p`.
+  length : (fn(self : &mut Self, input : &ArrayList(u8), p : usize, pos_state : usize, ensures(r < usize(272))) -> (r : usize))(
+    cond(
+      (self.bit(input, p) == usize(0)) => self.tree(input, p + usize(2) + (pos_state << usize(3)), usize(3)),
+      (self.bit(input, p + usize(1)) == usize(0)) => (usize(8) + self.tree(input, p + usize(130) + (pos_state << usize(3)), usize(3))),
+      true => (usize(16) + self.tree(input, p + usize(258), usize(8)))
+    )
+  ),
+  /// A match's distance less 1.
+  distance : (fn(self : &mut Self, input : &ArrayList(u8), len : usize, ensures(r <= usize(4294967295))) -> (r : usize))({
+    len_state := if(len > usize(3), usize(3), len);
+    slot := self.tree(input, _POS_SLOT + (len_state << usize(6)), usize(6));
+    if(slot < usize(4), return(slot));
+    direct := ((slot >> usize(1)) - usize(1));
+    dist := ((usize(2) | (slot & usize(1))) << direct);
+    if(slot < usize(14), {
+      dist + self.reverse_tree(input, (_POS_SPECIAL + dist) - slot, direct)
+    }, {
+      high := (self.direct_bits(input, direct - usize(4)) << usize(4));
+      dist + high + self.reverse_tree(input, _POS_ALIGN, usize(4))
+    })
+  }),
+  literal : (fn(self : &mut Self, input : &ArrayList(u8), out : &mut ArrayList(u8), ensures(self.state < usize(7), !out.is_empty())) -> unit)({
+    pos := (out.len() - self.base);
+    previous := if(pos > usize(0), usize(out(out.len() - usize(1))), usize(0));
+    low := ((pos & ((usize(1) << usize(self.lp)) - usize(1))) << usize(self.lc));
+    p := (_LITERAL + ((low + (previous >> usize(u32(8) - self.lc))) * usize(768)));
+    (symbol : usize) = usize(1);
+    if((self.state >= usize(7)) && (self.rep0 < pos), {
+      (matched : usize) = usize(out(out.len() - self.rep0 - usize(1)));
+      (same : bool) = true;
+      while(same && (symbol < usize(256)), {
+        match_bit := ((matched >> usize(7)) & usize(1));
+        matched = (matched << usize(1));
+        b := self.bit(input, p + (((usize(1) + match_bit) << usize(8)) + symbol));
+        symbol = ((symbol << usize(1)) | b);
+        same = (match_bit == b);
+      });
+    });
+    while(symbol < usize(256), {
+      symbol = ((symbol << usize(1)) | self.bit(input, p + symbol));
+    });
+    out.push(u8(symbol & usize(255)));
+    self.state = cond(
+      (self.state < usize(4)) => usize(0),
+      (self.state < usize(10)) => (self.state - usize(3)),
+      true => (self.state - usize(6))
+    );
+  }),
+  /// One LZMA chunk: `size` bytes more in `out`.
+  chunk : (fn(self : &mut Self, input : &ArrayList(u8), out : &mut ArrayList(u8), size : usize, ensures(done.is_err() || (self.at == self.end))) -> (done : Result(unit, String)))({
+    target := (out.len() + size);
+    _first := self.byte(input);
+    self.range = u32(4294967295);
+    self.code = u32(0);
+    (i : usize) = usize(0);
+    while(i < usize(4), i = (i + usize(1)), {
+      self.code = ((self.code << u32(8)) | self.byte(input));
+    });
+    while((out.len() < target) && !self.short, {
+      pos := (out.len() - self.base);
+      pos_state := (pos & ((usize(1) << usize(self.pb)) - usize(1)));
+      state := self.state;
+      if(self.bit(input, _IS_MATCH + ((state << usize(4)) + pos_state)) == usize(0), {
+        self.literal(input, out);
+      }, {
+        (copy_one : bool) = false;
+        (len : usize) = usize(0);
+        if(self.bit(input, _IS_REP + state) == usize(0), {
+          self.rep3 = self.rep2;
+          self.rep2 = self.rep1;
+          self.rep1 = self.rep0;
+          len = self.length(input, _LEN, pos_state);
+          self.state = if(state < usize(7), usize(7), usize(10));
+          self.rep0 = self.distance(input, len);
+        }, {
+          if(self.bit(input, _IS_REP_G0 + state) == usize(0), {
+            copy_one = (self.bit(input, _IS_REP0_LONG + ((state << usize(4)) + pos_state)) == usize(0));
+          }, {
+            (dist : usize) = self.rep1;
+            if(self.bit(input, _IS_REP_G1 + state) == usize(1), {
+              dist = self.rep2;
+              if(self.bit(input, _IS_REP_G2 + state) == usize(1), {
+                dist = self.rep3;
+                self.rep3 = self.rep2;
+              });
+              self.rep2 = self.rep1;
+            });
+            self.rep1 = self.rep0;
+            self.rep0 = dist;
+          });
+          if(copy_one, {
+            self.state = if(state < usize(7), usize(9), usize(11));
+          }, {
+            len = self.length(input, _REP_LEN, pos_state);
+            self.state = if(state < usize(7), usize(8), usize(11));
+          });
+        });
+        count := if(copy_one, usize(1), len + usize(2));
+        if((self.rep0 >= pos) || (count > (target - out.len())), {
+          return(.Err(String.from("a match outside the data")));
+        });
+        (k : usize) = usize(0);
+        while(k < count, k = (k + usize(1)), {
+          out.push(out(out.len() - self.rep0 - usize(1)));
+        });
+      });
+    });
+    self.normalize(input);
+    if(self.short || (self.at != self.end), {
+      return(.Err(String.from("a chunk ends in the wrong place")));
+    });
+    .Ok(())
+  })
+);
+/// The bytes of the `.xz` file `input`.
+xz_decompress :: (fn(input : &ArrayList(u8), ensures(r.is_err() || (input.len() >= usize(32)))) -> (r : Result(ArrayList(u8), String)))({
+  cut := "the file is cut short";
+  magic := [u8(253), u8(55), u8(122), u8(88), u8(90), u8(0)];
+  if(input.len() < usize(32), return(.Err(String.from(cut))));
+  (m : usize) = usize(0);
+  while(m < usize(6), m = (m + usize(1)), if(input(m) != magic(m), return(.Err(String.from("not an .xz file")))));
+  check_size := match(
+    input(usize(7)) & u8(15),
+    u8(0) => usize(0),
+    u8(1) => usize(4),
+    u8(4) => usize(8),
+    u8(10) => usize(32),
+    _ => return(.Err(String.from("an integrity check this decoder does not know")))
+  );
+  out := ArrayList(u8).new();
+  mut(lzma) := _Lzma(
+    at : usize(0),
+    end : usize(0),
+    short : false,
+    range : u32(0),
+    code : u32(0),
+    probs : ArrayList(u16).with_capacity(_PROBS),
+    lc : u32(0),
+    lp : u32(0),
+    pb : u32(0),
+    state : usize(0),
+    rep0 : usize(0),
+    rep1 : usize(0),
+    rep2 : usize(0),
+    rep3 : usize(0),
+    base : usize(0)
+  );
+  (at : usize) = usize(12);
+  // One block after another, until the index, which starts with a zero.
+  while((at < input.len()) && (input(at) != u8(0)), {
+    header := ((usize(input(at)) + usize(1)) * usize(4));
+    if((at + header) >= input.len(), return(.Err(String.from(cut))));
+    flags := input(at + usize(1));
+    // The two sizes a header may carry are not needed: skip their bytes.
+    (field : usize) = (at + usize(2));
+    (sizes : u8) = ((flags >> u8(6)) & u8(1));
+    sizes = (sizes + (flags >> u8(7)));
+    while(sizes > u8(0), {
+      while((input(field) >= u8(128)) && ((field + usize(1)) < input.len()), {
+        field = (field + usize(1));
+      });
+      field = (field + usize(1));
+      sizes = (sizes - u8(1));
+    });
+    if(((flags & u8(63)) != u8(0)) || (input(field) != u8(33)), {
+      return(.Err(String.from("a filter other than LZMA2")));
+    });
+    at = (at + header);
+    block_start := at;
+    (more : bool) = true;
+    while(more, {
+      if((at + usize(6)) > input.len(), return(.Err(String.from(cut))));
+      control := input(at);
+      cond(
+        (control == u8(0)) => {
+          at = (at + usize(1));
+          more = false;
+        },
+        (control < u8(3)) => {
+          size := (((usize(input(at + usize(1))) << usize(8)) | usize(input(at + usize(2)))) + usize(1));
+          at = (at + usize(3));
+          if((at + size) > input.len(), return(.Err(String.from(cut))));
+          if(control == u8(1), {
+            lzma.base = out.len();
+          });
+          (k : usize) = usize(0);
+          while(k < size, k = (k + usize(1)), out.push(input(at + k)));
+          at = (at + size);
+        },
+        (control < u8(128)) => return(.Err(String.from("a chunk of an unknown kind"))),
+        true => {
+          size := (((usize(control & u8(31)) << usize(16)) | (usize(input(at + usize(1))) << usize(8)) | usize(input(at + usize(2)))) + usize(1));
+          packed := (((usize(input(at + usize(3))) << usize(8)) | usize(input(at + usize(4)))) + usize(1));
+          reset := ((control >> u8(5)) & u8(3));
+          at = (at + usize(5));
+          if(reset == u8(3), {
+            lzma.base = out.len();
+          });
+          if(reset >= u8(2), {
+            props := u32(input(at));
+            at = (at + usize(1));
+            if(props >= u32(225), return(.Err(String.from("LZMA properties out of range"))));
+            lzma.lc = (props % u32(9));
+            lzma.lp = ((props / u32(9)) % u32(5));
+            lzma.pb = (props / u32(45));
+            if((lzma.lc + lzma.lp) > u32(4), return(.Err(String.from("LZMA properties out of range"))));
+          });
+          if(reset >= u8(1), {
+            lzma.reset_state();
+          });
+          if(lzma.probs.len() == usize(0), return(.Err(String.from("a first chunk that needs an earlier one"))));
+          if((at + packed) > input.len(), return(.Err(String.from(cut))));
+          lzma.at = at;
+          lzma.end = (at + packed);
+          try(lzma.chunk(input, &mut out, size));
+          at = lzma.end;
+        }
+      );
+    });
+    // Zeros up to a multiple of 4, then the check.
+    at = (at + ((usize(4) - ((at - block_start) % usize(4))) % usize(4)) + check_size);
+  });
+  if(at >= input.len(), return(.Err(String.from(cut))));
+  .Ok(out)
+});
+export(xz_decompress);

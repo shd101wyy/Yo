@@ -1,8 +1,10 @@
 # What a reference field of a list's element refers to cannot be returned under its own origin
 
+**Status:** fixed (v0.2.94). Tests: `tests/origins/unsound/field-origin-at-instance-list-pos.yo` and its refused twin.
+
 **Severity:** S2: a valid function is refused, and no origin can be written for its result but the list's.
 
-- Filed: 2026-12-23, with the fix of `issues/fixed/2026-12-23-a-reference-field-returned-by-a-function-is-judged-by-the-constructors-parameter-name.md`. Status: open. v0.2.92 refuses it as well.
+- Filed: 2026-12-23, with the fix of `issues/fixed/2026-12-23-a-reference-field-returned-by-a-function-is-judged-by-the-constructors-parameter-name.md`. v0.2.92 refuses it as well.
 
 ## Reproducer
 

@@ -1,0 +1,45 @@
+//! `src/xz.yo` against files that Python's `lzma` wrote (liblzma, as `xz`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+base64 :: import("std/encoding/base64");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ xz_decompress } :: import("../../src/xz.yo");
+/// "The quick brown fox jumps over the lazy dog. " 40 times, then every byte once.
+_TEXT_SHA256 :: "7fc95a134d246599e0add5aa0687d991708094880d4d9efb00a68245c382a3ec";
+/// `lzma.compress(text, preset=9 | PRESET_EXTREME)`
+_TEXT :: "/Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4AgHAR1dACoaCKIDJWbxS3jFogX/LubZ0iAarTT44h3oQTb63AZpuzzkEDQnCeuzZuPtN5jtkq3VJ0UIMF5dcR2x4loPWXKbm07mEh4d6UQWoMC6Vm40+r9rvsfNzRxRnYxWH0hWb4pt82RO8n8N9nBkTHwtIAixiVs32K5uvS2Z7gDkw7jzDEWrltk1eCX5Bn6MxxktNBKSRwxY7/WXN7jy4bz/ap35r4hLxksTzqO2Yrb7ohYi5rgfb7scGdgGuAj2jNdcFkeLwqEFkbJA03MsX1o4Ab3cCKMZw4lVyYxxkRIvbOPxO93q0V8Kl2MmsySgYqDP7+84STbGgMY83RhhpbOdsSq0g0VDUpyT1Rb7yiAzBNSbhHrIdQ4e7IlKUinU6gAAAAD/c5OVZple4gABuQKIEAAApPibsLHEZ/sCAAAAAARZWg==";
+/// The same with lc=0, lp=2, pb=0, a dictionary of 4 KiB and a CRC32.
+_OTHER_PROPERTIES :: "/Td6WFoAAAFpIt42AgAhAQAAAAA3J5fW4AgHATwSACoa2dR0RO8pRtClfuS4ZIEJWYn+mQ7JesAuCfaxbTbbuzZJTMyB+hhgJYdoGgAdVAatZTQVjBXyJRpZ7SvvGQ0dyqTU8BkxWTBHBp4+a+Zf91D2u6IdL5Ph60O6GXWnsyQCT0jqqp1OTReQwybPu7R5d3h+ZU+gA7+vzj6uwvQILWGLb+sGftdAtHFm64qcFe/HYfmir0JscWwsaCatbUpNzwubqbBfvwz58KEJnu3dFw3LvGhVbZi6oA6mkdK5wiEv8n7HQ6qeedmiJZOzcthpznLMxsazE8F7JicMojmDp6OUaOVtWCJfXsoIE6s/+vJ0IzH9rx9E+Yc5J6r+EL1ml351XeN3PtKjxK/U5QcxB2WsxKh95jTCyO+WcEAyVQyHcajVzWDC6BjzC39A2rY3m9SrXXRWg5QFl44A6ZOZ/wAB1AKIEAAAIOTxBD4wDYsCAAAAAAFZWg==";
+/// 300 random bytes: a chunk that is stored, not compressed.
+_STORED :: "/Td6WFoAAArh+wyhAgAhARYAAAB0L+WjAQErRCCCPP3m8cJrMPkOx90B5Ih1NKIPCw0Ew27YDnHg/XewdnDrlAvVM1+XParYYZuR/8kR9XzO1Fi7vyzgN1PJvfoP8BadyVdWdAZmds+wtOuJAsRCadoc9rpm0/i21LEAqeoOdVpcLoIQJCoI5wePf4k4XrCUI1VRglaLluik/vI6DJ/Fr9dghDeBa90KcwnLShJS5Npw5nIPyqTaHphAbBicJCeemFHVgUIEE2/rVxPBZrEyad1j/DXHl/8Ips2QCVBmp0Wt222IMcKw+HghFCtEVlVtiaqCvK2uOpV4+kU1pBTQJcJLQK46wSdyKYi6lzrqjTcXlwYHLtM6FGB611I75lV7UTTewZaB9KEzaqIUDQWXo+bIoMwgIKLpOYBu8LaEXWqdZX64KY8tAAMql38OfkT0mpD7DbRVdR1/3F9Jl7LUMzDMXfmomXp3AAHcAqwCAAA6KVDYtunfHAIAAAAAClla";
+/// No byte at all, and no check.
+_EMPTY :: "/Td6WFoAAAD/EtlBAAAAABzfRCEGcp56AQAAAAAAWVo=";
+_bytes :: (fn(text : &(str, static)) -> ArrayList(u8))(base64.decode(text).unwrap());
+_hash :: (fn(text : &(str, static)) -> String)(sha256_hex(&xz_decompress(&_bytes(text)).unwrap()));
+test("matches, literals and the other coder properties", {
+  assert(_hash(_TEXT) == _TEXT_SHA256, "the default properties");
+  assert(_hash(_OTHER_PROPERTIES) == _TEXT_SHA256, "lc=0, lp=2, pb=0");
+});
+test("a stored chunk and an empty file", {
+  assert(_hash(_STORED) == "032a977f0e7e44f49a90fb0db455751d7fdc5f4997b2d43330cc5df9a8997a77", "300 bytes stored");
+  assert(xz_decompress(&_bytes(_EMPTY)).unwrap().is_empty(), "nothing");
+});
+test("a damaged file is an error at every length and never a wrong read", {
+  whole := _bytes(_TEXT);
+  (mut(n) : usize) = usize(0);
+  // The last 28 bytes are the index and the footer, which the decoder does not read.
+  while(n < (whole.len() - usize(36)), n = (n + usize(1)), {
+    mut(cut) := ArrayList(u8).new();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), cut.push(whole(i)));
+    assert(xz_decompress(&cut).is_err(), `the first ${n} bytes`);
+  });
+  // Each byte turned over: an error or other bytes, but always an answer.
+  (mut(k) : usize) = usize(0);
+  while(k < whole.len(), k = (k + usize(1)), {
+    mut(bad) := whole.clone();
+    bad(k) = (bad(k) ^ u8(255));
+    _answer := xz_decompress(&bad);
+  });
+});

@@ -1,5 +1,7 @@
 # A `Dyn` over a shared `Rc` cell writes its payload through a `&mut Self` method
 
+**Status:** fixed (f784ff74f2): `dyn(h)` over a named `Rc`/`Arc` handle is rejected. Test: `tests/dyn-pointer-kinds.test.yo`, "dyn(h) over a named Rc handle is rejected".
+
 **Severity:** S2. `dyn(h)` over an `Rc(V)` handle whose cell has another live handle builds a `Dyn` whose `&mut Self` vtable methods write the shared payload. Decision 46 forbids that write: the direct spelling `h.*.n = v` is E0919. A `&` borrow of the payload taken through the other handle changes under the write.
 
 Found 2026-11-05 by the design consult on `dyn`'s auto-boxing (VERDICTS-26, Observation 2), with v0.2.75 on develop `58ec8be03`.

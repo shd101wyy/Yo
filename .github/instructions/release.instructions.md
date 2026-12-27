@@ -40,3 +40,18 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
   - `###` sections by audience, dropping empty ones: Type checking; Toolchain for agents (CLI, LSP, test runner, diagnostics); Compile and codegen; Async runtime; Build system and verification; Compiler performance and memory (always measured before → after); then `### Breaking changes` (from v0.3.1: each program that compiled on the previous release and is now rejected or means something else, with the `yo fix` flag or the diagnostic code that repairs it; `plans/ROADMAP.md`, "Changing the surface in 0.3.x"), `### Retracted claims` (an earlier published sentence, badge or number that was wrong: what it said, what is true, which PR fixed it) and `### Known open issues filed this cycle` (backticked `issues/<name>.md` paths open at the tag, no PR refs).
   - One bullet per user-visible change: what a user observes first, the mechanism after a dash, then `(#NNN)`. Omit plans-only and CI-only PRs; a research PR appears only through what it made observable.
   - No `*` commit bullets, no `Co-Authored-By` trailers, no AI attribution.
+
+## Publishing the bundled toolchain
+
+The toolchain has its own version (`toolchain-id` in `toolchain.lock`) and its own release tag, `toolchain-<id>`. A Yo
+release does not change it. `.github/workflows/toolchain.yml` builds it and publishes nothing. To publish one:
+
+1. Run the workflow by hand on the commit that has the pins (`gh workflow run toolchain.yml --ref <branch>`, about three
+   hours) and read its summary: the `archives` and `prove` jobs are green on both architectures.
+2. Create the release from that run's artifact, as a pre-release so that it never becomes "latest":
+   `gh run download <run> -n toolchain-archives -D out`, then
+   `gh release create toolchain-<id> out/*.tar.xz --prerelease --target <commit> --title "C toolchain <id>"`.
+3. Copy the `host` lines of the summary into `toolchain.lock` and into `toolchain_pins` (`src/toolchain.yo`), in one PR.
+   `tests/internal/toolchain.test.yo` compares the two. From the next Yo release on, `yo` fetches it.
+
+Never delete or replace the assets of a `toolchain-*` release: every released `yo` that pins it fetches it from there.
