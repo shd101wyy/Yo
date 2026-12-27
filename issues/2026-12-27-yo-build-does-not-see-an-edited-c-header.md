@@ -1,6 +1,6 @@
 # `yo build` does not see an edited C header
 
-**Severity:** S2 — after an edit to a C header that a `c_include` names, `yo build` says `cached: inputs unchanged` and
+**Severity:** S1 — after an edit to a C header that a `c_include` names, `yo build` says `cached: inputs unchanged` and
 leaves the old program. An edit to any Yo file of the program, or `YO_BUILD_NO_CACHE=1`, builds it again.
 
 Found 2026-12-27 on Linux x86_64 with the compiler of develop cb9e4146fb.

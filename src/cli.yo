@@ -4327,25 +4327,6 @@ _chunk_read_stamp :: (fn(path : &String, io : Io) -> Option(String))(
 _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
   match(io.await(write_string(Path.new(path.as_str()), stamp.as_str(), io)), .Ok(v) => v, .Err(_e) => return(()));
 });
-/// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
-/// paths, honouring a content-addressed cache.
-///
-/// Parallelism is done by generating a POSIX `sh` script rather than by
-/// spawning children from Yo: `io.spawn` in a loop currently hangs
-/// (issues/fixed/io-spawn-in-loop-or-recursion-hangs.md), and one `sh` child running
-/// `cc ... & ... ; wait` needs no async machinery at all. Failures are
-/// detected per job (`wait $pid`), since bare `wait` always reports success.
-/// On a WINDOWS host there is no `sh`, so the compiles run sequentially — the
-/// `.o` cache still applies.
-///
-/// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
-/// emission time, what the C headers gave (`_headers_hash`), the compile
-/// flags, the C compiler with its version (`_cc_identity`), and Yo's version)
-/// — so a flag change, another C compiler, an edited header or a type
-/// renumbering invalidates every chunk, which is the intended behaviour. The
-/// stamp of a unit is removed before the unit is compiled: a build that fails
-/// or is killed leaves no old stamp beside a new object.
-/// `YO_BUILD_NO_CACHE=1` disables it.
 /// The preprocessor lines of `text`, a continued one whole.
 _directive_lines :: (fn(text : &String) -> String)({
   mut(out) := String.new();
@@ -4386,6 +4367,25 @@ _headers_hash :: (
 });
 // Exported for tests/internal/mimalloc-object-key.test.yo.
 export(_directive_lines);
+/// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
+/// paths, honouring a content-addressed cache.
+///
+/// Parallelism is done by generating a POSIX `sh` script rather than by
+/// spawning children from Yo: `io.spawn` in a loop currently hangs
+/// (issues/fixed/io-spawn-in-loop-or-recursion-hangs.md), and one `sh` child running
+/// `cc ... & ... ; wait` needs no async machinery at all. Failures are
+/// detected per job (`wait $pid`), since bare `wait` always reports success.
+/// On a WINDOWS host there is no `sh`, so the compiles run sequentially — the
+/// `.o` cache still applies.
+///
+/// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
+/// emission time, what the C headers gave (`_headers_hash`), the compile
+/// flags, the C compiler with its version (`_cc_identity`), and Yo's version)
+/// — so a flag change, another C compiler, an edited header or a type
+/// renumbering invalidates every chunk, which is the intended behaviour. The
+/// stamp of a unit is removed before the unit is compiled: a build that fails
+/// or is killed leaves no old stamp beside a new object.
+/// `YO_BUILD_NO_CACHE=1` disables it.
 /// A chunk's object file: `<chunk>.c` → `<chunk>.o`.
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
