@@ -7,7 +7,7 @@
 //!   - `_ := rhs`                 — discard (renamed to a temp var)
 { replace } :: import("std/mem");
 { String } :: import("std/string");
-{ call_promote_index_places_for_write } :: import("../context.yo");
+{ call_promote_index_places_for_write, mark_function_name, unmark_function_name } :: import("../context.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
@@ -123,7 +123,7 @@
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
-{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_comptime_int_type, is_counted_handle_type, is_struct_type, is_tuple_type, is_enum_type, is_pointer_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
 { check_comptime_int_value_fits } :: import("../values/integer.yo");
 { raise_rejection } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_messages, TokenAndError, with_code, YoError } :: import("../../error.yo");
@@ -3164,7 +3164,10 @@ evaluate_initialization_assignment :: (
   field_leaf := (chain_leaves.is_none() && ast_expr_is_atom(&actual_lhs) && !is_const && !is_implicit && !ctx.force_compile_time_bindings && ctx.is_evaluating_function_body_or_async_block.is_some() && field_read_binds_reference(&rhs, ctx));
   field_leaf_id := ast_expr_id(&ast_expr_strip_unsafe(&rhs));
   if(field_leaf, chain_ref_leaf_register_node(field_leaf_id));
+  // `name :: C.f` is another name of the C function, no value made from it.
+  if(is_compile_time_only, mark_function_name(&rhs));
   rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
+  if(is_compile_time_only, unmark_function_name());
   if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
   rhs = try(rhs_ev_res);
   // The read is the reference; its C is the place it refers to, whose
@@ -3629,6 +3632,14 @@ ${rhs_str}`
             .Some(new_ty) => Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(Rc.clone(new_ty)))),
             .None => rhs_value_opt.clone()
           )
+        },
+        // A function that returns a type names its instances
+        // (`type_head_name_for_impl_forcing`).
+        Rc(.FuncVal(fv_data, _)) => {
+          if(match(&lhs_type, Rc(.Func({ result : fv_res })) => is_type_hierarchy_type(&t_slot_pointee(fv_res)), _ => false), {
+            register_type_binding_name(&fv_data.*.func_id, &ast_expr_token(&actual_lhs).*.value.*);
+          });
+          rhs_value_opt.clone()
         },
         _ => rhs_value_opt.clone()
       ),

@@ -17,7 +17,7 @@ import("std/fmt");
 { ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { Environment } :: import("../../env.yo");
-{ EvalContext } :: import("../context.yo");
+{ EvalContext, mark_function_name, unmark_function_name } :: import("../context.yo");
 { create_type_value } :: import("../../value.yo");
 { t_i32 } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
@@ -61,7 +61,11 @@ evaluate_typeof :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Recursively evaluate the argument.
-  evaluated := try(evaluate_expression_raw(&type_expr, env, ctx));
+  // `type_of(C.f)` reads the type; no function value is made.
+  mark_function_name(&type_expr);
+  evaluated_res := evaluate_expression_raw(&type_expr, env, ctx);
+  unmark_function_name();
+  evaluated := try(evaluated_res);
   // Read its info from the side table.
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(

@@ -70,6 +70,10 @@
 #                                         starts asserting THE failure. A
 #                                         pattern that matches nothing is
 #                                         vacuous and fails the case.
+#                  stdout_sort=1          sort the lines that are left. For a
+#                                         case that asserts WHICH lines come
+#                                         out, where their order follows the
+#                                         path of the checkout.
 #                  network=1              (skipped unless --network is passed)
 #                  offline=0              run without YO_OFFLINE=1, which every
 #                                         other case without network=1 gets:
@@ -423,7 +427,8 @@ explain_golden_tree_diff() {
 }
 
 # Apply the case's stdout filters to $1 in place: stdout_keep keeps matching
-# LINES, stdout_keep_match keeps only the matched SUBSTRINGS (grep -oE).
+# LINES, stdout_keep_match keeps only the matched SUBSTRINGS (grep -oE), and
+# stdout_sort sorts what is left.
 apply_stdout_filters() {
   local f="$1"
   # `-e` is required, not stylistic: a pattern that begins with a dash — which
@@ -437,6 +442,10 @@ apply_stdout_filters() {
   fi
   if [[ -n "$stdout_keep_match" ]]; then
     grep -oE -e "$stdout_keep_match" "$f" > "$f.kept" || true
+    mv "$f.kept" "$f"
+  fi
+  if [[ "$stdout_sort" == 1 ]]; then
+    LC_ALL=C sort "$f" > "$f.kept"
     mv "$f.kept" "$f"
   fi
 }
@@ -574,6 +583,7 @@ for cdir in "${CASES[@]}"; do
   stdout_mode="$(opt "$cdir" stdout strict)"
   stdout_keep="$(opt "$cdir" stdout_keep '')"
   stdout_keep_match="$(opt "$cdir" stdout_keep_match '')"
+  stdout_sort="$(opt "$cdir" stdout_sort '')"
   extra_ignores=""
   [[ -f "$cdir/ignore" ]] && extra_ignores="$(cat "$cdir/ignore")"
   CASE_ENV_RAW=""

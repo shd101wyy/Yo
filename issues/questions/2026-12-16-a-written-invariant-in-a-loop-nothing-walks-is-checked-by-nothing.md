@@ -4,6 +4,10 @@
 
 ## What happens today
 
+*Amended 2026-12-25 (`PROOF_KERNEL.invariant-runs`):* an invariant that can run is checked at run time in every loop,
+walked or not. What is left of this question is the invariant that cannot run; each is counted `unchecked` in the
+run's report. The text below is as filed.
+
 `invariant(...)` emits no code in any loop (`src/codegen/exprs/generation.yo:973`). It is a claim for the verifier, so a loop's written invariant is checked only if the verifier walks the loop. In a function the walk cannot enter (outside the subset, `runtime-checked` under D11a item 6) the invariant is checked by nothing: not proved, not asserted at run time, and not reported. This holds for a `while` and for a `for` alike. DEFAULT_ON_VERIFICATION D17's list of obligations that nothing checks does not name it.
 
 ## Options

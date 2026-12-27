@@ -91,7 +91,7 @@ The older check (`fn_result_origin_wider`) stays: it is the rule for function va
 
 A parameter of a generic impl's member that repeats an associated type over an origin of `Self` (`put : fn(self : &mut Self, v : &(i32, q))` under `Item : &(i32, q)`) is still refused by `fn_param_origins_narrower`, which compares against the unread associated type. That is stricter than needed and not changed here.
 
-The bound a trait puts on an associated type is a separate hole: `issues/2026-12-22-an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it.md`.
+The bound a trait puts on an associated type is a separate hole: `issues/fixed/2026-12-22-an-impls-associated-type-is-not-checked-against-the-traits-bound-on-it.md`.
 
 ## Same gap, found from the call side
 

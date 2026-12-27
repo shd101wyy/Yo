@@ -130,9 +130,9 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | unchecked: `cli/fix-loop-clauses-moves-clauses-into-the-head` | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It does not run, so a wrong one is not noticed today |
+| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | runs: `cli/a-loop-invariant-is-checked-at-run-time` | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It is checked on entry and after every turn |
 | LOP-2 | not yet | A function whose loop has no `invariant` | `ensures(r >= n)` | runs: `cli/contracts-runtime-ensures` | refused: `internal/verifier-negative.test.yo#a decreases on a body with a while loop the walk cannot enter` | KR | From KR the function is tried, with nothing known of what the loop changed. No release plans to guess the invariant |
-| LOP-3 | can | A `for` over a list | `invariant(out == produced(xs.*))` | unchecked: `cli/fix-loop-clauses-moves-clauses-into-the-head` | proved: `valid/for-produced.yo#copy`, `valid/for-produced.yo#index_of` | K6 | |
+| LOP-3 | can | A `for` over a list | `invariant(out == produced(xs.*))` | unchecked: `cli/a-loop-invariant-is-checked-at-run-time` | proved: `valid/for-produced.yo#copy`, `valid/for-produced.yo#index_of` | K6 | |
 | LOP-4 | not yet | A `for` over a range, `indices()`, `&mut xs`, a map, any other iterator | `invariant(acc >= x)` | runs: `cli/contracts-runtime-ensures` | refused: `valid/unwalked-callee-is-runtime-checked.yo#grow` | KR | The builds' generator will see every `for` as a loop |
 | REC-1 | can | What a recursive function returns | `ensures(result >= i32(0))` | runs: `cli/contracts-runtime-ensures` | proved: `valid/recursion-decreases.yo#sum_down` | KR | |
 | REC-2 | can | A recursion ends | `decreases(n)` | unchecked: not tested | proved: `valid/recursion-decreases.yo#sum_down`, `valid/mutual-recursion.yo#is_even`, `valid/decreases-lexicographic.yo#walk` | K6 | |
