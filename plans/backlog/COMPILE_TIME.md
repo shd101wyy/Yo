@@ -513,7 +513,7 @@ instruction ratchet gates.
 - **For each**: the median wall and CPU time, the bytes in the output directory, and the ratio Yo ÷ rustc of the same
   run. `--json` appends one line per step. The ratio is what is compared between releases, because machines differ.
 
-One run each on 2026-12-28 with v0.2.95's compiler, load 17 on 32 threads (M, wall seconds). It says where Yo stands before A1; it
+One run each on 2026-12-28 with the compiler of v0.2.95's last gate, load 17 on 32 threads (M, wall seconds). It says where Yo stands before A1; it
 is one run, so read the ratios to one digit:
 
 | | Yo | rustc 1.97 | zig 0.16 | Yo ÷ rustc |
