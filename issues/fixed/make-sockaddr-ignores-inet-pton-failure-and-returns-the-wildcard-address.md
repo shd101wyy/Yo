@@ -1,5 +1,7 @@
 # `make_sockaddr_in` / `make_sockaddr_in6` discard `inet_pton`'s result — malformed IP text silently becomes `0.0.0.0` / `::`
 
+**Status: FIXED** (2026-12-28). `make_sockaddr_in` / `make_sockaddr_in6` return `Result(SockAddr, IoError)`, `.Err(.InvalidInput)` when `inet_pton` does not answer 1 (there is no `Exception` effect any more). `std/net` renders its text from a typed `IpAddr` and unwraps. Test: `tests/sys/tcp.test.yo`.
+
 **Severity:** S2 — unparseable IP text silently yields `0.0.0.0`/`::` — binds every interface or connects to the wrong host
 
 **Status: OPEN.** **Class**: wrong-value — unparseable address text yields the
