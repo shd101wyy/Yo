@@ -9,7 +9,7 @@ CI runs over the same fixtures, so this page has a column for each. A clause tha
 `unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
 target, not a promise.
 
-**89 rows: 42 can, 31 not yet, 16 cannot.** In a build today: 22 proved.
+**89 rows: 42 can, 31 not yet, 16 cannot.** In a build today: 23 proved.
 
 ## What "proved" means
 
@@ -135,7 +135,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | runs: `cli/a-loop-invariant-is-checked-at-run-time` | runs: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It is checked on entry and after every turn. In a build, a check in the loop or after it may rest on it (`prove-yir/loops.yo#total` proves its `ensures`), and the invariant itself is proved when it is on entry and by every way back (`prove-yir/loops.yo#two_clauses`) |
+| LOP-1 | can | What a `while` keeps true | `invariant(i <= n)` | runs: `cli/a-loop-invariant-is-checked-at-run-time` | proved: `valid/loop-continue-mid.yo#skip_then` | proved: `valid/loop-invariant.yo#sum_to`, `valid/loop-break.yo#break_sum`, `valid/loop-continue-mid.yo#skip_then` | KR | You write the invariant. It is checked on entry and after every turn. In a build it is proved when it is on entry and by every way back (`prove-yir/loops.yo#two_clauses`), and a check in the loop or after it may rest on it |
 | LOP-2 | not yet | A function whose loop has no `invariant` | `ensures(r >= n)` | runs: `cli/contracts-runtime-ensures` | none | refused: `internal/verifier-negative.test.yo#a decreases on a body with a while loop the walk cannot enter` | KR | From KR the function is tried, with nothing known of what the loop changed. No release plans to guess the invariant |
 | LOP-3 | can | A `for` over a list | `invariant(out == produced(xs.*))` | unchecked: `cli/a-loop-invariant-is-checked-at-run-time` | none | proved: `valid/for-produced.yo#copy`, `valid/for-produced.yo#index_of` | K6 | |
 | LOP-4 | not yet | A `for` over a range, `indices()`, `&mut xs`, a map, any other iterator | `invariant(acc >= x)` | runs: `cli/contracts-runtime-ensures` | runs: `valid/unwalked-callee-is-runtime-checked.yo#grow` | refused: `valid/unwalked-callee-is-runtime-checked.yo#grow` | KR | The builds' generator will see every `for` as a loop |
