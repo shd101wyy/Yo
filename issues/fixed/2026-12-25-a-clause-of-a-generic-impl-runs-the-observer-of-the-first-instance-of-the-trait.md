@@ -80,7 +80,7 @@ impl registers its members under the instance's id. The generic-impl registry is
 
 A value argument that is no scalar (a struct, a function) is recorded as open, and two such instances are not told
 apart. Two generic impls that differ only there are refused as duplicates (E0612,
-`issues/2026-12-25-two-generic-impls-of-a-trait-are-duplicates-when-no-member-mentions-the-argument.md`).
+`issues/fixed/2026-12-25-two-generic-impls-of-a-trait-are-duplicates-when-no-member-mentions-the-argument.md`).
 
 ## Tests
 

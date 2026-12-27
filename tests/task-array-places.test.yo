@@ -78,3 +78,25 @@ test("A part of a temporary written beside a later call is dropped once", {
   });
   io.await(f);
 });
+Text :: struct(f : &(str, static), z : i32);
+Owning :: struct(name : String, f : &(str, static));
+text :: (fn() -> &(str, static))("abcd");
+make_text :: (fn() -> Text)(Text(f : text(), z : i32(1)));
+make_owning :: (fn() -> Owning)(Owning(name : String.from("owned"), f : text()));
+text_and :: (fn(s : &str, k : usize) -> usize)(s.len() + k);
+// (issues/fixed/2026-12-27-a-view-field-of-a-calls-result-is-read-from-a-dead-c-local-after-an-await.md)
+test("A view in a field of a call's result is read before a later await", {
+  f := io.async((io : Io) => {
+    assert(text_and(make_text().f, io.await(one_later(io))) == usize(5), "a field");
+    assert(text_and(make_owning().f, io.await(one_later(io))) == usize(5), "a field of a value that owns");
+    assert(text_and((text(), i32(1)).0, io.await(one_later(io))) == usize(5), "a component");
+    assert(
+      make_text().f == {
+        _one := io.await(one_later(io));
+        text()
+      },
+      "an operand of an operator"
+    );
+  });
+  io.await(f);
+});

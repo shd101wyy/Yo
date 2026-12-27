@@ -2,7 +2,8 @@
 
 Yo reaches C through two declaration forms. Any file may write one, and every
 call of an `extern "c"` or `c_include` function is wrapped in `unsafe(...)` at
-the call site (see [MEMORY_SAFETY.md](MEMORY_SAFETY.md)).
+the call site (see [MEMORY_SAFETY.md](MEMORY_SAFETY.md)), and so is such a
+function used as a value (below).
 
 - `c_include("<header.h>", name : Type, ...)` declares symbols that a C header
   provides. Codegen `#include`s the header wherever one of them is used.
@@ -69,6 +70,29 @@ c_include("<stdlib.h>", abs : (fn(x : int) -> int));
 
 Resolve it by qualifying (`libc :: c_include(...)`, then `libc.abs`) or by
 renaming (`{ abs : c_abs } :: c_include(...)`).
+
+## A C function as a value
+
+A call through a function value (a parameter, a field, an element, a variable)
+needs no `unsafe(...)`, whichever function the value holds. So making the value
+from a C function is the raw operation, and it is error E1001 outside
+`unsafe(...)`:
+
+```yo
+C :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i32));
+apply :: (fn(f : (fn(c : i32) -> i32), n : i32) -> i32)(f(n));
+
+// SAFETY: toupper is defined for EOF and 0..=255, and 97 is one of them.
+upper := apply(unsafe(C.toupper), i32(97));
+```
+
+The code that writes `unsafe(C.toupper)` answers for every argument the function
+is called with. Where it cannot, pass a Yo function that checks its argument and
+makes the call. A function value whose signature takes a raw pointer needs
+`unsafe(...)` at the call too, like any function that takes one.
+
+`upper :: C.toupper` makes no value: it is another name of the C function, so a
+call `upper(c)` is a C call, and `type_of(C.toupper)` only reads the type.
 
 ## Definition order
 
@@ -350,7 +374,7 @@ write_and_read :: (fn(p : *i32, v : i32) -> i32)(
 // stay safe — they don't dereference, so they're not gated.
 ```
 
-**What requires `unsafe(...)`**: pointer dereference (`.*`), `consume(p.* = v)`, pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), `addr_of(x)`, a C call, `asm(...)`, a union member read, and a call that passes a raw pointer to a function whose signature takes one.
+**What requires `unsafe(...)`**: pointer dereference (`.*`), `consume(p.* = v)`, pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`), `addr_of(x)`, a C call, a C function made a function value, `asm(...)`, a union member read, and a call that passes a raw pointer to a function whose signature takes one.
 
 **What needs no wrap**: naming a pointer type, storing and returning pointers, pointer comparison (`<`, `==`, etc.), and pointer-type casts (`(*u8)(p)`).
 

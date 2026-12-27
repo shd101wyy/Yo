@@ -1,0 +1,81 @@
+// Each program argument picks a loop whose invariant fails; the run stops at it.
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+on_entry :: (fn(n : i32) -> i32)({
+  mut(i) := n;
+  while(i < i32(3), invariant(i >= i32(0)), {
+    println("not reached");
+    i = (i + i32(1));
+  });
+  i
+});
+after_a_turn :: (fn(n : i32) -> i32)({
+  mut(i) := i32(0);
+  while(i < n, invariant(i < n), {
+    println(`turn ${i}`);
+    i = (i + i32(1));
+  });
+  println("not reached");
+  i
+});
+after_the_step :: (fn(n : i32) -> i32)({
+  mut(i) := i32(0);
+  while(i < n, i = (i + i32(2)), invariant(i <= n), {
+    println(`turn ${i}`);
+  });
+  println("not reached");
+  i
+});
+in_a_for :: (fn(xs : &ArrayList(i32)) -> i32)({
+  mut(sum) := i32(0);
+  for(xs, invariant(sum < i32(3)), x => {
+    println(`turn ${x.*}`);
+    sum = (sum + x.*);
+  });
+  println("not reached");
+  sum
+});
+of_the_element :: (fn(xs : &ArrayList(i32)) -> i32)({
+  mut(sum) := i32(0);
+  for(xs, invariant(x.* < i32(3)), x => {
+    println(`turn ${x.*}`);
+    sum = (sum + x.*);
+  });
+  println("not reached");
+  sum
+});
+of_old :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  mut(i) := usize(0);
+  while(i < usize(2), i = (i + usize(1)), invariant(xs.len() == (old(xs.len()) + i)), {
+    println(`turn ${i}`);
+    xs.push(i32(0));
+    xs.push(i32(0));
+  });
+  println("not reached");
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  for(i32(1) .. i32(4), x => xs.push(x));
+  given := args();
+  which := given(usize(1)).clone();
+  cond(
+    (which == "entry") => {
+      _r := on_entry(i32(-1));
+    },
+    (which == "turn") => {
+      _r := after_a_turn(i32(2));
+    },
+    (which == "step") => {
+      _r := after_the_step(i32(3));
+    },
+    (which == "for") => {
+      _r := in_a_for(&xs);
+    },
+    (which == "element") => {
+      _r := of_the_element(&xs);
+    },
+    true => of_old(&mut xs)
+  );
+});
+export(main);
