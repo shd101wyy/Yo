@@ -47,8 +47,9 @@ clause: for `unit` it has to discard a statement's value only when the body is a
 
 Under a run-time `ensures`, the body and each `return` are rewritten to bind the value and then check the clauses. For
 `unit` the value was pushed as a statement, which discards a value of any type. It is bound at `unit` now, as a value
-of any other type is bound at its declared type (`_checked_exit`, `src/evaluator/builtins/contracts.yo`). `src/` and
-`std/` check with it.
+of any other type is bound at its declared type (`_checked_exit`, `src/evaluator/builtins/contracts.yo`). One function
+of the compiler relied on the old reading (`note_bound_member_sig`, `src/evaluator/values/type-trait-methods.yo`, whose
+body gave the `Option` of an `insert`) and discards it by name now.
 
 Test: `tests/contracts-every-return.test.yo`, the two `comptime_expect_error` definitions and "a unit function under an
 ensures runs its statements and its returns".

@@ -35,8 +35,10 @@ Use the trait's parameter names, or write the member with its own signature, `(f
 ## Fix (2026-12-27)
 
 A literal member is evaluated with the trait's signature as its expected type, so its function type carried the
-trait's parameter names. A concrete impl re-registered it with the literal's own names; a generic impl did not, and
-each instance bound the trait's. The generic path now registers the literal's names too
-(`_c2_eval_inner_field`, `src/evaluator/values/impl.yo`).
+trait's parameter names. A concrete impl registers the literal's own names; a generic impl did not, and a generic
+impl's member is instantiated at the call site, where each argument was bound under the signature's label. Two
+changes: the generic path registers the literal's names, which C emission reads (`_c2_eval_inner_field`,
+`src/evaluator/values/impl.yo`), and the call binds each run-time argument of such a member under the name its body
+reads (`_member_body_param_names`, `src/evaluator/calls/helper.yo`). The registration alone did not fix it.
 
 Test: `tests/impl.test.yo`, "a generic impl's member names its own parameters".
