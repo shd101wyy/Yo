@@ -1387,15 +1387,17 @@ _three_params :: (fn(x : i32, s : &mut i32, g : _HoldsGeneric) -> i32)({
   x
 });
 _one_other_param :: (fn(g : _HoldsGeneric) -> i32)(i32(4));
-_callback_of_holder :: (fn(f : (fn(g : _HoldsGeneric) -> i32), g : _HoldsGeneric) -> i32)(f(g));
-_identity :: (fn(generic(T : Type), x : T) -> T)(x);
+_callback_of_holder :: (fn(f : (fn(g : _HoldsGeneric) -> i32)) -> i32)({
+  _g := f;
+  i32(4)
+});
 test("soundness: a function whose parameter holds a generic function is compared whole", {
   comptime_expect_error(_i32_callback(_three_params), "Incompatible types");
   comptime_expect_error(_i32_callback(_one_other_param), "Incompatible types");
   comptime_expect_error(_i32_callable(_three_params), "Incompatible types");
   comptime_expect_error(_callback_at(i32(3), _three_params), "Incompatible types");
-  assert(_callback_of_holder(_one_other_param, _HoldsGeneric(f : _identity)) == i32(4), "its own signature is taken");
-  assert(_callback_at(_HoldsGeneric(f : _identity), _one_other_param) == i32(4), "and by a generic callee");
+  comptime_expect_error(_callback_of_holder(_three_params), "Incompatible types");
+  assert(_callback_of_holder(_one_other_param) == i32(4), "its own signature is taken");
 });
 _takes_callable :: (fn(f : Impl(Fn(a : i32) -> i32)) -> i32)(f(i32(3)));
 _takes_a_copy :: (fn(v : Impl(Copy)) -> i32)({

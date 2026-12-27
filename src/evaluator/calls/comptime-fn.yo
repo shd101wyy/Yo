@@ -1994,6 +1994,22 @@ evaluate_comptime_fn_call :: (
     },
     .None => ()
   );
+  // Nothing can end a recursion whose arguments are all unknown or open types:
+  // `Nest(Option(T))` in the body of `Nest`, read with `T` a type variable. The
+  // result is as unknown as the gate above makes it for a value, and a call at
+  // real types evaluates the body again. A known value (`Repeat(T, 3)`) can.
+  if(!should_cache && !running.is_empty() && is_type_0(&return_type) && (any_arg_unknown || all_args_are_types), {
+    return(
+      .Ok(
+        ComptimeFnCallResult(
+          value : _ctfe_unknown(&return_type, caller_env),
+          caller_env : Rc.clone(caller_env),
+          callee_env : Rc.clone(callee_env),
+          comptime_ref : Option(ComptimeRef).None
+        )
+      )
+    );
+  });
   try(_check_comptime_call_depth(&func_id_str, &running, function_callee_expr, &all_arg_vals, &body_box));
   // No cache hit.  Push a temporary "in-progress" cache entry to detect
   // recursive calls (they will hit this entry and return the UnknownVal).

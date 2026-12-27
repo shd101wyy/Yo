@@ -757,7 +757,9 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // arguments its definition-time trial showed no payload depends on),
         // plus a type-variable argument no payload mentions. A resolved variable keys as its resolution, and a
         // non-type argument (`Unit`) adds nothing; an enum with no phantom
-        // position keys exactly as before.
+        // position keys exactly as before. An origin adds nothing either: no key
+        // holds one, and the instance of a signature and the one a call made
+        // may differ in whether the position is recorded.
         e_targs := match(&rs, Rc(.EnumT({ type_arguments : rtas })) => Rc.clone(rtas), _ => no_types());
         if(e_targs.len() > usize(0), {
           e_mask := enum_phantom_positions(&eid);
@@ -765,13 +767,14 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           (pti : usize) = usize(0);
           while(pti < e_targs.len(), {
             pt := match(e_targs.get(pti), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
+            is_origin := match(&pt, Rc(.OriginSet(..)) => true, _ => false);
             pt_masked := match(e_mask.get(pti).copied(), .Some(b) => b, .None => false);
             pt_free_var := match(
               &pt,
               Rc(.SomeT({ id : pt_id, resolution : pt_res })) => (pt_res.is_none() && _tk_somes_have_id(&e_some_phantoms, &pt_id.*)),
               _ => false
             );
-            if((pt_masked && !is_unit_type(&pt)) || pt_free_var, {
+            if((pt_masked && !is_unit_type(&pt) && !is_origin) || pt_free_var, {
               field_part.push_str("_ph:");
               field_part.push_str(recur(resolve_cell_chain(&pt), depth + usize(1)).as_str());
             });
