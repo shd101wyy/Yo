@@ -18,6 +18,7 @@
 { Emitter } :: import("../../emitter.yo");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
+{ is_test_part_body } :: import("../../test-harness.yo");
 { AstExpr, ast_expr_id, ast_expr_token, ast_expr_text, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, make_err_expr, BK_BEGIN, BK_RETURN, BK_ASSIGN, BK_INIT_ASSIGN } :: import("../../expr.yo");
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
@@ -780,7 +781,9 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // of returning whatever was in the return register. Measured: 6 such
       // functions in the tests/ batch corpus today.
       // See issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md.
-      if(stub_found_ftt && (c_function_name.* == "__yo_user_main"), {
+      // The functions `yo test --together` runs a file's tests through are
+      // entry points of the same kind.
+      if(stub_found_ftt && ((c_function_name.* == "__yo_user_main") || is_test_part_body(&body_box)), {
         codegen_fatal(
           `Failed to transpile part of main's body — the emitted C for "${c_function_name}" contains an untranspiled expression, so the program would run without it`
         );

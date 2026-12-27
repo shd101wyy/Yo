@@ -89,6 +89,7 @@
 { Token, TokenKind } :: import("./token.yo");
 { parse, tokenize_with_interpolations, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path, UnsafeWrapSite, set_unsafe_wrap_fix_mode, take_unsafe_wrap_sites } :: import("./evaluator/memory-safety.yo");
+{ TestPart, set_test_parts, test_harness_program } :: import("./test-harness.yo");
 { is_fn_unemittable } :: import("./function-value.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
@@ -396,18 +397,6 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
           )
         )
       )
-    )
-  )
-);
-/// Extract the test body expression from a `test("name", { body })` call.
-/// Returns the second argument (the body expression).
-extract_test_body :: (fn(expr : &AstExpr) -> Option(AstExpr))(
-  match(
-    expr,
-    Rc(.Atom(..)) => Option(AstExpr).None,
-    Rc(.FnCall(_, _, Rc(fn_args), _, _)) => cond(
-      (fn_args.len() < usize(2)) => Option(AstExpr).None,
-      true => fn_args.get(usize(1)).cloned()
     )
   )
 );
@@ -6001,6 +5990,10 @@ run_compile :: (
   // (`test_harness_program`). Set by the test runner only. `.None` = a plain
   // compile.
   (test_harness : Option(ArrayList(usize))) = Option(ArrayList(usize)).None;
+  // `--test-part <ordinals>:<file>`, repeatable: with `--test-harness`, the
+  // other parts of a batch of several files (`yo test --together`). The entry
+  // and its ordinals are part 0.
+  mut(test_parts) := ArrayList(TestPart).new();
   // `-v/--verbose`: print every C-compiler invocation ("Compiling with: …")
   // as it is about to run (`_run_cc_plan`), so the assembled argv — sanitizer
   // flags included — is assertable from any log. The test runner forwards its
@@ -6114,18 +6107,20 @@ run_compile :: (
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--test-harness") => {
-        th_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
-        mut(th) := ArrayList(usize).new();
-        th_parts := th_raw.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
-        (tpi : usize) = usize(0);
-        while(tpi < th_parts.len(), tpi = (tpi + usize(1)), {
-          match(
-            th_parts(tpi).parse(u64).ok(),
-            .Some(n) => th.push(usize(n)),
-            .None => return(.Err(dyn(Box.new(`--test-harness takes comma-separated test ordinals, got "${th_raw}"`))))
-          );
-        });
+        th := try(_parse_test_ordinals(&try(_opt_value(argv, ai, a_name.clone(), a_val.clone())), &a_name));
         test_harness = .Some(th);
+        ai = (ai + _opt_step(&a_val));
+      },
+      (a_name == "--test-part") => {
+        tp_raw := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
+        match(
+          tp_raw.find(String.from(":")),
+          .Some(cut) => {
+            ordinals := try(_parse_test_ordinals(&tp_raw.substring(usize(0), cut), &a_name));
+            test_parts.push(TestPart(file : tp_raw.substring(cut + usize(1), tp_raw.len()), ordinals : ordinals));
+          },
+          .None => return(.Err(dyn(Box.new(`--test-part takes <ordinals>:<file>, got "${tp_raw}"`))))
+        );
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--compile-timeout-ms") => {
@@ -6733,7 +6728,13 @@ run_compile :: (
     set_test_harness_module(&match(&test_harness, .Some(_) => input_path.clone(), .None => String.new()));
     exprs := match(
       &test_harness,
-      .Some(th) => try(test_harness_program(&try(parse(&src, input_path.clone())), th)),
+      .Some(th) => {
+        if(!test_parts.is_empty(), {
+          test_parts.insert(usize(0), TestPart(file : input_path.clone(), ordinals : th.clone()));
+        });
+        set_test_parts(&test_parts);
+        try(test_harness_program(&input_path, &try(parse(&src, input_path.clone())), th))
+      },
       .None => try(parse(&src, input_path.clone()))
     );
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
@@ -7055,7 +7056,7 @@ run_compile :: (
   // chunked path can replay the identical flag list for per-chunk `cc -c`
   // jobs. `CcArgv.arg` matches `Command.arg`, so every assembly call site
   // below is unchanged.
-  cmd := CcArgv.new();
+  mut(cmd) := CcArgv.new();
   // What is run, where `cc` is the name the user gave it.
   cc_program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
   match(cc_subcommand(&cc_program), .Some(tool) => cmd.arg(tool.as_str()), .None => ());
@@ -7732,129 +7733,51 @@ _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyErro
   });
   .Ok(found)
 });
-/// A module's OWN `main :: …` — the batch supplies its `main`, so a program
-/// that carries in-file tests must not bring a second one along.
-_is_main_definition :: (fn(e : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(e, BK_CONST, Option(usize).Some(usize(2))) &&
+/// The comma-separated test ordinals of `--test-harness` and `--test-part`.
+_parse_test_ordinals :: (fn(raw : &String, flag : &String, ensures(match(&r, .Ok(o) => !o.is_empty(), .Err(_) => true))) -> (r : Result(ArrayList(usize), AnyError)))({
+  mut(out) := ArrayList(usize).new();
+  parts := raw.split(",").map(piece => piece.to_string()).collect(ArrayList(String));
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
     match(
-      e,
-      Rc(.FnCall(_, _, Rc(args), _, _)) => match(
-        args.get(usize(0)).cloned(),
-        .Some(lhs) => (ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == "main")),
-        .None => false
-      ),
-      _ => false
-    )
-);
-/// `export(...)` with `main` removed — `None` when nothing else was exported
-/// (the statement is dropped). The harness exports its own `main`.
-_export_without_main :: (fn(e : &AstExpr) -> Option(AstExpr))(
-  match(
-    e,
-    Rc(.FnCall(id, f, Rc(args), infix, tok)) => cond(
-      !ast_expr_is_fn_call_of(e, BK_EXPORT, .None) => Option(AstExpr).Some(Rc.clone(e.*)),
-      true => {
-        kept := ArrayList(AstExpr).new();
-        (ai : usize) = usize(0);
-        while(ai < args.len(), ai = (ai + usize(1)), {
-          a := Rc.clone(args(ai));
-          if(!(ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == "main")), {
-            kept.push(a);
-          });
-        });
-        cond(
-          (kept.len() == usize(0)) => Option(AstExpr).None,
-          true => Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, Rc.clone(f.*), Rc.new(kept), infix.*, Rc.clone(tok.*))))
-        )
-      }
-    ),
-    _ => Option(AstExpr).Some(Rc.clone(e.*))
-  )
-);
-/// The program `yo test` compiles for one batch of a test file: the file's
-/// own top-level expressions, with every `test("name", body)` declaration,
-/// the file's own `main` and `main` in an `export` dropped, and a `main` whose
-/// `YO_TEST_INDEX` arms hold the bodies of the selected tests (`selected`,
-/// ordinals among the file's top-level `test` forms, in batch order). The
-/// file's nodes are kept as parsed, so every token keeps the file's path,
-/// line and column: a diagnostic, a panic site and a `source_location()` in a
-/// test file name the file
-/// (issues/fixed/2026-12-11-a-location-in-a-yo-test-file-names-the-generated-batch-file.md).
-/// The bodies stay inside `main`, so the `__yo_user_main` hollow gate in
-/// `src/codegen/functions/generation.yo` covers every one of them.
-test_harness_program :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(usize)) -> Result(ArrayList(AstExpr), AnyError))({
-  out := ArrayList(AstExpr).new();
-  mut(bodies) := ArrayList(AstExpr).new();
-  (bi : usize) = usize(0);
-  while(bi < selected.len(), bi = (bi + usize(1)), {
-    bodies.push(make_err_expr());
-  });
-  (ordinal : usize) = usize(0);
-  (ei : usize) = usize(0);
-  while(ei < exprs.len(), ei = (ei + usize(1)), {
-    e := Rc.clone(exprs(ei));
-    cond(
-      ast_expr_is_fn_call_of(&e, BK_TEST, .None) => {
-        (si : usize) = usize(0);
-        while(si < selected.len(), si = (si + usize(1)), {
-          if(selected(si) == ordinal, {
-            bodies(si) = match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
-          });
-        });
-        ordinal = (ordinal + usize(1));
-      },
-      _is_main_definition(&e) => (),
-      true => match(_export_without_main(&e), .Some(kept) => out.push(kept), .None => ())
+      parts(i).parse(u64).ok(),
+      .Some(n) => out.push(usize(n)),
+      .None => return(.Err(dyn(Box.new(`${flag} takes comma-separated test ordinals, got "${raw}"`))))
     );
   });
-  mut(arms) := String.new();
-  (j : usize) = usize(0);
-  while(j < selected.len(), j = (j + usize(1)), {
-    arms.push_str(`(__yo_test_idx == \`${j}\`) => { __yo_test_body_${j}; }, `.as_str());
-  });
-  out.push(try(generate_expr_from_code(&String.from("__yo_test_env :: import(\"std/env\")"))));
-  // An index this batch has no arm for, or no index at all, means the runner
-  // and the batch disagree: fail, never pass with no test run. emcc 4.0.12's
-  // node glue forwards no environment, and every emcc batch "passed" having
-  // run nothing (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
-  // `__yo_test_io := io` keeps `io` used when no selected body names it.
-  main_template := try(
-    generate_expr_from_code(
-      &`main :: (fn(io : Io) -> unit)({ __yo_test_io := io; match(__yo_test_env.env.var("YO_TEST_INDEX"), .Ok(__yo_test_idx) => cond(${arms}true => __yo_panic("yo test: YO_TEST_INDEX names no test in this batch")), .Err(_) => __yo_panic("yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran")); })`
-    )
-  );
-  out.push(_fill_test_arms(&main_template, &bodies));
-  out.push(try(generate_expr_from_code(&String.from("export(main)"))));
   .Ok(out)
 });
-/// `e` with each atom `__yo_test_body_<j>` replaced by `bodies(j)`, the
-/// test's own nodes.
-_fill_test_arms :: (fn(e : &AstExpr, bodies : &ArrayList(AstExpr)) -> AstExpr)(
-  match(
-    e,
-    Rc(.Atom(_, tok)) => {
-      (found : Option(AstExpr)) = Option(AstExpr).None;
-      if(tok.*.*.value.*.starts_with("__yo_test_body_"), {
-        (j : usize) = usize(0);
-        while(j < bodies.len(), j = (j + usize(1)), {
-          if(tok.*.*.value.* == `__yo_test_body_${j}`, {
-            found = .Some(Rc.clone(bodies(j)));
-          });
+/// The batches `--together` puts in one binary, each `<ordinals>:<file>`: the
+/// tests of `files` that `name_regex` keeps, at most `batch_size` in a batch,
+/// in the order the runner reaches them.
+_together_parts :: (fn(files : &ArrayList(String), name_regex : &Option(Regex), batch_size : usize, io : Io, ensures(match(&r, .Ok(parts) => (parts.is_empty() || !files.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), AnyError)))({
+  mut(parts) := ArrayList(String).new();
+  (fi : usize) = usize(0);
+  while(fi < files.len(), fi = (fi + usize(1)), {
+    file := files(fi).clone();
+    prog := try(parse(&source_text(try(io.await(read(Path.new(file.as_str()), io)))), &file));
+    mut(ordinals) := ArrayList(String).new();
+    (ordinal : usize) = usize(0);
+    (pi : usize) = usize(0);
+    while(pi < prog.len(), pi = (pi + usize(1)), {
+      e := Rc.clone(prog(pi));
+      if(ast_expr_is_fn_call_of(&e, BK_TEST, .None), {
+        name := extract_test_name(&e).unwrap_or(String.from("unnamed_test"));
+        if(match(name_regex, .Some(re) => re.is_match(name.as_str()), .None => true), {
+          ordinals.push(ordinal.to_string());
         });
+        ordinal = (ordinal + usize(1));
       });
-      match(found, .Some(b) => b, .None => Rc.clone(e.*))
-    },
-    Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
-      new_args := ArrayList(AstExpr).new();
-      (i : usize) = usize(0);
-      while(i < args.len(), i = (i + usize(1)), {
-        a := Rc.clone(args(i));
-        new_args.push(recur(&a, bodies));
+      if((ordinals.len() == batch_size) || ((pi + usize(1)) == prog.len()), {
+        if(!ordinals.is_empty(), {
+          parts.push(`${ordinals.join(",")}:${file}`);
+        });
+        ordinals = ArrayList(String).new();
       });
-      Rc.new(AstExprNode.FnCall(id.*, recur(&f.*, bodies), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
-    }
-  )
-);
+    });
+  });
+  .Ok(parts)
+});
 /// One `test("name", { body })` declaration the runner selected: its name and
 /// its ordinal among the file's top-level `test(...)` forms, which
 /// `--test-harness` names.
@@ -8967,6 +8890,13 @@ run_test :: (
   // proves the checks of every body it has, and a test that fails one of the
   // proved ones fails the run.
   (test_prove : bool) = false;
+  // `--together`: one compile for all the files, whose modules are evaluated
+  // once (`test_part_program`). Several paths may be given with it.
+  (together : bool) = false;
+  mut(more_paths) := ArrayList(String).new();
+  // `--optimize`: the C optimization level of the test binaries; empty = the
+  // default, -O0 (-O2 for wasm).
+  (test_optimize : String) = String.new();
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -8978,6 +8908,14 @@ run_test :: (
       ((a == "--bail") || (a == "-b")) => {
         bail = true;
         ai = (ai + usize(1));
+      },
+      (a == "--together") => {
+        together = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--optimize") => {
+        test_optimize = try(_arg_val_req(argv, ai, a.clone()));
+        ai = (ai + usize(2));
       },
       (a == "--workspace") => {
         workspace = true;
@@ -9124,7 +9062,8 @@ run_test :: (
         return(.Err(dyn(Box.new(`test: unknown option '${a}'. Usage: yo test [path] [--bail] [--test-name-pattern REGEX] [--exclude PATH] [--shard I/N] [--workspace] [--list] [--json] — see 'yo test --help'`))));
       },
       path_given => {
-        return(.Err(dyn(Box.new(`test: one path per run, got '${target_path}' and '${a}'. Run each separately, or pass their common directory (with --exclude for what to skip)`))));
+        more_paths.push(a.clone());
+        ai = (ai + usize(1));
       },
       true => {
         target_path = a.clone();
@@ -9132,6 +9071,12 @@ run_test :: (
         ai = (ai + usize(1));
       }
     );
+  });
+  if(!more_paths.is_empty() && (!together || workspace), {
+    return(.Err(dyn(Box.new(`test: one path per run, got '${target_path}' and '${more_paths(usize(0))}'. Run each separately, compile them into one binary with --together, or pass their common directory (with --exclude for what to skip)`))));
+  });
+  if(together && (test_target.starts_with("wasm") || (test_cc == "emcc") || test_prove), {
+    return(.Err(dyn(Box.new(String.from("test: --together is for native test binaries, without --prove-checks")))));
   });
   // Every informational line the runner prints for a person goes through
   // this gate: `--json` and `--list` are machine-read streams.
@@ -9211,11 +9156,17 @@ run_test :: (
   // summary per member. The members are resolved from the nearest `[workspace]`
   // manifest above the cwd and their directories replace the positional path;
   // ordering is the sorted member order, so the report is stable.
-  all_files := if(
+  mut(all_files) := if(
     workspace,
     try(_collect_workspace_test_files(&excludes, io)),
     try(_collect_test_files(&target_path, &excludes, io))
   );
+  (mpi : usize) = usize(0);
+  while(mpi < more_paths.len(), mpi = (mpi + usize(1)), {
+    for(try(_collect_test_files(&more_paths(mpi), &excludes, io)), f => {
+      if(!all_files.contains(&f), all_files.push(f));
+    });
+  });
   // RV-6 (plans/backlog/AGENT_ONLY_POSITION.md): a run that found no test file
   // covered nothing and must not look green. `--list` is a listing, not a gate.
   if((all_files.len() == usize(0)) && !list_only, {
@@ -9502,6 +9453,14 @@ run_test :: (
   // child below as an explicit `--std-path`, so the runner and its children
   // cannot disagree.
   prefer_entry_std_root(&files);
+  // `--together`: every batch of every file, as `--test-part` spells it, in
+  // the order the loop below reaches them. The first batch's compile builds
+  // the one binary.
+  parts := if(together && !list_only, try(_together_parts(&files, &name_regex, batch_size, io)), ArrayList(String).new());
+  together = (parts.len() > usize(1));
+  (part_index : usize) = usize(0);
+  (together_base : String) = String.new();
+  (together_failed : bool) = false;
   // §7 items 3+4: the counts START from the restart's forwarded totals when
   // the RSS valve resumed this process (see --resume-from).
   (passed : usize) = accum_passed;
@@ -9680,7 +9639,8 @@ run_test :: (
         // consumer keys on the `.yo_selftest_batch_` prefix (.gitignore's
         // `.yo_selftest_batch_*`, the formatter's skip), so the pid slots in
         // right after it.
-        batch_base := `${batch_dir}/.yo_selftest_batch_${runner_pid}_${fi.to_string()}_${bi.to_string()}`;
+        // `--together` has one binary, named after the first batch.
+        batch_base := if(part_index > usize(0), together_base.clone(), `${batch_dir}/.yo_selftest_batch_${runner_pid}_${fi.to_string()}_${bi.to_string()}`);
         tmp_bin := `${batch_base}${batch_ext}`;
         // The C sidecar does NOT simply append `.c`: run_compile STRIPS a
         // known target-format extension first (`.html`/`.wasm`/`.exe`/`.js`,
@@ -9721,6 +9681,11 @@ run_test :: (
         cargv.push(file.clone());
         cargv.push(String.from("--test-harness"));
         cargv.push(harness_ordinals.clone());
+        (pti : usize) = usize(1);
+        while(together && (pti < parts.len()), pti = (pti + usize(1)), {
+          cargv.push(String.from("--test-part"));
+          cargv.push(parts(pti).clone());
+        });
         cargv.push(String.from("-o"));
         cargv.push(tmp_bin.clone());
         // Forward the runner's compiler/target choices to the child compile
@@ -9842,8 +9807,11 @@ run_test :: (
         // tests/sys/path.test.yo ("Stack overflow detected", realpath test).
         if(run_is_wasi || run_is_emcc, {
           cargv.push(String.from("--optimize"));
-          cargv.push(String.from("2"));
-        });
+          cargv.push(if(test_optimize.is_empty(), String.from("2"), test_optimize.clone()));
+        }, if(!test_optimize.is_empty(), {
+          cargv.push(String.from("--optimize"));
+          cargv.push(test_optimize.clone());
+        }));
         // Default sanitizer is "address"; YO_TEST_SANITIZE overrides (e.g.
         // "thread" for the TSan CI leg) and --disable-sanitize turns it off.
         // MSVC and emcc take no sanitizer. The child compile owns the flag
@@ -9873,29 +9841,39 @@ run_test :: (
             cargv.push(known_path);
           });
         });
-        (batch_failed : bool) = false;
-        if(test_in_process, {
-          g_compile_watch_failed = false;
-          try(run_compile(&cargv, io));
-          batch_failed = g_compile_watch_failed;
-        }, {
-          // DEFAULT: the proven child-process spawn — one fresh evaluator
-          // per batch, no shared state (see the gate note above).
-          mut(ccmd) := Command.new(self_exe.as_str());
-          (cai : usize) = usize(1);
-          while(cai < cargv.len(), {
-            match(
-              cargv.get(cai).cloned(),
-              .Some(ca_arg) => {
-                ccmd = ccmd.arg(ca_arg.as_str());
-                ()
-              },
-              .None => ()
-            );
-            cai = (cai + usize(1));
-          });
-          cst := try(io.await(ccmd.status(io)));
-          batch_failed = (cst.raw != i32(0));
+        (batch_failed : bool) = together_failed;
+        cond(
+          (part_index > usize(0)) => (),
+          test_in_process => {
+            g_compile_watch_failed = false;
+            try(run_compile(&cargv, io));
+            batch_failed = g_compile_watch_failed;
+          },
+          true => {
+            // DEFAULT: the proven child-process spawn — one fresh evaluator
+            // per batch, no shared state (see the gate note above).
+            mut(ccmd) := Command.new(self_exe.as_str());
+            (cai : usize) = usize(1);
+            while(cai < cargv.len(), {
+              match(
+                cargv.get(cai).cloned(),
+                .Some(ca_arg) => {
+                  ccmd = ccmd.arg(ca_arg.as_str());
+                  ()
+                },
+                .None => ()
+              );
+              cai = (cai + usize(1));
+            });
+            cst := try(io.await(ccmd.status(io)));
+            batch_failed = (cst.raw != i32(0));
+          }
+        );
+        if(together, {
+          together_base = batch_base.clone();
+          together_failed = batch_failed;
+          _sv_part := proc_env.set_var("YO_TEST_PART", part_index.to_string().as_str());
+          part_index = (part_index + usize(1));
         });
         if(batch_failed, {
           // A batch that fails to compile FAILS every test in it, and the
@@ -10151,7 +10129,7 @@ run_test :: (
         // YO_KEEP_BATCH=1 skips the cleanup so a
         // failing batch's .c can be inspected — batch-only miscompiles
         // (the collections residuals) are unreproducible otherwise.
-        if(proc_env.var("YO_KEEP_BATCH").is_err(), {
+        if(proc_env.var("YO_KEEP_BATCH").is_err() && (!together || bailed || (part_index == parts.len())), {
           // Tolerant removal (retry + warn), NOT a raw remove_file: Windows
           // holds a just-exited batch .exe for a few ms (process reaping /
           // Defender), and the raw throw aborted the whole suite — see
@@ -13341,6 +13319,9 @@ Options:
   --exclude <path>          Exclude a directory/file (repeatable)
   --workspace               Run every workspace member's tests in one run
   --shard <i>/<n>           Run only every n-th collected file, offset i
+  --together                Compile all the files into ONE test binary: a module they
+                            share is evaluated once. Takes several paths. A file that
+                            does not compile fails them all
   --list                    List the tests that would run (file<TAB>name);
                             nothing is compiled
   --json                    One JSON object per line: a "test" event per test
@@ -13356,6 +13337,7 @@ Options:
                             compile
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
+  --optimize <level>        C optimization level of the test binaries (default 0)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -13396,6 +13378,8 @@ Examples:
   --exclude <path>          排除目录/文件（可重复）
   --workspace               在一次运行中运行工作区每个成员的测试
   --shard <i>/<n>           只运行收集到的文件中每第 n 个、偏移 i 的文件
+  --together                把所有文件编译成一个测试二进制：它们共用的模块只求值一次。
+                            可给出多个路径。任一文件编译失败则全部失败
   --list                    列出将要运行的测试（file<TAB>name）；不编译任何东西
   --json                    每行一个 JSON 对象：每个测试一条 "test" 事件
                             （file、name、status、duration_ms；失败时附 message
@@ -13407,6 +13391,7 @@ Examples:
                             运行时间，不含编译
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
+  --optimize <level>        测试二进制的 C 优化级别（默认 0）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，

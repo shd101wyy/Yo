@@ -42,6 +42,7 @@ env_mod :: import("std/env");
 { fnv1a64, canonical_module_path } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
+{ test_part_program } :: import("./test-harness.yo");
 { source_text } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
@@ -2441,10 +2442,17 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   );
   parse_out := ArrayList(ArrayList(AstExpr)).new();
   _parse_capturing_error(&src, abs.clone(), &mut parse_out);
-  mod_exprs := match(
+  parsed_exprs := match(
     parse_out.get(usize(0)).cloned(),
     .Some(es) => es,
     .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to parse module "${abs}"`)))
+  );
+  // A test file whose tests this batch runs (`yo test --together`).
+  mod_exprs := match(
+    test_part_program(abs, &parsed_exprs),
+    .Ok(.Some(program)) => program,
+    .Ok(.None) => parsed_exprs,
+    .Err(err) => return(Option(String).Some(render_any_error(&err)))
   );
   _record_static_import_edges(abs.clone(), &mod_exprs, std_path.clone());
   (prof_parse_ns : i64) = prof_t0.elapsed().as_nanos();

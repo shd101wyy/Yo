@@ -10,7 +10,8 @@ Every command here is the self-hosted compiler `yo` (a release bundle on `PATH`,
 ## Running tests
 
 - `yo test` takes ONE positional path (`test: one path per run`); loop over files and gate on each
-  exit code. `yo test --help` lists every flag.
+  exit code. With `--together` it takes several, and compiles their tests into ONE binary (below).
+  `yo test --help` lists every flag.
 - `--bail`/`-b` stops at the first failure; `-v`/`--verbose` shows details;
   `--test-name-pattern "<regex>"` selects by name (a regex, not a substring); `--list` prints
   `<file>\t<name>` for the selection without compiling; `--json` emits one `test` event per test
@@ -345,6 +346,31 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
+
+### The development loop of the compiler: `scripts/dev-build.sh` and `yo test --together`
+
+From an edit in `src/` to a tested binary, in this order:
+
+1. **`bash scripts/dev-build.sh /tmp/yo-mine`** builds the compiler of the worktree. It is not the canonical
+   build (that is `yo build` with the seed, CI's `stage1`): the builder is `$YO_BUILDER` (the newest compiler you
+   have; it is also the fastest), and the binary is cached by content for all worktrees of the machine, so the same
+   tree is built once. The C is one file at `-O2`: a compiler linked from chunks runs more instructions
+   (`plans/backlog/COMPILE_TIME.md` §7.3).
+   It takes its own slot of the heavy lock. It prints the errors `yo check` finds in everything `src/main.yo`
+   reaches, so do not run `check ./src` just before it.
+2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
+   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file.
+   `--shard`, `--test-name-pattern`, `--bail` and `--json` work as they do without it. Each file is a module of
+   its own, so two files may use one name; each test is still a process of its own, under ASan, with the same
+   leak verdict; an expression codegen could not transpile fails the compile, as in one file's batch. A file
+   that does not compile fails all of them, so read the first error.
+   `src/` is compiled INTO these binaries: they test your change with any `yo` that accepts the tree, so step 2
+   does not have to wait for step 1 unless the change is in codegen.
+3. The language tests the change needs, with the binary of step 1.
+
+`--optimize 1` makes the test binaries themselves faster (they evaluate Yo programs at `-O0` under ASan
+otherwise). CI does not use it: a read of freed memory whose value nobody uses can disappear at `-O1`.
+`malloc` and `free` calls do not (`--sanitize address` passes `-fno-builtin-malloc` and its three siblings).
 
 ### The incremental loop: `check --watch`, `build --watch`, chunks, in-process tests
 
@@ -905,7 +931,8 @@ file reaching `evaluator/index.yo` pays a compiler-sized compile.
 yo test ./tests/internal/parser.test.yo --parallel 1
 ```
 
-- **One file at a time, never the whole directory locally** (see "Choosing a Tier 1 gate"): one file
+- **Several files in one binary with `--together`, never the whole directory locally** (see "The development
+  loop of the compiler" and "Choosing a Tier 1 gate"): one compile
   peaks at ~6.5 GB, and two concurrent children swap into the runner's 600 s deadline, manufacturing
   failures. The runner ignores `--parallel` (it runs sequentially). CI runs the directory in the sharded
   `compiler-internal-tests-selfhosted` job; the fast suite and the wasm/emcc jobs exclude it.
