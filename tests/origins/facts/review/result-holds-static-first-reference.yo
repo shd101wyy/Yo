@@ -1,0 +1,21 @@
+// expect: E0911
+// The same function was called with a `static` origin first; this call lends a local, which changes while the result lives.
+{ println } :: import("std/fmt");
+(g_n : i32) = i32(7);
+_touch :: (fn(generic(T : Type), x : T) -> i32)(i32(1));
+_keep :: (fn(generic(T : Type), x : T, io : Io) -> Impl(Future(i32)))(io.async({ x }(e : Io) => _touch(x)));
+_first :: (fn(io : Io) -> unit)({
+  a := _keep(&g_n, io);
+  println(`${io.await(a)}`);
+});
+_second :: (fn(io : Io) -> unit)({
+  mut(n) := i32(3);
+  a := _keep(&n, io);
+  n = i32(4);
+  println(`${io.await(a)}`);
+});
+main :: (fn(io : Io) -> unit)({
+  _first(io);
+  _second(io);
+});
+export(main);

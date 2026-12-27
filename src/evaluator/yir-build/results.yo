@@ -17,7 +17,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
-{ TypeValue, no_labels, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, no_labels, t_slot_pointee, origins_in_order, is_static_origin } :: import("../../types/definitions.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type } :: import("../../types/guards.yo");
 { Body, OriginId, OriginKind, TypeArg } :: import("../../yir/body.yo");
@@ -30,10 +30,16 @@ _is_opaque :: (fn(ty : &TypeValue, ensures(!yes || is_some_type(ty))) -> (yes : 
 /// parameter's, and the parameters, by index, that hold it.
 _Held :: struct(declared : Option(String), params : ArrayList(usize));
 derive(_Held, Clone);
+/// What the result of one judged body holds, and which origins of its
+/// parameters' types were `static` there: a result that holds one of those
+/// has no row for it.
+_Note :: struct(statics : ArrayList(bool), held : ArrayList(_Held));
+derive(_Note, Clone);
 /// What each function's opaque result holds, by the function's id and the types of
-/// its parameters: the methods of a generic impl share one id. Evaluating a
-/// body again adds to its note.
-(g_results : RefCell(HashMap(String, ArrayList(_Held)))) = RefCell(HashMap(String, ArrayList(_Held))).new(HashMap(String, ArrayList(_Held)).new());
+/// its parameters: the methods of a generic impl share one id. The key names
+/// no origin, so instances that differ in origins alone share it; `statics`
+/// tells them apart. Evaluating a body again adds to its note.
+(g_results : RefCell(HashMap(String, ArrayList(_Note)))) = RefCell(HashMap(String, ArrayList(_Note))).new(HashMap(String, ArrayList(_Note)).new());
 (mut(g_noted) : usize) = usize(0);
 _result_key :: (fn(function : &String, params : &ArrayList(TypeValue), ensures(key.len() >= function.len())) -> (key : String))({
   mut(key) := function.clone();
@@ -43,6 +49,30 @@ _result_key :: (fn(function : &String, params : &ArrayList(TypeValue), ensures(k
     key.push_str(type_key(&step_base(&t_slot_pointee(&params(i)))).as_str());
   });
   key
+});
+/// Per origin of the types of `params`, in written order: it is `static`.
+_statics :: (fn(params : &ArrayList(TypeValue), ensures(statics.is_empty() || !params.is_empty())) -> (statics : ArrayList(bool)))({
+  mut(origins) := ArrayList(TypeValue).new();
+  (mut(i) : usize) = usize(0);
+  while(i < params.len(), i = (i + usize(1)), {
+    origins_in_order(&step_base(&params(i)), &mut origins, u32(0));
+  });
+  origins.iter().map(o => is_static_origin(o)).collect(ArrayList(bool))
+});
+/// A body judged with `noted` answers for a call with `called`: what was
+/// `static` in the body is `static` at the call. A call that lends a local
+/// where the body had `static` learns nothing from it.
+_answers :: (fn(noted : &ArrayList(bool), called : &ArrayList(bool), ensures(!yes || (noted.len() == called.len()))) -> (yes : bool))({
+  if(noted.len() != called.len(), {
+    return(false);
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < noted.len(), i = (i + usize(1)), {
+    if(noted(i) && !called(i), {
+      return(false);
+    });
+  });
+  true
 });
 /// The parameters of `body` that hold the origin `o`, by index.
 _params_with :: (fn(body : &Body, o : OriginId, ensures(params.len() <= body.signature.params.len())) -> (params : ArrayList(usize)))({
@@ -85,11 +115,19 @@ note_result :: (fn(body : &Body, given : &Given, ensures(g_noted >= old(g_noted)
     types.push(Rc.clone(body.locals(usize(body.signature.params(i))).ty));
   });
   key := _result_key(&function, &types);
-  g_results.with_mut({ key, notes }(results) => {
-    mut(all) := match(results.remove(&key), .Some(before) => before, .None => ArrayList(_Held).new());
+  statics := _statics(&types);
+  g_results.with_mut({ key, statics, notes }(results) => {
+    mut(all) := match(results.remove(&key), .Some(before) => before, .None => ArrayList(_Note).new());
+    mut(at) := usize(0);
+    while((at < all.len()) && (all(at).statics != statics), {
+      at = (at + usize(1));
+    });
+    if(at == all.len(), {
+      all.push(_Note(statics : statics.clone(), held : ArrayList(_Held).new()));
+    });
     (mut(n) : usize) = usize(0);
     while(n < notes.len(), n = (n + usize(1)), {
-      all.push(notes(n).clone());
+      all(at).held.push(notes(n).clone());
     });
     _old := results.insert(key.clone(), all);
   });
@@ -104,7 +142,8 @@ _is_declared :: (fn(sig : &TypeValue, type_args : &ArrayList(TypeArg), name : &S
 /// What the opaque result of the function `function` holds, called with the
 /// instance's signature `sig`, as names in its definition's, `def_sig`: origin
 /// parameters, and for any other origin the parameters that hold it. `.None`
-/// when nothing is noted or the signature has no name for it. `is_own` is
+/// when no body that was judged answers for the call (`_answers`) or the
+/// signature has no name for what one holds. `is_own` is
 /// false for a trait's signature of the member, whose origin parameters are
 /// not the function's.
 noted_result :: (fn(def_sig : &TypeValue, function : &String, sig : &TypeValue, type_args : &ArrayList(TypeArg), is_own : bool, ensures(holds.is_none() || (g_noted > usize(0)))) -> (holds : Option(ArrayList(String))))({
@@ -112,8 +151,11 @@ noted_result :: (fn(def_sig : &TypeValue, function : &String, sig : &TypeValue, 
   if((g_noted == usize(0)) || !_is_opaque(&result), {
     return(.None);
   });
-  key := _result_key(function, &sig_params(sig));
-  held := match(g_results.with({ key : &key }(results) => results.get(key).cloned()), .Some(h) => h, .None => return(.None));
+  called := sig_params(sig);
+  key := _result_key(function, &called);
+  notes := match(g_results.with({ key : &key }(results) => results.get(key).cloned()), .Some(h) => h, .None => return(.None));
+  statics := _statics(&called);
+  held := match(notes.iter().find(n => _answers(&n.*.statics, &statics)), .Some(n) => n.*.held.clone(), .None => return(.None));
   labels := match(def_sig, Rc(.Func({ meta })) => Rc.clone(meta.*.*.param_labels), _ => no_labels());
   mut(names) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);

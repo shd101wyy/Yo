@@ -456,7 +456,8 @@ once, by `relate`. There is no table of "what a payload holds".
   everywhere, to the origins of its signature. The hook notes the answer for each body that returns an `Impl(...)`,
   whether or not the body holds a loan, and a call that names the function enters it in the body's table beside the
   callee's signature (`FnRef.result_holds`, `yir-build/results.yo`): origin parameters by name, any other origin by
-  the parameters that hold it, nothing for a result that borrows nothing. `derive` reads that field alone, never the
+  the parameters that hold it, nothing for a result that borrows nothing. A body
+  judged with a `static` origin answers only for a call that has `static` there too, since its note does not name it. `derive` reads that field alone, never the
   callee. The callee is judged before its caller is lowered, because the caller needs the type the result hides. The
   first row stands where there is no body to read: a function value, a trait's member through a bound, a cycle, a
   callee the pass has no verdict on (a `Dyn`'s method and a function pointer cannot return an `Impl(...)`, E0632).

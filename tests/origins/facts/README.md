@@ -96,6 +96,8 @@ Five sets of 2026-12-26 are about what a value of another type holds, or gives o
 (LOAN_FACTS_PASS §4.6): the accepted ones lend a local to a callee that copies it, or change a place the result does
 not hold, for a future, a closure and a generator; each has a twin where the result does hold the place. The tree
 checker refuses the two accepted generators, `result-holds-none-generator` and `result-holds-one-parameter-generator`.
+`result-holds-static-*` call one function with a `static` origin and with a local, in each order; the directory
+`review/modules/` has the module one of them imports, and the gate runs no program of it.
 
 Twelve pairs of 2026-12-27 are the open S1s of the tree checker that had no row: `by-value-holder-returned-*`,
 `array-element-of-another-origin-*`, `box-of-another-origin-*`, `two-origins-of-a-holder-*`, `cell-filled-while-*`,

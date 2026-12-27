@@ -1,0 +1,38 @@
+// expect: E0911
+// The call that lends a local comes before the one with a `static` origin.
+{ println } :: import("std/fmt");
+(g_n : i32) = i32(7);
+V :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+Touch :: trait(touch : (fn(self : &Self) -> i32));
+impl(
+  generic(p : Origin),
+  V(p),
+  Touch(touch : (self -> self.r.*))
+);
+W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : T));
+impl(
+  generic(T : Type),
+  where(T <: Touch),
+  W(T),
+  keep : (fn(self : Self, io : Io) -> Impl(Fn() -> i32))({
+    w := self;
+    { w }() => w.x.touch()
+  })
+);
+_second :: (fn(io : Io) -> unit)({
+  mut(n) := i32(3);
+  _w := W(V(n))(x : V(n)(r : &n));
+  a := _w.keep(io);
+  n = i32(4);
+  println(`${a()}`);
+});
+_first :: (fn(io : Io) -> unit)({
+  _w := W(V(static))(x : V(static)(r : &g_n));
+  a := _w.keep(io);
+  println(`${a()}`);
+});
+main :: (fn(io : Io) -> unit)({
+  _second(io);
+  _first(io);
+});
+export(main);
