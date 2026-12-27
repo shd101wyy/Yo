@@ -43,16 +43,29 @@
 # (module keys are absolute paths), so the baseline belongs to one box; the
 # TSV comment names it, and CI reports callgrind counts instead
 # (eval_insn_report.sh).
+#
+# WORK=emit measures `compile src/main.yo --skip-c-compiler` instead of the
+# check: the evaluation AND the code generator, which is what the build of the
+# compiler waits for. Rows compile_src_main_alloc_calls and
+# compile_src_main_instructions_u. The check alone did not see one sort of the
+# type declarations that was 56% of an emission's instructions
+# (plans/backlog/COMPILE_TIME.md §7.1, B1).
 set -u
 BIN="${1:?usage: eval_work_ratchet.sh <libc-linked yo binary> <alloc_count.so>}"
 SHIM="${2:?usage: eval_work_ratchet.sh <libc-linked yo binary> <alloc_count.so>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TSV="$HERE/memory-ratchet.tsv"
-KEY="check_src_main_alloc_calls"
+WORK="${WORK:-check}"
+case "$WORK" in
+  check) ROW=check_src_main; WHAT="check src/main.yo" ;;
+  emit) ROW=compile_src_main; WHAT="compile src/main.yo --skip-c-compiler" ;;
+  *) echo "FAIL: WORK must be check or emit, got '$WORK'"; exit 1 ;;
+esac
+KEY="${ROW}_alloc_calls"
 TOL_PCT="${TOL_PCT:-5}"
 REPEAT="${REPEAT:-1}"
 FLOOR=1000000
-INSN_KEY="check_src_main_instructions_u"
+INSN_KEY="${ROW}_instructions_u"
 INSN_TOL_PCT="${INSN_TOL_PCT:-2}"
 INSN="${INSN:-1}"
 INSN_FLOOR=100000000000
@@ -85,6 +98,8 @@ else
   echo "SKIP: instruction leg: $(grep 'insn_count:' "$work/insn_probe.log" | head -n 1)"
   echo "      (no PMU visible here, or kernel.perf_event_paranoid > 2); allocation calls alone decide."
 fi
+cmd=(check src/main.yo --std-path ./std)
+[ "$WORK" = emit ] && cmd=(compile src/main.yo --std-path ./std --optimize 2 --skip-c-compiler --emit-c-to "$work/emit.c")
 first=""
 counts=()
 insns=()
@@ -96,11 +111,11 @@ for i in $(seq 1 "$REPEAT"); do
   [ "$insn_on" = 1 ] && pre=("$work/insn_count" "$work/insn.$i")
   setarch "$(uname -m)" -R "${pre[@]}" \
     env LD_PRELOAD="$SHIM" YO_ALLOC_COUNT_OUT="$out" \
-    "$BIN" check src/main.yo --std-path ./std > "$work/log.$i" 2>&1
+    "$BIN" "${cmd[@]}" > "$work/log.$i" 2>&1
   rc=$?
   secs=$(( $(date +%s) - start ))
   if [ $rc -ne 0 ]; then
-    echo "FAIL: check src/main.yo exited $rc"
+    echo "FAIL: $WHAT exited $rc"
     tail -40 "$work/log.$i"
     exit 1
   fi
@@ -135,7 +150,7 @@ if [ "$REPEAT" -gt 1 ]; then
 fi
 n="$first"
 fail=0
-echo "check src/main.yo: ${n} allocation calls; baseline ${base}, tolerance ±${TOL_PCT}%"
+echo "$WHAT: ${n} allocation calls; baseline ${base}, tolerance ±${TOL_PCT}%"
 if [ "$n" -lt "$FLOOR" ]; then
   echo "FAIL: ${n} allocation calls is below the ${FLOOR} floor — the counter is not seeing the evaluator's allocations."
   exit 1
@@ -166,7 +181,7 @@ if [ "$insn_on" = 1 ]; then
       { if ($1 < lo) lo = $1; if ($1 > hi) hi = $1 }
       END { printf "instructions:u spread over %d runs: min %.0f, max %.0f, max-min %.0f (%.7f%%)\n", NR, lo, hi, hi - lo, (hi - lo) * 100.0 / lo }'
   fi
-  echo "check src/main.yo: ${ni} instructions:u (median); baseline ${insn_base}, tolerance ±${INSN_TOL_PCT}%"
+  echo "$WHAT: ${ni} instructions:u (median); baseline ${insn_base}, tolerance ±${INSN_TOL_PCT}%"
   ihi=$(awk -v b="$insn_base" -v t="$INSN_TOL_PCT" 'BEGIN { printf "%.0f", b * (100 + t) / 100 }')
   ilo=$(awk -v b="$insn_base" -v t="$INSN_TOL_PCT" 'BEGIN { printf "%.0f", b * (100 - t) / 100 }')
   if [ "$ni" -lt "$INSN_FLOOR" ]; then
