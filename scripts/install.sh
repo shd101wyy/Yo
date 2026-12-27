@@ -17,6 +17,8 @@ QUIET=""
 FORCE=""
 NO_DEPS=""              # skip package-manager dependency installation
 NO_VERIFY=""            # skip the post-install hello-world compile
+NO_TOOLCHAIN=""         # do not fetch the bundled C toolchain
+HAVE_TOOLCHAIN=""       # set once the bundled C toolchain is installed
 DRYRUN="no"
 OSARCH=""
 OSNAME=""
@@ -218,6 +220,7 @@ process_options() {
       -u|--uninstall)  MODE="uninstall";;
       --no-deps)       NO_DEPS="yes";;
       --no-verify)     NO_VERIFY="yes";;
+      --no-toolchain)  NO_TOOLCHAIN="yes";;
       --dry-run)       DRYRUN="yes";;
       -h|--help)       MODE="help";;
       -p|--prefix)   shift; PREFIX="$1";;
@@ -280,7 +283,10 @@ sudocmd() {
 # the standard library and mimalloc's SOURCES (compiled straight into your
 # program by the C compiler), so there is no cmake/ninja/vcpkg step.
 #
-#   * a C compiler (clang or gcc) — REQUIRED; `yo compile` invokes it.
+#   * a C compiler — REQUIRED; `yo compile` invokes it. On Linux a release that
+#     has a bundled C toolchain brings its own when the machine has none
+#     (install_toolchain, plans/backlog/BUNDLED_TOOLCHAIN.md), and nothing is
+#     installed for it.
 #   * git — REQUIRED for `yo add` / `yo install` / `yo update`, which resolve
 #     and download dependencies by shelling out to `git ls-remote`, `git clone`,
 #     `git fetch` and `git checkout` (src/resolver.yo, src/fetch.yo).
@@ -345,9 +351,14 @@ MISSING_CC=""
 MISSING_GIT=""
 MISSING_PKGCONFIG=""
 
+# The bundled toolchain counts: `yo compile` takes it when PATH has none.
+has_c_compiler() {
+  [ -n "$HAVE_TOOLCHAIN" ] || has_cmd clang || has_cmd gcc || has_cmd cc
+}
+
 compute_missing_deps() {
   MISSING_CC=""; MISSING_GIT=""; MISSING_PKGCONFIG=""
-  if ! has_cmd clang && ! has_cmd gcc && ! has_cmd cc; then MISSING_CC="yes"; fi
+  if ! has_c_compiler; then MISSING_CC="yes"; fi
   if ! has_cmd git; then MISSING_GIT="yes"; fi
   if [ "$OSNAME" = "linux" ]; then
     if ! has_cmd pkg-config && ! has_cmd pkgconf; then MISSING_PKGCONFIG="yes"; fi
@@ -454,7 +465,7 @@ check_git() {
 
 # A C compiler is not optional: without one `yo compile` cannot produce a binary.
 check_c_compiler() {
-  if has_cmd clang || has_cmd gcc || has_cmd cc; then
+  if has_c_compiler; then
     return 0
   fi
   warn ""
@@ -664,6 +675,37 @@ install_dist() {
 }
 
 #---------------------------------------------------------
+# The bundled C toolchain
+#
+# On a Linux machine with no C compiler, the installed `yo` fetches its own:
+# clang and lld with the C libraries of its targets, checked against the hash
+# that is in `yo` itself. A release that has none says so, and the C compiler
+# then comes from the system's package manager, as before.
+#---------------------------------------------------------
+
+install_toolchain() {
+  if [ -n "$NO_TOOLCHAIN" ] || [ "$OSNAME" != "linux" ] || [ "$DRYRUN" = "yes" ] || has_c_compiler; then
+    return 0
+  fi
+  make_temp_dir
+  yo_exe="$PREFIX/lib/yo/$VERSION/bin/yo"
+  info "No C compiler found; asking for Yo's own C toolchain.."
+  if writable_parent "$PREFIX/lib/yo"; then
+    "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
+  else
+    sudocmd "$yo_exe" toolchain install > "$YO_TEMP_DIR/toolchain.log" 2>&1 && HAVE_TOOLCHAIN="yes"
+  fi
+  if [ -n "$HAVE_TOOLCHAIN" ]; then
+    info "$(tail -1 "$YO_TEMP_DIR/toolchain.log")"
+  elif grep -q 'no toolchain is published\|unknown subcommand' "$YO_TEMP_DIR/toolchain.log"; then
+    info "$VERSION has none for this machine."
+  else
+    warn "The C toolchain could not be installed:"
+    warn "$(cat "$YO_TEMP_DIR/toolchain.log")"
+  fi
+}
+
+#---------------------------------------------------------
 # Source install (the single-file yo.c)
 #
 # Used when the platform has no native bundle, or when the caller passes
@@ -804,7 +846,7 @@ movedir() {  # <src> <dst>
 verify_install() {
   if [ -n "$NO_VERIFY" ]; then return 0; fi
   if [ "$DRYRUN" = "yes" ]; then return 0; fi
-  if ! has_cmd clang && ! has_cmd gcc && ! has_cmd cc; then
+  if ! has_c_compiler; then
     warn "Skipping verification: no C compiler available."
     return 0
   fi
@@ -915,6 +957,7 @@ main_help() {
   echo "  -cflags, --c-flags=<f>   extra C flags for the source build (implies --from-source)"
   echo "  -u, --uninstall          uninstall instead of install"
   echo "      --no-deps            do not install system dependencies"
+  echo "      --no-toolchain       do not fetch Yo's own C toolchain when there is no C compiler"
   echo "      --no-verify          skip the post-install hello-world compile"
   echo "      --dry-run            show what would happen, change nothing"
   echo "  -h, --help               show this help"
@@ -936,7 +979,8 @@ main_help() {
 main_install() {
   detect_osarch
   resolve_version
-  install_dependencies
+  # A source install compiles yo.c, so its C compiler comes first.
+  if [ -n "$FROM_SOURCE" ]; then install_dependencies; fi
   # check_dynamic_loader detects the two distros where the published Linux
   # bundle cannot run at all (musl/Alpine, and NixOS where
   # /lib64/ld-linux-x86-64.so.2 does not exist). Building from the published
@@ -955,13 +999,15 @@ main_install() {
     info "    install.sh --from-source"
     info "(or pass --c-compiler <cc> / --c-flags '<flags>' to choose the toolchain)"
   fi
-  check_c_compiler
-  check_git
   if [ -n "$FROM_SOURCE" ]; then
     install_from_source
   else
     install_dist
+    install_toolchain
+    install_dependencies
   fi
+  check_c_compiler
+  check_git
   if [ "$DRYRUN" = "yes" ]; then
     return 0
   fi

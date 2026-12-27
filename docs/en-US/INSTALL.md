@@ -16,8 +16,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing. A
-release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing (on
+Linux, [Yo's own C toolchain](#yos-own-c-toolchain-linux) instead of clang when
+the release has one). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -28,6 +29,7 @@ its options:
 | `--prefix=<dir>`           | Install prefix (default `$HOME/.local`)                   |
 | `--from-source`            | Build from the published single-file `yo.c` (see below)   |
 | `--no-deps`, `--no-verify` | Skip the system packages, skip the hello-world check      |
+| `--no-toolchain`           | Do not fetch Yo's own C toolchain                         |
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
@@ -54,6 +56,37 @@ $ sudo pacman -S clang pkgconf
 ```
 
 You can also use `gcc` or `zig` instead of `clang` by passing `--cc gcc` or `--cc zig`.
+
+#### Yo's own C toolchain (Linux)
+
+A release can bring its own C toolchain: clang and lld in one program, with the
+C libraries of the Linux targets. It is a separate download that is shared by
+every installed version of `yo` that works with it, and `yo` checks it against a
+hash of its own. `yo toolchain path` says where it is, or that this release has
+none.
+
+```bash
+$ yo toolchain install                  # fetch it (about 33 MB)
+$ yo toolchain install <file>           # or take it from a file, with no network
+$ yo compile main.yo --cc bundled -o app
+$ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
+```
+
+- Without `--cc`, `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
+  `PATH`, and the bundled toolchain when there is none.
+- `--cc bundled` fetches the toolchain when the machine does not have it, except
+  under `YO_OFFLINE=1`.
+- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from either.
+  A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
+  static and contains musl's code (MIT licence).
+- The machine's own libraries, OpenSSL for `std/crypto/tls` among them, are found
+  only in a build for the machine's own target. On a musl machine they are needed
+  in their static form (Alpine: `openssl-libs-static`).
+- `--sanitize address|leak|thread|undefined` works for the machine's own `-gnu`
+  target, and `undefined` alone for `-musl`. For readable stack traces, run the
+  program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
+  `yo test` does so by itself.
+- `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
 
 ### macOS
 
