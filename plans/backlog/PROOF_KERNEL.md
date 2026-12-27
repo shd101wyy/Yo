@@ -692,14 +692,32 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **Opt-in until the cost allows it** (coordinator, 2026-12-26). In v0.2.95 a command proves only with `--report`:
 >   `yo check ./std` takes 183 s of CPU without it and 1,810 s with it (Linux, a loaded machine). This is a step and not
 >   the end state, which stays: contracts are proved and erased at compile time. What has to change first:
->   1. **Where the 1,627 s go**: the ten most expensive functions, and the share spent on the checks that end not proved
->      (1,550 of 3,786). The first thing to try is a budget of steps for each function: stop early and count the rest as
->      not proved.
+>   1. **The time.** The kernel paid for the size of the statement: its steps follow the number of nodes, and a proof
+>      mostly names few premises. Since 2026-12-27 a proof is stated with the premises that its certificate names and no
+>      other. Over std's 2,889 distinct obligations (Linux, one machine, one run after the other) the proofs take 495 s
+>      instead of 885 s: the kernel 63 s instead of 374, the statements 4 s instead of 63, the search 342 instead of 356.
+>      No check is lost, and the 9 that had reached the kernel's step limit are proved.
+>      What is left is the search, and 268 s of it go to the 959 obligations that end not proved. Next: a budget of steps
+>      for each function, which stops early and counts the rest as not proved.
 >   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
 >      contracts of what it calls, the compiler's version and the target. By K-D11 a cached proof is a term that the
 >      kernel checks again; a cached "not proved" is an answer, because a wrong one hides a proof and makes none.
 >   3. **The memory of a large run**
 >      ([issue](../../issues/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)).
+
+> **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover).
+>
+> - **The emitter.** Erasing is a pass over YIR (`src/yir/erase.yo`, not written), so it reaches the program only when the C
+>   or the LLVM IR is printed from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98).
+>   The pass and its net N7 need only the lowered bodies and can be written before.
+> - **The rows it reads.** It has them: a row is one `check`, `proved` only when every obligation of that `check` is. An
+>   `invariant` is such a check since #2790. KE's row above does not name it among what is erased. Proposed: it is erased
+>   too, under that rule.
+> - **The evidence.** Ten consecutive develop batteries in which no proved check fails (`proved-checks`, net N4), counted from
+>   #2797, and the twin fixtures of N8.
+> - **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a memory
+>   that CI has. No run of it has come to its end yet: the memory jump of the issue above is open, and so is the budget.
+> - **Not in the way:** a cache. It makes the second build cheap and changes no verdict.
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
