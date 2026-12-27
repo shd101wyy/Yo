@@ -7,6 +7,9 @@
 //! headers of the target installed. It checks the rules and the scalar table of a target. That a
 //! shape is what the C backend really declares is the other check, the
 //! assertions in the emitted C (`src/codegen/types/layout-check.yo`).
+//!
+//! `prototype` declares a function over the shapes: `scripts/abi-oracle.sh`
+//! has clang lower it for the target.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -97,6 +100,31 @@ impl(
     self.text.push_str(`typedef ${body} ${name};\n`.as_str());
     self._assert(&name, &layout, match(shape, .Erased => false, _ => true));
     name
+  }),
+  /// The C type of a parameter or a result of shape `shape`. A small integer
+  /// has the sign `signed`, which some ABIs read.
+  value_type : (fn(self : &mut Self, shape : &TypeShape, signed : bool, ensures(r.len() > usize(0))) -> (r : String))(
+    match(
+      shape,
+      .Erased => `void`,
+      .Same(ty) => {
+        inner := type_shape(ty);
+        match(&inner, .Scalar(.Tag(_)) => self._type(ty), (.Erased | .Scalar(_) | .Same(_)) => recur(self, &inner, signed), _ => self._type(ty))
+      },
+      .Scalar(.Int(bytes)) => cond(
+        signed => `__INT${u32(bytes.*) * u32(8)}_TYPE__`,
+        true => `__UINT${u32(bytes.*) * u32(8)}_TYPE__`
+      ),
+      .Scalar(.Tag(_)) => self.add(shape),
+      .Scalar(kind) => _scalar_c_type(kind.*, self.count),
+      _ => self.add(shape)
+    )
+  ),
+  /// Declare the function `name`. `params` and `result` are C types of this
+  /// file (`value_type`).
+  prototype : (fn(self : &mut Self, name : &str, result : &String, params : &ArrayList(String), variadic : bool, ensures(self.text.len() >= old(self.text.len()))) -> unit)({
+    list := cond(params.is_empty() => `void`, true => params.join(", "));
+    self.text.push_str(`${result} ${name}(${list}${cond(variadic => ", ...", true => "")});\n`.as_str());
   }),
   _aggregate : (fn(self : &mut Self, keyword : &str, members : &ArrayList(TypeShape), ensures(r.len() > usize(0))) -> (r : String))({
     mut(out) := `${keyword} {`;

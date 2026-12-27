@@ -49,7 +49,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
 | `codegen/chunk-assembly.yo` | Chunked C output |
 | `codegen/shared/` | What the two printers of lowered bodies both read, as data and no text: `unprinted.yo` (the reasons a body is left to another printer), `const-text.yo` (what a constant's text says) |
-| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo` alone: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`), `data.yo` (the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function) |
+| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo`, and its `abi*.yo` by the knob `YO_ABI_CHECK`: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`), `data.yo` (the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function), `abi.yo` (the C signature of a function, with the rules of a family in `abi-x86-64.yo` and `abi-aarch64.yo`; `scripts/abi-oracle.sh` checks them) |
 
 ## Subcommands and tools
 

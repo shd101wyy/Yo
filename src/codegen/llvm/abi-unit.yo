@@ -1,0 +1,81 @@
+//! Lowered signatures beside the C prototypes they are for: what
+//! `scripts/abi-oracle.sh` gives to clang.
+//!
+//! A unit is a C file for one target that includes nothing, so clang lowers it
+//! with no headers of the target installed, and the `declare` lines this
+//! backend writes for the same functions.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ TargetInfo } :: import("../../target.yo");
+{ CUnit } :: import("../../layout/c-unit.yo");
+{ FnAttr, Writer } :: import("./writer.yo");
+{ write_text, CLANG_FLOOR } :: import("./text.yo");
+{ CValue } :: import("./abi-parts.yo");
+{ lower_signature } :: import("./abi.yo");
+AbiUnit :: struct(
+  target : TargetInfo,
+  c : CUnit,
+  w : Writer,
+  /// The prototypes declared, without their names: one per lowering.
+  known : HashSet(String),
+  /// Why a prototype was left out, once per reason.
+  left_out : HashSet(String),
+  left_out_count : usize
+);
+impl(
+  AbiUnit,
+  new : (fn(target : &TargetInfo, ensures((u.left_out_count == usize(0)) && u.known.is_empty())) -> (u : Self))(
+    AbiUnit(
+      target : target.clone(),
+      c : CUnit.new(target),
+      w : Writer.new(),
+      known : HashSet(String).new(),
+      left_out : HashSet(String).new(),
+      left_out_count : usize(0)
+    )
+  ),
+  /// Add the lowering alone, under the name the program's C has.
+  declare : (fn(self : &mut Self, name : &str, params : &ArrayList(CValue), result : &CValue, variadic : bool, ensures(done || (self.left_out_count == (old(self.left_out_count) + usize(1))))) -> (done : bool))(
+    match(
+      lower_signature(&mut self.w, params, result, variadic, &self.target),
+      .Ok(abi) => {
+        _f := self.w.declare_fn(name, abi.sig, &ArrayList(FnAttr).new());
+        true
+      },
+      .Err(why) => {
+        self.left_out.insert(why);
+        self.left_out_count = (self.left_out_count + usize(1));
+        false
+      }
+    )
+  ),
+  /// Add a prototype and its lowering, unless the unit has it.
+  add : (fn(self : &mut Self, params : &ArrayList(CValue), result : &CValue, variadic : bool, ensures(self.known.len() >= old(self.known.len()))) -> unit)({
+    returned := self.c.value_type(&result.shape, result.signed);
+    mut(list) := ArrayList(String).new();
+    for(params, p => {
+      spelled := self.c.value_type(&p.shape, p.signed);
+      list.push(spelled);
+    });
+    key := `${returned}(${list.join(", ")}${cond(variadic => ", ...", true => "")})`;
+    if(!self.known.contains(&key), {
+      name := `F${self.known.len()}`;
+      self.known.insert(key);
+      if(self.declare(name.as_str(), params, result, variadic), {
+        self.c.prototype(name.as_str(), &returned, &list, variadic);
+      });
+    });
+  }),
+  /// The `declare` lines, and what was left out.
+  declarations : (fn(self : &Self, ensures(!t.is_empty())) -> (t : String))({
+    mut(out) := `${write_text(&self.w, CLANG_FLOOR)}// abi end: ${self.w.fns.len()} functions, ${self.left_out_count} left out\n`;
+    for(&self.left_out, why => out.push_str(`// left out: ${why.replace(String.from("\n"), " ")}\n`.as_str()));
+    out
+  }),
+  /// The unit as text: the C file, the line `// abi want`, the `declare` lines.
+  text : (fn(self : &Self, ensures(!t.is_empty())) -> (t : String))(
+    `// abi unit ${self.target.triple}\n${self.c.text}// abi want\n${self.declarations()}`
+  )
+);
+export(AbiUnit);

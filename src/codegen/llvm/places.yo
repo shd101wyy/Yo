@@ -18,7 +18,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ TargetInfo, Arch, get_current_target } :: import("../../target.yo");
+{ TargetInfo, get_current_target } :: import("../../target.yo");
 { TypeValue, SharedList } :: import("../../types/definitions.yo");
 { is_unit_type, cell_handle_view } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized } :: import("../../types/utils.yo");
@@ -29,6 +29,7 @@
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Writer } :: import("./writer.yo");
+{ scalar_ir_type } :: import("./abi-parts.yo");
 // ---------------------------------------------------------------------------
 // The printer
 // ---------------------------------------------------------------------------
@@ -145,26 +146,6 @@ layout_at :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(l) => (l.a
 _shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
   shape_layout(shape, &p.target).map_err(why => unprinted(Why.Layout, why))
 );
-/// The IR type of a scalar of `size` bytes.
-_scalar_type :: (fn(p : &Printer, kind : ScalarKind, size : usize, ensures(ty != IrType.Void)) -> (ty : IrType))(
-  match(
-    kind,
-    .Bool => I1,
-    .Int(_) => IrType.Int(u32(size * usize(8))),
-    .Float(_) => if(size == usize(4), IrType.Float, IrType.Double),
-    .CLong => IrType.Int(u32(size * usize(8))),
-    // `double` where the ABI has no wider type, x87's on x86, IEEE quad on
-    // the others.
-    .CLongDouble => cond(
-      (size == usize(8)) => IrType.Double,
-      ((p.target.arch == Arch.X86_64) || (p.target.arch == Arch.X86)) => IrType.X86Fp80,
-      true => IrType.Fp128
-    ),
-    .Size => p.word,
-    .Pointer => IrType.Ptr,
-    .Tag(_) => IrType.Int(u32(size * usize(8)))
-  )
-);
 /// The second word of the fat pointer `members` describe, `.None` for a record
 /// of the program's. The two fat pointers are the only records whose members
 /// have these fixed names.
@@ -186,10 +167,10 @@ kept_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(k) => (k.ali
   l := try(layout_at(p, ty));
   hold := match(
     &_own_shape(ty),
-    .Scalar(kind) => Hold.Word(_scalar_type(p, kind.*, l.size)),
+    .Scalar(kind) => Hold.Word(scalar_ir_type(kind.*, &p.target)),
     .Record(names, members) => match(
       _fat_second(names, members),
-      .Some(kind) => Hold.Pair(second : _scalar_type(p, kind, usize(p.target.pointer_size_bits / u32(8))), at : l.offsets(usize(1))),
+      .Some(kind) => Hold.Pair(second : scalar_ir_type(kind, &p.target), at : l.offsets(usize(1))),
       .None => Hold.Block
     ),
     _ => Hold.Block
@@ -546,7 +527,7 @@ _tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true
     .Same(_) => .Ok(.None),
     .Scalar(kind) => match(
       kind.*,
-      .Tag(_) => .Ok(.Some((usize(0), _scalar_type(p, kind.*, l.size)))),
+      .Tag(_) => .Ok(.Some((usize(0), scalar_ir_type(kind.*, &p.target)))),
       _ => .Err(unprinted(Why.Form, `the variant of the counted ${type_to_string_for_message(base)} is behind its handle`))
     ),
     .Record(names, members) => match(

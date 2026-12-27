@@ -1,0 +1,74 @@
+//! The signature a C compiler gives a function: every parameter and the result
+//! lowered by the C ABI of the target, so that IR and C call each other
+//! (plans/backlog/LLVM_BACKEND.md §3.4, decision LB-D3).
+//!
+//! `lower_signature` answers what the IR signature is and how each value
+//! crosses. A family of rules is a file: `abi-x86-64.yo` (System V),
+//! `abi-aarch64.yo` (AAPCS64). Windows, arm64 macOS and WebAssembly have none
+//! yet and are an `.Err`. The oracle is clang: `scripts/abi-oracle.sh` compares
+//! the signatures with its own.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TargetInfo, Arch, Os } :: import("../../target.yo");
+{ IrType, IrSig, Slot, Writer } :: import("./writer.yo");
+{ CValue, Part, Passing, is_erased_shape, plain } :: import("./abi-parts.yo");
+{ registers, x86_64_result, x86_64_param } :: import("./abi-x86-64.yo");
+{ aarch64_passing } :: import("./abi-aarch64.yo");
+/// A lowered signature. `params` has one entry per C parameter; the IR
+/// parameters are the hidden address of a `Memory` result, then what each
+/// entry says in turn.
+FnAbi :: struct(sig : IrSig, params : ArrayList(Passing), result : Passing);
+derive(FnAbi, Clone);
+/// The rules a target has.
+Family :: enum(SystemV, Aapcs64);
+derive(Family, Copy, Clone, Eq(Family));
+/// The family of `target`, `.None` when this backend has none for it.
+abi_family :: (fn(target : &TargetInfo) -> Option(Family))(
+  match(
+    (target.arch, target.os),
+    (.X86_64, .Linux | .FreeBSD | .Macos) => .Some(Family.SystemV),
+    (.Aarch64, .Linux | .FreeBSD) => .Some(Family.Aapcs64),
+    _ => .None
+  )
+);
+/// The slot a result has in the signature.
+_result_slot :: (fn(w : &mut Writer, result : &Passing, ensures(match(result, .Whole(_) => (slot.ty != IrType.Void), _ => true))) -> (slot : Slot))(
+  match(
+    result,
+    (.Nothing | .Memory(_)) => plain(IrType.Void),
+    .Whole(slot) => slot.*,
+    .Parts(parts, _) => cond(
+      (parts.len() == usize(1)) => parts(usize(0)).slot,
+      true => plain(w.struct_type(&parts.iter().map(p => p.slot.ty).collect(ArrayList(IrType))))
+    )
+  )
+);
+/// The signature of a C function of `params` and `result` on `target`.
+/// `variadic`: `params` are the ones the prototype names. An argument beyond
+/// them is passed as its promoted scalar. `.Err` names a type or a target the
+/// rules have no answer for.
+lower_signature :: (fn(w : &mut Writer, params : &ArrayList(CValue), result : &CValue, variadic : bool, target : &TargetInfo, ensures(match(&r, .Ok(abi) => (abi.params.len() == params.len()), .Err(why) => !why.is_empty()))) -> (r : Result(FnAbi, String)))({
+  family := match(abi_family(target), .Some(f) => f, .None => return(.Err(`the C ABI of ${target.triple} is not written yet`)));
+  returned := cond(
+    is_erased_shape(&result.shape) => Passing.Nothing,
+    true => match(family, .SystemV => try(x86_64_result(w, result, target)), .Aapcs64 => try(aarch64_passing(w, result, target, true)))
+  );
+  mut(slots) := ArrayList(Slot).new();
+  match(&returned, .Memory(slot) => slots.push(slot.*), _ => ());
+  mut(free) := registers(&returned);
+  mut(passed) := ArrayList(Passing).new();
+  for(params, value => {
+    one := match(family, .SystemV => try(x86_64_param(w, value, target, &mut free)), .Aapcs64 => try(aarch64_passing(w, value, target, false)));
+    match(
+      &one,
+      .Nothing => (),
+      (.Whole(slot) | .Memory(slot)) => slots.push(slot.*),
+      .Parts(parts, _) => for(parts, part => slots.push(part.slot))
+    );
+    passed.push(one);
+  });
+  slot := _result_slot(w, &returned);
+  sig := w.signature(&slots, slot, variadic);
+  .Ok(FnAbi(sig : sig, params : passed, result : returned))
+});
+export(FnAbi, Family, abi_family, lower_signature);
