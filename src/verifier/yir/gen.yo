@@ -115,24 +115,24 @@ derive(Facts, Clone);
 impl(
   Facts,
   new : (fn(ensures(fs.last.is_none())) -> (fs : Self))(Self(last : .None)),
-  len : (fn(self : &Self, ensures(n == usize(0) == self.last.is_none())) -> (n : usize))(match(&self.last, .Some(link) => link.len, .None => usize(0))),
+  len : (fn(self : &Self, ensures(n == usize(0) == self.last.is_none())) -> (n : usize))(match(&self.last, .Some(link) => link.*.*.len, .None => usize(0))),
   push : (fn(self : &mut Self, fact : Fact, ensures(self.len() == (old(self.len()) + usize(1)))) -> unit)({
     n := self.len();
     before := self.last.take();
     self.last = .Some(Rc.new(_Link(fact : fact, len : (n + usize(1)), before : before)));
   }),
   /// The list without its last fact.
-  _shorter : (fn(self : &Self, ensures(fs.len() <= self.len())) -> (fs : Self))(match(&self.last, .Some(link) => Self(last : link.before.clone()), .None => Self.new())),
+  _shorter : (fn(self : &Self, ensures(fs.len() <= self.len())) -> (fs : Self))(match(&self.last, .Some(link) => Self(last : link.*.*.before.clone()), .None => Self.new())),
   /// Whether the two are one list, and not two with the same facts.
   _is : (fn(self : &Self, other : &Self, ensures(!same || (self.len() == other.len()))) -> (same : bool))(
-    match(&self.last, .Some(a) => match(&other.last, .Some(b) => Rc.ptr_eq(a, b), .None => false), .None => other.last.is_none())
+    match(&self.last, .Some(a) => match(&other.last, .Some(b) => unsafe(__yo_ptr_eq(a, b)), .None => false), .None => other.last.is_none())
   ),
   /// The facts after the first `n`, the oldest first.
   after : (fn(self : &Self, n : usize, ensures(facts.len() == if(self.len() > n, self.len() - n, usize(0)))) -> (facts : ArrayList(Fact)))({
     mut(facts) := ArrayList(Fact).new();
     mut(rest) := self.clone();
     while(rest.len() > n, {
-      match(&rest.last, .Some(link) => facts.push(link.fact.clone()), .None => ());
+      match(&rest.last, .Some(link) => facts.push(link.*.*.fact.clone()), .None => ());
       rest = rest._shorter();
     });
     facts.reverse();
@@ -828,16 +828,21 @@ _Pointee :: struct(len : Option(VcTerm), val : Option(Val));
 _common_facts :: (fn(sts : &ArrayList(State), requires(sts.len() > usize(0)), ensures(shared.len() <= sts(usize(0)).facts.len())) -> (shared : Facts))({
   mut(rest) := ArrayList(Facts).with_capacity(sts.len());
   for(sts, st => rest.push(st.facts.clone()));
-  while(rest.iter().any(fs => !fs._is(&rest(usize(0)))), {
+  mut(one) := false;
+  while(!one, {
+    one = true;
     mut(longest) := usize(0);
     for(&rest, fs => {
+      one = (one && fs._is(rest.index(usize(0))));
       if(fs.len() > longest, {
         longest = fs.len();
       });
     });
-    for(rest.indices(), k => {
-      if(rest(k).len() == longest, {
-        rest(k) = rest(k)._shorter();
+    if(!one, {
+      for(rest.indices(), k => {
+        if(rest(k).len() == longest, {
+          rest(k) = rest(k)._shorter();
+        });
       });
     });
   });
