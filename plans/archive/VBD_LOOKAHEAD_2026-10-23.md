@@ -95,7 +95,7 @@ CI's stage 1 is the seed compiling the tree's std and src. B8–B11 run on the v
 | C4 | `issues/fixed/2026-10-22-a-move-in-a-returning-match-arm-leaks-into-the-continuation-when-the-scrutinee-is-a-call.md` | evaluator move tracking | `fix/b8bug-returning-arm` | SHOULD. Without it, 9 false positives in std need `.clone()`. | build; check; `tests/move_only.test.yo`; `tests/match_*.test.yo` |
 | C7 | `issues/fixed/2026-10-23-a-read-only-method-iterating-a-value-field-asserts-its-receiver-unborrowed.md` (spurious runtime panic) | `function_param_mutation_mask` (`src/evaluator/effects/mutation_summary.yo:3455`): a by-value clone result is fresh storage | none | SHOULD. Fix the evaluator. **Do not** close the issue by rewriting its test to `for(&self.items, …)`, which hides the bug (§9). | build; `tests/for_macro_borrow*.test.yo` (3); internal `effect_analysis.test.yo` |
 | B7a | §4.3 | `src/expr.yo`, `std/prelude.yo` | none | SHOULD (D7). Without it, std and src may not write `for(&xs, …)` until `SEED_VERSION` ≥ v0.2.70. | §4.3 |
-| C6 | `issues/2026-10-23-a-ref-payload-in-another-variant-makes-a-move-only-match-binding-a-borrow.md` | match binding mode per variant | none | **Any release** (downgraded). src and std contain no `derive(…FromJson)` use, so stage 1 never meets it; the 3 uses are in `tests/encoding/json.test.yo:456/459/510`. | build; repro; `tests/encoding/json.test.yo`; `tests/derive*` |
+| C6 | `issues/fixed/2026-10-23-a-ref-payload-in-another-variant-makes-a-move-only-match-binding-a-borrow.md` | match binding mode per variant | none | **Any release** (downgraded). src and std contain no `derive(…FromJson)` use, so stage 1 never meets it; the 3 uses are in `tests/encoding/json.test.yo:456/459/510`. | build; repro; `tests/encoding/json.test.yo`; `tests/derive*` |
 | C8 | `issues/fixed/2026-10-22-a-whole-value-destructuring-binds-move-only-fields-as-borrows.md` | match evaluator, the curly-form unwrap | none | Preferred. Workaround: a `match` struct pattern, once C3 lands. | build; repro; `tests/match_*.test.yo` |
 | C9 | `issues/fixed/2026-10-22-clone-of-an-anonymous-record-element-copies-the-element-first.md` | evaluator | none | Can slip. Workaround: a named struct in `std/fs/dir.yo`'s `read_dir`. | build; repro |
 | C10, C11 | `issues/2026-10-22-a-move-in-one-cond-arm-is-reported-at-the-other-arm.md`, `issues/2026-10-22-a-swallowed-test-body-error-inside-a-while-loop-breaks-the-next-derive.md` (S3) | tree only | none | any release | their tests |
@@ -522,7 +522,7 @@ The accessor calls are `.get(`, `.get_key_value(`, `.get_index(`, `.first()`, `.
   - Internal: `compile`, `suspension_analysis`, `check_watch`, `module_invalidation`, `types_value`.
   - cli-diff. The seven `inout-*` panic cases keep their panic until B8.
   - `yo verify` on `tests/spec/fixtures/{valid,negative}/for_produced*.yo`; docs in both languages.
-- **Closes:** `issues/collection-iterators-have-no-sound-post-v2b-shape.md`, together with B7a and B7c.
+- **Closes:** `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`, together with B7a and B7c.
 
 #### B7c: the `HashMapEntry` with-shape (D22)
 

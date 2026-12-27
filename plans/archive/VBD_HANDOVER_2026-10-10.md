@@ -95,8 +95,8 @@ Filed this cycle and still open:
 | Issue | Severity | Note |
 | --- | --- | --- |
 | `issues/fixed/an-io-async-body-disposes-a-captured-move-only-value-twice.md` | S1 | Async state machine double dispose; repro inside |
-| `issues/a-generic-function-bound-with-colon-equals-is-called-through-an-undeclared-symbol.md` | S2 | |
-| `issues/a-named-closure-bound-to-an-impl-fn-annotation-keeps-its-own-signature.md` | S2 | Found by the escape-route audit |
+| `issues/fixed/a-generic-function-bound-with-colon-equals-is-called-through-an-undeclared-symbol.md` | S2 | |
+| `issues/fixed/a-named-closure-bound-to-an-impl-fn-annotation-keeps-its-own-signature.md` | S2 | Found by the escape-route audit |
 | `issues/fixed/dyn-of-a-named-function-value-emits-invalid-c.md` | S2 | Found by the escape-route audit |
 | `issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md` | S2 | From FnOnce Gen A's review |
 | `issues/fixed/a-generic-derive-cannot-clone-a-field-whose-type-is-a-generic-container-of-its-parameter.md` | S2 | |
@@ -106,7 +106,7 @@ Filed this cycle and still open:
 | `issues/tests-declared-under-src-are-never-run-by-ci.md` | S3 | |
 | `issues/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md` | S3 | Filed during Gen B |
 
-Older VBD-relevant S1s still open: `issues/fixed/a-borrowing-future-can-carry-an-imm-borrow-across-an-rc-deref-with-no-mark.md` (V3 async), `issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md`, and `issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`. `issues/collection-iterators-have-no-sound-post-v2b-shape.md` is input to V2b (decision 39). For the full categorized list, run `python scripts/gen-issue-triage.py` locally; the generated `issues/TRIAGE.md` is untracked.
+Older VBD-relevant S1s still open: `issues/fixed/a-borrowing-future-can-carry-an-imm-borrow-across-an-rc-deref-with-no-mark.md` (V3 async), `issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md`, and `issues/fixed/a-write-through-a-string-copy-is-lost-when-the-string-was-empty.md`. `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md` is input to V2b (decision 39). For the full categorized list, run `python scripts/gen-issue-triage.py` locally; the generated `issues/TRIAGE.md` is untracked.
 
 ## 5. How to work in this repository (portable)
 

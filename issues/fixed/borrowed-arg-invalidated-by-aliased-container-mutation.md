@@ -162,7 +162,7 @@ site per round; the fourth full run passed 2671/0.
 ### yo-self arm status (2026-08-07, evening)
 
 - Twins landed: dup marker (utils.yo — SYNTHESIZED, no nested eval; see
-  issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md),
+  issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md),
   Step 4c in BOTH call paths (helper.yo + function.yo's inline FuncVal
   loop, gated `!checking_phase` + `!callee_is_extern` via the Func meta),
   shared predicate `arg_is_rc_projection_place` (utils.yo), and_or.yo

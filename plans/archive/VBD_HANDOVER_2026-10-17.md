@@ -185,7 +185,7 @@ None of these needs anything new. Remove `~/Workspace/Yo-wt/MERGE_FREEZE`, then 
    - **B4:** hand edits in src at the 1,338 listed sites, one PR per directory. It may use `RefCell`, since v0.2.65 carries #1415.
    - **B5:** the collection globals become `RefCell` globals. It needs #1414.
    - **B6:** decision 20's accessors. After B6, `VcSort` takes `Box` children (decision 21, as amended 2026-10-18).
-   - **B7:** decision 39, Generation B (iteration and entries). Its plan is in `issues/collection-iterators-have-no-sound-post-v2b-shape.md`. If a read-only walk that yields `&T` is added here, `HashSet` and `PriorityQueue` implement it.
+   - **B7:** decision 39, Generation B (iteration and entries). Its plan is in `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`. If a read-only walk that yields `&T` is added here, `HashSet` and `PriorityQueue` implement it.
    - **B8:** the flip for `ArrayList` and `String`. It needs B1–B7.
    - **B9–B11:** the other collections.
    - **B12:** `Dyn`, Generation A. **A release is needed before B13.**

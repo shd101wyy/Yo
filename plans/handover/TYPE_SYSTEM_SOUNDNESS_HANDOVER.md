@@ -76,7 +76,7 @@ to do next (§3.0 is the ordered list). Move it to `archive/` with a banner once
    Step 0's census: `src`/`std` mint only `N`, `U` and `T.BYTES`. Still to do for step 0: the
    fast-suite share and the re-kind-shadow confirmation.
 3. **The kept-swallow kinds** (§3.2 "What remains" 2): most are an operator on an
-   unconstrained binder typed as `unit` (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
+   unconstrained binder typed as `unit` (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
 4. Smaller, each about a day or less:
    - `issues/enum-type-arguments-made-check-about-4-percent-slower.md` (S3, #1112's cost; filed
      by #1121 — read its suspects first).
@@ -196,7 +196,7 @@ definitions in 31 of them:
 2. **The kept kinds themselves.** By the classification above, none is a real error in
    `std`/`src`: each waits on a type variable or an abstract comptime value. Several kinds are
    degrades rather than deferrals, which is
-   `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`: an operator on an
+   `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`: an operator on an
    unconstrained binder types as `unit`. That is the likely source of the `&&`/condition and
    degraded-`unit` rows (not measured). Typing such an operator as an unknown of an abstract
    result is the next lever on the census.
@@ -217,7 +217,7 @@ definitions in 31 of them:
     `imm_*` files die with SIGBUS. Not yet compared against develop.
 
   Make strict the default once the list is empty.
-- **`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`.** A failed sub-evaluation
+- **`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`.** A failed sub-evaluation
   in a generic trial is typed `unit`, so `mark_generic_independent` must not count `unit` as
   evidence. Two degrading cases are documented: `Array(u8, T.BYTES).fill(…)` and a method from
   a later impl of the same type. Removing the exclusion, and binding array lengths

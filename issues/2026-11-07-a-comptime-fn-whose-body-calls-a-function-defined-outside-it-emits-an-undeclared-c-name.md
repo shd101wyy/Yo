@@ -49,7 +49,7 @@ The bindings may sit at module level or inside `main`; both fail.
 The `comptime_fn` call yields no compile-time value, and the `::` binding it
 feeds is left without one. Codegen then emits the binding's name as a C
 identifier that nothing declares. That is the same last step as the nested-fn
-gap fixed on 2026-08-05 (`issues/yo-self-ctfe-nested-fn-analysis-gap.md`).
+gap fixed on 2026-08-05 (`issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`).
 There, the CTFE capability analysis never reached a nested named `fn`. Here
 the callee is defined outside the converted function, so the comptime
 execution of `outer` finds no compile-time version of `helper` to call. Two

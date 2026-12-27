@@ -1,6 +1,6 @@
 # Type system soundness: make `yo check` a gate, not a filter
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This is a backlog doc with an open tail; the "ACTIVE" in the lines below is old. Open: Phase 3 step 9 (ArrayLen is not built: `Array` still carries `length_var : String`, `src/types/definitions.yo`); Phase 6 step 4 and 4.2, in part (a live FTT stub aborts at run time, and is a build error only where the `error` attribute fires; no branch `tss/phase6-step4` exists); and trial fidelity (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The exit criteria of Phases 4 and 6 (the swallow census at zero, `codegen_fatal` falling) were not re-run: unverified. Phase 7's `DESIGN.md` and `inout(x)` wording is old; Phase 7 has nothing open.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** This is a backlog doc with an open tail; the "ACTIVE" in the lines below is old. Open: Phase 3 step 9 (ArrayLen is not built: `Array` still carries `length_var : String`, `src/types/definitions.yo`); Phase 6 step 4 and 4.2, in part (a live FTT stub aborts at run time, and is a build error only where the `error` attribute fires; no branch `tss/phase6-step4` exists); and trial fidelity (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). The exit criteria of Phases 4 and 6 (the swallow census at zero, `codegen_fatal` falling) were not re-run: unverified. Phase 7's `DESIGN.md` and `inout(x)` wording is old; Phase 7 has nothing open.
 >
 > **Trued 2026-12-16:** no longer paused for VBD, which closed in v0.2.82. Phase 6's kept `dg`/`dgc` deferrals moved to [`GENERIC_CONTRACT_MODEL`](../reference/GENERIC_CONTRACT_MODEL.md) (GCM-1 to GCM-3 landed in v0.2.85–v0.2.87; see Phase 6 below). The other open items of the 2026-11-07 note were not re-verified; no commit since then names this plan.
 
@@ -583,7 +583,7 @@ overlapped every numeric impl) became a defaulted trait member with per-type imp
    so a length is captured by any other binder that has the same name. Measured: a
    `N := "T.BYTES"` binding read inside `fill`'s own impl (whose `T` is the element type) broke
    `tests/array.test.yo`. As a result `Array(u8, T.BYTES).fill(…)` cannot type in a generic
-   trial and degrades to `unit` (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
+   trial and degrades to `unit` (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`).
    Make the length a sum: a concrete count, a const binder by identity (the binder's SomeT
    lineage, like a type variable), or a projection of a SomeT's associated constant (the SomeT
    by identity plus the constant's name). Byte identity is expected to hold, since the C type of
@@ -609,7 +609,7 @@ overlapped every numeric impl) became a defaulted trait member with per-type imp
      synthesis") binds `exp_lvar` in the expected env with `get_variables_from_env(ee, exp_lvar)` /
      `add_variable_to_env(ee, exp_lvar, …)`. It binds only when the given length is concrete, so an
      abstract receiver (`Array(u8, T.BYTES)`) leaves the impl's `U` unbound. That is the `unit`
-     degrade of `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`.
+     degrade of `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`.
    - `Substitution.len_var_names/len_var_values` (`types/substitution.yo`), filled by
      `subst_add_len_var` from the match's IntLit side channel (`values/impl.yo`,
      `g_last_match_binding_vals`). `_mask_func_own_binders` masks by name.
@@ -914,7 +914,7 @@ The largest and last phase, because Phases 1–5 shrink it.
    fresh-id clone, so it never stamps nodes codegen reads); a `comptime(x)` value parameter
    defers a generic body's judgment to its calls; `mark_generic_independent` also refuses a
    value-dependent array length and the `unit` stand-in
-   (`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`). 116 of the 123 site-#16
+   (`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). 116 of the 123 site-#16
    calls propagate the sub-expression's own error (`evaluate_expression_raw`, or the new
    `evaluate_expression_guarded` where ctx state is restored first). The seven left are the two
    deliberate probes, `match`'s scrutinee (already retried raw), and four debug/introspection

@@ -31,7 +31,7 @@ is still a counted handle. Under VALUES_BY_DEFAULT:
   the map**, not a loan: `counts.entry(w).or_insert(0)` would mutate a copy.
 
 The only second-class values are closures and futures; there is no
-"second-class record" mechanism. `issues/collection-iterators-have-no-sound-post-v2b-shape.md`
+"second-class record" mechanism. `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`
 has the same root (a stored borrow of a container in a returned value).
 
 ## Options

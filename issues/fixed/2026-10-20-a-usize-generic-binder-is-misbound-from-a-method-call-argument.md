@@ -141,4 +141,4 @@ After: the standalone canary passes (1/1), and both test files pass in full.
 A length binder nested in a generic type argument
 (`xs : ArrayList(Array(i32, N))`) is a separate gap that this fix does not
 cover; it fails the same way before and after
-(`issues/2026-10-22-a-usize-binder-nested-in-a-generic-type-argument-is-never-inferred.md`).
+(`issues/fixed/2026-10-22-a-usize-binder-nested-in-a-generic-type-argument-is-never-inferred.md`).

@@ -51,7 +51,7 @@ export(main);
 
 `error: unknown type name '__yo_t_…'` on the `Option(T)` union's `__yo_v_value` member. `HashMap(String, Self)` with `HashMap.get` fails the same way. This reproduces on develop a89b8356c and on v0.2.61.
 
-A related shape gives `Option(E)` two C types instead: a recursive value enum with an `Option(Self)` inside a payload, such as `J :: enum(JStr(s : String), JOpt(o : ArrayList(Option(Self))))` together with an `Option(J)` reached from outside. That one is filed separately as `issues/option-of-self-inside-a-payload-gives-option-of-a-recursive-enum-two-c-types.md`.
+A related shape gives `Option(E)` two C types instead: a recursive value enum with an `Option(Self)` inside a payload, such as `J :: enum(JStr(s : String), JOpt(o : ArrayList(Option(Self))))` together with an `Option(J)` reached from outside. That one is filed separately as `issues/fixed/option-of-self-inside-a-payload-gives-option-of-a-recursive-enum-two-c-types.md`.
 
 ## Root cause
 

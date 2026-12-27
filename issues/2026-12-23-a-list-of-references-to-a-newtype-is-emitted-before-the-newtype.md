@@ -24,4 +24,4 @@ error: unknown type name '__yo_t_10722670473874782983'
 
 ## Root cause
 
-Not traced past the output. The list's struct holds `*(&String)`, a pointer to a pointer to a newtype, and a newtype has no struct tag to declare ahead, so its `typedef` has to come first. #2667 ordered the array wrappers after such a typedef (`issues/fixed/2026-12-23-an-array-of-references-to-a-newtype-is-emitted-before-the-newtype.md`); the struct pass appears not to look through a raw pointer to a reference. `issues/2026-12-18-an-array-of-pointers-to-a-newtype-is-emitted-before-the-newtype.md` is the array form with a raw pointer.
+Not traced past the output. The list's struct holds `*(&String)`, a pointer to a pointer to a newtype, and a newtype has no struct tag to declare ahead, so its `typedef` has to come first. #2667 ordered the array wrappers after such a typedef (`issues/fixed/2026-12-23-an-array-of-references-to-a-newtype-is-emitted-before-the-newtype.md`); the struct pass appears not to look through a raw pointer to a reference. `issues/fixed/2026-12-18-an-array-of-pointers-to-a-newtype-is-emitted-before-the-newtype.md` is the array form with a raw pointer.

@@ -17,7 +17,7 @@ _put :: (fn(generic(p : Origin, q : Origin), a : &mut&(T, p), xs : &Array(&(T, q
 _mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
 ```
 
-`main` calls it with an `o` that outlives a block and an array holding a reference to a list of that block, then reads `o`. `yo check` exits 0. Compiled with `--sanitize address` and run: `AddressSanitizer: stack-use-after-scope`. The generic `_mk` builds the array, because the direct constructor over a reference type does not compile (`issues/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md`).
+`main` calls it with an `o` that outlives a block and an array holding a reference to a list of that block, then reads `o`. `yo check` exits 0. Compiled with `--sanitize address` and run: `AddressSanitizer: stack-use-after-scope`. The generic `_mk` builds the array, because the direct constructor over a reference type does not compile (`issues/fixed/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md`).
 
 The same function over `xs : &ArrayList(&(T, q))` is E0923 on the parked branch. A by-value `xs : Array(&(i32, q), usize(2))` is accepted as well.
 
