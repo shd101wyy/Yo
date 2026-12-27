@@ -254,7 +254,15 @@ _is_open_instance :: (fn(type : &TypeValue, visited : &mut HashSet(String), ensu
     &ty,
     Rc(.Pointer(p)) => recur(&p.*, visited),
     Rc(.Array({ element })) => recur(&element.*, visited),
-    Rc(.Struct(_, _, _, _, _, _, _, _, _, _)) => get_runtime_struct_fields(&ty).iter().any(f => (!is_function_type(&f.*.ty) && _is_open_instance(&f.*.ty, visited))),
+    Rc(.Struct(_, _, _, _, _, _, _, _, _, _)) => {
+      fields := get_runtime_struct_fields(&ty);
+      (mut(open) : bool) = false;
+      (mut(i) : usize) = usize(0);
+      while((i < fields.len()) && !open, i = (i + usize(1)), {
+        open = (!is_function_type(&fields(i).ty) && recur(&fields(i).ty, visited));
+      });
+      open
+    },
     Rc(.Tuple({ field_types })) => _any_open_instance(field_types, visited),
     Rc(.Union({ field_types })) => _any_open_instance(field_types, visited),
     Rc(.EnumT({ variant_fields })) => {
