@@ -1,0 +1,17 @@
+// expect: E0912
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+// A cycle through two functions, the forwarding one first.
+_odd :: (fn(text : &String, n : usize, io : Io) -> Impl(Future(usize)))({
+  local := `${text.*} and a longer tail than sixteen bytes`;
+  _even(&local, n, io)
+});
+_even :: (fn(text : &String, n : usize, io : Io) -> Impl(Future(usize)))(
+  io.async({ text, n }(e : Io) => cond((n == usize(0)) => text.len(), true => (text.len() + e.await(_odd(text, n - usize(1), e)))))
+);
+main :: (fn(io : Io) -> unit)({
+  s := String.from("a");
+  got := io.await(_odd(&s, usize(2), io));
+  println(`${got}`);
+});
+export(main);

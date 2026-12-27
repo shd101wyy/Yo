@@ -1,0 +1,19 @@
+// expect: E0911
+// The callee stores through a `&mut` that a tuple holds: `slot` holds the loan of `y` after the tuple has ended.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+L :: (fn() -> String)(String.from("a text that is long enough for the heap"));
+put :: (fn(generic(o : Origin), v : &(str, o), s : &mut Option(&(str, o))) -> unit)({
+  s.* = .Some(v);
+});
+main :: (fn() -> unit)({
+  mut(y) := L();
+  mut(slot) := Option(&str).None;
+  {
+    mut(it) := (i32(1), &mut slot);
+    put(y.as_str(), &mut it.1.*);
+  };
+  y = String.from("q");
+  match(slot, .Some(r) => println(`OUT: ${r}`), .None => ());
+});
+export(main);
