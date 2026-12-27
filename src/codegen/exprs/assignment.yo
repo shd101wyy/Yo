@@ -27,7 +27,7 @@
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
 { sm_temp_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, future_start_code } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, future_start_code, fresh_local_name } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { expr_info_is_compile_time_only_assignment, expr_info_index_method_value, scope_variables, lookup_immediate_old_value_drop, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 { trace_drop_at } :: import("../utils/drop-trace.yo");
@@ -102,7 +102,7 @@ _right_side_before_save :: (fn(expr : &AstExpr, rhs : &AstExpr, code : String, l
   if(match(context.base.get_expr_info(rhs), .Some(ri) => is_temp_variable_name(&ri.env().module_path().*, code.clone()), .None => true) || !_spliced_right_side_runs_a_call(rhs, context), {
     return(code);
   });
-  name := `__yo_rhs_${ast_expr_id(expr).to_string()}`;
+  name := fresh_local_name(String.from("__yo_rhs_"), &context.base.current_function_name);
   declared := get_variable_type_string(lhs_type, name.clone(), &mut context.base);
   context.base.emitter.emit_string_line(`${indent}${declared} = ${code}; // Run the right side before the old value is saved`);
   name
@@ -199,7 +199,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
   // before it dangling), and the save and the store both go through it.
   (mut(place_ptr) : Option(String)) = Option(String).None;
   if(_place_evaluation_runs_a_call(&lhs, context) && !is_unit_type(&lhs_type), {
-    place_ptr = Option(String).Some(`__yo_place_ptr_${ast_expr_id(expr).to_string()}`);
+    place_ptr = Option(String).Some(fresh_local_name(String.from("__yo_place_ptr_"), &context.base.current_function_name));
   });
   place_read_code := match(&place_ptr, .Some(p) => `(*${p})`, .None => lhs_code.clone());
   // The save is written AFTER the RHS, right before the store: the RHS may

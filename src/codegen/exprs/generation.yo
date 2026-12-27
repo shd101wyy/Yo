@@ -138,7 +138,7 @@
 { generate_match_expression } :: import("./match.yo");
 { capture_list_entry_codes, generate_other_function_call, place_addr_code, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
 { is_closure_construction, generate_closure_construction, generate_yo_capture_field } :: import("./closures.yo");
-{ thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type, scope_stack_contains } :: import("../utils/index.yo");
+{ thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
 { sm_temp_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { guard_site_is_proved, index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
@@ -657,9 +657,9 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // Statement-level spawns (no bound variable) still need UNIQUE temp names:
   // two unbound `io.spawn(...)` statements in one C scope redefine
   // `__spawn_future`. `variable_name` is absent for unbound spawns, so
-  // fall back to the deterministic ast expr id
+  // fall back to a fresh number in this function
   // (issues/retired/yo-self-async-emission-cluster.md item 1).
-  spawn_suffix := if(name_suffix.len() > usize(0), name_suffix.clone(), `expr_${ast_expr_id(expr).to_string()}`);
+  spawn_suffix := if(name_suffix.len() > usize(0), name_suffix.clone(), fresh_local_name(String.from("expr_"), &context.base.current_function_name));
   spawn_var := `__spawn_future_${spawn_suffix.clone()}`;
   context.base.emitter.emit_string_line(`${indent.clone()}// io.spawn — start cold Future, return JoinHandle`);
   // A scoped child's task block is a field of the calling frame (AFA-6).
@@ -754,7 +754,7 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
         already_var := match(&cei.variable_name(), .Some(vn) => (callee_code == get_variable_name_for_codegen_at(ast_expr_id(&callee), &vn.*, Option(Environment).Some(cei.env()))), .None => false);
         if(!already_var, {
           callee_type := get_type_string(&cei.ty(), &mut context.base);
-          temp_name := `__yo_idx_tmp_${ast_expr_id(&callee).to_string()}`;
+          temp_name := fresh_local_name(String.from("__yo_idx_tmp_"), &context.base.current_function_name);
           context.base.emitter.emit_string_line(`${indent.clone()}${callee_type} ${temp_name.clone()} = ${callee_code.clone()};`);
           callee_code = temp_name;
         });

@@ -18,7 +18,7 @@
 { sm_local_field_name, sm_temp_slot_of, sm_move_flag_of, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
-{ declare_c_var_name, handle_word_label, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type } :: import("../utils/index.yo");
+{ declare_c_var_name, handle_word_label, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, thin_deref_code, thin_place_pointer_code, box_payload_place_code, future_start_code_of_c_type, node_number } :: import("../utils/index.yo");
 { t_unit, t_ptr } :: import("../../types/creators.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_fn_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
@@ -1000,9 +1000,9 @@ _operand_hold_read_code :: (fn(arg : &AstExpr, code : &String, slot : &String, c
   if(_operand_hold_value_code(arg, code, context) != code.*, `(*${slot.*})`, slot.clone())
 );
 /// The state-machine field holding operand `expr_id` across a later await.
-operand_hold_field :: (fn(expr_id : usize) -> String)(`__yo_seq_${expr_id.to_string()}`);
+operand_hold_field :: (fn(expr_id : usize) -> String)(`__yo_seq_n${node_number(expr_id)}`);
 /// The state-machine field holding its address (`_address_before_later_operands`).
-operand_address_field :: (fn(expr_id : usize, ensures(r != operand_hold_field(expr_id))) -> (r : String))(`__yo_at_${expr_id.to_string()}`);
+operand_address_field :: (fn(expr_id : usize, ensures(r != operand_hold_field(expr_id))) -> (r : String))(`__yo_at_${node_number(expr_id)}`);
 /// Whether `code`, the rendering of operand `arg`, is a value no later
 /// operand can change: a literal, a compile-time value or compile-time-only
 /// binding, or a temp the operand's own generation declared.
@@ -2247,7 +2247,7 @@ _cell_alloc_scope :: (fn(alloc_arg : &AstExpr, call : &AstExpr, indent : &String
   match(
     alloc_ty,
     .Some(a_ty) => {
-      tmp := `__yo_cell_alloc_${ast_expr_id(call).to_string()}`;
+      tmp := fresh_local_name(String.from("__yo_cell_alloc_"), &context.base.current_function_name);
       emit_text3 := `${indent}${get_type_string(&opt_ty, &mut context.base)} ${tmp} = ${code};`;
       context.base.emitter.emit_string_line(&emit_text3);
       some_tag := get_enum_variant_c_name(&opt_ty, String.from("Some"), &context.base);
@@ -3317,7 +3317,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           if(is_cell, {
             if(ctor_list.len() > usize(0), {
               payload_ty := match(ctor_fields.get(usize(0)).cloned(), .Some(f) => Rc.clone(f.ty), .None => Rc.new(TypeValueNode.Unit));
-              payload_tmp := `__yo_cell_payload_${ast_expr_id(expr).to_string()}`;
+              payload_tmp := fresh_local_name(String.from("__yo_cell_payload_"), &context.base.current_function_name);
               emit_text5 := `${indent}${get_type_string(&payload_ty, &mut context.base)} ${payload_tmp} = ${ctor_list};`;
               context.base.emitter.emit_string_line(&emit_text5);
               ctor_list = payload_tmp;
