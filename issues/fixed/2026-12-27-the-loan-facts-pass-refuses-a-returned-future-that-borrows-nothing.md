@@ -23,7 +23,14 @@ that makes a future:
 
 These are the five `pass-bug` rows of `tests/origins/facts/DISAGREEMENTS.tsv` that name this file.
 
-**Cause:** not traced. It looks as if the hidden type of `Impl(Future(T))` is taken, from the signature alone, to hold what every
-reference parameter holds; what the returned future really holds is known once its function's body is evaluated.
+**Cause:** a call read what an `Impl(...)` result holds from the callee's signature alone, and gave its one position the
+origins of every reference parameter (LOAN_FACTS_PASS §4.6). `YO_BORROW_FACTS_SHOW` on the reproducer has the flow from the
+argument's origin to the result at the call of `_count`. The three functions of std and the compiler are the same case.
 
-**Owner:** the B4 work on returned futures (`v0295/b4-errors`).
+**Fix** (2026-12-27): the callee's body says what its result holds. `result_origins` (`src/evaluator/loans/result.yo`)
+follows the body's facts back from the result's position, the builder notes the answer when the body is judged
+(`src/evaluator/yir-build/results.yo`), and a call that names the function carries it (`FnRef.result_holds`). With no
+body to read (a function value, a member through a bound, a cycle, a body with no verdict) the old reading stands.
+
+**Tests:** `tests/origins/unsound/future-holds-no-borrow-pos.yo` and `result-holds-*` in `tests/origins/facts/review/`, each
+accepted one beside a wrong one that is still refused.

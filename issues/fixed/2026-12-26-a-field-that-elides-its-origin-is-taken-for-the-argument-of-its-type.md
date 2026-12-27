@@ -31,8 +31,20 @@ shape of the type around it. `r` has no mark and no name, so its shape decides, 
 for both fields, bound to `n`, and `&m` may not be there. An elided origin without a mark can also have come with the type
 that replaced a type variable, so "no mark" does not say that the definition elides it.
 
-## Fix direction
+## Fix
 
-Rule O2-d (a type definition names every origin it holds) refuses `H` where it is written; it lands with B4
-(`tests/origins/facts/README.md`, the entry conditions of O2-d). Until then the row of `instance-field-own-elided` in
-`DISAGREEMENTS.tsv` names this entry.
+Fixed on 2026-12-27, without rule O2-d. A constructor marks every field that names one of its parameters with the origins of
+the argument (`#a.k`, `t_origin_of_argument`). So when the marks of a type's application cover every origin of an argument,
+an elided `&` with no mark whose shape is that argument's cannot have come with it: the definition wrote it, and it is the
+field's own position. `_mark_told` and `_is_own_elision` (`src/evaluator/loans/relate.yo`) say so where a type is walked to
+its positions and where two types are related.
+
+A function that makes such a type from a type variable (`_make(v : T, r : &X) -> H(T)`) is accepted now: the position `r` is
+its own there too, and a caller reads a position that a signature does not name as one that holds every reference
+parameter.
+
+Tests, in `tests/origins/facts/review/`: `own-elided-field-beside-its-argument-pos` (this program, accepted), and wrong ones
+that stay refused: `own-elided-field-beside-its-argument-kept` and `own-elided-field-lent-mutably` (E0911),
+`own-elided-field-in-a-generic-body` (its `main`, E0911), `own-elided-field-stored-by-a-function` (E0923) and
+`own-elided-field-read-under-its-arguments-origin` (E0923; the tree checker accepts that function, and AddressSanitizer
+reports a stack-use-after-scope).

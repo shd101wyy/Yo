@@ -1,0 +1,21 @@
+// expect: accept
+// `slot` is read before `y` is written.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+L :: (fn() -> String)(String.from("a text that is long enough for the heap"));
+{ Cell } :: import("std/sync/cell");
+main :: (fn() -> unit)({
+  mut(y) := L();
+  mut(slot) := Option(&str).None;
+  cell := Cell(Option(&str)).new(.None);
+  {
+    k := &cell;
+    s := &mut slot;
+    cell.set(.Some(y.as_str()));
+    s.* = k.get();
+  };
+  match(slot, .Some(r) => println(`OUT: ${r}`), .None => ());
+  y = String.from("q");
+  println(y.as_str());
+});
+export(main);
