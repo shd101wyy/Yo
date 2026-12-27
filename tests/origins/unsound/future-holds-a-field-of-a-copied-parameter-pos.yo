@@ -1,0 +1,34 @@
+// expect: accept
+// The future copies the parameter it borrows whole, and a field behind a reference or a box is not in the frame.
+{ println } :: import("std/fmt");
+S :: struct(a : i64, b : i64);
+H :: struct(r : &S);
+B :: struct(s : Box(S));
+_whole :: (fn(s : &S, io : Io) -> Impl(Future(i64)))(io.async({ s }(_e : Io) => s.b));
+_reference :: (fn(h : &H, io : Io) -> Impl(Future(i64)))({
+  r := &h.r.b;
+  io.async({ r }(_e : Io) => r.*)
+});
+_box :: (fn(h : &B, io : Io) -> Impl(Future(i64)))({
+  r := &h.s.*.b;
+  io.async({ r }(_e : Io) => r.*)
+});
+_box_value :: (fn(h : &B, io : Io) -> Impl(Future(i64)))({
+  r := &h.s.*.b;
+  (g : Impl(Fn(e : Io) -> i64)) = ({ r }(_e : Io) => r.*);
+  io.async(g)
+});
+main :: (fn(io : Io) -> unit)({
+  s := S(a : i64(7), b : i64(8));
+  h := H(r : &s);
+  b := B(s : Box.new(S(a : i64(1), b : i64(9))));
+  n1 := _whole(&s, io);
+  n2 := _reference(&h, io);
+  n3 := _box(&b, io);
+  n4 := _box_value(&b, io);
+  println(io.await(n1));
+  println(io.await(n2));
+  println(io.await(n3));
+  println(io.await(n4));
+});
+export(main);

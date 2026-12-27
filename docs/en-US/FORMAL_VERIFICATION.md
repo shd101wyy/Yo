@@ -340,9 +340,33 @@ needs about the loop's variables: `i <= n` is what turns `!(i < n)` into
 
 `decreases(n - i)` states that the loop ends: the measure is non-negative
 and drops on every turn. The `n <= i32(1000)` bound is part of the claim:
-without it `acc` can overflow. Neither the invariant nor the measure runs:
-each is type-checked and counted `unchecked`
+without it `acc` can overflow. The measure does not run: it is type-checked
+and counted `unchecked`
 ([What runs and what is counted](#what-runs-and-what-is-counted)).
+
+An invariant that can run is checked at the head of the loop, each time the
+loop gets there: on entry, before the condition is tested, and after every
+turn. A failure ends the process with the clause that is false:
+
+```text
+invariant failed: i <= n (at sum.yo:14:15)
+```
+
+| Where a turn goes | What is checked |
+| --- | --- |
+| to its end | the step runs, then the invariant is checked, then the condition is tested |
+| `continue` | the same: the step, then the check |
+| out, by `break`, `return` or a `try` that leaves | nothing: a loop that is left does not owe its invariant |
+
+A loop that takes no turn is checked once, on entry, and a loop that ends
+because its condition is false was checked just before that test. The check
+reads the loop's variables where they stand; it moves nothing and keeps no
+borrow. `old(e)` in an invariant is the value of `e` when the function (the
+closure, or the body of a generator or a coroutine) that holds the loop began.
+The same holds in an `io.async`, `gen` or `coro` body: the check runs when the
+loop gets to its head, whichever step or resume that is in. A
+`while(comptime(c), …)` is checked at the same places of the turns it is
+written out as.
 
 ### Lexicographic measures
 
@@ -514,7 +538,11 @@ invariant that states it). `invariant(...)` is the one clause a `for`
 takes, as often as it needs: it owes no measure, and `decreases(...)` in its head is a compile
 error. The clause is typed with the binder's names in scope, so it may name
 what `x =>` binds; a name in it that the binder and the enclosing scope both
-bind is E0949, and the fix is to rename one of them. The read walk
+bind is E0949, and the fix is to rename one of them. An invariant that can run
+is checked before each element is taken, the last time included, when there is
+none left. One that names what the binder binds is checked at the start of each
+turn, about that turn's element, and not at the end, where there is no element.
+The read walk
 `for(&xs, x => …)` reads the same way, the element read as `x.*`.
 
 ### Two lists: `distinct`
@@ -785,7 +813,7 @@ A clause that cannot run never becomes an assert: one that quantifies
 `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls a `logic`
 function, a refined parameter's predicate among them. Nor does anything that
 never runs: a `law`, a `lemma`, a recursive `logic` function's termination, a
-`decreases` measure, a loop's `invariant`, and an impl's contract against its
+`decreases` measure, and an impl's contract against its
 trait's. A call whose callee's `requires` cannot run owes that clause
 unchecked too. Each of these is type-checked, and the run counts it and
 names the first five by function (file and line) and clause:

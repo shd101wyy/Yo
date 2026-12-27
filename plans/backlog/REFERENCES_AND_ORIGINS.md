@@ -707,6 +707,11 @@ parameter):
   `Output : Option(&String)`), an elided origin in the member's result is read as the header's: the place
   lent lies in the receiver, so it holds what the receiver's type carries. Below a `&mut` this needs a header
   with at most one origin. Two elided origins inside `Self` itself compare equal; O7-d is the wall for them.
+  A bound on an associated type compares its origins as well: a trait's own
+  (`where(Self.Items <: Iterator(Item := Self.Item))`) at each impl, `_check_associated_type_bounds`
+  (`src/evaluator/values/impl.yo`), and a call's, `_check_bound_item_origins`
+  (`src/evaluator/calls/helper.yo`), which is point 4 for an associated type. Both use O3-3's variance: a
+  subset where the bound's trait only hands the type out, equal where a member takes it in.
 - **O7-d. A `Self` whose origin the header does not name** (added 2026-12-23, VERDICTS-135 §4). In a written impl of a
   trait, when the impl's `Self` type holds an origin the header does not name (a definition's hidden origin, reached
   directly, through a field's type or through an alias; or an elided `&` written in the header's `Self` type), a

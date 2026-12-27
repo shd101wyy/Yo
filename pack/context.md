@@ -505,10 +505,10 @@ export(main);
 
 ## Unsafe code and FFI
 
-Any file may hold a `*(T)`. A raw operation goes in `unsafe(...)`, with a
+Any file may hold `*(T)`. A raw operation goes in `unsafe(...)` with a
 `// SAFETY:` line, else E1001: `addr_of(x)`, `p.*`, a union read, a C call,
-a call whose parameter exposes `*(T)` (not a `_`
-field). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
+`C.f` as value, a call whose parameter exposes `*(T)` (no `_` field).
+`unsafe(p.* = i32(1))`; if empty, E1002 (`--doc FFI`).
 - `c_include` types match the header (E0638).
 - Raw pointers are untracked: a handle to others' storage holds
   `_owner : &Owner`.
@@ -517,7 +517,7 @@ field). `unsafe(p.* = i32(1))`; an empty wrap is E1002 (`--doc FFI`).
 ## Modules, projects, tests
 
 - `{ a, b } :: import("std/...")` picks names, `m :: import("./m.yo")` binds
-  the module, `{ ... } :: import("m")` takes everything; `import("m");`
+  the module, `{ ... } :: import("m")` takes all; `import("m");`
   binds nothing. The prelude is implicit.
 - File, directory, package names are kebab-case
   (`std/collections/array-list`); identifiers are `snake_case`/`PascalCase`.

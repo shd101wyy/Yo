@@ -37,9 +37,10 @@ json :: import("std/encoding/json");
 } :: import("./encode.yo");
 { VerifyFnInput, verify_function_body, probe_assumed_contract, fn_takes_mut_ref_param, VcObligation, VcBodyResult, register_recursion_cliques, GuardSite, VcTrivialProbes, probe_ensures_trivial, ensures_clause_names_an_output, ensures_clause_restates_body, unwalked_call_without_check, _calls_without_check_into, _names_any_atom } :: import("./vc.yo");
 { available_parallelism } :: import("std/thread");
-{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition } :: import("../evaluator/builtins/contracts.yo");
+{ take_verify_tasks, take_spec_only_fns, SpecOnlyFn, contracted_fn_site, is_observer_impl_fn, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn, step_clause_checked_at_sites, contract_is_step_clause, body_is_a_definition, ensures_is_runtime_checkable } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
 { yields_body_ends_in_gen } :: import("../evaluator/builtins/gen.yo");
+{ ExprInfoTable } :: import("../expr-info.yo");
 { AstExpr, ast_expr_to_string, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_text, ast_expr_token, ast_call_args_unmarked, BF_DECREASES, BF_INVARIANT, BF_YIELDS, BF_ACCEPTS, BF_COMPLETES, BF_CORO, BK_BEGIN, BK_MUT } :: import("../expr.yo");
 { Token } :: import("../token.yo");
 { coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
@@ -3938,6 +3939,21 @@ _clause_calls_in :: (
     }
   )
 );
+/// Per `invariant(...)` of the loops of `e`, in written order: whether it is
+/// checked at run time, by the rule its check asks (`evaluate_loop_check`).
+_invariants_that_run :: (fn(e : &AstExpr, table : &ExprInfoTable, out : &mut ArrayList(bool), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_INVARIANT, Option(usize).None), {
+        out.push(args.iter().all({ table }(p) => ensures_is_runtime_checkable(p, table)));
+      });
+      recur(f, table, out);
+      for(args, a => recur(a, table, out));
+    }
+  )
+);
 /// A report id (`fn@<file>.yo:<row>`, `law@<file>.yo:<row>:<column>`) with its
 /// position counted from 1, as every diagnostic counts it; the id itself
 /// counts from 0.
@@ -3966,8 +3982,9 @@ _fn_id_as_read :: (fn(fn_id : &String, ensures((fn_id.len() == usize(0)) || (r.l
 /// checked at its steps instead), each `yields` or `completes` clause of a
 /// coroutine that cannot run, each call whose callee's `requires` nothing
 /// checks (an `assumed()` body is trusted), each refined parameter's
-/// predicate (`refine(T, p)` erases), a written `decreases`, and each loop's
-/// `decreases` and `invariant` (no build asserts either).
+/// predicate (`refine(T, p)` erases), a written `decreases`, each loop's
+/// `decreases`, and each loop's `invariant` that cannot run
+/// (`_invariants_that_run`).
 unchecked_clause_ids :: (
   fn(
     tasks : &ArrayList(VerifyTask),
@@ -4037,10 +4054,12 @@ unchecked_clause_ids :: (
           while(lv < loop_variants, lv = (lv + usize(1)), {
             out.push(`${at} loop-decreases#${lv.to_string()}`);
           });
-          invariants := _clause_calls_in(&t.body, BF_INVARIANT);
-          (iv : usize) = usize(0);
-          while(iv < invariants, iv = (iv + usize(1)), {
-            out.push(`${at} invariant#${iv.to_string()}`);
+          mut(invariants) := ArrayList(bool).new();
+          _invariants_that_run(&t.body, &t.table, &mut invariants);
+          for(invariants.indices(), iv => {
+            if(!invariants(iv), {
+              out.push(`${at} invariant#${iv.to_string()}`);
+            });
           });
         }
       );
