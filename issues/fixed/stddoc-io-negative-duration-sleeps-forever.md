@@ -1,5 +1,7 @@
 # A negative `Duration` makes `sleep` / `sleep_blocking` wait ~585 million years
 
+**Status: FIXED** (2026-12-28). `Duration` stays signed (`STD_RUST_ALIGNMENT.divergences`); `sleep`, `sleep_blocking` and `std/async` `timeout` treat a negative span as zero before their unsigned cast, as `Condvar.wait_timeout_with` already did. Tests: `tests/time/sleep.test.yo`, `tests/async/combinators.test.yo`.
+
 **Severity:** S2 — a negative `Duration` casts to unsigned unchecked — `sleep` silently waits ~585 million years instead of returning
 
 **Found:** 2026-09-11, during the `std/` `///` documentation sweep (docs-only PR;
