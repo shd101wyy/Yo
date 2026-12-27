@@ -56,8 +56,9 @@ derive(Part, Copy, Clone);
 /// How a value crosses a call.
 ///
 /// - `Nothing`: it has no bytes.
-/// - `Whole`: a scalar, as one IR value of its own type. A `bool` is an `i1`
-///   here and a byte in memory.
+/// - `Whole`: a scalar, or an aggregate that crosses as the only scalar it has,
+///   as one IR value of the scalar's type. A `bool` is an `i1` here and a byte
+///   in memory.
 /// - `Parts`: its bytes, read as one IR value per part. Each part is a
 ///   parameter. A result has one part, returned as it is, or two, returned as
 ///   the struct of both. The parts span `room` bytes from the value's first,
@@ -147,6 +148,24 @@ members_of :: (fn(shape : &TypeShape, target : &TargetInfo, ensures(match(shape,
     (.Erased | .Scalar(_) | .Same(_) | .Tail(_)) => ()
   );
   .Ok(out)
+});
+/// Whether no scalar is in `shape`. MSVC gives such a type bytes all the same.
+has_no_scalar :: (fn(shape : &TypeShape, ensures(match(shape, .Scalar(_) => !none, _ => true))) -> (none : bool))({
+  whole_shape := settled(shape);
+  match(
+    &whole_shape,
+    .Erased => true,
+    .Elements(elem, count) => ((count.* == usize(0)) || recur(&type_shape(elem))),
+    (.Record(_, members) | .Overlay(_, members)) => {
+      for(members, m => {
+        if(!recur(m), {
+          return(false);
+        });
+      });
+      true
+    },
+    _ => false
+  )
 });
 /// Whether a scalar of `shape` has a byte in `from .. to`. Every member of a
 /// union counts: padding of one can be data of another.
@@ -240,6 +259,7 @@ export(
   whole,
   Member,
   members_of,
+  has_no_scalar,
   has_data,
   scalar_at
 );

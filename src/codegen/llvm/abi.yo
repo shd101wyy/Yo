@@ -4,8 +4,9 @@
 //!
 //! `lower_signature` answers what the IR signature is and how each value
 //! crosses. A family of rules is a file: `abi-x86-64.yo` (System V),
-//! `abi-aarch64.yo` (AAPCS64). Windows, arm64 macOS and WebAssembly have none
-//! yet and are an `.Err`. The oracle is clang: `scripts/abi-oracle.sh` compares
+//! `abi-aarch64.yo` (AAPCS64 and its variants on macOS and Windows),
+//! `abi-windows.yo` (x64), `abi-wasm.yo`. A 32-bit x86 or Arm target has none
+//! and is an `.Err`. The oracle is clang: `scripts/abi-oracle.sh` compares
 //! the signatures with its own.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -14,20 +15,24 @@
 { CValue, Part, Passing, is_erased_shape, plain } :: import("./abi-parts.yo");
 { registers, x86_64_result, x86_64_param } :: import("./abi-x86-64.yo");
 { aarch64_passing } :: import("./abi-aarch64.yo");
+{ windows_x64_passing } :: import("./abi-windows.yo");
+{ wasm32_passing } :: import("./abi-wasm.yo");
 /// A lowered signature. `params` has one entry per C parameter; the IR
 /// parameters are the hidden address of a `Memory` result, then what each
 /// entry says in turn.
 FnAbi :: struct(sig : IrSig, params : ArrayList(Passing), result : Passing);
 derive(FnAbi, Clone);
 /// The rules a target has.
-Family :: enum(SystemV, Aapcs64);
+Family :: enum(SystemV, Aapcs64, WindowsX64, Wasm32);
 derive(Family, Copy, Clone, Eq(Family));
 /// The family of `target`, `.None` when this backend has none for it.
 abi_family :: (fn(target : &TargetInfo) -> Option(Family))(
   match(
     (target.arch, target.os),
     (.X86_64, .Linux | .FreeBSD | .Macos) => .Some(Family.SystemV),
-    (.Aarch64, .Linux | .FreeBSD) => .Some(Family.Aapcs64),
+    (.X86_64, .Windows) => .Some(Family.WindowsX64),
+    (.Aarch64, .Linux | .FreeBSD | .Macos | .Windows) => .Some(Family.Aapcs64),
+    (.Wasm32, _) => .Some(Family.Wasm32),
     _ => .None
   )
 );
@@ -51,14 +56,26 @@ lower_signature :: (fn(w : &mut Writer, params : &ArrayList(CValue), result : &C
   family := match(abi_family(target), .Some(f) => f, .None => return(.Err(`the C ABI of ${target.triple} is not written yet`)));
   returned := cond(
     is_erased_shape(&result.shape) => Passing.Nothing,
-    true => match(family, .SystemV => try(x86_64_result(w, result, target)), .Aapcs64 => try(aarch64_passing(w, result, target, true)))
+    true => match(
+      family,
+      .SystemV => try(x86_64_result(w, result, target)),
+      .Aapcs64 => try(aarch64_passing(w, result, target, true, variadic)),
+      .WindowsX64 => try(windows_x64_passing(result, target, true)),
+      .Wasm32 => try(wasm32_passing(result, target, true))
+    )
   );
   mut(slots) := ArrayList(Slot).new();
   match(&returned, .Memory(slot) => slots.push(slot.*), _ => ());
   mut(free) := registers(&returned);
   mut(passed) := ArrayList(Passing).new();
   for(params, value => {
-    one := match(family, .SystemV => try(x86_64_param(w, value, target, &mut free)), .Aapcs64 => try(aarch64_passing(w, value, target, false)));
+    one := match(
+      family,
+      .SystemV => try(x86_64_param(w, value, target, &mut free)),
+      .Aapcs64 => try(aarch64_passing(w, value, target, false, variadic)),
+      .WindowsX64 => try(windows_x64_passing(value, target, false)),
+      .Wasm32 => try(wasm32_passing(value, target, false))
+    );
     match(
       &one,
       .Nothing => (),

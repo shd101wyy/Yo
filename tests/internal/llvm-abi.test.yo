@@ -7,7 +7,7 @@
 { assert, panic } :: import("std/assert");
 { TypeValue } :: import("../../src/types/definitions.yo");
 { t_bool, t_u8, t_i8, t_i16, t_i32, t_i64, t_f32, t_f64, t_ptr, t_c_char, t_c_longdouble } :: import("../../src/types/creators.yo");
-{ parse_target, TargetInfo } :: import("../../src/target.yo");
+{ Arch, parse_target, TargetInfo } :: import("../../src/target.yo");
 { MemberName, ScalarKind, TypeShape } :: import("../../src/layout/shape.yo");
 { FnAttr, Writer } :: import("../../src/codegen/llvm/writer.yo");
 { CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
@@ -16,6 +16,11 @@
 LINUX :: "x86_64-unknown-linux-gnu";
 MAC :: "x86_64-apple-darwin";
 ARM :: "aarch64-unknown-linux-gnu";
+ARM_MAC :: "aarch64-apple-darwin";
+ARM_WIN :: "aarch64-pc-windows-msvc";
+WIN :: "x86_64-pc-windows-msvc";
+MINGW :: "x86_64-pc-windows-gnu";
+WASI :: "wasm32-wasip1";
 _target :: (fn(triple : &str) -> TargetInfo)(
   match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
 );
@@ -25,12 +30,14 @@ _record :: (fn(generic(N : usize), members : Array(TypeShape, N)) -> TypeShape)(
 _union :: (fn(generic(N : usize), members : Array(TypeShape, N)) -> TypeShape)(TypeShape.Overlay(names : _names(N), members : ArrayList(TypeShape).from(members)));
 _array :: (fn(elem : TypeValue, count : usize) -> TypeShape)(TypeShape.Elements(elem : elem, count : count));
 _value :: (fn(shape : TypeShape) -> CValue)(CValue(shape : shape, signed : false));
+_empty :: (fn() -> TypeShape)(TypeShape.Record(names : _names(usize(0)), members : ArrayList(TypeShape).new()));
 _void :: (fn() -> CValue)(_value(TypeShape.Erased));
 /// The signature as clang writes it, the result first.
-_lowered :: (fn(triple : &str, params : &ArrayList(CValue), result : &CValue) -> String)({
+_lowered :: (fn(triple : &str, params : &ArrayList(CValue), result : &CValue) -> String)(_lowered_on(&_target(triple), params, result, false));
+_lowered_on :: (fn(target : &TargetInfo, params : &ArrayList(CValue), result : &CValue, variadic : bool) -> String)({
   mut(w) := Writer.new();
   match(
-    lower_signature(&mut w, params, result, false, &_target(triple)),
+    lower_signature(&mut w, params, result, variadic, target),
     .Ok(abi) => {
       _f := w.declare_fn("f", abi.sig, &ArrayList(FnAttr).new());
       text := write_text(&w, CLANG_FLOOR);
@@ -122,12 +129,57 @@ _small :: (fn(triple : &str) -> String)({
 test("llvm abi: who widens a small integer", {
   assert(_small(LINUX) == "signext i16 (i1 zeroext, i8 signext, i8 zeroext, i8 signext, i32)", _small(LINUX).as_str());
   assert(_small(ARM) == "i16 (i1, i8, i8, i8, i32)", _small(ARM).as_str());
+  assert(_small(ARM_WIN) == "i16 (i1, i8, i8, i8, i32)", _small(ARM_WIN).as_str());
+  assert(_small(ARM_MAC) == "signext i16 (i1 zeroext, i8 signext, i8 zeroext, i8 signext, i32)", _small(ARM_MAC).as_str());
+  assert(_small(WASI) == "signext i16 (i1 zeroext, i8 signext, i8 zeroext, i8 signext, i32)", _small(WASI).as_str());
+  assert(_small(WIN) == "i16 (i1 zeroext, i8, i8, i8, i32)", _small(WIN).as_str());
   tag := _value(TypeShape.Scalar(kind : ScalarKind.Tag(wide : false)));
   assert(_lowered(LINUX, &ArrayList(CValue).from([tag.clone(),]), &tag) == "i32 (i32)", "a C enum is an unsigned int");
 });
+test("llvm abi: Windows x64 passes 1, 2, 4 and 8 bytes and copies the rest", {
+  _check(WIN, &_record([_of(t_f32()),]), "void (i32)", "i32 ()");
+  _check(WIN, &_record([_of(t_f32()), _of(t_i32())]), "void (i64)", "i64 ()");
+  _check(WIN, &_record([_of(t_ptr(t_u8())),]), "void (i64)", "i64 ()");
+  _check(WIN, &_record([_array(t_u8(), usize(3)),]), "void (ptr)", "void (ptr sret([3 x i8]) align 1)");
+  _check(WIN, &_record([_of(t_i64()), _of(t_i32())]), "void (ptr)", "void (ptr sret([16 x i8]) align 8)");
+  // A struct without members has 4 bytes with MSVC and none with MinGW.
+  _check(WIN, &_empty(), "void (i32)", "i32 ()");
+  _check(MINGW, &_empty(), "void (ptr)", "void (ptr sret([0 x i8]) align 1)");
+  // MinGW's long double is x87's.
+  _check(WIN, &_of(t_c_longdouble()), "void (double)", "double ()");
+  _check(MINGW, &_of(t_c_longdouble()), "void (ptr)", "void (ptr sret([16 x i8]) align 16)");
+});
+test("llvm abi: arm64 on macOS and on Windows", {
+  floats := _record([_of(t_f32()), _of(t_f32()), _of(t_f32())]);
+  _check(ARM_MAC, &floats, "void ([3 x float])", "[3 x float] ()");
+  _check(ARM_WIN, &floats, "void ([3 x float])", "[3 x float] ()");
+  // `long double` is `double` on both.
+  _check(ARM_MAC, &_record([_of(t_c_longdouble()), _of(t_f64())]), "void ([2 x double])", "[2 x double] ()");
+  // A struct without members has bytes with MSVC, and is skipped all the same.
+  _check(ARM_WIN, &_empty(), "void ()", "void ()");
+  _check(ARM_WIN, &_union([_array(t_f32(), usize(2)), _record([_array(t_f32(), usize(0)),])]), "void ([2 x float])", "[2 x float] ()");
+  // On Windows a parameter of a variadic function is no run of floats.
+  value := _value(floats);
+  one := ArrayList(CValue).from([value.clone(),]);
+  assert(_lowered_on(&_target(ARM_MAC), &one, &value, true) == "[3 x float] ([3 x float], ...)", "macOS");
+  assert(_lowered_on(&_target(ARM_WIN), &one, &value, true) == "[3 x float] ([2 x i64], ...)", "Windows");
+});
+test("llvm abi: wasm32 passes the only scalar of a struct as itself", {
+  _check(WASI, &_record([_of(t_f32()),]), "void (float)", "float ()");
+  _check(WASI, &_record([_of(t_bool()),]), "void (i1)", "i1 ()");
+  _check(WASI, &_record([_record([_array(t_ptr(t_u8()), usize(1)),]), _empty()]), "void (ptr)", "ptr ()");
+  _check(WASI, &_union([_of(t_i64()),]), "void (i64)", "i64 ()");
+  // Two scalars, or padding after the one.
+  _check(WASI, &_record([_of(t_i32()), _of(t_i32())]), "void (ptr byval([8 x i8]) align 4)", "void (ptr sret([8 x i8]) align 4)");
+  _check(WASI, &_union([_of(t_i32()), _of(t_f32())]), "void (ptr byval([4 x i8]) align 4)", "void (ptr sret([4 x i8]) align 4)");
+  _check(WASI, &_record([_of(t_f32()), _array(t_i64(), usize(0))]), "void (ptr byval([8 x i8]) align 8)", "void (ptr sret([8 x i8]) align 8)");
+  _check(WASI, &_empty(), "void ()", "void ()");
+});
 test("llvm abi: a target without rules and a type C lays out are answers", {
   (none : ArrayList(CValue)) = ArrayList(CValue).new();
-  assert(_lowered("x86_64-pc-windows-msvc", &none, &_void()) == "the C ABI of x86_64-pc-windows-msvc is not written yet", "windows");
+  mut(old_arm) := _target(ARM);
+  old_arm.arch = Arch.Arm;
+  assert(_lowered_on(&old_arm, &none, &_void(), false).ends_with(" is not written yet"), "32-bit Arm");
   file := _value(TypeShape.Unknown(why : String.from("FILE is laid out by the C compiler")));
   assert(_lowered(LINUX, &ArrayList(CValue).from([file,]), &_void()) == "FILE is laid out by the C compiler", "an extern type");
 });
