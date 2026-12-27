@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a right program is refused by the C compiler; both are raw operations that std wraps, and `it.name.len()` compiles
 
+**Status:** fixed (v0.2.96)
+
 **Found**: 2026-12-25, x86_64 Linux, a compiler of develop `ca5ff5db39`, while writing `tests/llvm/values.yo`.
 
 ```yo
@@ -27,3 +29,11 @@ reference, but a `&str` is the fat pointer `__yo_str` itself, whose `.len` and
 `.ptr` the two builtins read (`src/codegen/exprs/inline-fns.yo`,
 `BF_YO_STR_LEN`, `BF_YO_STR_PTR`). Which step adds the `*` to a field and not to
 a variable is not looked into.
+
+## Fix (2026-12-27)
+
+A reference field reads as the place it refers to, `(*it.name)`, and an inline builtin's arguments were written as
+they read (`_generate_inline_call`, `src/codegen/exprs/generation.yo`). A call's argument folds that back to the fat
+pair for a `&str` parameter; the builtin path does the same now (`unsized_lend_pair_code`).
+
+Test: `tests/str.test.yo`, "the str builtins take a reference field".

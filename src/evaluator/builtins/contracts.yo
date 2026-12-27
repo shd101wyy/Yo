@@ -6140,7 +6140,11 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
   match(
     value,
     .Some(a) => {
-      if(s.returns_unit, {
+      // A `unit` value is bound at `unit` as well, so a body or a `return` of
+      // another type is refused, not discarded as a statement's value is
+      // (issues/fixed/2026-12-27-an-ensures-on-a-unit-function-accepts-a-body-of-another-type.md).
+      // A compile-time function has no typed binding (`binding_type` below).
+      if(s.returns_unit && s.is_comptime_fn, {
         stmts.push(a);
       }, {
         stmts.push(_build_result_binding(&value_name, &s.result_type, &a, tok.clone(), &s.bind_op));
@@ -6562,7 +6566,13 @@ wrap_function_body_with_contracts :: (
   // The body's value and every `return(...)` of the body are checked
   // (E-0b). A compile-time function's binding stays untyped: `(x : T) :: v`
   // is not a binding form.
-  binding_type := cond(is_comptime_fn => Option(AstExpr).None, true => result_type.clone());
+  binding_type := cond(
+    is_comptime_fn => Option(AstExpr).None,
+    // A literal's clauses give no result expression; a `unit` result names
+    // its own.
+    returns_unit => Option(AstExpr).Some(_synth_atom(String.from("unit"), TokenKind.Identifier, body_tok.clone())),
+    true => result_type.clone()
+  );
   return_checks := _ReturnEnsures(
     preds : hoisted_preds,
     written : written_preds,
@@ -6575,8 +6585,8 @@ wrap_function_body_with_contracts :: (
     clause_scope : clause_scope.clone()
   );
   checked_body := match(_check_returns_in(body, &return_checks, false), .Some(cb) => cb, .None => Rc.clone(body.*));
-  // The tail is an exit like a `return`: a unit body runs as a statement
-  // (`void result = ...` is invalid C), a value is bound and checked.
+  // The tail is an exit like a `return`: its value is bound at the declared
+  // result type, and the clauses are checked after it.
   tail_stmts := _checked_exit(Option(AstExpr).Some(checked_body), body_tok.clone(), &return_checks);
   (ti : usize) = usize(0);
   while(ti < tail_stmts.len(), {

@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a body has no lowered form: under `YO_YIR=all` the compile ends with a fault. Without the knob nothing changes, the C is right.
 
-**Status:** open. Since a constant's data is in the body (#2793); before it the same source had no fault. `tests/c-function-value.test.yo:302` has it.
+**Status:** fixed (v0.2.96)
 
 ## Reproducer
 
@@ -30,3 +30,11 @@ The compile-time value of a C function is an `UnknownVal` of the function's type
 ## Fix
 
 In `_datum`, an `UnknownVal` whose type is the type of an extern function is a `DataKind.Func` row of that function, as an operand that names a C function is already (`tests/yir/dump/calls/externs.yir`). Golden: the reproducer in `tests/yir/dump/roots/const-data.yo`.
+
+## Fix (2026-12-27)
+
+`_datum` (`src/evaluator/yir-build/static-data.yo`) makes a `DataKind.Func` row of a compile-time `UnknownVal` whose
+type names an extern function, through `extern_row` (`src/evaluator/yir-build/calls.yo`), which an operand that names
+a C function uses too.
+
+Test: `tests/yir/dump/roots/const-data.yo` and its golden (`tests/internal/yir-build-roots.test.yo`).
