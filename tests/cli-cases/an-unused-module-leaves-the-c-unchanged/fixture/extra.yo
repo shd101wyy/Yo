@@ -1,9 +1,21 @@
 //! A module `main.yo` imports and does not use. Reading it moves every counter
-//! that the compiler numbers expressions and hidden names with.
+//! that the compiler numbers expressions, hidden names, type variables and the
+//! instances of a generic type with.
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 count :: (fn(x : i32, ensures(r == (old(x) + i32(1)))) -> (r : i32))(x + i32(1));
 text :: (fn(x : Result(i32, String)) -> Result(String, String))({
   v := try(x);
   .Ok(`${v:>8} and ${count(v)}`)
 });
-export(count, text);
+/// New type variables, and instances of `Option` and `Result` of its own.
+Boxed :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : Option(T), also : Result(T, String)));
+first :: (fn(generic(T : Type), xs : &ArrayList(Boxed(T))) -> Option(&Boxed(T)))(xs.get(usize(0)));
+boxes :: (fn(a : u8, b : i64) -> usize)({
+  mut(xs) := ArrayList(Boxed(u8)).new();
+  xs.push(Boxed(u8)(value : .Some(a), also : .Ok(a)));
+  mut(ys) := ArrayList(Boxed(i64)).new();
+  ys.push(Boxed(i64)(value : .Some(b), also : .Ok(b)));
+  cond((first(&xs).is_some() && first(&ys).is_some()) => usize(2), true => usize(0))
+});
+export(count, text, boxes);
