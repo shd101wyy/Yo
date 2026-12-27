@@ -32,6 +32,7 @@
 { RefCell } :: import("std/sync/refcell");
 { platform, Platform, arch, Arch : ProcessArch } :: import("std/process");
 { Command } :: import("std/process/command");
+{ file_exists_sync } :: import("./manifest.yo");
 // ── Supported architectures ───────────────────────────────────────────
 Arch :: enum(X86_64, Aarch64, X86, Arm, Wasm32);
 derive(Arch, Copy, Clone);
@@ -218,11 +219,21 @@ _build_target_info :: (fn(a : Arch, o : Os, abi : Option(Abi)) -> TargetInfo)(
   )
 );
 // ── Linux musl detection ──────────────────────────────────────────────
-/// Detect whether the host Linux system uses musl libc.
-/// Currently returns Abi.Gnu — musl detection via /lib filesystem reads
-/// requires synchronous I/O which is not yet available in the compiler's
-/// compile-time evaluation.
-detect_linux_abi :: (fn() -> Abi)(Abi.Gnu);
+(mut(g_linux_abi) : Option(Abi)) = Option(Abi).None;
+/// The C library of this Linux machine: musl when its loader is installed and
+/// glibc is not. A distribution on glibc can carry musl's loader as a package,
+/// and one on musl can carry a loader named as glibc's (gcompat), so the test
+/// is for glibc's own `libc.so.6`. This `yo` may itself be a static musl
+/// executable, so how it was built says nothing. Asked of the file system once.
+detect_linux_abi :: (fn(ensures((r == Abi.Gnu) || (r == Abi.Musl))) -> (r : Abi))({
+  match(g_linux_abi, .Some(known) => return(known), .None => ());
+  machine := if(arch == ProcessArch.Aarch64, "aarch64", "x86_64");
+  has_musl := file_exists_sync(`/lib/ld-musl-${machine}.so.1`);
+  dirs := ArrayList(String).from([`/lib/${machine}-linux-gnu`, `/usr/lib/${machine}-linux-gnu`, `/lib64`, `/usr/lib64`, `/lib`, `/usr/lib`]);
+  abi := if(has_musl && !dirs.iter().any(dir => file_exists_sync(`${dir}/libc.so.6`)), Abi.Musl, Abi.Gnu);
+  g_linux_abi = Option(Abi).Some(abi);
+  abi
+});
 // ── Host detection ────────────────────────────────────────────────────
 /// Detect the host machine's platform and architecture from compile-time constants.
 detect_host :: (fn() -> HostInfo)({
@@ -248,9 +259,8 @@ detect_host :: (fn() -> HostInfo)({
 /// Return a TargetInfo representing the host machine (native compilation).
 host_target :: (fn() -> TargetInfo)({
   host := detect_host();
-  linux_abi := detect_linux_abi();
   abi := cond(
-    (host.platform == Os.Linux) => Option(Abi).Some(linux_abi),
+    (host.platform == Os.Linux) => Option(Abi).Some(detect_linux_abi()),
     (host.platform == Os.Windows) => Option(Abi).Some(Abi.Msvc),
     (host.platform == Os.Wasi) => Option(Abi).Some(Abi.P1),
     true => Option(Abi).None
@@ -451,6 +461,21 @@ clang_triple :: (fn(target : &TargetInfo) -> String)(
     true => target.triple.clone()
   )
 );
+/// The target as `zig cc` takes it: `<arch>-<os>[-<abi>]`, with no vendor word
+/// and Zig's own names (`macos`, `wasi`).
+zig_triple :: (fn(target : &TargetInfo, ensures(r.starts_with(arch_triple_str(target.arch)))) -> (r : String))({
+  arch_word := arch_triple_str(target.arch);
+  match(
+    target.os,
+    .Macos => `${arch_word}-macos`,
+    .Wasi => `${arch_word}-wasi`,
+    _ => match(
+      target.abi,
+      .Some(abi) => `${arch_word}-${os_triple_str(target.os)}-${abi_to_str(abi)}`,
+      .None => `${arch_word}-${os_triple_str(target.os)}`
+    )
+  )
+});
 // ── Convenience queries ───────────────────────────────────────────────
 is_target_windows :: (fn(target : &TargetInfo) -> bool)(
   target.os == Os.Windows
@@ -534,6 +559,7 @@ export(
   get_current_target,
   parse_target,
   clang_triple,
+  zig_triple,
   is_target_windows,
   is_target_linux,
   is_target_macos,

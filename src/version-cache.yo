@@ -441,7 +441,7 @@ _fetch :: (fn(url : &String, opts : FetchOptions, io : Io) -> Impl(Future(Result
 /// "404") so the caller can map statuses to messages. Like the curl
 /// `-o`/`-w` pair it replaces: the body is written to `dest_path` whatever
 /// the status, and only a transport failure is an `.Err`.
-_download_file :: (
+download_file :: (
   fn(
     url : &String,
     dest_path : &String,
@@ -548,7 +548,7 @@ download_version_to :: (
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
     println(`Downloading Yo v${owned_version} (${bundle_name}) from GitHub Releases...`);
-    code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+    code_str := try(e.await(download_file(&url, &tarball_path, e)));
     (code : i64) = match(code_str.parse(i64).ok(), .None => i64(0), .Some(c) => c);
     // Pre-triple fallback: the short `yo-v<v>-<os>-<arch>[-musl]` name.
     if(code == i64(404), {
@@ -563,7 +563,7 @@ download_version_to :: (
       bundle_name = short_name;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      short_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+      short_code_str := try(e.await(download_file(&url, &tarball_path, e)));
       code = match(short_code_str.parse(i64).ok(), .None => i64(0), .Some(c1) => c1);
     });
     // Linux glibc-era fallback: releases that predate the musl legs only
@@ -576,7 +576,7 @@ download_version_to :: (
       bundle_name = legacy;
       url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
-      legacy_code_str := try(e.await(_download_file(&url, &tarball_path, e)));
+      legacy_code_str := try(e.await(download_file(&url, &tarball_path, e)));
       code = match(legacy_code_str.parse(i64).ok(), .None => i64(0), .Some(c2) => c2);
     });
     if(code == i64(404), {
@@ -877,6 +877,7 @@ write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(u
 });
 export(
   compare_semver,
+  download_file,
   cached_binary_path,
   host_bundle_name,
   host_bundle_triple_name,

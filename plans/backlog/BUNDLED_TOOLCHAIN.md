@@ -43,10 +43,10 @@ Licence statements are what the texts say, not legal advice.
   manager on Linux, asks for `xcode-select --install` on macOS, and for Visual Studio or Zig on Windows.
 - **Both wasm targets go through Emscripten.** `wasm32-wasip1` is `emcc -sSTANDALONE_WASM`. The emitted C does not
   compile against wasi-libc: `mkdtemp`, `mkstemp` and others are undeclared (M: `probe/log-wasm32-wasip1.txt`).
-- **`--cc zig` with `--target` is broken**: Yo hands Zig the Rust triple and Zig 0.16.0 refuses it (M;
-  `issues/2026-12-25-cc-zig-with-a-target-hands-zig-a-triple-it-cannot-parse.md`). On a Windows host with no
+- **`--cc zig` with `--target` is broken** (fixed by S1): Yo hands Zig the Rust triple and Zig 0.16.0 refuses it (M;
+  `issues/fixed/2026-12-25-cc-zig-with-a-target-hands-zig-a-triple-it-cannot-parse.md`). On a Windows host with no
   `--target`, `--cc zig` builds for Zig's default, `windows-gnu`, under the name of the `-msvc` triple.
-- **The host's libc is not detected**: `detect_linux_abi` returns `Gnu` on every Linux host (R: its own comment).
+- **The host's libc is not detected** (fixed by S1): `detect_linux_abi` returns `Gnu` on every Linux host (R: its own comment).
 - **Sizes of Yo's own download** (M): 18.3 MB (Linux x86_64 musl) and 11.4 MB (macOS arm64), as `.tar.gz`.
 
 ## 3. The shape
