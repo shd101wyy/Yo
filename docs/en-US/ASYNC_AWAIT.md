@@ -812,8 +812,9 @@ while the awaiting task is suspended.
 
 Inside an `io.async` lambda, `recur` names the **lambda**, not the function
 that returns it. The lambda's signature is `(io : Io) => …`, so `recur(n, io)`
-there is `E0603: Argument count mismatch: expected 1 arguments, got 2`. Call
-the outer `::` function by name instead:
+there is `E0603: Argument count mismatch: expected 1 arguments, got 2`, and
+`recur(io)` runs the lambda again only while its body never awaits: in a body
+that does it is E0936. Call the outer `::` function by name instead:
 
 ```yo
 { println } :: import("std/fmt");

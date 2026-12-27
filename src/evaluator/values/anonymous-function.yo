@@ -72,7 +72,7 @@
   register_func_gen_body,
   register_func_contracts_bundle
 } :: import("../types/function.yo");
-{ register_await_points } :: import("../async/await-analysis.yo");
+{ register_await_points, reject_recur_of_suspending_body } :: import("../async/await-analysis.yo");
 { is_io_async_body_site } :: import("../../expr-traversal.yo");
 {
   Environment,
@@ -2840,7 +2840,10 @@ evaluate_anonymous_function_implementation :: (
           // Side-table by func_id (codegen reads it there — the analysis lands on
           // an inaccessible body clone, but func_id is stable for the codegen-read
           // closure). See register_closure_await_analysis.
-          _ := register_await_points(&func_id, &anon_eb, &ctx.expr_info_table);
+          suspends := register_await_points(&func_id, &anon_eb, &ctx.expr_info_table);
+          if(suspends && is_io_async_body_site(&body_expr), {
+            try(reject_recur_of_suspending_body(&anon_eb));
+          });
         });
         // Closure codegen: refine the io.async closure's registered Func
         // type so its RESULT is the def-evaluated body type (concrete), not the

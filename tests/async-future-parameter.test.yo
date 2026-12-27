@@ -114,3 +114,26 @@ test("a future parameter takes each future type it is called with", {
     .None => assert(false, "spawned: aborted")
   );
 });
+
+// The output is part of a future's type: a future of a `bool` does not fill
+// `Impl(Future(i32))`, whether the callee reads its value or not
+// (issues/fixed/2026-12-25-a-future-of-another-output-type-is-accepted-at-an-impl-future-slot.md).
+_out_hold :: (fn(_x : Impl(Future(i32))) -> i32)(i32(1));
+_out_opt :: (fn(_x : Impl(Future(Option(i32)))) -> i32)(i32(2));
+_out_same :: (fn(generic(A : Type), a : A, _x : Impl(Future(A))) -> A)(a);
+_OutHolder :: struct(k : i32);
+impl(_OutHolder, hold : (fn(self : &Self, _x : Impl(Future(i32))) -> i32)(self.k));
+test("a future of another output is no argument of a future parameter", {
+  assert(_out_hold(io.async((_io : Io) => i32(3))) == i32(1), "an `i32`");
+  assert(_out_hold(io.async((_io : Io) => 3)) == i32(1), "a literal");
+  assert(_out_opt(io.async((_io : Io) => Option(i32).None)) == i32(2), "an `Option(i32)`");
+  assert(_out_same(i32(4), io.async((_io : Io) => i32(3))) == i32(4), "a type variable that is an `i32`");
+  comptime_expect_error(_out_hold(io.async((_io : Io) => true)), "Impl(Future(bool))");
+  comptime_expect_error({
+    f := io.async((_io : Io) => true);
+    _out_hold(f)
+  }, "Impl(Future(bool))");
+  comptime_expect_error(_out_opt(io.async((_io : Io) => Option(bool).None)), "Impl(Future(Option(bool)))");
+  comptime_expect_error(_out_same(i32(4), io.async((_io : Io) => true)), "Impl(Future(bool))");
+  comptime_expect_error(_OutHolder(k : i32(1)).hold(io.async((_io : Io) => true)), "bool");
+});

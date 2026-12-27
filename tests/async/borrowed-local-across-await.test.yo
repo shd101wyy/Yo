@@ -3,6 +3,7 @@
 //! `&mut` lends it, whole or in part
 //! (issues/fixed/2026-12-26-a-local-lent-by-mut-to-a-value-that-lives-across-an-await-stays-on-the-dead-stack.md).
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
 { yield_now } :: import("std/async/waker");
 Slot :: struct(at : &mut i32);
 Seen :: struct(at : &i32);
@@ -93,4 +94,26 @@ test("a local a future captures by `&mut` and that is awaited later", {
     })
   );
   assert(got == i32(8), "the local");
+});
+
+/// A binding that takes the reference a record holds, `r := h.r`, keeps the
+/// reference across the await: a field of the frame as a C local does.
+/// issues/fixed/2026-12-25-a-local-bound-to-a-captured-holders-reference-field-is-invalid-c-when-it-crosses-an-await.md
+Holds :: struct(s : &String, n : &i32, p : &Pair);
+test("a reference read out of a record and kept across an await", {
+  text := String.from("kept");
+  num := i32(3);
+  pair := Pair(x : i32(1), y : i32(2));
+  h := Holds(s : &text, n : &num, p : &pair);
+  got := io.await(
+    io.async({ h }(io : Io) => {
+      s := h.s;
+      n := h.n;
+      inner := Holds(s : h.s, n : h.n, p : h.p);
+      p := inner.p;
+      io.await(yield_now(io));
+      (i32(s.len()) * i32(100)) + (n.* * i32(10)) + p.y
+    })
+  );
+  assert(got == i32(432), "through a captured record and through one of the body");
 });

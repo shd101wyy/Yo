@@ -2,6 +2,8 @@
 
 **Severity:** S3 — one 48-byte object at process exit; nothing is read or freed wrongly. It makes one test fail now and then under LeakSanitizer.
 
+**Status:** fixed (v0.2.96).
+
 ## Reproducer
 
 The last round of "the common ordering — owner drops its waker handle first, worker wakes later — still resumes promptly" in `tests/cross-thread-wake.test.yo`, as a program:
@@ -49,3 +51,12 @@ With `sleep_blocking(Duration.from_millis(i64(50)))` as the last statement of `m
 ## Direction
 
 Either the exit of the main thread's loop waits for the live wakers that a foreign thread holds, as a spawned thread's loop does, which would also make a program wait for a worker that never drops its handle; or the test joins its workers. The test should keep its worker handles and join them in any case: it is about the wake, not about the exit.
+
+## Fix
+
+The test keeps its workers and joins them, as every other test of that file does. As a program with AddressSanitizer, the five rounds
+failed 35 of 300 runs before and 0 of 300 after.
+
+The runtime is unchanged. `main` does not wait for a detached thread, and what such a thread still holds when the process ends is not
+released; the park's future is one more such object. Waiting for live wakers at the end of `main` would keep a program alive for a worker
+that never drops its handle.
