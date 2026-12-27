@@ -2,7 +2,7 @@
 
 **Severity:** S3 — nothing reads YIR for a result yet. Each body is one that the C and LLVM printers, the loan pass and the prover cannot take from YIR, so the printer's switch (v0.2.98) needs the list to be empty.
 
-A survey (`YO_YIR=survey`) over the 476 files of `tests/` on 2026-12-27, with the futures of function values and the data of constants (#2793) in the compiler: 4 faults, 10 bodies with an expression that is not lowered. `src/` was not surveyed again, `std/` has none.
+A survey (`YO_YIR=survey`) over the 476 files of `tests/` on 2026-12-27, with the futures of function values and the data of constants (#2793) in the compiler: 4 faults, 10 bodies with an expression that is not lowered. `src/` and `std/` have none.
 
 | Where | What the survey says | Owner |
 | --- | --- | --- |
