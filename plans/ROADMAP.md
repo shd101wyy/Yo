@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-27.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-28.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -22,7 +22,7 @@ v0.2.100, and the C backend stays maintained.
 
 ## Now: v0.2.96 to v0.2.100, then v0.3.0
 
-Last published: v0.2.95 (@@DATE@@), release notes:
+Last published: v0.2.95 (2026-12-28), release notes:
 <https://github.com/shd101wyy/Yo/releases/tag/v0.2.95>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
