@@ -97,6 +97,11 @@ Five sets of 2026-12-26 are about what a value of another type holds, or gives o
 not hold, for a future, a closure and a generator; each has a twin where the result does hold the place. The tree
 checker refuses the two accepted generators, `result-holds-none-generator` and `result-holds-one-parameter-generator`.
 
+Twelve pairs of 2026-12-27 are the open S1s of the tree checker that had no row: `by-value-holder-returned-*`,
+`array-element-of-another-origin-*`, `box-of-another-origin-*`, `two-origins-of-a-holder-*`, `cell-filled-while-*`,
+`mut-in-a-tuple-lent-*`, `reference-read-out-of-a-holder-*`, `holder-over-static-lent-*`, `captured-cell-filled-after-*`,
+`value-of-one-type-parameter-*`, `element-lent-as-a-static-*` and `element-behind-a-mut-field-*`.
+
 `own-elided-field-*` are about a definition with a field that elides its origin and has the type that a type parameter
 stands for (`struct(v : T, r : &ArrayList(i32))` at `T := &ArrayList(i32)`). The two fields hold two things when the
 constructor marked the argument's origins (LOAN_FACTS_PASS §3, `_mark_told`). Rule O2-d will refuse such a definition.

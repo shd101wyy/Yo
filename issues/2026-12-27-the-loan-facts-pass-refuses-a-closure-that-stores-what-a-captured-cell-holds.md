@@ -21,8 +21,8 @@ match(slot, .Some(r) => println(r), .None => ());
 ```
 
 The program is right, and the tree checker accepts it. Under `YO_BORROW_FACTS=1 YO_YIR=all` the pass refuses the `match`:
-E0911, rule C1. The tree checker also accepts the wrong twin, where `y` ends before `slot` is read; the pass refuses that one
-too, on the same line.
+E0911, rule C1. The tree checker also accepts the wrong twin, where `y` ends before `slot` is read. The pass refuses that one
+on the same line and for the same reason: its facts do not say that `slot` holds `y`.
 
 ## Root cause
 
@@ -30,6 +30,10 @@ What a cell holds can change after the literal, so LOAN_FACTS_PASS §5.6 makes t
 position a single class. The closure holds a `&mut` loan of `slot`, so the cell's content has that loan too. The body stores
 the content in `slot`, which is a flow at the literal. So `slot` holds an exclusive loan of itself, and each later read of it
 is a conflict.
+
+The refusal is what keeps the pass right here. The flow from the cell into `slot` holds at the literal alone, so a loan that
+the cell takes later never reaches `slot`; the loan of itself is what stops every later read. A fix that removed that loan and
+nothing else would accept a use after free.
 
 ## Fix direction
 
