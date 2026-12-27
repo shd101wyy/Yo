@@ -299,6 +299,9 @@ There are three kinds of type:
   from the body. A closure that is too weak for its slot is E0913. Escaping is the parameter's mode: `f : &Impl(Fn(…))`
   does not escape, a by-value `f` may. `Impl(Fn(...))` is static; a generic that copies one writes
   `Impl(Fn(...), Clone)`.
+- **An implicit capture is the entry `{ name }`** (VERDICTS-44, R-CAP-1), in a closure, `io.async`, `gen`, `coro` and
+  `Thread.spawn` body alike: a value is copied or moved, and a `&T` reference copies the REFERENCE, never what it refers
+  to, so the closure or the future has the reference's origin. A `&mut T` moves only where a list names it.
 - **Closure soundness** (decision 38):
   - **A.** A closure is an origin-carrying value: its type carries its captures' origins (O7), and it stands wherever
     they can follow. At the no-origin positions the structural `Escapable` bound (O10) applies.
