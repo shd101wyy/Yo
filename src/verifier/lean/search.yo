@@ -78,6 +78,69 @@ Cert :: enum(
   Cut(form : Lin, id : u32, yes : Rc(Self), no : Rc(Self)),
   Sum(items : ArrayList(Item))
 );
+/// Marks the premises and the nodes that `c` names.
+cert_names :: (fn(c : &Rc(Cert), premises : &mut ArrayList(bool), nodes : &mut ArrayList(bool), ensures((premises.len() == old(premises.len())) && (nodes.len() == old(nodes.len())))) -> unit)(
+  match(
+    c,
+    Rc(.Goal) => (),
+    Rc(.Prem(at)) => {
+      premises(usize(at.*)) = true;
+    },
+    Rc(.Split(node, yes, no)) => {
+      nodes(usize(node.*)) = true;
+      cert_names(yes, premises, nodes);
+      cert_names(no, premises, nodes);
+    },
+    Rc(.Ne(node, _, _, greater, less)) => {
+      nodes(usize(node.*)) = true;
+      cert_names(greater, premises, nodes);
+      cert_names(less, premises, nodes);
+    },
+    Rc(.Cut(form, _, yes, no)) => {
+      for(&form.terms, t => {
+        nodes(usize(t.atom / u32(8))) = true;
+      });
+      cert_names(yes, premises, nodes);
+      cert_names(no, premises, nodes);
+    },
+    Rc(.Sum(items)) => for(
+      items,
+      x => if(x.kind != F_HYP, {
+        nodes(usize(x.i)) = true;
+      })
+    )
+  )
+);
+/// `c` with the premises and the nodes called what `premises` and `nodes` say. The
+/// numbers of the cases stay.
+renumber_cert :: (fn(c : &Rc(Cert), premises : &ArrayList(u32), nodes : &ArrayList(u32), ensures(match(c, Rc(.Goal) => match(&r, Rc(.Goal) => true, _ => false), _ => true))) -> (r : Rc(Cert)))(
+  match(
+    c,
+    Rc(.Goal) => Rc.clone(c),
+    Rc(.Prem(at)) => Rc.new(Cert.Prem(at : premises(usize(at.*)))),
+    Rc(.Split(node, yes, no)) => Rc.new(Cert.Split(node : nodes(usize(node.*)), yes : renumber_cert(yes, premises, nodes), no : renumber_cert(no, premises, nodes))),
+    Rc(.Ne(node, signed, id, greater, less)) => Rc.new(
+      Cert.Ne(node : nodes(usize(node.*)), signed : signed.*, id : id.*, greater : renumber_cert(greater, premises, nodes), less : renumber_cert(less, premises, nodes))
+    ),
+    Rc(.Cut(form, id, yes, no)) => {
+      mut(to) := form.clone();
+      for(to.terms.indices(), k => {
+        atom := to.terms(k).atom;
+        to.terms(k).atom = ((nodes(usize(atom / u32(8))) * u32(8)) + (atom % u32(8)));
+      });
+      Rc.new(Cert.Cut(form : to, id : id.*, yes : renumber_cert(yes, premises, nodes), no : renumber_cert(no, premises, nodes)))
+    },
+    Rc(.Sum(items)) => {
+      mut(to) := items.clone();
+      for(to.indices(), k => {
+        if(to(k).kind != F_HYP, {
+          to(k).i = nodes(usize(to(k).i));
+        });
+      });
+      Rc.new(Cert.Sum(items : to))
+    }
+  )
+);
 /// The step counts a search may reach. They are part of the compiler's version.
 Limits :: struct(
   /// Cases looked at.
@@ -1035,6 +1098,8 @@ impl(
 export(
   Item,
   Cert,
+  cert_names,
+  renumber_cert,
   Limits,
   default_limits,
   Search,

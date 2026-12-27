@@ -1134,18 +1134,18 @@ jobs:
   # them, and fails a test in which one of the proved places reports a failure. On develop's battery and not on a
   # PR's: it takes about three times what `test-suite` takes.
   proved-checks:
-    name: Proved checks hold in the test suite (N4, shard ${{ matrix.shard }}/8)
+    name: Proved checks hold in the test suite (N4, shard ${{ matrix.shard }}/12)
     needs: [changes, tree-hygiene, suite-candidate]
     if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       YO_MAIN_STACK_MB: "4096"
       YO_TEST_LEAK_VERDICT: "0"
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1165,12 +1165,16 @@ jobs:
           name: suite-candidate
           path: /tmp/yo-test-stage2
 
+      # A batch proves as it compiles, so 99 tests of tests/move-only.test.yo took more than the default 10 minutes. The
+      # tests of a batch are one body, and what the prover holds for a body grows faster than the body: tests 200 to 299 of
+      # tests/string/string.test.yo passed 20 GB, and the runner has 16. Hence batches of 25.
       - name: Prove the checks of each test program, then run it
         run: |
           chmod +x /tmp/yo-test-stage2/yo-candidate
           export YO_STD="$PWD/std"
           /tmp/yo-test-stage2/yo-candidate test ./tests --exclude tests/internal --exclude tests/cli-cases \
-            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/8
+            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/12 \
+            --compile-timeout-ms 3600000 --test-batch-size 25
 
   # The STAGE-2 candidate: the tree-built stage 1 (the `stage1` job) compiles
   # the tree again, so this binary's own C was emitted by the tree's codegen.

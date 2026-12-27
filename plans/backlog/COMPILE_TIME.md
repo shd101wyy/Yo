@@ -1,0 +1,527 @@
+# Compile time and disk: faster than Rust, smaller than Rust
+
+**Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
+the coordinator. B1 (#2794) and B2a (#2798) landed in v0.2.95. A1 was tried on Linux with a throwaway probe and is
+decided: build it (§5.3). Nothing else is built.**
+
+**The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
+as Blood, Silk and Zig if possible.*
+
+This plan orders the work that serves that goal. It does not repeat the plans that hold the details:
+[`EVALUATOR_PERFORMANCE`](EVALUATOR_PERFORMANCE.md) (items EP1 to EP18), [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md)
+(P0 to P5), [`CHUNKED_C_EMISSION`](../reference/CHUNKED_C_EMISSION.md), [`LLVM_BACKEND`](LLVM_BACKEND.md),
+[`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md).
+
+**M** marks a number measured for this plan on 2026-12-27, **R** one read from a log or a source, **E** an estimate. The
+machine is the Linux box (32 threads, WSL2) with 10 to 14 other jobs on it, unless "M4" is written. Its seconds move by
+half from one hour to the next, so compare within a table and not between tables. Instruction counts do not move.
+
+## 0. The answer
+
+1. **There are two problems, and they have different answers.** (A) A small program: Yo needs 14 s where rustc needs
+   1.1 s, and 0.3 s with a fast linker. (B) The compiler's own build: 824 s on the M4. A comes first, because every
+   user meets it on every command.
+2. **A is one cost: the prelude and std are evaluated again by every process.** The user's own file is 0.3 s of a 14 s
+   check. No tuning gives the factor of 10 and more that is needed. The evaluated state has to be stored once per
+   toolchain, and the form to build is a **process image** (§5).
+3. **B has one large mistake and then a long tail.** One quadratic sort was 30% of an emission. It is fixed (B1).
+   After it, evaluation is about three quarters of what is left, and no function in it is above 8%.
+4. **Yo already uses less disk than Rust per project** and per toolchain; what it lacks is cleaning up (§6).
+5. **A 4-second self-build is not reachable by tuning** (§4.3).
+
+## 1. Where Yo stands against the goal
+
+One small program, from source to a debug executable (M, the median of five runs, load 12 to 14; `yo check` of the
+second program was as slow as its whole compile, which is the noise of this machine):
+
+| Program | `yo check` | `yo compile -O0` | `rustc` metadata only | `rustc` debug | `rustc -O` | `zig` debug |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `println`, released v0.2.94 (static musl) | 9.9 s | 16.4 s | 0.07 s | 1.09 s | 1.13 s | 1.18 s |
+| `println`, this tree (glibc) | 13.1 s | 14.3 s | | | | |
+| with `ArrayList` and `HashMap`, v0.2.94 | 20.7 s | 23.8 s | 0.07 s | 0.89 s | 1.10 s | |
+| the same, this tree | 14.0 s | 13.9 s | | | | |
+
+**The 1.1 s are not rustc's.** On this machine every link goes through a wrapper script of Nix that costs 0.5 to 0.7 s,
+nearly all of it waiting. The same rustc with lld takes **0.3 s** (M, three runs), 0.07 s without the link. Yo's own link
+has the same wrapper. The number to beat is 0.3 s, and §8 uses it.
+
+A markdown renderer: markdown-yo (48,331 lines with its data tables, two artifacts, optimized) beside a program on
+`comrak` 1.4.0 (26 crates). They are not the same program; the pair shows the order of size.
+
+| Step | markdown-yo, `yo build install` (M) | `comrak`, `cargo build` / `--release` (M) |
+| --- | ---: | ---: |
+| Clean | 274 s | 38.6 s / 28.8 s |
+| Nothing changed | 17.2 s | not measured |
+| One line changed | 232 s | 4.1 s / 3.9 s |
+| Output on disk | 43 MB, of which 42 MB is C text | 240 MB / 81 MB |
+
+Two rows matter as much as the first table. **A build with nothing to do takes 17 s**, because `build.yo` itself is a
+program that imports std. **One changed line costs a whole build**, because nothing evaluated is kept between processes.
+
+The compiler itself:
+
+| Phase | This box, M | M4, R (2026-12-27) |
+| --- | ---: | ---: |
+| Prelude | 5 s | |
+| Evaluation of 495 modules | 1,508 s | |
+| Codegen, collect | 297 s | |
+| Codegen, emit | 881 s | |
+| All of the emission | 2,692 s | 712 s |
+| `clang -O2` | about 1,140 s, two at once | 112 s |
+| Peak memory | 7.2 GB | 7.9 GB |
+
+On the M4 a full rebuild was 210 s on 2026-08-23 (R). The source grew 2.7 times since then and the time 3.9 times.
+
+## 2. The profile
+
+Stack samples of one emission of `src/main.yo` (46,103) and of one `check src/main.yo` (151,053, whole stacks).
+
+### 2.1 Codegen (a third of the emission)
+
+| Share of codegen | What | Kind |
+| ---: | --- | --- |
+| 67% | `generate_type_declarations` (`src/codegen/types/generation.yo`): the order of about 7,500 type declarations | A scan of every type for every type, cloning each entry and hashing its id. **B1** |
+| 17% | `collect_type` and `collect_types_of_registered_functions` | Repeated walks: `type_key` 14%, origin walks 10% |
+| the rest | Function bodies, 100 to 140 s of the 2,692 | |
+
+So the "emit is 29%, fork it" of [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) P3 was mostly this sort (a judgment:
+the sort was not profiled then). **P3 has no reason left**: forked emitters would act on about 5%.
+
+### 2.2 Evaluation
+
+`check src/main.yo` is 3,968 G instructions (M; the ratchet had 3,847 G on 2026-12-20). By the first compiler function on
+the stack:
+
+| Share | Function | Kind |
+| ---: | --- | --- |
+| 7.9% + 2.9% | `_id_already_visited_type`, `_collect_some_types_into` | List scan: the visited list of a type walk is searched from the start at each step |
+| 6.8% | `merge_and_check_envs` | Repeated walk: every variable of every frame, after each `cond` and `match` |
+| 4.7% | `_frame_index_for` | Rebuilt name indexes, string keys |
+| 2.7% | `generic_impl_entry_count` | A contract: it clones every registry list to count it (§3) |
+| 2.4% + 1.1% | `_intern_key_into`, `_type_key_at` | String keys for types |
+| 2.3% | `_carries_origin_inner` | Repeated walk of a type |
+| 2.2% | `_canonical` (`module-loader.yo`) | A path hashed for each visibility question |
+| 2.1% + 1.9% | `expr_info_table_get`, `get_func_type` | Hash lookups |
+| 1.5% | `_classify_message` | Diagnostics built by trials that fail, then dropped |
+| 1.4% | `function_param_mutation_mask` | Repeated walk of a body |
+
+Against [`EVALUATOR_PERFORMANCE`](EVALUATOR_PERFORMANCE.md) §0, by category:
+
+| Row of §0 | Then | Now | |
+| --- | ---: | ---: | --- |
+| The CTFE memo lookup | 25.8% | 1.5% | gone (EP1) |
+| `_impl_type_captures_sig` | 8.1% | 1.8% | gone (EP2) |
+| Generic-impl matching | 8.0% | 12.5% | still there: EP3 (c) and (d) are not built |
+| Move-only and needs-drop questions | 4.9% | 7.8% | still there |
+| Frame name-index builds | 4.2% | 4.7% | still there (EP4) |
+| Module body summaries | 3.6% | 5.1% | still there |
+| Specialization, re-evaluated per instance | 23.3% | 24.0% | still there (EP11 (b)) |
+| `merge_and_check_envs` | 2.0% | 6.8% | new in the first rows |
+| Clauses that walk | not listed | 2.7% and more | new (§3) |
+
+A plain compile does not pay for YIR: none of the 46,103 samples has a frame of `src/yir`, `src/evaluator/yir-build`,
+`src/evaluator/loans` or the verifier (M). When the loan-facts pass becomes the borrow checker (v0.2.96), it will; the
+pass needs a row here from its first day.
+
+### 2.3 A small program
+
+| | Instructions, `check` | Samples under a function body |
+| --- | ---: | ---: |
+| Empty `main` | 12.6 G | 34% |
+| `println` | 28.4 G | not sampled |
+| `println`, `ArrayList`, `HashMap` | 37.4 G | 66% |
+
+Collect and emit are 0.07 to 0.2 s. The C step is 1.4 s inside `yo compile`. Taken apart by hand, `clang -O0` on the
+406 KB of C is 0.5 s, 0.34 of it reading the C and its 67 headers, and the link is 0.65 s through the wrapper and 0.15 s
+with lld (0.06 for lld itself).
+v0.2.95 stops building mimalloc at each compile (#2775), which the released v0.2.94 of §1 still does.
+
+## 3. Contracts the compiler checks at run time
+
+The compiler's source has 3,421 clauses (2,987 `ensures`, 434 `requires`), and every one runs in the built compiler.
+Replacing all of them by `true` and building both versions the same way gives:
+
+| Input | With the clauses | Without | They cost |
+| --- | ---: | ---: | ---: |
+| `println`, `ArrayList`, `HashMap` | 42.9 G | 40.1 G | 6.4% |
+| `src/lexer.yo` | 90.5 G | 85.9 G | 5.1% |
+| `src/main.yo` | 4,333.6 G | 4,166.8 G | 3.8% |
+
+std's own clauses stay in both versions, so this is the cost of `src/`'s clauses only.
+
+On the large input nearly all of it is one question, the first row below: answering it without a clone (B2a) takes 168 G
+away, as much as removing every clause. On small inputs a few per cent may be left for the others; that was not taken
+apart.
+
+**What this does not say.** The maintainer wants contracts proved and then erased in users' programs
+([`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)), and nothing here is a reason to slow that work. The table covers the
+clauses of the compiler's own source and nothing else. What std's clauses cost, and what a user's clauses cost in a
+user's program, is not measured yet; a clause inside a hot loop can cost far more than these do.
+
+The instruction counts of this section are of develop `7b71610839`, a day's work after the tree of §2.2.
+
+3,011 of them compare fields, tags and lengths. 410 call something that searches, hashes or walks. Those are the class to
+look at; the sites that matter for time, and what to do with each:
+
+| Clause of | Calls | Keep in a release build? |
+| --- | --- | --- |
+| `inherent_impl_providers`, `_find_associated_type_in_impls`, `_headers_of`, `_abstract_associated_type`, `_register_checked_generic_impl` | `generic_impl_entry_count`: clones every bucket. 2.7% of a check, nearly all from the first | Yes. The count reads the lists in place now and clones nothing: §7.1, B2a |
+| `generic_impls_snapshot`, `type_trait_methods_snapshot` | the same kind of count | Yes: called by the LSP's leak gate only |
+| `fn_params` | `get_func_type` and `fn_param_slots`: the lookup its cache exists to avoid, 0.5% | No: move it to a test |
+| `somes_all_opaque_values`, `type_has_unresolved_impl`, `bound_types_conflict`, `_type_is_closed`, `_names_type_variable`, `_names_type_variable_or_impl` | `get_all_some_types`: a second walk of the type, 0.3% | No: each repeats the walk its body has just made |
+| `nominal_may_carry_origin`, `_holds_unnamed_origin`, `_origin_held_by`, `_type_origin_excess`, `associated_type_*`, `_associated_type_spelled`, `_layout_carries_origin`, `_type_holds_storable_loan` | `type_carries_origin`: a walk per call | Decide after the loan-facts pass, which owns these functions, is the borrow checker |
+| `_note_origin_computed`, `settle_literal_component`, `argument_origin_type` and 14 more | `expr_info_table_get`: one hash lookup | Yes: under 0.05% together in the samples |
+| `_type_bound_to_name`, `_value_bound_to_name`, `clause_trait_of`, `place_is_behind_reference`, `_wall_origin_name_is_static` | `get_variables_from_env`: builds a list to ask whether it is empty | Yes, with a "has a variable" question that builds nothing |
+| `type_is_trivial_drop`, `_drop_does_nothing` | `type_contains_rc_cell_or_move_only`: a walk | No: move to a test |
+| `_same_type` (YIR) | `type_key` of both types | No: it renders both types to compare handles |
+| The kernel (`src/kernel/*`, 11 clauses) | `env.find` | Yes: the kernel is the part that must check itself |
+| The rest (`.contains` and `.starts_with` on short strings, `contains_key` of a side table) | constant or short | Yes |
+
+**A rule for new clauses**: a clause may read fields and ask one table; a clause that walks a type, a list or a registry
+belongs in a test. A script in `scripts/` that lists the second kind would keep it so.
+
+## 4. What the others do
+
+### 4.1 Silk (commit `3a453827c`, source read, nothing run)
+
+The claim of 4 seconds is right for what it measures. In CI run 52042060945 a compiler with no cache, `--backend=direct
+-O0`, prints its last diagnostics 3.25 s after the step starts on a 4-core Linux runner, and 7.3 s on macOS (R). It is an
+unoptimized build through Silk's own x86-64 backend and linker, on several threads. An optimized one is about 87 s with
+the stages around it (R). The compiler is 496,619 lines without comments and tests; Yo's `src/` is 333,717.
+
+| Silk's choice | Applies to Yo? |
+| --- | --- |
+| A type is a 32-bit index into an interned table; identifiers are interned | Yes: EP9 and EP10. Every walk of §2.2 becomes a lookup |
+| Memory is left to the exit; a build makes a few hundred thousand allocations | In part: a check in Yo makes 2.3 billion. Ids remove most of them |
+| Imports are a strict graph without cycles, and modules are compiled on several threads, each with its own arenas | No, as it is: Yo's `::` and `impl` are order-independent and demand-driven, and cycles are legal |
+| Bodies are skipped by matching braces and parsed later | In part: parsing is 1.2% in Yo; checking bodies on demand (EP12) is the useful half |
+| Compile-time functions run over a typed tree with a budget | No: in Yo types are values of the same evaluator, so evaluation cannot be put after checking |
+| A direct backend and a linker of its own | Not now (§4.4) |
+| `silk warm` compiles std ahead | Yes: §5 |
+
+### 4.2 Blood (commit `13b4b35d`, source and CI logs read, nothing run)
+
+The coordinator's reading of its CI is right: the seed builds the compiler in 61 to 66 s on 16 virtual cores; the
+stage-2 step is 111 to 121 s on Linux and 292 to 311 s on macOS; its `ci.yml` records 1,164.7 s with one worker and two
+LLVM threads against 431.4 s with six cores.
+
+One Linux job with 8 virtual cores (160919518228) prints its own profile: **106.6 s of wall time: check 30.3 s, emit
+17.4 s, LLVM 49.9 s over 278 modules, link 0.3 s**, 9.3 GB peak. The check used 177.6 CPU seconds and LLVM about 395. So
+its self-build is roughly 650 to 700 CPU seconds, near Yo's 824 on one M4 core (different machines: the same order, no
+more). **Blood is not fast because it does less. It uses the cores.**
+
+It splits the work three times: queries of the checker run on workers against tables that do not change within a round,
+and one thread admits their results in a fixed order; code is emitted into 128 or 256 shards chosen from the program
+alone; each worker holds LLVM in its own process space and takes shards by cost. Its values have one owner and no counts.
+
+**What stops Yo** is in [`PARALLEL_COMPILATION`](PARALLEL_COMPILATION.md) §2: hundreds of module-level mutable variables,
+non-atomic `Rc` on every tree, and one evaluation order that the output depends on. Without removing any of that, forked
+or separate processes can do: clang on chunks (B3), one child per entry file of `yo check <dir>` and of the tests (EP16,
+P4). They cannot split the evaluation of one program.
+
+### 4.3 Is a 4-second self-build reachable?
+
+No, not by the items of this plan. After B1 to B5 the estimate is 250 to 300 s on the M4 (E). Four
+seconds needs all of: types and names as ids; a check of a body that does not depend on the order of the others, so that
+cores can be used; no instance evaluated twice; and a backend that does not go through clang. The second is a change of
+the evaluator's model, and for a language whose types are compile-time values it is research. **Blood's figure, one to
+two minutes on 8 cores, is the reachable neighbour**, and it needs the threads of B6.
+
+### 4.4 A direct backend
+
+Not in this plan. For a small program the C step falls to a few tenths of a second by A3, and for the self-build an
+unoptimized clang run is 161 G instructions in all (R, LLVM_BACKEND §3.8), about 3 s on 8 cores (E). A direct backend
+would save part of that and cost a second code generator for each target, beside two that are already planned. Look at it again when evaluation is under 30 s.
+
+## 5. Order A: a small program, and an edit
+
+| | Item | Expected | When |
+| --- | --- | --- | --- |
+| **A1** | The evaluated prelude and std are stored once per toolchain, as a process image | `check` of a small program from 10 to 13 s to about 0.5 s (E); a build with nothing to do from 17 s to under 1 s (E) | Linux v0.2.97, macOS and Windows v0.2.98 |
+| **A2** | Bodies of std checked on demand (EP12) | At most 3 times without A1 (M: 66% of the samples are under a body); with A1, a smaller image and a cheaper first run | v0.2.98 to v0.2.100 |
+| **A3** | lld as the linker, from the bundled toolchain; a runtime template that a program does not use is not in its C. Then ask [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) BT-D8 again (no precompiled runtime): its condition, a C unit above half of an ordinary build, holds once A1 is in | The C step from 1.4 s to 0.65 s with lld alone (M, by parts), to about 0.3 s with less C (E), to about 0.1 s with a precompiled runtime (E) | lld with the bundle, v0.2.97 to v0.2.99; BT-D8 at v0.2.100 |
+| **A4** | Disk: a cap and automatic cleaning (§6) | | v0.2.97 |
+| **A5** | The same image for a project: `yo-out` keeps the session, and an edit re-evaluates the changed module and what depends on it, as `check --watch` does (`mm_revalidate_plan`) | An edit in markdown-yo from 232 s to a few seconds of evaluation (E, weak) | v0.3.x, after A1 is trusted |
+
+### 5.1 A1: which form
+
+Measured for it: at the end of a `check`, the pages of the compiler's heap that hold data, and what is in them.
+
+| Evaluated | Heap | gzip -6 | Words that point into the executable |
+| --- | ---: | ---: | ---: |
+| The prelude | 107 MB | 14 MB | 596 |
+| The collections program | 161 MB | 26 MB | 602 |
+| 95 public modules of std (72 s to evaluate) | 344 MB | 54 MB | 602 |
+
+| | Process image | Warm process | Serialized interface |
+| --- | --- | --- | --- |
+| What it is | The heap after std is evaluated, written to a file and mapped at the same address, plus the module variables | A resident process that has evaluated std and forks a child per request (EP13) | A file per module with its names, types, impls and the bodies that generics need |
+| Platforms | Linux, macOS, Windows: each can map a file privately at a chosen address | Not Windows, which has no `fork`; there a server must reset its state after each request | All, and a file could serve every host |
+| When std, the compiler or a flag changes | The key is the hash of all three; another key is another file, and no file means today's path. The content is never interpreted, so it cannot be half right | The process must notice and restart; a stale one gives wrong answers | The same key, and a format to version with every change of the evaluator |
+| Disk | 107 to 344 MB unpacked, 14 to 54 MB in the download | None; 150 to 400 MB of memory while it lives | 10 to 30 MB (E) |
+| Addresses that change from run to run | The heap is at a fixed address, so its own pointers hold. About 600 words point into the executable and are corrected at load | None | None |
+| The first run | None if it is shipped; else one evaluation, 5 to 72 s here | Full price, and again in each container and CI job | None if it is shipped |
+| Can a release ship it? | Yes, per host: the finished binary writes it in the release job | No | Yes |
+| Loading | Pages come in when touched; a few tens of milliseconds (E) | A fork | Rebuilding about 36 million words of graph (M: the non-zero words of the 95 modules), unless reading is lazy |
+| Work | Small and at the edges: an allocator, a table of variables, a loader | Small on Unix; a protocol, a lifetime and permissions | Thirty registries and four id counters given a stable form; it waits for EP9 and EP10 |
+
+**Position: the process image.** It is the only form that a release can ship, that gives the first run and a CI job the
+same speed as the tenth, and that no later change of the evaluator breaks. EVALUATOR_PERFORMANCE §7 rejected "a
+serialized prelude" and that reason still holds for the third column. It does not touch the first, where nothing is
+serialized. The warm process is not built. The interface is the right form for the modules of a user's project one day,
+because it is small and per module; it comes after types and names are ids.
+
+### 5.2 A1: what to build
+
+1. **std's modules get names that do not hold a directory.** The key of a module and the id of each function hold the
+   absolute path of std today, so an image made in the release job would carry the build machine's paths. Use
+   `std:/collections/hash-map.yo`, and turn it into a path only where a file is opened or a position is printed. This is
+   worth having alone: the same program gives the same C on every machine.
+2. **A census of the module variables** of `src/` and of the std modules the compiler uses (a text search finds about
+   860). Each is one of: part of the evaluated state (goes in the image), a fact of the process (arguments,
+   environment, working directory, options, handles, timers: never in the image), or a cache that may be dropped. The
+   list is a file, and a new variable without a line in it fails a check. **This is the part that can go wrong
+   silently, so it comes before the loader.**
+3. **The emitted C can name its module variables**: a builtin that the compiler alone uses gives a table of address and
+   size. A custom section would not do, because some are thread-local.
+4. **An image heap.** While an image is made, the root's `global_allocator` takes blocks from one region at a fixed
+   address with `std/heap/tlsf.yo`'s algorithm. In a normal run it is today's allocator with one comparison in `free`
+   and `realloc`: a block inside the image is never given back. Writes to counts in the image copy that page.
+5. **Write.** At a point where no evaluation is open: the used part of the region, the variables of class one, and the
+   list of words that point into the executable. The list is found by a scan and proved by making the image twice at two
+   load addresses: the two files may differ in exactly those words.
+6. **Load.** Map the file privately at the address (`mmap` with "fail if taken" on Linux and macOS, `MapViewOfFileEx`
+   with copy-on-write on Windows), correct the listed words, copy the variables. If the address is taken, the key
+   differs, or a sanitizer is in the binary, evaluate as today, and say so under `--verbose`.
+7. **Which modules**: the prelude, `std/build`, and what `fmt`, `string`, `collections`, `io`, `fs` and `process` reach.
+   A module outside the set is evaluated on top. The set grows when A2 makes a module cheap to hold.
+8. **Which key**: the build id of the executable, the hash of std's tree, the target, and every option that evaluation
+   can read. An image for another target is made on first use and lives in the cache, under §6's cap.
+
+**A module in the image that the program does not import must have no effect.** An impl is looked up through the
+importing module's closure, which should give this; it is the claim to test first.
+
+| Step | One PR each | Gate |
+| --- | --- | --- |
+| 0 | The C does not depend on modules the program does not use: three PRs, one per cause (§5.3) | The CLI case `an-unused-module-leaves-the-c-unchanged` |
+| 1 | std's module names (item 1) | The C of ten programs is the same from two different std directories |
+| 2 | The census and its check (item 2) | The check fails on a variable added without a line |
+| 3 | The loader on Linux behind `YO_IMAGE=<file>` (items 3 to 6) | `check` of the `println` program at most 1.0 s on this box; the C of every program of the comparison set, and of the language suite's test programs, byte-identical with and without the image; the conditions of §5.3 |
+| 4 | On by default on Linux, written by the release job, shipped packed | The language suite and the CLI cases both ways; the disk budget of §5.4 |
+| 5 | macOS, then Windows | The same on each platform |
+
+If step 3 finds that the C cannot be made identical with modules present that are not imported, the image holds the
+prelude alone. That gives about 4.5 of the 10 s and A2 has to carry the rest.
+
+### 5.3 The probe: go
+
+2026-12-27, Linux x86-64, glibc. The C that develop's compiler (f032039a79) emits for itself was patched by hand: an
+allocator that takes every block from one region at a fixed address while an image is made, a writer, a loader that maps
+the file privately. The code is thrown away. The image holds the prelude and the base set of item 7.
+
+**What it saves** (M, `instructions:u`, one binary with and without its image):
+
+| | `println`, check | collections, check | `println`, to C | collections, to C |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluated as today | 26.94 G | 35.49 G | 26.72 G | 35.64 G |
+| With the image | 0.113 G | 0.73 G | 0.276 G | 1.29 G |
+
+In time, the median of five at a load of about 45 on 32 threads: check 0.16 s and 0.98 s, to C 0.52 s and 1.54 s. A
+whole `yo compile -O0` of `println` was 3.9 s of wall time and 2.5 s of CPU, nearly all of it the C compiler's. No Rust
+or Zig program ran beside it, so this says nothing yet about the goal.
+
+**What it costs to load**: 49 words to correct and 0.3 to 0.7 ms in most runs. A process that checks `println` touches
+93 MB of the image.
+
+**What breaks, and what each needs.**
+
+1. **The C differs.** Names hold numbers that count what was read before: expression ids and the counters of hidden
+   names; the count of instances in an enum's type key, and the ids of type variables in the types of generic
+   definitions, which had no use in the C; and every generator the evaluator ever made got a frame. A program that
+   imports a module and does not use it shows the same differences with no image. Step 0 fixes them. `yo compile` on a
+   `*.test.yo` emits no test, so a comparison needs programs with a `main`.
+2. **The image was used where it did not fit.** The probe checked the build only. A wasm program was accepted that must
+   be rejected, because the image was made for Linux, and options that evaluation reads (`--report`, the `YO_*` knobs, another std)
+   had no effect. 14 of 384 CLI cases failed with it; some only because the probe's wrapper prints progress lines, and
+   the cases were not run without the image beside it. **Condition**: the target, the options, the debug knobs, std's content and the
+   build id are compared before anything of the image is used, and a mismatch evaluates as today. Each of those 14
+   becomes a test. `yo --verbose` says why; nothing else does.
+3. **One to three words point outside.** Two are addresses in the main thread's stack: finished continuations
+   (`__yo_continuation_t`) in the async runtime's per-thread pools, written over before they are read. The third is no
+   address: two token offsets, `0x774b` and `0x76ed`, that together look like one. So one scan cannot tell a pointer
+   from data, inside the executable's range either. **Condition**: the writer empties the pools, makes the image twice
+   at two load addresses, corrects exactly the words that moved with the executable, and refuses to write when a word
+   moved with anything else.
+4. **Threads and files**: nothing. The evaluator has one thread and holds no file open at the point of writing.
+
+### 5.4 The disk budget
+
+The image that serves `to C` as well as `check` is 448 MB, 409 MB of it live data, so closing gaps gains little. One that
+serves `check` alone is 233 MB. Packed with LZ4 they are 65 and 36 MB, with zstd -19 the larger is 31 MB.
+
+Can the packed file be the only copy? Measured with 64 KB blocks unpacked on first touch, and with the whole unpacked at
+the start by 8 threads (M, median of five, wall / CPU seconds, load 50 to 59, LZ4 level 9):
+
+| | Mapped as it is | On first touch | All at once, 8 threads |
+| --- | ---: | ---: | ---: |
+| `println`, check | 0.40 / 0.22 | 1.11 / 0.62 | 0.80 / 1.37 |
+| collections, check | 1.72 / 0.97 | 2.33 / 1.46 | 1.90 / 1.91 |
+| `println`, to C | 0.83 / 0.56 | 1.93 / 1.13 | 1.38 / 2.60 |
+| collections, to C | 2.62 / 1.76 | 3.34 / 2.28 | 2.73 / 3.29 |
+
+No: it adds 0.4 to 2.0 s of CPU to every command, and the check of a `println` takes 0.22. First touch has a second
+fault: a system call that is given a string in a block not yet unpacked fails instead of unpacking it (known from
+`mprotect`, not met in the probe).
+
+So the image is shipped packed, unpacked once on the first run, and mapped from then on. **The budget, for step 4**:
+
+| | Now (M) | Budget |
+| --- | ---: | ---: |
+| In the download, packed | 31 MB (zstd), 65 MB (LZ4) | 40 MB |
+| On disk, unpacked, one image for `check` and `to C` | 448 MB | **250 MB** |
+| A toolchain with everything (51 MB, `yo-cc` 106 MB, the packed and the unpacked image) | 636 MB | **under 450 MB**; Rust has 624 MB |
+
+448 MB does not ship. The 215 MB that `to C` adds are what evaluation records per expression of std's bodies. Two ways to
+the budget, to be tried in this order: do not record what no emission reads, which also makes the self-build smaller; keep
+that part packed in a file of its own, which `check` never opens, and unpack it for a command that emits.
+
+A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are
+the loan-facts pass's until v0.2.96 is cut.
+
+## 6. Disk
+
+| | Yo | Rust |
+| --- | ---: | ---: |
+| The toolchain | 51 MB without a C compiler, plus `yo-cc` at 106 MB unpacked (R) and an image: **under 450 MB** by the budget of §5.4, 636 MB with the image as probed (M) | 624 MB |
+| A `println` program | under 1 MB | 4.9 MB (`target`, debug and release) |
+| A markdown renderer | 43 MB | 240 MB debug, 81 MB release |
+| The compiler itself | 176 MB, of which 151 MB is `yo.c` | |
+| Caches kept across projects, this machine | 1.4 GB: 19 toolchains (about 900 MB), `solvers` 188 MB that nothing uses since v0.2.92, `verify-cache` 142 MB in 35,332 files, packages 126 MB | 1.7 GB in `~/.cargo` |
+
+Zig's global cache on the same machine is 4.0 GB. Blood caps its cache and removes the oldest entries by itself, with a
+lock and a pause between two cleanings (`compiler/drive/cache/prune.blood`).
+
+What to do (A4):
+
+1. **Clean up without being asked.** After a build, at most once a day: toolchains that no recorded project pins and
+   that are not among the two newest; `yo_tmp_*` directories older than a day (39 here); `solvers/`; then the least
+   recently used of `objects/`, `verify-cache/` and images until the cache is under a cap. **Default 1 GB**, `YO_CACHE_MAX`
+   to change it. Packages are not counted: `yo cache gc` already knows which ones a project needs.
+2. **Do not leave the C behind.** 42 of markdown-yo's 43 MB are C text next to the program it became. Write it to a
+   temporary file unless `--emit-c-to` or a build option asks for it. `scripts/make-portable-c.sh` and the gates that
+   read `yo-out/**/yo.c` ask for it.
+3. **One image per installed toolchain**, removed with it.
+
+## 7. Order B: the self-build
+
+The letters are this plan's own: the "B3" and "B4" of the roadmap are steps of the loan-facts pass.
+
+| | Item | Expected | When |
+| --- | --- | --- | --- |
+| **B1** | The order of the type declarations in linear time | 30% less time and 56% fewer instructions for an emission (M) | done, v0.2.95 (#2794) |
+| **B2** | Scans and clauses that walk: the count of the impl registry (B2a), a visited set in `_collect_some_types_into`, a remembered answer in `_canonical`, the clauses §3 says to move | 10 to 15% of evaluation (E: the rows of §2.2 it touches add up to 17%) | v0.2.96 |
+| **B3** | The compiler's development build compiles its C in chunks, unoptimized on request (P2) | 112 s to 30 to 50 s on the M4 (E; R: 72 to 34 s in August, with a third of the C) | v0.2.96 |
+| **B4** | `merge_and_check_envs`, `_frame_index_for` (EP4) and generic-impl matching (EP3 (c), (d)) | 10% of evaluation (E) | v0.2.97, after the loan-facts pass |
+| **B5** | Types and names as ids (EP9, EP10); an instance is not evaluated again (EP11 (b)); literal tables read without evaluating each element (the two of markdown-yo are 94 s, 6% of evaluation) | Evaluation to about half (E); EP11 (b) alone up to 24% | v0.2.98 to v0.3.x |
+| **B6** | Threads: one session object, trees that no longer change, then bodies on workers (P5) | 3 to 4 times on 8 cores (E, from Blood's check: 177.6 CPU seconds in 30.3) | v0.3.x |
+
+Dropped: forked emission (P3), §2.1.
+
+**What not to touch.** The old C emitter is replaced by a printer that reads YIR (v0.2.96 to v0.2.98) and deleted in
+v0.2.99 ([`LOWERED_IR`](LOWERED_IR.md) §14), so nothing here speeds up the emission of bodies. The file of B1 is
+outside that: type declarations are kept by both printers. The loan-facts pass edits origins, borrows and
+`src/evaluator/calls` in v0.2.96; `_carries_origin_inner`, `merge_and_check_envs` and the early-exit walks of
+`begin.yo` wait for it.
+
+### 7.1 The first two pull requests
+
+**B1, landed (#2794, v0.2.95).** `generate_type_declarations` keeps the graph as indexes: the number of types
+each entry waits for, and the list of entries that wait for it. The emission reads an entry by its index. The C of
+`src/main.yo` and of 21 test programs is byte-identical. Both compilers side by side on this box, `src/main.yo`:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Instructions | 11,956 G | 5,220 G |
+| Codegen, emit | 784 s | 119 s |
+| The emission | 2,266 s | 1,580 s |
+
+**B2a, landed (#2798, v0.2.95).** `generic_impl_entry_count` adds the lengths of the lists in place. A
+separate counter would have to be kept right by every push and purge. `check
+src/main.yo`, both compilers built from the same tree by v0.2.94 and linked to glibc's `malloc` for the count (M):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Instructions | 4,435 G | 4,267 G (-3.8%) |
+| Allocation calls | 2,547 M | 2,282 M (-10.4%) |
+
+**B2.** Files: `src/evaluator/values/impl.yo`, `src/types/utils.yo`, `src/evaluator/module-loader.yo`,
+`src/evaluator/utils.yo` (`fn_params` only).
+
+1. `_collect_some_types_into` keeps its visited handles in a set once the list is longer than eight, and compares
+   handles before id strings.
+2. `_canonical` remembers the last path it was asked for, beside its table.
+3. The clauses that §3 answers "No" become assertions in the internal tests of their functions.
+
+Gate: `check src/main.yo`, `check ./std` and the C of `src/main.yo` unchanged; the instruction ratchet
+(`scripts/bootstrap/memory-ratchet.tsv`) lowered in the same PR. Expected, after B2a: 10 to 15% off the 4,334 G of today's develop (E).
+
+### 7.2 Decisions of older plans to reopen
+
+- **The allocator on macOS.** Yo links the system's, because mimalloc was slower there. It was then compiled in debug
+  mode. With a release build of it put under the same compiler on the M4, `check src/lexer.yo` runs 25% fewer
+  instructions and 12% less CPU time, and `check src/evaluator/utils.yo` 15% and 3% (M, four rounds and one). A small gain,
+  for a small change in `src/main.yo`.
+- **The C compiler of `nix develop`.** The same C runs 11% more instructions when this box's clang builds it than when
+  the Mac's does (M: 102.9 G and 92.8 G for `check src/lexer.yo`). The hardening flags that the Nix wrapper adds are
+  about half of it (97.0 G with them off); the rest is the other clang. So two binaries are compared only when one C
+  compiler built both. Yo's own code did not change here: the C that v0.2.94 emits for the compiler and the C that
+  today's compiler emits, built by one clang, run within 0.03% of each other.
+- **The Linux release is static musl.** It was 1.64 times slower than a glibc build of the same source on 2026-11-10 (R).
+  §1's pair cannot decide it: the two binaries are different sources, and the musl one is faster on one program and
+  slower on the other. It needs its own measurement, in one source and with instructions counted.
+
+## 8. Targets
+
+Same machine, same hour. Every column after the first is estimated.
+
+| | v0.2.94 | v0.2.96 | v0.2.98 | v0.2.100 | v0.3.x |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `println`, source to program, both with lld (rustc 0.3 s) | 45 times | 35 | 4 | 2 | **under 1** |
+| A build with nothing to do | 17 s | 14 s | 1 s | under 1 s | under 1 s |
+| One line changed in markdown-yo | 232 s | 190 s | 120 s | 80 s | 5 s (A5) |
+| Self-build, M4 | 824 s | 480 to 520 s | 400 s | 250 to 300 s | 80 to 120 s with B6 |
+| Toolchain on disk, Rust 624 MB | 51 MB | 51 MB | under 450 MB (§5.4) | under 450 MB | under 400 MB |
+
+**For the smallest program the goal is reached last.** A1 brings Yo from 14 s to about 1.2 s; what is left is mostly
+reading C, and rustc has 0.3 s because its std is compiled already. Going under it needs the question of BT-D8 answered
+the other way, or a body printed as LLVM IR with no C unit beside it. Say "faster than Rust" for this row only when the
+benchmark prints a ratio under 1.
+
+**For a program with dependencies the comparison is kinder**: `comrak` and its 26 crates take 39 s to build in debug.
+There a clean build is within reach through B2 to B5, and an edit only through A5. Zig's debug build of a `println` is
+0.9 to 1.2 s here with its cache warm, so the same row covers it. Blood and Silk are B6's question.
+
+## 9. The benchmark
+
+`scripts/bench/compile-time.sh`, and one job that runs it by hand, weekly, and at each release. It reports and gates
+nothing; the instruction ratchet gates.
+
+- **Programs**, fixed in `tests/bench/compile-time/`: an empty `main`; `println`; `println` with `ArrayList` and
+  `HashMap`; the Rust and Zig programs that print the same; markdown-yo at a pinned commit beside `comrak` at a pinned
+  version. The compiler itself only at a release.
+- **Steps**: check; clean debug build; clean release build; build with nothing changed; build after one function's body
+  changed.
+- **For each**: the median wall time of five, the CPU time, the instructions where the machine counts them, and the bytes
+  in the output directory. Once: the bytes of the installed toolchain and of the cache after the run.
+- **Output**: one JSON line per step, and a table of Yo ÷ rustc from the same run. The ratio is what is compared between
+  releases, because hosted runners differ.
+
+## 10. Not checked
+
+- §5.3 is one Linux machine and one base set. No image was made on macOS or Windows, and none with a sanitizer.
+- No C was byte-identical with the image in the probe; that is step 0's work.
+- The B rows are shares of a profile on a loaded box. Shares overlap, so they do not add up.
+- How many chunks one edit makes dirty was not measured. Function names are hashes of a position now, not numbers from a
+  counter, so CHUNKED_C_EMISSION's caveat that every edit renames later modules is out of date; an edit still moves the
+  positions below it in its own file.
+- No Windows machine was used.

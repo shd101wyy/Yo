@@ -68,6 +68,12 @@ Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
 
+**Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
+2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
+program: std is evaluated once per toolchain and stored (Linux in v0.2.97, macOS
+and Windows in v0.2.98). Beside it the compiler's own build, from v0.2.96. None
+holds a release.
+
 ### v0.2.95, piece by piece
 
 Merged:
@@ -89,7 +95,7 @@ Open fixes, each an S1:
 - A function fills an `Fn(…)` slot only with the slot's signature, and an `impl` takes its receiver by value only where the trait does or the type is `Copy`.
 - Two generic impls that match one type are refused, and a type that differs in a value parameter alone has members of its own.
 
-Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) and KR (`--report`: what a build proved) are merged; the kernel proves 2,231 of std's 3,923 checks (Linux, 2026-12-27; 29 more have nothing to prove).
+Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) and KR (`--report`: what a build proved) are merged; the kernel proves 2,240 of std's 3,923 checks (Linux, 2026-12-27; 29 more have nothing to prove). What separates that from erasing (KE) is listed in PROOF_KERNEL §11.2.
 
 ### Rules until v0.3.0
 

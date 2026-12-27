@@ -201,6 +201,9 @@ passes.
 - Edit stability: assignment = `fnv1a(c_name) mod N` (round-robin by
   definition order shifts every later function on any insertion). N default
   16 (≥ 2× cores; ±10-20% skew acceptable).
+- **Out of date since function names are position hashes** (read 2026-12-27; how many chunks an
+  edit makes dirty now is not measured): an edit renames the functions below it in its own file.
+  As written then:
 - **Honest caveat**: `yo_id_N` names embed the single global expr-id counter
   (src/expr.yo:311-323), so an edit that changes expr counts renames symbols
   in every module parsed after it — chunk hashes then churn broadly.
