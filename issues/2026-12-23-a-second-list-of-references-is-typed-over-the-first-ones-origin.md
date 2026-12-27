@@ -34,7 +34,7 @@ A specialized method is shared by the instances whose types differ in origins on
 
 ## Fix
 
-On that branch: `_impl_header_origin_names_into`, the fix of `issues/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`: an origin that the method's type names and the receiver does not, here the type `ArrayList(&(i32, n))` before `.new`, is elided in the result. What the list holds is then inferred from what is pushed.
+On that branch: `_impl_header_origin_names_into`, the fix of `issues/fixed/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`: an origin that the method's type names and the receiver does not, here the type `ArrayList(&(i32, n))` before `.new`, is elided in the result. What the list holds is then inferred from what is pushed.
 
 ## Test
 

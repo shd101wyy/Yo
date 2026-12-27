@@ -53,3 +53,35 @@ the literal's own storage stay E0912: a body local, and a by-value capture itsel
 ## Test
 
 With the fix: the reproducer moves to `tests/origins/unsound/` as a positive control (`// expect: accept`).
+
+## The same in an `io.async` body, as E0923 (2026-12-27)
+
+The body captures the `&mut` parameter and the reference parameter, and stores one through the other. Both name the
+origin `p`, so the store is right. The tree of the v0.2.95 cut and v0.2.94 refuse it:
+
+```yo
+T :: struct(n : i32, m : i32);
+_put :: (fn(generic(p : Origin), a : &mut&(T, p), io : Io, v : &(T, p)) -> unit)({
+  io.await(
+    io.async({ a, v }(io : Io) => {
+      a.* = v;
+    })
+  );
+});
+main :: (fn(io : Io) -> unit)({
+  base := T(n : i32(7), m : i32(0));
+  xs := T(n : i32(7), m : i32(0));
+  mut(o) := &base;
+  _put(&mut o, io, &xs);
+  _ := o;
+});
+export(main);
+```
+
+```text
+error[E0923]: Cannot assign a value holding origin `v` to `a`: its type is declared over `&T`, whose origin does not name `v`, and a holder points only into the places its origin lists.
+```
+
+The origin the message names is the capture `v`, not `p`. With `w := v` before the body and `{ a, w }` the message
+names `w`. `{ a, &v }` is E0926. What compiles is to store outside the body, in a function without one.
+

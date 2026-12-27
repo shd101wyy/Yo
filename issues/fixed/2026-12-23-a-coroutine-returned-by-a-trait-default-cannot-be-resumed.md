@@ -1,5 +1,7 @@
 # A coroutine returned by a trait's default, or by a generic `impl`'s arrow member, cannot be resumed
 
+**Status:** fixed (after v0.2.94, in v0.2.95; the commit was not pinned). Test: `tests/coroutines.test.yo`, "a coroutine of a trait default and of a generic impl's arrow member resumes".
+
 **Severity:** S2: a valid program is refused, with a message about two unrelated types.
 
 Found 2026-12-22 by lane v93-inherited-yields; the same on develop at `7d40b75293` and with the compiler of #2637.

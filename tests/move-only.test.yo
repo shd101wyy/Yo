@@ -3853,3 +3853,27 @@ test("move-only: `consume` of a place a live `&` loan points into is E0911", {
   assert(r.len() == usize(3), "the loan's last use precedes the consume");
   consume(xs);
 });
+// A task that returns from inside a local's initializer never stored that
+// local, so nothing is dropped for it
+// (issues/fixed/2026-12-06-a-task-s-early-return-drops-a-local-the-return-never-stored.md).
+_mo_no_fd :: (fn() -> Result(_MoFd, i32))(Result(_MoFd, i32).Err(i32(-1)));
+_mo_task_try :: (fn(io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    r := try(_mo_no_fd());
+    io.await(yield_now(io));
+    .Ok(r.n)
+  })
+);
+_mo_task_match :: (fn(io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    r := match(_mo_no_fd(), .Ok(v) => v, .Err(c) => return(.Err(c)));
+    io.await(yield_now(io));
+    .Ok(r.n)
+  })
+);
+test("move-only: a task's early return drops no local it never stored", {
+  before := g_mo_disposed;
+  assert(io.await(_mo_task_try(io)).is_err(), "`try` returned the failure");
+  assert(io.await(_mo_task_match(io)).is_err(), "the `match` returned the failure");
+  assert(g_mo_disposed == before, "no value was made, so none is disposed");
+});

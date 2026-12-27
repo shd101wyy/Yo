@@ -26,3 +26,29 @@ Passing `l(usize(0))` to a by-value parameter `s : Option(&(T, static))`, and le
 ## Fix
 
 Half of it: `issues/fixed/2026-12-24-a-reference-read-out-of-a-list-by-index-holds-no-loan.md` lets a subscript hold what the indexed place holds, so the store and the by-value argument are refused. The lent form (`&l(usize(0))` at `s : &Option(&(T, static))`) is still accepted. Its fix is on `v0293/static-in-holder`, planned for v0.2.94.
+
+## State on 2026-12-27: the lent form is still open
+
+On the tree of the v0.2.95 cut the store and the by-value argument are E0923. The lent form is accepted, by v0.2.94 too,
+and is a stack-use-after-scope under ASan:
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+T :: struct(n : i32, m : i32);
+keep :: (fn(out : &mut Option(&(T, static)), s : &Option(&(T, static))) -> unit)({
+  out.* = s.*;
+});
+main :: (fn() -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    mut(l) := ArrayList(Option(&T)).new();
+    l.push(.Some(&xs));
+    keep(&mut h, &l(usize(0)));
+  };
+  match(h, .Some(v) => println(&v.n), .None => ());
+});
+export(main);
+```
+

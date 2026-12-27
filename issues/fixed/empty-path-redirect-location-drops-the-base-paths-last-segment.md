@@ -1,10 +1,10 @@
 # A query-only or fragment-only `Location` drops the base path's last segment
 
+**Status:** fixed (#508): a `Location` is resolved by `Url.join`. Test: `tests/url/url.test.yo`, the RFC 3986 §5.4 examples.
+
 **Severity:** S2 — a query-only `Location` redirect drops the base path's last segment — silently returns the wrong document
 
-## Status
-
-**OPEN** — found 2026-09-04 during the std-API audit re-measurement of the
+Found 2026-09-04 during the std-API audit re-measurement of the
 `url` row. **Severity: wrong-value** (the next hop requests a different
 resource than the server named). Reproduced at runtime with v0.2.24.
 

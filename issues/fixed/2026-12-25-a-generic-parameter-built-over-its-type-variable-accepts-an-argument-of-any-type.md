@@ -1,5 +1,7 @@
 # A generic parameter built over its type variable accepts an argument of any type
 
+**Status:** fixed (v0.2.94, #2770): the same report as `issues/fixed/2026-12-25-a-parameter-built-over-a-type-variable-accepts-an-argument-of-any-type.md`. Test: `tests/argument-at-a-solved-parameter-type.test.yo`.
+
 **Severity:** S1 — `yo check` accepts a type error and the program runs: a `Feet(i32)` passed at `m : &Meters(A)` compiles and
 prints `3 metres`. The declared type of such a parameter is not enforced at all.
 

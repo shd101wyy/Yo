@@ -1,10 +1,10 @@
 # Redirect resolution rebuilds the authority from `origin()`, which drops the base URL's userinfo
 
+**Status:** fixed (#508): `Url.join` keeps the base's authority. Test: `tests/url/url.test.yo`, "the base keeps its userinfo".
+
 **Severity:** S2 — redirect resolution rebuilds the authority from `origin()`, dropping userinfo — resolved URLs lose credentials (RFC 3986 §5.2.2)
 
-## Status
-
-**OPEN** — found 2026-09-04 during the std-API audit re-measurement of the
+Found 2026-09-04 during the std-API audit re-measurement of the
 `url` row. **Severity: papercut** — the component loss is real and reproduced,
 but nothing on the wire changes *today* because `_fetch_once` never reads
 `userinfo` (there is no Basic-auth support). It becomes a live wrong-value the

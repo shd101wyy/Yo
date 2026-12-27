@@ -1,7 +1,9 @@
 # An `if` whose arms `return` and `continue`, in a value position, emits C that does not compile
 
+**Status:** fixed (v0.2.94). Test: `tests/loop-body-return-drops.test.yo`, "an `if` whose arms return and continue can be the value of a match arm".
+
 **Severity:** S2. `yo check` accepts the program and the C compiler refuses the C.
-**Status:** open. Seen with v0.2.93 in `src/evaluator/yir-build/calls.yo`, where the code was written another way.
+Seen with v0.2.93 in `src/evaluator/yir-build/calls.yo`, where the code was written another way.
 
 ```yo
 ends :: (fn(xs : &ArrayList(Option(i32)), stop : bool) -> Option(i32))({

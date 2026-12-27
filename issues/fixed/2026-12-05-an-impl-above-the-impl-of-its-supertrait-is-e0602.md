@@ -1,5 +1,7 @@
 # An `impl` above the impl of its supertrait is E0602
 
+**Status:** fixed (v0.2.94). Test: `tests/lazy-toplevel-bindings.test.yo`, "an impl above the impl or derive that its trait requires".
+
 **Severity:** S2: a valid program is rejected. An `impl` of a trait with a
 `where(Self <: ...)` clause fails when the required impl or `derive` comes
 later in the module, although `impl` registration is order-independent within

@@ -132,7 +132,7 @@ Confidence: 0.8 on the primary placement; 0.9 on the fallback's cost.
 
 ---
 
-## Issue to file (Observation 2): `issues/2026-11-05-a-dyn-over-a-shared-rc-cell-writes-its-payload-through-a-mut-self-method.md`
+## Issue to file (Observation 2): `issues/fixed/2026-11-05-a-dyn-over-a-shared-rc-cell-writes-its-payload-through-a-mut-self-method.md`
 
 ```text
 **Severity:** S2 — `dyn(h)` over an `Rc(V)` handle whose cell has another live handle gives a `Dyn` whose
