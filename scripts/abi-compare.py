@@ -47,12 +47,18 @@ def parse_type(toks, i):
 class Module:
     def __init__(self, path):
         self.types, self.functions = {}, {}
+        self.pointer, self.quad_align = 8, 16
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if line.startswith("%") and " = type " in line:
                     name, body = line.split(" = type ", 1)
                     if not body.startswith("opaque"):
                         self.types[name.strip()] = parse_type(TOKEN.findall(body), 0)[0]
+                elif line.startswith("target datalayout"):
+                    # wasm32 has 4-byte pointers, Emscripten 8-aligned quads.
+                    rules = line.split('"')[1].split("-")
+                    self.pointer = 4 if "p:32:32" in rules else 8
+                    self.quad_align = 8 if "f128:64" in rules else 16
                 elif line.startswith(("declare ", "define ")):
                     self.function(line)
 
@@ -60,6 +66,8 @@ class Module:
         if isinstance(t, str):
             if t.startswith("%"):
                 return self.layout(self.types[t])
+            if t in ("ptr", "fp128"):
+                return (self.pointer, self.pointer) if t == "ptr" else (16, self.quad_align)
             size = SCALARS.get(t) or (int(t[1:]) + 7) // 8
             align = 1
             while align < size:
