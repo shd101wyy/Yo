@@ -28,6 +28,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
+{ OrderedMap } :: import("std/collections/ordered-map");
 { fnv1a64, stable_id_module_path, map_type_variable_numbers, TYPE_VARIABLE_MARK } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
@@ -322,11 +323,16 @@ SmStructText :: struct(
 );
 derive(SmStructText, Clone);
 /// The base C code generation context. See header above.
+///
+/// A map that a pass walks is an `OrderedMap`: its order is the order in which
+/// the program was collected. A key can hold a number that the evaluation of
+/// another module moves, so the bucket order of a `HashMap` is not the
+/// program's own.
 CodeGenContext :: struct(
   /// Collected types that need to be generated (keyed by TypeId string).
-  types : HashMap(String, CodegenTypeEntry),
+  types : OrderedMap(String, CodegenTypeEntry),
   /// Collected functions that need to be generated (keyed by func_id).
-  functions : HashMap(String, CodegenFunctionEntry),
+  functions : OrderedMap(String, CodegenFunctionEntry),
   /// Every C name handed out by register_function — O(1) collision check.
   registered_c_names : HashSet(String),
   /// Insertion order of func_ids registered into `functions`. Codegen emits
@@ -336,7 +342,7 @@ CodeGenContext :: struct(
   /// issues/fixed/yo-self-emission-order-nondeterminism.md.
   function_order : ArrayList(String),
   /// Extern functions (keyed by TypeId string).
-  extern_functions : HashMap(String, CodegenExternFnEntry),
+  extern_functions : OrderedMap(String, CodegenExternFnEntry),
   /// The `c_include` declarations the program uses, in the order the
   /// collection meets them, each checked once against its header
   /// (`emit_ffi_header_checkers`). `ffi_check_keys` holds what is recorded.
@@ -347,7 +353,7 @@ CodeGenContext :: struct(
   /// `c_include` lists.
   ffi_non_value_atoms : HashSet(ExprId),
   /// Array struct types that need to be generated (keyed by C name).
-  array_struct_types : HashMap(String, ArrayStructInfo),
+  array_struct_types : OrderedMap(String, ArrayStructInfo),
   /// C header files that need to be included.
   c_includes : HashSet(String),
   /// Emitter for generating C code.
@@ -427,7 +433,7 @@ CodeGenContext :: struct(
   /// passes were still running, by C name: pass 5 emits their bodies, and
   /// generate_type_declarations emits any pass 5 did not reach (one the hook
   /// met DURING pass 5, after its key walk passed it).
-  on_demand_fwd_only : HashMap(String, TypeValue),
+  on_demand_fwd_only : OrderedMap(String, TypeValue),
   /// __yo_dyn_box_* typedefs already emitted. Shared between the type-decl
   /// phase's box pass and the function phase's ctor pass: dyn impls register
   /// LAZILY (at use sites during body generation), so a box first seen by
@@ -437,7 +443,7 @@ CodeGenContext :: struct(
   dyn_box_typedefs : HashSet(String),
   /// dyn() usages → box types / vtables / wrappers (keyed by a
   /// "<concrete_id>_<dyn_id>" string, fixed up to C names post type-gen).
-  dyn_impls : HashMap(String, DynImplEntry),
+  dyn_impls : OrderedMap(String, DynImplEntry),
   /// `upcast(d, Dyn(Tgt))` targets per SOURCE Dyn, keyed by the source's
   /// `type_key` (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.8). Filled by the
   /// collection pass; every vtable of the source carries one
@@ -458,7 +464,7 @@ CodeGenContext :: struct(
   /// Type-tag dispose dispatch: dispose-function C name → its unique type id
   /// (1-based). The constructor stamps `header.type_id = id`; the dispose
   /// dispatch switch (deferred) reads the same map.
-  dispose_type_ids : HashMap(String, usize),
+  dispose_type_ids : OrderedMap(String, usize),
   next_dispose_type_id : usize,
   /// State-machine types whose released memory goes back to a per-type pool
   /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 7): dispose-function C
@@ -533,7 +539,7 @@ CodeGenContext :: struct(
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
   /// future starts (`future_start_code`).
-  future_values : HashMap(String, FutureValueInfo),
+  future_values : OrderedMap(String, FutureValueInfo),
   /// The frame of each `io.async` instance a parent may embed, by its future
   /// value's C name (`FrameInfo`, AFA-3).
   frame_infos : HashMap(String, FrameInfo),
@@ -576,15 +582,15 @@ impl(
     ) -> Self
   )(
     Self(
-      types : HashMap(String, CodegenTypeEntry).new(),
-      functions : HashMap(String, CodegenFunctionEntry).new(),
+      types : OrderedMap(String, CodegenTypeEntry).new(),
+      functions : OrderedMap(String, CodegenFunctionEntry).new(),
       registered_c_names : HashSet(String).new(),
       function_order : ArrayList(String).new(),
-      extern_functions : HashMap(String, CodegenExternFnEntry).new(),
+      extern_functions : OrderedMap(String, CodegenExternFnEntry).new(),
       ffi_checks : ArrayList(FfiCheck).new(),
       ffi_check_keys : HashSet(String).new(),
       ffi_non_value_atoms : HashSet(ExprId).new(),
-      array_struct_types : HashMap(String, ArrayStructInfo).new(),
+      array_struct_types : OrderedMap(String, ArrayStructInfo).new(),
       c_includes : HashSet(String).new(),
       emitter : emitter,
       info_table : info_table.clone(),
@@ -605,13 +611,13 @@ impl(
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
       type_declaration_passes_started : false,
-      on_demand_fwd_only : HashMap(String, TypeValue).new(),
+      on_demand_fwd_only : OrderedMap(String, TypeValue).new(),
       dyn_box_typedefs : HashSet(String).new(),
-      dyn_impls : HashMap(String, DynImplEntry).new(),
+      dyn_impls : OrderedMap(String, DynImplEntry).new(),
       dyn_upcasts : HashMap(String, ArrayList(TypeValue)).new(),
       current_module_path : Option(String).None,
       exported_function_labels : HashMap(String, String).new(),
-      dispose_type_ids : HashMap(String, usize).new(),
+      dispose_type_ids : OrderedMap(String, usize).new(),
       next_dispose_type_id : usize(1),
       sm_pool_ids : HashMap(String, usize).new(),
       dispose_thunks : HashSet(String).new(),
@@ -627,7 +633,7 @@ impl(
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
       value_enum_rc_defs : String.new(),
-      future_values : HashMap(String, FutureValueInfo).new(),
+      future_values : OrderedMap(String, FutureValueInfo).new(),
       frame_infos : HashMap(String, FrameInfo).new(),
       frame_children : HashMap(String, ArrayList(EmbeddedChild)).new(),
       frame_scoped_slots : HashMap(String, ArrayList(ScopedSlot)).new(),
