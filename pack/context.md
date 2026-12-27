@@ -409,7 +409,7 @@ export(main);
 - `Box`, `Rc`, `Arc`, tuples (2 to 4), collections: `Display`/`Debug`/`Eq`/`Ord`/`Hash` by element.
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
-- `Rc.strong_count(&h)` counts, `Rc.ptr_eq(&a, &b)` compares (`Arc` too).
+- `Rc.strong_count(&h)`, `Rc.ptr_eq(&a, &b)` (`Arc` too).
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, `Atomic*` and other `std/sync` types are move-only. Share as `Arc(Mutex(T))`: clone per thread, capture by value; `a.*.with_lock(v => ...)`. `RefCell` is single-threaded; shared `Copy` state is `Cell(T)` (`get()`, `set(v)`).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
