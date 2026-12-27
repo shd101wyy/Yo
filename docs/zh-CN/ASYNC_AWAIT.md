@@ -1592,7 +1592,9 @@ io.await(
 `std/async/mutex` 的 `Mutex(T)` 是一把临界区可以跨越 await 的锁：发现锁被占用的任务会停放自己，`unlock` 把锁移交给等待最久的任务。它与 Rust 的 `tokio::sync::Mutex` 一致：
 
 - `Mutex` 是只能移动的值（复制它是 E0901），任务以 `Arc(Mutex(T))` 共享它，每个任务持有 `Arc` 上自己的句柄；
-- `lock(self : &Self, io)` 和 `with_lock` 返回借用该互斥锁的 Future，所以它要在创建处通过句柄等待：`io.await(m.*.lock(io))`（经由 `Arc` 的共享借用可以跨越挂起点，见上文“借用的 Future”）；
+- 临界区是有作用域的，与 `std/sync` 的锁一样：`with_lock(body, io)` 运行同步的函数体，`with_lock_async(section, io)` 运行一个会 await 的临界区的 Future。无论临界区如何结束（包括提前 `return`、`try`，或等待它的任务被中止），二者都会释放锁；
+- `lock` 和 `unlock` 是给没有作用域可依附的临界区用的两个半边。两者之间没有任何绑定：在它们中间提前 `try` 或 `return` 会让锁一直保持占用；
+- `lock(self : &Self, io)`、`with_lock` 和 `with_lock_async` 返回借用该互斥锁的 Future，所以它要在创建处通过句柄等待：`io.await(m.*.lock(io))`（经由 `Arc` 的共享借用可以跨越挂起点，见上文“借用的 Future”）；
 - 当 `T` 是 `Send` 时它是 `Send` 和 `Sync`：一个短暂的阻塞守卫保护它的状态，所以不同线程的事件循环上的任务也可以争用同一把锁。`with_lock` 的函数体运行时从不持有这个守卫；
 - 等待者按到达顺序获得锁，无论各自运行在哪个线程的事件循环上：`unlock` 让锁保持占用，并把它标记为队首等待者所有，所以后来者和 `try_lock` 都无法抢先拿走它。
 
@@ -1606,16 +1608,23 @@ main :: (fn(io : Io) -> unit)({
   worker := Arc.clone(m); // 同一把锁的另一个句柄
   h := io.spawn(
     io.async({ worker }(io : Io) => {
-      io.await(worker.*.lock(io));
-      before := worker.*.get();
-      io.await(sleep(u64(1), io)); // 临界区跨越 await 仍然互斥
-      worker.*.set(before + i64(1));
-      worker.*.unlock();
+      io.await(
+        worker.*.with_lock_async(
+          io.async({ worker : worker.clone() }(io : Io) => {
+            before := worker.*.get();
+            io.await(sleep(u64(1), io)); // 临界区跨越 await 仍然互斥
+            worker.*.set(before + i64(1));
+          }),
+          io
+        )
+      );
     })
   );
-  io.await(m.*.lock(io));
-  m.*.set(m.*.get() + i64(1));
-  m.*.unlock();
+  io.await(
+    m.*.with_lock(v => {
+      v.* = (v.* + i64(1));
+    }, io)
+  );
   h.await();
   assert(m.*.get() == i64(2), "both sections ran under the lock");
 });
