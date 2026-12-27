@@ -82,6 +82,7 @@
 { fill_constants, fill_statics } :: import("./static-data.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
+{ has_opaque_result, note_result } :: import("./results.yo");
 // ---------------------------------------------------------------------------
 // The knob and the counts
 // ---------------------------------------------------------------------------
@@ -1016,7 +1017,9 @@ _register :: (fn(ensures(g_registered)) -> unit)({
 });
 /// Whether a body holds what the loans pass reads: a `ref` statement, or a
 /// local whose type has an origin position. Under `YO_YIR=loans` a body
-/// with neither is counted "skipped: no loan".
+/// with neither is counted "skipped: no loan", unless it returns an
+/// `Impl(...)`: its callers read what that holds from the body
+/// (`note_result`).
 _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(0)))) -> (holds : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
@@ -1315,7 +1318,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
         },
-        ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
+        ((g_level == u8(1)) && !_holds_a_loan(&built.body) && !has_opaque_result(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           leaks := match(
             _validated(&built.body, &spec.root),
@@ -1330,7 +1333,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           );
           _count(String.from("lowered"));
           if(borrow_facts_on(), {
-            half := report_body(&built.body, &Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone()));
+            given := Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone());
+            note_result(&built.body, &given);
+            half := report_body(&built.body, &given);
             asks = half.stores.clone();
             _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
           });
@@ -1534,7 +1539,8 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 ///   whose hidden type is not known yet: `_open_reason`);
 /// - "skipped: abstract trial" (a definition-time trial of a generic body:
 ///   a local's type names an open type variable);
-/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false).
+/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false and the
+///   result is no `Impl(...)`).
 ///
 /// A body with a head no family lowers yet is counted
 /// "unlowered: <head>". A built body is validated (`_validated`). A fault

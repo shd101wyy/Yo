@@ -1,0 +1,17 @@
+// expect: E0912 (the tree checker accepts it, and the C compiler refuses the emitted C)
+{ String } :: import("std/string");
+// A cycle through two functions.
+_even :: (fn(text : &String, n : usize, io : Io) -> Impl(Future(usize)))({
+  owned := n;
+  io.async({ text, owned }(e : Io) => cond((owned == usize(0)) => text.len(), true => e.await(_odd(text, owned - usize(1), e))))
+});
+_odd :: (fn(text : &String, n : usize, io : Io) -> Impl(Future(usize)))({
+  local := text.clone();
+  _even(&local, n, io)
+});
+main :: (fn(io : Io) -> unit)({
+  s := String.from("a");
+  got := io.await(_even(&s, usize(2), io));
+  _ := got;
+});
+export(main);
