@@ -205,3 +205,29 @@ test("exits of different kinds", {
   assert(_until(&_list(i32(1), i32(2), i32(4))) == "3", "break");
   _expect_drops(i32(10));
 });
+// An arm that is an `if` whose branches `return` and `continue` has no value
+// either
+// (issues/fixed/2026-12-25-an-if-whose-arms-return-and-continue-in-a-value-position-emits-c-that-does-not-compile.md).
+_until_none :: (fn(xs : &ArrayList(Option(i32)), stop : bool) -> Option(i32))({
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    n := match(
+      xs(i),
+      .Some(x) => x,
+      .None => if(stop, return(.None), {
+        continue;
+      })
+    );
+    sum = (sum + n);
+  });
+  .Some(sum)
+});
+test("an if that returns or continues is an arm with no value", {
+  mut(xs) := ArrayList(Option(i32)).new();
+  xs.push(.Some(i32(2)));
+  xs.push(.None);
+  xs.push(.Some(i32(3)));
+  assert(_until_none(&xs, false) == .Some(i32(5)), "continue");
+  assert(_until_none(&xs, true) == .None, "return");
+});

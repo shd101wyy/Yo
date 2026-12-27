@@ -202,7 +202,7 @@
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
-{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string } :: import("../../value.yo");
+{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string, extern_function_name } :: import("../../value.yo");
 /// Named call-result unknown: promotes a Type-universe result to
 /// `TypeVal(SomeT)`. The name is REQUIRED for Type-typed slots
 /// (an unnamed unknown cannot fill one — value.yo's
@@ -11690,9 +11690,12 @@ _evaluate_funcval_runtime_call :: (
             .Some(Rc(.TypeVal(ou_tv))) => if((get_all_some_types(&ou_tv).len() > usize(0)) && !type_somes_all_resolve_concrete(&ou_tv), {
               ou_all_known = false;
             }),
-            .Some(Rc(.UnknownVal(_, _))) => {
+            // A C function's value is unknown and known at once: its type
+            // says which function it is, and the instance calls it
+            // (issues/fixed/2026-12-26-a-c-function-given-to-a-compile-time-parameter-is-dropped-from-the-call.md).
+            .Some(Rc(.UnknownVal(ou_uty, ou_runtime_only))) => if(ou_runtime_only.* || extern_function_name(&ou_uty).is_none(), {
               ou_all_known = false;
-            },
+            }),
             .Some(_) => (),
             .None => {
               ou_all_known = false;

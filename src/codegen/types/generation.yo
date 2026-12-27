@@ -11,7 +11,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
-{ is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_transparent_newtype, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
 { is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
@@ -282,7 +282,14 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
       match(
         &shape,
         // Newtype: zero-cost typedef over the single underlying type.
-        .Same(underlying) => {
+        // A newtype of `unit` has values, and C's `void` declares none: it is a
+        // struct with no byte, as an `Array(T, 0)` is, so `size_of` stays 0
+        // (issues/fixed/2026-12-26-a-value-of-a-newtype-over-unit-emits-a-void-c-variable.md).
+        .Same(underlying) => if(is_unit_type(underlying), {
+          context.emitter.emit_declaration_string_line(`typedef struct { uint8_t _zst[0]; } ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype of unit)`);
+          note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
+          context.emitter.emit_declaration_line("");
+        }, {
           uts := get_type_string(underlying, context);
           // `get_type_string` renders a type that has no C form as the LINE
           // COMMENT `// Unknown type: …` (utils/index.yo). Interpolated into
@@ -307,7 +314,7 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
           context.emitter.emit_declaration_string_line(`typedef ${uts} ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype - zero-cost abstraction)`);
           note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
           context.emitter.emit_declaration_line("");
-        },
+        }),
         .Record(names, members) => {
           // Before ANY line of this struct is emitted — see the helper's header.
           _prewarm_member_types(&shape, context);
@@ -1345,14 +1352,14 @@ _walk_skip_some :: (fn(type : &TypeValue) -> bool)(
 /// The newtype that spells pointee `p` in C: `p` itself if it is a newtype,
 /// or the payload of an enum optimized as a nullable pointer whose payload is
 /// one (`Option(NT)` is emitted as `NT`'s typedef).
-_pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_transparent_newtype(nt), .None => true))) -> (r : Option(TypeValue)))({
+_pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_newtype_type(nt), .None => true))) -> (r : Option(TypeValue)))({
   // An opaque value type is spelled as its hidden type.
   t := if(is_opaque_value_type(p), resolution_chain_end(p), Rc.clone(p.*));
   cond(
-    (is_struct_type(&t) && is_transparent_newtype(&t)) => Option(TypeValue).Some(t),
+    (is_struct_type(&t) && is_newtype_type(&t)) => Option(TypeValue).Some(t),
     is_enum_type(&t) => match(
       can_optimize_as_nullable_pointer(&t),
-      .Some(payload) => if(is_struct_type(&payload) && is_transparent_newtype(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
+      .Some(payload) => if(is_struct_type(&payload) && is_newtype_type(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
       .None => Option(TypeValue).None
     ),
     true => Option(TypeValue).None
@@ -1462,15 +1469,15 @@ _walk_by_value_dep :: (fn(deps_set : &mut HashSet(String), ft : &TypeValue, self
     // issues/fixed/a-struct-field-of-type-option-box-emits-invalid-c.md).
     is_enum_type(ft) => match(
       if(guard_nullable, can_optimize_as_nullable_pointer(ft), Option(TypeValue).None),
-      .Some(payload) => if(is_transparent_newtype(&payload), {
+      .Some(payload) => if(is_newtype_type(&payload), {
         _walk_add_dep(deps_set, &payload, self_type_id, cname_to_typeid, context);
       }),
       .None => _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context)
     ),
-    is_transparent_newtype(ft) => {
+    is_newtype_type(ft) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
-    (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_transparent_newtype(ft))) => {
+    (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_newtype_type(ft))) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
     is_tuple_type(ft) => {
@@ -1886,7 +1893,7 @@ _deferred_decl_cnames :: (
 _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= context.types.len())) -> (r : HashSet(String)))({
   out := HashSet(String).new();
   for(&context.types, (_tid, entry) => {
-    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_transparent_newtype(&entry.ty), {
+    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_newtype_type(&entry.ty), {
       out.insert(entry.c_name.clone());
     });
   });
@@ -1932,7 +1939,10 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             },
             is_struct_type(&ty) => {
               // Newtypes are plain typedefs — no forward struct declaration.
-              if(!is_transparent_newtype(&ty), {
+              is_nt_single := (
+                is_newtype_type(&ty) && match(ty, Rc(.Struct({ field_types })) => (field_types.len() == usize(1)), _ => false)
+              );
+              if(!is_nt_single, {
                 l := String.from("typedef struct ");
                 l.push_str(cn.as_str());
                 l.push_str("_struct ");

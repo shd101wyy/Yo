@@ -10,7 +10,7 @@
 { get_func_type, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
 { should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, generate_function_prototype, fn_value_c_name } :: import("../functions/declarations.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, SharedList, fn_param_by_value_at, t_slot_pointee, t_slot_is_mut_ref, slot_pointee_at, fn_result_pointee, fn_result_is_ref, t_slot_is_borrow, t_refine_inner, fn_param_slots, t_reference } :: import("../../types/definitions.yo");
-{ is_reference_struct_type, is_reference_enum_type, is_pointer_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type, is_transparent_newtype } :: import("../../types/guards.yo");
+{ is_reference_struct_type, is_reference_enum_type, is_pointer_type, is_function_type, is_unit_type, is_array_type, is_dyn_type, is_struct_type, is_enum_type, is_union_type, is_fn_trait_type, is_some_type, is_cell_primitive_type, is_never_type, is_primitive_type, is_tuple_type, unique_box_payload_type, is_comptime_string_type, is_integer_type } :: import("../../types/guards.yo");
 { type_is_sized, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref, dyn_vtable_slot_result_is_ref, type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, SlotTakes, slot_takes, dyn_type_lists_clone, dyn_dispatch_receiver_type, resolution_chain_end, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { Environment, get_variables_from_env, find_innermost_frame_with_given_variable, Variable, new_environment, variable_undone_moves } :: import("../../env.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
@@ -3403,7 +3403,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         // literal `(cName){ .field = arg, ... }`.
         if(is_struct_type(&wrapped) && !is_reference_struct_type(&wrapped), {
           vs_cname := match(context.base.get_type_c_name(type_key(wrapped.clone())), .Some(cn) => cn, .None => String.from("__yo_unknown_struct"));
-          vs_is_newtype := is_transparent_newtype(&wrapped);
+          vs_is_newtype := match(&wrapped, Rc(.Struct({ is_newtype : nt })) => nt.*, _ => false);
           rt_fields := get_runtime_struct_fields(wrapped.clone());
           vs_args_raw := match(&ei.runtime_arg_exprs_in_order(), .Some(ra) => ra.clone(), .None => ArrayList(AstExpr).new());
           // `runtime_arg_exprs_in_order` records a slot for EVERY field, including
@@ -3426,12 +3426,18 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 },
                 .None => String.from("")
               );
-              mut(nt_out) := String.from("((");
-              nt_out.push_str(vs_cname.as_str());
-              nt_out.push_str(")(");
-              nt_out.push_str(inner.as_str());
-              nt_out.push_str("))");
-              nt_out
+              // A newtype of `unit` has no value to cast: its C type is a
+              // struct with no byte (`generate_struct_declaration`).
+              if(is_unit_type(&match(rt_fields.get(usize(0)).cloned(), .Some(f) => Rc.clone(f.ty), .None => t_unit())), {
+                `((${vs_cname}){})`
+              }, {
+                mut(nt_out) := String.from("((");
+                nt_out.push_str(vs_cname.as_str());
+                nt_out.push_str(")(");
+                nt_out.push_str(inner.as_str());
+                nt_out.push_str("))");
+                nt_out
+              })
             },
             true => {
               mut(cl_out) := String.from("(");

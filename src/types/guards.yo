@@ -404,17 +404,6 @@ is_atomic_reference_enum_type :: (fn(t : &TypeValue) -> bool)(
 is_newtype_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.Struct({ is_newtype : is_nt })) => is_nt, _ => false)
 );
-/// True if `t` is a newtype that C spells as its one field. A newtype over
-/// `unit` is not: C's `void` declares no variable, field or parameter, so it is
-/// laid out and accessed as the one-field struct it is written as
-/// (issues/fixed/2026-12-26-a-value-of-a-newtype-over-unit-emits-a-void-c-variable.md).
-is_transparent_newtype :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t_refine_inner(t),
-    Rc(.Struct({ field_types, is_newtype })) => (is_newtype && ((field_types.len() == usize(1)) && match(field_types.get(usize(0)), .Some(f) => !is_unit_type(&f), .None => false))),
-    _ => false
-  )
-);
 /// True if `t` is a string view: the builtin `str` (TypeValue.Str) or a
 /// shared reference to it (`&str`, `&(str, static)`, decision 49 S2), whose
 /// C representation is the one `__yo_str` `{ ptr, len }`. Used by `panic` /
@@ -1421,7 +1410,6 @@ export(
   is_reference_enum_type,
   is_atomic_reference_enum_type,
   is_newtype_type,
-  is_transparent_newtype,
   is_str_type,
   is_unsized_str_type,
   is_str_reference_type,

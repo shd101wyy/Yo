@@ -11,7 +11,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep } :: import("../../value.yo");
 { TypeValue, TypeValueNode, get_struct_field_comptime_flags, no_types, no_labels, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
-{ is_unit_type, is_str_type, is_primitive_type, is_some_type, is_comptime_int_type, is_reference_enum_type, is_array_type, is_cell_primitive_type, is_transparent_newtype } :: import("../../types/guards.yo");
+{ is_unit_type, is_str_type, is_primitive_type, is_some_type, is_comptime_int_type, is_reference_enum_type, is_array_type, is_cell_primitive_type } :: import("../../types/guards.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { parse_raw_int } :: import("../../utils.yo");
@@ -199,9 +199,9 @@ comptime_value_allocates_rc_object :: (fn(value : &EvalValue, ty : &TypeValue) -
     ),
     Rc(.StructVal(_, _, field_values)) => match(
       ty,
-      Rc(.Struct({ is_reference_semantics })) => cond(
+      Rc(.Struct({ field_types, is_reference_semantics, is_newtype })) => cond(
         // A newtype renders as a cast over its single underlying field.
-        (is_transparent_newtype(ty) && (field_values.len() == usize(1))) => false,
+        (is_newtype.* && (field_types.len() == usize(1)) && (field_values.len() == usize(1))) => false,
         true => is_reference_semantics.*
       ),
       _ => false
@@ -237,7 +237,7 @@ _step_path :: (fn(step : &ConstantStep, ensures(path.is_empty() || path.starts_w
   match(
     &step.aggregate,
     // A newtype is its one field in C.
-    Rc(.Struct({ field_labels })) => if(is_transparent_newtype(&step.aggregate), String.new(), match(field_labels.get(step.index), .Some(label) => `.${c_field_name(&step.aggregate, &label)}`, .None => String.new())),
+    Rc(.Struct({ field_labels, is_newtype })) => if(is_newtype.*, String.new(), match(field_labels.get(step.index), .Some(label) => `.${c_field_name(&step.aggregate, &label)}`, .None => String.new())),
     Rc(.Tuple(_, _)) => `._${step.index}`,
     _ => `.data[${step.index}]`
   )
@@ -554,7 +554,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
     // --- struct (newtype / object-constructor / plain literal) ---
     Rc(.StructVal(_, field_names, field_values)) => match(
       ty,
-      Rc(.Struct({ id, field_types, is_reference_semantics })) => {
+      Rc(.Struct({ id, field_types, is_reference_semantics, is_newtype })) => {
         c_name := match(context.get_type_c_name(type_key(ty)), .Some(cn) => cn, .None => String.from("__yo_unknown_struct"));
         // Comptime-only field flags, by FULL declaration index: pair
         // `type.fields[i]` with `value.fields[i]` and then FILTER to
@@ -568,15 +568,19 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         // "Phase 1: comptime-only struct fields are erased from C layout").
         ct_flags := get_struct_field_comptime_flags(id.clone());
         cond(
-          (is_transparent_newtype(ty) && (field_values.len() == usize(1))) => {
+          (is_newtype.* && (field_types.len() == usize(1)) && (field_values.len() == usize(1))) => {
             uty := match(field_types.get(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             uval := match(field_values.get_slot(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
-            out := String.from("((");
-            out.push_str(c_name.as_str());
-            out.push_str(")(");
-            out.push_str(_component_code(&uval, &uty, context).as_str());
-            out.push_str("))");
-            out
+            if(is_unit_type(&uty), {
+              `((${c_name}){})`
+            }, {
+              out := String.from("((");
+              out.push_str(c_name.as_str());
+              out.push_str(")(");
+              out.push_str(_component_code(&uval, &uty, context).as_str());
+              out.push_str("))");
+              out
+            })
           },
           is_reference_semantics.* => {
             out := String.from("__yo_new_");

@@ -61,7 +61,6 @@
   is_dyn_type,
   is_unsized_str_type,
   is_unit_type,
-  is_transparent_newtype,
   is_void_type,
   type_decl_module,
   is_module_type,
@@ -5183,11 +5182,11 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     Rc(.DynT(_, _, _, _)) => .Some(usize(get_target_pointer_size_bytes())),
     // Struct: reference-semantics (object) → pointer-aligned; newtype →
     // inner field's alignment; otherwise the max field alignment.
-    Rc(.Struct({ id : sa_id, field_types : sfts, is_reference_semantics : s_ref })) =>
+    Rc(.Struct({ id : sa_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
       cond(
         s_ref.* => Option(usize).Some(usize(get_target_pointer_size_bytes())),
         _codegen_layout_struct(&sa_id.*) => Option(usize).None,
-        is_transparent_newtype(&ty) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
+        (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
         true => match(_stored_field_types(&sa_id.*, &sfts.*.*.items), .Some(kept) => _max_field_alignment(&kept), .None => _max_field_alignment(&sfts.*.*.items))
       ),
     // Tuple: max field alignment.
@@ -5413,7 +5412,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // Struct: reference-semantics (object) → pointer-sized; newtype → inner
     // field's size; otherwise the C-laid-out aggregate size. Value structs get
     // the same cycle backstop as value enums (see `g_size_walk_stack`).
-    Rc(.Struct({ id : s_sz_id, field_types : sfts, is_reference_semantics : s_ref })) =>
+    Rc(.Struct({ id : s_sz_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
       cond(
         // The cell of an `Rc(Dyn(T))` is the fat pointer over its block
         // (decision 49 S2), so the handle is two words.
@@ -5425,7 +5424,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
           s_sz_id_owned := s_sz_id.clone();
           g_size_walk_stack.with_mut({ s_sz_id_owned }(xs) => xs.push(s_sz_id_owned.clone()));
           out := cond(
-            is_transparent_newtype(&ty) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
+            (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
             true => match(_stored_field_types(&s_sz_id.*, &sfts.*.*.items), .Some(kept) => _c_aggregate_size(&kept), .None => _c_aggregate_size(&sfts.*.*.items))
           );
           g_size_walk_stack.with_mut(xs => xs.pop());

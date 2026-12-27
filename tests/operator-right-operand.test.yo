@@ -13,6 +13,16 @@ test("nesting on the right costs one evaluation per level", {
   called := (x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x + _f(x, x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x), x));
   assert(called == i32(41), "a call around each operand");
 });
+// An operand that is an error was evaluated twice as well, once to choose the
+// overload and once against its parameter
+// (issues/fixed/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md).
+test("an error below nested operators is found once", {
+  x := i32(1);
+  comptime_expect_error((x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + i64(1))))))))))))))))))))))))))))))))))))))))), "Cannot unify incompatible types");
+  comptime_expect_error((x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + i32.MAXIMUM)))))))))))))))))))))))))))))))))))))))), "MAXIMUM");
+  comptime_expect_error((x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + (x + _f(x, i64(1)))))))))))))))))))))))))))))))))))))))))), "Cannot unify incompatible types");
+  assert(x == i32(1), "nothing ran");
+});
 _Big :: struct(n : i32, log : String);
 impl(_Big, Add(_Big)(Output : _Big, (+) : (fn(lhs : Self, rhs : _Big) -> _Big)(_Big(n : (lhs.n + rhs.n), log : lhs.log.clone()))));
 impl(_Big, Add(i32)(Output : _Big, (+) : (fn(lhs : Self, rhs : i32) -> _Big)(_Big(n : (lhs.n + rhs), log : lhs.log.clone()))));
