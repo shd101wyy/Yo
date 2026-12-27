@@ -3,6 +3,8 @@
 **Severity:** S1. `yo check` accepts the program, it has no `unsafe`, and the emitted C reads a stack frame that has
 returned.
 
+**Status:** fixed (v0.2.96). Tests: `tests/async-await.test.yo`, `tests/closure-capture-list.test.yo`.
+
 - Filed: 2026-12-27, by the lane that makes the loan-facts pass the borrow checker (v0.2.96, B4).
 - Component: `src/types/utils.yo`, `_result_may_point_into_params` (read by `fn_param_is_ptr_borrow`).
 - Seen with the released 0.2.93 and with a build of `580a887f97`.
@@ -55,3 +57,14 @@ E0909 ("This future borrows the `&` parameter ... through a value it captures") 
 The pass accepts more right programs of this shape than the tree checker (a holder in a local whose method makes the
 future), and each of them reads the dead frame. So this has to be fixed before the pass decides (LOAN_FACTS_PASS §8.5
 item 2).
+
+## Fix
+
+`_result_may_point_into_params` says yes for a future, so a function that returns one takes its `&T` parameters by pointer, and
+the future holds the caller's place however it reaches it. The caller keeps the place while the future lives (E0911, E0912).
+
+With that, an `io.async` body that names a `&` parameter without a capture list has a pointer to capture. VERDICTS-44 R-CAP-1
+had already decided what such a capture means, and it was not built: it is the entry `{ name }`, a copy of the reference. It
+holds for closures, `io.async`, `gen`, `coro` and `Thread.spawn` bodies alike (`_reference_copy_entry`,
+`src/evaluator/values/anonymous-function.yo`; decision `VERDICTS-44.implicit-capture-of-a-reference`). A fused await passes and
+declares pointer parameters as a call does (`emit_fused_await`, `src/codegen/exprs/async.yo`).

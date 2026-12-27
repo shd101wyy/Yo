@@ -53,7 +53,8 @@ its environment borrows it in a [capture list](#capture-lists).
 
 The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
 it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
-nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)).
+nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)). It captures by the rules of a `=>` closure
+without a capture list.
 
 ## Closure Capture Semantics
 

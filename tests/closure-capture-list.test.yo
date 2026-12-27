@@ -1622,3 +1622,45 @@ comptime_expect_error(
   }),
   "Cannot capture the borrow 'm' in a closure implicitly"
 );
+// A closure written from its type captures by the same rule, and holds what its
+// captures borrow
+// (issues/fixed/2026-12-28-a-closure-written-from-its-type-records-no-loan-of-what-it-captures.md).
+_cl_typed_len :: (fn(p : &_ClNamed, extra : &usize) -> Impl(Fn() -> usize))(Impl(Fn() -> usize)(p.s.len() + extra.*));
+_cl_typed_sum :: (fn(k : &i32) -> i32)({
+  f := Impl(Fn(x : i32) -> i32)(x + k.*);
+  f(i32(1)) + f(i32(2))
+});
+test("a closure written from its type copies the references its body names", {
+  n := _ClNamed(s : String.from("abcd"));
+  extra := usize(3);
+  f := _cl_typed_len(&n, &extra);
+  assert(f() == usize(7), "the closure reads the caller's places");
+  assert(_cl_typed_sum(&i32(4)) == i32(11), "a scalar");
+  r := &n;
+  g := Impl(Fn() -> usize)(r.s.len());
+  assert(g() == usize(4), "a local reference");
+});
+test("a closure written from its type holds what its captures borrow", {
+  mut(s) := String.from("a text that is long enough for the heap");
+  h := Option(&(String, s)).Some(&s);
+  f := Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)));
+  comptime_expect_error({
+    s = String.from("x");
+  }, "borrows `s` with `&` and is still live");
+  assert(f() == usize(39), "f still reads s");
+});
+comptime_expect_error(
+  _cl_typed_over_a_local :: (fn() -> Impl(Fn() -> usize))({
+    s := String.from("abc");
+    h := Option(&(String, s)).Some(&s);
+    Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)))
+  }),
+  "Cannot return a value holding `s`"
+);
+comptime_expect_error(
+  _cl_typed_mut :: (fn(m : &mut i32) -> i32)({
+    f := Impl(Fn() -> i32)(m.* + i32(1));
+    f()
+  }),
+  "Cannot capture the borrow 'm' in a closure implicitly"
+);
