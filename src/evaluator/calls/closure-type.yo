@@ -36,7 +36,8 @@
   Environment,
   add_variable_to_env,
   synthetic_token,
-  variable_set_is_ref
+  variable_set_is_ref,
+  get_variables_from_env
 } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_types, no_labels, no_flags, shared_list, t_slot, slot_pointee_at, fn_param_mut_ref_flags } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
@@ -57,7 +58,8 @@
 :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { stable_func_id, debug_knob } :: import("../../utils.yo");
-{ set_closure_writes_captures } :: import("../utils.yo");
+{ set_closure_writes_captures, variable_is_reference_binding } :: import("../utils.yo");
+{ raise_flow_violation } :: import("../../types/flowability.yo");
 { is_io_async_body_site } :: import("../../expr-traversal.yo");
 { register_await_points, reject_recur_of_suspending_body } :: import("../async/await-analysis.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -339,6 +341,28 @@ try_to_implement_closure_by_fn_module_type :: (
         enriched := enrich_captured_variables(&cv.*, caller_env);
         Option(HashMap(String, FuncCapturedVarInfo)).Some(enriched)
       }, Option(HashMap(String, FuncCapturedVarInfo)).None)
+  );
+  // A closure written from its type has no capture list, and its body reads the
+  // enclosing binding itself, so a reference has no entry `{ name }` to copy it
+  // (VERDICTS-44 R-CAP-1).
+  match(
+    &eval_ctx.captured_variables,
+    .Some(caps) => {
+      for(caps, (name, info) => {
+        if(match(get_variables_from_env(caller_env, name).last(), .Some(v) => variable_is_reference_binding(v), .None => false), {
+          try(
+            raise_flow_violation(
+              format_error_message(
+                &info.token,
+                `A closure written from its type, \`Impl(Fn(...) -> R)(body)\`, cannot capture the reference '${name}'. Write the closure with \`=>\`, \`(f : Impl(Fn(...) -> R)) = ({ ${name} }(...) => body)\`, which captures the reference, or read the value into a local first.`
+              ),
+              ctx
+            )
+          );
+        });
+      });
+    },
+    .None => ()
   );
   // The capture struct owns each capture: the captures are transferred into
   // it as field stores (the same as an `=>` closure, anonymous-function.yo).

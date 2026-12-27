@@ -106,38 +106,47 @@ test("a binding lives across an await in an io.async arm", {
   io.await(task);
   assert(result.*.with(cur => cur.*) == i32(14), "the bindings read the scrutinee after the await");
 });
-// An implicit capture of a `&` match's binding captures the part BY VALUE,
-// under the copy rules: a `Copy` part is copied (above), and a move-only
-// part — a `String`, a struct with `Drop` — is E0901, never a bitwise copy
-// that both the closure and the scrutinee would drop. A reference capture is
-// spelled with the explicit capture list, `{ x : &s.* }`.
+// An implicit capture of a `&` match's binding is the entry `{ name }`: it
+// copies the reference to the part (VERDICTS-44 R-CAP-1), whatever the part's
+// type is, so the closure holds the scrutinee and drops nothing.
 _MoTok :: struct(v : i32);
 impl(_MoTok, Drop(drop : (fn(self : &mut Self) -> unit)(())));
-test("an implicit capture of a move-only part is E0901", {
+test("an implicit capture of a part copies the reference to it", {
+  o := Option(String).Some(String.from("move-only"));
+  n := match(
+    &o,
+    .Some(s) => {
+      (f : Impl(Fn() -> usize)) = (() => s.len());
+      f() + f()
+    },
+    .None => usize(0)
+  );
+  assert(n == usize(18), "a String");
+  t := Option(_MoTok).Some(_MoTok(v : i32(3)));
+  m := match(
+    &t,
+    .Some(t) => {
+      (f : Impl(Fn() -> i32)) = (() => (t.v + i32(1)));
+      f()
+    },
+    .None => i32(0)
+  );
+  assert(m == i32(4), "a part with a `Drop`");
+  mut(w) := Option(i32).Some(i32(1));
   comptime_expect_error({
-    o := Option(String).Some(String.from("m"));
-    _n := match(
-      &o,
-      .Some(s) => {
-        (f : Impl(Fn() -> usize)) = (() => s.len());
-        f()
+    match(
+      &w,
+      .Some(x) => {
+        (f : Impl(Fn() -> i32)) = (() => x.*);
+        w = .None;
+        _ := f();
       },
-      .None => usize(0)
+      .None => ()
     );
-  }, "the closure captures `s`, whose type `String` is move-only");
-  comptime_expect_error({
-    o := Option(_MoTok).Some(_MoTok(v : i32(3)));
-    _n := match(
-      &o,
-      .Some(t) => {
-        (f : Impl(Fn() -> i32)) = (() => (t.v + i32(1)));
-        f()
-      },
-      .None => i32(0)
-    );
-  }, "the closure captures `t`, whose type `_MoTok` is move-only");
+  }, "still live");
+  assert(w.is_some(), "nothing wrote w");
 });
-test("a reference capture of a binding is the explicit capture list, a copy the explicit clone", {
+test("a capture list reborrows a binding, and a copy is the explicit clone", {
   o := Option(String).Some(String.from("hello"));
   n := match(
     &o,
