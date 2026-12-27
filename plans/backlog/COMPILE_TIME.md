@@ -1,7 +1,7 @@
 # Compile time and disk: faster than Rust, smaller than Rust
 
 **Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
-the coordinator. B1 landed in v0.2.95 (#2794); B2a is built (§7.1). Nothing else is.**
+the coordinator. B1 (#2794) and B2a (#2798) landed in v0.2.95. Nothing else is built.**
 
 **The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
 as Blood, Silk and Zig if possible.*
@@ -371,7 +371,7 @@ each entry waits for, and the list of entries that wait for it. The emission rea
 | Codegen, emit | 784 s | 119 s |
 | The emission | 2,266 s | 1,580 s |
 
-**B2a, built on `v0295/impl-entry-counter`.** `generic_impl_entry_count` adds the lengths of the lists in place. A
+**B2a, landed (#2798, v0.2.95).** `generic_impl_entry_count` adds the lengths of the lists in place. A
 separate counter would have to be kept right by every push and purge. `check
 src/main.yo`, both compilers built from the same tree by v0.2.94 and linked to glibc's `malloc` for the count (M):
 
@@ -397,6 +397,11 @@ Gate: `check src/main.yo`, `check ./std` and the C of `src/main.yo` unchanged; t
   mode. With a release build of it put under the same compiler on the M4, `check src/lexer.yo` runs 25% fewer
   instructions and 12% less CPU time, and `check src/evaluator/utils.yo` 15% and 3% (M, four rounds and one). A small gain,
   for a small change in `src/main.yo`.
+- **The C compiler of `nix develop`.** The same C runs 11% more instructions when this box's clang builds it than when
+  the Mac's does (M: 102.9 G and 92.8 G for `check src/lexer.yo`). The hardening flags that the Nix wrapper adds are
+  about half of it (97.0 G with them off); the rest is the other clang. So two binaries are compared only when one C
+  compiler built both. Yo's own code did not change here: the C that v0.2.94 emits for the compiler and the C that
+  today's compiler emits, built by one clang, run within 0.03% of each other.
 - **The Linux release is static musl.** It was 1.64 times slower than a glibc build of the same source on 2026-11-10 (R).
   §1's pair cannot decide it: the two binaries are different sources, and the musl one is faster on one program and
   slower on the other. It needs its own measurement, in one source and with instructions counted.
