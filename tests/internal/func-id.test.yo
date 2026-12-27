@@ -1,0 +1,32 @@
+/// `FuncId` (src/func-id.yo): two ids are one function when their texts are
+/// equal, whichever handles hold them, and a table finds an id by its text.
+{ String } :: import("std/string");
+{ HashMap } :: import("std/collections/hash-map");
+{ assert } :: import("std/assert");
+{ FuncId } :: import("../../src/func-id.yo");
+
+test("FuncId: equal texts are equal ids, also when each id holds its own text", {
+  a := FuncId.new(String.from("fn_a_i32"));
+  b := FuncId.new(String.from("fn_a_i32"));
+  c := FuncId.new(String.from("fn_a_i64"));
+  assert(a == b, "two ids of one text differ");
+  assert(a == a.clone(), "a clone differs from its id");
+  assert(!(a == c) && (a != c), "ids of two texts are equal");
+});
+test("FuncId: a table finds an id by its text", {
+  mut(m) := HashMap(FuncId, usize).new();
+  a := FuncId.new(String.from("fn_a"));
+  _first := m.insert(a.clone(), usize(1));
+  _second := m.insert(FuncId.new(String.from("fn_b")), usize(2));
+  assert(m.get(&a).copied() == .Some(usize(1)), "an id does not find its own entry");
+  assert(m.get(&FuncId.new(String.from("fn_a"))).copied() == .Some(usize(1)), "another id of the same text does not find the entry");
+  assert(!m.contains_key(&FuncId.new(String.from("fn_c"))), "an id of no entry finds one");
+  _again := m.insert(FuncId.new(String.from("fn_a")), usize(3));
+  assert((m.len() == usize(2)) && (m.get(&a).copied() == .Some(usize(3))), "another id of the same text makes a second entry");
+});
+test("FuncId: the id of no function has an empty text, and an id prints as its text", {
+  none := FuncId.empty();
+  assert(none.is_empty() && (none == FuncId.new(String.new())), "the id of no function is not the empty text");
+  a := FuncId.new(String.from("fn_a"));
+  assert(!a.is_empty() && (a.text().* == "fn_a") && (`${a}_i32` == "fn_a_i32"), "an id does not print as its text");
+});

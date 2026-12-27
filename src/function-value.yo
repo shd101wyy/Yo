@@ -3,6 +3,7 @@
 //! The `EvalValue.FuncVal` variant defined in `value.yo` doesn't carry the
 //! closure or registration fields, so this file holds the side tables that
 //! emulate them, keyed by `func_id : String` (the unique function id).
+{ FuncId } :: import("./func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { eprintln } :: import("std/fmt");
@@ -20,9 +21,9 @@
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `HashMap(String, TypeValue)` (1 use)
-_c_len_1 :: (fn(m : &HashMap(String, TypeValue)) -> usize)(m.len());
+_c_len_1 :: (fn(m : &HashMap(FuncId, TypeValue)) -> usize)(m.len());
 /// (seed window) See refcell.yo's filler block; concrete K for the `.into_iter()` chain.
-_capture_info_keys :: (fn(m : &HashMap(String, ClosureCaptureInfo)) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
+_capture_info_keys :: (fn(m : &HashMap(FuncId, ClosureCaptureInfo)) -> ArrayList(FuncId))(m.keys().cloned().collect(ArrayList(FuncId)));
 // ---------------------------------------------------------------------------
 // Closure side-table
 // ---------------------------------------------------------------------------
@@ -32,15 +33,15 @@ _capture_info_keys :: (fn(m : &HashMap(String, ClosureCaptureInfo)) -> ArrayList
 /// default-args / func-type registries). Set when an anon-fn is typed
 /// as a closure (`evaluator/calls/closure-type.yo`); read by the codegen
 /// function-emission driver to prepend the `void* closure_context` capture param
-(g_closure_fn_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_closure_fn_registry : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// Mark a function (by `func_id`) as a closure. Idempotent.
-mark_as_closure_fn :: (fn(func_id : &String) -> unit)({
+mark_as_closure_fn :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_closure_fn_registry.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
 });
 /// True if the function identified by `func_id` is a closure (takes a capture
 /// context as its first C parameter).
-is_closure_fn :: (fn(func_id : &String) -> bool)(
+is_closure_fn :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_closure_fn_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(_) => true,
@@ -53,9 +54,9 @@ is_closure_fn :: (fn(func_id : &String) -> bool)(
 /// captures it did not move when the call ends. Codegen reads this to keep the
 /// body's scope-end drops of capture fields, which an `Fn` body skips because
 /// its closure still owns them.
-(g_fnonce_closure_fn_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_fnonce_closure_fn_registry : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// Mark a closure (by `func_id`) as owning its captures. Idempotent.
-mark_as_fnonce_closure_fn :: (fn(func_id : &String) -> unit)({
+mark_as_fnonce_closure_fn :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_fnonce_closure_fn_registry.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
 });
@@ -70,7 +71,7 @@ mark_fnonce_capture_struct :: (fn(struct_id : &String) -> unit)({
 is_fnonce_capture_struct :: (fn(struct_id : &String) -> bool)(g_fnonce_capture_struct_ids.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).copied()).is_some());
 /// True if the closure identified by `func_id` owns its captures (its body
 /// was typed against `FnOnce(...)` with a capture list).
-is_fnonce_closure_fn :: (fn(func_id : &String) -> bool)(
+is_fnonce_closure_fn :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_fnonce_closure_fn_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(_) => true,
@@ -88,7 +89,7 @@ is_fnonce_closure_fn :: (fn(func_id : &String) -> bool)(
 /// `current_closure_capture_frame_level`). Recorded in
 /// `evaluate_anonymous_function_implementation` for io.async closures.
 ClosureCaptureInfo :: struct(capture_type : TypeValue, frame_level : usize);
-(g_closure_capture_info : RefCell(HashMap(String, ClosureCaptureInfo))) = RefCell(HashMap(String, ClosureCaptureInfo)).new(HashMap(String, ClosureCaptureInfo).new());
+(g_closure_capture_info : RefCell(HashMap(FuncId, ClosureCaptureInfo))) = RefCell(HashMap(FuncId, ClosureCaptureInfo)).new(HashMap(FuncId, ClosureCaptureInfo).new());
 /// Record a closure's capture-struct type + defining frame level, by func_id.
 // Source-position identity for closures: every re-eval of the SAME source
 // closure (def-time trial, enclosing-fn specialization, deferred completion)
@@ -99,10 +100,10 @@ ClosureCaptureInfo :: struct(capture_type : TypeValue, frame_level : usize);
 // early fids, nf=2 emitted). The source token (module:row:col) is stable
 // across clones; keying capture info by it lets get_closure_capture_info
 // return the LARGEST struct any generation recorded for that source closure.
-(g_closure_fid_source : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_closure_fid_source : RefCell(HashMap(FuncId, String))) = RefCell(HashMap(FuncId, String)).new(HashMap(FuncId, String).new());
 (g_closure_capture_by_source : RefCell(HashMap(String, ClosureCaptureInfo))) = RefCell(HashMap(String, ClosureCaptureInfo)).new(HashMap(String, ClosureCaptureInfo).new());
 /// Record the source key for a closure fid (at FuncVal mint).
-register_closure_fid_source :: (fn(func_id : &String, src_key : &String) -> unit)({
+register_closure_fid_source :: (fn(func_id : &FuncId, src_key : &String) -> unit)({
   if(debug_knob(`YO_DEBUG_CAPTURE`).is_some(), {
     eprintln(`[fid-src] fid=${func_id} src=${src_key}`);
   });
@@ -115,7 +116,7 @@ _capture_struct_field_count :: (fn(t : &TypeValue) -> usize)(
   match(t, Rc(.Struct({ field_labels : cfl })) => cfl.len(), _ => usize(0))
 );
 derive(ClosureCaptureInfo, Clone);
-register_closure_capture_info :: (fn(func_id : &String, info : &ClosureCaptureInfo) -> unit)({
+register_closure_capture_info :: (fn(func_id : &FuncId, info : &ClosureCaptureInfo) -> unit)({
   if(debug_knob(`YO_DEBUG_CAPTURE`).is_some(), {
     (reg_flds : String) = String.new();
     match(
@@ -184,9 +185,9 @@ register_closure_capture_info :: (fn(func_id : &String, info : &ClosureCaptureIn
 /// struct id recovers the closure fid, whose registered func type carries the
 /// callable Func signature. Linear scan — only reached on the non-Func callee
 /// miss path.
-find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String) -> Option(String))({
+find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String) -> Option(FuncId))({
   it := g_closure_capture_info.with(_capture_info_keys).into_iter();
-  (out : Option(String)) = Option(String).None;
+  (out : Option(FuncId)) = Option(FuncId).None;
   (go : bool) = true;
   while(go, {
     match(
@@ -196,7 +197,7 @@ find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String) -> Option(Stri
         .Some(ci) => match(
           &ci.capture_type,
           Rc(.Struct({ id : csid })) => if(csid.* == struct_id.*, {
-            out = Option(String).Some(fid.clone());
+            out = Option(FuncId).Some(fid.clone());
             go = false;
           }),
           _ => ()
@@ -210,7 +211,7 @@ find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String) -> Option(Stri
   });
   out
 });
-get_closure_capture_info :: (fn(func_id : &String) -> Option(ClosureCaptureInfo))({
+get_closure_capture_info :: (fn(func_id : &FuncId) -> Option(ClosureCaptureInfo))({
   fid_info := g_closure_capture_info.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned());
   // Cross-generation fallback: prefer the LARGEST capture struct any
   // generation of this SOURCE closure recorded (see g_closure_capture_by_source).
@@ -239,14 +240,14 @@ get_closure_capture_info :: (fn(func_id : &String) -> Option(ClosureCaptureInfo)
 /// standalone copy.
 /// Populated when the closure has await analysis
 /// (io_async_await_analysis hit).
-(g_io_async_sm_closure_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_io_async_sm_closure_registry : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// Mark a closure (by func_id) as an io.async state-machine closure. Idempotent.
-mark_io_async_sm_closure :: (fn(func_id : &String) -> unit)({
+mark_io_async_sm_closure :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_io_async_sm_closure_registry.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
 });
 /// Returns true if `func_id` is an io.async state-machine closure.
-is_io_async_sm_closure :: (fn(func_id : &String) -> bool)(
+is_io_async_sm_closure :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_io_async_sm_closure_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(_) => true,
@@ -259,16 +260,16 @@ is_io_async_sm_closure :: (fn(func_id : &String) -> bool)(
 /// analysis probe, dispatcher routing, slot collection) — this registry, filled
 /// on the FIRST successful extraction (io_async_await_analysis), makes the later
 /// reads idempotent. Populated on the FSM path (closures with await analysis).
-(g_io_async_closure_fid_by_expr : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_io_async_closure_fid_by_expr : RefCell(HashMap(String, FuncId))) = RefCell(HashMap(String, FuncId)).new(HashMap(String, FuncId).new());
 /// Record the io.async call expr (by AST id, stringified) → closure func_id.
-register_io_async_closure_fid :: (fn(expr_id : &String, func_id : &String) -> unit)({
+register_io_async_closure_fid :: (fn(expr_id : &String, func_id : &FuncId) -> unit)({
   // Owned captures (`with_mut`'s callback is a by-value parameter).
   iac_expr := expr_id.clone();
   iac_fid := func_id.clone();
   g_io_async_closure_fid_by_expr.with_mut({ iac_expr, iac_fid }(m) => m.insert(iac_expr, iac_fid));
 });
 /// Look up the closure func_id recorded for an io.async call expr.
-lookup_io_async_closure_fid :: (fn(expr_id : &String) -> Option(String))(
+lookup_io_async_closure_fid :: (fn(expr_id : &String) -> Option(FuncId))(
   g_io_async_closure_fid_by_expr.with({ expr_id : &expr_id.* }(m) => m.get(expr_id.clone()).cloned())
 );
 /// Global map from `func_id` → the function's own resolved `Func` TypeValue
@@ -279,7 +280,7 @@ lookup_io_async_closure_fid :: (fn(expr_id : &String) -> Option(String))(
 /// function-definition time, where it is known. Resolves Gap 10
 /// (issues/retired/codegen-port-type-model-gaps.md): the function-emission driver
 /// reads `get_func_type(func_id)` to build the prototype.
-(g_func_type_registry : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+(g_func_type_registry : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
 /// The CONCRETE type a closure's body evaluated to at DEFINITION time, keyed
 /// by the closure's FuncVal id. Registered by the `=>` lambda path
 /// (evaluator/values/anonymous-function.yo) only when the def-time body eval
@@ -293,22 +294,19 @@ lookup_io_async_closure_fid :: (fn(expr_id : &String) -> Option(String))(
 /// issues/retired/yo-self-hollow-test-batch-main.md, fourth round). Substituting
 /// this body type as the given return lets `U` bind concretely through the
 /// SAME env channel the spec body eval reads.
-(g_closure_body_type_registry : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
-register_closure_body_type :: (fn(func_id : &String, body_ty : &TypeValue) -> unit)({
+(g_closure_body_type_registry : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
+register_closure_body_type :: (fn(func_id : &FuncId, body_ty : &TypeValue) -> unit)({
   // Owned capture (`with_mut`'s callback is a by-value parameter).
   cbt_key := func_id.clone();
   g_closure_body_type_registry.with_mut({ body_ty : Rc.clone(body_ty), cbt_key }(m) => m.insert(cbt_key, Rc.clone(body_ty)));
 });
-get_closure_body_type :: (fn(func_id : &String) -> Option(TypeValue))(
+get_closure_body_type :: (fn(func_id : &FuncId) -> Option(TypeValue))(
   g_closure_body_type_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 /// Record a function's own resolved `Func` type by func_id (called when the
 /// FuncVal is created). Resolves Gap 10 for the codegen function-emission driver.
-/// The key SHARES the caller's id handle: `String.clone` is a byte copy, and a
-/// specialized id can run to 25 KB, so a cloned key was one more copy of an
-/// id the FuncVal already holds (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.23).
-/// Function ids are never mutated in place once minted.
-register_func_type :: (fn(func_id : &String, func_ty : &TypeValue) -> unit)({
+/// The key shares the text of the id that the FuncVal holds (`FuncId`).
+register_func_type :: (fn(func_id : &FuncId, func_ty : &TypeValue) -> unit)({
   record_owned_func_id(func_id);
   // Owned capture (`with_mut`'s callback is a by-value parameter).
   ft_key := func_id.clone();
@@ -322,12 +320,12 @@ register_func_type :: (fn(func_id : &String, func_ty : &TypeValue) -> unit)({
 /// `comptime_expect_error`): the mutable registries keep the definition, and
 /// codegen would emit a body referencing
 /// undeclared outer variables. should_skip_function_codegen consults this.
-(g_unemittable_fns : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-mark_fn_unemittable :: (fn(func_id : &String) -> unit)({
+(g_unemittable_fns : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+mark_fn_unemittable :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_unemittable_fns.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
 });
-is_fn_unemittable :: (fn(func_id : &String) -> bool)(
+is_fn_unemittable :: (fn(func_id : &FuncId) -> bool)(
   g_unemittable_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
 );
 // ---------------------------------------------------------------------------
@@ -339,12 +337,12 @@ is_fn_unemittable :: (fn(func_id : &String) -> bool)(
 /// runtime function's body as the user wrote it, so it is not a compile-time
 /// context: a `:=` in it stays legal
 /// (issues/fixed/colon-equals-is-accepted-in-a-compile-time-context.md).
-(g_ctfe_clone_fns : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-mark_fn_ctfe_clone :: (fn(func_id : &String) -> unit)({
+(g_ctfe_clone_fns : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+mark_fn_ctfe_clone :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_ctfe_clone_fns.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
 });
-is_fn_ctfe_clone :: (fn(func_id : &String) -> bool)(
+is_fn_ctfe_clone :: (fn(func_id : &FuncId) -> bool)(
   g_ctfe_clone_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
 );
 // ---------------------------------------------------------------------------
@@ -357,19 +355,19 @@ is_fn_ctfe_clone :: (fn(func_id : &String) -> bool)(
 /// and ill-typed, since the SomeT renders as whichever capture struct was
 /// last registered under its id
 /// (issues/fixed/forwarded-closure-param-shares-specialization.md).
-(g_specialized_originals : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-mark_fn_specialized :: (fn(func_id : &String) -> unit)({
+(g_specialized_originals : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+mark_fn_specialized :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_specialized_originals.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
 });
-fn_has_specializations :: (fn(func_id : &String) -> bool)(
+fn_has_specializations :: (fn(func_id : &FuncId) -> bool)(
   g_specialized_originals.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
 );
 /// The recorded `Func` type for `func_id`, or `t_unit()` if none was registered.
 /// Every function the evaluator registered a type for (std included) — the
 /// denominator of plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §9's number.
 registered_func_type_count :: (fn() -> usize)(g_func_type_registry.with(_c_len_1));
-get_func_type :: (fn(func_id : &String) -> TypeValue)(
+get_func_type :: (fn(func_id : &FuncId) -> TypeValue)(
   match(
     g_func_type_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(ty) => ty,
@@ -394,7 +392,7 @@ get_func_type :: (fn(func_id : &String) -> TypeValue)(
 /// `try_to_implement_function_by_function_type` before body eval) are part of the
 /// def-time body-eval wiring — the remaining multi-layer work
 /// (plans/archive/DEFTIME_BODY_EVAL.md). This is the proven storage API for that push.
-(g_func_parameters_frame : RefCell(HashMap(String, Frame))) = RefCell(HashMap(String, Frame)).new(HashMap(String, Frame).new());
+(g_func_parameters_frame : RefCell(HashMap(FuncId, Frame))) = RefCell(HashMap(FuncId, Frame)).new(HashMap(FuncId, Frame).new());
 // Per-parameter `is_compile_time_only` flags (the `comptime(name) : T` param
 // modifier). `TypeValue.Func`/`FuncMeta` do NOT carry a per-param comptime bit
 // (a parameter's mode is its slot type), so — like the defaults
@@ -405,8 +403,8 @@ get_func_type :: (fn(func_id : &String) -> TypeValue)(
 // `comptime_float`) must lower the arg to its runtime type, or the specialized
 // body dispatches to the COMPTIME impl (`__yo_comptime_float_neg`, undeclared).
 // Keyed/copied like the defaults (fn-type-expr id → FuncVal id).
-(g_func_param_comptime : RefCell(HashMap(String, ArrayList(bool)))) = RefCell(HashMap(String, ArrayList(bool))).new(HashMap(String, ArrayList(bool)).new());
-register_func_param_comptime :: (fn(func_id : &String, flags : &ArrayList(bool)) -> unit)({
+(g_func_param_comptime : RefCell(HashMap(FuncId, ArrayList(bool)))) = RefCell(HashMap(FuncId, ArrayList(bool))).new(HashMap(FuncId, ArrayList(bool)).new());
+register_func_param_comptime :: (fn(func_id : &FuncId, flags : &ArrayList(bool)) -> unit)({
   // Keep the table sparse — only register when at least one param is comptime.
   (any_ct : bool) = false;
   (i : usize) = usize(0);
@@ -427,7 +425,7 @@ register_func_param_comptime :: (fn(func_id : &String, flags : &ArrayList(bool))
     g_func_param_comptime.with_mut({ func_id_owned, flags_owned }(m) => m.insert(func_id_owned.clone(), flags_owned));
   });
 });
-copy_func_param_comptime :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_param_comptime :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_param_comptime.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(flags) => {
@@ -438,7 +436,7 @@ copy_func_param_comptime :: (fn(from_id : &String, to_id : &String) -> unit)({
     .None => ()
   );
 });
-get_func_param_comptime :: (fn(func_id : &String) -> ArrayList(bool))(
+get_func_param_comptime :: (fn(func_id : &FuncId) -> ArrayList(bool))(
   match(g_func_param_comptime.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()), .Some(f) => f, .None => ArrayList(bool).new())
 );
 /// How many functions have a `comptime` parameter on record (the B2 plateau test's probe).
@@ -446,7 +444,7 @@ func_param_comptime_count :: (fn() -> usize)(g_func_param_comptime.with(m => m.l
 /// Drop the given function ids from this module's per-function registries
 /// (see `purge_function_side_tables`, plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
 /// Phase 1 step 5).
-purge_function_value_tables :: (fn(ids : &ArrayList(String)) -> unit)({
+purge_function_value_tables :: (fn(ids : &ArrayList(FuncId)) -> unit)({
   (i : usize) = usize(0);
   while(i < ids.len(), {
     match(

@@ -37,6 +37,7 @@
 //!
 //! A family that is not written yet answers `Stop.Unlowered`: the body is
 //! skipped and counted "unlowered: <head>".
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
@@ -1561,7 +1562,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   captures_something := match(&ctx.captured_variables, .Some(captured) => (captured.len() > usize(0)), .None => false);
   // A `=>` literal's function has a `closure_` id (`stable_func_id` in
   // values/anonymous-function.yo), whether or not it captures anything.
-  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.starts_with("closure_"), _ => false);
+  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.text().starts_with("closure_"), _ => false);
   if((kind == BodyKind.Async) || is_closure || captures_something, {
     _count(String.from("skipped: literal"));
     return(());
@@ -1580,18 +1581,18 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // context's value is a stand-in (a function written with its type first).
   own_id := match(
     fb.published_fn_id.clone(),
-    .Some(published) => Option(String).Some(published),
-    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+    .Some(published) => Option(FuncId).Some(published),
+    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(FuncId).Some(data.*.func_id.clone()), _ => Option(FuncId).None)
   );
   specialized := match(
     &ctx.currently_specializing_function,
-    .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(String).Some(sf.specialized_func_id.clone()), Option(String).None), .None => Option(String).None),
-    .None => Option(String).None
+    .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(FuncId).Some(sf.specialized_func_id.clone()), Option(FuncId).None), .None => Option(FuncId).None),
+    .None => Option(FuncId).None
   );
   // An instance is keyed as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
   instance := match(&specialized, .Some(id) => `${id} ${type_to_string(&fn_ty)}`, .None => String.new());
-  instance_fn := match(&specialized, .Some(id) => Option(String).Some(id.clone()), .None => own_id.clone());
+  instance_fn := match(&specialized, .Some(id) => Option(FuncId).Some(id.clone()), .None => own_id.clone());
   // An instance reads its signature's origin rows from the definition's
   // function type (`Lower.definition_slot`).
   definition := match(&specialized, .Some(_) => match(&ctx.currently_specializing_function, .Some(sf) => Option(TypeValue).Some(get_func_type(&sf.original_func_id)), .None => Option(TypeValue).None), .None => Option(TypeValue).None);

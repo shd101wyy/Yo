@@ -9,6 +9,7 @@
 //!
 //! An effect row is a `generic(E : Type.Struct)` parameter; the older `...(E)`
 //! spread spelling was removed (2026-10-03) and is reported as an error.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln, StringBuilder } :: import("std/fmt");
 {
@@ -112,16 +113,16 @@
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-_c_len_2 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
-_c_len_3 :: (fn(m : &HashMap(String, ArrayList(Option(EvalValue)))) -> usize)(m.len());
-_c_len_4 :: (fn(m : &HashMap(String, VariadicParamEntry)) -> usize)(m.len());
-_c_len_6 :: (fn(m : &HashMap(String, AstExpr)) -> usize)(m.len());
-_c_len_7 :: (fn(m : &HashMap(String, FuncParamDefaultExprs)) -> usize)(m.len());
-_c_len_8 :: (fn(m : &HashMap(String, ArrayList(Option(AstExpr)))) -> usize)(m.len());
-_c_len_9 :: (fn(m : &HashMap(String, ArrayList(WhereConstraintEntry))) -> usize)(m.len());
-_c_len_10 :: (fn(m : &HashMap(String, ArrayList(AstExpr))) -> usize)(m.len());
-_c_len_11 :: (fn(m : &HashMap(String, ArrayList(String))) -> usize)(m.len());
-_c_len_12 :: (fn(m : &HashMap(String, String)) -> usize)(m.len());
+_c_len_2 :: (fn(m : &HashMap(FuncId, bool)) -> usize)(m.len());
+_c_len_3 :: (fn(m : &HashMap(FuncId, ArrayList(Option(EvalValue)))) -> usize)(m.len());
+_c_len_4 :: (fn(m : &HashMap(FuncId, VariadicParamEntry)) -> usize)(m.len());
+_c_len_6 :: (fn(m : &HashMap(FuncId, AstExpr)) -> usize)(m.len());
+_c_len_7 :: (fn(m : &HashMap(FuncId, FuncParamDefaultExprs)) -> usize)(m.len());
+_c_len_8 :: (fn(m : &HashMap(FuncId, ArrayList(Option(AstExpr)))) -> usize)(m.len());
+_c_len_9 :: (fn(m : &HashMap(FuncId, ArrayList(WhereConstraintEntry))) -> usize)(m.len());
+_c_len_10 :: (fn(m : &HashMap(FuncId, ArrayList(AstExpr))) -> usize)(m.len());
+_c_len_11 :: (fn(m : &HashMap(FuncId, ArrayList(String))) -> usize)(m.len());
+_c_len_12 :: (fn(m : &HashMap(FuncId, String)) -> usize)(m.len());
 // Optional-parameter side-table (default-argument support).
 //
 // `TypeValue.Func` carries only parallel `param_labels`/`param_types`
@@ -137,10 +138,10 @@ _c_len_12 :: (fn(m : &HashMap(String, String)) -> usize)(m.len());
 // type-expression id; `try_to_implement_function_by_function_type` then
 // copies the entry under the freshly-minted `FuncVal` id, which is what
 // the call site (`helper.yo` / the FuncVal-call arm) has in hand.
-(g_func_param_defaults : RefCell(HashMap(String, ArrayList(Option(EvalValue))))) = RefCell(HashMap(String, ArrayList(Option(EvalValue)))).new(HashMap(String, ArrayList(Option(EvalValue))).new());
+(g_func_param_defaults : RefCell(HashMap(FuncId, ArrayList(Option(EvalValue))))) = RefCell(HashMap(FuncId, ArrayList(Option(EvalValue)))).new(HashMap(FuncId, ArrayList(Option(EvalValue))).new());
 /// Register the per-parameter default values for a function.
 /// No-op when no parameter has a default (keeps the table sparse).
-register_func_param_defaults :: (fn(func_id : &String, defaults : &ArrayList(Option(EvalValue))) -> unit)({
+register_func_param_defaults :: (fn(func_id : &FuncId, defaults : &ArrayList(Option(EvalValue))) -> unit)({
   (any_default : bool) = false;
   (i : usize) = usize(0);
   while((i < defaults.len()) && !any_default, {
@@ -163,7 +164,7 @@ register_func_param_defaults :: (fn(func_id : &String, defaults : &ArrayList(Opt
 /// Copy a registered default-values entry from `from_id` to `to_id`
 /// (used to re-key from the fn-type-expr id to the FuncVal id). No-op
 /// when `from_id` has no entry.
-copy_func_param_defaults :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_param_defaults :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_param_defaults.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(defaults) => {
@@ -182,8 +183,8 @@ copy_func_param_defaults :: (fn(from_id : &String, to_id : &String) -> unit)({
 /// ComptimeList(T))` — `elems` was unresolved in the body).
 VariadicParamEntry :: struct(label : String, ty : TypeValue);
 derive(VariadicParamEntry, Clone);
-(g_func_variadic_params : RefCell(HashMap(String, VariadicParamEntry))) = RefCell(HashMap(String, VariadicParamEntry)).new(HashMap(String, VariadicParamEntry).new());
-register_func_variadic_param :: (fn(func_id : &String, label : &String, ty : &TypeValue) -> unit)({
+(g_func_variadic_params : RefCell(HashMap(FuncId, VariadicParamEntry))) = RefCell(HashMap(FuncId, VariadicParamEntry)).new(HashMap(FuncId, VariadicParamEntry).new());
+register_func_variadic_param :: (fn(func_id : &FuncId, label : &String, ty : &TypeValue) -> unit)({
   if(label.* != "...", {
     record_owned_func_id(func_id.clone());
     vp_id := func_id.clone();
@@ -192,7 +193,7 @@ register_func_variadic_param :: (fn(func_id : &String, label : &String, ty : &Ty
     g_func_variadic_params.with_mut({ vp_id, vp_label, vp_ty : Rc.clone(vp_ty) }(m) => m.insert(vp_id, VariadicParamEntry(label : vp_label, ty : vp_ty)));
   });
 });
-copy_func_variadic_param :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_variadic_param :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_variadic_params.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(entry) => {
@@ -203,12 +204,12 @@ copy_func_variadic_param :: (fn(from_id : &String, to_id : &String) -> unit)({
     .None => ()
   );
 });
-get_func_variadic_param :: (fn(func_id : &String) -> Option(VariadicParamEntry))(
+get_func_variadic_param :: (fn(func_id : &FuncId) -> Option(VariadicParamEntry))(
   g_func_variadic_params.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 /// Return the per-parameter default values for `func_id`, or an empty
 /// list when none are registered (i.e. all parameters required).
-get_func_param_defaults :: (fn(func_id : &String) -> ArrayList(Option(EvalValue)))(
+get_func_param_defaults :: (fn(func_id : &FuncId) -> ArrayList(Option(EvalValue)))(
   match(
     g_func_param_defaults.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(defaults) => defaults,
@@ -226,8 +227,8 @@ get_func_param_defaults :: (fn(func_id : &String) -> ArrayList(Option(EvalValue)
 // `TryInto(i64).try_into` have identical parameter TYPES
 // (`self : Self, comptime(_To) : Type`) and differ only in `_To`'s assigned
 // value (std/prelude.yo:7645).
-(g_func_param_assigned_values : RefCell(HashMap(String, ArrayList(Option(EvalValue))))) = RefCell(HashMap(String, ArrayList(Option(EvalValue)))).new(HashMap(String, ArrayList(Option(EvalValue))).new());
-register_func_param_assigned_values :: (fn(func_id : &String, assigned : &ArrayList(Option(EvalValue))) -> unit)({
+(g_func_param_assigned_values : RefCell(HashMap(FuncId, ArrayList(Option(EvalValue))))) = RefCell(HashMap(FuncId, ArrayList(Option(EvalValue)))).new(HashMap(FuncId, ArrayList(Option(EvalValue))).new());
+register_func_param_assigned_values :: (fn(func_id : &FuncId, assigned : &ArrayList(Option(EvalValue))) -> unit)({
   // Keep the table sparse — only register when at least one param has one.
   (any_assigned : bool) = false;
   (i : usize) = usize(0);
@@ -248,7 +249,7 @@ register_func_param_assigned_values :: (fn(func_id : &String, assigned : &ArrayL
     g_func_param_assigned_values.with_mut({ assigned_owned, func_id_owned }(m) => m.insert(func_id_owned, assigned_owned.clone()));
   });
 });
-copy_func_param_assigned_values :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_param_assigned_values :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_param_assigned_values.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(assigned) => {
@@ -259,7 +260,7 @@ copy_func_param_assigned_values :: (fn(from_id : &String, to_id : &String) -> un
     .None => ()
   );
 });
-get_func_param_assigned_values :: (fn(func_id : &String) -> ArrayList(Option(EvalValue)))(
+get_func_param_assigned_values :: (fn(func_id : &FuncId) -> ArrayList(Option(EvalValue)))(
   match(
     g_func_param_assigned_values.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(assigned) => assigned,
@@ -274,13 +275,13 @@ get_func_param_assigned_values :: (fn(func_id : &String) -> ArrayList(Option(Eva
 // lineage. (Substitution-based re-resolution would keep the def-era
 // instance and split the lineage: the imm_map `_alloc_pairs` expected/actual
 // struct-id mismatch.)
-(g_func_return_type_expr : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
-register_func_return_type_expr :: (fn(func_id : &String, e : &AstExpr) -> unit)({
+(g_func_return_type_expr : RefCell(HashMap(FuncId, AstExpr))) = RefCell(HashMap(FuncId, AstExpr)).new(HashMap(FuncId, AstExpr).new());
+register_func_return_type_expr :: (fn(func_id : &FuncId, e : &AstExpr) -> unit)({
   record_owned_func_id(func_id.clone());
   func_id_owned := func_id.clone();
   g_func_return_type_expr.with_mut({ func_id_owned, e : Rc.clone(e.*) }(m) => m.insert(func_id_owned.clone(), e));
 });
-copy_func_return_type_expr :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_return_type_expr :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_return_type_expr.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(e) => {
@@ -291,7 +292,7 @@ copy_func_return_type_expr :: (fn(from_id : &String, to_id : &String) -> unit)({
     .None => ()
   );
 });
-get_func_return_type_expr :: (fn(func_id : &String) -> Option(AstExpr))(
+get_func_return_type_expr :: (fn(func_id : &FuncId) -> Option(AstExpr))(
   g_func_return_type_expr.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 // Parallel side-table: per-parameter default-value EXPRESSIONS (the `?= EXPR`
@@ -310,8 +311,8 @@ get_func_return_type_expr :: (fn(func_id : &String) -> Option(AstExpr))(
 //
 // `def_self` is `Self` there: the type whose `impl` defines the function.
 FuncParamDefaultExprs :: struct(exprs : ArrayList(Option(AstExpr)), def_env : Environment, def_self : Option(TypeValue));
-(g_func_param_default_exprs : RefCell(HashMap(String, FuncParamDefaultExprs))) = RefCell(HashMap(String, FuncParamDefaultExprs)).new(HashMap(String, FuncParamDefaultExprs).new());
-register_func_param_default_exprs :: (fn(func_id : &String, exprs : &ArrayList(Option(AstExpr)), def_env : &Environment, def_self : &Option(TypeValue)) -> unit)({
+(g_func_param_default_exprs : RefCell(HashMap(FuncId, FuncParamDefaultExprs))) = RefCell(HashMap(FuncId, FuncParamDefaultExprs)).new(HashMap(FuncId, FuncParamDefaultExprs).new());
+register_func_param_default_exprs :: (fn(func_id : &FuncId, exprs : &ArrayList(Option(AstExpr)), def_env : &Environment, def_self : &Option(TypeValue)) -> unit)({
   (any_default : bool) = false;
   (i : usize) = usize(0);
   while((i < exprs.len()) && !any_default, {
@@ -331,7 +332,7 @@ register_func_param_default_exprs :: (fn(func_id : &String, exprs : &ArrayList(O
     g_func_param_default_exprs.with_mut({ func_id_owned, exprs_owned, def_env : Rc.clone(def_env), def_self : def_self.clone() }(m) => m.insert(func_id_owned.clone(), FuncParamDefaultExprs(exprs : exprs_owned, def_env : def_env, def_self : def_self)));
   });
 });
-copy_func_param_default_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_param_default_exprs :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_param_default_exprs.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(entry) => {
@@ -342,7 +343,7 @@ copy_func_param_default_exprs :: (fn(from_id : &String, to_id : &String) -> unit
     .None => ()
   );
 });
-get_func_param_default_exprs :: (fn(func_id : &String) -> ArrayList(Option(AstExpr)))(
+get_func_param_default_exprs :: (fn(func_id : &FuncId) -> ArrayList(Option(AstExpr)))(
   match(
     g_func_param_default_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(entry) => entry.exprs.clone(),
@@ -356,7 +357,7 @@ derive(FuncParamDefaultExprs, Clone);
 /// neither is known; `Self` is then what it is at the call.
 default_argument_self :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     receiver : &Option(TypeValue),
     ensures(match(&s, .Some(cs) => cs.self_type.is_some(), .None => true))
   ) -> (s : Option(CallerSelf))
@@ -381,7 +382,7 @@ default_argument_self :: (
 /// generic and parameter bindings) layered between them so those still win.
 /// Without a registered definition scope, a fresh frame over `fallback`.
 /// `fallback` and `inner` are never mutated: the frame lists are copied.
-default_param_eval_env :: (fn(func_id : &String, inner : &Option(Environment), fallback : &Environment) -> Environment)({
+default_param_eval_env :: (fn(func_id : &FuncId, inner : &Option(Environment), fallback : &Environment) -> Environment)({
   out := match(
     g_func_param_default_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
     .Some(entry) => {
@@ -419,8 +420,8 @@ default_param_eval_env :: (fn(func_id : &String, inner : &Option(Environment), f
 /// imm_sorted_map-family id split (issues/retired/yo-self-69-red-list-map.md, ROOT
 /// CAUSE 2026-07-30). The list is parallel to the param order; `.None` for
 /// params without a written type.
-(g_func_param_type_exprs : RefCell(HashMap(String, ArrayList(Option(AstExpr))))) = RefCell(HashMap(String, ArrayList(Option(AstExpr)))).new(HashMap(String, ArrayList(Option(AstExpr))).new());
-register_func_param_type_exprs :: (fn(func_id : &String, exprs : &ArrayList(Option(AstExpr))) -> unit)({
+(g_func_param_type_exprs : RefCell(HashMap(FuncId, ArrayList(Option(AstExpr))))) = RefCell(HashMap(FuncId, ArrayList(Option(AstExpr)))).new(HashMap(FuncId, ArrayList(Option(AstExpr))).new());
+register_func_param_type_exprs :: (fn(func_id : &FuncId, exprs : &ArrayList(Option(AstExpr))) -> unit)({
   (any_te : bool) = false;
   (tei : usize) = usize(0);
   while((tei < exprs.len()) && !any_te, {
@@ -440,7 +441,7 @@ register_func_param_type_exprs :: (fn(func_id : &String, exprs : &ArrayList(Opti
     g_func_param_type_exprs.with_mut({ func_id_owned, exprs_owned }(m) => m.insert(func_id_owned.clone(), exprs_owned));
   });
 });
-copy_func_param_type_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_param_type_exprs :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_param_type_exprs.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(exprs) => {
@@ -451,7 +452,7 @@ copy_func_param_type_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
     .None => ()
   );
 });
-get_func_param_type_exprs :: (fn(func_id : &String) -> ArrayList(Option(AstExpr)))(
+get_func_param_type_exprs :: (fn(func_id : &FuncId) -> ArrayList(Option(AstExpr)))(
   match(
     g_func_param_type_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(exprs) => exprs,
@@ -476,10 +477,10 @@ WhereConstraintEntry :: struct(
   is_negated : bool
 );
 derive(WhereConstraintEntry, Clone);
-(g_func_where_constraints : RefCell(HashMap(String, ArrayList(WhereConstraintEntry)))) = RefCell(HashMap(String, ArrayList(WhereConstraintEntry))).new(HashMap(String, ArrayList(WhereConstraintEntry)).new());
+(g_func_where_constraints : RefCell(HashMap(FuncId, ArrayList(WhereConstraintEntry)))) = RefCell(HashMap(FuncId, ArrayList(WhereConstraintEntry))).new(HashMap(FuncId, ArrayList(WhereConstraintEntry)).new());
 /// Register the where-clause constraints for a function.
 /// No-op when the function has none (keeps the table sparse).
-register_func_where_constraints :: (fn(func_id : &String, entries : &ArrayList(WhereConstraintEntry)) -> unit)({
+register_func_where_constraints :: (fn(func_id : &FuncId, entries : &ArrayList(WhereConstraintEntry)) -> unit)({
   if(entries.len() > usize(0), {
     record_owned_func_id(func_id.clone());
     entries_owned := entries.clone();
@@ -491,10 +492,10 @@ register_func_where_constraints :: (fn(func_id : &String, entries : &ArrayList(W
 /// evaluated `WhereConstraintEntry` form above cannot express a PARAMETERIZED
 /// trait — `K <: Eq(K)` must be re-evaluated with the call's concrete `K` to
 /// yield `Eq(String)`. Keyed and re-keyed exactly like the entries table.
-(g_func_where_clause_exprs : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+(g_func_where_clause_exprs : RefCell(HashMap(FuncId, ArrayList(AstExpr)))) = RefCell(HashMap(FuncId, ArrayList(AstExpr))).new(HashMap(FuncId, ArrayList(AstExpr)).new());
 /// Register the where-clause constraint expressions for a function.
 /// No-op when the function has none (keeps the table sparse).
-register_func_where_clause_exprs :: (fn(func_id : &String, exprs : &ArrayList(AstExpr)) -> unit)({
+register_func_where_clause_exprs :: (fn(func_id : &FuncId, exprs : &ArrayList(AstExpr)) -> unit)({
   if(exprs.len() > usize(0), {
     record_owned_func_id(func_id.clone());
     func_id_owned := func_id.clone();
@@ -503,7 +504,7 @@ register_func_where_clause_exprs :: (fn(func_id : &String, exprs : &ArrayList(As
   });
 });
 /// Return the where-clause constraint expressions for `func_id` (empty when none).
-get_func_where_clause_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
+get_func_where_clause_exprs :: (fn(func_id : &FuncId) -> ArrayList(AstExpr))(
   match(
     g_func_where_clause_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(exprs) => exprs,
@@ -513,7 +514,7 @@ get_func_where_clause_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
 /// Copy a registered where-constraints entry from `from_id` to `to_id`
 /// (re-key from the fn-type-expr id to the FuncVal id). No-op when absent.
 /// Also re-keys the where-clause EXPRESSIONS table (the two travel together).
-copy_func_where_constraints :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_where_constraints :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_where_constraints.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).cloned()),
     .Some(entries) => {
@@ -540,7 +541,7 @@ copy_func_where_constraints :: (fn(from_id : &String, to_id : &String) -> unit)(
 /// still be in use, so all of them are kept, the newest last.
 FuncBinderVar :: struct(label : String, some_ty : TypeValue);
 derive(FuncBinderVar, Clone);
-(g_func_binder_vars : RefCell(HashMap(String, ArrayList(FuncBinderVar)))) = RefCell(HashMap(String, ArrayList(FuncBinderVar))).new(HashMap(String, ArrayList(FuncBinderVar)).new());
+(g_func_binder_vars : RefCell(HashMap(FuncId, ArrayList(FuncBinderVar)))) = RefCell(HashMap(FuncId, ArrayList(FuncBinderVar))).new(HashMap(FuncId, ArrayList(FuncBinderVar)).new());
 /// Record that `value`, the binding of the binder `label`, is its type
 /// variable. A binder with no type variable (a value binder) adds nothing.
 _collect_func_binder_var :: (
@@ -556,7 +557,7 @@ _collect_func_binder_var :: (
 );
 register_func_binder_vars :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     vars : &ArrayList(FuncBinderVar),
     ensures((vars.len() == usize(0)) || g_func_binder_vars.with({ func_id }(m) => m.contains_key(func_id)))
   ) -> unit
@@ -574,7 +575,7 @@ register_func_binder_vars :: (
 /// `func_id`, the newest last.
 get_func_binder_vars :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     label : &String,
     ensures((r.len() == usize(0)) || g_func_binder_vars.with({ func_id }(m) => m.contains_key(func_id)))
   ) -> (r : ArrayList(TypeValue))
@@ -592,7 +593,7 @@ get_func_binder_vars :: (
   out
 });
 /// Return the where-clause constraints for `func_id` (empty when none).
-get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstraintEntry))(
+get_func_where_constraints :: (fn(func_id : &FuncId) -> ArrayList(WhereConstraintEntry))(
   match(
     g_func_where_constraints.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(entries) => entries,
@@ -608,24 +609,24 @@ get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstrain
 /// AstExprs (definitions.yo must not depend on expr.yo — see the
 /// where-constraints table above), so they live here and are read by the
 /// body-wrapping lowering in `evaluator/builtins/contracts.yo`.
-(g_func_requires_exprs : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+(g_func_requires_exprs : RefCell(HashMap(FuncId, ArrayList(AstExpr)))) = RefCell(HashMap(FuncId, ArrayList(AstExpr))).new(HashMap(FuncId, ArrayList(AstExpr)).new());
 /// Same, for `ensures(...)`.
-(g_func_ensures_exprs : RefCell(HashMap(String, ArrayList(AstExpr)))) = RefCell(HashMap(String, ArrayList(AstExpr))).new(HashMap(String, ArrayList(AstExpr)).new());
+(g_func_ensures_exprs : RefCell(HashMap(FuncId, ArrayList(AstExpr)))) = RefCell(HashMap(FuncId, ArrayList(AstExpr))).new(HashMap(FuncId, ArrayList(AstExpr)).new());
 /// Phase V4 `decreases(M)` termination measure (at most one per fn).
-(g_func_decreases_expr : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+(g_func_decreases_expr : RefCell(HashMap(FuncId, AstExpr))) = RefCell(HashMap(FuncId, AstExpr)).new(HashMap(FuncId, AstExpr).new());
 /// V6 task 5 (FORMAL_VERIFICATION.md): `assumed()` in the signature — the
 /// fn's contracts gate callers but its BODY is outside the verifiable
 /// subset and is never walked. Sparse (present ⇒ true), like the other
 /// contract tables; same keys and lifecycle (fn-type-expr id at the
 /// signature, re-keyed under the FuncVal id at the application).
-(g_func_assumed_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_func_assumed_body : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// GENERATORS §7 (G15b) and COROUTINES §6 (CV-1b): the functions whose
 /// body, as written, ends in a `gen` expression (`true`) or a `coro`
 /// expression (`false`), whose steps owe the function's per-step clauses.
 /// The body a FuncVal carries may be the contract wrapper around it, which
 /// ends in the result label, so the verifier asks here. Same keys and
 /// lifecycle as the contract tables.
-(g_func_gen_body : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_func_gen_body : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// V6 task 3 (FORMAL_VERIFICATION.md §7): the REFINED parameters of each
 /// fn — parallel to the parameter list, the predicate `logic` function's func_id
 /// per position ("" = not refined). `refine(T, p)` evaluates to `T` (the
@@ -637,11 +638,11 @@ get_func_where_constraints :: (fn(func_id : &String) -> ArrayList(WhereConstrain
 /// signature, re-keyed under the FuncVal id at the application via
 /// copy_func_contract_exprs — which also carries it onto SPECIALIZED ids
 /// at the helper.yo mint, so generic callees refine too).
-(g_func_refined_params : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+(g_func_refined_params : RefCell(HashMap(FuncId, ArrayList(String)))) = RefCell(HashMap(FuncId, ArrayList(String))).new(HashMap(FuncId, ArrayList(String)).new());
 /// Register the per-parameter predicate ids. No-op when none is refined
 /// (keeps the table sparse).
 register_func_refined_params :: (
-  fn(func_id : &String, preds : &ArrayList(String)) -> unit
+  fn(func_id : &FuncId, preds : &ArrayList(String)) -> unit
 )({
   (any : bool) = false;
   (i : usize) = usize(0);
@@ -666,7 +667,7 @@ register_func_refined_params :: (
 });
 /// The per-parameter predicate ids for `func_id` (empty = no refinements).
 get_func_refined_params :: (
-  fn(func_id : &String) -> ArrayList(String)
+  fn(func_id : &FuncId) -> ArrayList(String)
 )(
   match(
     g_func_refined_params.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
@@ -693,10 +694,10 @@ register_refine_annotation :: (fn(expr_id : usize, pred_fid : &String) -> unit)(
 /// above. `ensures(...)` predicates name the return value through this label
 /// (decision D3: no magic `result` identifier); the body-wrapping lowering
 /// binds `<label> := (<body>)` instead of the Phase-0 magic binding.
-(g_func_return_label : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_func_return_label : RefCell(HashMap(FuncId, String))) = RefCell(HashMap(FuncId, String)).new(HashMap(FuncId, String).new());
 /// Register the signature's `requires(...)` predicates. No-op when empty
 /// (keeps the table sparse, like the where-constraints table).
-register_func_requires_exprs :: (fn(func_id : &String, preds : &ArrayList(AstExpr)) -> unit)({
+register_func_requires_exprs :: (fn(func_id : &FuncId, preds : &ArrayList(AstExpr)) -> unit)({
   if(preds.len() > usize(0), {
     record_owned_func_id(func_id.clone());
     func_id_owned := func_id.clone();
@@ -705,7 +706,7 @@ register_func_requires_exprs :: (fn(func_id : &String, preds : &ArrayList(AstExp
   });
 });
 /// Register the signature's `ensures(...)` predicates. No-op when empty.
-register_func_ensures_exprs :: (fn(func_id : &String, preds : &ArrayList(AstExpr)) -> unit)({
+register_func_ensures_exprs :: (fn(func_id : &FuncId, preds : &ArrayList(AstExpr)) -> unit)({
   if(preds.len() > usize(0), {
     record_owned_func_id(func_id.clone());
     func_id_owned := func_id.clone();
@@ -714,7 +715,7 @@ register_func_ensures_exprs :: (fn(func_id : &String, preds : &ArrayList(AstExpr
   });
 });
 /// Register the signature's `decreases(M)` measure. No-op when absent.
-register_func_decreases_expr :: (fn(func_id : &String, measure : &Option(AstExpr)) -> unit)({
+register_func_decreases_expr :: (fn(func_id : &FuncId, measure : &Option(AstExpr)) -> unit)({
   match(
     measure,
     .Some(m) => {
@@ -727,7 +728,7 @@ register_func_decreases_expr :: (fn(func_id : &String, measure : &Option(AstExpr
   );
 });
 /// Register the signature's `assumed()` marker. No-op when absent (sparse).
-register_func_assumed_body :: (fn(func_id : &String, assumed_ : bool) -> unit)({
+register_func_assumed_body :: (fn(func_id : &FuncId, assumed_ : bool) -> unit)({
   if(assumed_, {
     record_owned_func_id(func_id.clone());
     func_id_owned := func_id.clone();
@@ -736,7 +737,7 @@ register_func_assumed_body :: (fn(func_id : &String, assumed_ : bool) -> unit)({
 });
 /// Whether `func_id`'s signature carried `assumed()` (the body is outside
 /// the verifiable subset; contracts still gate callers).
-has_func_assumed_body :: (fn(func_id : &String) -> bool)(
+has_func_assumed_body :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_func_assumed_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(_) => true,
@@ -745,13 +746,13 @@ has_func_assumed_body :: (fn(func_id : &String) -> bool)(
 );
 /// Register that `func_id`'s body, as written, ends in a `gen` expression
 /// (`is_gen`) or a `coro` expression.
-register_func_gen_body :: (fn(func_id : &String, is_gen : bool) -> unit)({
+register_func_gen_body :: (fn(func_id : &FuncId, is_gen : bool) -> unit)({
   record_owned_func_id(func_id.clone());
   func_id_owned := func_id.clone();
   g_func_gen_body.with_mut({ func_id_owned, is_gen }(m) => m.insert(func_id_owned.clone(), is_gen));
 });
 /// Whether `func_id`'s body, as written, ends in a `gen` expression.
-has_func_gen_body :: (fn(func_id : &String) -> bool)(
+has_func_gen_body :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_func_gen_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(g) => g,
@@ -759,7 +760,7 @@ has_func_gen_body :: (fn(func_id : &String) -> bool)(
   )
 );
 /// Whether `func_id`'s body, as written, ends in a `coro` expression.
-has_func_coro_body :: (fn(func_id : &String) -> bool)(
+has_func_coro_body :: (fn(func_id : &FuncId) -> bool)(
   match(
     g_func_gen_body.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).copied()),
     .Some(g) => !g,
@@ -767,12 +768,12 @@ has_func_coro_body :: (fn(func_id : &String) -> bool)(
   )
 );
 /// Return the `decreases(M)` measure for `func_id` (None when absent).
-get_func_decreases_expr :: (fn(func_id : &String) -> Option(AstExpr))(
+get_func_decreases_expr :: (fn(func_id : &FuncId) -> Option(AstExpr))(
   g_func_decreases_expr.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 /// Re-key what a signature says about its function besides its clauses:
 /// `assumed()` and the refined parameters.
-copy_func_signature_markers :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_signature_markers :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   match(
     g_func_assumed_body.with({ from_id : &from_id.* }(m) => m.get(from_id.clone()).copied()),
     .Some(a) => {
@@ -792,7 +793,7 @@ copy_func_signature_markers :: (fn(from_id : &String, to_id : &String) -> unit)(
   );
 });
 /// Re-key both contract tables from the fn-type-expr id to the FuncVal id.
-copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
+copy_func_contract_exprs :: (fn(from_id : &FuncId, to_id : &FuncId) -> unit)({
   copy_clause_scope(from_id, to_id);
   copy_func_signature_markers(from_id, to_id);
   match(
@@ -840,7 +841,7 @@ copy_func_contract_exprs :: (fn(from_id : &String, to_id : &String) -> unit)({
   );
 });
 /// Return the `requires(...)` predicates for `func_id` (empty when none).
-get_func_requires_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
+get_func_requires_exprs :: (fn(func_id : &FuncId) -> ArrayList(AstExpr))(
   match(
     g_func_requires_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(preds) => preds,
@@ -848,7 +849,7 @@ get_func_requires_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
   )
 );
 /// Return the `ensures(...)` predicates for `func_id` (empty when none).
-get_func_ensures_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
+get_func_ensures_exprs :: (fn(func_id : &FuncId) -> ArrayList(AstExpr))(
   match(
     g_func_ensures_exprs.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()),
     .Some(preds) => preds,
@@ -858,7 +859,7 @@ get_func_ensures_exprs :: (fn(func_id : &String) -> ArrayList(AstExpr))(
 /// Register the labeled-return name. No-op when unlabeled (sparse table,
 /// like the predicate registrations above).
 register_func_return_label :: (
-  fn(func_id : &String, label : &Option(String)) -> unit
+  fn(func_id : &FuncId, label : &Option(String)) -> unit
 )({
   match(
     label,
@@ -872,7 +873,7 @@ register_func_return_label :: (
   );
 });
 /// Return the labeled-return name for `func_id` (None when unlabeled).
-get_func_return_label :: (fn(func_id : &String) -> Option(String))(
+get_func_return_label :: (fn(func_id : &FuncId) -> Option(String))(
   g_func_return_label.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 /// Register the contract artifacts under one id: the contract a
@@ -882,7 +883,7 @@ get_func_return_label :: (fn(func_id : &String) -> Option(String))(
 /// scope the trait declared them in, `scope_id`'s (`clause_scope_of`);
 /// `names` are the literal's parameters, which they read in its body.
 register_func_contracts_bundle :: (
-  fn(func_id : &String, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), measure : &Option(AstExpr), ret : &Option(String), scope_id : &String, names : &ArrayList(String)) -> unit
+  fn(func_id : &FuncId, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), measure : &Option(AstExpr), ret : &Option(String), scope_id : &FuncId, names : &ArrayList(String)) -> unit
 )({
   record_owned_func_id(func_id.clone());
   match(clause_scope_of(scope_id), .Some(s) => register_clause_scope(func_id, &s.env, names), .None => ());
@@ -5838,46 +5839,47 @@ evaluate_function_type :: (
     param_assigned_values.push(pp.assigned_value.clone());
     ppi = (ppi + usize(1));
   });
+  fn_type_key := FuncId.new(ast_expr_id(expr).to_string());
   // Register the per-parameter default values keyed by this `fn(...)`
   // type-expression id. `try_to_implement_function_by_function_type`
   // re-keys them under the FuncVal id so call-site arg matching can treat
   // trailing defaulted params as optional. (See the side-table above.)
-  register_func_param_defaults(ast_expr_id(expr).to_string(), &param_defaults);
+  register_func_param_defaults(&fn_type_key, &param_defaults);
   // Per-param comptime flags (same two-step re-keying as the defaults) so the
   // call site can lower comptime-only args passed to RUNTIME params.
-  register_func_param_comptime(ast_expr_id(expr).to_string(), &param_comptime_flags);
+  register_func_param_comptime(&fn_type_key, &param_comptime_flags);
   // Per-param `= <value>` assigned values (same two-step re-keying) so the
   // call site can reject a mismatching argument.
-  register_func_param_assigned_values(ast_expr_id(expr).to_string(), &param_assigned_values);
+  register_func_param_assigned_values(&fn_type_key, &param_assigned_values);
   // Keep the declared return-type EXPR for specialization-time re-evaluation
   // (see the side-table comment above).
-  register_func_return_type_expr(ast_expr_id(expr).to_string(), return_type_expr.clone());
+  register_func_return_type_expr(&fn_type_key, return_type_expr.clone());
   // Register the per-parameter default-value EXPRESSIONS (parallel to the
   // values above) so codegen can EMIT an omitted default as a C argument.
   match(
     def_scope_env,
-    .Some(dse) => register_func_param_default_exprs(ast_expr_id(expr).to_string(), &param_default_exprs, &dse, &ctx.self_type),
+    .Some(dse) => register_func_param_default_exprs(&fn_type_key, &param_default_exprs, &dse, &ctx.self_type),
     .None => ()
   );
   // Per-parameter declared TYPE expressions for
   // specialization-time re-evaluation — see the side-table comment above.
-  register_func_param_type_exprs(ast_expr_id(expr).to_string(), &param_type_exprs);
+  register_func_param_type_exprs(&fn_type_key, &param_type_exprs);
   // Register the where-clause constraints (keyed like the defaults; re-keyed
   // under the FuncVal id by try_to_implement_function_by_function_type) so the
   // call site can validate bound concrete types against them.
-  register_func_where_constraints(ast_expr_id(expr).to_string(), &where_constraint_entries);
-  register_func_binder_vars(ast_expr_id(expr).to_string(), &binder_vars);
+  register_func_where_constraints(&fn_type_key, &where_constraint_entries);
+  register_func_binder_vars(&fn_type_key, &binder_vars);
   // Register the where-clause EXPRESSIONS too
   // for the call-site re-application — see the exprs side-table comment above.
-  register_func_where_clause_exprs(ast_expr_id(expr).to_string(), &params_result.where_clause_exprs);
+  register_func_where_clause_exprs(&fn_type_key, &params_result.where_clause_exprs);
   // Register the Phase-0 contract predicates (keyed like the defaults; re-keyed
   // under the FuncVal id by try_to_implement_function_by_function_type) so the
   // body-wrapping lowering can splice them into the function body.
-  register_func_requires_exprs(ast_expr_id(expr).to_string(), &params_result.requires_exprs);
-  register_func_ensures_exprs(ast_expr_id(expr).to_string(), &params_result.ensures_exprs);
-  register_func_decreases_expr(ast_expr_id(expr).to_string(), &params_result.decreases_expr);
+  register_func_requires_exprs(&fn_type_key, &params_result.requires_exprs);
+  register_func_ensures_exprs(&fn_type_key, &params_result.ensures_exprs);
+  register_func_decreases_expr(&fn_type_key, &params_result.decreases_expr);
   // V6 task 5: the `assumed()` marker rides the same re-keying lifecycle.
-  register_func_assumed_body(ast_expr_id(expr).to_string(), params_result.assumed_body);
+  register_func_assumed_body(&fn_type_key, params_result.assumed_body);
   // V6 task 3: pick up per-parameter `refine(T, p)` predicates from the
   // declared TYPE EXPR nodes (the annotation registry is keyed by node id
   // — evaluate_refine writes it), and ride the same two-step keying so
@@ -5905,7 +5907,7 @@ evaluate_function_type :: (
     refined_preds.push(pred_here);
     rp2_i = (rp2_i + usize(1));
   });
-  register_func_refined_params(ast_expr_id(expr).to_string(), &refined_preds);
+  register_func_refined_params(&fn_type_key, &refined_preds);
   // Phase V1: `-> (name : unit)` parses, but the label names nothing — reject
   // `ensures(...)` predicates that reference it (decision D3,
   // plans/backlog/FORMAL_VERIFICATION.md). Checked here, where the evaluated
@@ -5947,11 +5949,11 @@ evaluate_function_type :: (
   // Phase V1: register the labeled-return name (same two-step re-keying as
   // the predicate tables above) so the body-wrapping lowering binds it for
   // `ensures(...)` predicates instead of the Phase-0 magic `result`.
-  register_func_return_label(ast_expr_id(expr).to_string(), &return_label);
+  register_func_return_label(&fn_type_key, &return_label);
   // Register the variadic parameter's name/type (see the side table above).
   if(params_result.has_variadic, {
     register_func_variadic_param(
-      ast_expr_id(expr).to_string(),
+      &fn_type_key,
       params_result.variadic_param.label.clone(),
       &params_result.variadic_param.ty
     );
@@ -6834,7 +6836,7 @@ evaluate_function_return_type_again :: (
 /// module. `mm_invalidate_document` passes each removed module's ids
 /// (`take_owned_func_ids`); re-evaluation mints fresh ids, so the old entries
 /// could only ever be stale (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md Phase 1 step 5).
-purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
+purge_function_side_tables :: (fn(ids : &ArrayList(FuncId)) -> unit)({
   (i : usize) = usize(0);
   while(i < ids.len(), {
     match(

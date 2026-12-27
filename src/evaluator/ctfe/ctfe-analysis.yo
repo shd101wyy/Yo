@@ -14,6 +14,7 @@
 //! `issues/yo-self-ctfe-nested-fn-analysis-gap.md`). The other callers
 //! (`calls/function-type.yo`, `values/anonymous-function.yo`) cannot import the
 //! builtin without a cycle, hence this separate module.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -342,10 +343,10 @@ _build_comptime_clone :: (
     comptime_func_type : &TypeValue
   ) -> EvalValue
 )({
-  ct_fid := match(func_value, Rc(.FuncVal(__fvd9, _)) => __fvd9.*.*.func_id.clone(), _ => String.new());
+  ct_fid := match(func_value, Rc(.FuncVal(__fvd9, _)) => __fvd9.*.*.func_id.clone(), _ => FuncId.empty());
   (out_val : EvalValue) = Rc.clone(func_value.*);
-  if(ct_fid.len() > usize(0), {
-    ct_new_id := `${ct_fid}_comptime`;
+  if(!ct_fid.is_empty(), {
+    ct_new_id := FuncId.new(`${ct_fid}_comptime`);
     ct_new_data := FuncValData(
       forall_names : match(func_value, Rc(.FuncVal(__fvda, _)) => __fvda.*.*.forall_names.clone(), _ => ArrayList(String).new()),
       params : match(func_value, Rc(.FuncVal(__fvdb, _)) => __fvdb.*.*.params.clone(), _ => ArrayList(String).new()),

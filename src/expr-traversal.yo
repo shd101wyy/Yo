@@ -15,6 +15,7 @@
 //! All of these are AST-only baselines: anything that lives in `ExprInfo`
 //! (lowerings, io-builtin markers) is not reachable from a raw
 //! `AstExpr` and is not consulted.
+{ FuncId } :: import("./func-id.yo");
 { String } :: import("std/string");
 { AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -654,15 +655,15 @@ async_wrapper_fusion_verdict :: (fn(body : &AstExpr) -> Option(String))({
 /// A recorded fusion candidate: the callee's func_id, where its body is (for
 /// reports: a func_id hashes the module path), and its verdict (empty:
 /// fusable).
-FusionCandidate :: struct(func_id : String, callee_at : String, verdict : String);
+FusionCandidate :: struct(func_id : FuncId, callee_at : String, verdict : String);
 derive(FusionCandidate, Clone);
 // Call expression id -> callee func_id, and func_id -> candidate (`.None`:
 // the callee is no `io.async` wrapper), computed once per function.
-(g_fusion_callee_of_call : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-(g_fusion_candidate_of_fn : RefCell(HashMap(String, Option(FusionCandidate)))) = RefCell(HashMap(String, Option(FusionCandidate))).new(HashMap(String, Option(FusionCandidate)).new());
+(g_fusion_callee_of_call : RefCell(HashMap(String, FuncId))) = RefCell(HashMap(String, FuncId)).new(HashMap(String, FuncId).new());
+(g_fusion_candidate_of_fn : RefCell(HashMap(FuncId, Option(FusionCandidate)))) = RefCell(HashMap(FuncId, Option(FusionCandidate))).new(HashMap(FuncId, Option(FusionCandidate)).new());
 /// Record that `call` invokes the function `func_id` with body `body`, when
 /// that body is an `io.async` wrapper. Called by the evaluator at the call.
-record_await_fusion_candidate :: (fn(call : &AstExpr, func_id : &String, body : &AstExpr) -> unit)({
+record_await_fusion_candidate :: (fn(call : &AstExpr, func_id : &FuncId, body : &AstExpr) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
   });

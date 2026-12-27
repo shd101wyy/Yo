@@ -18,6 +18,7 @@
 //! they found a real mutation. A body with no ExprInfo (not yet evaluated,
 //! e.g. mutual recursion through a definition in progress) answers "mutates"
 //! WITHOUT memoizing.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -86,7 +87,7 @@
 { box_inner_type } :: import("../../pattern.yo");
 { RefCell } :: import("std/sync/refcell");
 /// The body a stepped generator runs: its closure's function id and body.
-GenStepBody :: struct(fid : String, body : AstExpr);
+GenStepBody :: struct(fid : FuncId, body : AstExpr);
 /// The body of the generator type `t` names, when it is one: installed by
 /// src/evaluator/builtins/gen.yo (which imports this module).
 GenStepBodyFn :: (fn(t : &TypeValue) -> Option(GenStepBody));
@@ -100,11 +101,11 @@ set_gen_step_body_fn :: (fn(f : Option(GenStepBodyFn)) -> unit)({
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(String)` (3 uses)
-_c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
-_c_len_3 :: (fn(m : &HashMap(String, _MspMemo)) -> usize)(m.len());
-_c_len_4 :: (fn(m : &HashMap(String, _GrMemo)) -> usize)(m.len());
-_c_len_5 :: (fn(m : &HashMap(String, HashMap(String, String))) -> usize)(m.len());
-_c_len_6 :: (fn(m : &HashMap(String, HashSet(String))) -> usize)(m.len());
+_c_len_1 :: (fn(xs : &ArrayList(FuncId)) -> usize)(xs.len());
+_c_len_3 :: (fn(m : &HashMap(FuncId, _MspMemo)) -> usize)(m.len());
+_c_len_4 :: (fn(m : &HashMap(FuncId, _GrMemo)) -> usize)(m.len());
+_c_len_5 :: (fn(m : &HashMap(FuncId, HashMap(String, String))) -> usize)(m.len());
+_c_len_6 :: (fn(m : &HashMap(FuncId, HashSet(FuncId))) -> usize)(m.len());
 _c_len_7 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// Builtin heads that are pure structure/control flow: walk the arguments,
 /// the head itself mutates nothing.
@@ -201,7 +202,7 @@ _ms_extern_may_mutate :: (
   });
   found_cb
 });
-_ms_touched_add :: (fn(touched : &mut ArrayList(String), fid : &String) -> unit)({
+_ms_touched_add :: (fn(touched : &mut ArrayList(FuncId), fid : &FuncId) -> unit)({
   (i : usize) = usize(0);
   n := touched.len();
   (present : bool) = false;
@@ -247,7 +248,7 @@ _ms_call_arg :: (fn(e : &AstExpr, n : usize) -> Option(AstExpr))(
 /// of its callers, was re-analysed on every query (the `Pattern.clone` /
 /// `clone_patterns` cycle 180,000 times in `check src/main.yo`,
 /// issues/fixed/2026-10-30-rc-clone-calls-defeat-the-mutation-summary-memo.md).
-_ms_body_shares_first_param_cell :: (fn(fid : &String, body : &AstExpr) -> bool)({
+_ms_body_shares_first_param_cell :: (fn(fid : &FuncId, body : &AstExpr) -> bool)({
   if(!ast_expr_is_fn_call_of(body, "begin", Option(usize).Some(usize(3))), {
     return(false);
   });
@@ -629,7 +630,7 @@ _msp_node_type :: (fn(id : usize, ty : TypeValue) -> TypeValue)(match(reference_
 /// `&mut` field written through by a callee writes the storage it was lent
 /// from, not the holder's own (a SHELL's own storage is fresh).
 _msp_type_is_hop :: (fn(ty : &TypeValue) -> bool)(type_needs_drop(ty) || is_pointer_type(ty) || _msp_type_is_mut_ref(ty));
-_msp_labels :: (fn(fid : &String) -> SharedList(String))(
+_msp_labels :: (fn(fid : &FuncId) -> SharedList(String))(
   match(get_func_type(fid), Rc(.Func({ meta : m })) => Rc.clone(m.*.param_labels), _ => no_labels())
 );
 /// Allocation externs hand back storage nothing else references. The aligned
@@ -767,13 +768,13 @@ _MspExtern :: struct(name : String, ptypes : SharedList(TypeValue), vtypes : Sha
 /// in sibling scopes are joined — conservative); parameters and globals are
 /// resolved from the use site's env, not from this map.
 _MspCtx :: struct(
-  fid : String,
+  fid : FuncId,
   labels : ArrayList(String),
   roots : HashMap(String, _MspRoot),
   /// Insertion order of `roots` (for the debug dump).
   names : ArrayList(String),
   table : ExprInfoTable,
-  touched : ArrayList(String),
+  touched : ArrayList(FuncId),
   changed : bool
 );
 _msp_param_index :: (fn(ctx : &_MspCtx, name : &String) -> Option(usize))({
@@ -1137,8 +1138,8 @@ _MspAnalysis :: struct(mask : ParamMutationMask, ret : _MspRoot);
 /// (issues/fixed/check-cannot-see-function-bodies-from-other-modules.md).
 _MspMemo :: struct(body_id : ExprId, analysis : _MspAnalysis);
 derive(_MspMemo, Clone);
-(g_msp_by_fid : RefCell(HashMap(String, _MspMemo))) = RefCell(HashMap(String, _MspMemo)).new(HashMap(String, _MspMemo).new());
-(g_msp_in_progress : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_msp_by_fid : RefCell(HashMap(FuncId, _MspMemo))) = RefCell(HashMap(FuncId, _MspMemo)).new(HashMap(FuncId, _MspMemo).new());
+(g_msp_in_progress : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// The `&mut` markers the walk met as the argument of a `&mut` parameter:
 /// the callee's own summary judges those (`_MsP.lends_through_call`), so the
 /// marker itself is no lend of this body.
@@ -1216,7 +1217,7 @@ impl(
   /// `_msp_labels`: a `generic(...)` fills none, and a `comptime` argument none
   /// of a specialization's.
   labelled_args : (
-    fn(e : &AstExpr, func_expr : &AstExpr, args : &ArrayList(AstExpr), fid : &String, table : &ExprInfoTable, ensures(out.len() <= args.len())) -> (out : ArrayList(AstExpr))
+    fn(e : &AstExpr, func_expr : &AstExpr, args : &ArrayList(AstExpr), fid : &FuncId, table : &ExprInfoTable, ensures(out.len() <= args.len())) -> (out : ArrayList(AstExpr))
   )({
     params := fn_params(fid);
     n_written := args.iter().filter(a => !ast_expr_is_fn_call_of(a.*, "generic", .None)).count();
@@ -1295,7 +1296,7 @@ impl(
   /// cycle discipline (optimistic on in-progress edges, memoized only when no
   /// such edge was crossed — or when the verdict is already `all`).
   analyze : (
-    fn(fid : &String, body : &AstExpr, table : &ExprInfoTable, touched : &mut ArrayList(String)) -> _MspAnalysis
+    fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable, touched : &mut ArrayList(FuncId)) -> _MspAnalysis
   )({
     match(
       g_msp_by_fid.with({ fid : &fid.* }(m) => m.get(fid.clone()).cloned()),
@@ -1322,7 +1323,7 @@ impl(
     });
     fid_owned := fid.clone();
     g_msp_in_progress.with_mut({ fid_owned }(m) => m.insert(fid_owned.clone(), true));
-    local_touched := ArrayList(String).new();
+    local_touched := ArrayList(FuncId).new();
     (mut(ctx) : _MspCtx) = _MspCtx(
       fid : fid.clone(),
       labels : _msp_labels(fid.clone()).*.items.clone(),
@@ -1408,7 +1409,7 @@ impl(
     });
     fid_owned2 := fid.clone();
     g_msp_in_progress.with_mut({ fid_owned2 }(m) => m.remove(fid_owned2.clone()));
-    filtered := ArrayList(String).new();
+    filtered := ArrayList(FuncId).new();
     (li : usize) = usize(0);
     while(li < local_touched.len(), {
       match(
@@ -1929,7 +1930,7 @@ impl(
   /// (receiver included) of function type? A closure's captures are storage
   /// the call does not name, so its effects cannot be mapped through the
   /// arguments.
-  call_involves_closure : (fn(fid : &String, func_expr : &AstExpr, args : &ArrayList(AstExpr), table : &ExprInfoTable) -> bool)({
+  call_involves_closure : (fn(fid : &FuncId, func_expr : &AstExpr, args : &ArrayList(AstExpr), table : &ExprInfoTable) -> bool)({
     if(is_closure_fn(fid.clone()), {
       return(true);
     });
@@ -2523,7 +2524,7 @@ impl(
   /// our argument names. With the arguments unmapped, a callee that lends
   /// any parameter may lend any of ours.
   lends_through_call : (
-    fn(m : &mut ParamMutationMask, fid : &String, callee_mask : &ParamMutationMask, e : &AstExpr, func_expr : &AstExpr, args : &ArrayList(AstExpr), labels_len : usize, ctx : &mut _MspCtx) -> unit
+    fn(m : &mut ParamMutationMask, fid : &FuncId, callee_mask : &ParamMutationMask, e : &AstExpr, func_expr : &AstExpr, args : &ArrayList(AstExpr), labels_len : usize, ctx : &mut _MspCtx) -> unit
   )({
     match(
       _MsP.argv(e, func_expr, args, labels_len, &ctx.table),
@@ -3130,9 +3131,9 @@ derive(_MspAnalysis, Clone);
 /// annotation from the library author: the body decides. Takes the ExprInfo
 /// table directly so a caller without an EvalContext can ask.
 function_param_mutation_mask :: (
-  fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> ParamMutationMask
+  fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable) -> ParamMutationMask
 )({
-  touched := ArrayList(String).new();
+  touched := ArrayList(FuncId).new();
   {
     analysis := _MsP.analyze(fid, body, table, &mut touched);
     analysis.mask.clone()
@@ -3460,7 +3461,7 @@ _rcw_walk :: (fn(e : &AstExpr, ctx : &mut _MspCtx, in_closure_in : bool) -> unit
 /// `YO_AUDIT_RC_WRITE`: list the writes through a reference cell in the
 /// function `fid` (see the section comment). Codegen calls it for every
 /// function it emits when the knob is set.
-audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> unit)({
+audit_rc_writes :: (fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable) -> unit)({
   if(!g_audit_rc_write || expr_info_table_get(table, ast_expr_id(body)).is_none(), {
     return(());
   });
@@ -3470,7 +3471,7 @@ audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -
     roots : HashMap(String, _MspRoot).new(),
     names : ArrayList(String).new(),
     table : table.clone(),
-    touched : ArrayList(String).new(),
+    touched : ArrayList(FuncId).new(),
     changed : false
   );
   (iters : usize) = usize(0);
@@ -3512,7 +3513,7 @@ audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -
 /// outside std is registered (lazily, after the walk), and is
 /// re-walked.
 _GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
-(g_gr_by_fid : RefCell(HashMap(String, _GrMemo))) = RefCell(HashMap(String, _GrMemo)).new(HashMap(String, _GrMemo).new());
+(g_gr_by_fid : RefCell(HashMap(FuncId, _GrMemo))) = RefCell(HashMap(FuncId, _GrMemo)).new(HashMap(FuncId, _GrMemo).new());
 // Cycle discipline. A recursive call to a function whose walk is in progress
 // answers `.None` optimistically, so a verdict computed under such an edge is
 // only CONDITIONAL: in `f → h → f`, `h` comes out clean although it reaches
@@ -3529,13 +3530,13 @@ _GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
 // on demand). A parked function hit again under the same walk answers its
 // parked verdict with its low, rather than being re-walked (a call graph's
 // strongly connected component would otherwise be walked exponentially).
-(g_gr_in_progress : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+(g_gr_in_progress : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
 (mut(g_gr_depth) : usize) = usize(0);
 (mut(g_gr_low) : Option(usize)) = Option(usize).None;
 _GrPend :: struct(body_id : ExprId, low : usize, drops : bool);
 derive(_GrPend, Copy, Clone);
-(g_gr_pending : RefCell(HashMap(String, _GrPend))) = RefCell(HashMap(String, _GrPend)).new(HashMap(String, _GrPend).new());
-(g_gr_pending_order : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_gr_pending : RefCell(HashMap(FuncId, _GrPend))) = RefCell(HashMap(FuncId, _GrPend)).new(HashMap(FuncId, _GrPend).new());
+(g_gr_pending_order : RefCell(ArrayList(FuncId))) = RefCell(ArrayList(FuncId)).new(ArrayList(FuncId).new());
 /// The Drop accounting's memo (see that block): the `Drop` nominals a value
 /// of a type owns, per type handle (`type_identity_slot`): handles sorted by
 /// address and their answers, valid within one type-key epoch and one
@@ -3548,7 +3549,7 @@ derive(_GrPend, Copy, Clone);
 /// (`d1_note_closure_captures`) before its first walk: the closure's
 /// environment dies where the closure does, so a closure that runs on another
 /// thread drops its captures there.
-(g_gr_capture_types : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+(g_gr_capture_types : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
 _gr_note_low :: (fn(d : usize) -> unit)({
   g_gr_low = match(
     g_gr_low,
@@ -3612,16 +3613,16 @@ d1_record_global_write :: (fn(decl : &Token, name : &String, write_tok : &Token)
 ///
 /// `trusted`: the body is in std, whose own references to
 /// module-level globals are the audited base (its calls are still followed).
-_GrCtx :: struct(table : ExprInfoTable, env : Environment, send : Option(TypeValue), fid : String, trusted : bool);
+_GrCtx :: struct(table : ExprInfoTable, env : Environment, send : Option(TypeValue), fid : FuncId, trusted : bool);
 /// Per function: the non-thread-local module globals its own body reads
 /// (key → first read location), and the functions its body calls. The walk
 /// used to write `g_d1_reached` directly — but it walks EVERY closure (the
 /// verdict is memoized for later type judgements), so an ordinary closure
 /// reading a global marked it thread-reached, and the next write anywhere
 /// was rejected (issues/fixed/a-non-send-closure-reading-a-global-marks-it-thread-reached.md).
-(g_gr_reads_by_fid : RefCell(HashMap(String, HashMap(String, String)))) = RefCell(HashMap(String, HashMap(String, String))).new(HashMap(String, HashMap(String, String)).new());
-(g_gr_callees_by_fid : RefCell(HashMap(String, HashSet(String)))) = RefCell(HashMap(String, HashSet(String))).new(HashMap(String, HashSet(String)).new());
-_gr_note_read :: (fn(fid : &String, key : &String, loc : &String) -> unit)({
+(g_gr_reads_by_fid : RefCell(HashMap(FuncId, HashMap(String, String)))) = RefCell(HashMap(FuncId, HashMap(String, String))).new(HashMap(FuncId, HashMap(String, String)).new());
+(g_gr_callees_by_fid : RefCell(HashMap(FuncId, HashSet(FuncId)))) = RefCell(HashMap(FuncId, HashSet(FuncId))).new(HashMap(FuncId, HashSet(FuncId)).new());
+_gr_note_read :: (fn(fid : &FuncId, key : &String, loc : &String) -> unit)({
   // Taken out and stored back: the per-fid map is a value (B9), so a read
   // copy would clone it on every note.
   fid_own := fid.clone();
@@ -3632,11 +3633,11 @@ _gr_note_read :: (fn(fid : &String, key : &String, loc : &String) -> unit)({
   });
   g_gr_reads_by_fid.with_mut({ fid_own, reads }(m) => m.insert(fid_own, reads));
 });
-_gr_note_callee :: (fn(ctx : &mut _GrCtx, callee : &String) -> unit)({
+_gr_note_callee :: (fn(ctx : &mut _GrCtx, callee : &FuncId) -> unit)({
   // Taken out and stored back (see `_gr_note_read`).
   fid_own := ctx.fid.clone();
   fid_rm := ctx.fid.clone();
-  set := match(g_gr_callees_by_fid.with_mut({ fid_rm }(m) => m.remove(&fid_rm)), .Some(c) => c, .None => HashSet(String).new());
+  set := match(g_gr_callees_by_fid.with_mut({ fid_rm }(m) => m.remove(&fid_rm)), .Some(c) => c, .None => HashSet(FuncId).new());
   set.insert(callee.clone());
   g_gr_callees_by_fid.with_mut({ fid_own, set }(m) => m.insert(fid_own, set));
 });
@@ -3654,13 +3655,13 @@ _gr_note_callee :: (fn(ctx : &mut _GrCtx, callee : &String) -> unit)({
 /// (issues/fixed/check-cannot-see-function-bodies-from-other-modules.md).
 /// Checking here, where the reads are published, makes the order the two
 /// sites are evaluated in irrelevant on this side too.
-d1_note_thread_reach :: (fn(fid : &String) -> Option(String))({
+d1_note_thread_reach :: (fn(fid : &FuncId) -> Option(String))({
   (violation : Option(String)) = Option(String).None;
-  seen := HashSet(String).new();
-  todo := ArrayList(String).new();
+  seen := HashSet(FuncId).new();
+  todo := ArrayList(FuncId).new();
   todo.push(fid.clone());
   while(todo.len() > usize(0), {
-    f := match(todo.pop(), .Some(x) => x, .None => String.new());
+    f := match(todo.pop(), .Some(x) => x, .None => FuncId.empty());
     if(!seen.contains(f.clone()), {
       seen.insert(f.clone());
       match(
@@ -4006,7 +4007,7 @@ _gr_type_drops :: (fn(drop_ty : &TypeValue, ctx : &mut _GrCtx) -> Option(String)
   Option(String).None
 });
 /// One destructor the walk descends into: its function id and its verdict.
-_GrDropHit :: struct(fid : String, reach : Option(String));
+_GrDropHit :: struct(fid : FuncId, reach : Option(String));
 /// The `drop` of the `Drop` nominal `t`, walked; `.None` when there is none
 /// to walk (no impl, or an impl whose body was never evaluated for this
 /// instantiation and that is audited or vouched for by `t`'s `Send` claim).
@@ -4056,7 +4057,7 @@ _gr_node_drops :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))(
 );
 /// Record closure `fid`'s capture struct type for the drop accounting
 /// (`g_gr_capture_types`).
-d1_note_closure_captures :: (fn(fid : &String, capture_ty : &Option(TypeValue)) -> unit)(
+d1_note_closure_captures :: (fn(fid : &FuncId, capture_ty : &Option(TypeValue)) -> unit)(
   match(
     capture_ty,
     .Some(ct) => {
@@ -4070,7 +4071,7 @@ d1_note_closure_captures :: (fn(fid : &String, capture_ty : &Option(TypeValue)) 
 /// What the function `fid` hands to destructors besides its body's nodes: its
 /// parameters (a callee drops what it is passed by value) and, for a closure,
 /// its captures.
-_gr_frame_drops :: (fn(fid : &String, ctx : &mut _GrCtx) -> Option(String))({
+_gr_frame_drops :: (fn(fid : &FuncId, ctx : &mut _GrCtx) -> Option(String))({
   slots := fn_param_slots(&get_func_type(fid.clone()));
   (i : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
@@ -4151,7 +4152,7 @@ _is_audited_body :: (
 /// evaluated into `table` and not summarized (a prelude operator's dispatcher,
 /// `not(self) = self.(!)()`, whose call is resolved per operand type; a
 /// comptime type constructor).
-_gr_unseen_std_body :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> bool)(
+_gr_unseen_std_body :: (fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable) -> bool)(
   expr_info_table_get(table, ast_expr_id(body)).is_none() && d1_reach_memo(fid).is_none() && _is_audited_body(body)
 );
 /// The method names a body calls (`x.m(...)`, `self.(!)()`), read off its AST.
@@ -4491,7 +4492,7 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
 /// Does function `fid` (body `body`), or anything it can call, reach a
 /// non-Send module-level global? `.Some(reason)` names the first one.
 function_reaches_non_send_global :: (
-  fn(fid : &String, body : &AstExpr, table : &ExprInfoTable, env : &Environment) -> Option(String)
+  fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable, env : &Environment) -> Option(String)
 )({
   body_id := ast_expr_id(body);
   match(
@@ -4653,7 +4654,7 @@ summarize_function_bodies :: (fn(values : &ArrayList(EvalValue), table : &ExprIn
 /// call reads from the stamp itself while the table is alive
 /// (calls/function.yo). Only a function that declares an `Impl(...)` result is
 /// kept: no other call reads its body.
-_keep_body_result :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable, ensures(function_body_result_count() >= old(function_body_result_count()))) -> unit)({
+_keep_body_result :: (fn(fid : &FuncId, body : &AstExpr, table : &ExprInfoTable, ensures(function_body_result_count() >= old(function_body_result_count()))) -> unit)({
   declared := get_func_type(fid.clone());
   if(is_function_type(&declared) && is_some_type(&t_slot_pointee(&fn_result_slot(&declared))), {
     match(
@@ -4669,7 +4670,7 @@ _keep_body_result :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable,
 });
 /// Drop every memo keyed by one of `fids` (`mm_invalidate_document`: the
 /// functions of a module the LSP / `--watch` evaluates afresh).
-purge_mutation_summaries :: (fn(fids : &ArrayList(String)) -> unit)({
+purge_mutation_summaries :: (fn(fids : &ArrayList(FuncId)) -> unit)({
   (i : usize) = usize(0);
   while(i < fids.len(), {
     match(
@@ -4694,7 +4695,7 @@ mutation_summary_entry_count :: (fn() -> usize)(
 /// closure's own, taken with its DEFINING env (a closure literal is walked
 /// where it is created — `validate_send_closure_global_reach`), for a later
 /// judgement that holds only the closure's type.
-d1_reach_memo :: (fn(fid : &String) -> Option(Option(String)))(
+d1_reach_memo :: (fn(fid : &FuncId) -> Option(Option(String)))(
   match(
     g_gr_by_fid.with({ fid : &fid.* }(m) => m.get(fid).cloned()),
     .Some(m) => if(m.drops || !d1_drop_accounting_needed(), Option(Option(String)).Some(m.reach.clone()), Option(Option(String)).None),

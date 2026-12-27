@@ -5,6 +5,7 @@
 //!   2. `Impl(Fn(...) -> T)(body)` / `Dyn(Fn(...) -> T)(body)` — closure
 //!      creation via `try_to_implement_closure_by_fn_module_type`.
 //!   3. `f(arg1, arg2, ...)` — simple FuncVal call.
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -236,7 +237,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
 /// the id of the `fn(...)` type it was evaluated from): a verdict reads the
 /// declared signature, whose type parameters expose nothing, so it does not
 /// change across instantiations.
-(g_rule_p_memo : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_rule_p_memo : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 // Calls whose `FnOnce` callee is released after the call (`_consume_fnonce_callee`).
 (g_fnonce_release_after_call : RefCell(HashMap(usize, AstExpr))) = RefCell(HashMap(usize, AstExpr)).new(HashMap(usize, AstExpr).new());
 /// Static-argument inference's per-call-site memo
@@ -1583,9 +1584,9 @@ _generic_body_param_type_text :: (fn(args : &ArrayList(AstExpr), ctx : &EvalCont
     .Some(gb_st) => match(
       gb_st.last().cloned(),
       .Some(gb_info) => gb_info.original_func_id.clone(),
-      .None => String.new()
+      .None => FuncId.empty()
     ),
-    .None => String.new()
+    .None => FuncId.empty()
   );
   if(top_fid.is_empty(), {
     return(Option(String).None);
@@ -3151,14 +3152,14 @@ _infer_unapplied_ctor_receiver :: (
       uc_ri.value(),
       .Some(Rc(.FuncVal(uc_fvd, _))) => match(
         get_func_type(&uc_fvd.*.func_id),
-        Rc(.Func({ result : uc_res })) => if(is_type_hierarchy_type(&t_slot_pointee(&uc_res)), uc_fvd.*.func_id.clone(), String.new()),
-        _ => String.new()
+        Rc(.Func({ result : uc_res })) => if(is_type_hierarchy_type(&t_slot_pointee(&uc_res)), uc_fvd.*.func_id.clone(), FuncId.empty()),
+        _ => FuncId.empty()
       ),
-      _ => String.new()
+      _ => FuncId.empty()
     ),
-    .None => String.new()
+    .None => FuncId.empty()
   );
-  if(uc_ctor_fid.len() == usize(0), {
+  if(uc_ctor_fid.is_empty(), {
     return(.Ok(none));
   });
   uc_ctor := ast_expr_to_string(&uc_recv);
@@ -3198,7 +3199,7 @@ _infer_unapplied_ctor_receiver :: (
   uc_arg_ty := match(uc_arg0_ty, .Some(t) => Rc.clone(t), .None => t_unit());
   uc_own := resolve_enum_shell(resolve_struct_shell(t_refine_inner(&uc_arg_ty)));
   uc_inst := cond(
-    (uc_has_arg0 && (instance_constructor_fid(&uc_own) == uc_ctor_fid)) => Option(TypeValue).Some(uc_own.clone()),
+    (uc_has_arg0 && (instance_constructor_fid(&uc_own) == uc_ctor_fid.text().*)) => Option(TypeValue).Some(uc_own.clone()),
     true => Option(TypeValue).None
   );
   // Decision 32's fast path: the receiver binding stands when the method
@@ -3237,7 +3238,7 @@ _infer_unapplied_ctor_receiver :: (
     }),
     .None => ()
   );
-  uc_static := _sai_static_candidates(&uc_ctor_fid, &uc_method, &uc_head);
+  uc_static := _sai_static_candidates(uc_ctor_fid.text(), &uc_method, &uc_head);
   if(uc_static.len() == usize(0), {
     match(
       uc_inst,
@@ -4204,7 +4205,7 @@ _rre_dot_receiver_type :: (
 /// callee registered no return-type expr or the expr does not evaluate to a
 /// type; the caller decides adoption.
 _rre_reevaluate_return_type :: (
-  fn(func_id : &String, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext) -> Option(TypeValue)
+  fn(func_id : &FuncId, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext) -> Option(TypeValue)
 )(
   match(
     get_func_return_type_expr(func_id.clone()),
@@ -5822,7 +5823,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
 });
 /// The function a future operand is the result of: a method call's resolved
 /// method, or a direct call's callee; `""` when the operand is not a call.
-_await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)(
+_await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> FuncId)(
   match(
     fut,
     Rc(.FnCall(_, f, _, _, _)) => match(
@@ -5832,12 +5833,12 @@ _await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)(
         callee := Rc.clone(f.*);
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)),
-          .Some(ci) => match(ci.value(), .Some(Rc(.FuncVal(cfv, _))) => cfv.*.func_id.clone(), _ => String.new()),
-          .None => String.new()
+          .Some(ci) => match(ci.value(), .Some(Rc(.FuncVal(cfv, _))) => cfv.*.func_id.clone(), _ => FuncId.empty()),
+          .None => FuncId.empty()
         )
       }
     ),
-    _ => String.new()
+    _ => FuncId.empty()
   )
 );
 /// The call the local `fut` names was initialized from
@@ -6274,7 +6275,7 @@ _callee_future_result_origins :: (fn(call : &AstExpr, callee : &AstExpr, result 
   callee_fid := match(
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(callee)), .Some(ci) => ci.value(), .None => Option(EvalValue).None),
     .Some(Rc(.FuncVal(cf_fv, _))) => cf_fv.*.func_id.clone(),
-    _ => match(lookup_method_callee_value(ast_expr_id(call)), .Some(Rc(.FuncVal(cm_fv, _))) => cm_fv.*.func_id.clone(), _ => String.new())
+    _ => match(lookup_method_callee_value(ast_expr_id(call)), .Some(Rc(.FuncVal(cm_fv, _))) => cm_fv.*.func_id.clone(), _ => FuncId.empty())
   );
   found := fn_future_result_origins(result, &callee_fid);
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
@@ -10791,7 +10792,7 @@ _gbc_call_bound_type :: (
 /// (`-> Impl(Num)`), so the body gives the hidden type; any other function
 /// returns an opaque value for a type parameter (`peek : fn(self : &Self) ->
 /// &T` at `T := Impl(Num)`). True when no signature is recorded.
-_spells_opaque_result :: (fn(func_id : &String, ensures(r || is_function_type(&get_func_type(func_id)))) -> (r : bool))({
+_spells_opaque_result :: (fn(func_id : &FuncId, ensures(r || is_function_type(&get_func_type(func_id)))) -> (r : bool))({
   declared := get_func_type(func_id);
   !is_function_type(&declared) || is_opaque_impl_type(&t_slot_pointee(&fn_result_slot(&declared)))
 });
@@ -10832,7 +10833,7 @@ _fv_type_is_closed :: (fn(t : &TypeValue, ensures(!r || !is_type_variable(t))) -
 /// where the call's binders have their types. `.None` while a binder is
 /// missing there: its name could be one of the callee's module.
 _fv_reevaluate_parameter_type :: (
-  fn(func_id : &String, pi : usize, binders : &_FvBinders, is_borrow : bool, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures(r.is_none() || binders.complete)) -> (r : Option(TypeValue))
+  fn(func_id : &FuncId, pi : usize, binders : &_FvBinders, is_borrow : bool, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures(r.is_none() || binders.complete)) -> (r : Option(TypeValue))
 )({
   if(!binders.complete, {
     return(.None);
@@ -10879,7 +10880,7 @@ _fv_phantom_somes :: (fn(t : &TypeValue, ensures((r.len() == usize(0)) || is_som
 /// type) and an `Impl(...)` bound that names a binder are read from the
 /// parameter's type expression.
 _fv_solve_parameter_type :: (
-  fn(slot : &TypeValue, binders : &_FvBinders, func_id : &String, pi : usize, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures((binders.names.len() > usize(0)) || (is_some_type(&r) == is_some_type(&t_slot_pointee(slot))))) -> (r : TypeValue)
+  fn(slot : &TypeValue, binders : &_FvBinders, func_id : &FuncId, pi : usize, callee : &AstExpr, call_env : &Environment, ctx : &mut EvalContext, ensures((binders.names.len() > usize(0)) || (is_some_type(&r) == is_some_type(&t_slot_pointee(slot))))) -> (r : TypeValue)
 )({
   declared := t_slot_pointee(slot);
   if(binders.names.len() == usize(0), {
@@ -11009,7 +11010,7 @@ _fv_check_arguments :: (
   fn(
     call : &AstExpr,
     callee : &AstExpr,
-    func_id : &String,
+    func_id : &FuncId,
     labels : &SharedList(String),
     slots : &SharedList(TypeValue),
     solved_types : &ArrayList(TypeValue),
@@ -11184,7 +11185,7 @@ _evaluate_funcval_runtime_call :: (
     ret_type : &TypeValue,
     callee_func_type_opt : &Option(TypeValue),
     cv : &EvalValue,
-    func_id_fv : &String,
+    func_id_fv : &FuncId,
     forall_names : &ArrayList(String),
     fa_bound_names : &ArrayList(String),
     fa_bound_types : &ArrayList(TypeValue),
@@ -11584,7 +11585,7 @@ _evaluate_funcval_runtime_call :: (
             resolved_ret = t_with_resolution(&resolved_ret, &rc_kept);
           },
           .None => match(
-            try(recursive_gen_result(&rc_fvd.*.*.func_id, &resolved_ret, env, ctx)),
+            try(recursive_gen_result(rc_fvd.*.*.func_id.text(), &resolved_ret, env, ctx)),
             .Some(rg) => {
               resolved_ret = rg;
             },
@@ -11919,7 +11920,7 @@ _evaluate_funcval_runtime_call :: (
     // The declared signature, for the origin walks: the specialization's
     // types are the arguments' own (O-3, `generic_result_binder_modes`).
     record_generic_callee_type(ast_expr_id(expr), &spec_ct);
-    spec_fid := match(Rc.clone(spec_fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => String.from(""));
+    spec_fid := match(Rc.clone(spec_fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
     // A resolved_ret still carrying an Array LENGTH VAR (a value-generic
     // stamped return, e.g. `-> _ArrayIter(T, N)`) is a def-era instance
     // substitution cannot re-stamp — adopt the mint's rte-re-evaluated
@@ -12044,7 +12045,7 @@ _evaluate_funcval_runtime_call :: (
     // site still emits (the derive_clone_complex 'undeclared function'
     // class). Prints the mint context so the guard can be scoped right.
     if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-      if((get_all_some_types(&spec_ty_fixed).len() > usize(0)) && (spec_fid.len() > usize(0)), {
+      if((get_all_some_types(&spec_ty_fixed).len() > usize(0)) && !spec_fid.is_empty(), {
         eprintln(`[abstract-spec] fid=${spec_fid} trial=${in_def_time_trial().to_string()}`);
       });
     });
@@ -12087,7 +12088,7 @@ _evaluate_funcval_runtime_call :: (
           // future, generator or coroutine is not this instance's
           // (issues/fixed/2026-12-22-a-recursive-generator-with-a-type-parameter-does-not-compile.md).
           .None => if(specialization_is_pending(ctx, &spec_fid), {
-            resolved_ret = match(try(recursive_instance_result(&spec_fid, &unbridged_ret, ctx)), .Some(rb_g) => rb_g, .None => Rc.clone(unbridged_ret));
+            resolved_ret = match(try(recursive_instance_result(spec_fid.text(), &unbridged_ret, ctx)), .Some(rb_g) => rb_g, .None => Rc.clone(unbridged_ret));
             out_rt.set_ty(Rc.clone(resolved_ret));
             out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
             attach_temp_variable_to_expr(expr, true, ctx);
@@ -12109,10 +12110,10 @@ _evaluate_funcval_runtime_call :: (
     // issues/repros/arc-spawn-capture-split.yo). Record the specialized
     // FuncVal under this call's id — codegen lowers a call to the RESOLVED
     // function value and never re-resolves by name.
-    if((spec_fid.len() > usize(0)) && ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
+    if(!spec_fid.is_empty() && ast_expr_is_fn_call_of(func_expr, BF_DOT, Option(usize).Some(usize(2))), {
       record_method_callee_value(ast_expr_id(expr), &spec_fv);
     });
-    if((spec_fid.len() > usize(0)) && !(spec_fid == func_id_fv.*), {
+    if(!spec_fid.is_empty() && !(spec_fid == func_id_fv.*), {
       record_fid_spec(func_id_fv.clone());
     });
     ctx.self_type = spec_self_saved;
@@ -12120,7 +12121,7 @@ _evaluate_funcval_runtime_call :: (
   // D3: decide the recorded atomic-rooted `inout` arguments against the
   // (specialized) callee's mutation mask.
   if(fv_d3_pending.len() > usize(0), {
-    (rt_d3_fid : String) = func_id_fv.clone();
+    (rt_d3_fid : FuncId) = func_id_fv.clone();
     (rt_d3_body : Option(AstExpr)) = match(
       cv,
       Rc(.FuncVal(rt_d3_cvd, _)) => Option(AstExpr).Some(Rc.clone(rt_d3_cvd.*.*.body)),
@@ -12139,7 +12140,7 @@ _evaluate_funcval_runtime_call :: (
       rt_d3_body,
       .Some(rt_d3_b) => try(d3_check_pending(fv_d3_pending, &rt_d3_fid, &rt_d3_b, expr, ctx)),
       // No body to read: an unknown mask is a write.
-      .None => try(d3_check_pending_unresolved_callee(fv_d3_pending, &rt_d3_fid, expr, ctx))
+      .None => try(d3_check_pending_unresolved_callee(fv_d3_pending, rt_d3_fid.text(), expr, ctx))
     );
   });
   .Ok(Rc.clone(expr.*))
@@ -12528,11 +12529,11 @@ _rule_p_takes_raw_pointer :: (
     }),
     .None => ()
   );
-  key := match(&fv, .Some(fvd) => fvd.*.*.func_id.clone(), .None => match(&meta.*.origin_id, .Some(o) => o.clone(), .None => String.new()));
-  if(key.len() > usize(0), {
+  key := match(&fv, .Some(fvd) => fvd.*.*.func_id.clone(), .None => match(&meta.*.origin_id, .Some(o) => FuncId.new(o.clone()), .None => FuncId.empty()));
+  if(!key.is_empty(), {
     match(g_rule_p_memo.with({ key : &key }(m) => m.get(key).copied()), .Some(known) => return(known), .None => ());
   });
-  decls := if(key.len() > usize(0), get_func_param_type_exprs(&key), ArrayList(Option(AstExpr)).new());
+  decls := if(!key.is_empty(), get_func_param_type_exprs(&key), ArrayList(Option(AstExpr)).new());
   forall_names := match(&fv, .Some(fvd) => fvd.*.*.forall_names.clone(), .None => meta.*.forall_labels.*.items.clone());
   // The type arguments of the instance types the parameters name (the
   // receiver's, chiefly): a parameter typed by one of them was declared as a
@@ -12547,7 +12548,7 @@ _rule_p_takes_raw_pointer :: (
     decl := match(decls.get(pi).cloned(), .Some(d) => d, .None => Option(AstExpr).None);
     answer = _rule_p_param_exposes(&decl, &slots(pi), &forall_names, &param_args);
   });
-  if(key.len() > usize(0), {
+  if(!key.is_empty(), {
     g_rule_p_memo.with_mut({ key, answer }(m) => m.insert(key, answer));
   });
   answer
@@ -17291,7 +17292,7 @@ _evaluate_function_call_unanchored :: (
                 no_types()
               )
             );
-            pa_fid := `partial_${pa_id}`;
+            pa_fid := FuncId.new(`partial_${pa_id}`);
             register_func_type(pa_fid.clone(), &pa_new_ty);
             register_func_param_comptime(pa_fid.clone(), &pa_new_ct);
             pa_fv := Rc.new(
@@ -18433,7 +18434,7 @@ _evaluate_function_call_unanchored :: (
                 body : Rc.clone(body_box),
                 cap_names : cap_names,
                 cap_tys : cap_tys,
-                func_id : stable_func_id(String.from(""), &recur_tok.*.module_path.*, usize(recur_tok.*.row), usize(recur_tok.*.column)),
+                func_id : FuncId.new(stable_func_id(String.from(""), &recur_tok.*.module_path.*, usize(recur_tok.*.row), usize(recur_tok.*.column))),
                 env_key : fv_env_key
               )
             ),
@@ -20057,7 +20058,7 @@ _evaluate_function_call_unanchored :: (
                   // The method's own body is being evaluated: a recursive
                   // call, which a `gen` or `coro` body types.
                   .None => match(
-                    match(try(recursive_instance_result(&m_bfvd.*.func_id, &m_out_ty, ctx)), .Some(m_g) => Option(TypeValue).Some(m_g), .None => try(recursive_gen_result(&m_bfvd.*.func_id, &m_out_ty, &callee_env, ctx))),
+                    match(try(recursive_instance_result(m_bfvd.*.func_id.text(), &m_out_ty, ctx)), .Some(m_g) => Option(TypeValue).Some(m_g), .None => try(recursive_gen_result(m_bfvd.*.func_id.text(), &m_out_ty, &callee_env, ctx))),
                     .Some(m_pending) => {
                       m_out_ty = m_pending;
                     },

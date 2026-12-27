@@ -41,6 +41,7 @@
 //! A body that takes an address or makes a raw pointer of a reference
 //! (`Walk.raw`) may have handed it to anyone, so there every call and every
 //! drop with glue is a write through a raw pointer.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
@@ -173,7 +174,7 @@ _MAX_ELEMENTS :: usize(32);
 /// The bodies a call can be followed into, by the function id a caller names
 /// (`FnRef.instance`). An id with two bodies that differ in their type or
 /// their place names none of them.
-Bodies :: struct(all : ArrayList(Body), by_function : HashMap(String, usize), ambiguous : HashSet(String));
+Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), ambiguous : HashSet(FuncId));
 /// How far calls are followed: the frames open at once, the statements of a
 /// callee, and the statements of all callees walked for one body. Counts, so
 /// that the obligations depend on the program alone.
@@ -191,7 +192,7 @@ Walk :: struct(
   lent : ArrayList(bool),
   raw : bool,
   base : usize,
-  frames : ArrayList(String),
+  frames : ArrayList(FuncId),
   call : Option(_Call),
   followed : usize,
   /// The statement of the outermost frame that is walked now.
@@ -249,7 +250,7 @@ impl(
       lent : ArrayList(bool).new(),
       raw : false,
       base : usize(0),
-      frames : ArrayList(String).new(),
+      frames : ArrayList(FuncId).new(),
       call : .None,
       followed : usize(0),
       now_at : u32(0),
@@ -2005,7 +2006,7 @@ _send :: (fn(waiting : &mut ArrayList(ArrayList(State)), from : usize, target : 
 });
 impl(
   Bodies,
-  new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(String, usize).new(), ambiguous : HashSet(String).new())),
+  new : (fn(ensures(b.all.len() == usize(0))) -> (b : Self))(Self(all : ArrayList(Body).new(), by_function : HashMap(FuncId, usize).new(), ambiguous : HashSet(FuncId).new())),
   add : (fn(self : &mut Self, body : Body, ensures(self.all.len() == (old(self.all.len()) + usize(1)))) -> unit)({
     match(
       &body.key.function,
@@ -2023,7 +2024,7 @@ impl(
     self.all.push(body);
   }),
   /// The body of the function `id`.
-  find : (fn(self : &Self, id : &String, ensures(match(at, .Some(n) => (n < self.all.len()), .None => true))) -> (at : Option(usize)))(
+  find : (fn(self : &Self, id : &FuncId, ensures(match(at, .Some(n) => (n < self.all.len()), .None => true))) -> (at : Option(usize)))(
     if(self.ambiguous.contains(id), Option(usize).None, self.by_function.get(id).copied())
   )
 );

@@ -13,6 +13,7 @@
 //! Deliberately not done (the swallow philosophy admits only
 //! deliberately-gated rejections):
 //!   - await analysis at this layer (the io.async path runs its own)
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
@@ -710,7 +711,7 @@ _check_anon_fn_captures :: (
     env : &Environment,
     is_closure : bool,
     outer_frames_len : usize,
-    func_id : &String,
+    func_id : &FuncId,
     tok : &Token,
     ctx : &EvalContext,
     /// The capture-list frame (decision 35): its borrow entries are `is_ref`
@@ -2174,8 +2175,8 @@ evaluate_anonymous_function_implementation :: (
   // Os's body under VcOp's signature). The occurrence counter is per-position,
   // so ids still do not shift on unrelated edits.
   func_id := cond(
-    is_creating_closure => stable_func_id(String.from("closure_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column)),
-    true => stable_func_id(String.from("fn_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column))
+    is_creating_closure => FuncId.new(stable_func_id(String.from("closure_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column))),
+    true => FuncId.new(stable_func_id(String.from("fn_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column)))
   );
   // Source-position identity: every re-eval generation of this source
   // closure registers under the same key so capture info can merge across
@@ -2263,7 +2264,7 @@ evaluate_anonymous_function_implementation :: (
           env,
           &ctx.expr_info_table,
           &ih_result,
-          &Option(String).Some(func_id.clone())
+          &Option(FuncId).Some(func_id.clone())
         )
       );
       if(yields_body_ends_in_gen(&proj_body_raw), {
@@ -2288,7 +2289,7 @@ evaluate_anonymous_function_implementation :: (
         // literal binds at run time: none is decided by its instance.
         &ArrayList(bool).new(),
         &inherited_ensures_spliced,
-        &Option(String).Some(func_id.clone()),
+        &Option(FuncId).Some(func_id.clone()),
         Option(String).None
       )
     },
@@ -2351,7 +2352,7 @@ evaluate_anonymous_function_implementation :: (
   // emitted as a RUNTIME C parameter. `origin_id` is the channel for the same
   // thing and travels with the meta through the `.clone()` just above.
   match(
-    match(&corrected_func_type, Rc(.Func({ meta : _oid_m })) => _oid_m.*.*.origin_id.clone(), _ => Option(String).None),
+    match(&corrected_func_type, Rc(.Func({ meta : _oid_m })) => _oid_m.*.*.origin_id.as_ref().map(o => FuncId.new(o.clone())), _ => Option(FuncId).None),
     .Some(_oid) => {
       copy_func_param_defaults(_oid.clone(), func_id.clone());
       copy_func_param_default_exprs(_oid.clone(), func_id.clone());
@@ -3058,7 +3059,7 @@ evaluate_anonymous_function_implementation :: (
               // shadow the real definition's (codegen emitted the trial clone).
               // Positional-occurrence like every fid — the throwaway
               // takes this position's next ordinal, distinct from the real one.
-              func_id : stable_func_id(String.from("fn_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column))
+              func_id : FuncId.new(stable_func_id(String.from("fn_"), &tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column)))
             )
           ),
           no_values()

@@ -25,6 +25,7 @@
 //! locals and rule D1 over the body), G12 (a frame that contains itself,
 //! E0944), G13 (E0945) and G14 (a `try` there yields the failure: the item
 //! must be a `Result`, E0946; builtins/try.yo).
+{ FuncId } :: import("../../func-id.yo");
 { eprintln } :: import("std/fmt");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -426,8 +427,8 @@ purge_gen_types_owned_by :: (fn(owner : &String) -> unit)({
 /// The function id of every evaluated `gen` body's closure, whether or not
 /// its generator type was made (a later rule may reject the `gen`): codegen
 /// never emits one as a closure function.
-(g_gen_closure_fids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-all_gen_closure_fids :: (fn() -> ArrayList(String))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(String))));
+(g_gen_closure_fids : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+all_gen_closure_fids :: (fn() -> ArrayList(FuncId))(g_gen_closure_fids.with(s => s.iter().cloned().collect(ArrayList(FuncId))));
 /// The result type of the suspendable body whose frame is `t`, when it is a
 /// coroutine's: what a `return(v)` in its step stores (COROUTINES C3).
 coro_result_type_of :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -1399,7 +1400,7 @@ _c_pending_len :: (fn(ps : &ArrayList(_PendingGen)) -> usize)(ps.len());
 _enclosing_fn_of_slot :: (fn(ctx : &EvalContext, slot_id : &Option(String)) -> Option(String))({
   sid := match(slot_id, .Some(s) => s.clone(), .None => return(.None));
   fb := match(&ctx.is_evaluating_function_body_or_async_block, .Some(f) => f.clone(), .None => return(.None));
-  fid := match(&fb.func_value, .Some(Rc(.FuncVal(fvd, _))) => fvd.*.*.func_id.clone(), _ => return(.None));
+  fid := match(&fb.func_value, .Some(Rc(.FuncVal(fvd, _))) => fvd.*.*.func_id.text().clone(), _ => return(.None));
   match(
     &fb.func_type,
     .Some(Rc(.Func({ result : r }))) => match(
@@ -1455,7 +1456,7 @@ _eval_stmt_code :: (fn(code : &String, names : &ArrayList(String), types : &Arra
 /// body's locals are `Send` and its body reaches no non-`Send` global (rule
 /// D1, as a closure's); `Sync` the same with the marker swapped. `Runtime`
 /// always: a generator is a run-time value.
-_register_markers :: (fn(struct_id : &String, closure_fid : &String, body : &AstExpr, analysis_types : &ArrayList(TypeValue), env : &Environment, ctx : &EvalContext) -> unit)({
+_register_markers :: (fn(struct_id : &String, closure_fid : &FuncId, body : &AstExpr, analysis_types : &ArrayList(TypeValue), env : &Environment, ctx : &EvalContext) -> unit)({
   reach := function_reaches_non_send_global(closure_fid, body, &ctx.expr_info_table, env);
   (all_send : bool) = reach.is_none();
   (all_sync : bool) = reach.is_none();
@@ -1508,7 +1509,7 @@ _marker_trait :: (fn(name : &(str, static), env : &Environment) -> Option(TypeVa
 /// value takes (a `{ &mut xs }` entry, a `{ b }` copy of a reference binding:
 /// the field is a pointer, and the borrow is recorded on the struct,
 /// `type_is_second_class`).
-_captures_borrow :: (fn(closure_fid : &String) -> bool)(
+_captures_borrow :: (fn(closure_fid : &FuncId) -> bool)(
   match(
     get_closure_capture_info(closure_fid),
     .Some(cci) => (
@@ -1564,7 +1565,7 @@ _new_gen_type :: (fn(struct_id : &String, site : &String, shape : &_BodyShape, b
   types.push(Rc.clone(shape.resume));
   types.push(Rc.clone(shape.ret));
   option_ty := try(_eval_type_code(&if(shape.is_coro, String.from("CoroutineState(__yo_gen_item, __yo_coro_return_ty)"), String.from("Option(__yo_gen_item)")), &names, &types, env, ctx));
-  info := GenTypeInfo(ty : Rc.clone(ty), is_coro : shape.is_coro, item : Rc.clone(item), resume : Rc.clone(shape.resume), ret : Rc.clone(shape.ret), option_ty : option_ty, site : site.clone(), closure_fid : String.new(), closure : make_err_expr(), body : make_err_expr(), key : String.new());
+  info := GenTypeInfo(ty : Rc.clone(ty), is_coro : shape.is_coro, item : Rc.clone(item), resume : Rc.clone(shape.resume), ret : Rc.clone(shape.ret), option_ty : option_ty, site : site.clone(), closure_fid : FuncId.empty(), closure : make_err_expr(), body : make_err_expr(), key : String.new());
   // Registered before the impls are evaluated: their members' builtins read
   // the item from here.
   record_gen_type(struct_id, info);
@@ -1597,7 +1598,7 @@ _gen_type_for :: (
     key : &String,
     site : &String,
     shape : &_BodyShape,
-    closure_fid : &String,
+    closure_fid : &FuncId,
     closure : &AstExpr,
     body : &AstExpr,
     frame_types : &ArrayList(TypeValue),
@@ -1640,7 +1641,7 @@ _gen_type_for :: (
 });
 /// The type a `yield` analysis' locals and the closure's captures give the
 /// frame: what its marker traits are judged by.
-_frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) -> ArrayList(TypeValue))({
+_frame_types :: (fn(closure_fid : &FuncId, body : &AstExpr, ctx : &EvalContext) -> ArrayList(TypeValue))({
   out := ArrayList(TypeValue).new();
   match(get_closure_capture_info(closure_fid), .Some(cci) => out.push(Rc.clone(cci.capture_type)), .None => ());
   analysis := analyze_yield_points_in_table(body, &ctx.expr_info_table);
@@ -1663,7 +1664,7 @@ _frame_types :: (fn(closure_fid : &String, body : &AstExpr, ctx : &EvalContext) 
 /// G7: the origin of the value a `gen` or `coro` written here makes: what
 /// its closure's captures borrow (`capture_borrow_origin`, in `env`, the
 /// scope that writes it), beside the closure literal's own recorded origin.
-_gen_value_origin :: (fn(closure_fid : &String, cinfo : &ExprInfo, env : &Environment) -> Option(ArrayList(OriginRootPlace)))({
+_gen_value_origin :: (fn(closure_fid : &FuncId, cinfo : &ExprInfo, env : &Environment) -> Option(ArrayList(OriginRootPlace)))({
   have := expr_info_origin(cinfo);
   cap_ty := match(get_closure_capture_info(closure_fid), .Some(cci) => Rc.clone(cci.capture_type), .None => return(have));
   out := match(&have, .Some(h) => h.clone(), .None => ArrayList(OriginRootPlace).new());
@@ -1756,7 +1757,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   );
   // The closure's function value: its id names its captures and analysis.
   fv := match(expr_info_closure_function_value(&cinfo), .Some(v) => Option(EvalValue).Some(v), .None => cinfo.value());
-  (closure_fid : String) = String.new();
+  (closure_fid : FuncId) = FuncId.empty();
   (body : AstExpr) = make_err_expr();
   match(
     &fv,
@@ -1766,7 +1767,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     },
     _ => ()
   );
-  if(closure_fid.len() > usize(0), {
+  if(!closure_fid.is_empty(), {
     g_gen_closure_fids.with_mut({ f : closure_fid.clone() }(s) => {
       s.insert(f);
     });
@@ -3551,7 +3552,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   cur_env := expr_info_adopt_env(&cinfo);
   site := g_gen_closure_sites.with({ &site_key }(m) => m.get(site_key.clone()).cloned());
   fv := match(expr_info_closure_function_value(&cinfo), .Some(v) => Option(EvalValue).Some(v), .None => cinfo.value());
-  (closure_fid : String) = String.new();
+  (closure_fid : FuncId) = FuncId.empty();
   (body : AstExpr) = make_err_expr();
   match(
     &fv,
@@ -3561,7 +3562,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     },
     _ => ()
   );
-  if(closure_fid.len() > usize(0), {
+  if(!closure_fid.is_empty(), {
     g_gen_closure_fids.with_mut({ f : closure_fid.clone() }(s) => {
       s.insert(f);
     });
@@ -4961,7 +4962,7 @@ splice_yields_checks :: (
     result_ty : &TypeValue,
     /// The scope an inherited contract was declared in (`clause_scope_of`),
     /// which its checks are evaluated in; `.None` for the function's own.
-    clause_scope : &Option(String)
+    clause_scope : &Option(FuncId)
   ) -> Result(AstExpr, AnyError)
 )({
   clauses := ArrayList(AstExpr).new();
@@ -5329,7 +5330,7 @@ _record_step_template :: (fn(check : &AstExpr, cl : &AstExpr) -> unit)({
 });
 /// The environment the names of a clause declared in the scope `clause_scope`
 /// are looked up in: `env`, the function's own, when it is `.None`.
-_declaring_env :: (fn(clause_scope : &Option(String), env : &Environment, ensures(clause_scope.is_some() || (_r.frames_len() == env.frames_len()))) -> (_r : Environment))(
+_declaring_env :: (fn(clause_scope : &Option(FuncId), env : &Environment, ensures(clause_scope.is_some() || (_r.frames_len() == env.frames_len()))) -> (_r : Environment))(
   match(
     clause_scope,
     .Some(id) => match(clause_scope_of(id), .Some(cs) => Rc.clone(cs.env), .None => Rc.clone(env.*)),
@@ -5339,7 +5340,7 @@ _declaring_env :: (fn(clause_scope : &Option(String), env : &Environment, ensure
 /// CV-1a for a `coro` body: the checks of `clauses` (each checked in this
 /// module), spliced where each runs.
 _splice_coro_checks :: (
-  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), result_ty : &TypeValue, env : &Environment, clause_scope : &Option(String), arg_is_ref : bool) -> Result(AstExpr, AnyError)
+  fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstExpr, clauses : &ArrayList(AstExpr), indices : &ArrayList(usize), result_type : &Option(AstExpr), result_ty : &TypeValue, env : &Environment, clause_scope : &Option(FuncId), arg_is_ref : bool) -> Result(AstExpr, AnyError)
 )({
   c_tok := ast_expr_token(closure);
   site := _site_key(&c_tok);

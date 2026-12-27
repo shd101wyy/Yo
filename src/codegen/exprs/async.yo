@@ -1,4 +1,5 @@
 //! async — io.async block codegen (Phase 5).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -2048,7 +2049,7 @@ _async_fusion_enabled :: (fn() -> bool)(
 FusedAwaitSite :: struct(
   prefix : String,
   call : AstExpr,
-  wrapper_fid : String,
+  wrapper_fid : FuncId,
   wrapper_body : AstExpr,
   prologue : ArrayList(AstExpr),
   io_async_call : AstExpr,
@@ -2084,7 +2085,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(Option(FusedAwaitSite).None);
   });
   wrapper_body := match(
-    context.base.functions.get(cand.func_id.clone()).cloned(),
+    context.base.functions.get(cand.func_id.text()).cloned(),
     .Some(fe) => match(Rc.clone(fe.value), Rc(.FuncVal(wfvd, _)) => Rc.clone(wfvd.*.body), _ => return(_fusion_not_lowered(await_expr, String.from("the wrapper has no body"), report))),
     .None => return(_fusion_not_lowered(await_expr, String.from("the wrapper is not emitted"), report))
   );
@@ -2723,7 +2724,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
     },
     _ => ()
   );
-  trace_body_begin(&site.wrapper_body, &site.wrapper_fid, &String.from("-"));
+  trace_body_begin(&site.wrapper_body, site.wrapper_fid.text(), &String.from("-"));
   _emit_fused_statements_no_tail(&site.prologue, inner.clone(), context);
   match(
     &site.block.*.capture_type,

@@ -2284,6 +2284,16 @@ ABBA; std/rand.yo +0.09 % and RSS -1.4 %). Its value is
 what B8 no longer copies. A `Symbol` id (Phase 5b) is the post-VBD step
 built on this table, and needs an LSP/`--watch` purge story first.
 
+**One stored id per instance (v0.2.96).** Since `String` is a value, "every
+function-id-keyed registry shares the id handle" no longer held: each key was a
+copy of the text. `check src/main.yo` makes about 19,500 instances whose ids
+spell their types, 5.4 KB on average, and held about 200 MB of repeated ids. The
+id is now a `FuncId` (`src/func-id.yo`): one counted cell of the text and its
+hash, which the function's value and the tables share. Same tree, one compiler
+before and one after: @@NUMBERS@@ The C emitter's table of functions and its set
+of step calls stay keyed by text, because the order they are walked in is in the
+C; they go with the emitter (v0.2.99).
+
 ### 0.24 One `TokenSource` per lexing: built, measured, rejected (2026-09-29)
 
 Branch `mem/token-source-record` (`418d9bb23`, not merged). `Token`'s

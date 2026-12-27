@@ -16,6 +16,7 @@
 //!
 //! Non-generic behavior:
 //!   - Methods are added to env with qualified names (ReceiverType.method_name).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { panic } :: import("std/assert");
@@ -613,7 +614,7 @@ _generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : us
 });
 /// Per member function of a trait impl, by its definition's id, the trait as the
 /// impl names it: `Src(E)` over the impl's own `E`.
-(g_impl_member_traits : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+(g_impl_member_traits : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
 /// Record that `member` is a member of an impl of `trait_ty`; a member of an
 /// inherent impl, whose trait is no trait, is not recorded.
 _note_impl_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
@@ -637,7 +638,7 @@ _note_impl_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
 /// returns no more than it (plans/verdicts/VERDICTS-131-what-an-impl-member-may-return.md).
 impl_member_trait :: (
   fn(
-    def_fid : &String,
+    def_fid : &FuncId,
     ensures(match(&t, .Some(x) => match(x, Rc(.TraitT({ id : _ })) => true, _ => false), .None => true))
   ) -> (t : Option(TypeValue))
 )(
@@ -4521,7 +4522,7 @@ _inject_forall_captures :: (
         csrc := fv_capture_source(__fvm9.as_ref());
         fid := __fvm9.*.*.func_id.clone();
         ifc_orig_env_key := __fvm9.*.*.env_key;
-        memo_key := fid.clone();
+        memo_key := fid.text().clone();
         {
           (mk_i : usize) = usize(0);
           while(mk_i < bindings.len(), {
@@ -6377,7 +6378,7 @@ _materialize_default_body :: (
   fn(
     body : &AstExpr,
     fn_ty : &TypeValue,
-    fn_id : &String,
+    fn_id : &FuncId,
     env : &Environment,
     ctx : &EvalContext,
     out : &mut ArrayList(AstExpr)
@@ -6406,7 +6407,7 @@ _materialize_default_body :: (
   body_ctx := create_function_body_evaluation_context(fn_ty, &body_ctx_fv, env, ctx);
   // Every `impl` evaluates its own copy: a closure or generator in it is this
   // copy's, not the one another `impl` made of the same text.
-  enter_default_copy(&mut body_ctx, fn_id);
+  enter_default_copy(&mut body_ctx, fn_id.text());
   // A DEF-time contained-swallow evaluation like _trial_eval_fn_body — the
   // in_def_time_trial flag is set/restored AT THE CALL SITES (a swallowed
   // error returns out of this helper, skipping any in-fn restore).
@@ -8776,7 +8777,7 @@ _c3_eval_colon_pair :: (
         match(
           field_at,
           .Some(pa_at) => if(impl_in_flight_field_phase_a_at(pa_at.0, pa_at.1), {
-            pa_real_fid := match(Rc.clone(method_val), Rc(.FuncVal(__pa_fvd, _)) => __pa_fvd.*.func_id.clone(), _ => String.new());
+            pa_real_fid := match(Rc.clone(method_val), Rc(.FuncVal(__pa_fvd, _)) => __pa_fvd.*.func_id.clone(), _ => FuncId.empty());
             (pa_stid : String) = String.new();
             updated_phase_a = update_type_trait_method_entry(false, &st.recv_id, &pa_real_fid, &fi.ty(), &method_val, &pa_stid);
             if(updated_phase_a, {
@@ -8879,7 +8880,7 @@ _mint_trait_default :: (fn(d_val : &EvalValue, sub_ty : &TypeValue, tok : &Token
   match(
     d_val,
     Rc(.FuncVal(fvd, cvs)) => {
-      fresh_id := stable_func_id(String.from("fn_"), &tok.*.*.module_path.*, usize(tok.*.*.row), usize(tok.*.*.column));
+      fresh_id := FuncId.new(stable_func_id(String.from("fn_"), &tok.*.*.module_path.*, usize(tok.*.*.row), usize(tok.*.*.column)));
       register_func_type(fresh_id.clone(), Rc.clone(sub_ty));
       Rc.new(
         EvalValueNode.FuncVal(
@@ -8911,7 +8912,7 @@ _c2_register_member :: (
 )({
   (updated : bool) = false;
   if(phase_a_registered, {
-    real_fid := match(value, Rc(.FuncVal(__c2r_fvd, _)) => __c2r_fvd.*.*.func_id.clone(), _ => String.new());
+    real_fid := match(value, Rc(.FuncVal(__c2r_fvd, _)) => __c2r_fvd.*.*.func_id.clone(), _ => FuncId.empty());
     updated = update_type_trait_method_entry(true, &st.recv_id, &real_fid, ty, value, src_tid);
   });
   if(!updated, {
