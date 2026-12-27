@@ -7581,6 +7581,13 @@ run_compile :: (
     cmd.arg("-lcrypt32");
   });
   match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  // The runtime names this function weakly, for a C library that has none, and
+  // a linker takes no member out of a static library for a weak name: without
+  // this, a child process with a directory of its own is ENOSYS in every static
+  // program. A library that has no such function still links.
+  if(is_target_linux(&target) && (static_link || (bundled.is_some() && is_target_musl(&target))), {
+    cmd.arg("-Wl,-u,posix_spawn_file_actions_addchdir_np");
+  });
   plan := _new_cc_plan(if(chunk_c_files.len() > usize(0), _CC_PLAN_CHUNKED, _CC_PLAN_EXE), cc_program.clone(), c_path.clone(), output.clone());
   plan.argv = cmd.recorded.clone();
   plan.chunk_flags = chunk_compile_flags;
