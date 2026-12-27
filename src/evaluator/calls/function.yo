@@ -261,6 +261,14 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 /// argument), by the argument's node id: the dispatched call is not given its
 /// receiver twice.
 (g_injected_io_receivers : RefCell(HashSet(usize))) = RefCell(HashSet(usize)).new(HashSet(usize).new());
+/// The text of the last error an operator call on an operand of a concrete type
+/// raised: it was found with that operand's type settled and the other
+/// operand judged against its parameter. An operator around it gets no other
+/// answer by evaluating the whole operand again against its own parameter, so
+/// it reports the error as it is; without this every level of a nest did
+/// that, and the time of `yo check` doubled per level
+/// (issues/fixed/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md).
+(g_settled_operand_error : RefCell(Option(String))) = RefCell(Option(String)).new(Option(String).None);
 /// E0623 for a method call whose receiver's own type lacks the method and
 /// whose `.*` place chain has it (VERDICTS-73), by the method name's node
 /// id (shared by every receiver retry of one call): the miss raises it in
@@ -12251,14 +12259,6 @@ _probe_operand_type :: (
   );
   .None
 });
-/// The text of the last error an operator call on an operand of a concrete type
-/// raised: it was found with that operand's type settled and the other
-/// operand judged against its parameter. An operator around it gets no other
-/// answer by evaluating the whole operand again against its own parameter, so
-/// it reports the error as it is; without this every level of a nest did
-/// that, and the time of `yo check` doubled per level
-/// (issues/fixed/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md).
-(g_settled_operand_error : RefCell(Option(String))) = RefCell(Option(String)).new(Option(String).None);
 /// Whether an operand of type `t` settles what an operator on it resolves to:
 /// a compile-time literal takes its type from the context, a type variable
 /// from the instantiation.
