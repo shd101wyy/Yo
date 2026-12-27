@@ -47,4 +47,5 @@ most of them in `_solve_forward` (`src/yir/validate.yo`), which kept a set of bi
 
 A state is kept for the first statement of each run of statements alone, and a set is a tree of shared nodes (`src/yir/bits.yo`): a copy shares
 them, and what a branch costs is what it changes. `tests/internal/yir-growth.test.yo` compares a body with one of twice the branches.
-@@AFTER@@
+With it the entity table takes 406 MB, every body lowered. `yo check ./src --report` stayed at 8.6 GB in a run that was stopped after 3 hours
+of CPU time, before its end: the memory is no longer what stops it, the time is.

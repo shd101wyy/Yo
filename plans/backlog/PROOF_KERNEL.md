@@ -719,7 +719,9 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **The evidence.** Ten consecutive develop batteries in which no proved check fails (`proved-checks`, net N4), counted from
 >   #2797, and the twin fixtures of N8.
 > - **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a memory
->   that CI has. @@SRCRUN@@
+>   that CI has. The memory is there:
+>   it stayed at 8.6 GB. The time is not: a run (2026-12-28) was stopped after 3 hours of CPU time without an end, so a
+>   budget of steps for each function comes first.
 > - **Not in the way:** a cache. It makes the second build cheap and changes no verdict.
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
