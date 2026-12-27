@@ -51,6 +51,22 @@ borrowing_task :: (fn(io : Io) -> Impl(Future(i32)))(
     e.await(e.async({ &k }(_g : Io) => k.*))
   })
 );
+// The same future at a parameter of a generic function: the parameter has the
+// type of the future it is given, and the call moves it.
+passed :: (fn(generic(R : Type), f : Impl(Future(R)), io : Io) -> Impl(Future(R)))(io.async({ f }(e : Io) => e.await(f)));
+borrowing_passed :: (fn(io : Io) -> i32)({
+  mut(k) := i32(8);
+  a := io.await(passed(io.async({ &k }(_e : Io) => k.*), io));
+  io.await(
+    passed(
+      io.async({ &mut k }(_e : Io) => {
+        k.* = (k.* + i32(1));
+      }),
+      io
+    )
+  );
+  a + k
+});
 // The run time's function has a type variable `T`, which is not the module's
 // type of that name.
 T :: struct(id : i32);
@@ -74,6 +90,7 @@ main :: (fn(io : Io) -> unit)({
   _e := borrowing(io);
   _f := io.await(borrowing_task(io));
   _g := shadowed(io);
+  _h := borrowing_passed(io);
   io.await(waits_never(io));
 });
 export(main);
