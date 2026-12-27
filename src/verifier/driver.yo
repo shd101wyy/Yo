@@ -46,7 +46,7 @@ json :: import("std/encoding/json");
 { coro_step_clause_key, strip_proved_step_checks, coro_step_clause_cannot_run, coro_body_call } :: import("../evaluator/builtins/gen.yo");
 { parse } :: import("../parser.yo");
 { source_text } :: import("../lexer.yo");
-{ canonical_module_path } :: import("../utils.yo");
+{ canonical_module_file } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
 { get_func_refined_params, get_func_decreases_expr } :: import("../evaluator/types/function.yo");
 { is_fn_unemittable } :: import("../function-value.yo");
@@ -2250,7 +2250,7 @@ SpecPassState :: struct(
 );
 /// Fill a report's name, package, module and baseline fields (§2.4 item 9).
 _place_report :: (fn(rp : &mut VerifyFnReport, module_path : &String, entry : &Option(SpecName), cfg : &VerifyRunConfig, st : &mut SpecPassState) -> unit)({
-  module_abs := canonical_module_path(module_path);
+  module_abs := canonical_module_file(module_path);
   match(
     entry,
     .Some(en) => {
@@ -2288,7 +2288,7 @@ _place_report :: (fn(rp : &mut VerifyFnReport, module_path : &String, entry : &O
 /// module's name index (parsed once per run).
 _name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState) -> Option(SpecName))({
   row := match(_report_id_row(fn_id), .Some(r) => r, .None => return(Option(SpecName).None));
-  key := canonical_module_path(module_path);
+  key := canonical_module_file(module_path);
   if(st.names.get(&key).is_none(), {
     _ := st.names.insert(key.clone(), _spec_name_index(&key));
   });
@@ -2721,7 +2721,7 @@ judge_written_specs :: (
   mut(lines_of) := HashMap(String, Option(HashMap(String, ArrayList(SpecBaselineLine)))).new();
   none := ArrayList(usize).new();
   for(modules, m => {
-    path := canonical_module_path(m);
+    path := canonical_module_file(m);
     root := package_root(&path, &cfg.std_root).unwrap_or(String.new());
     if(!root.is_empty() && !path.ends_with(".test.yo"), {
       if(lines_of.get(&root).is_none(), {
@@ -2766,7 +2766,7 @@ _indices_by_module :: (fn(raw : &ArrayList(String), ensures(r.len() <= raw.len()
       canonical.get(p).cloned(),
       .Some(c) => c,
       .None => {
-        c := canonical_module_path(p);
+        c := canonical_module_file(p);
         _ := canonical.insert(p.clone(), c.clone());
         c
       }

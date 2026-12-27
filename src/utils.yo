@@ -21,6 +21,8 @@
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(String)` (5 uses)
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
+/// The directory that holds std in this run (`set_std_module_root`).
+(g_std_module_root : RefCell(String)) = RefCell(String).new(String.new());
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Unicode escape scanning — shared by the lexer (template strings, and
@@ -195,9 +197,15 @@ fnv1a64 :: (fn(s : &String) -> u64)({
 /// which an edit elsewhere in the tree never changes.
 _stable_id_module_stem :: (fn(module_path : &String) -> String)({
   p := module_path.clone();
-  if(p.starts_with(String.from("file://")), {
-    p = p.substring(usize(7), p.len());
-  });
+  cond(
+    p.starts_with(String.from("file://")) => {
+      p = p.substring(usize(7), p.len());
+    },
+    is_std_module_key(&p) => {
+      p = std_module_display(&p);
+    },
+    true => ()
+  );
   if((p.len() > usize(3)) && p.ends_with(String.from(".yo")), {
     p = p.substring(usize(0), p.len() - usize(3));
   });
@@ -930,10 +938,7 @@ generate_new_temp_variable_name :: (
   // anywhere renumbered same-position temps elsewhere. `file://` stripped,
   // the two spellings of one module hash equal; different modules never
   // share a key.
-  mp := module_path.clone();
-  if(mp.starts_with(String.from("file://")), {
-    mp = mp.substring(usize(7), mp.len());
-  });
+  mp := if(module_path.starts_with("file://"), module_path.substring(usize(7), module_path.len()), module_path.clone());
   // Anchored to the enclosing top-level statement of the module the POSITION
   // belongs to (`anchor_module`: the token's module, which is not
   // `module_path` when a std specialization is evaluated in its caller's env),
@@ -1570,15 +1575,67 @@ export(
 /// (`src/lib.yo`, so diagnostics stay relative) — so two paths naming the
 /// same file must never be compared with `==` (AGENTS.md; the
 /// `--static-library exports no symbols` bug was exactly that). Strip the
-/// scheme, absolutize against the cwd, normalize.
-canonical_module_path :: (fn(p : &String) -> String)({
-  stripped := p.replace(String.from("file://"), "");
-  abs := if(Path.new(stripped.as_str()).is_absolute(), stripped, {
-    cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
-    Path.new(cwd_str.as_str()).join(Path.new(stripped.as_str())).to_string()
+/// scheme, absolutize against the cwd, normalize. A module of std has its
+/// name (`std:/fmt/index.yo`), however it was spelled.
+canonical_module_path :: (fn(p : &String, ensures(!r.starts_with("file://"))) -> (r : String))({
+  if(is_std_module_key(p), {
+    return(p.clone());
   });
-  Path.new(abs.as_str()).normalize().to_string()
+  abs := _absolute_path(&p.replace(String.from("file://"), ""));
+  std_module_key(&abs).unwrap_or(abs)
 });
+/// The names of std's modules hold no directory. The key of a module of std
+/// is `std:/<path in std>`, so nothing derived from it (a type key, a function
+/// id, a C name) says where this toolchain's std is installed: the same program
+/// gives the same C on every machine, and evaluated std can be stored
+/// (plans/backlog/COMPILE_TIME.md §5.2). Only `module_fs_path` turns a name into
+/// a path, and only to open the file or to print a position.
+_STD_KEY_PREFIX :: "std:/";
+/// The key of the prelude, which every file's evaluation starts from.
+PRELUDE_MODULE_KEY :: "std:/prelude.yo";
+_absolute_path :: (fn(p : &String, ensures(!r.is_empty() || p.is_empty())) -> (r : String))({
+  path := Path.new(p.as_str());
+  if(path.is_absolute(), {
+    return(path.normalize().to_string());
+  });
+  match(current_dir(), .Ok(c) => c.join(&path).normalize().to_string(), .Err(_) => path.normalize().to_string())
+});
+/// Name the directory that holds std for this run. Every maker of a std key
+/// calls it first, so a key always has a directory.
+set_std_module_root :: (fn(root : &String, ensures(root.is_empty() || !g_std_module_root.with(r => r.is_empty()))) -> unit)({
+  if(root.is_empty() || g_std_module_root.with({ root : &root.* }(r) => (r.* == root.*)), {
+    return;
+  });
+  abs := _absolute_path(root);
+  g_std_module_root.with_mut({ abs }(r) => {
+    r.* = abs;
+  });
+});
+is_std_module_key :: (fn(p : &String, ensures(!r || (p.len() >= _STD_KEY_PREFIX.len()))) -> (r : bool))(p.starts_with(_STD_KEY_PREFIX));
+/// The key of the module at the absolute path `abs`, when it lies in std.
+std_module_key :: (fn(abs : &String, ensures(match(&r, .Some(k) => is_std_module_key(k), .None => true))) -> (r : Option(String)))(
+  g_std_module_root.with({ abs : &abs.* }(root) => cond(
+    (!root.is_empty() && (abs.len() > (root.len() + usize(1))) && abs.starts_with(root) && (abs.byte_at(root.len()) == u8(47))) => Option(String).Some(`${_STD_KEY_PREFIX}${abs.substring(root.len() + usize(1), abs.len())}`),
+    true => Option(String).None
+  ))
+);
+/// The key of the module at the absolute path `abs`: a std module's name, else
+/// the `file://` spelling of the path.
+module_key_of_path :: (fn(abs : &String, ensures(is_std_module_key(&r) || r.starts_with("file://"))) -> (r : String))(std_module_key(abs).unwrap_or(`file://${abs}`));
+/// The path of the file the module key `p` names; a path that is no key (an
+/// entry file as typed) is returned as it is.
+module_fs_path :: (fn(p : &String, ensures(!is_std_module_key(&r))) -> (r : String))(
+  cond(
+    is_std_module_key(p) => `${g_std_module_root.with(r => r.clone())}/${p.substring(_STD_KEY_PREFIX.len(), p.len())}`,
+    p.starts_with("file://") => p.substring(usize(7), p.len()),
+    true => p.clone()
+  )
+);
+/// The path of the file the module `p` (any spelling) is in: `canonical_module_path`
+/// for a caller that opens the file or looks for its package.
+canonical_module_file :: (fn(p : &String, ensures(!is_std_module_key(&r))) -> (r : String))(module_fs_path(&canonical_module_path(p)));
+/// A std key as a position prints it: `std/<path in std>`.
+std_module_display :: (fn(key : &String, requires(is_std_module_key(key)), ensures(r.starts_with("std/"))) -> (r : String))(`std/${key.substring(_STD_KEY_PREFIX.len(), key.len())}`);
 /// The module path as an ID / DIAGNOSTIC spelling: `file://` stripped and,
 /// when the module lives under the working directory, relative to it.
 ///
@@ -1591,7 +1648,7 @@ canonical_module_path :: (fn(p : &String) -> String)({
 /// absolute path there makes every cached verdict machine-specific.
 /// See `issues/fixed/verify-report-fn-id-carries-file-scheme-absolute-path.md`.
 display_module_path :: (fn(p : &String) -> String)({
-  canon := canonical_module_path(p);
+  canon := canonical_module_file(p);
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.new());
   if(cwd_str.len() == usize(0), {
     return(canon);
@@ -1724,4 +1781,5 @@ private_field_blocked :: (
   )
 );
 export(private_field_blocked);
+export(PRELUDE_MODULE_KEY, set_std_module_root, is_std_module_key, std_module_key, module_key_of_path, module_fs_path, std_module_display, canonical_module_file);
 export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked);
