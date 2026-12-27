@@ -1000,6 +1000,32 @@ generate_new_temp_variable_name :: (
   // and numbers the temporaries of one site by their order in the C.
   `${prefix}9${k:020}${n.to_string()}`
 });
+/// Where the number that `generate_new_temp_variable_name` minted starts (its
+/// `9`) in the identifier `[start, end)` of `text`, looked for from `from`; `end`
+/// when there is none. The identifier can hold more: a state machine's struct is
+/// `_<module>_temp_<number>_state_t`. The emitter rewrites such a number
+/// (`_TempNumbers`), so no identifier of a program may have one: the lexer
+/// refuses it (E0407).
+minted_number_at :: (fn(text : &String, start : usize, from : usize, end : usize, ensures((at == end) || ((at + usize(21)) < end))) -> (at : usize))({
+  made := ((start < end) && ((text.byte_at(start) == u8(95)) || (((start + usize(5)) < end) && text.substring(start, start + usize(5)).starts_with("var__"))));
+  if(!made, {
+    return(end);
+  });
+  (mut(at) : usize) = from;
+  while((at + usize(21)) < end, at = (at + usize(1)), {
+    if((text.byte_at(at) == u8(57)) && (at > start) && (text.byte_at(at - usize(1)) == u8(95)) && (_follows_role(text, start, at, "_temp_") || _follows_role(text, start, at, "_pin_") || _follows_role(text, start, at, "_discard_")), {
+      (mut(i) : usize) = (at + usize(1));
+      while((i < end) && (text.byte_at(i) >= u8(48)) && (text.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+      if(i > (at + usize(21)), {
+        return(at);
+      });
+    });
+  });
+  end
+});
+_follows_role :: (fn(text : &String, start : usize, at : usize, role : &str, ensures(!r || (at >= (start + role.len())))) -> (r : bool))(
+  (at >= (start + role.len())) && text.substring(at - role.len(), at).starts_with(role)
+);
 /// The name of an owning local that the program does not name, from a name
 /// `temp` minted at its site (`generate_new_temp_variable_name`):
 /// `__yo_<role>_<digits>`. `discard` is what `_ := v` binds; `pin` is the handle
@@ -1584,6 +1610,7 @@ export(
   is_temp_variable_name,
   is_any_temp_variable_name,
   hidden_local_name,
+  minted_number_at,
   is_discard_binding_name,
   profile_set_enabled,
   profile_enabled,
