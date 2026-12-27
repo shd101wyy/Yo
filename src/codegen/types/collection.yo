@@ -23,6 +23,7 @@
 { ExprInfoTable, expr_info_table_get, lookup_lowering, get_module_level_init_exprs, expr_info_runtime_destructurings, expr_info_capture_type, expr_info_capture_field_inits, expr_info_closure_function_value, expr_info_lowered_to } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_type_value, type_of_eval_value } :: import("../../value.yo");
 { get_func_type } :: import("../../function-value.yo");
+{ gen_type_info_of } :: import("../../evaluator/shared/gen-types.yo");
 {
   is_struct_type,
   is_enum_type,
@@ -739,8 +740,12 @@ _collect_types_from_node :: (fn(expr : &AstExpr, context : &mut CodeGenContext, 
   match(
     &ei_opt,
     .Some(ei) => {
-      // The expression's own type.
+      // The expression's own type; a generator's under its `Impl(...)` too,
+      // which is how its frame is known to be reached (`preregister_gen_frames`).
       collect_type(&ei.ty(), context);
+      if(is_some_type(&ei.ty()), {
+        match(gen_type_info_of(&ei.ty()), .Some(g) => collect_type(&g.ty, context), .None => ());
+      });
       // A function value it resolves to (e.g. a method lookup like `temp.len`).
       match(
         ei.value(),
