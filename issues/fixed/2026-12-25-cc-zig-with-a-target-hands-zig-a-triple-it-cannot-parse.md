@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a cross build with `--cc zig` fails for every target, though the manual offers Zig as the compiler that needs no other toolchain.
 
-- Filed: 2026-12-25, found while measuring for `plans/backlog/BUNDLED_TOOLCHAIN.md`. Status: open.
+- Filed: 2026-12-25, found while measuring for `plans/backlog/BUNDLED_TOOLCHAIN.md`. Status: fixed (v0.2.97, BUNDLED_TOOLCHAIN stage S1).
 - Seen on the released v0.2.93 (Linux x86_64) with Zig 0.16.0.
 
 ## Reproducer
@@ -44,8 +44,9 @@ A second effect of the same line: on a Windows host with no `--target`, the flag
 name contains `clang`, so `--cc zig` builds for Zig's default, `windows-gnu`, while Yo's target is the `-msvc`
 triple.
 
-## Fix direction
+## Fix
 
-A `zig_triple` beside `clang_triple`, used when the compiler is `zig`, and passed on a Windows host too. The test is
-a CLI case that prints the command line (`--skip-c-compiler` with the recorded flags), since CI has no Zig on every
-leg. BUNDLED_TOOLCHAIN's stage S1 carries the fix.
+`zig_triple` (`src/target.yo`) spells a target as Zig does, and `src/cli.yo` passes it for `--cc zig`: with every
+`--target`, and on a Windows host without one, where Zig's own default is another target than Yo's. The spellings are
+pinned by `tests/internal/toolchain.test.yo`, the command line by the CLI case `cc-zig-is-given-its-own-triple`, whose
+`zig` is a script.
