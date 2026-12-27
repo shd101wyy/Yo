@@ -844,7 +844,8 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   body against the named origins it is handed. A wrong signature is not found by it (§7, rows 2 and 13). A function
   value at a slot of a function type is the same question, one signature against another (`fn-value-static-param-at-slot`,
   `-static-result-at-slot`, `-related-params-at-slot` in `tests/origins/unsound/`): the evaluator compares them, and the
-  operand's type in the body is the slot's (added 2026-12-24). One such rule the pass RESTS on and does not check: a
+  operand's type in the body is the slot's (added 2026-12-24). So is a bound on an associated type, at an impl and at a
+  call (`o7c-bound-item-static`, `o7c-call-bound-item-*`; added 2026-12-27). One such rule the pass RESTS on and does not check: a
   trait argument is said before any call, so it names no place that one call is lent. An impl whose trait argument is
   a reference with no origin while its member returns a loan of `self` (`impl(IoOwned, IoConv(&i32)(conv : (fn(self :
   &Self) -> &i32)(&self.n)))`) is refused where it is written (E0923, "never a place lent to one call"), and the
