@@ -1,8 +1,10 @@
 # `recur(&mut local, …)` passes the local by value in the emitted C
 
+**Status:** fixed (in v0.2.92 or earlier; the commit was not looked for). Test: `tests/local-borrows.test.yo`, "recur(&mut local) passes the local's address".
+
 **Severity:** S2 — a valid program that lends a by-value local `&mut` to a `recur(...)` self-call fails at the C compiler ("passing 'struct …' to parameter of incompatible type 'struct … *'"); calling the function by its name is the workaround.
 
-**Status:** open. Found 2026-10-24 while moving `std/encoding/toml.yo`'s writes onto a `&mut` descent (VBD P3, `plans/handover/VBD_LOOKAHEAD_2026-10-23.md` §4.4). Pre-existing: the v0.2.68 seed and the develop tree binary (`f271ed005`) emit the same C.
+Found 2026-10-24 while moving `std/encoding/toml.yo`'s writes onto a `&mut` descent (VBD P3, `plans/handover/VBD_LOOKAHEAD_2026-10-23.md` §4.4). Pre-existing: the v0.2.68 seed and the develop tree binary (`f271ed005`) emit the same C.
 
 ## Reproducer
 

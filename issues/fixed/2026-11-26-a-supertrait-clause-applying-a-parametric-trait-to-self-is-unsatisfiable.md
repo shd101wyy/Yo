@@ -96,7 +96,7 @@ those constraints (same id and members).
 
 An impl written above the impl of its supertrait is still E0602 in either
 form; that is a different cause (the in-flight force guard),
-`issues/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md`.
+`issues/fixed/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md`.
 
 ## Test
 
