@@ -654,7 +654,7 @@ test("escape: an implicit capture by an escaping closure", {
   assert(_cl_call0(() => f()) == i32(1), "a non-escaping implicit capturer is fine");
   s := String.from("ab");
   y := &s;
-  comptime_expect_error(_cl_keep(() => i32(y.len())), "Cannot capture the borrow 'y' in a closure implicitly");
+  assert(_cl_keep(() => i32(y.len())) == i32(2), "an implicit capture copies the reference, as `{ y }` does");
   (g : Impl(Fn() -> usize)) = ({ y : &y.* }() => y.len());
   assert(g() == usize(2), "a capture list may borrow a local borrow");
 });
@@ -1529,3 +1529,138 @@ test("a capture list names a lent `&Impl(Fn(...))` parameter", {
   (triple : Impl(Fn(n : i64) -> i64)) = ({ k }(n : i64) => (n * k));
   assert(_ccl_force_through(i64(4), &triple) == i64(12), "a closure lent to the parameter");
 });
+// An implicit capture of `name` is the entry `name` (VERDICTS-44 R-CAP-1): of
+// a `&T` reference it copies the reference, not what it refers to.
+_cl_implicit_len :: (fn(p : &_ClNamed, extra : &usize) -> Impl(Fn() -> usize))(() => (p.s.len() + extra.*));
+_cl_implicit_match :: (fn(o : &Option(String)) -> usize)(
+  match(
+    o,
+    .Some(x) => {
+      (f : Impl(Fn() -> usize)) = (() => x.len());
+      f()
+    },
+    .None => usize(0)
+  )
+);
+_cl_implicit_nested :: (fn(p : &_ClNamed, n : usize) -> usize)({
+  (f : Impl(Fn() -> usize)) = (
+    () => {
+      (g : Impl(Fn() -> usize)) = (() => (p.s.len() + n));
+      g() + n
+    }
+  );
+  f()
+});
+_cl_implicit_unsized :: (fn(t : &str, xs : &[i32]) -> usize)({
+  (f : Impl(Fn() -> usize)) = (() => (t.len() + xs.len()));
+  f()
+});
+_ClCounted :: struct(items : ArrayList(i32));
+impl(
+  _ClCounted,
+  holds_above : (fn(self : &Self, limit : &i32) -> bool)(self.items.iter().any(x => (x.* > limit.*)) && self.items.iter().any(_x => (self.items.len() > usize(2))))
+);
+test("an implicit capture of a reference copies the reference: a parameter, a local, a match binding, a nested closure", {
+  n := _ClNamed(s : String.from("abcd"));
+  extra := usize(3);
+  f := _cl_implicit_len(&n, &extra);
+  assert(f() == usize(7), "the closure reads the caller's places");
+  assert(n.s.len() == usize(4), "nothing moved");
+  r := &n;
+  (g : Impl(Fn() -> String)) = (() => `<${r.s}>`);
+  assert(g() == String.from("<abcd>"), "a name in a template is a capture too");
+  assert(_cl_implicit_match(&Option(String).Some(String.from("abc"))) == usize(3), "a match binding");
+  assert(_cl_implicit_nested(&n, usize(1)) == usize(6), "a nested closure captures from the outer one");
+  xs := Array(i32, usize(2))(i32(1), i32(2));
+  assert(_cl_implicit_unsized("abc", &xs(usize(0) .. usize(2))) == usize(5), "an unsized place is captured as the fat reference");
+  c := _ClCounted(
+    items : {
+      mut(l) := ArrayList(i32).new();
+      l.push(i32(1));
+      l.push(i32(5));
+      l.push(i32(9));
+      l
+    }
+  );
+  assert(c.holds_above(&i32(4)) && !c.holds_above(&i32(9)), "`self` and a parameter");
+});
+test("an implicit capture of a reference holds what the reference refers to", {
+  mut(n) := i32(3);
+  r := &n;
+  (f : Impl(Fn() -> i32)) = (() => (r.* + i32(1)));
+  comptime_expect_error({
+    n = i32(4);
+  }, "borrows `n` with `&` and is still live");
+  assert(f() == i32(4), "f still reads n");
+  n = i32(5);
+  assert(n == i32(5), "the closure has ended");
+});
+test("a parameter of a literal that has a reference's name is no capture", {
+  mut(n) := i32(3);
+  r := &n;
+  assert(r.* == i32(3), "the last use of the reference");
+  (g : Impl(Fn(r : i32) -> i32)) = (r => (r + i32(1)));
+  n = i32(6);
+  assert(g(n) == i32(7), "the closure holds nothing");
+});
+comptime_expect_error(
+  _cl_implicit_over_a_local :: (fn() -> Impl(Fn() -> i32))({
+    n := i32(3);
+    r := &n;
+    () => r.*
+  }),
+  "Cannot return a value holding `n`"
+);
+comptime_expect_error(
+  _cl_implicit_boxed :: (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(_cl_box_dyn_usize(() => p.s.len())),
+  "second-class"
+);
+comptime_expect_error(
+  _cl_implicit_mut :: (fn(m : &mut i32) -> i32)({
+    (f : Impl(Fn() -> i32)) = (() => m.*);
+    f()
+  }),
+  "Cannot capture the borrow 'm' in a closure implicitly"
+);
+// A closure written from its type captures by the same rule, and holds what its
+// captures borrow
+// (issues/fixed/2026-12-28-a-closure-written-from-its-type-records-no-loan-of-what-it-captures.md).
+_cl_typed_len :: (fn(p : &_ClNamed, extra : &usize) -> Impl(Fn() -> usize))(Impl(Fn() -> usize)(p.s.len() + extra.*));
+_cl_typed_sum :: (fn(k : &i32) -> i32)({
+  f := Impl(Fn(x : i32) -> i32)(x + k.*);
+  f(i32(1)) + f(i32(2))
+});
+test("a closure written from its type copies the references its body names", {
+  n := _ClNamed(s : String.from("abcd"));
+  extra := usize(3);
+  f := _cl_typed_len(&n, &extra);
+  assert(f() == usize(7), "the closure reads the caller's places");
+  assert(_cl_typed_sum(&i32(4)) == i32(11), "a scalar");
+  r := &n;
+  g := Impl(Fn() -> usize)(r.s.len());
+  assert(g() == usize(4), "a local reference");
+});
+test("a closure written from its type holds what its captures borrow", {
+  mut(s) := String.from("a text that is long enough for the heap");
+  h := Option(&(String, s)).Some(&s);
+  f := Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)));
+  comptime_expect_error({
+    s = String.from("x");
+  }, "borrows `s` with `&` and is still live");
+  assert(f() == usize(39), "f still reads s");
+});
+comptime_expect_error(
+  _cl_typed_over_a_local :: (fn() -> Impl(Fn() -> usize))({
+    s := String.from("abc");
+    h := Option(&(String, s)).Some(&s);
+    Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)))
+  }),
+  "Cannot return a value holding `s`"
+);
+comptime_expect_error(
+  _cl_typed_mut :: (fn(m : &mut i32) -> i32)({
+    f := Impl(Fn() -> i32)(m.* + i32(1));
+    f()
+  }),
+  "Cannot capture the borrow 'm' in a closure implicitly"
+);

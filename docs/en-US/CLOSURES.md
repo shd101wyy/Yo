@@ -53,13 +53,15 @@ its environment borrows it in a [capture list](#capture-lists).
 
 The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
 it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
-nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)).
+nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)). It captures by the rules of a `=>` closure
+without a capture list.
 
 ## Closure Capture Semantics
 
 Closures capture variables from their environment:
 
 - **Value types** (primitives, structs) are captured by value: a `Copy` value is copied, any other is moved in
+- **A `&T` reference** (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding) is captured by copying the reference, so the closure refers to what it refers to: `() => p.len()` is `{ p }() => p.len()`. To keep a value of its own, the closure captures one: `{ n : p.* }`, or `{ s : p.clone() }`. A `&mut T` reference is captured only in a [capture list](#capture-lists)
 - **A shared cell** (`Rc`, `Arc`) is captured as a handle the closure owns; a second handle is spelled in the capture list, `{ data : Rc.clone(data) }`
 - A closure may write its own by-value state only when it is typed `FnMut` or `FnOnce` (E0913 otherwise)
 
@@ -135,7 +137,9 @@ export(main);
   boxing it into a `Dyn(Fn(...))` is E0909 (a `Dyn` payload may not borrow).
 - **The list is exhaustive.** With a list the body may read only the listed
   captures and module-level items; `{}()` captures nothing. Without a list,
-  capture stays implicit.
+  capture stays implicit: a name the body reads is the entry `name`. A closure,
+  an `io.async` body, a `gen` and a `coro` body, and a `Thread.spawn` body
+  follow this one rule.
 - **Lending a literal.** A borrow marker in front of a literal lends the whole
   literal: `&mut { &mut z }(x) => …` is `&mut ({ &mut z }(x) => …)`, and
   `&x => …`, `&() => …` and `&(x, y) => …` are lent closures. A by-value slot
