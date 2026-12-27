@@ -1,5 +1,5 @@
 { assert } :: import("std/assert");
-{ ArgParser, ParsedArgs } :: import("std/cli/arg-parser");
+{ ArgParser, ArgError, ParsedArgs } :: import("std/cli/arg-parser");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 // STD_RUST_ALIGNMENT P-2 (cli/log): every name and description is a `&str` —
@@ -273,7 +273,7 @@ is_some_text :: (fn(value : Option(String), text : &str) -> bool)(
   match(value, .Some(v) => (v == text.*), .None => false)
 );
 parse_error :: (fn(parser : &ArgParser, args : ArrayList(String)) -> String)(
-  match(parser.parse(&args), .Ok(_) => `no error`, .Err(e) => e)
+  match(parser.parse(&args), .Ok(_) => `no error`, .Err(e) => e.to_string())
 );
 test("ArgParser: a required positional that is not given is an error", {
   parser := input_parser();
@@ -370,4 +370,18 @@ test("ArgParser: --option=value", {
   assert(parse_error(&parser, argv1("--nope=1")) == "Unknown argument: --nope=1", "unknown name");
   assert(parse_error(&parser, argv1("--verbse")) == "Unknown argument: --verbse", "a typo still errors");
   assert(parse_error(&parser, argv1("-5")) == "Unknown argument: -5", "a negative number needs --");
+});
+// `--help` is told apart from a mistake by its variant, not by its text.
+test("ArgParser: --help and -h are HelpRequested, a mistake is not", {
+  mut(parser) := input_parser();
+  mut(build) := ArgParser.new("build", "Build it");
+  build.add_flag("--release", "-r", "Optimize");
+  parser.add_subcommand(build);
+  expected := parser.help_text();
+  assert(match(parser.parse(&argv1("-h")), .Err(.HelpRequested(help)) => (help == expected), _ => false), "-h carries the help screen");
+  assert(
+    match(parser.parse(&argv2("build", "--help")), .Err(.HelpRequested(help)) => help.contains(`--release`), _ => false),
+    "a subcommand's help is its own"
+  );
+  assert(match(parser.parse(&argv1("--nope")), .Err(.UnknownArgument(token)) => (token == "--nope"), _ => false), "a mistake");
 });
