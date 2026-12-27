@@ -856,7 +856,10 @@ main :: (fn() -> unit)({
   (`comptime` parameters, `generic(...)` binders, earlier local `::` constants and types) stay visible. Pass the
   value in as a parameter, or write a closure: `f := Impl(Fn(...) -> R)(body)` or `=>`.
 - **Closures capture BY VALUE**: an implicit capture copies a `Copy` value (an `i32` counter mutated inside
-  never comes back out) and moves anything else. To share state, capture a second handle:
+  never comes back out) and moves anything else. A `&T` is a `Copy` value: `() => p.len()` is `{ p }() => p.len()`, a
+  copy of the REFERENCE, in a closure, `io.async`, `gen`, `coro` and `Thread.spawn` body alike (VERDICTS-44 R-CAP-1).
+  So a body that must own the value, to be spawned, boxed or returned over a local, captures one: `{ n : p.* }`. A
+  `&mut T` is captured in a list only (`{ m }` moves it, `{ m : &mut m.* }` reborrows). To share state, capture a second handle:
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -944,8 +947,8 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - An IMPLICIT capture is writable only in an `FnMut`/`FnOnce` closure that owns its record; in an `Fn`
   closure or a literal lent to a borrowing parameter (`run(&(() => …))`) it is E0913. Spell `{ &mut s }`.
   Calling an `FnMut` closure through a `&` capture (`{ r : &f }`) is E0908.
-- An `FnMut` closure's implicit captures are owning moves: an implicit capture of a borrowed place is
-  E0901. Spell `{ &p }` / `{ p }` (copies the `&T`) / `{ m : &mut m.* }` (reborrow) / `{ v : p.clone() }`.
+- An `FnMut` closure's implicit captures are owning moves: an implicit capture of a `&mut`
+  reference is rejected, and one of a `&` copies the reference. Spell `{ &p }` / `{ p }` (copies the `&T`) / `{ m : &mut m.* }` (reborrow) / `{ v : p.clone() }`.
 - While a closure's `&` capture of `x` is live (to the closure's last use), every `&mut` lend of `x` is
   E0911; a write or move of `x` is E0911 too. A `&mut` capture entry, `consume(x)` and a moving implicit
   capture count as accesses. A call passing a closure that holds a `&mut` capture beside an argument that

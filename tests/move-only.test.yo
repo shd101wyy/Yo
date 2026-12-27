@@ -503,13 +503,12 @@ test("move-only: a borrow cannot be copied or moved out", {
     "the value it refers to stays with its owner"
   );
   comptime_expect_error((fn(f : &mut _MoFd) -> i32)(_mo_take(f.*)), "it is a `&mut` borrow");
-  comptime_expect_error(
-    (fn(f : &_MoFd) -> i32)({
-      (k : Impl(Fn() -> i32)) = (() => f.n);
-      k()
-    }),
-    "the closure captures `f`"
-  );
+  // A closure copies the reference, not the value (VERDICTS-44 R-CAP-1).
+  through := (fn(f : &_MoFd) -> i32)({
+    (k : Impl(Fn() -> i32)) = (() => f.n);
+    k()
+  });
+  assert(through(&a) == i32(1), "the closure reads through the reference");
   o := Option(_MoFd).Some(_MoFd(n : i32(2)));
   comptime_expect_error(match(&o, .Some(f) => _mo_take(f.*), .None => i32(0)), "the value it refers to stays with its owner");
   assert(_mo_peek(&a) == i32(1), "a is untouched");
