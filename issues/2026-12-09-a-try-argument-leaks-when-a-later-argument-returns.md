@@ -73,3 +73,12 @@ path (`_m3_note_arg_move_region`) uses `_m3_first_arg_after_move` and is covered
 With the fix, `tests/try.test.yo` gains "a `try` argument is dropped when a later
 argument returns", with the struct literal and plain call forms, run under the leak check; the reproducer above
 becomes its positive case.
+
+## Update 2026-12-27: YIR's leak rule names it
+
+The YIR validator reports this leak as V8, once for each pair of an earlier
+`try` argument and a later one that can leave: three `try` arguments give three
+reports. The 45 V8 reports of `src/evaluator/builtins/build.yo:1006`
+(`evaluate_yo_build_functions`) are calls of this shape, such as
+`_build_new_artifact(try(...), try(...), ...)`. They are true reports, not
+faults of the lowering, and go when this is fixed.

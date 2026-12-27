@@ -600,6 +600,14 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   reference tests: the `[origin-totality]` count (`sink`, `untyped`, `depth`) must be 0, and every target
   but the corpus must check cleanly. `./src` needs `yo install` first on a fresh clone.
 
+### Platform branches of std
+
+`yo check` evaluates for the host, so `(platform == Platform.Windows) => ...` in std is read by no local gate. `YO=<binary>
+scripts/check-std-targets.sh` compiles one program per platform-dependent module of std for Windows, macOS and wasm
+(`--skip-c-compiler`). Run it when a change refuses programs that compiled before; name modules to check only those.
+The whole list takes about 20 CPU minutes, `JOBS=<n>` at a time. It reads top-level code and plain functions, not
+generic bodies that nothing instantiates, and no C compiler runs.
+
 ## The proof kernel's gate: the Lean Kernel Arena's suite
 
 `python3 -I scripts/kernel-arena.py --bin <binary> --suite <tarball> --jobs 2` runs `yo kernel check` over 455 exports:
