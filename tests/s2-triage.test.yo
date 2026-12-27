@@ -1,0 +1,587 @@
+//! One program per S2 issue that the v0.2.96 re-check found already fixed and
+//! that no other test covered. Each block names its document in `issues/fixed/`.
+{ assert, panic } :: import("std/assert");
+{ Error, AnyError } :: import("std/error");
+{ Debug, Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+{ Stream } :: import("std/async/stream");
+{ strlen } :: import("std/libc/string");
+{ M_PI } :: import("std/libc/math");
+import("std/allocator");
+
+// 2026-10-22-a-usize-binder-nested-in-a-generic-type-argument-is-never-inferred
+_t2_list :: (fn(generic(N : usize), xs : ArrayList(Array(i32, N))) -> usize)(N);
+_t2_opt :: (fn(generic(N : usize), o : Option(Array(i32, N))) -> usize)(N);
+test("a usize binder inside a type argument is inferred", {
+  mut(xs) := ArrayList(Array(i32, 3)).new();
+  xs.push([i32(1), i32(2), i32(3)]);
+  assert(_t2_list(xs) == usize(3), "through ArrayList(Array(i32, N))");
+  (o : Option(Array(i32, 3))) = .Some([i32(4), i32(5), i32(6)]);
+  assert(_t2_opt(o) == usize(3), "through Option(Array(i32, N))");
+});
+
+// 2026-10-23-a-ref-payload-in-another-variant-makes-a-move-only-match-binding-a-borrow
+_T4I :: struct(a : i32);
+_T4R :: struct(b : i32);
+_T4E :: enum(A(i : _T4I), B(r : Rc(_T4R)));
+test("a move-only payload is moved out beside a variant that holds an Rc", {
+  e := _T4E.A(_T4I(a : i32(7)));
+  x := match(e, .A(o) => o, .B(..) => _T4I(a : i32(0)));
+  assert(x.a == i32(7), "moved out");
+});
+
+// 2026-10-23-a-string-literal-argument-to-a-raw-u8-pointer-parameter-emits-invalid-c
+_t5_len :: (fn(name : *u8) -> usize)(unsafe(strlen((*char)(name))));
+test("a string literal passes to a *u8 parameter", {
+  assert(unsafe(_t5_len("abc")) == usize(3), "length");
+});
+
+// 2026-10-24-a-match-on-a-generic-calls-nested-result-borrows-a-non-copy-payload
+_T8Inner :: struct(n : i32);
+derive(_T8Inner, Clone);
+test("HashMap.insert takes a value that is Clone and not Copy", {
+  mut(m) := HashMap(u64, _T8Inner).new();
+  consume(m.insert(u64(3), _T8Inner(n : i32(10))));
+  assert(m.len() == usize(1), "inserted");
+});
+
+// 2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn
+_t9_use :: (fn(v : i32, cb : Box(Dyn(Fn(u : i32) -> i32))) -> i32)(cb(v));
+test("a closure literal is typed from the Dyn beside an alloc argument", {
+  a := Allocator.global();
+  k := i32(1);
+  assert(_t9_use(i32(41), dyn(Box.new(u => (u + k), alloc : .Some(a)))) == i32(42), "placed");
+});
+
+// 2026-10-25-a-borrow-returning-generic-method-breaks-its-own-typed-parameters
+_T11Box :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, w : T));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  _T11Box(T),
+  t11_inner : (fn(self : &mut Self, value : &T) -> T)({
+    (out : T) = value.*;
+    out
+  }),
+  t11_outer : (fn(self : &mut Self, d : &T) -> &mut T)({
+    (x : T) = self.t11_inner(&d.*);
+    consume(self.v = x);
+    &mut self.v
+  })
+);
+test("a borrow-returning generic method keeps its own & parameters", {
+  mut(b) := _T11Box(i32)(v : i32(1), w : i32(2));
+  d := i32(9);
+  r := b.t11_outer(&d);
+  assert(r.* == i32(9), "wrote through");
+});
+
+// 2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected
+_T12S :: struct(x : Box(i32));
+impl(
+  _T12S,
+  t12_m : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
+    io.async({ s : &self.* }(io : Io) => s.x.*)
+  ),
+  t12_d : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
+    self.*.t12_m(io)
+  )
+);
+_t12_free :: (fn(s : &_T12S, io : Io) -> Impl(Future(i32)))(s.t12_m(io));
+test("a borrowing future is returned through a delegating call", {
+  s := _T12S(x : Box(i32).new(i32(3)));
+  assert(io.await(s.t12_d(io)) == i32(3), "method");
+  assert(io.await(_t12_free(&s, io)) == i32(3), "function");
+});
+
+// 2026-11-03-option-unwrap-or-over-a-move-only-record-is-e0907
+_T20M :: struct(x : i32);
+impl(_T20M, Drop(drop : (fn(self : &mut Self) -> unit)(())));
+_T20P :: struct(m : _T20M);
+test("Option.unwrap_or over a move-only record", {
+  o := Option(_T20P).None;
+  q := o.unwrap_or(_T20P(m : _T20M(x : i32(1))));
+  assert(q.m.x == i32(1), "the default");
+});
+
+// 2026-11-05-a-projection-with-a-panicking-arm-is-a-raw-pointer-in-safe-code
+_T23Slot :: struct(ok : bool, d : String);
+impl(
+  _T23Slot,
+  t23_value : (fn(self : &Self) -> &String)(
+    cond(self.ok => &self.d, true => panic("not ok"))
+  )
+);
+test("a projection with a panicking arm", {
+  s := _T23Slot(ok : true, d : String.from("d"));
+  assert(s.t23_value().len() == usize(1), "value");
+});
+
+// 2026-11-06-a-user-closure-cannot-capture-a-reference-binding
+test("a closure captures a reference binding", {
+  x := i32(1);
+  y := &x;
+  (g : Impl(Fn() -> i32)) = ({ y }() => y.*);
+  assert(g() == i32(1), "captured");
+});
+
+// 2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument
+_t29_fwd :: (fn(f : &Impl(Fn(x : &i32) -> &i32), v : &i32) -> &i32)(&f(v));
+test("a fn value lent to an &Impl(Fn) slot of a projection", {
+  o := i32(3);
+  g := (fn(x : &i32) -> &i32)(&x.*);
+  assert(_t29_fwd(&g, &o).* == i32(3), "forwarded");
+});
+
+// 2026-11-10-a-mutable-local-bound-to-a-fn-pointer-parameter-and-lent-as-and-mut-emits-a-void-pointer
+_t31_use :: (fn(p : &mut (fn(a : &i32) -> i32)) -> i32)({
+  x := i32(1);
+  p.*(&x)
+});
+_t31_apply :: (fn(f : (fn(a : &i32) -> i32)) -> i32)({
+  mut(g) := f;
+  _t31_use(&mut g)
+});
+test("a mutable local of fn type is lent with &mut", {
+  inc := (fn(a : &i32) -> i32)(a.* + i32(1));
+  assert(_t31_apply(inc) == i32(2), "called through the lend");
+});
+
+// 2026-11-11-a-composite-holding-a-shared-reference-is-not-copy-although-the-reference-is
+test("an Option of a shared reference is Copy", {
+  b := i32(4);
+  slot := Option(&i32).Some(&b);
+  a := slot;
+  c := slot;
+  assert(match(a, .Some(r) => r.*, .None => i32(0)) == i32(4), "first copy");
+  assert(match(c, .Some(r) => r.*, .None => i32(0)) == i32(4), "second copy");
+});
+
+// 2026-11-11-a-reference-field-write-is-rejected-as-a-read-of-the-reference
+_T37H :: struct(r : &Rc(i32), n : i32);
+test("a reference field is written", {
+  z := Rc.new(i32(1));
+  y := Rc.new(i32(2));
+  mut(h) := _T37H(r : &z, n : i32(0));
+  h.r = &y;
+  assert(h.r.*.* == i32(2), "rebound");
+});
+
+// 2026-11-11-a-trait-qualified-call-passes-check-and-emits-the-traits-type-name-as-a-c-value
+// 2026-11-18-the-trait-path-clone-clone-of-a-str-lowers-through-an-undefined-vtable-symbol
+_T38Bump :: trait(t38_bump : (fn(self : &mut Self) -> unit));
+_T38S :: struct(n : usize);
+impl(
+  _T38S,
+  _T38Bump(
+    t38_bump : (fn(self : &mut Self) -> unit)({
+      self.n = (self.n + usize(1));
+    })
+  )
+);
+test("a trait-qualified call of a requirement is refused", {
+  mut(s) := _T38S(n : usize(7));
+  comptime_expect_error(_T38Bump.t38_bump(&mut s), "names a requirement of trait");
+  v := "abc";
+  comptime_expect_error((Clone.clone)(v), "names a requirement of trait");
+});
+
+// 2026-11-11-dyn-over-a-raw-pointer-emits-invalid-c
+_T41Tag :: trait(t41_tag : (fn(self : &Self) -> i32));
+_T41Cat :: struct(n : i32);
+impl(generic(T : Type), *T, _T41Tag(t41_tag : ((self : &Self) -> i32(7))));
+test("dyn over a raw pointer is refused", {
+  c := _T41Cat(n : i32(1));
+  comptime_expect_error({
+    (t : Dyn(_T41Tag)) = dyn(unsafe(addr_of(c)));
+  }, "a raw pointer is not unsized");
+});
+
+// 2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c
+test("an array of references is constructed", {
+  x := i32(1);
+  rx := &x;
+  p := Array(&i32, 2)(rx, rx);
+  q := p(usize(1));
+  assert(q.* == i32(1), "read through");
+});
+
+// 2026-11-14-a-deref-of-a-reference-to-a-reference-operator-operand-is-an-internal-error
+_T47Bar :: struct(n : i32);
+_T47Foo :: struct(n : i32);
+impl(
+  _T47Foo,
+  Eq(&_T47Bar)(
+    (==) : (fn(lhs : &Self, rhs : & &_T47Bar) -> bool)(lhs.n == rhs.*.n),
+    (!=) : (fn(lhs : &Self, rhs : & &_T47Bar) -> bool)(lhs.n != rhs.*.n)
+  )
+);
+test("an operator operand that is a reference to a reference", {
+  f := _T47Foo(n : i32(1));
+  b := _T47Bar(n : i32(1));
+  rb := &b;
+  assert(_T47Foo.(==)(&f, &rb), "equal");
+});
+
+// 2026-11-16-a-sink-closure-with-only-reference-captures-is-accepted-but-one-owned-capture-makes-it-e0909
+(_t53_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+_t53_note :: (fn(tok : &Rc(String)) -> bool)({
+  pre := String.from("p");
+  _t53_keys.with_mut({ tok : &tok.*, pre }(s) => s.insert(`${pre}${tok.*.*}`))
+});
+test("a closure with a reference capture and an owned one is accepted", {
+  a := Rc(String).new(String.from("a"));
+  consume(_t53_note(&a));
+  assert(_t53_keys.with(s => s.len()) == usize(1), "inserted");
+});
+
+// 2026-11-19-a-concrete-impl-over-str-reference-passes-the-wrong-indirection-in-the-emitted-c
+_T56Wh :: trait(t56_wh : (fn(self : &Self) -> usize));
+impl(str, _T56Wh(t56_wh : (fn(self : &Self) -> usize)(self.len())));
+impl(&str, _T56Wh(t56_wh : (fn(self : &Self) -> usize)(str.t56_wh(self.*) + usize(100))));
+test("impl(&str) beside impl(str)", {
+  v := "read";
+  assert((&str).t56_wh(&v) == usize(104), "one indirection per level");
+});
+
+// 2026-11-23-a-method-call-on-a-generic-t-bound-to-a-reference-type-unifies-the-receiver-with-the-referent
+_T60C :: struct(v : Rc(i32));
+_T60View :: trait(t60_view : (fn(self : Self) -> Option(&Rc(i32))));
+impl(&_T60C, _T60View(t60_view : (fn(self : Self) -> Option(&Rc(i32)))(.Some(&self.v))));
+_t60_see :: (fn(generic(T : Type), t : T, where(T <: _T60View)) -> Option(&Rc(i32)))(t.t60_view());
+test("a method call on a T bound to a reference type", {
+  c := _T60C(v : Rc.new(i32(3)));
+  rc := &c;
+  o := _t60_see(rc);
+  assert(match(o, .Some(r) => r.*.*, .None => i32(0)) == i32(3), "viewed");
+});
+
+// 2026-11-24-a-reference-to-a-dyn-reference-binding-passed-to-a-reference-to-reference-parameter-passes-the-pair
+_T63Vl :: trait(t63_val : (fn(self : &Self) -> i32));
+_T63Cat :: struct(n : i32);
+impl(_T63Cat, _T63Vl(t63_val : (fn(self : &Self) -> i32)(self.n)));
+_t63_via :: (fn(dd : & &Dyn(_T63Vl)) -> i32)(dd.*.t63_val());
+test("&d of a &Dyn binding passes its address", {
+  c := _T63Cat(n : i32(3));
+  (d : &Dyn(_T63Vl)) = dyn(&c);
+  assert(_t63_via(&d) == i32(3), "dispatched");
+});
+
+// 2026-11-25-a-stream-combinator-on-a-type-reaching-a-future-returning-fn-field-calls-an-unemitted-function
+_T65Ev :: struct(name : String);
+derive(_T65Ev, Clone);
+_T65St :: struct(_io : Io, n : i32);
+_t65_name :: (fn(e : _T65Ev) -> String)(e.name.clone());
+_T65Src :: struct(_cell : _T65St);
+impl(
+  _T65Src,
+  Stream(
+    Item : _T65Ev,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(_T65Ev))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        Option(_T65Ev).Some(_T65Ev(name : String.from("x")))
+      })
+    )
+  )
+);
+test("a Stream combinator over a type that holds an Io", {
+  s := _T65Src(_cell : _T65St(_io : io, n : i32(21)));
+  _m := s.map(_t65_name);
+});
+
+// 2026-11-27-a-ctl-returning-never-in-statement-position-emits-a-void-temp
+_t69_die :: (fn(code : i32) -> never)(panic("die"));
+_t69_step :: (fn(c : i32, f : (fn(code : i32) -> never)) -> i32)({
+  cond(
+    (c != i32(0)) => {
+      f(c);
+    },
+    true => ()
+  );
+  c
+});
+test("a -> never fn value called in statement position", {
+  assert(_t69_step(i32(0), _t69_die) == i32(0), "compiles; not taken");
+});
+
+// 2026-11-30-in-an-allowunsafe-file-a-mut-borrow-through-a-shared-reference-field-is-accepted
+_T78H :: struct(r : &i32);
+test("a &mut borrow through a & field is refused", {
+  x := i32(1);
+  mut(h) := _T78H(r : &x);
+  comptime_expect_error({
+    (m : &mut i32) = &mut h.r.*;
+    m.* = i32(9);
+  }, "is read-only");
+});
+
+// 2026-12-02-a-generic-from-impl-into-anyerror-is-not-found-by-try
+_t81_s :: (fn(n : i32) -> Result(i32, String))(
+  cond((n < i32(0)) => .Err(`neg`), true => .Ok(n))
+);
+_t81_h :: (fn(n : i32) -> Result(i32, AnyError))({
+  v := try(_t81_s(n));
+  .Ok(v + i32(1))
+});
+test("try converts into AnyError through the blanket From impl", {
+  ok := match(_t81_h(i32(-1)), .Ok(_) => false, .Err(_) => true);
+  assert(ok, "the error came back");
+});
+
+// 2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function
+_t91_found :: (fn(xs : &ArrayList(i32)) -> i32)({
+  mut(i) := usize(0);
+  while(i < xs.len(), {
+    x := match(xs.get(i), .Some(r) => Option(i32).Some(r.*), .None => Option(i32).None);
+    i = (i + usize(1));
+    v := match(
+      x,
+      .Some(n) => n,
+      .None => {
+        if(i == usize(1), {
+          continue;
+        }, {
+          return(i32(-1));
+        });
+        i32(7)
+      }
+    );
+    return(v);
+  });
+  i32(0)
+});
+test("a match arm whose if diverges on every path keeps its tail", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(9));
+  assert(_t91_found(&xs) == i32(9), "found");
+});
+
+// 2026-12-07-an-impl-on-option-of-a-reference-whose-parameter-is-named-t-loses-its-bound-in-a-match-arm
+impl(
+  generic(T : Type),
+  where(T <: Clone),
+  Option(&T),
+  t94_cloned : (fn(self : Self) -> Option(T))(
+    match(self, .Some(r) => Option(T).Some(r.clone()), .None => Option(T).None)
+  )
+);
+test("an impl on Option(&T) keeps the bound of T in its arms", {
+  s := String.from("x");
+  t := Option(&String).Some(&s).t94_cloned();
+  assert(match(t, .Some(v) => v.len(), .None => usize(0)) == usize(1), "cloned");
+});
+
+// 2026-12-09-an-annotated-str-local-at-a-generic-ref-p-slot-emits-invalid-c
+_t103_show :: (fn(generic(P : ?Sized), v : &P, where(P <: Display)) -> String)(v.to_string());
+test("an annotated &str local at a generic &P slot", {
+  s := String.from("/tmp/a");
+  (rs : &str) = s.as_str();
+  assert(_t103_show(rs) == s, "shown");
+});
+
+// 2026-12-10-an-expected-reference-to-reference-type-collapses-a-generic-lend
+_t107_rid :: (fn(generic(U : Type), a : &U) -> &U)(a);
+_t107_k :: (fn(r : &i32) -> bool)({
+  (t : & &i32) = _t107_rid(&r);
+  t.*.* == i32(1)
+});
+test("an expected & & type keeps a generic lend of a reference", {
+  i := i32(1);
+  assert(_t107_k(&i), "t refers to r");
+});
+
+// 2026-12-11-a-dyn-reference-rewrapped-in-some-emits-a-dereference-of-the-fat-pointer
+_T109Speak :: trait(t109_say : (fn(self : &Self) -> i32));
+_T109Leaf :: struct(n : i32);
+impl(_T109Leaf, _T109Speak(t109_say : (fn(self : &Self) -> i32)(self.n)));
+_t109_again :: (fn(o : Option(&Dyn(_T109Speak))) -> Option(&Dyn(_T109Speak)))(
+  match(o, .Some(c) => .Some(c), .None => .None)
+);
+test("a &Dyn bound out of an Option is wrapped in Some again", {
+  l := _T109Leaf(n : i32(7));
+  (d : &Dyn(_T109Speak)) = dyn(&l);
+  assert(match(_t109_again(.Some(d)), .Some(x) => x.t109_say(), .None => i32(0)) == i32(7), "said");
+});
+
+// 2026-12-11-duck-on-a-comptime-type-constructor-is-not-honored-in-its-nested-function-literals
+_t112_f :: (fn(generic(T : Type), x : T, duck(T)) -> bool)((x % T(2)) == T(3));
+_t112_E :: (fn(comptime(T) : Type, duck(T)) -> comptime(Type))({
+  _z :: (fn(x : &T) -> bool)((x.* % T(6)) == T(7));
+  struct(v : T)
+});
+test("duck(T) holds in the nested function literals of a type constructor", {
+  assert(!_t112_f(i32(1)), "a duck generic");
+  _e := _t112_E(i32)(v : i32(1));
+});
+
+// 2026-12-18-an-array-of-pointers-to-a-newtype-is-emitted-before-the-newtype
+_T126Meters :: newtype(n : i32);
+test("an array of pointers to a newtype", {
+  mut(a) := _T126Meters(n : i32(3));
+  mut(b) := _T126Meters(n : i32(4));
+  xs := [unsafe(addr_of(a)), unsafe(addr_of(b))];
+  assert(unsafe(xs(usize(1)).*.n) == i32(4), "read through the array");
+});
+
+// 2026-12-23-a-generic-body-copies-the-pointer-when-it-reads-a-holder-of-references-through-its-parameter
+_t177_keep :: (fn(generic(A : Type), s : &A, h : &mut A, where(A <: Copy)) -> unit)({
+  h.* = s.*;
+});
+test("a generic body copies a holder of references through its parameter", {
+  x := i32(7);
+  (mut(h) : Option(&i32)) = .None;
+  (z : Option(&i32)) = .Some(&x);
+  _t177_keep(&z, &mut h);
+  assert(match(h, .Some(r) => r.*, .None => i32(0)) == i32(7), "copied");
+});
+
+// 2026-12-24-a-local-of-a-module-level-initializers-block-is-undeclared-in-the-c
+_t215_seven :: (fn() -> i32)(i32(7));
+_t215_h := {
+  a := _t215_seven();
+  a
+};
+test("a local in the block of a module-level initializer", {
+  assert(_t215_h == i32(7), "initialized");
+});
+
+// a-generic-function-bound-with-colon-equals-is-called-through-an-undeclared-symbol
+// a-named-closure-bound-to-an-impl-fn-annotation-keeps-its-own-signature
+test("a generic fn literal bound with := and a re-annotated closure are refused", {
+  comptime_expect_error({
+    id := (fn(generic(T : Type), x : T) -> T)(x);
+  }, "generic");
+  (c : Impl(Fn(t : String) -> usize)) = (t => t.len());
+  comptime_expect_error({
+    (c2 : Impl(Fn(x : i32) -> i32)) = c;
+  }, "i32");
+});
+
+// an-inherent-associated-constant-does-not-resolve-as-an-array-length
+_T266S :: struct(n : i32);
+impl(_T266S, T266_BYTES : usize(2));
+test("an inherent associated constant is an Array length", {
+  a := Array(u8, _T266S.T266_BYTES).fill(u8(0));
+  assert(a.len() == usize(2), "length");
+});
+
+// annotated-local-from-a-trait-constrained-receiver-loses-every-method
+_T268ListLike :: (fn(comptime(T) : Type) -> comptime(Trait))(
+  trait(t268_to_list : (fn(self : &Self) -> ArrayList(T)))
+);
+_T268W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  _T268W(T),
+  _T268ListLike(T)(
+    t268_to_list : (fn(self : &Self) -> ArrayList(T))({
+      mut(l) := ArrayList(T).new();
+      l.push(self.v);
+      l
+    })
+  )
+);
+_t268_first :: (fn(generic(S : Type, T : Type), a : &S, where(S <: _T268ListLike(T))) -> usize)({
+  (cur : ArrayList(T)) = a.t268_to_list();
+  cur.len()
+});
+test("an annotated local from a trait-bounded receiver keeps its methods", {
+  s := _T268W(i32)(v : i32(1));
+  assert(_t268_first(&s) == usize(1), "has one element");
+});
+
+// assign-to-by-value-closure-param-under-generic-result-types-unit
+_t271_apply :: (fn(generic(R : Type), body : Impl(Fn(v : &mut i32) -> R)) -> R)({
+  mut(x) := i32(1);
+  body(&mut x)
+});
+test("a closure that writes its parameter keeps the generic result type", {
+  b := _t271_apply(v => {
+    v.* = i32(9);
+    v.* + i32(0)
+  });
+  assert(b == i32(9), "the block's value");
+});
+
+// c-include-rvalue-macro-constant-cannot-be-addressed
+test("a method on a c_include macro constant", {
+  assert(M_PI.to_string().len() > usize(1), "printed");
+});
+
+// comptime-str-method-result-does-not-convert-to-str-in-typed-binding
+test("a comptime_str method result binds as str", {
+  s :: "abc";
+  (a : str) = s.slice(1, 3);
+  assert(a.len() == usize(2), "sliced");
+});
+
+// derive-tostring-on-a-generic-struct-emits-invalid-c
+_T286Box :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+derive(generic(T : Type), where(T <: Debug), _T286Box(T), Debug);
+test("a derived print on a generic struct", {
+  b := _T286Box(i32)(value : i32(5));
+  assert(`${b:?}`.len() > usize(1), "printed");
+});
+
+// dyn-of-a-static-method-call-in-a-bare-tail-fn-body-loses-the-payload-type
+_t288_take :: (fn(e : AnyError) -> usize)(e.*.to_string().len());
+_t288_tail :: (fn() -> usize)(_t288_take(dyn(Box.new(String.from("plain")))));
+test("dyn of a static method call in a bare tail body", {
+  assert(_t288_tail() == usize(5), "boxed and printed");
+});
+
+// err-expr-id-0-aliases-the-prelude-in-compiles-shared-exprinfo-table
+test("an unknown trait in Impl is reported at its own name", {
+  comptime_expect_error({
+    one :: (fn(v : i32) -> Impl(_T289Nope))(v);
+  }, "_T289Nope");
+});
+
+// match-arm-and-or-rhs-temp-drop-leaks-arm-scope
+_t299_probe :: (fn(s : String) -> bool)({
+  match(
+    s.find("="),
+    .Some(i) => assert((i > usize(0)) && (String.from("k=v").len() > i), "arm"),
+    .None => assert(false, "none")
+  );
+  true
+});
+test("a && right operand with a temporary in a match arm", {
+  assert(_t299_probe(String.from("k=v")), "ran");
+});
+
+// nested-backtick-template-interpolates-the-injected-import
+test("a template string inside a template string", {
+  assert(`C: ${`inner`}` == String.from("C: inner"), "nested");
+});
+
+// option-of-self-inside-a-payload-gives-option-of-a-recursive-enum-two-c-types
+_T302J :: enum(JStr(s : String), JOpt(o : ArrayList(Option(Self))));
+_t302_wrap :: (fn(x : _T302J) -> Option(_T302J))(.Some(x));
+test("Option(Self) in a payload is the same C type as Option(E) outside", {
+  mut(inner) := ArrayList(Option(_T302J)).new();
+  inner.push(_t302_wrap(_T302J.JStr(s : String.from("a"))));
+  mut(x) := _T302J.JOpt(o : inner);
+  found := match(
+    &mut x,
+    .JStr(_) => false,
+    .JOpt(o) => match(o.pop(), .Some(v) => v.is_some(), .None => false)
+  );
+  assert(found, "popped the value wrapped outside");
+});
+
+// collection-iterators-have-no-sound-post-v2b-shape
+test("a push while an iterator walks the list is refused", {
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a"));
+  comptime_expect_error({
+    mut(it) := xs.iter();
+    xs.push(String.from("b"));
+    consume(it.next());
+  }, "borrows `xs`");
+});

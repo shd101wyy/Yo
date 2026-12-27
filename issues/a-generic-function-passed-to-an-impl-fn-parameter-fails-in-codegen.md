@@ -40,7 +40,7 @@ specialization of `identity` for the argument to name.
 ## Direction
 
 Either reject the argument at `check` like the other three routes (the smaller
-rule; `issues/a-generic-function-bound-with-colon-equals-is-called-through-an-undeclared-symbol.md`
+rule; `issues/fixed/a-generic-function-bound-with-colon-equals-is-called-through-an-undeclared-symbol.md`
 argues the same for `:=`), or instantiate a generic function against the
 `Fn(...)` signature it is checked against, at every typed site at once
 (binding, parameter, `dyn(...)`), not at this one alone.

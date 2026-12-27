@@ -1,6 +1,6 @@
 # VERDICTS-102: the path trait's method (STD_RUST_ALIGNMENT P-2, the fs/path group)
 
-Status: adopted by the coordinator on 2026-12-09, trait name `ToPath` included. Landed with STD_RUST_ALIGNMENT P-2's fs/path PR (lane `p2fs`, v0.2.87); §6's text is applied in `plans/backlog/STD_RUST_ALIGNMENT.md` (§3.3, §4's class-D row, §5's P-2 row, §5.1's fs/path row). The two defects of §5 are filed as `issues/2026-12-09-an-annotated-str-local-at-a-generic-ref-p-slot-emits-invalid-c.md` and `issues/2026-12-09-exists-inside-assert-is-read-as-the-quantifier.md`. The probes (`v102-probes/`) stay in the coordinator's directory, not in this repository.
+Status: adopted by the coordinator on 2026-12-09, trait name `ToPath` included. Landed with STD_RUST_ALIGNMENT P-2's fs/path PR (lane `p2fs`, v0.2.87); §6's text is applied in `plans/backlog/STD_RUST_ALIGNMENT.md` (§3.3, §4's class-D row, §5's P-2 row, §5.1's fs/path row). The two defects of §5 are filed as `issues/fixed/2026-12-09-an-annotated-str-local-at-a-generic-ref-p-slot-emits-invalid-c.md` and `issues/2026-12-09-exists-inside-assert-is-read-as-the-quantifier.md`. The probes (`v102-probes/`) stay in the coordinator's directory, not in this repository.
 
 Fable 5.2, 2026-12-09. Measured on origin/develop `e76065f5b` with the v0.2.85 seed (`SEED_VERSION` today). Probes:
 `~/Workspace/Yo-wt/v0273/fable/v102-probes/` (`std/` is develop's std; `std-proto/` is the same std with this

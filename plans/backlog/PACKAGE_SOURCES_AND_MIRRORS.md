@@ -132,7 +132,7 @@ before the fix.
    tree is present, so after editing a file inside `store/sha256/<hash>/`,
    `yo build run --locked` compiled and ran the edited code (reproduced). This
    is the remedy already recommended in
-   `issues/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`
+   `issues/fixed/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`
    and not yet landed. Fix: `chmod -R a-w` when a tree lands (Go's module cache
    does the same, cited), `yo cache gc`/`clean` restore write permission before
    deleting, and a landed tree is verified when a build uses it.

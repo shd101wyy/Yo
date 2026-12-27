@@ -70,5 +70,5 @@ reproducer, a concrete-parameter control, a binder only the hole names (used at 
 `Array` length), two holes, a result binder only the captured argument names, and the E1101
 rejection of a runtime argument at a hole. Every result is read at run time, because a
 `comptime_assert` inside a test body passes on an unknown value (the vacuity tracked in
-`issues/yo-self-ctfe-nested-fn-analysis-gap.md`). The test fails the batch build on the pre-fix
+`issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`). The test fails the batch build on the pre-fix
 compiler.
