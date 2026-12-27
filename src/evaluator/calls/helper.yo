@@ -575,6 +575,16 @@ _trial_eval_ret_type_expr :: (
     .None => ()
   );
 });
+/// The parameter names the body of `func_val` reads, when `func_val` is a
+/// member a generic impl stamped with its binders and it takes `n` of them;
+/// empty otherwise. Its function type names them as the trait does.
+_member_body_param_names :: (fn(func_val : &Option(EvalValue), n : usize, ensures((r.len() == usize(0)) || (r.len() == n))) -> (r : ArrayList(String)))(
+  match(
+    func_val,
+    .Some(Rc(.FuncVal(fvd, _))) => if((fvd.*.*.forall_names.len() > usize(0)) && (fvd.*.*.params.len() == n), fvd.*.*.params.clone(), ArrayList(String).new()),
+    _ => ArrayList(String).new()
+  )
+);
 /// Replace the `call_result` of an `Impl(Fn(...) -> R)` carrier (or a bare
 /// `FnTraitT`) with `new_result`, but only where the current result is not
 /// itself a type variable and DOES contain one — i.e. exactly the
@@ -10141,12 +10151,22 @@ try_to_call_function_with_arguments :: (
       s7_rt_span_param := ArrayList(usize).new();
       s7_rt_span_start := ArrayList(usize).new();
       s7_rt_span_end := ArrayList(usize).new();
+      // A generic impl's literal member reads its parameters by its own names,
+      // and its signature is the trait's: bind each run-time argument under
+      // the name the body reads
+      // (issues/fixed/2026-12-26-a-generic-impls-member-lambda-must-use-the-traits-parameter-names.md).
+      body_names := _member_body_param_names(func_val, n_params);
       (s7_k : usize) = usize(0);
       while(s7_k < n_params, {
         pi = match(s7_order.get(s7_k).copied(), .Some(o) => o, .None => s7_k);
         s7_k = (s7_k + usize(1));
         s7_rt_before := rt_args.len();
         plabel := match(pl.get_cloned(pi), .Some(l) => l, .None => String.from(""));
+        bind_name := match(
+          body_names.get(pi).cloned(),
+          .Some(body_name) => if(match(call_param_comptime.get(pi).copied(), .Some(f) => f, .None => false), plabel.clone(), body_name),
+          .None => plabel.clone()
+        );
         // A reference VALUE argument fills a borrow slot as the slot's value
         // (VERDICTS-75 row (b): "a receiver that is itself a reference value
         // needs no borrow"): an argument already evaluated — a method call's
@@ -10216,7 +10236,7 @@ try_to_call_function_with_arguments :: (
               );
               dpr := try(
                 check_if_function_parameter_matches_argument(
-                  &plabel,
+                  &bind_name,
                   &ptype,
                   // is_ct_only: honour the param's comptime modifier here too, so
                   // a comptime param's default keeps its raw comptime type.
@@ -10278,14 +10298,14 @@ try_to_call_function_with_arguments :: (
               );
               add_variable_to_env(
                 &callee_env_m,
-                &plabel,
+                &bind_name,
                 &ptype,
                 Option(EvalValue).Some(Rc.clone(omitted_val)),
                 false,
                 false,
                 false,
                 false,
-                synthetic_token(&plabel, &callee_env_m.module_path().*)
+                synthetic_token(&bind_name, &callee_env_m.module_path().*)
               );
               arg_vals.push(
                 ArgEntry(
@@ -10309,7 +10329,7 @@ try_to_call_function_with_arguments :: (
         });
         pr := try(
           check_if_function_parameter_matches_argument(
-            &plabel,
+            &bind_name,
             &ptype,
             // is_ct_only: the parameter's `comptime(...)` modifier (from the
             // per-param comptime side-table). A comptime param keeps its raw
