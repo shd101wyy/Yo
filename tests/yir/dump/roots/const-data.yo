@@ -1,0 +1,60 @@
+// What each constant of a struct, a tuple, an array, an enum or a string
+// is, as data, at the type the slot gives it. A scalar has only its text.
+Color :: enum(Red, Green, Blue(depth : i32));
+derive(Color, Copy, Clone);
+Named :: struct(name : &(str, static), n : i32);
+derive(Named, Copy, Clone);
+Filled :: struct(n : i32, (at : Named) ?= Named(name : "none", n : i32(0)), (word : &(str, static)) ?= "w");
+_NAMED :: Named(name : "xy", n : i32(3));
+_PAIR :: ("xy", i32(1));
+_NUMS :: [1, 2];
+_LIMIT :: i32(9);
+scalar :: (fn() -> i32)(i32(5));
+text :: (fn() -> &(str, static))("ab\n");
+named :: (fn() -> Named)(_NAMED);
+pair :: (fn() -> i32)({
+  p := _PAIR;
+  p.1
+});
+nums :: (fn() -> Array(i32, usize(2)))(_NUMS);
+green :: (fn() -> Color)(Color.Green);
+blue :: (fn() -> Color)(.Blue(depth : i32(4)));
+some :: (fn() -> Option(i32))(.Some(i32(9)));
+defaults :: (fn() -> i32)({
+  f := Filled(n : i32(1));
+  f.at.n
+});
+nothing :: (fn() -> unit)(());
+lent :: (fn() -> Option(&(i32, static)))(.Some(&_LIMIT));
+// The address of a constant is the address of its object, and no constant.
+address :: (fn() -> *i32)(unsafe(addr_of(_LIMIT)));
+read :: (fn() -> i32)(unsafe(addr_of(_LIMIT).*));
+checked :: (fn(n : i32, requires(n > i32(0))) -> i32)(n);
+// A type of a C header starts as a number.
+{ atomic_size_t } :: import("std/libc/stdatomic");
+_HITS :: atomic_size_t(usize(3));
+hits :: (fn() -> *atomic_size_t)(unsafe(addr_of(_HITS)));
+// A block whose last expression builds a value with a part that is not known
+// is no constant.
+_read :: (fn(n : i32) -> Option(i32))(.Some(n));
+first :: (fn(n : i32) -> Option(i32))({
+  Option(i32).Some(match(_read(n), .Some(v) => v, .None => return(Option(i32).None)))
+});
+// A field that is a reference to a text has no named object behind it: the
+// node is the text, at a slot and as a receiver.
+_size :: (fn(s : &str) -> usize)(s.len());
+of_field :: (fn() -> usize)(_size(_NAMED.name));
+of_element :: (fn() -> usize)(_size(_PAIR.0));
+received :: (fn() -> usize)(_NAMED.name.len());
+// A field that lends a named constant leads into that one.
+Deep :: struct(at : &(Named, static), n : i32);
+_DEEP :: Deep(at : &_NAMED, n : i32(7));
+of_deep :: (fn() -> usize)(_size(_DEEP.at.name));
+_same :: (fn(n : &i32) -> i32)(n.*);
+number_of_deep :: (fn() -> i32)(_same(&_DEEP.at.n));
+// The reference itself is an object: its address leads to the field, and an
+// untyped text is stored as a reference.
+Kept :: struct(r : &(&(str, static), static));
+kept :: (fn() -> Kept)(Kept(r : &_NAMED.name));
+_TEXT :: "cd";
+text_address :: (fn() -> bool)(unsafe(addr_of(_TEXT)) == unsafe(addr_of(_TEXT)));
