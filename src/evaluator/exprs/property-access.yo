@@ -435,7 +435,7 @@ strip_for_borrow_marker :: (fn(e : &AstExpr) -> Option(Tuple(AstExpr, String)))(
         .Some(fm_inner) => Option(Tuple(AstExpr, String)).Some((fm_inner, mark)),
         .None => Option(Tuple(AstExpr, String)).None
       ),
-      Rc(.Atom(_, _)) => Option(Tuple(AstExpr, String)).None
+      Rc(.Atom(..)) => Option(Tuple(AstExpr, String)).None
     )
   )
 });
@@ -882,7 +882,7 @@ _read_through_reference_value :: (
   read := match(
     expr,
     Rc(.FnCall(rt_id, rt_f, _, rt_infix, rt_tok)) => Rc.new(AstExprNode.FnCall(rt_id.*, Rc.clone(rt_f.*), Rc.new(args), rt_infix.*, Rc.clone(rt_tok.*))),
-    Rc(.Atom(_, _)) => return(.Ok(.None))
+    Rc(.Atom(..)) => return(.Ok(.None))
   );
   note_rewritten_node(&read);
   // The marks the node's own evaluation took at its entry.
@@ -986,7 +986,7 @@ _evaluate_property_access_node :: (
   // -------------------------------------------------------------------------
   // Short-circuit: Type.<KindName> — kind-constraint syntactic sugar.
   // -------------------------------------------------------------------------
-  dot_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  dot_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   if(dot_args.len() == usize(2), {
     obj_expr := match(dot_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
     prop_expr := match(dot_args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -1017,7 +1017,7 @@ _evaluate_property_access_node :: (
     all_args_1 := match(
       expr,
       Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     prop_expr_1 := match(
       all_args_1.get(usize(0)).cloned(),
@@ -1189,7 +1189,7 @@ _evaluate_property_access_node :: (
   all_args := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   (object_expr : AstExpr) = match(
     all_args.get(usize(0)).cloned(),
@@ -1336,7 +1336,7 @@ _evaluate_property_access_node :: (
     rf_mode := match(
       &object_expr,
       Rc(.FnCall(_, _, Rc(rfm_args), _, _)) => match(rfm_args.get(usize(1)).cloned(), .Some(rfm_l) => if(is_reference_deref_site(&ast_expr_token(&rfm_l)), Option(TypeValue).None, reference_field_read_type(ast_expr_id(&object_expr))), .None => Option(TypeValue).None),
-      Rc(.Atom(_, _)) => Option(TypeValue).None
+      Rc(.Atom(..)) => Option(TypeValue).None
     );
     rf_spelled := (rf_mode.is_some() && deref_rule_applies(ast_expr_token(&property_expr), ctx));
     if(rf_spelled && _is_written_star(&property_expr), {
@@ -1382,7 +1382,7 @@ _evaluate_property_access_node :: (
           );
           return(.Ok(rf_node));
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
     });
     // `f(x).*` on a projection CALL (decision 24: the call's result is a
@@ -1399,7 +1399,7 @@ _evaluate_property_access_node :: (
     // old reading of `f(x).*`, its payload, which programs already rely on
     // (issues/fixed/2026-11-05-dereferencing-a-projection-call-result-is-an-internal-error.md).
     pc_object_written := match(all_args.get(usize(0)).cloned(), .Some(pc_ow) => pc_ow, .None => make_err_expr());
-    pc_object_is_deref := match(&pc_object_written, Rc(.FnCall(_, _, Rc(pc_ow_args), _, _)) => (ast_expr_is_fn_call_of(&pc_object_written, BF_DOT, Option(usize).Some(usize(2))) && match(pc_ow_args.get(usize(1)).cloned(), .Some(pc_ow_p) => ast_expr_is_atom_of(&pc_ow_p, "*"), .None => false)), Rc(.Atom(_, _)) => false);
+    pc_object_is_deref := match(&pc_object_written, Rc(.FnCall(_, _, Rc(pc_ow_args), _, _)) => (ast_expr_is_fn_call_of(&pc_object_written, BF_DOT, Option(usize).Some(usize(2))) && match(pc_ow_args.get(usize(1)).cloned(), .Some(pc_ow_p) => ast_expr_is_atom_of(&pc_ow_p, "*"), .None => false)), Rc(.Atom(..)) => false);
     if(!pc_object_is_deref && _is_written_star(&property_expr) && projection_call_mode_of(&object_expr, ctx).is_some() && match(&obj_ty_deref, .Some(pc_referent) => (deref_rule_applies(ast_expr_token(&property_expr), ctx) && !deref_reads_through_pointee(&pc_referent.*)), .None => false), {
       note_projection_call_deref(expr, &object_expr, &env, ctx);
       // The caller keeps the `.*` node: a read of the referent, a value, so
@@ -2244,7 +2244,7 @@ _evaluate_property_access_node :: (
       );
     });
     // --- TypeVal + TraitT -------------------------------------------------
-    is_plain_trait_type := match(&type_val_inner, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false);
+    is_plain_trait_type := match(&type_val_inner, Rc(.TraitT(..)) => true, _ => false);
     if(is_plain_trait_type, {
       if(!is_valid_variable_name(&property_expr), {
         return(

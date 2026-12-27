@@ -475,12 +475,12 @@ _slot_item :: (fn(expected : &Option(ExpectedTypeCtx)) -> Option(TypeValue))(
 /// The parameters of the closure literal `c` (`() => …`, `{ caps }() => …`,
 /// `(x : T) => …`, `x => …`).
 _closure_params :: (fn(c : &AstExpr) -> ArrayList(AstExpr))({
-  decl := match(c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(d) => d, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  decl := match(c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(d) => d, .None => make_err_expr()), Rc(.Atom(..)) => make_err_expr());
   if(ast_expr_is_capture_list_params(&decl), {
-    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()));
   });
   if(ast_expr_is_fn_call_of(&decl, BK_TUPLE, Option(usize).None), {
-    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()));
+    return(match(&decl, Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()));
   });
   one := ArrayList(AstExpr).new();
   one.push(decl);
@@ -503,7 +503,7 @@ _return_with_value :: (fn(e : &AstExpr) -> Option(AstExpr))({
 /// G1 and G3 at the `gen` call `expr` (`tok`): its one argument is a closure
 /// literal with no parameter, and its body returns no value.
 _check_body_form :: (fn(expr : &AstExpr, tok : &Token) -> Result(AstExpr, AnyError))({
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   form_help := Option(String).Some(String.from("write the body as a closure literal with no parameter: `gen(() => { yield(v); })`, with a capture list for what it takes from outside: `gen({ xs }() => { ... })`"));
   if(args.len() != usize(1), {
     try(_raise(tok, `\`gen\` takes one argument, a closure literal with no parameter; this call has ${args.len().to_string()}.`, form_help.clone(), E_GEN_BODY_FORM));
@@ -528,7 +528,7 @@ _check_body_form :: (fn(expr : &AstExpr, tok : &Token) -> Result(AstExpr, AnyErr
       )
     );
   });
-  body := match(&c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(1)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
+  body := match(&c, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(1)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(..)) => make_err_expr());
   match(
     _return_with_value(&body),
     .Some(r) => try(
@@ -649,7 +649,7 @@ _check_live_across :: (fn(tok : &Token, f : &GenBodyFrame, env : &Environment) -
 /// The reference `e` is when it names a binding that borrows (a `for`
 /// loop's element, `r := &x`): that binding's tracked borrow, live at `tok`.
 _named_borrow :: (fn(e : &AstExpr, tok : &Token) -> Option(LocalBorrowInfo))({
-  name := match(e, Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, t.*.*.value.*.clone(), return(Option(LocalBorrowInfo).None)), Rc(.FnCall(_, _, _, _, _)) => return(Option(LocalBorrowInfo).None));
+  name := match(e, Rc(.Atom(_, t)) => if(t.*.*.kind == TokenKind.Identifier, t.*.*.value.*.clone(), return(Option(LocalBorrowInfo).None)), Rc(.FnCall(..)) => return(Option(LocalBorrowInfo).None));
   live := local_borrows_live_at(tok);
   (i : usize) = usize(0);
   while(i < live.len(), i = (i + usize(1)), {
@@ -698,7 +698,7 @@ _check_item_origin :: (fn(arg : &AstExpr, arg_info : &ExprInfo, tok : &Token, f 
 // ---------------------------------------------------------------------------
 evaluate_yield :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   tok := ast_expr_token(expr);
-  args := match(expr, Rc(.FnCall(_, _, Rc(ya), _, _)) => ya.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(ya), _, _)) => ya.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   frame := match(
     _innermost(),
     .Some(f) => if(f.suspends, f, {
@@ -875,7 +875,7 @@ _SnapshotNotCopy :: struct(at : Token, ty : TypeValue);
 _snapshot_not_copy :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(_SnapshotNotCopy))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(_SnapshotNotCopy).None,
+    Rc(.Atom(..)) => Option(_SnapshotNotCopy).None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(e, BK_ASSIGN, Option(usize).Some(usize(2))) && ast_expr_is_atom(&args(usize(0))), {
         n := ast_expr_text(&args(usize(0))).*.clone();
@@ -960,13 +960,13 @@ _body_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
       while(i < args.len(), i = (i + usize(1)), {
         a := Rc.clone(args(i));
         if(branching && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
-          match(&a, Rc(.FnCall(_, _, Rc(arm), _, _)) => out.push(Rc.clone(arm(usize(1)))), Rc(.Atom(_, _)) => ());
+          match(&a, Rc(.FnCall(_, _, Rc(arm), _, _)) => out.push(Rc.clone(arm(usize(1)))), Rc(.Atom(..)) => ());
         }, {
           out.push(a);
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   out
 });
@@ -987,13 +987,13 @@ _note_discarded_yields :: (fn(e : &AstExpr) -> unit)({
       });
       if(ast_expr_is_fn_call_of(e, "while", Option(usize).None) && (args.len() >= usize(2)), {
         loop_body := Rc.clone(args(args.len() - usize(1)));
-        last := match(&loop_body, Rc(.FnCall(_, _, Rc(bs), _, _)) => if(ast_expr_is_fn_call_of(&loop_body, "begin", Option(usize).None) && (bs.len() > usize(0)), Rc.clone(bs(bs.len() - usize(1))), Rc.clone(loop_body)), Rc(.Atom(_, _)) => Rc.clone(loop_body));
+        last := match(&loop_body, Rc(.FnCall(_, _, Rc(bs), _, _)) => if(ast_expr_is_fn_call_of(&loop_body, "begin", Option(usize).None) && (bs.len() > usize(0)), Rc.clone(bs(bs.len() - usize(1))), Rc.clone(loop_body)), Rc(.Atom(..)) => Rc.clone(loop_body));
         if(ast_expr_is_fn_call_of(&last, BF_YIELD, Option(usize).None), {
           note_discarded_yield(ast_expr_id(&last));
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   kids := _body_children(e);
   (k : usize) = usize(0);
@@ -1018,17 +1018,17 @@ _contains_yield :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)({
 /// The name atom a declaration statement binds and the value it binds it to:
 /// `x := e`, `mut(x) := e`, `(x : T) = e`, `(mut(x) : T) = e`.
 _declaration :: (fn(stmt : &AstExpr) -> Option(Tuple(AstExpr, AstExpr)))({
-  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(Option(Tuple(AstExpr, AstExpr)).None));
+  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(Option(Tuple(AstExpr, AstExpr)).None));
   if(args.len() != usize(2), {
     return(Option(Tuple(AstExpr, AstExpr)).None);
   });
   binder := cond(
     ast_expr_is_fn_call_of(stmt, ":=", Option(usize).Some(usize(2))) => Rc.clone(args(usize(0))),
-    (ast_expr_is_fn_call_of(stmt, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&args(usize(0)), ":", Option(usize).Some(usize(2)))) => match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ba), _, _)) => Rc.clone(ba(usize(0))), Rc(.Atom(_, _)) => return(Option(Tuple(AstExpr, AstExpr)).None)),
+    (ast_expr_is_fn_call_of(stmt, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&args(usize(0)), ":", Option(usize).Some(usize(2)))) => match(&args(usize(0)), Rc(.FnCall(_, _, Rc(ba), _, _)) => Rc.clone(ba(usize(0))), Rc(.Atom(..)) => return(Option(Tuple(AstExpr, AstExpr)).None)),
     true => return(Option(Tuple(AstExpr, AstExpr)).None)
   );
-  name := if(ast_expr_is_fn_call_of(&binder, "mut", Option(usize).Some(usize(1))), match(&binder, Rc(.FnCall(_, _, Rc(ma), _, _)) => Rc.clone(ma(usize(0))), Rc(.Atom(_, _)) => binder.clone()), binder.clone());
-  match(&name, Rc(.Atom(_, _)) => Option(Tuple(AstExpr, AstExpr)).Some((name.clone(), Rc.clone(args(usize(1))))), Rc(.FnCall(_, _, _, _, _)) => Option(Tuple(AstExpr, AstExpr)).None)
+  name := if(ast_expr_is_fn_call_of(&binder, "mut", Option(usize).Some(usize(1))), match(&binder, Rc(.FnCall(_, _, Rc(ma), _, _)) => Rc.clone(ma(usize(0))), Rc(.Atom(..)) => binder.clone()), binder.clone());
+  match(&name, Rc(.Atom(..)) => Option(Tuple(AstExpr, AstExpr)).Some((name.clone(), Rc.clone(args(usize(1))))), Rc(.FnCall(..)) => Option(Tuple(AstExpr, AstExpr)).None)
 });
 /// The reference binding `stmt` declares (`r := &p` reads `__yo_imm(r) :=
 /// p`): its name atom and the place it borrows.
@@ -1036,15 +1036,15 @@ _ref_declaration :: (fn(stmt : &AstExpr) -> Option(Tuple(AstExpr, AstExpr)))({
   if(!ast_expr_is_fn_call_of(stmt, ":=", Option(usize).Some(usize(2))), {
     return(Option(Tuple(AstExpr, AstExpr)).None);
   });
-  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(Option(Tuple(AstExpr, AstExpr)).None));
+  args := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(Option(Tuple(AstExpr, AstExpr)).None));
   binder := Rc.clone(args(usize(0)));
   if(!(ast_expr_is_fn_call_of(&binder, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&binder, BK_MUT, Option(usize).Some(usize(1)))), {
     return(Option(Tuple(AstExpr, AstExpr)).None);
   });
   match(
     &binder,
-    Rc(.FnCall(_, _, Rc(ba), _, _)) => match(&ba(usize(0)), Rc(.Atom(_, _)) => Option(Tuple(AstExpr, AstExpr)).Some((Rc.clone(ba(usize(0))), Rc.clone(args(usize(1))))), Rc(.FnCall(_, _, _, _, _)) => Option(Tuple(AstExpr, AstExpr)).None),
-    Rc(.Atom(_, _)) => Option(Tuple(AstExpr, AstExpr)).None
+    Rc(.FnCall(_, _, Rc(ba), _, _)) => match(&ba(usize(0)), Rc(.Atom(..)) => Option(Tuple(AstExpr, AstExpr)).Some((Rc.clone(ba(usize(0))), Rc.clone(args(usize(1))))), Rc(.FnCall(..)) => Option(Tuple(AstExpr, AstExpr)).None),
+    Rc(.Atom(..)) => Option(Tuple(AstExpr, AstExpr)).None
   )
 });
 /// The binding the assignment `x` writes as a whole: `b = v` for a binding
@@ -1055,9 +1055,9 @@ _assigned_binding :: (fn(x : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
   if(!ast_expr_is_fn_call_of(x, "=", Option(usize).Some(usize(2))), {
     return(Option(Variable).None);
   });
-  lhs := match(x, Rc(.FnCall(_, _, Rc(a), _, _)) => Rc.clone(a(usize(0))), Rc(.Atom(_, _)) => return(Option(Variable).None));
+  lhs := match(x, Rc(.FnCall(_, _, Rc(a), _, _)) => Rc.clone(a(usize(0))), Rc(.Atom(..)) => return(Option(Variable).None));
   repoint := (ast_expr_is_fn_call_of(&lhs, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&lhs, BK_MUT, Option(usize).Some(usize(1))));
-  inner := if(repoint, match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => Rc.clone(la(usize(0))), Rc(.Atom(_, _)) => Rc.clone(lhs)), Rc.clone(lhs));
+  inner := if(repoint, match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => Rc.clone(la(usize(0))), Rc(.Atom(..)) => Rc.clone(lhs)), Rc.clone(lhs));
   if(!ast_expr_is_atom(&inner), {
     return(Option(Variable).None);
   });
@@ -1072,7 +1072,7 @@ _collect_held :: (fn(e : &AstExpr, ctx : &EvalContext, out : &mut ArrayList(_Hel
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), {
         (i : usize) = usize(0);
@@ -1174,18 +1174,18 @@ _innermost_gen_call :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))
       });
       // A method call's receiver is in its callee (`(src.into_iter)()`,
       // a `for`'s cursor).
-      match(&callee.*, Rc(.FnCall(_, _, _, _, _)) => match(recur(&callee.*, ctx), .Some(c) => return(.Some(c)), .None => ()), Rc(.Atom(_, _)) => ());
+      match(&callee.*, Rc(.FnCall(..)) => match(recur(&callee.*, ctx), .Some(c) => return(.Some(c)), .None => ()), Rc(.Atom(..)) => ());
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         match(recur(&args(i), ctx), .Some(c) => return(.Some(c)), .None => ());
       });
-      named := match(&callee.*, Rc(.Atom(_, _)) => true, Rc(.FnCall(_, _, _, _, _)) => false);
+      named := match(&callee.*, Rc(.Atom(..)) => true, Rc(.FnCall(..)) => false);
       held := ArrayList(String).new();
       met := ArrayList(TypeValue).new();
       match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&x)), .Some(xi) => _gens_held_by(&xi.ty(), &mut held, &mut met, usize(0)), .None => ());
       if(named && (held.len() > usize(0)), Option(AstExpr).Some(Rc.clone(e.*)), Option(AstExpr).None)
     },
-    Rc(.Atom(_, _)) => .None
+    Rc(.Atom(..)) => .None
   )
 });
 /// G12 for the generator type `struct_id`: a frame that, through the locals
@@ -1871,7 +1871,7 @@ _var_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
         .None => Option(Variable).None
       )
     }),
-    Rc(.FnCall(_, _, _, _, _)) => Option(Variable).None
+    Rc(.FnCall(..)) => Option(Variable).None
   )
 );
 /// The parameter `name` as the body binds it: the binding of that name in
@@ -1921,7 +1921,7 @@ _mentions_rho :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> bool)
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => c.rho.contains(_decl_key(&v.*.token)), .None => false),
+    Rc(.Atom(..)) => match(_var_of(&x, ctx), .Some(v) => c.rho.contains(_decl_key(&v.*.token)), .None => false),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       if(c.resume_borrows && ast_expr_is_fn_call_of(&x, BF_YIELD, Option(usize).None), {
         return(true);
@@ -1989,13 +1989,13 @@ _arg_slot :: (fn(x : &AstExpr, k : usize, ctx : &EvalContext) -> Option(TypeValu
       ),
       .None => Option(TypeValue).None
     ),
-    Rc(.Atom(_, _)) => Option(TypeValue).None
+    Rc(.Atom(..)) => Option(TypeValue).None
   )
 );
 /// The argument `k` of the call `x` is a projection call its parameter
 /// copies.
 _arg_copied :: (fn(x : &AstExpr, k : usize, ctx : &EvalContext) -> bool)(
-  match(x, Rc(.FnCall(_, _, Rc(args), _, _)) => ((k < args.len()) && match(_arg_slot(x, k, ctx), .Some(slot) => _projection_copied(&args(k), &slot, ctx), .None => false)), Rc(.Atom(_, _)) => false)
+  match(x, Rc(.FnCall(_, _, Rc(args), _, _)) => ((k < args.len()) && match(_arg_slot(x, k, ctx), .Some(slot) => _projection_copied(&args(k), &slot, ctx), .None => false)), Rc(.Atom(..)) => false)
 );
 /// The type a declaration `(x : T) = e` spells, when it spells one.
 _declared_type :: (fn(stmt : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))(
@@ -2009,10 +2009,10 @@ _declared_type :: (fn(stmt : &AstExpr, ctx : &EvalContext) -> Option(TypeValue))
           .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal(t))) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None),
           .None => Option(TypeValue).None
         ),
-        Rc(.Atom(_, _)) => Option(TypeValue).None
+        Rc(.Atom(..)) => Option(TypeValue).None
       )
     }, Option(TypeValue).None),
-    Rc(.Atom(_, _)) => Option(TypeValue).None
+    Rc(.Atom(..)) => Option(TypeValue).None
   )
 );
 /// The binding a place expression is rooted at (`x`, `x.f.g`, `x.*`,
@@ -2024,7 +2024,7 @@ _place_root :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(_PlaceRoot))({
   x := ast_expr_strip_borrow_marker(e);
   match(
     &x,
-    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => Option(_PlaceRoot).Some(_PlaceRoot(var : Rc.clone(v), through_ref : t_slot_is_borrow(&variable_slot_type(&v)))), .None => Option(_PlaceRoot).None),
+    Rc(.Atom(..)) => match(_var_of(&x, ctx), .Some(v) => Option(_PlaceRoot).Some(_PlaceRoot(var : Rc.clone(v), through_ref : t_slot_is_borrow(&variable_slot_type(&v)))), .None => Option(_PlaceRoot).None),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       // `p.f`, `p.*`: the root of `p`, through a reference when `p`'s value
       // is one.
@@ -2042,7 +2042,7 @@ _place_root :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(_PlaceRoot))({
         );
       });
       // `p(i)`: an element of `p`.
-      match(&callee.*, Rc(.Atom(_, _)) => recur(&callee.*, ctx), Rc(.FnCall(_, _, _, _, _)) => Option(_PlaceRoot).None)
+      match(&callee.*, Rc(.Atom(..)) => recur(&callee.*, ctx), Rc(.FnCall(..)) => Option(_PlaceRoot).None)
     }
   )
 });
@@ -2082,7 +2082,7 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
       });
       // `recv.m(args)`: a `&mut` receiver receives each argument.
       if(ast_expr_is_fn_call_of(&callee.*, ".", Option(usize).Some(usize(2))) && _receiver_is_mut(&callee.*, ctx), {
-        recv := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => Rc.clone(cargs(usize(0))), Rc(.Atom(_, _)) => make_err_expr());
+        recv := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => Rc.clone(cargs(usize(0))), Rc(.Atom(..)) => make_err_expr());
         (i : usize) = usize(0);
         while(i < args.len(), i = (i + usize(1)), {
           if(!_arg_copied(x, i, ctx), {
@@ -2104,7 +2104,7 @@ _stores_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> ArrayList(_Store))({
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   out
 });
@@ -2214,7 +2214,7 @@ _binding_in :: (fn(e : &AstExpr, key : &String, ctx : &EvalContext) -> Option(Va
                 .None => ()
               );
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
       },
@@ -2225,8 +2225,8 @@ _binding_in :: (fn(e : &AstExpr, key : &String, ctx : &EvalContext) -> Option(Va
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => match(_var_of(&x, ctx), .Some(v) => if(_decl_key(&v.*.token) == key.*, Option(Variable).Some(v), Option(Variable).None), .None => Option(Variable).None),
-    Rc(.FnCall(_, _, _, _, _)) => {
+    Rc(.Atom(..)) => match(_var_of(&x, ctx), .Some(v) => if(_decl_key(&v.*.token) == key.*, Option(Variable).Some(v), Option(Variable).None), .None => Option(Variable).None),
+    Rc(.FnCall(..)) => {
       kids := _body_children(&x);
       (k : usize) = usize(0);
       while(k < kids.len(), k = (k + usize(1)), {
@@ -2243,7 +2243,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       match(
         _declaration(&x),
@@ -2321,7 +2321,7 @@ _taint_walk :: (fn(e : &AstExpr, c : &mut _BodyCheck, ctx : &EvalContext) -> uni
                 _note_rho(c, _decl_key(&toks(ti)), toks(ti).*.value.*.clone(), drops);
               });
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
       });
@@ -2343,7 +2343,7 @@ _check_rho_exits :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Re
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.Atom(..)) => .Ok(()),
     Rc(.FnCall(_, _, Rc(args), _, ctok)) => {
       // `yield(&p)` lends `p`: the item is a borrow of `p`'s place, so it
       // carries the origin when `p` is reached through the argument
@@ -2455,7 +2455,7 @@ _drop_target_key :: (fn(d : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Op
         .None => Option(String).None
       )
     }, Option(String).None),
-    Rc(.Atom(_, _)) => Option(String).None
+    Rc(.Atom(..)) => Option(String).None
   )
 );
 /// Add to `out` the ρ-values with drop glue the evaluator drops right after
@@ -2521,7 +2521,7 @@ _collect_drop_scopes :: (fn(e : &AstExpr, block_end : u32, c : &mut _BodyCheck, 
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => match(
+    Rc(.Atom(..)) => match(
       _var_of(&x, ctx),
       .Some(v) => {
         k := _decl_key(&v.*.token);
@@ -2531,7 +2531,7 @@ _collect_drop_scopes :: (fn(e : &AstExpr, block_end : u32, c : &mut _BodyCheck, 
       },
       .None => ()
     ),
-    Rc(.FnCall(_, _, _, _, _)) => {
+    Rc(.FnCall(..)) => {
       match(
         match(_declaration(&x), .Some(d) => Option(Tuple(AstExpr, AstExpr)).Some(d), .None => _ref_declaration(&x)),
         .Some(d) => {
@@ -2583,11 +2583,11 @@ _collect_drop_scopes :: (fn(e : &AstExpr, block_end : u32, c : &mut _BodyCheck, 
                   });
                 });
               }),
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           });
         }),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
       // A nested block ends at its own last token, before the enclosing
       // block's end.
@@ -2629,7 +2629,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
   value_live := (temp_live || (!lv.discarded.contains(&ast_expr_id(e)) && !lv.discarded.contains(&ast_expr_id(&x)) && !_unit_valued(&x, ctx)));
   match(
     &x,
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       if(ast_expr_is_atom_of(&x, BK_BREAK), {
         return(_set_union(&match(lv.loops.last(), .Some(l) => l.after.clone(), .None => after), &_drops_at_exit(&x, c)));
       });
@@ -2750,7 +2750,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
               Rc(.FnCall(_, _, Rc(da), _, _)) => if(ast_expr_is_fn_call_of(&args(di), "=>", Option(usize).Some(usize(2))), {
                 lv.discarded.insert(ast_expr_id(&da(usize(1))));
               }),
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           });
         });
@@ -2764,7 +2764,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
               in_branch := recur(&arm(usize(1)), after.clone(), c, lv, ctx);
               live = recur(&arm(usize(0)), _set_union(&in_branch, &live), c, lv, ctx);
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
         return(live);
@@ -2779,7 +2779,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
               Rc(.FnCall(_, _, Rc(da), _, _)) => if(ast_expr_is_fn_call_of(&args(di), "=>", Option(usize).Some(usize(2))), {
                 lv.discarded.insert(ast_expr_id(&da(usize(1))));
               }),
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           });
         });
@@ -2793,9 +2793,9 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
               // A guard `(p && (g))` is read before the arm's body.
               pat := Rc.clone(arm(usize(0)));
               guarded := ast_expr_is_fn_call_of(&pat, "&&", Option(usize).Some(usize(2)));
-              with_guard := if(guarded, match(&pat, Rc(.FnCall(_, _, Rc(pg), _, _)) => recur(&pg(usize(1)), in_arm, c, lv, ctx), Rc(.Atom(_, _)) => in_arm), in_arm);
+              with_guard := if(guarded, match(&pat, Rc(.FnCall(_, _, Rc(pg), _, _)) => recur(&pg(usize(1)), in_arm, c, lv, ctx), Rc(.Atom(..)) => in_arm), in_arm);
               // The pattern binds its names: none is live before the arm.
-              binds := if(guarded, match(&pat, Rc(.FnCall(_, _, Rc(pb), _, _)) => Rc.clone(pb(usize(0))), Rc(.Atom(_, _)) => Rc.clone(pat)), Rc.clone(pat));
+              binds := if(guarded, match(&pat, Rc(.FnCall(_, _, Rc(pb), _, _)) => Rc.clone(pb(usize(0))), Rc(.Atom(..)) => Rc.clone(pat)), Rc.clone(pat));
               toks := ArrayList(Token).new();
               _pattern_atoms(&binds, &mut toks);
               (arm_in : HashSet(String)) = with_guard;
@@ -2805,7 +2805,7 @@ _live_before :: (fn(e : &AstExpr, after_in : HashSet(String), c : &_BodyCheck, l
               });
               arms_live = _set_union(&arms_live, &arm_in);
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
         return(recur(&args(usize(0)), arms_live, c, lv, ctx));
@@ -2862,7 +2862,7 @@ _note_mentioned :: (fn(e : &AstExpr, c : &_BodyCheck, out : &mut HashSet(String)
 _note_mentioned_in :: (fn(e : &AstExpr, start : u32, end : u32, c : &_BodyCheck, out : &mut HashSet(String), ctx : &EvalContext) -> unit)(
   match(
     e,
-    Rc(.Atom(_, _)) => match(
+    Rc(.Atom(..)) => match(
       _var_of(e, ctx),
       .Some(v) => {
         k := _decl_key(&v.*.token);
@@ -2908,7 +2908,7 @@ _check_crossing :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Res
   x := _expanded(e, ctx);
   match(
     &x,
-    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.Atom(..)) => .Ok(()),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       if(_is_own_body(&x), {
         return(.Ok(()));
@@ -2928,8 +2928,8 @@ _check_crossing :: (fn(e : &AstExpr, c : &_BodyCheck, ctx : &EvalContext) -> Res
             ytok := _first_yield_token(&args(j), ctx);
             // A method's receiver is borrowed before its arguments.
             if(ast_expr_is_fn_call_of(&callee.*, ".", Option(usize).Some(usize(2))), {
-              recv := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => Rc.clone(cargs(usize(0))), Rc(.Atom(_, _)) => make_err_expr());
-              mname := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => ast_expr_token(&cargs(usize(1))).*.value.*.clone(), Rc(.Atom(_, _)) => String.new());
+              recv := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => Rc.clone(cargs(usize(0))), Rc(.Atom(..)) => make_err_expr());
+              mname := match(&callee.*, Rc(.FnCall(_, _, Rc(cargs), _, _)) => ast_expr_token(&cargs(usize(1))).*.value.*.clone(), Rc(.Atom(..)) => String.new());
               match(
                 _place_root(&recv, ctx),
                 .Some(r) => if((_is_body_local(&r.var, c) && !r.through_ref) || (_is_capture(&r.var, c) && (!t_slot_is_borrow(&variable_slot_type(&r.var)) || t_slot_is_mut_ref(&variable_slot_type(&r.var)))), {
@@ -3147,7 +3147,7 @@ _check_coro_body :: (fn(closure : &AstExpr, body : &AstExpr, resume : &TypeValue
 _tail_of :: (fn(body : &AstExpr, ctx : &EvalContext) -> AstExpr)({
   x := _expanded(body, ctx);
   if(ast_expr_is_fn_call_of(&x, "begin", Option(usize).None), {
-    return(match(&x, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.last().cloned(), .Some(l) => l, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr()));
+    return(match(&x, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.last().cloned(), .Some(l) => l, .None => make_err_expr()), Rc(.Atom(..)) => make_err_expr()));
   });
   x
 });
@@ -3316,12 +3316,12 @@ _eval_type_ast :: (fn(te : &AstExpr, env : &Environment, ctx : &mut EvalContext)
 /// `__yo_imm(first) : World`).
 _coro_param :: (fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(_CoroParam, AnyError))({
   if(ast_expr_is_fn_call_of(p, ":", Option(usize).Some(usize(2))), {
-    pa := match(p, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+    pa := match(p, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
     binder := Rc.clone(pa(usize(0)));
     ann := try(_eval_type_ast(&pa(usize(1)), env, ctx));
     is_imm := ast_expr_is_fn_call_of(&binder, BK_IMM, Option(usize).None);
     is_mut := ast_expr_is_fn_call_of(&binder, BK_MUT, Option(usize).None);
-    marker_args := match(&binder, Rc(.FnCall(_, _, Rc(ba), _, _)) => ba.len(), Rc(.Atom(_, _)) => usize(0));
+    marker_args := match(&binder, Rc(.FnCall(_, _, Rc(ba), _, _)) => ba.len(), Rc(.Atom(..)) => usize(0));
     ty := cond(is_imm => t_reference(&ann, false), is_mut => t_reference(&ann, true), true => ann);
     name := match(_binder_name(&binder), .Some(t) => t, .None => ast_expr_token(p));
     return(.Ok(_CoroParam(name : name, annotated : Option(TypeValue).Some(ty), mode_spells_origin : ((is_imm || is_mut) && (marker_args > usize(1))))));
@@ -3331,7 +3331,7 @@ _coro_param :: (fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> 
 /// C1 at the `coro` call `expr` (`tok`): its one argument is a closure
 /// literal with zero or one parameter. Returns the literal.
 _check_coro_form :: (fn(expr : &AstExpr, tok : &Token) -> Result(AstExpr, AnyError))({
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   form_help := Option(String).Some(String.from("write the body as a closure literal whose parameter is the first resume's argument: `coro((first : R) => { ... })`, with a capture list for what it takes from outside: `coro({ xs }(first : R) => { ... })`"));
   if(args.len() != usize(1), {
     try(_raise(tok, `\`coro\` takes one argument, a closure literal; this call has ${args.len().to_string()}.`, form_help.clone(), E_GEN_BODY_FORM));
@@ -3386,10 +3386,10 @@ _ends_in_references :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!all || 
     leaf := match(
       &whole,
       Rc(.FnCall(_, _, Rc(stmts), _, _)) => if(ast_expr_is_fn_call_of(&whole, BK_BEGIN, Option(usize).None), stmts.last().cloned().unwrap_or(Rc.clone(whole)), Rc.clone(whole)),
-      Rc(.Atom(_, _)) => Rc.clone(whole)
+      Rc(.Atom(..)) => Rc.clone(whole)
     );
     ends := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&leaf)), .Some(info) => is_never_type(&info.ty()), .None => false);
-    given := match(&leaf, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+    given := match(&leaf, Rc(.FnCall(_, _, Rc(args), _, _)) => args.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
     all = match(
       given,
       .Some(arg) => cond(
@@ -3404,7 +3404,7 @@ _ends_in_references :: (fn(body : &AstExpr, ctx : &EvalContext, ensures(!all || 
             // evaluated.
             .None => true
           ),
-          Rc(.Atom(_, _)) => false
+          Rc(.Atom(..)) => false
         ),
         projection_call_tail_mode(&leaf).is_some() => projection_call_mode_of(&arg, ctx).is_some(),
         true => projection_tail_mode(&leaf).is_some()
@@ -3524,7 +3524,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
     Rc(.FnCall(_, _, Rc(ca), _, _)) => if(ca.len() == usize(2), {
       _note_discarded_yields(&ca(usize(1)));
     }),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   depth := enter_suspendable_body(coro_body_facts(), &resume, &match(&slot_item, .Some(t) => Rc.clone(t), .None => t_unit()), &slot_ret);
   saved_expected := ctx.expected_type.clone();
@@ -3842,7 +3842,7 @@ _clause_binders :: (fn(lhs : &AstExpr) -> Option(ArrayList(Token)))({
           }, {
             return(Option(ArrayList(Token)).None);
           }),
-          Rc(.FnCall(_, _, _, _, _)) => return(Option(ArrayList(Token)).None)
+          Rc(.FnCall(..)) => return(Option(ArrayList(Token)).None)
         );
       });
     }
@@ -4178,7 +4178,7 @@ _part_that_cannot_run :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> Option(
   });
   match(
     pred,
-    Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(pred.*)),
+    Rc(.Atom(..)) => Option(AstExpr).Some(Rc.clone(pred.*)),
     Rc(.FnCall(_, head, Rc(args), _, _)) => {
       (found : Option(AstExpr)) = recur(&head.*, table);
       (i : usize) = usize(0);
@@ -4194,7 +4194,7 @@ _part_that_cannot_run :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> Option(
 /// itself (`{ n }`, `{ &n }`, `{ n : n }`, `{ n : &n }`); `.Some(false)` when
 /// it holds something else under that name (`{ n : m }`).
 _capture_of :: (fn(closure : &AstExpr, n : &String) -> Option(bool))({
-  decl := match(closure, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  decl := match(closure, Rc(.FnCall(_, _, Rc(a), _, _)) => a.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None);
   (found : Option(bool)) = Option(bool).None;
   match(
     decl,
@@ -4220,7 +4220,7 @@ _capture_of :: (fn(closure : &AstExpr, n : &String) -> Option(bool))({
             });
           });
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
     }),
     .None => ()
@@ -4298,7 +4298,7 @@ _rebuilt :: (fn(e : &AstExpr, args : ArrayList(AstExpr)) -> AstExpr)(
   match(
     e,
     Rc(.FnCall(_, f, _, infix, tok)) => Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), clone_expr_fresh_ids(&f.*), Rc.new(args), infix.*, Rc.clone(tok.*))),
-    Rc(.Atom(_, _)) => clone_expr_fresh_ids(e)
+    Rc(.Atom(..)) => clone_expr_fresh_ids(e)
   )
 );
 /// `e` (a clause body) with fresh ids and every name it declares marked
@@ -4482,7 +4482,7 @@ _reads_outside_old :: (fn(e : &AstExpr, out : &mut ArrayList(Token)) -> unit)(
 _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &Option(AstExpr), entry : &Option(AstExpr), argument_block : bool) -> Option(AstExpr))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_YIELD, Option(usize).Some(usize(1))), {
         x := match(recur(&args(usize(0)), checks, item_ty, entry, argument_block), .Some(nx) => nx, .None => Rc.clone(args(usize(0))));
@@ -4557,7 +4557,7 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
                 new_args.push(Rc.clone(a));
               });
             },
-            Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
+            Rc(.Atom(..)) => new_args.push(Rc.clone(a))
           );
         }, {
           match(
@@ -4579,9 +4579,9 @@ _check_yields_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), item_ty : &O
 _assoc_type_expr :: (fn(e : &AstExpr, label : &String) -> Option(AstExpr))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, t)) => (t.*.*.value.* == label.*), Rc(.FnCall(_, _, _, _, _)) => false), {
+      if(ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, t)) => (t.*.*.value.* == label.*), Rc(.FnCall(..)) => false), {
         return(Option(AstExpr).Some(Rc.clone(args(usize(1)))));
       });
       (found : Option(AstExpr)) = Option(AstExpr).None;
@@ -4663,7 +4663,7 @@ _nested_clause_err :: (fn(n : &AstExpr, on_coro : bool) -> Result(AstExpr, AnyEr
 _nested_step_clause :: (fn(e : &AstExpr) -> Option(AstExpr))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
@@ -4731,7 +4731,7 @@ _subst_coro_arg :: (fn(e : &AstExpr, name : &String, through_ref : bool, is_call
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       new_args := ArrayList(AstExpr).new();
       member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
-      field_of_arg := (member && through_ref && !is_callee && match(&args(usize(0)), Rc(.Atom(_, t)) => ((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*)), Rc(.FnCall(_, _, _, _, _)) => false) && !ast_expr_is_atom_of(&args(usize(1)), "*"));
+      field_of_arg := (member && through_ref && !is_callee && match(&args(usize(0)), Rc(.Atom(_, t)) => ((t.*.*.kind == TokenKind.Identifier) && (t.*.*.value.* == name.*)), Rc(.FnCall(..)) => false) && !ast_expr_is_atom_of(&args(usize(1)), "*"));
       (i : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         new_args.push(
@@ -4763,7 +4763,7 @@ _coro_arg_referent :: (fn(at : &Token) -> AstExpr)({
 _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, through_ref : bool, names : &mut ArrayList(String), values : &mut ArrayList(AstExpr)) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.Atom(..)) => Rc.clone(e.*),
     Rc(.FnCall(_, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
         reads := ArrayList(Token).new();
@@ -4795,7 +4795,7 @@ _hoist_resume_old :: (fn(e : &AstExpr, a_name : &String, through_ref : bool, nam
 _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr)) -> Option(AstExpr))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) && (args.len() <= usize(1)), {
         x := match(args.get(usize(0)).cloned(), .Some(a) => match(recur(&a, checks, ret_ty), .Some(na) => na, .None => a), .None => _unit_expr(&tok.*));
@@ -4830,7 +4830,7 @@ _check_returns_in :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &O
                 new_args.push(Rc.clone(a));
               });
             },
-            Rc(.Atom(_, _)) => new_args.push(Rc.clone(a))
+            Rc(.Atom(..)) => new_args.push(Rc.clone(a))
           );
         }, {
           match(
@@ -5126,7 +5126,7 @@ splice_yields_checks :: (
     match(
       if(_proof_only_clause(&cl, is_coro, table), Option(AstExpr).None, _part_that_cannot_run(&pred, table)),
       .Some(part) => {
-        shown := match(&part, Rc(.FnCall(_, ph, _, _, _)) => if(ast_expr_is_atom(&ph.*), ast_expr_text(&ph.*).*.clone(), ast_expr_text(&part).*.clone()), Rc(.Atom(_, _)) => ast_expr_text(&part).*.clone());
+        shown := match(&part, Rc(.FnCall(_, ph, _, _, _)) => if(ast_expr_is_atom(&ph.*), ast_expr_text(&ph.*).*.clone(), ast_expr_text(&part).*.clone()), Rc(.Atom(..)) => ast_expr_text(&part).*.clone());
         site := cond((nm == BF_ACCEPTS) => String.from("resume"), (nm == BF_COMPLETES) => String.from("completion"), true => String.from("`yield`"));
         help := cond(
           (nm == BF_ACCEPTS) => String.from("state a fact each argument can be checked against when the resume enters, without"),
@@ -5230,7 +5230,7 @@ coro_step_clause_cannot_run :: (fn(cl : &AstExpr, table : &ExprInfoTable) -> boo
 _check_old_times :: (fn(e : &AstExpr, a_name : &String, param_names : &ArrayList(String), nm : &String) -> Result(unit, AnyError))(
   match(
     e,
-    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.Atom(..)) => .Ok(()),
     Rc(.FnCall(_, callee, Rc(args), _, tok)) => {
       if(ast_expr_is_fn_call_of(e, BF_OLD, Option(usize).Some(usize(1))), {
         reads := ArrayList(Token).new();
@@ -5263,8 +5263,8 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
   c_parts := ast_call_args_unmarked(closure);
   c_lhs := Rc.clone(c_parts(usize(0)));
   c_tok := ast_expr_token(closure);
-  c_arrow := match(closure, Rc(.FnCall(_, arrow, _, _, _)) => Rc.clone(arrow.*), Rc(.Atom(_, _)) => make_err_expr());
-  c_infix := match(closure, Rc(.FnCall(_, _, _, inf, _)) => inf.*, Rc(.Atom(_, _)) => true);
+  c_arrow := match(closure, Rc(.FnCall(_, arrow, _, _, _)) => Rc.clone(arrow.*), Rc(.Atom(..)) => make_err_expr());
+  c_infix := match(closure, Rc(.FnCall(_, _, _, inf, _)) => inf.*, Rc(.Atom(..)) => true);
   new_lhs := if(snapshots.len() == usize(0), c_lhs, _with_captures(&c_lhs, snapshots));
   ca2 := ArrayList(AstExpr).new();
   ca2.push(new_lhs);
@@ -5273,7 +5273,7 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
   // ids: the verifier walks the body as written and reads each node's type
   // by id (G15b, `_check_yields_in`'s note).
   new_closure := Rc.new(AstExprNode.FnCall(ast_expr_id(closure), c_arrow, Rc.new(ca2), c_infix, Rc.clone(c_tok)));
-  g_callee := match(&tail.call, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(_, _)) => make_err_expr());
+  g_callee := match(&tail.call, Rc(.FnCall(_, gcal, _, _, _)) => Rc.clone(gcal.*), Rc(.Atom(..)) => make_err_expr());
   g_tok := ast_expr_token(&tail.call);
   g_args := ArrayList(AstExpr).new();
   g_args.push(new_closure);
@@ -5293,7 +5293,7 @@ _rebuilt_tail :: (fn(body : &AstExpr, tail : &_SuspendableTail, closure : &AstEx
       match(
         &spliced,
         Rc(.FnCall(_, f, Rc(a), infix, tok)) => Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(f.*), Rc.new(a.clone()), infix.*, Rc.clone(tok.*))),
-        Rc(.Atom(_, _)) => Rc.clone(spliced)
+        Rc(.Atom(..)) => Rc.clone(spliced)
       )
     );
   });
@@ -5317,7 +5317,7 @@ _with_tail_call :: (fn(body : &AstExpr, new_call : &AstExpr) -> AstExpr)({
   match(
     body,
     Rc(.FnCall(id, head, _, infix, tok)) => Rc.new(AstExprNode.FnCall(id.*, Rc.clone(head.*), Rc.new(out), infix.*, Rc.clone(tok.*))),
-    Rc(.Atom(_, _)) => Rc.clone(new_call.*)
+    Rc(.Atom(..)) => Rc.clone(new_call.*)
   )
 });
 /// The check template `check` of the clause `cl`: every copy of it is one of
@@ -5493,15 +5493,15 @@ _with_captures :: (fn(lhs : &AstExpr, snapshots : &ArrayList(AstExpr)) -> AstExp
             new_cl := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(cl_head.*), Rc.new(caps2), cl_inf.*, Rc.clone(cl_t.*)));
             Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_cl, Rc.new(ps.clone()), inf.*, Rc.clone(t.*)))
           },
-          Rc(.Atom(_, _)) => Rc.clone(lhs.*)
+          Rc(.Atom(..)) => Rc.clone(lhs.*)
         ),
-        Rc(.Atom(_, _)) => Rc.clone(lhs.*)
+        Rc(.Atom(..)) => Rc.clone(lhs.*)
       )
     );
   });
   // `() => …`: `{ snapshots }() => …`.
   new_cl := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_ANON_STRUCT), &tok), Rc.new(names), false, Rc.clone(tok)));
-  ps := match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  ps := match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), new_cl, Rc.new(ps), false, Rc.clone(tok)))
 });
 /// `e` (a `try`'s placed expansion) with the statement `placeholder`
@@ -5524,7 +5524,7 @@ fill_yields_checks :: (fn(e : &AstExpr, checks : &ArrayList(AstExpr), ty : &Opti
     }, Rc.clone(e.*)),
     Rc(.FnCall(id, callee, Rc(args), infix, tok)) => {
       // The checked value is bound at its declared type.
-      if(ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == binding.*), Rc(.FnCall(_, _, _, _, _)) => false), {
+      if(ty.is_some() && ast_expr_is_fn_call_of(e, ":=", Option(usize).Some(usize(2))) && match(&args(usize(0)), Rc(.Atom(_, at)) => (at.*.*.value.* == binding.*), Rc(.FnCall(..)) => false), {
         return(contract_typed_binding(binding, ty, &recur(&args(usize(1)), checks, ty, placeholder, checked, binding), &tok.*));
       });
       new_args := ArrayList(AstExpr).new();

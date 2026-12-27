@@ -127,7 +127,7 @@ expr_contains_unknown_value :: (fn(expr : &AstExpr, info : &ExprInfoTable) -> bo
         i = (i + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   // Lowering.
   match(
@@ -220,8 +220,8 @@ collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenCo
 _callee_token_value :: (fn(expr : &AstExpr) -> String)(
   match(
     expr,
-    Rc(.FnCall(_, func_box, _, _, _)) => match(func_box, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
-    Rc(.Atom(_, _)) => String.from("")
+    Rc(.FnCall(_, func_box, _, _, _)) => match(func_box, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
+    Rc(.Atom(..)) => String.from("")
   )
 );
 /// Record the header check of the declaration `d`, as `form`.
@@ -236,7 +236,7 @@ _check_ffi_callee :: (fn(ty : &TypeValue, c_name : &String, expr : &AstExpr, con
     expr,
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
       // `c.printf(…)` names the function in the property of the access.
-      name_atom := match(callee, Rc(.FnCall(_, _, Rc(access), _, _)) => match(access.last(), .Some(a) => ast_expr_id(a), .None => ast_expr_id(callee)), Rc(.Atom(_, _)) => ast_expr_id(callee));
+      name_atom := match(callee, Rc(.FnCall(_, _, Rc(access), _, _)) => match(access.last(), .Some(a) => ast_expr_id(a), .None => ast_expr_id(callee)), Rc(.Atom(..)) => ast_expr_id(callee));
       context.ffi_non_value_atoms.insert(name_atom);
       consts := ArrayList(Option(EvalValue)).new();
       (i : usize) = usize(0);
@@ -251,7 +251,7 @@ _check_ffi_callee :: (fn(ty : &TypeValue, c_name : &String, expr : &AstExpr, con
       });
       _add_ffi_check_of(&d, FfiCheckForm.Call, consts, context);
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
 });
 /// Every atom of `expr` names a member and uses none: the binding side of a
@@ -683,7 +683,7 @@ _collect_functions_in_value :: (fn(value : &EvalValue, context : &mut CodeGenCon
     (depth > u32(64)) => (),
     true => match(
       value,
-      Rc(.FuncVal(_, _)) => _collect_required_function_field(&String.from("global_allocator"), value, context, info, false),
+      Rc(.FuncVal(..)) => _collect_required_function_field(&String.from("global_allocator"), value, context, info, false),
       Rc(.StructVal(_, _, fields)) => _collect_functions_in_cell(fields, context, info, depth),
       Rc(.TupleVal(fields)) => _collect_functions_in_cell(fields, context, info, depth),
       Rc(.ArrayVal(elements)) => _collect_functions_in_cell(elements, context, info, depth),
@@ -741,7 +741,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       ast_expr_is_fn_call_of(expr, BK_C_INCLUDE, .None) => _note_ffi_names(expr, context),
       true => ()
     ),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   // `upcast(d, Dyn(Tgt))`: record the (source, target) pair, so every vtable
   // of the source gets a `__yo_up_<Tgt>` slot and every (concrete, source)
@@ -750,7 +750,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
     match(
       &ei_opt,
       .Some(uei) => match(
-        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
+        match(expr, Rc(.FnCall(_, _, Rc(uargs), _, _)) => uargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None),
         .Some(usrc) => match(
           expr_info_table_get(info, ast_expr_id(&usrc)),
           .Some(usei) => {
@@ -869,7 +869,7 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
       // gets a C name (the same collection the dyn path does for
       // trait-value methods).
       if(ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))), {
-        cdot_args := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+        cdot_args := match(Rc.clone(callee), Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
         recv_ty := match(cdot_args.get(usize(0)).cloned(), .Some(r) => match(expr_info_table_get(info, ast_expr_id(&r)), .Some(ri) => Rc.clone(ri.ty()), .None => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
         cmname := match(cdot_args.get(usize(1)).cloned(), .Some(m) => if(ast_expr_is_atom(&m), ast_expr_text(&m).*.clone(), String.from("")), .None => String.from(""));
         // A STATIC receiver (`Self.method` / `P.method`, no instance — e.g. a
@@ -1129,8 +1129,8 @@ _find_function_calls_in_node :: (fn(expr : &AstExpr, context : &mut CodeGenConte
             // to the source arg for non-auto-boxed dyns.
             varg_opt := match(
               &ei.runtime_arg_exprs_in_order(),
-              .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)),
-              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None)
+              .Some(ra) => match(ra.get(usize(0)).cloned(), .Some(p) => Option(AstExpr).Some(p), .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None)),
+              .None => match(expr, Rc(.FnCall(_, _, Rc(cargs), _, _)) => cargs.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None)
             );
             match(
               varg_opt,

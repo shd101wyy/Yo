@@ -130,13 +130,13 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
   handle := match(
     for_call,
     Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.last().cloned(), .Some(h) => h, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   binders := ArrayList(String).new();
   match(
     handle,
     Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(pat) => for_binder_names(&pat, &mut binders), .None => ()),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   // Only the binders some enclosing scope binds too can be misread.
   clashing := ArrayList(String).new();
@@ -145,7 +145,7 @@ _reject_for_clause_outer_name :: (fn(loop_expr : &AstExpr, clause : &AstExpr, en
     name := match(binders.get(bi).cloned(), .Some(b) => b, .None => String.new());
     bound_outside := (
       find_variable_in_env(env, &name).is_some() ||
-        match(resolve_pending_definition(name.clone(), ast_expr_token(clause).*.module_path.*.clone()), .Resolved(_, _) => true, .NotPending => false, .Error(_) => false)
+        match(resolve_pending_definition(name.clone(), ast_expr_token(clause).*.module_path.*.clone()), .Resolved(..) => true, .NotPending => false, .Error(_) => false)
     );
     if(bound_outside, {
       clashing.push(name);
@@ -197,7 +197,7 @@ evaluate_loop_clause :: (
   args := match(
     clause,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(args.len() == usize(0), {
     return(.Err(dyn(Box.new(format_error_message(ast_expr_token(clause), `'${ast_expr_token(clause).*.value.*}(...)' with zero arguments is a syntax error.`)))));
@@ -244,7 +244,7 @@ evaluate_loop_clause :: (
 evaluate_loop_check :: (
   fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(e) => (ast_expr_id(e) == ast_expr_id(expr)), .Err(_) => true))) -> (r : Result(AstExpr, AnyError))
 )({
-  p := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => Rc.clone(args(usize(0))), Rc(.Atom(_, _)) => return(.Ok(Rc.clone(expr.*))));
+  p := match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => Rc.clone(args(usize(0))), Rc(.Atom(..)) => return(.Ok(Rc.clone(expr.*))));
   tok := ast_expr_token(expr);
   mut(stmts) := ArrayList(AstExpr).new();
   if(!in_ghost_context(ctx), {
@@ -423,7 +423,7 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
                       },
                       .None => ()
                     ),
-                    Rc(.Atom(_, _)) => ()
+                    Rc(.Atom(..)) => ()
                   ),
                   .None => ()
                 );
@@ -480,7 +480,7 @@ _is_literal_true :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom_of(e, "true") ||
     ast_expr_is_fn_call_of(e, "begin", .Some(usize(1))) && match(
       e,
       Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)), .Some(only) => ast_expr_is_atom_of(only, "true"), .None => false),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   )
 );
@@ -712,7 +712,7 @@ evaluate_while :: (
     is_comptime_modifier => match(
       raw_cond_expr,
       Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     ),
     true => raw_cond_expr
   );
@@ -810,7 +810,7 @@ evaluate_while :: (
         inner_args_lb := match(
           Rc.clone(written_cond),
           Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         if(inner_args_lb.len() == usize(1), {
           first_lb := match(inner_args_lb.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());

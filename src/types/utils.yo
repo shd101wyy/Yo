@@ -1458,7 +1458,7 @@ _type_param_reaches_storage :: (
     ty,
     Rc(.Reference(tp_pointee, _, _)) => _type_param_reaches_storage(&tp_pointee.*, seen, depth + u32(1)),
     Rc(.ValueSlot(tp_vs)) => _type_param_reaches_storage(&tp_vs.*, seen, depth + u32(1)),
-    Rc(.OriginSet(_, _)) => false,
+    Rc(.OriginSet(..)) => false,
     // R0 is about the pointer VALUE; this walk asks where a parameter's
     // storage is: the target of a raw pointer is storage, recursed like a
     // `Box` payload (`struct(_p : *T)` with a `&self` writer of `*self._p`
@@ -1680,7 +1680,7 @@ _type_is_sized_d :: (fn(ty : &TypeValue, depth : u32) -> bool)(
       t_refine_inner(ty),
       Rc(.SliceT(_)) => false,
       Rc(.Str) => false,
-      Rc(.DynT(_, _, _, _)) => false,
+      Rc(.DynT(..)) => false,
       // A `?Sized` variable is unsized unless a `where(T <: Sized)` bound
       // re-tightens it (one method of a `?Sized` impl).
       Rc(.SomeT({ parent_type : st_kind, bounds : st_bounds, resolution : st_res })) => match(
@@ -1782,7 +1782,7 @@ _field_hidden_origin :: (fn(ty : &TypeValue, args : &SharedList(TypeValue), seen
   match(
     ty,
     Rc(.Reference(fh_p, _, fh_o)) => (_origin_is_hidden(&fh_o.*) || _field_hidden_origin(&fh_p.*, args, seen, depth + u32(1))),
-    Rc(.OriginSet(_, _)) => _origin_is_hidden(ty),
+    Rc(.OriginSet(..)) => _origin_is_hidden(ty),
     Rc(.ValueSlot(fh_vs)) => _field_hidden_origin(&fh_vs.*, args, seen, depth + u32(1)),
     Rc(.Pointer(fh_in)) => _field_hidden_origin(&fh_in.*, args, seen, depth + u32(1)),
     Rc(.SliceT(fh_el3)) => _field_hidden_origin(&fh_el3.*, args, seen, depth + u32(1)),
@@ -1810,7 +1810,7 @@ _spelled_origin_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String),
       _push_spelled_names(&sn_o.*, out);
       _spelled_origin_names_into(&sn_p.*, out, depth + u32(1));
     },
-    Rc(.OriginSet(_, _)) => _push_spelled_names(ty, out),
+    Rc(.OriginSet(..)) => _push_spelled_names(ty, out),
     // An origin parameter of a generic impl or signature still unbound
     // (`impl(generic(p : Origin), Slot(p), …)`'s `p`): its name.
     Rc(.SomeT({ name : sn_n, parent_type : sn_k, resolution : sn_r })) => match(
@@ -1956,7 +1956,7 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     // A `static` reference borrows nothing: only its pointee can carry one.
     Rc(.Reference(co_pointee, _, co_origin)) => (!is_static_origin(&co_origin.*) || _carries_origin_inner(&co_pointee.*, seen, depth + u32(1))),
     Rc(.ValueSlot(co_vs)) => _carries_origin_inner(&co_vs.*, seen, depth + u32(1)),
-    Rc(.OriginSet(_, _)) => !is_static_origin(ty),
+    Rc(.OriginSet(..)) => !is_static_origin(ty),
     // R0: a raw-pointer VALUE carries no origin (`*T` / `?*T` is the unsafe
     // boundary; nothing safe reads through it, and the pointee's origins
     // belong to the pointee, not to the pointer). A nominal over an
@@ -2043,7 +2043,7 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
       _static_origin_marks(&som_p.*, out, seen, depth + u32(1));
     },
     Rc(.ValueSlot(som_vs)) => _static_origin_marks(&som_vs.*, out, seen, depth + u32(1)),
-    Rc(.OriginSet(_, _)) => out.push_str(if(is_static_origin(&ty), "s", "n")),
+    Rc(.OriginSet(..)) => out.push_str(if(is_static_origin(&ty), "s", "n")),
     Rc(.Pointer(som_inner)) => _static_origin_marks(&som_inner.*, out, seen, depth + u32(1)),
     Rc(.SliceT(som_elem)) => _static_origin_marks(&som_elem.*, out, seen, depth + u32(1)),
     Rc(.Array(element : som_elem)) => _static_origin_marks(&som_elem.*, out, seen, depth + u32(1)),
@@ -2138,7 +2138,7 @@ _checked_static_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     // An origin argument of an instantiated holder (`H(static)`'s
     // `comptime(p) : Origin` filled with the empty origin): the instance's
     // fields keep the RIGID `p`, so the argument itself decides.
-    Rc(.OriginSet(_, _)) => is_static_origin(ty),
+    Rc(.OriginSet(..)) => is_static_origin(ty),
     // `Impl(Future(T, p))` is the reserved SomeT name "Impl" whose
     // required bounds hold the future: the future's origin decides.
     Rc(.SomeT({ resolution : tcs_res, bounds : tcs_bnd })) => cond(
@@ -2223,7 +2223,7 @@ join_static_bit :: (fn(a : &TypeValue, b : &TypeValue, depth : u32) -> TypeValue
       },
       _ => a.clone()
     ),
-    Rc(.OriginSet(_, _)) => if(is_static_origin(a) && match(b, Rc(.OriginSet(_, _)) => !is_static_origin(b), _ => true), t_origin_elided(), a.clone()),
+    Rc(.OriginSet(..)) => if(is_static_origin(a) && match(b, Rc(.OriginSet(..)) => !is_static_origin(b), _ => true), t_origin_elided(), a.clone()),
     Rc(.Pointer(jsb_inner)) => match(
       b,
       Rc(.Pointer(jsb_bi)) => {
@@ -2473,8 +2473,8 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
     // A reference or an origin argument is an INLINE position: whether it
     // walls is decided by the enclosing composite, never by itself (a bare
     // reference value is N1e's, reported at its own read wall).
-    Rc(.Reference(_, _, _)) => false,
-    Rc(.OriginSet(_, _)) => false,
+    Rc(.Reference(..)) => false,
+    Rc(.OriginSet(..)) => false,
     // R0: a raw pointer's pointee is the unsafe boundary — a raw-pointer
     // VALUE carries no origin (`*T` / `?*T`), so it is no holder and walls
     // nothing. What stays walled is a container that OWNS a buffer of an
@@ -2768,7 +2768,7 @@ pointer_operand_pointee :: (fn(operand : &TypeValue, ensures(r.is_none() || !is_
 /// `void`, not a type only C knows (`ExternOpaqueT`), not an unsized type. A
 /// size of 0 is a size.
 pointee_has_size :: (fn(ty : &TypeValue, ensures(!r || !is_void_type(ty))) -> (r : bool))(
-  match(t_refine_inner(ty), Rc(.Void) => false, Rc(.ExternOpaqueT(_, _)) => false, _ => type_is_sized(ty))
+  match(t_refine_inner(ty), Rc(.Void) => false, Rc(.ExternOpaqueT(..)) => false, _ => type_is_sized(ty))
 );
 /// E0619 (decision 49): the unsized `ty` is used at `position` (a phrase
 /// such as "a local", "the argument of `Option`'s `T : Type`"), which needs a
@@ -3407,7 +3407,7 @@ _nominal_lacks_copy :: (fn(ty : &TypeValue) -> bool)(
   !g_flip_report && match(
     ty,
     Rc(.Struct({ id : _ })) => match(g_type_lacks_copy_fn, .Some(f) => f(ty), .None => false),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => match(g_type_lacks_copy_fn, .Some(f) => f(ty), .None => false),
+    Rc(.EnumT(..)) => match(g_type_lacks_copy_fn, .Some(f) => f(ty), .None => false),
     _ => false
   )
 );
@@ -4102,10 +4102,10 @@ type_contains_some_type :: (fn(ty : &TypeValue) -> bool)(
           while(cst_i < cst_rtt.len(), {
             match(
               cst_rtt.get(cst_i).cloned(),
-              .Some(Rc(.FnTraitT(_, _, _, _, _, _))) => {
+              .Some(Rc(.FnTraitT(..))) => {
                 cst_has_fn_or_fut = true;
               },
-              .Some(Rc(.FutureTraitT(_, _, _))) => {
+              .Some(Rc(.FutureTraitT(..))) => {
                 cst_has_fn_or_fut = true;
               },
               .Some(_) => (),
@@ -4149,7 +4149,7 @@ _collect_some_types_into :: (
     &ty,
     // An opaque value type (`Impl(Num)` whose hidden type is known) is a type
     // of its own and no variable: nothing is left to bind in it.
-    Rc(.SomeT(_, _, _, _, _, _, _)) => if(!is_opaque_value_type(&ty), {
+    Rc(.SomeT(..)) => if(!is_opaque_value_type(&ty), {
       acc.push(Rc.clone(ty));
     }),
     Rc(.TypeAppT(constructor : con, args : args_list)) => {
@@ -4864,10 +4864,10 @@ type_mentions_impl_fn_or_future :: (fn(ty : &TypeValue) -> bool)({
         while(j < rtt.len(), {
           match(
             rtt.get(j).cloned(),
-            .Some(Rc(.FnTraitT(_, _, _, _, _, _))) => {
+            .Some(Rc(.FnTraitT(..))) => {
               return(true);
             },
-            .Some(Rc(.FutureTraitT(_, _, _))) => {
+            .Some(Rc(.FutureTraitT(..))) => {
               return(true);
             },
             _ => ()
@@ -4933,7 +4933,7 @@ fn_type_unrepresentable_impl :: (fn(ty : &TypeValue) -> Option(TypeValue))(
               return(Option(TypeValue).Some(Rc.clone(fu_t)));
             })
           },
-          Rc(.Func(_, _, _, _, _, _, _)) => match(
+          Rc(.Func(..)) => match(
             recur(&fu_t),
             .Some(fu_inner) => {
               return(Option(TypeValue).Some(fu_inner));
@@ -5208,7 +5208,7 @@ get_alignment_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // str: pointer-aligned (fat pointer {ptr,len})
     Rc(.Str) => .Some(usize(get_target_pointer_size_bytes())),
     // Dyn: pointer-aligned (fat pointer {data, vtable}; see get_size_of_type).
-    Rc(.DynT(_, _, _, _)) => .Some(usize(get_target_pointer_size_bytes())),
+    Rc(.DynT(..)) => .Some(usize(get_target_pointer_size_bytes())),
     // Struct: reference-semantics (object) → pointer-aligned; newtype →
     // inner field's alignment; otherwise the max field alignment.
     Rc(.Struct({ id : sa_id, field_types : sfts, is_reference_semantics : s_ref, is_newtype : s_nt })) =>
@@ -5437,7 +5437,7 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
     // `size_would_overflow(Dyn(Error), n)` emitted a reference to an
     // undeclared `x` / `type_size`
     // (issues/fixed/sizeof-of-a-dyn-type-is-not-a-compile-time-constant.md).
-    Rc(.DynT(_, _, _, _)) => .Some(usize(u32(2) * get_target_pointer_size_bits())),
+    Rc(.DynT(..)) => .Some(usize(u32(2) * get_target_pointer_size_bits())),
     // Struct: reference-semantics (object) → pointer-sized; newtype → inner
     // field's size; otherwise the C-laid-out aggregate size. Value structs get
     // the same cycle backstop as value enums (see `g_size_walk_stack`).
@@ -6051,7 +6051,7 @@ dyn_type_has_vtable_slot :: (fn(dyn_ty : &TypeValue, name : &String) -> bool)(
         i = (i + usize(1));
         hit := match(
           &tt,
-          Rc(.FnTraitT(_, _, _, _, _, _)) => (name.* == "call"),
+          Rc(.FnTraitT(..)) => (name.* == "call"),
           Rc(.TraitT({ body : fls_body })) => {
             fls := fls_body.field_labels();
             fts := fls_body.field_types();
@@ -6646,7 +6646,7 @@ _fn_pointee :: (fn(s : &TypeValue) -> bool)(match(t_refine_inner(&t_slot_pointee
 _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
   match(
     t_refine_inner(&t_slot_pointee(s)),
-    Rc(.DynT(_, _, _, _)) => true,
+    Rc(.DynT(..)) => true,
     _ => false
   )
 );

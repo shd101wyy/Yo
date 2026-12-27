@@ -118,12 +118,12 @@ RecordKind :: enum(
 );
 derive(RecordKind, Copy, Clone, Eq(RecordKind));
 /// The arguments of a call; none for an atom.
-_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (args : ArrayList(AstExpr)))(
-  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new())
+_args_of :: (fn(node : &AstExpr, ensures((args.len() == usize(0)) || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (args : ArrayList(AstExpr)))(
+  match(node, Rc(.FnCall(_, _, Rc(list), _, _)) => list.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new())
 );
 /// The object and the member's name of `object.member(…)`.
 _Method :: struct(object : AstExpr, member : String);
-_method_of :: (fn(node : &AstExpr, ensures(m.is_none() || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (m : Option(_Method)))(
+_method_of :: (fn(node : &AstExpr, ensures(m.is_none() || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (m : Option(_Method)))(
   match(
     node,
     Rc(.FnCall(_, func, _, _, _)) => cond(
@@ -133,19 +133,19 @@ _method_of :: (fn(node : &AstExpr, ensures(m.is_none() || match(node, Rc(.FnCall
       },
       true => .None
     ),
-    Rc(.Atom(_, _)) => .None
+    Rc(.Atom(..)) => .None
   )
 );
 /// Whether `binding` binds a contracted exit's value
 /// (`is_contract_exit_name`): `(ret : T) = v` or `ret := v`.
-_binds_contract_exit :: (fn(binding : &AstExpr, ensures(!binds || match(binding, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (binds : bool))({
+_binds_contract_exit :: (fn(binding : &AstExpr, ensures(!binds || match(binding, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (binds : bool))({
   args := _args_of(binding);
   left := match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(false));
   name := cond(
     ast_expr_is_fn_call_of(&left, BK_COLON, Option(usize).Some(usize(2))) => Rc.clone(_args_of(&left)(usize(0))),
     true => Rc.clone(left)
   );
-  match(&name, Rc(.Atom(_, tok)) => is_contract_exit_name(tok), Rc(.FnCall(_, _, _, _, _)) => false)
+  match(&name, Rc(.Atom(_, tok)) => is_contract_exit_name(tok), Rc(.FnCall(..)) => false)
 });
 /// The kind of the assignment `written`, recorded as `became`.
 _assignment_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(match(kind, .Some(k) => ((k != RecordKind.Try) && (k != RecordKind.Cast)), .None => true))) -> (kind : Option(RecordKind)))({
@@ -163,11 +163,11 @@ _assignment_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(match(kin
 });
 /// The kind of the lowering recorded for `written`, which became `became`.
 /// `.None` for a pair that no recorder of the module's table makes.
-_record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none() || match(written, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (kind : Option(RecordKind)))({
+_record_kind :: (fn(written : &AstExpr, became : &AstExpr, ensures(kind.is_none() || match(written, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (kind : Option(RecordKind)))({
   one := Option(usize).Some(usize(1));
   two := Option(usize).Some(usize(2));
   cond(
-    match(written, Rc(.Atom(_, _)) => true, Rc(.FnCall(_, _, _, _, _)) => false) => .None,
+    match(written, Rc(.Atom(..)) => true, Rc(.FnCall(..)) => false) => .None,
     (ast_expr_is_fn_call_of(written, BF_TRY, one) || ast_expr_is_fn_call_of(written, BF_TRY_MATCH, one)) => .Some(RecordKind.Try),
     ast_expr_is_fn_call_of(written, BF_SOURCE_LOCATION, Option(usize).Some(usize(0))) => .Some(RecordKind.SourceLocation),
     (ast_expr_is_fn_call_of(written, BF_YO_CLAUSE_SCOPE, two) || is_loop_check(written)) => .Some(RecordKind.ClauseScope),
@@ -217,7 +217,7 @@ _ids_below :: (fn(node : &AstExpr, ids : &mut HashSet(ExprId), ensures(ids.len()
         recur(&args(i), ids);
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
 });
 /// Give the statements from `from` on that lower a node of the expansion of
@@ -446,7 +446,7 @@ note_citation :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.signatu
   steps := _args_of(node);
   bound := if(ast_expr_is_fn_call_of(&steps(usize(0)), BK_INIT_ASSIGN, Option(usize).Some(usize(2))), _args_of(&steps(usize(0))), steps);
   cited := Rc.clone(bound(bound.len() - usize(1)));
-  callee := match(&cited, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(_, _)) => return(()));
+  callee := match(&cited, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func), Rc(.Atom(..)) => return(()));
   is_lemma := match(callee, .Some(info) => match(info.value(), .Some(Rc(.FuncVal(data, _))) => is_lemma_fn(&data.*.func_id), _ => false), .None => false);
   if(is_lemma, {
     _c := lx.b.add_clause(.Lemma, ast_expr_id(&cited), &ast_expr_token(&cited), false);
@@ -478,7 +478,7 @@ _clause_id :: (
 /// Whether `node` is the guard a contract clause's run-time check was
 /// spliced as (`note_clause_check`). Asked by the dispatch before `cond` is
 /// routed by its head.
-is_clause_check :: (fn(node : &AstExpr, ensures(!is_check || match(node, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (is_check : bool))(
+is_clause_check :: (fn(node : &AstExpr, ensures(!is_check || match(node, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (is_check : bool))(
   ast_expr_is_fn_call_of(node, BK_COND, Option(usize).Some(usize(2))) && lookup_clause_check(node).is_some()
 );
 /// The kind of a check by what its panic says. A clause about a step of a

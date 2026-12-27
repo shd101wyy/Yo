@@ -90,7 +90,7 @@ expr_tree_contains_return :: (fn(e : &AstExpr) -> bool)(
             inner_args := match(
               arg_a,
               Rc(.FnCall(_, _, Rc(ia_inner), _, _)) => ia_inner.clone(),
-              Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+              Rc(.Atom(..)) => ArrayList(AstExpr).new()
             );
             ni := inner_args.len();
             (ji : usize) = usize(0);
@@ -167,7 +167,7 @@ expr_contains_own_continue :: (
         // A `cond`/`match` arm's `=>` is a branch, not a closure: walk its
         // two sides.
         found = if(is_branching && ast_expr_is_fn_call_of(&arg, "=>", .None), {
-          arm := match(arg, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => arm_args.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          arm := match(arg, Rc(.FnCall(_, _, Rc(arm_args), _, _)) => arm_args.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
           (j : usize) = usize(0);
           (in_arm : bool) = false;
           while((j < arm.len()) && !in_arm, {
@@ -221,7 +221,7 @@ expr_contains_loop_terminator :: (fn(expr : &AstExpr) -> bool)(
             // Branch arrow: recurse into each child (condition and body)
             match(
               arg,
-              Rc(.Atom(_, _)) => (),
+              Rc(.Atom(..)) => (),
               Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
                 (n_ba : usize) = branch_args.len();
                 (j : usize) = usize(0);
@@ -268,7 +268,7 @@ expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
   match(lookup_lowering(ast_expr_id(expr)), .Some(me) => return(recur(&me)), .None => ());
   match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => cond(
       ast_expr_is_fn_call_of(expr, BF_YIELD, Option(usize).None) => true,
       (ast_expr_is_fn_call_of(expr, BF_GEN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_CORO, Option(usize).None)) => match(nested_body_capture_list(expr), .Some(cl) => recur(&cl), .None => false),
@@ -295,7 +295,7 @@ expr_contains_yield :: (fn(expr : &AstExpr) -> bool)({
 expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
   match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
       // io.await(future) — the await we are looking for.
       if(is_io_await_call(expr), {
@@ -332,7 +332,7 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
           if(ast_expr_is_fn_call_of(&arg, "=>", .None), {
             match(
               arg,
-              Rc(.Atom(_, _)) => (),
+              Rc(.Atom(..)) => (),
               Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
                 (n_ba : usize) = branch_args.len();
                 (j : usize) = usize(0);
@@ -392,7 +392,7 @@ expr_contains_await :: (fn(expr : &AstExpr) -> bool)(
 expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
   match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None) && expr_contains_await(expr), {
         return(true);
@@ -420,7 +420,7 @@ expr_contains_while_with_await :: (fn(expr : &AstExpr) -> bool)(
           if(ast_expr_is_fn_call_of(&arg, "=>", .None), {
             match(
               arg,
-              Rc(.Atom(_, _)) => (),
+              Rc(.Atom(..)) => (),
               Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
                 (n_ba : usize) = branch_args.len();
                 (j : usize) = usize(0);
@@ -702,10 +702,10 @@ function_boundary_body :: (fn(e : &AstExpr) -> Option(AstExpr))(
     e,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => match(
       func_box,
-      Rc(.Atom(_, _)) => if(args.len() > usize(0), args.last().cloned(), Option(AstExpr).None),
-      Rc(.FnCall(_, _, _, _, _)) => args.get(usize(0)).cloned()
+      Rc(.Atom(..)) => if(args.len() > usize(0), args.last().cloned(), Option(AstExpr).None),
+      Rc(.FnCall(..)) => args.get(usize(0)).cloned()
     ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// The bodies of the `io.async` calls the evaluator has entered, by source
@@ -754,7 +754,7 @@ _is_fn_signature :: (fn(e : &AstExpr, ensures(!is_signature || !ast_expr_is_atom
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => (ast_expr_is_fn_call_of(e, "->", .Some(usize(2))) && (args.len() > usize(0)) && ast_expr_is_fn_call_of(&args(usize(0)), BK_FN, .None)),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// The name a parameter entry declares: `T`, `T : Type`, `(T : Type) ?= d`.
@@ -774,7 +774,7 @@ _declared_name :: (fn(entry : &AstExpr, ensures(match(&name, .Some(t) => !t.*.*.
 _enter_generic_binders :: (fn(entry : &AstExpr, scope : &mut ArrayList(Token), ensures(scope.len() >= old(scope.len()))) -> Result(unit, AnyError))({
   // A binder is compared with the names outside its own list.
   outer := scope.len();
-  args := match(entry, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(entry, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   (mut(i) : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
     match(
@@ -801,8 +801,8 @@ _enter_generic_binders :: (fn(entry : &AstExpr, scope : &mut ArrayList(Token), e
 _enter_signature :: (fn(sig : &AstExpr, scope : &mut ArrayList(Token), requires(_is_fn_signature(sig)), ensures(scope.len() >= old(scope.len()))) -> Result(unit, AnyError))({
   params := match(
     sig,
-    Rc(.FnCall(_, _, Rc(sides), _, _)) => match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new()),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.FnCall(_, _, Rc(sides), _, _)) => match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(ps), _, _)) => ps.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new()),
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   (mut(i) : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
@@ -815,9 +815,9 @@ _enter_signature :: (fn(sig : &AstExpr, scope : &mut ArrayList(Token), requires(
     match(
       &params(i),
       Rc(.FnCall(_, _, Rc(sides), _, _)) => if(ast_expr_is_fn_call_of(&params(i), ":", .Some(usize(2))) && ast_expr_is_fn_call_of(&sides(usize(0)), BK_COMPTIME, .Some(usize(1))), {
-        match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(inner), _, _)) => match(_declared_name(&inner(usize(0))), .Some(name) => scope.push(name), .None => ()), Rc(.Atom(_, _)) => ());
+        match(&sides(usize(0)), Rc(.FnCall(_, _, Rc(inner), _, _)) => match(_declared_name(&inner(usize(0))), .Some(name) => scope.push(name), .None => ()), Rc(.Atom(..)) => ());
       }),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   .Ok(())
@@ -827,7 +827,7 @@ _enter_signature :: (fn(sig : &AstExpr, scope : &mut ArrayList(Token), requires(
 _check_binders_in :: (fn(e : &AstExpr, scope : &mut ArrayList(Token), ensures(match(&r, .Ok(_) => (scope.len() == old(scope.len())), .Err(_) => true))) -> (r : Result(unit, AnyError)))(
   match(
     e,
-    Rc(.Atom(_, _)) => .Ok(()),
+    Rc(.Atom(..)) => .Ok(()),
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       mark := scope.len();
       if(_is_fn_signature(e), {
@@ -846,7 +846,7 @@ _check_binders_in :: (fn(e : &AstExpr, scope : &mut ArrayList(Token), ensures(ma
         }, {
           try(recur(&func.*, scope));
         }),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
       if(ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None) && ((args.len() > usize(0)) && ast_expr_is_fn_call_of(&args(usize(0)), BK_GENERIC, .None)), {
         try(_enter_generic_binders(&args(usize(0)), scope));

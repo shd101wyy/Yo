@@ -1402,14 +1402,14 @@ _scope_log :: (fn(id : ExprId, info : &ExprInfo) -> unit)(
 _drop_target_atom_of :: (fn(d : &AstExpr) -> Option(AstExpr))(
   match(
     d,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
       (args.len() == usize(0)) => match(
         func,
-        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None),
-        Rc(.Atom(_, _)) => Option(AstExpr).None
+        Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(..)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None),
+        Rc(.Atom(..)) => Option(AstExpr).None
       ),
-      true => match(args.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(_, _)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None)
+      true => match(args.get(usize(0)).cloned(), .Some(a0) => match(Rc.clone(a0), Rc(.Atom(..)) => Option(AstExpr).Some(Rc.clone(a0)), _ => Option(AstExpr).None), .None => Option(AstExpr).None)
     )
   )
 );
@@ -3348,11 +3348,11 @@ derive(_ClauseCheckRow, Clone);
 /// for this one guard, so the row is the one whose handle is the head's own.
 (g_clause_checks : RefCell(HashMap(String, ArrayList(_ClauseCheckRow)))) = RefCell(HashMap(String, ArrayList(_ClauseCheckRow))).new(HashMap(String, ArrayList(_ClauseCheckRow)).new());
 /// The token of a call's head atom.
-_head_token :: (fn(e : &AstExpr, ensures(tok.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (tok : Option(Token)))(
+_head_token :: (fn(e : &AstExpr, ensures(tok.is_none() || match(e, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (tok : Option(Token)))(
   match(
     e,
-    Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, t)) => Option(Token).Some(Rc.clone(t)), Rc(.FnCall(_, _, _, _, _)) => Option(Token).None),
-    Rc(.Atom(_, _)) => Option(Token).None
+    Rc(.FnCall(_, func, _, _, _)) => match(func, Rc(.Atom(_, t)) => Option(Token).Some(Rc.clone(t)), Rc(.FnCall(..)) => Option(Token).None),
+    Rc(.Atom(..)) => Option(Token).None
   )
 );
 /// Record that `guard`, a call built for this alone, is the run-time check of
@@ -3370,7 +3370,7 @@ note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> 
 });
 /// The clause `e` checks at run time, when `e` is a recorded guard or a copy
 /// of one (`note_clause_check`).
-lookup_clause_check :: (fn(e : &AstExpr, ensures(check.is_none() || match(e, Rc(.FnCall(_, _, _, _, _)) => true, Rc(.Atom(_, _)) => false))) -> (check : Option(ClauseCheck)))({
+lookup_clause_check :: (fn(e : &AstExpr, ensures(check.is_none() || match(e, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (check : Option(ClauseCheck)))({
   head := match(_head_token(e), .Some(t) => t, .None => return(.None));
   key := lent_temp_token_key(&head);
   rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => return(.None));
@@ -3514,7 +3514,7 @@ _names_no_data :: (fn(ty : &TypeValue, label : &String, ensures(!r || (label.* !
     &resolution_chain_end(&t_refine_inner(&t_slot_pointee(ty))),
     Rc(.Struct({ field_labels, is_source_namespace : sns })) => (sns.* || !field_labels.*.*.items.contains(label)),
     Rc(.Union({ field_labels })) => !field_labels.*.*.items.contains(label),
-    Rc(.Tuple(_, _)) => false,
+    Rc(.Tuple(..)) => false,
     Rc(.Pointer(inner)) => recur(inner, label),
     _ => true
   )
@@ -3952,7 +3952,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
   });
   defines_fn := match(
     table.data.*.with({ &id }(m) => m.get(&id.*).cloned()),
-    .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.FuncVal(_, _)) => true, _ => false), .None => false),
+    .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.FuncVal(..)) => true, _ => false), .None => false),
     .None => false
   );
   if(defines_fn, {
@@ -3970,7 +3970,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
         ai = (ai + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
 });
 /// Total entries across those tables (the B2 plateau test's probe).
@@ -4043,7 +4043,7 @@ _amr_bounds :: (fn(node : &AstExpr, reference : &Token, lo : Token, hi : Token) 
       });
       acc
     },
-    Rc(.Atom(_, _)) => (lo2, hi2)
+    Rc(.Atom(..)) => (lo2, hi2)
   )
 });
 /// The earliest and the latest token of `node`'s tree in `reference`'s

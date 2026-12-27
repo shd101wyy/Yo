@@ -1316,18 +1316,18 @@ _root_shape_class :: (fn(t : &TypeValue) -> i32)(
       (en_name.len() == usize(0)) => i32(0),
       true => i32(2)
     ),
-    Rc(.Array(_, _, _)) => i32(3),
+    Rc(.Array(..)) => i32(3),
     Rc(.Str) => i32(4),
     Rc(.Pointer(_)) => i32(5),
-    Rc(.Tuple(_, _)) => i32(6),
-    Rc(.Int(_, _)) => i32(7),
+    Rc(.Tuple(..)) => i32(6),
+    Rc(.Int(..)) => i32(7),
     Rc(.Usize) => i32(8),
     Rc(.Isize) => i32(9),
     Rc(.Float(_)) => i32(10),
     Rc(.BoolT) => i32(11),
     // A reference receiver (`impl(&C, …)`, N1f-2): its own class, compared
     // by mode and pointee below.
-    Rc(.Reference(_, _, _)) => i32(12),
+    Rc(.Reference(..)) => i32(12),
     _ => i32(0)
   )
 );
@@ -3123,12 +3123,12 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
             Rc(.FnCall(_, _, Rc(ca), _, _)) => if(match(ca.get(usize(0)).cloned(), .Some(l) => (ast_expr_text(&l).* == "Target"), .None => false), {
               target_expr = ca.get(usize(1)).cloned();
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           );
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   // No `Target`: the conformance check names the missing member.
   te := match(target_expr, .Some(e) => Rc.clone(e), .None => return(.Ok(())));
@@ -3960,11 +3960,11 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   mut(canon_k) := _subst_clone(&canon);
   mut(shown_w) := _subst_clone(&shown);
   shown_receiver := type_to_string(substitute(&mut shown_w, &entry.receiver_type_pattern));
-  if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false) && is_some_type(&entry.receiver_type_pattern), {
+  if(!match(&entry.trait_type, Rc(.TraitT(..)) => true, _ => false) && is_some_type(&entry.receiver_type_pattern), {
     try(_check_inherent_blanket_coherence(entry, env, tok, &shown_receiver));
     return(_check_inherent_overlap(entry, env, tok));
   });
-  if(!match(&entry.trait_type, Rc(.TraitT(_, _, _, _, _, _)) => true, _ => false), {
+  if(!match(&entry.trait_type, Rc(.TraitT(..)) => true, _ => false), {
     try(_check_inherent_overlap(entry, env, tok));
     // An INHERENT generic impl: the duplicate-inherent-method rule
     // (plans/reference/FUNCTION_OVERLOADING_POLICY.md) for a generic
@@ -5984,7 +5984,7 @@ _try_lookup_trait_type :: (
     head_expr = match(
       Rc.clone(head_expr),
       Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb),
-      Rc(.Atom(_, _)) => Rc.clone(head_expr)
+      Rc(.Atom(..)) => Rc.clone(head_expr)
     );
     steps = (steps + usize(1));
   });
@@ -6001,7 +6001,7 @@ _try_lookup_trait_type :: (
             ev,
             Rc(.TypeVal(tb)) => match(
               tb,
-              Rc(.TraitT(_, _, _, _, _, _)) => {
+              Rc(.TraitT(..)) => {
                 atom_result = Option(TypeValue).Some(Rc.clone(tb));
               },
               _ => ()
@@ -6043,7 +6043,7 @@ _try_lookup_trait_type :: (
         ev,
         Rc(.TypeVal(tb)) => match(
           tb,
-          Rc(.TraitT(_, _, _, _, _, _)) => .Ok(Option(TypeValue).Some(Rc.clone(tb))),
+          Rc(.TraitT(..)) => .Ok(Option(TypeValue).Some(Rc.clone(tb))),
           _ => .Ok(Option(TypeValue).None)
         ),
         _ => .Ok(Option(TypeValue).None)
@@ -6639,7 +6639,7 @@ _origin_name_paths :: (fn(t : &TypeValue, name : &String, path : &String, depth 
       return(out);
     }
   );
-  is_ref := match(t, Rc(.Reference(_, _, _)) => true, _ => false);
+  is_ref := match(t, Rc(.Reference(..)) => true, _ => false);
   (i : usize) = usize(0);
   while(i < parts.len(), i = (i + usize(1)), {
     step := cond(!is_ref => `${path}<${i.to_string()}>`, (i == usize(0)) => `${path}&`, true => `${path}*`);
@@ -6953,7 +6953,7 @@ _origin_parts :: (fn(t : &TypeValue, ensures(!is_static_origin(t) || r.is_empty(
 );
 /// `t` is an origin: a set of places, or an origin parameter still unbound.
 _is_origin :: (fn(t : &TypeValue, ensures(!is_static_origin(t) || r)) -> (r : bool))(
-  match(t, Rc(.OriginSet(_, _)) => true, Rc(.SomeT({ parent_type : io_k })) => is_origin_kind(&io_k.*), _ => false)
+  match(t, Rc(.OriginSet(..)) => true, Rc(.SomeT({ parent_type : io_k })) => is_origin_kind(&io_k.*), _ => false)
 );
 /// An origin `given` holds where `wanted` has no position to compare: any
 /// origin in a result, one that is not fresh at each call in a parameter.
@@ -7510,7 +7510,7 @@ _field_type_at_instance :: (
     holder : &TypeValue,
     label : &String,
     // Only a struct or a tuple has a field to read.
-    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(_, _)) => true, _ => r.is_none()))
+    ensures(match(holder, Rc(.Struct({ id : _ })) => true, Rc(.Tuple(..)) => true, _ => r.is_none()))
   ) -> (r : Option(TypeValue))
 )({
   (labels, types) := match(
@@ -8131,7 +8131,7 @@ _trait_with_rigid_arguments :: (
   // The head's own argument expressions: the registry keeps the first
   // instantiation's, whose origins may be others. An alias of an applied
   // trait has no other.
-  exprs := match(trait_expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  exprs := match(trait_expr, Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   args := ArrayList(TypeValue).new();
   call_args := ArrayList(AstExpr).new();
   fresh_ids := ArrayList(usize).new();
@@ -8147,14 +8147,14 @@ _trait_with_rigid_arguments :: (
       match(
         &exprs(n),
         Rc(.FnCall(_, _, Rc(la), _, _)) => if(ast_expr_is_fn_call_of(&exprs(n), BK_COLON, .Some(usize(2))), la.get(usize(0)).cloned(), Option(AstExpr).None),
-        Rc(.Atom(_, _)) => Option(AstExpr).None
+        Rc(.Atom(..)) => Option(AstExpr).None
       )
     );
     (arg : Option(TypeValue)) = if(exprs.is_empty(), Option(TypeValue).Some(recorded(n).clone()), {
       written := match(
         &exprs(n),
         Rc(.FnCall(_, _, Rc(wa), _, _)) => if(label.is_some(), wa.get(usize(1)).cloned().unwrap_or(Rc.clone(exprs(n))), Rc.clone(exprs(n))),
-        Rc(.Atom(_, _)) => Rc.clone(exprs(n))
+        Rc(.Atom(..)) => Rc.clone(exprs(n))
       );
       read := if(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&written)).is_some(), written, try(evaluate_expression_raw(&written, env, ctx)));
       match(
@@ -8208,7 +8208,7 @@ _trait_with_rigid_arguments :: (
   callee := match(
     trait_expr,
     Rc(.FnCall(_, head, _, _, _)) => Rc.clone(head),
-    Rc(.Atom(_, _)) => {
+    Rc(.Atom(..)) => {
       ctor := match(lookup_trait_ctor_fid(&tid), .Some(f) => lookup_type_ctor_value(&f), .None => Option(EvalValue).None);
       match(
         ctor,
@@ -8484,7 +8484,7 @@ _c3_eval_colon_pair :: (
   colon_args := match(
     meth_expr,
     Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   name_expr := match(colon_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   val_expr := match(colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -8945,7 +8945,7 @@ _c2_eval_direct_field :: (
   mf_colon_args := match(
     Rc.clone(pf.colon_expr),
     Rc(.FnCall(_, _, Rc(mca), _, _)) => mca.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   mname_expr := match(mf_colon_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   mval_expr := match(mf_colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -9004,7 +9004,7 @@ _c2_eval_inner_field :: (
   g_colon_args := match(
     Rc.clone(pf.colon_expr),
     Rc(.FnCall(_, _, Rc(gca), _, _)) => gca.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   g_name_expr := match(g_colon_args.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
   g_val_expr := match(g_colon_args.get(usize(1)).cloned(), .Some(e) => e, .None => make_err_expr());
@@ -9697,7 +9697,7 @@ _trait_member_entry :: (fn(label : &String, ty : &TypeValue, value : &EvalValue,
 /// surrounding definition-time trial is set aside, as `_force_member_at` does;
 /// an error is the lookup's (`flag_pending_impl_force_error`).
 _force_trait_default :: (fn(rec : &ImplInFlight, trait_ty : &TypeValue, label : &String, member_ty : &TypeValue) -> unit)({
-  entry_expr := match(&rec.impl_expr, Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(rec.current_top_index).cloned(), .Some(e) => e, .None => Rc.clone(rec.impl_expr)), Rc(.Atom(_, _)) => Rc.clone(rec.impl_expr));
+  entry_expr := match(&rec.impl_expr, Rc(.FnCall(_, _, Rc(parts), _, _)) => match(parts.get(rec.current_top_index).cloned(), .Some(e) => e, .None => Rc.clone(rec.impl_expr)), Rc(.Atom(..)) => Rc.clone(rec.impl_expr));
   mut(ctx) := copy_eval_context(&rec.ctx);
   ctx.expected_type = Option(ExpectedTypeCtx).None;
   ctx.inherited_contract = Option(InheritedContract).None;
@@ -9753,7 +9753,7 @@ _collect_impl_where_constraints :: (
   where_args := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   (wi : usize) = usize(0);
   while(wi < where_args.len(), {
@@ -9763,7 +9763,7 @@ _collect_impl_where_constraints :: (
       c_args := match(
         c,
         Rc(.FnCall(_, _, Rc(ca), _, _)) => ca.clone(),
-        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+        Rc(.Atom(..)) => ArrayList(AstExpr).new()
       );
       lhs := match(c_args.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr());
       rhs := match(c_args.get(usize(1)).cloned(), .Some(x) => x, .None => make_err_expr());
@@ -9793,7 +9793,7 @@ _collect_impl_where_constraints :: (
             rhs_args := match(
               rhs,
               Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.clone(),
-              Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+              Rc(.Atom(..)) => ArrayList(AstExpr).new()
             );
             (rti : usize) = usize(0);
             while(rti < rhs_args.len(), {
@@ -9983,7 +9983,7 @@ evaluate_module_value :: (
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   n_args := args.len();
   // `unsafe(impl(...))`: the desugar peeled the wrap; it must admit a claim.
@@ -10020,7 +10020,7 @@ evaluate_module_value :: (
     begin_exprs := match(
       a0,
       Rc(.FnCall(_, _, Rc(be), _, _)) => be.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
     result := try(
@@ -10055,7 +10055,7 @@ evaluate_module_value :: (
     forall_args := match(
       forall_expr,
       Rc(.FnCall(_, _, Rc(fa), _, _)) => fa.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     // Snapshot env (share frames — aliasing snapshot) and push a
     // fresh frame to hold the generic SomeTs — writes only touch that frame,
@@ -10086,7 +10086,7 @@ evaluate_module_value :: (
         colon_args2 := match(
           Rc.clone(fp_expr),
           Rc(.FnCall(_, _, Rc(ca2), _, _)) => ca2.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         lhs2 := match(colon_args2.get(usize(0)).cloned(), .Some(e) => e, .None => make_err_expr());
         // The binder's declared KIND, name-only (no evaluation, resolution
@@ -10277,7 +10277,7 @@ evaluate_module_value :: (
         c2_lbl := match(
           Rc.clone(c2_pp_expr),
           Rc(.FnCall(_, _, Rc(c2_ca), _, _)) => match(c2_ca.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => String.new()),
-          Rc(.Atom(_, _)) => String.new()
+          Rc(.Atom(..)) => String.new()
         );
         c2_fields.push(make_impl_pending_field(&c2_lbl, &c2_pp_expr, c2_pp, false));
       });
@@ -10285,7 +10285,7 @@ evaluate_module_value :: (
         c2_ta := match(
           c2_pp_expr,
           Rc(.FnCall(_, _, Rc(ta), _, _)) => ta.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         (c2_ti : usize) = usize(0);
         while(c2_ti < c2_ta.len(), {
@@ -10295,7 +10295,7 @@ evaluate_module_value :: (
             c2_ilbl := match(
               Rc.clone(c2_te),
               Rc(.FnCall(_, _, Rc(c2_ica), _, _)) => match(c2_ica.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => String.new()),
-              Rc(.Atom(_, _)) => String.new()
+              Rc(.Atom(..)) => String.new()
             );
             c2_fields.push(make_impl_pending_field(&c2_ilbl, &c2_te, c2_pp, true));
           });
@@ -10382,9 +10382,9 @@ evaluate_module_value :: (
         neg_inner := match(
           Rc.clone(mf_expr),
           Rc(.FnCall(_, _, Rc(na), _, _)) => match(na.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr()),
-          Rc(.Atom(_, _)) => make_err_expr()
+          Rc(.Atom(..)) => make_err_expr()
         );
-        neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(_, _)) => Rc.clone(neg_inner));
+        neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(..)) => Rc.clone(neg_inner));
         match(
           try(_try_lookup_trait_type(&neg_head, &forall_env, ctx)),
           .Some(neg_trait_ty) => {
@@ -10472,7 +10472,7 @@ evaluate_module_value :: (
         trait_fn_expr2 := match(
           Rc.clone(mf_expr),
           Rc(.FnCall(_, tfb, _, _, _)) => Rc.clone(tfb),
-          Rc(.Atom(_, _)) => make_err_expr()
+          Rc(.Atom(..)) => make_err_expr()
         );
         g_trait_ty_opt := try(_try_lookup_trait_type(&trait_fn_expr2, &forall_env, ctx));
         if(!ast_expr_is_fn_call_of(&mf_expr, "!", .Some(usize(1))), {
@@ -10519,7 +10519,7 @@ evaluate_module_value :: (
         trait_inner_args2 := match(
           Rc.clone(mf_expr),
           Rc(.FnCall(_, _, Rc(tia2), _, _)) => tia2.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         g_rigid := try(_trait_with_rigid_arguments(&trait_fn_expr2, &g_trait_ty, &forall_env, ctx));
         _mutate_impl_in_flight_at(c2_stack_i, { g_trait_ty_opt, g_rigid }(r) => {
@@ -10540,7 +10540,7 @@ evaluate_module_value :: (
             g_mname := match(
               Rc.clone(inner_e2),
               Rc(.FnCall(_, _, Rc(gca), _, _)) => match(gca.get(usize(0)).cloned(), .Some(e) => ast_expr_token(&e).*.value.*.clone(), .None => String.new()),
-              Rc(.Atom(_, _)) => String.new()
+              Rc(.Atom(..)) => String.new()
             );
             // Through the member's pending entry (a sibling of THIS trait
             // entry may already have forced it); results pushed in order.
@@ -10885,7 +10885,7 @@ evaluate_module_value :: (
         c3_lbl := match(
           Rc.clone(c3_fe),
           Rc(.FnCall(_, _, Rc(c3_ca), _, _)) => match(c3_ca.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => String.new()),
-          Rc(.Atom(_, _)) => String.new()
+          Rc(.Atom(..)) => String.new()
         );
         c3_fields.push(make_impl_pending_field(&c3_lbl, &c3_fe, c3_pi, false));
       }),
@@ -10904,7 +10904,7 @@ evaluate_module_value :: (
         c3_ta := match(
           c3_te_outer,
           Rc(.FnCall(_, _, Rc(ta), _, _)) => ta.clone(),
-          Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+          Rc(.Atom(..)) => ArrayList(AstExpr).new()
         );
         (c3_ti : usize) = usize(0);
         while(c3_ti < c3_ta.len(), {
@@ -10914,7 +10914,7 @@ evaluate_module_value :: (
             c3_ilbl := match(
               Rc.clone(c3_te),
               Rc(.FnCall(_, _, Rc(c3_ica), _, _)) => match(c3_ica.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => String.new()),
-              Rc(.Atom(_, _)) => String.new()
+              Rc(.Atom(..)) => String.new()
             );
             c3_fields.push(make_impl_pending_field(&c3_ilbl, &c3_te, c3_pi, true));
           });
@@ -10975,9 +10975,9 @@ evaluate_module_value :: (
           neg_inner := match(
             Rc.clone(field_expr),
             Rc(.FnCall(_, _, Rc(na), _, _)) => match(na.get(usize(0)).cloned(), .Some(x) => x, .None => make_err_expr()),
-            Rc(.Atom(_, _)) => make_err_expr()
+            Rc(.Atom(..)) => make_err_expr()
           );
-          neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(_, _)) => Rc.clone(neg_inner));
+          neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(..)) => Rc.clone(neg_inner));
           if(ast_expr_is_atom(&neg_head) && (ast_expr_text(&neg_head).* == "Sized"), {
             return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&field_expr), String.from(_SIZED_IS_DERIVED))))));
           });
@@ -11064,7 +11064,7 @@ evaluate_module_value :: (
           trait_inner_args := match(
             Rc.clone(field_expr),
             Rc(.FnCall(_, _, Rc(tia), _, _)) => tia.clone(),
-            Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+            Rc(.Atom(..)) => ArrayList(AstExpr).new()
           );
           // Look up the trait type by atom name in the env so we can
           // resolve each field's type by label below. Worst case (the
@@ -11075,7 +11075,7 @@ evaluate_module_value :: (
           trait_fn_expr := match(
             Rc.clone(field_expr),
             Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb),
-            Rc(.Atom(_, _)) => make_err_expr()
+            Rc(.Atom(..)) => make_err_expr()
           );
           current_trait_ty = try(_try_lookup_trait_type(&trait_fn_expr, &local_env, ctx));
           if(!is_negative_field, {
@@ -11230,7 +11230,7 @@ evaluate_module_value :: (
         c3_rigid := match(
           &current_trait_ty,
           .Some(cr_tt) => {
-            cr_head := match(&field_expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb), Rc(.Atom(_, _)) => Rc.clone(field_expr));
+            cr_head := match(&field_expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb), Rc(.Atom(..)) => Rc.clone(field_expr));
             Option(_RigidTrait).Some(try(_trait_with_rigid_arguments(&cr_head, cr_tt, &local_env, ctx)))
           },
           .None => Option(_RigidTrait).None
@@ -11272,7 +11272,7 @@ evaluate_module_value :: (
                   match(
                     Rc.clone(meth_expr),
                     Rc(.FnCall(_, _, Rc(c3_mca), _, _)) => match(c3_mca.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l).*.value.*.clone(), .None => String.new()),
-                    Rc(.Atom(_, _)) => String.new()
+                    Rc(.Atom(..)) => String.new()
                   )
                 )
               );
@@ -11356,7 +11356,7 @@ evaluate_module_value :: (
                       dme_name := match(
                         dme,
                         Rc(.FnCall(_, _, Rc(dca), _, _)) => match(dca.get(usize(0)).cloned(), .Some(dn) => ast_expr_text(&dn).*.clone(), .None => String.from("")),
-                        Rc(.Atom(_, _)) => String.from("")
+                        Rc(.Atom(..)) => String.from("")
                       );
                       if(dme_name == d_label, {
                         d_provided = true;
@@ -11663,7 +11663,7 @@ _type_has_own_origin_argument :: (fn(ty : &TypeValue) -> bool)({
   );
   (i : usize) = usize(0);
   while(i < targs.len(), i = (i + usize(1)), {
-    if(match(targs.get(i), .Some(Rc(.OriginSet(_, _))) => true, _ => false), {
+    if(match(targs.get(i), .Some(Rc(.OriginSet(..))) => true, _ => false), {
       return(true);
     });
   });
