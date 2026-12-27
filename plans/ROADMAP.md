@@ -80,11 +80,11 @@ Merged:
 
 - `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3).
 - `yo upgrade` and the other downloads go through the proxy the environment names; `std/http` takes one with `FetchOptions.with_proxy`.
+- `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and the tree is swept with it.
 
 Open:
 
 - The few test bodies that YIR still refuses, the parts of constants that hold addresses, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
-- `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and a sweep of the tree with it comes after the YIR branches.
 - The build of Yo's own clang and lld for Linux x86_64 ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S0).
 
 Open fixes, each an S1:
