@@ -1,7 +1,7 @@
 # Compile time and disk: faster than Rust, smaller than Rust
 
 **Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
-the coordinator; B1 is built (§7). Nothing else is.**
+the coordinator. B1 landed in v0.2.95 (#2794); B2a is built (§7.1). Nothing else is.**
 
 **The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
 as Blood, Silk and Zig if possible.*
@@ -148,7 +148,9 @@ Replacing all of them by `true` and building both versions the same way gives:
 
 std's own clauses stay in both versions, so this is the cost of `src/`'s clauses only.
 
-Most of the 3.8% is one clause, the first row below, and about 1% is left for the others (E).
+On the large input nearly all of it is one question, the first row below: answering it without a clone (B2a) takes 168 G
+away, as much as removing every clause. On small inputs a few per cent may be left for the others; that was not taken
+apart.
 
 **What this does not say.** The maintainer wants contracts proved and then erased in users' programs
 ([`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)), and nothing here is a reason to slow that work. The table covers the
@@ -342,7 +344,7 @@ The letters are this plan's own: the "B3" and "B4" of the roadmap are steps of t
 
 | | Item | Expected | When |
 | --- | --- | --- | --- |
-| **B1** | The order of the type declarations in linear time | 30% less time and 56% fewer instructions for an emission (M) | v0.2.95 or .96 |
+| **B1** | The order of the type declarations in linear time | 30% less time and 56% fewer instructions for an emission (M) | done, v0.2.95 (#2794) |
 | **B2** | Scans and clauses that walk: the count of the impl registry (B2a), a visited set in `_collect_some_types_into`, a remembered answer in `_canonical`, the clauses §3 says to move | 10 to 15% of evaluation (E: the rows of §2.2 it touches add up to 17%) | v0.2.96 |
 | **B3** | The compiler's development build compiles its C in chunks, unoptimized on request (P2) | 112 s to 30 to 50 s on the M4 (E; R: 72 to 34 s in August, with a third of the C) | v0.2.96 |
 | **B4** | `merge_and_check_envs`, `_frame_index_for` (EP4) and generic-impl matching (EP3 (c), (d)) | 10% of evaluation (E) | v0.2.97, after the loan-facts pass |
@@ -359,7 +361,7 @@ outside that: type declarations are kept by both printers. The loan-facts pass e
 
 ### 7.1 The first two pull requests
 
-**B1, built on `v0295/type-decl-sort`.** `generate_type_declarations` keeps the graph as indexes: the number of types
+**B1, landed (#2794, v0.2.95).** `generate_type_declarations` keeps the graph as indexes: the number of types
 each entry waits for, and the list of entries that wait for it. The emission reads an entry by its index. The C of
 `src/main.yo` and of 21 test programs is byte-identical. Both compilers side by side on this box, `src/main.yo`:
 
@@ -370,7 +372,13 @@ each entry waits for, and the list of entries that wait for it. The emission rea
 | The emission | 2,266 s | 1,580 s |
 
 **B2a, built on `v0295/impl-entry-counter`.** `generic_impl_entry_count` adds the lengths of the lists in place. A
-separate counter would have to be kept right by every push and purge. @@B2A@@
+separate counter would have to be kept right by every push and purge. `check
+src/main.yo`, both compilers built from the same tree by v0.2.94 and linked to glibc's `malloc` for the count (M):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Instructions | 4,435 G | 4,267 G (-3.8%) |
+| Allocation calls | 2,547 M | 2,282 M (-10.4%) |
 
 **B2.** Files: `src/evaluator/values/impl.yo`, `src/types/utils.yo`, `src/evaluator/module-loader.yo`,
 `src/evaluator/utils.yo` (`fn_params` only).
