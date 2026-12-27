@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a body has no lowered form: under `YO_YIR=all` the compile ends with a fault. Without the knob nothing changes, the C is right.
 
-**Status:** open. The fix is written on `wip/ir-future-of` and not built yet. Three bodies of the tests have it: `tests/async/combinators.test.yo:782`, `tests/http/http.test.yo:1406` and `:1424`, each a `timeout(io.async({ &x }(…) => …), …)`.
+**Status:** fixed (8981f9cd1f). The reproducer lowers with no fault, and a survey (`YO_YIR=survey`) of the language tests has no fault left of this kind. Three bodies of the tests had it: `tests/async/combinators.test.yo:782`, `tests/http/http.test.yo:1406` and `:1424`, each a `timeout(io.async({ &x }(…) => …), …)`.
 
 ## Reproducer
 
