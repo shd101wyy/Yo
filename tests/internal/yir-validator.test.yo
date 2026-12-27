@@ -2236,19 +2236,19 @@ test("yir validator: a closure that is move-only for a `&mut` capture alone has 
 test("yir validator: a body's key names its function as a caller's FnRef does, a call of itself has its own run-time parameters, and the dump leaves the id out", {
   // `walk` has three run-time parameters and calls `List.push`, which has two.
   mut(named) := _walk(Break.Nothing);
-  named.key.function = .Some(String.from("fn#walk#7"));
+  named.key.function = .Some(FuncId.new(String.from("fn#walk#7")));
   found := validate(&named, Phase.Built);
   _print(&found);
   assert(found.len() == usize(0), "a body that names its function is refused");
   assert(!dump_body(&named).contains("fn#walk#7"), "the dump prints a function id, which is one process's");
   // The same body under the id its callee has: the call of `List.push` is then a call of itself.
   mut(own) := _walk(Break.Nothing);
-  own.key.function = .Some(String.from("List.push"));
+  own.key.function = .Some(FuncId.new(String.from("List.push")));
   refused := validate(&own, Phase.Built);
   _print(&refused);
   assert((refused.len() > usize(0)) && _only(&refused, "V4"), "a call of the body's own function over another number of parameters is not refused under V4");
   mut(blank) := _walk(Break.Nothing);
-  blank.key.function = .Some(String.new());
+  blank.key.function = .Some(FuncId.empty());
   unnamed := validate(&blank, Phase.Built);
   assert((unnamed.len() > usize(0)) && _only(&unnamed, "V1"), "a function id that is empty is not refused under V1");
 });
@@ -2329,7 +2329,7 @@ test("yir validator: a check, a clause and a function have one name in every pro
   // What is one process's is not hashed: the node ids and the function id.
   mut(other_process) := _walk(Break.Nothing);
   other_process.key.root = usize(977);
-  other_process.key.function = .Some(String.from("fn#walk#7"));
+  other_process.key.function = .Some(FuncId.new(String.from("fn#walk#7")));
   other_process.signature.clauses(usize(0)).node = usize(978);
   other_process.loops(usize(0)).node = usize(979);
   assert(body_hash(&other_process) == hash, "a node id or a function id of one process changes the hash");
