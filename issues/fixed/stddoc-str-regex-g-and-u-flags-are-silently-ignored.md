@@ -1,5 +1,7 @@
 # `std/regex` accepts the `g` and `u` flags and ignores them
 
+**Status: FIXED** (2026-12-28). `g` now works: `replace` and `replace_with` replace every match on a regex compiled with it (no `lastIndex`, as advised below). `u` stays accepted: what it asks for, matching whole runes, is what the engine always does. The ASCII-only `i` fold is unchanged. Test: `tests/regex/regex.test.yo`.
+
 **Severity:** S2 — `g`/`u` flags compile and are silently ignored — a `g` sanitiser appears to work while removing only the first match
 
 **Status:** open (found by the `std/` `///` doc sweep, 2026-09-11)

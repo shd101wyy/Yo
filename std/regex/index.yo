@@ -23,15 +23,12 @@
 //! ## Stability
 //!
 //! unstable. The names are Rust-shaped (`is_match`, `find`, `find_all`, and
-//! the flag string in `new_with_flags`), and three shapes are still wrong:
+//! the flag string in `new_with_flags`), and two shapes are still wrong:
 //!
 //! - `split` interleaves capture groups into its result and emits the literal
 //!   string `"undefined"` for a group that did not participate — JavaScript's
 //!   shape, described at the method and filed as
 //!   `issues/questions/stddoc-str-regex-split-emits-the-literal-string-undefined.md`.
-//! - The `g` and `u` flags are accepted and ignored
-//!   (`issues/stddoc-str-regex-g-and-u-flags-are-silently-ignored.md`), so
-//!   `new_with_flags(p, "g")` reads as if it changed `replace` and does not.
 //! - `i` folds ASCII only, so an `i` pattern does not match `É` with `é`.
 //!
 //! Each fix changes behaviour, so none of them is additive, and the module
@@ -682,9 +679,16 @@ impl(
   /// and `$$` is a literal `$`. Use `replace_with` when the replacement has to
   /// be computed, or when the text must be inserted verbatim.
   ///
-  /// The `g` flag does NOT change this — the engine ignores `g` entirely; the
-  /// method name is the only thing that decides one-or-all.
+  /// On a regex compiled with the `g` flag this is `replace_all`, as
+  /// JavaScript's `String.replace` with a `/g` pattern is; `replace_with`
+  /// likewise is `replace_all_with`.
   replace : (fn(self : &Self, input : &str, replacement : &str) -> String)({
+    cond(
+      self._flags.global => {
+        return(self.replace_all(input, replacement));
+      },
+      true => ()
+    );
     result := self.find(input);
     match(
       result,
@@ -716,7 +720,7 @@ impl(
   }),
   /// `input` with EVERY non-overlapping match replaced — Rust's
   /// `Regex::replace_all`, and the method to reach for when "replace" means
-  /// all of them (`replace` here does the first only).
+  /// all of them (`replace` here does the first only, without the `g` flag).
   ///
   /// Matches come from `find_all`, so they are the same non-overlapping,
   /// left-to-right set, and a zero-width-matching pattern advances the way
@@ -768,6 +772,12 @@ impl(
   /// layer — its output is inserted verbatim, with no `$1` reference
   /// processing.
   replace_with : (fn(self : &Self, input : &str, f : &mut Impl(FnMut(m : &RegexMatch) -> String)) -> String)({
+    cond(
+      self._flags.global => {
+        return(self.replace_all_with(input, f));
+      },
+      true => ()
+    );
     result := self.find(input);
     match(
       result,
