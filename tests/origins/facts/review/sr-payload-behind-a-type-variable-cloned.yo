@@ -1,0 +1,21 @@
+// expect: E0911
+// From the parked lane deref-store-root (v0292/deref-store-root). The clone holds `x`, what the referent of the payload holds.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+_mk :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789"));
+_cloned :: (fn(generic(A : Type), s : Option(&A), where(A <: Clone)) -> Option(A))(match(s, .Some(r) => Option(A).Some(r.clone()), .None => Option(A).None));
+_copied :: (fn(generic(A : Type), s : Option(&A), where(A <: Copy)) -> Option(A))(match(s, .Some(r) => Option(A).Some(r.*), .None => Option(A).None));
+_local :: (fn(generic(A : Type), s : &A, where(A <: Clone)) -> Option(A))({
+  p := Option(&A).Some(s);
+  match(p, .Some(r) => Option(A).Some(r.clone()), .None => Option(A).None)
+});
+main :: (fn() -> unit)({
+  mut(q) := Option(Option(&String)).None;
+  {
+    x := _mk();
+    o := Option(&String).Some(&x);
+    q = _cloned(Option(&Option(&String)).Some(&o));
+  };
+  match(q, .Some(.Some(r)) => println(&r.*), _ => ());
+});
+export(main);

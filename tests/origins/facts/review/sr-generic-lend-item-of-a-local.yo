@@ -1,0 +1,28 @@
+// expect: E0923
+// From the parked lane deref-store-root (v0292/deref-store-root). The iterator lends its own field as the item, which does not outlive `i`: refused at the impl (O7-c), so the store in `from_iter` never sees such an item.
+{ assert } :: import("std/assert");
+P :: struct(v : i32);
+impl(P, Iterator(Item : &i32, next : (fn(self : &mut Self) -> Option(&i32))(.Some(&self.v))));
+Bx :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  Bx(E),
+  from_iter : (fn(generic(I : Type), self : &mut Self, it : I, where(I <: Iterator(Item := E))) -> unit)({
+    mut(i) := it;
+    match(
+      i.next(),
+      .Some(k) => {
+        self.v = k;
+      },
+      .None => ()
+    );
+  })
+);
+main :: (fn() -> unit)({
+  base := i32(1);
+  mut(dst) := Bx(&i32)(v : &base);
+  dst.from_iter(P(v : i32(7)));
+  assert(dst.v.* == i32(7), "read");
+});
+export(main);

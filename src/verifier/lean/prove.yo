@@ -5,11 +5,14 @@
 //!     query -> graph.yo: nodes -> search.yo: a certificate
 //!           -> emit.yo: a proposition and a proof term -> the kernel
 //!
-//! The proposition can have fewer premises than the query, and a variable that a
-//! premise defines is replaced by its definition; what is proved gives the query.
-//! Only the kernel says "proved". The proposition is built from the nodes alone,
-//! before the search starts, and the kernel judges the term against exactly it.
-//! A fault in the search or in the certificate gives `Refused`.
+//! The proposition has the premises that the certificate names and no other, and a
+//! variable that a premise defines is replaced by its definition; what is proved
+//! gives the query. What the kernel does grows with the size of the proposition, and
+//! a proof mostly names few premises.
+//! Only the kernel says "proved". The certificate chooses which premises are left
+//! out, and nothing else of the proposition, which is built from the nodes alone;
+//! the kernel judges the term against exactly it. A fault in the search or in the
+//! certificate gives `Refused`.
 //!
 //! The environment is the slice of Lean core that std ships (`slice.yo`): the
 //! definitions that the terms compute with, and the theorem that the certificate's
@@ -26,7 +29,7 @@
 { Session, Report } :: import("../../kernel/driver.yo");
 { Graph } :: import("./graph.yo");
 { SLICE_SHA256, stated_theorems } :: import("./slice.yo");
-{ Limits, default_limits, Search } :: import("./search.yo");
+{ Cert, Limits, default_limits, Search, cert_names, renumber_cert } :: import("./search.yo");
 { state, prove_term } :: import("./emit.yo");
 /// The axioms the full export may rest on: Lean's own three.
 slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
@@ -34,7 +37,8 @@ slice_axioms :: (fn(ensures(r.len() == usize(3))) -> (r : ArrayList(String)))(
 );
 /// What it took. The counts are the same on every machine.
 Effort :: struct(
-  /// The nodes of the last try.
+  /// The nodes of the last try: of the proposition when one was stated, and
+  /// otherwise of what was searched.
   nodes : usize,
   cases : usize,
   pivots : usize,
@@ -42,7 +46,7 @@ Effort :: struct(
   terms : usize,
   /// The judgements of the kernel.
   steps : u64,
-  /// The premises the proposition is stated without.
+  /// The premises that have no node.
   dropped : usize
 );
 derive(Effort, Copy, Clone);
@@ -70,6 +74,28 @@ SHARE :: usize(8);
 _share :: (fn(l : Limits, ensures(r.cases <= l.cases)) -> (r : Limits))(
   Limits(cases : (l.cases / SHARE), pivots : (l.pivots / SHARE), visits : (l.visits / SHARE), steps : l.steps, terms : l.terms)
 );
+/// An obligation with a certificate for it.
+Certified :: struct(g : Graph, cert : Rc(Cert));
+/// `g` with the premises that `cert` names alone, and `cert` in its numbers. A node
+/// that `cert` names stays, whatever it was part of.
+only_named :: (fn(g : &Graph, cert : &Rc(Cert), ensures(r.g.premises.len() <= g.premises.len())) -> (r : Certified))({
+  mut(keep) := ArrayList(bool).new();
+  keep.resize(g.premises.len(), &false);
+  mut(also) := ArrayList(bool).new();
+  also.resize(g.nodes.len(), &false);
+  cert_names(cert, &mut keep, &mut also);
+  mut(places) := ArrayList(u32).with_capacity(keep.len());
+  (mut(next) : u32) = u32(0);
+  for(&keep, k => {
+    places.push(next);
+    if(k.*, {
+      next = (next + u32(1));
+    });
+  });
+  mut(part) := g.clone();
+  numbers := part.keep_only(&keep, also);
+  Certified(g : part, cert : renumber_cert(cert, &places, &numbers))
+});
 Prover :: struct(session : Session, _base : Mark);
 _effort :: (fn(ensures(r.nodes == usize(0))) -> (r : Effort))(
   Effort(nodes : usize(0), cases : usize(0), pivots : usize(0), terms : usize(0), steps : u64(0), dropped : usize(0))
@@ -144,7 +170,6 @@ impl(
     self.session.ck.st.release(self._base);
     spent.nodes = g.nodes.len();
     spent.dropped = g.dropped;
-    said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &g);
     mut(search) := Search.new(g, limits);
     found := search.run();
     spent.cases = (spent.cases + search.cases);
@@ -153,7 +178,10 @@ impl(
       found,
       .None => .NotProved(.Open(search.why.clone()), spent.*),
       .Some(cert) => {
-        term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &search.g, &said, &cert);
+        named := only_named(&search.g, &cert);
+        spent.nodes = named.g.nodes.len();
+        said := state(&mut self.session.ck.st, &mut self.session.ck.sc, &named.g);
+        term := prove_term(&mut self.session.ck.st, &mut self.session.ck.sc, &named.g, &said, &named.cert);
         spent.terms = (self.session.ck.st.term_count() - self._base.terms);
         self.session.ck.max_steps = limits.steps;
         self.session.ck.max_terms = (self._base.terms + limits.terms);
@@ -164,4 +192,4 @@ impl(
     )
   })
 );
-export(Limits, default_limits, slice_axioms, Effort, Reason, Outcome, Prover);
+export(Limits, default_limits, slice_axioms, Effort, Reason, Outcome, Certified, only_named, Prover);

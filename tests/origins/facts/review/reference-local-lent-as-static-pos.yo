@@ -1,0 +1,21 @@
+// expect: accept
+// Twin of reference-local-lent-as-static whose reference is `static` itself.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Out :: struct(at : Option(&(String, static)));
+keep :: (fn(s : & &(String, static), out : &mut Out) -> unit)({
+  out.at = .Some(s.*);
+});
+pass :: (fn(g : &(String, static), out : &mut Out) -> unit)({
+  r := g;
+  keep(&r, out);
+});
+TEXT := String.new();
+main :: (fn() -> unit)({
+  mut(out) := Out(at : .None);
+  pass(&TEXT, &mut out);
+  t := String.from("another string of the heap, also long enough to be allocated");
+  match(out.at, .Some(k) => println(k), .None => ());
+  println(&t);
+});
+export(main);

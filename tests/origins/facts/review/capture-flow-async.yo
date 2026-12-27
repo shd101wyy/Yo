@@ -1,0 +1,19 @@
+// expect: E0911
+// A store in the body of an `io.async`.
+// What the body puts from one capture into another is there from the literal on (LOAN_FACTS_PASS §5.6).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn(io : Io) -> unit)({
+  z := String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  mut(h) := Option(&String).Some(&z);
+  {
+    x := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+    t := io.async({ s : &mut h, rx : &x, rz : &z }(io : Io) => {
+      println(&rx.*.len());
+      s.* = .Some(rx);
+    });
+    io.await(t);
+  };
+  match(h, .Some(r) => println(`OUT: ${r.*.substring(usize(0), usize(5))}`), .None => println("none"));
+});
+export(main);

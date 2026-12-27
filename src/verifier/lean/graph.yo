@@ -13,6 +13,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ replace } :: import("std/mem");
 { VcSort, VcSortNode, VcOp, VcTerm, VcFunDecl, VcQuery } :: import("../terms.yo");
 { Con, Datatypes, Sym, key_of } :: import("./data.yo");
 N_UNK :: u8(0);
@@ -383,12 +384,25 @@ impl(
     });
     to(usize(i)) = .Some(if(x.op >= N_ZEXT, out._resize(x), out.add(x)));
   }),
-  /// Keeps the nodes that the premises and the goal reach, and numbers the
-  /// variables in the order of their first node.
+  /// Leaves out the premises that `keep` does not mark, and then the nodes that
+  /// neither `also` marks nor anything left reaches. The new number of each kept node:
+  /// their order stays. What follows from fewer premises follows from all.
+  keep_only : (fn(self : &mut Self, keep : &ArrayList(bool), also : ArrayList(bool), requires((keep.len() == self.premises.len()) && (also.len() == self.nodes.len())), ensures(self.premises.len() <= old(self.premises.len()))) -> (numbers : ArrayList(u32)))({
+    all := replace(&mut self.premises, ArrayList(u32).new());
+    for(all.indices(), i => if(keep(i), self.premises.push(all(i))));
+    self._keep(also)
+  }),
+  /// Keeps the nodes that the premises and the goal reach.
   _compact : (fn(self : &mut Self, ensures(self.nodes.len() <= old(self.nodes.len()))) -> unit)({
-    n := self.nodes.len();
     mut(live) := ArrayList(bool).new();
-    live.resize(n, &false);
+    live.resize(self.nodes.len(), &false);
+    _numbers := self._keep(live);
+  }),
+  /// Keeps the nodes that `live`, the premises and the goal reach, and numbers the
+  /// variables in the order of their first node. The new number of each kept node.
+  _keep : (fn(self : &mut Self, live0 : ArrayList(bool), requires(live0.len() == self.nodes.len()), ensures(self.nodes.len() <= old(self.nodes.len()))) -> (numbers : ArrayList(u32)))({
+    n := self.nodes.len();
+    mut(live) := live0;
     for(&self.premises, p => {
       live(usize(p.*)) = true;
     });
@@ -440,6 +454,7 @@ impl(
     self.goal = to(usize(self.goal));
     self.nodes = kept;
     self._ix.clear();
+    to
   }),
   _drop : (fn(self : &mut Self, why : String, ensures(self.dropped > usize(0))) -> unit)({
     if(self.dropped == usize(0), {

@@ -1,7 +1,8 @@
 # Compile time and disk: faster than Rust, smaller than Rust
 
 **Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
-the coordinator. B1 (#2794) and B2a (#2798) landed in v0.2.95. Nothing else is built.**
+the coordinator. B1 (#2794) and B2a (#2798) landed in v0.2.95. A1 was tried on Linux with a throwaway probe and is
+decided: build it (§5.3). Nothing else is built.**
 
 **The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
 as Blood, Silk and Zig if possible.*
@@ -302,14 +303,87 @@ importing module's closure, which should give this; it is the claim to test firs
 
 | Step | One PR each | Gate |
 | --- | --- | --- |
+| 0 | The C does not depend on modules the program does not use: three PRs, one per cause (§5.3) | The CLI case `an-unused-module-leaves-the-c-unchanged` |
 | 1 | std's module names (item 1) | The C of ten programs is the same from two different std directories |
 | 2 | The census and its check (item 2) | The check fails on a variable added without a line |
-| 3 | The loader on Linux behind `YO_IMAGE=<file>` (items 3 to 6) | **Go or no-go**: `check` of the `println` program at most 1.0 s on this box, and the C of every file of the language suite byte-identical with and without the image |
-| 4 | On by default on Linux, written by the release job, shipped packed | The language suite and the CLI cases both ways; the size of the download |
+| 3 | The loader on Linux behind `YO_IMAGE=<file>` (items 3 to 6) | `check` of the `println` program at most 1.0 s on this box; the C of every program of the comparison set, and of the language suite's test programs, byte-identical with and without the image; the conditions of §5.3 |
+| 4 | On by default on Linux, written by the release job, shipped packed | The language suite and the CLI cases both ways; the disk budget of §5.4 |
 | 5 | macOS, then Windows | The same on each platform |
 
 If step 3 finds that the C cannot be made identical with modules present that are not imported, the image holds the
 prelude alone. That gives about 4.5 of the 10 s and A2 has to carry the rest.
+
+### 5.3 The probe: go
+
+2026-12-27, Linux x86-64, glibc. The C that develop's compiler (f032039a79) emits for itself was patched by hand: an
+allocator that takes every block from one region at a fixed address while an image is made, a writer, a loader that maps
+the file privately. The code is thrown away. The image holds the prelude and the base set of item 7.
+
+**What it saves** (M, `instructions:u`, one binary with and without its image):
+
+| | `println`, check | collections, check | `println`, to C | collections, to C |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluated as today | 26.94 G | 35.49 G | 26.72 G | 35.64 G |
+| With the image | 0.113 G | 0.73 G | 0.276 G | 1.29 G |
+
+In time, the median of five at a load of about 45 on 32 threads: check 0.16 s and 0.98 s, to C 0.52 s and 1.54 s. A
+whole `yo compile -O0` of `println` was 3.9 s of wall time and 2.5 s of CPU, nearly all of it the C compiler's. No Rust
+or Zig program ran beside it, so this says nothing yet about the goal.
+
+**What it costs to load**: 49 words to correct and 0.3 to 0.7 ms in most runs. A process that checks `println` touches
+93 MB of the image.
+
+**What breaks, and what each needs.**
+
+1. **The C differs.** Names hold numbers that count what was read before: expression ids and the counters of hidden
+   names; the count of instances in an enum's type key, and the ids of type variables in the types of generic
+   definitions, which had no use in the C; and every generator the evaluator ever made got a frame. A program that
+   imports a module and does not use it shows the same differences with no image. Step 0 fixes them. `yo compile` on a
+   `*.test.yo` emits no test, so a comparison needs programs with a `main`.
+2. **The image was used where it did not fit.** The probe checked the build only. A wasm program was accepted that must
+   be rejected, because the image was made for Linux, and options that evaluation reads (`--report`, the `YO_*` knobs, another std)
+   had no effect. 14 of 384 CLI cases failed with it; some only because the probe's wrapper prints progress lines, and
+   the cases were not run without the image beside it. **Condition**: the target, the options, the debug knobs, std's content and the
+   build id are compared before anything of the image is used, and a mismatch evaluates as today. Each of those 14
+   becomes a test. `yo --verbose` says why; nothing else does.
+3. **One to three words point outside.** Two are addresses in the main thread's stack: finished continuations
+   (`__yo_continuation_t`) in the async runtime's per-thread pools, written over before they are read. The third is no
+   address: two token offsets, `0x774b` and `0x76ed`, that together look like one. So one scan cannot tell a pointer
+   from data, inside the executable's range either. **Condition**: the writer empties the pools, makes the image twice
+   at two load addresses, corrects exactly the words that moved with the executable, and refuses to write when a word
+   moved with anything else.
+4. **Threads and files**: nothing. The evaluator has one thread and holds no file open at the point of writing.
+
+### 5.4 The disk budget
+
+The image that serves `to C` as well as `check` is 448 MB, 409 MB of it live data, so closing gaps gains little. One that
+serves `check` alone is 233 MB. Packed with LZ4 they are 65 and 36 MB, with zstd -19 the larger is 31 MB.
+
+Can the packed file be the only copy? Measured with 64 KB blocks unpacked on first touch, and with the whole unpacked at
+the start by 8 threads (M, median of five, wall / CPU seconds, load 50 to 59, LZ4 level 9):
+
+| | Mapped as it is | On first touch | All at once, 8 threads |
+| --- | ---: | ---: | ---: |
+| `println`, check | 0.40 / 0.22 | 1.11 / 0.62 | 0.80 / 1.37 |
+| collections, check | 1.72 / 0.97 | 2.33 / 1.46 | 1.90 / 1.91 |
+| `println`, to C | 0.83 / 0.56 | 1.93 / 1.13 | 1.38 / 2.60 |
+| collections, to C | 2.62 / 1.76 | 3.34 / 2.28 | 2.73 / 3.29 |
+
+No: it adds 0.4 to 2.0 s of CPU to every command, and the check of a `println` takes 0.22. First touch has a second
+fault: a system call that is given a string in a block not yet unpacked fails instead of unpacking it (known from
+`mprotect`, not met in the probe).
+
+So the image is shipped packed, unpacked once on the first run, and mapped from then on. **The budget, for step 4**:
+
+| | Now (M) | Budget |
+| --- | ---: | ---: |
+| In the download, packed | 31 MB (zstd), 65 MB (LZ4) | 40 MB |
+| On disk, unpacked, one image for `check` and `to C` | 448 MB | **250 MB** |
+| A toolchain with everything (51 MB, `yo-cc` 106 MB, the packed and the unpacked image) | 636 MB | **under 450 MB**; Rust has 624 MB |
+
+448 MB does not ship. The 215 MB that `to C` adds are what evaluation records per expression of std's bodies. Two ways to
+the budget, to be tried in this order: do not record what no emission reads, which also makes the self-build smaller; keep
+that part packed in a file of its own, which `check` never opens, and unpack it for a command that emits.
 
 A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are
 the loan-facts pass's until v0.2.96 is cut.
@@ -318,7 +392,7 @@ the loan-facts pass's until v0.2.96 is cut.
 
 | | Yo | Rust |
 | --- | ---: | ---: |
-| The toolchain | 51 MB without a C compiler, plus `yo-cc` at 106 MB unpacked (R) and an image of 107 to 344 MB (M): **264 to 501 MB** | 624 MB |
+| The toolchain | 51 MB without a C compiler, plus `yo-cc` at 106 MB unpacked (R) and an image: **under 450 MB** by the budget of §5.4, 636 MB with the image as probed (M) | 624 MB |
 | A `println` program | under 1 MB | 4.9 MB (`target`, debug and release) |
 | A markdown renderer | 43 MB | 240 MB debug, 81 MB release |
 | The compiler itself | 176 MB, of which 151 MB is `yo.c` | |
@@ -416,7 +490,7 @@ Same machine, same hour. Every column after the first is estimated.
 | A build with nothing to do | 17 s | 14 s | 1 s | under 1 s | under 1 s |
 | One line changed in markdown-yo | 232 s | 190 s | 120 s | 80 s | 5 s (A5) |
 | Self-build, M4 | 824 s | 480 to 520 s | 400 s | 250 to 300 s | 80 to 120 s with B6 |
-| Toolchain on disk, Rust 624 MB | 51 MB | 51 MB | under 400 MB | under 500 MB | under 400 MB |
+| Toolchain on disk, Rust 624 MB | 51 MB | 51 MB | under 450 MB (§5.4) | under 450 MB | under 400 MB |
 
 **For the smallest program the goal is reached last.** A1 brings Yo from 14 s to about 1.2 s; what is left is mostly
 reading C, and rustc has 0.3 s because its std is compiled already. Going under it needs the question of BT-D8 answered
@@ -444,9 +518,8 @@ nothing; the instruction ratchet gates.
 
 ## 10. Not checked
 
-- No image was written or loaded; the sizes are of the heap at the end of a check, and the count of words that point
-  into libraries (libc, OpenSSL) was not taken.
-- The claim that an evaluated module nobody imports changes nothing is read from the code, not tested.
+- §5.3 is one Linux machine and one base set. No image was made on macOS or Windows, and none with a sanitizer.
+- No C was byte-identical with the image in the probe; that is step 0's work.
 - The B rows are shares of a profile on a loaded box. Shares overlap, so they do not add up.
 - How many chunks one edit makes dirty was not measured. Function names are hashes of a position now, not numbers from a
   counter, so CHUNKED_C_EMISSION's caveat that every edit renames later modules is out of date; an edit still moves the

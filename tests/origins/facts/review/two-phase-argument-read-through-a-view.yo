@@ -1,0 +1,26 @@
+// expect: E0910
+// Twin of two-phase-argument-read-through-a-view-pos whose argument is a reference into the receiver: `push` moves the rows while `sig` points into them.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Sig :: struct(id : u32);
+derive(Sig, Copy, Clone);
+Row :: struct(name : u32, sig : Sig);
+derive(Row, Copy, Clone);
+Table :: struct(rows : ArrayList(Row), n : u32);
+impl(
+  Table,
+  add : (fn(self : &mut Self, sig : &Sig) -> unit)({
+    self.rows.push(Row(name : u32(0), sig : Sig(id : u32(1))));
+    self.n = (self.n + sig.id);
+  }),
+  add_again : (fn(self : &mut Self, at : usize) -> unit)({
+    self.add(&self.rows(at).sig);
+  })
+);
+main :: (fn() -> unit)({
+  mut(t) := Table(rows : ArrayList(Row).new(), n : u32(0));
+  t.add(&Sig(id : u32(3)));
+  t.add_again(usize(0));
+  println(&t.n);
+});
+export(main);
