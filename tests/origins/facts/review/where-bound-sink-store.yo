@@ -1,0 +1,24 @@
+// expect: E0911
+// A store through a `where(S <: Sink(R))` bound: `feed` hands `&a` to `Hold(&i64)`, which outlives `a` (issues/2026-12-25-a-store-through-a-where-bound-is-not-seen-at-the-call.md).
+Hold :: (fn(comptime(T) : Type) -> comptime(Type))(struct(kept : Option(T)));
+Sink :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, arg : R) -> unit)));
+impl(
+  generic(T : Type),
+  Hold(T),
+  Sink(T)(
+    take : (fn(self : &mut Self, arg : T) -> unit)({
+      self.kept = .Some(arg);
+    })
+  )
+);
+feed :: (fn(generic(S : Type, R : Type), s : &mut S, r : R, where(S <: Sink(R))) -> unit)(s.take(r));
+use_it :: (fn(v : i64) -> unit)(());
+main :: (fn() -> unit)({
+  mut(c) := Hold(&i64)(kept : .None);
+  {
+    a := i64(3);
+    feed(&mut c, &a);
+  };
+  use_it(match(c.kept, .Some(r) => r.*, .None => i64(0)));
+});
+export(main);

@@ -1,0 +1,18 @@
+// expect: E0912
+// The same store through `where(F <: (FnMut(arg : R) -> unit))`: the closure keeps its argument in a `Slot(p)` and `apply` hands it a local (issues/2026-12-25-a-store-through-a-where-bound-is-not-seen-at-the-call.md).
+Slot :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(i64, p))));
+apply :: (fn(generic(F : Type, R : Type), f : &mut F, r : R, where(F <: (FnMut(arg : R) -> unit))) -> unit)(f.*(r));
+fill :: (fn(generic(p : Origin), s : &mut Slot(p)) -> unit)({
+  (mut(g) : Impl(FnMut(arg : &(i64, p)) -> unit)) = ({ s }(x : &(i64, p)) => {
+    s.kept = .Some(x);
+  });
+  b := i64(3);
+  apply(&mut g, &b);
+});
+use_it :: (fn(v : i64) -> unit)(());
+main :: (fn() -> unit)({
+  mut(c) := Slot(static)(kept : .None);
+  fill(&mut c);
+  use_it(match(c.kept, .Some(r) => r.*, .None => i64(0)));
+});
+export(main);

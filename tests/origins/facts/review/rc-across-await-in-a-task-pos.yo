@@ -1,0 +1,32 @@
+// expect: accept
+// The same from a task that runs between the two halves of an await inside an `io.async` body.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+attack :: (fn(c : Rc(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ c }(io : Io) => {
+    mut(a) := Rc.clone(c);
+    assert(Rc.get_mut(&mut a).is_none(), "get_mut: shared");
+    Rc.make_mut(&mut a).s = String.from("written into a cell of its own, and long as well");
+    match(Rc.try_unwrap(Rc.clone(c)), .Ok(_) => panic("alone"), .Err(_) => ());
+    ()
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  a := Rc.new(long("first"));
+  t := io.spawn(attack(Rc.clone(a), io));
+  reader := io.async({ a }(io : Io) => {
+    r := &a.*.s;
+    io.await(yield_now(io));
+    io.await(yield_now(io));
+    println(r);
+  });
+  io.await(reader);
+  t.await();
+});
+export(main);

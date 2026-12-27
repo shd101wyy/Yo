@@ -330,9 +330,10 @@ _second_handle :: (
 });
 /// `y := &p`, `y := &mut p`, and a name bound to a reference a call or a
 /// chain yields, with the pins (see the module's head). `binder` is the
-/// node's left side: `y`, or the borrow's binder around it.
+/// node's left side: `y`, or the borrow's binder around it. `written`: the
+/// program wrote `y`'s type.
 _bind_reference :: (
-  fn(lx : &mut Lower, node : &AstExpr, binder : &AstExpr, rhs : &AstExpr, v : &Variable, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
+  fn(lx : &mut Lower, node : &AstExpr, binder : &AstExpr, rhs : &AstExpr, v : &Variable, written : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
   // The step pin has a type once a re-point went through a handle. With
   // none it is never filled, and the evaluator left its type `()`.
@@ -362,7 +363,7 @@ _bind_reference :: (
     },
     .None => ()
   );
-  y := try(_declare_bound(lx, node, v, _writes_type(binder)));
+  y := try(_declare_bound(lx, node, v, written));
   dest := lx.b.place_of(y);
   _store_reference(lx, node, dest, &variable_slot_type(v), rhs, !ast_expr_is_atom(binder))
 });
@@ -421,13 +422,19 @@ _lower_repoint :: (
 _lower_binding :: (
   fn(lx : &mut Lower, node : &AstExpr, binder : &AstExpr, rhs : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
+  // The annotation is this binding's and none's below it.
+  annotation := lx.annotation.clone();
+  lx.annotation = Option(AstExpr).None;
   atom := try(_name_atom(lx, binder));
   v := try(_bound_variable(lx, node, &atom));
   if(v.*.is_compile_time_only(), {
     return(.Ok(lx.deliver_unit(node, want)));
   });
   if(variable_is_reference_binding(&v), {
-    try(_bind_reference(lx, node, binder, rhs, &v));
+    // Only an annotation that spells an origin binds one: under `&T` it is
+    // inferred.
+    spelled := match(&annotation, .Some(ann) => _writes_static(ann), .None => false);
+    try(_bind_reference(lx, node, binder, rhs, &v, _writes_type(binder) || spelled));
     return(.Ok(_bound(lx, node, want)));
   });
   written := (_writes_type(binder) || _spells_origin(lx, rhs));

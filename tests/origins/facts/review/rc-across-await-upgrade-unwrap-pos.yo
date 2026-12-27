@@ -1,0 +1,31 @@
+// expect: accept
+// `upgrade` then `try_unwrap`. While a loan through a frozen `Rc` waits, another task tries each way to the payload: none finds it alone.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+attack :: (fn(c : Rc(P), w : Weak(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ c, w }(io : Io) => {
+    mut(a) := Rc.clone(c);
+    assert(Rc.get_mut(&mut a).is_none(), "get_mut: shared");
+    Rc.make_mut(&mut a).s = String.from("written into a cell of its own, and long as well");
+    io.await(yield_now(io));
+    b := match(Rc.try_unwrap(Rc.clone(c)), .Ok(_) => panic("alone"), .Err(h) => h);
+    drop(b);
+    u := match(w.upgrade(), .Some(h) => h, .None => panic("alone"));
+    match(Rc.try_unwrap(u), .Ok(_) => panic("alone"), .Err(_) => ());
+    ()
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  a := Rc.new(long("first"));
+  w := Rc.downgrade(&a);
+  r := &a.*.s;
+  io.await(attack(Rc.clone(a), w, io));
+  println(r);
+});
+export(main);
