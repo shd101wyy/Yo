@@ -46,7 +46,7 @@
 { CapturedVariable, CapturedVariableKind, AwaitAnalysisResult } :: import("../../evaluator/async/await-analysis-types.yo");
 { get_gen_yield_analysis } :: import("../../evaluator/async/await-analysis.yo");
 { all_gen_closure_fids } :: import("../../evaluator/builtins/gen.yo");
-{ GenTypeInfo, gen_type_info_of, all_gen_type_infos } :: import("../../evaluator/shared/gen-types.yo");
+{ GenTypeInfo, gen_type_info, gen_type_info_of, all_gen_type_infos } :: import("../../evaluator/shared/gen-types.yo");
 { get_closure_capture_info, mark_io_async_sm_closure } :: import("../../function-value.yo");
 { CaptureFieldInit, expr_info_capture_field_inits, expr_info_capture_type, yield_reference_mode, is_discarded_yield, yield_entry_block, CORO_ARG_SNAPSHOT_PREFIX } :: import("../../expr-info.yo");
 {
@@ -59,7 +59,8 @@
   can_optimize_as_nullable_pointer,
   can_optimize_as_simple_enum,
   get_enum_variant_c_name,
-  RuntimeStructField
+  RuntimeStructField,
+  type_key
 } :: import("../utils/index.yo");
 {
   FunctionGenerationContext,
@@ -94,7 +95,7 @@
 } :: import("./async.yo");
 { bind_owning_result_temp } :: import("./other-fn-call.yo");
 { register_gen_frame_fields } :: import("../types/generation.yo");
-{ collect_type } :: import("../types/collection.yo");
+{ collect_type, collect_pointer_pointees } :: import("../types/collection.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
@@ -152,8 +153,11 @@ _struct_id_of :: (fn(ty : &TypeValue) -> String)(match(ty, Rc(.Struct({ id : sid
 // ---------------------------------------------------------------------------
 // The frame's layout
 // ---------------------------------------------------------------------------
-/// Lay out the frame of every generator type the evaluator made, before the
-/// type declarations: the frame is the type's C struct.
+/// Lay out the frame of every generator type the program reaches (its type is
+/// collected), before the type declarations: the frame is the type's C struct.
+/// The evaluator also makes the types of the generators of every module it
+/// reads, called or not; those have no place in the C. The order is the struct
+/// ids', not the table's, which changes with the number of its entries.
 preregister_gen_frames :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   // A `gen` body is emitted as a step or not at all, never as a closure
   // function (a rejected `gen` in `comptime_expect_error` included).
@@ -163,9 +167,36 @@ preregister_gen_frames :: (fn(context : &mut FunctionGenerationContext) -> unit)
     mark_io_async_sm_closure(&fids(fi));
   });
   infos := all_gen_type_infos();
-  (i : usize) = usize(0);
-  while(i < infos.len(), i = (i + usize(1)), {
-    _layout_gen_frame(&infos(i), context);
+  mut(waiting) := ArrayList(String).new();
+  for(&infos, info => waiting.push(_struct_id_of(&info.*.ty)));
+  waiting.sort();
+  // A frame can hold another generator, whose type its layout collects.
+  (mut(laid_out) : bool) = true;
+  while(laid_out, {
+    laid_out = false;
+    // The async blocks' types and the frames laid out so far are collected
+    // after the pointee pass: a frame's capture of a `&HashMap(K, V)` brings in
+    // the map, whose `data` points to a `Tuple(K, V)` no walk has collected.
+    // Collected here, the declaration passes order it after the types it
+    // holds; met first while they run, the on-demand hook declared it at once,
+    // ahead of them
+    // (issues/fixed/2026-12-17-an-uncalled-generators-frame-declares-a-map-entry-tuple-ahead-of-its-fields.md).
+    collect_pointer_pointees(&mut context.base);
+    mut(unreached) := ArrayList(String).new();
+    for(
+      &waiting,
+      struct_id => match(
+        gen_type_info(struct_id),
+        .Some(info) => if(context.base.get_type_entry(type_key(&info.ty)).is_some(), {
+          _layout_gen_frame(&info, context);
+          laid_out = true;
+        }, {
+          unreached.push(struct_id.clone());
+        }),
+        .None => ()
+      )
+    );
+    waiting = unreached;
   });
 });
 /// `s` with the characters a C string literal cannot hold as they are
