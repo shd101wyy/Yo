@@ -8,6 +8,7 @@
 //! * `Set<K>` → `HashSet(K)` from std/collections/hash-set.
 //! * `PathCollection` → `PathCollection :: ArrayList(ArrayList(String))`
 //!   imported from `src/expr-info.yo`.
+{ FuncId } :: import("../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -181,7 +182,7 @@ FnDefSite :: struct(
   /// function's body, evaluated under this context) is not checked.
   top_frame_id : usize,
   /// The definition's fid, marked unemittable when the error is raised.
-  fn_id : String
+  fn_id : FuncId
 );
 derive(FnDefSite, Clone);
 /// Evaluation sub-context for a function body or async / test block.
@@ -212,7 +213,7 @@ FuncOrAsyncBlockCtx :: struct(
   /// calls/function-type.yo) is evaluated under a throwaway value, and its
   /// callers name the published one. The YIR builder keys the body by it
   /// (`yir_body_evaluated`).
-  (published_fn_id : Option(String)) ?= Option(String).None
+  (published_fn_id : Option(FuncId)) ?= Option(FuncId).None
 );
 derive(FuncOrAsyncBlockCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -286,7 +287,7 @@ InheritedContract :: struct(
   param_slots : ArrayList(TypeValue),
   /// The trait member's `trait_clause_scope_id`: the scope the clauses' free
   /// names are read in.
-  scope_id : String
+  scope_id : FuncId
 );
 derive(InheritedContract, Clone);
 // ---------------------------------------------------------------------------
@@ -313,8 +314,8 @@ CallerSelf :: struct(self_type : Option(TypeValue));
 derive(CallerSelf, Clone);
 /// Tracks a single in-progress generic function specialization.
 SpecializingFunctionInfo :: struct(
-  original_func_id : String,
-  specialized_func_id : String,
+  original_func_id : FuncId,
+  specialized_func_id : FuncId,
   /// The return type of the specialization in progress.
   specialized_return_type : TypeValue,
   /// The original (pre-specialization) function value.
@@ -436,7 +437,7 @@ SpecializedFunctionCache :: struct(
 );
 /// Per-function bucket of specialization caches, keyed by `func_id`.
 SpecializedFunctionCacheEntry :: struct(
-  func_id : String,
+  func_id : FuncId,
   caches : ArrayList(SpecializedFunctionCache)
 );
 derive(SpecializedFunctionCache, Clone);
@@ -4757,7 +4758,7 @@ enclosing_instance :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing
 });
 /// The id of the innermost function specialization in progress, or `""`.
 _specialization_id :: (fn(ctx : &EvalContext, ensures(ctx.currently_specializing_function.is_some() || (id.len() == usize(0)))) -> (id : String))(
-  match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.clone(), .None => String.new())
+  match(&ctx.currently_specializing_function, .Some(si) => si.specialized_func_id.text().clone(), .None => String.new())
 );
 /// Mark `ctx` as evaluating the copy `copy_id` of a trait default.
 enter_default_copy :: (fn(ctx : &mut EvalContext, copy_id : &String, ensures(ctx.default_copy.is_some())) -> unit)({
@@ -4779,7 +4780,7 @@ in_ghost_context :: (fn(ctx : &EvalContext) -> bool)(
 /// The `FnDefSite` of a `fn` definition evaluated at `caller_env` under
 /// `ctx`, or `.None` outside a function body (a module-level definition
 /// strips nothing). `fn_id` is the definition's fid.
-fn_def_site_at :: (fn(caller_env : &Environment, ctx : &EvalContext, fn_id : &String) -> Option(FnDefSite))({
+fn_def_site_at :: (fn(caller_env : &Environment, ctx : &EvalContext, fn_id : &FuncId) -> Option(FnDefSite))({
   n := caller_env.frames_len();
   if(ctx.is_evaluating_function_body_or_async_block.is_none() || (n == usize(0)), {
     return(Option(FnDefSite).None);
@@ -4820,12 +4821,12 @@ fn_def_site_applies :: (fn(site : &FnDefSite, env : &Environment) -> bool)(
 );
 /// Record the id the function whose body `ctx` evaluates is published under
 /// (`FuncOrAsyncBlockCtx.published_fn_id`).
-set_published_fn_id :: (fn(ctx : &mut EvalContext, fn_id : &String, ensures(match(&ctx.is_evaluating_function_body_or_async_block, .Some(published_in) => published_in.published_fn_id.is_some(), .None => true))) -> unit)({
+set_published_fn_id :: (fn(ctx : &mut EvalContext, fn_id : &FuncId, ensures(match(&ctx.is_evaluating_function_body_or_async_block, .Some(published_in) => published_in.published_fn_id.is_some(), .None => true))) -> unit)({
   match(
     ctx.is_evaluating_function_body_or_async_block.clone(),
     .Some(fb) => {
       nfb := fb.clone();
-      nfb.published_fn_id = Option(String).Some(fn_id.clone());
+      nfb.published_fn_id = Option(FuncId).Some(fn_id.clone());
       ctx.is_evaluating_function_body_or_async_block = Option(FuncOrAsyncBlockCtx).Some(nfb);
     },
     .None => ()

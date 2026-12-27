@@ -11,6 +11,7 @@
 //! into runtime `assert(...)` / `comptime_assert(...)` calls wrapping the body
 //! (wired from calls/function-type.yo). The runtime assert callee is the
 //! dependency-free `cond(pred => (), true => __yo_panic(msg))` guard — see `_build_assert_call`.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { StringBuilder, eprintln } :: import("std/fmt");
 {
@@ -205,7 +206,7 @@ _evaluate_contract_marker :: (
 /// read by `is_lemma_fn`, which both the evaluator's call rules and the
 /// verifier's walk ask. Declared EARLY: `evaluate_ghost` reads it, and a
 /// runtime global must be bound before the first definition that reaches it.
-(g_lemma_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+(g_lemma_ids : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
 /// The bodies of the `logic` and `lemma` literals being defined right now, by
 /// the body's node id, each with whether it is a lemma. A recursive one calls
 /// itself while its own body is evaluated, before its func_id is registered,
@@ -222,7 +223,7 @@ _evaluate_contract_marker :: (
 /// call looks up before it spells its place.
 (g_clause_call_spots : RefCell(HashSet(u64))) = RefCell(HashSet(u64)).new(HashSet(u64).new());
 /// The contract (`contract_place`) of each contracted function, by func_id.
-(g_contract_of_fn : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_contract_of_fn : RefCell(HashMap(FuncId, String))) = RefCell(HashMap(FuncId, String)).new(HashMap(FuncId, String).new());
 /// Which contracts' functions the clauses of a contract call.
 (g_contract_calls : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
 /// The places of the calls, in a clause that may run, of a function that has a
@@ -234,7 +235,7 @@ _evaluate_contract_marker :: (
 (g_pending_clause_calls : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
 /// `specialized_base_of`'s table (declared here, early: the erased-fn call rules
 /// above its accessors reach it).
-(g_specialized_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_specialized_base : RefCell(HashMap(FuncId, FuncId))) = RefCell(HashMap(FuncId, FuncId)).new(HashMap(FuncId, FuncId).new());
 /// Declared HERE, above `set_verify_target_paths`, which resets it (a runtime
 /// global must be bound before the first definition that reaches it).
 /// 5b container bounds elision
@@ -717,18 +718,18 @@ _evaluate_transparent_unary :: (
 /// The erased-function registry: `logic(...)` and `lemma(...)` register the
 /// wrapped function's func_id here, and the call rules (`check_spec_context_call`)
 /// reject a call to one from executable code: neither ever runs.
-(g_erased_fn_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-register_erased_fn :: (fn(func_id : &String) -> unit)({
+(g_erased_fn_ids : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+register_erased_fn :: (fn(func_id : &FuncId) -> unit)({
   func_id_owned := func_id.clone();
   g_erased_fn_ids.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
   ()
 });
 /// Whether `func_id` is a `logic` function or a `lemma`.
-is_erased_fn :: (fn(func_id : &String) -> bool)(
+is_erased_fn :: (fn(func_id : &FuncId) -> bool)(
   g_erased_fn_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
 /// Whether `func_id` (or the generic it specializes) is a `lemma`.
-is_lemma_fn :: (fn(func_id : &String) -> bool)(
+is_lemma_fn :: (fn(func_id : &FuncId) -> bool)(
   cond(
     _is_lemma_id(func_id) => true,
     true => match(
@@ -738,12 +739,12 @@ is_lemma_fn :: (fn(func_id : &String) -> bool)(
     )
   )
 );
-_is_lemma_id :: (fn(func_id : &String) -> bool)(
+_is_lemma_id :: (fn(func_id : &FuncId) -> bool)(
   g_lemma_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
 /// Whether `func_id` (or the generic it specializes) is a `logic` function or
 /// a `lemma`.
-_is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
+_is_erased_fn_or_base :: (fn(func_id : &FuncId) -> bool)(
   cond(
     is_erased_fn(func_id) => true,
     true => match(
@@ -758,7 +759,7 @@ _is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
 /// other body runs. A specialization made on the way through a specification
 /// evaluates its callee's body under this, not under the call's context
 /// (issues/fixed/2026-12-14-a-generic-callee-first-specialized-inside-an-assert-is-checked-as-a-specification.md).
-own_spec_context_of :: (fn(func_id : &String) -> SpecContext)(
+own_spec_context_of :: (fn(func_id : &FuncId) -> SpecContext)(
   cond(
     is_lemma_fn(func_id) => SpecContext.Proof,
     _is_erased_fn_or_base(func_id) => SpecContext.Spec,
@@ -1075,7 +1076,7 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool) -> Result(unit
   .Ok(())
 });
 /// Whether `func_id` carries a contract: a `requires` or an `ensures`.
-_has_contract :: (fn(func_id : &String) -> bool)({
+_has_contract :: (fn(func_id : &FuncId) -> bool)({
   own := ((hook_func_requires(func_id.clone()).len() > usize(0)) || (hook_func_ensures(func_id.clone()).len() > usize(0)));
   cond(
     own => true,
@@ -1119,7 +1120,7 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String) -> Result(uni
 /// issues/fixed/2026-11-27-an-ensures-clause-calls-a-diverging-function.md).
 /// The argument of a `ghost(...)` statement is a proof step: its callee must
 /// be a lemma.
-check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+check_spec_context_call :: (fn(func_id : &FuncId, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   is_statement := match(ctx.ghost_statement_call, .Some(sid) => (sid == ast_expr_id(call)), .None => false);
   in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body).copied());
   is_ghost := (_is_erased_fn_or_base(func_id) || in_definition.is_some());
@@ -1268,7 +1269,7 @@ _clause_call_owners :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || (r.len(
   match(g_clause_call_owners.with({ key }(m) => m.get(&key).cloned()), .Some(xs) => xs, .None => ArrayList(String).new())
 });
 /// Record that function `func_id` has the contract `place`.
-register_contract_of_fn :: (fn(func_id : &String, place : &String) -> unit)({
+register_contract_of_fn :: (fn(func_id : &FuncId, place : &String) -> unit)({
   id_owned := func_id.clone();
   place_owned := place.clone();
   g_contract_of_fn.with_mut({ id_owned, place_owned }(m) => {
@@ -1276,7 +1277,7 @@ register_contract_of_fn :: (fn(func_id : &String, place : &String) -> unit)({
   });
 });
 /// The contract of `func_id`, or of the generic function it specializes.
-_contract_of_fn :: (fn(func_id : &String, ensures(match(&r, .Some(p) => !p.is_empty(), .None => true))) -> (r : Option(String)))({
+_contract_of_fn :: (fn(func_id : &FuncId, ensures(match(&r, .Some(p) => !p.is_empty(), .None => true))) -> (r : Option(String)))({
   own := g_contract_of_fn.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned());
   match(
     own,
@@ -1313,7 +1314,7 @@ _contract_reaches :: (fn(from : &String, to : &String, ensures(r || (from.* != t
 /// (VERDICTS-129 item 5). `pending`: the clause is being evaluated on its own,
 /// before it is known to run.
 _judge_contracted_clause_call :: (
-  fn(call : &AstExpr, name : &String, func_id : &String, pending : bool) -> Result(unit, AnyError)
+  fn(call : &AstExpr, name : &String, func_id : &FuncId, pending : bool) -> Result(unit, AnyError)
 )({
   key := _call_place(call);
   g_contracted_clause_calls.with_mut({ key }(s) => {
@@ -1413,8 +1414,8 @@ ErasedFnDef :: struct(
   body : AstExpr
 );
 derive(ErasedFnDef, Clone);
-(g_erased_fn_defs : RefCell(HashMap(String, ErasedFnDef))) = RefCell(HashMap(String, ErasedFnDef)).new(HashMap(String, ErasedFnDef).new());
-register_erased_fn_def :: (fn(func_id : &String, params : &ArrayList(String), body : &AstExpr) -> unit)({
+(g_erased_fn_defs : RefCell(HashMap(FuncId, ErasedFnDef))) = RefCell(HashMap(FuncId, ErasedFnDef)).new(HashMap(FuncId, ErasedFnDef).new());
+register_erased_fn_def :: (fn(func_id : &FuncId, params : &ArrayList(String), body : &AstExpr) -> unit)({
   func_id_owned := func_id.clone();
   params_owned := params.clone();
   // Owned capture (`with_mut`'s callback is a by-value parameter).
@@ -1422,7 +1423,7 @@ register_erased_fn_def :: (fn(func_id : &String, params : &ArrayList(String), bo
   g_erased_fn_defs.with_mut({ func_id_owned, params_owned, gfd_body }(m) => m.insert(func_id_owned.clone(), ErasedFnDef(params : params_owned, body : gfd_body)));
   ()
 });
-erased_fn_def_of :: (fn(func_id : &String) -> Option(ErasedFnDef))(
+erased_fn_def_of :: (fn(func_id : &FuncId) -> Option(ErasedFnDef))(
   g_erased_fn_defs.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// The refinement CHAIN registry: an outer predicate's func_id → the
@@ -1536,8 +1537,8 @@ ${ast_expr_to_string(expr)}`
           match(
             info.value(),
             .Some(Rc(.FuncVal(fvd, _))) => {
-              pred_fid = fvd.*.func_id.clone();
-              if(!is_erased_fn(pred_fid.clone()) || is_lemma_fn(pred_fid.clone()), {
+              pred_fid = fvd.*.func_id.text().clone();
+              if(!is_erased_fn(&fvd.*.func_id) || is_lemma_fn(&fvd.*.func_id), {
                 return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), _REFINE_PREDICATE_FORM.to_string())))));
               });
             },
@@ -2534,7 +2535,7 @@ VerifyTask :: struct(
   fn_id : String,
   /// The FuncVal's `func_id` — the re-keyed contract side tables are
   /// readable under it, and self-recursion detection compares it.
-  func_id : String,
+  func_id : FuncId,
   module_path : String,
   /// The UNWRAPPED body (pre-splice): the verifier walks the real body,
   /// never the assert-spliced one.
@@ -2857,12 +2858,12 @@ take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
 /// D11a (§2.4 item 2): the FuncVal ids of the `impl` members that implement
 /// an observer (LEXICAL_HANDLERS §7.4). Each is specified by its definition,
 /// which E0637 checks, and the verify summary counts it as its own class.
-(g_observer_impl_fns : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-record_observer_impl_fn :: (fn(func_id : &String) -> unit)({
+(g_observer_impl_fns : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+record_observer_impl_fn :: (fn(func_id : &FuncId) -> unit)({
   id_owned := func_id.clone();
   _ := g_observer_impl_fns.with_mut({ id_owned }(s) => s.insert(id_owned.clone()));
 });
-is_observer_impl_fn :: (fn(func_id : &String) -> bool)(
+is_observer_impl_fn :: (fn(func_id : &FuncId) -> bool)(
   g_observer_impl_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
 /// D11a (§2.4 of plans/backlog/DEFAULT_ON_VERIFICATION.md): a function of a
@@ -2872,7 +2873,7 @@ is_observer_impl_fn :: (fn(func_id : &String) -> bool)(
 /// its bounds (VERDICTS-104), so its report says whether it is specified.
 SpecOnlyFn :: struct(
   fn_id : String,
-  func_id : String,
+  func_id : FuncId,
   module_path : String,
   /// `"verify+"`, as `VerifyTask.mode`.
   mode : String,
@@ -2978,7 +2979,7 @@ InheritedClauses :: struct(
   decreases : Option(AstExpr),
   return_label : Option(String),
   /// `InheritedContract.scope_id`.
-  scope_id : String
+  scope_id : FuncId
 );
 /// `ic`'s clauses as the literal spells them: fresh nodes, each trait
 /// parameter name renamed to the literal's parameter at the same position
@@ -3045,7 +3046,7 @@ inherited_contract_clauses :: (
 /// `ensures_spliced` is the list the literal's contract wrapper spliced by
 /// (`ensures_spliced_flags`), carried into the task rather than recomputed.
 register_inherited_literal_verify_task :: (
-  fn(func_id : &String, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, ensures_spliced : &ArrayList(bool), func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
+  fn(func_id : &FuncId, tok : &Token, body : &AstExpr, param_labels : &ArrayList(String), fn_ty : &TypeValue, inh : &InheritedClauses, ensures_spliced : &ArrayList(bool), func_val : &EvalValue, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   if(!_is_verify_target(&tok.*.*.module_path.*) || !verify_proves_bodies_in(&tok.*.*.module_path.*), {
     return(.Ok(()));
@@ -3359,10 +3360,10 @@ _ObserverViolation :: struct(
   // The function whose own verdict the call at `at` failed on (its memo
   // continues the reason, `_observer_why_text`); empty when `why` is all of
   // it.
-  next : String
+  next : FuncId
 );
 _observer_violation :: (fn(at : &AstExpr, why : String) -> Option(_ObserverViolation))(
-  Option(_ObserverViolation).Some(_ObserverViolation(at : Rc.clone(at.*), why : why, next : String.new()))
+  Option(_ObserverViolation).Some(_ObserverViolation(at : Rc.clone(at.*), why : why, next : FuncId.empty()))
 );
 _obs_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   match(
@@ -3420,7 +3421,7 @@ derive(_ObsFn, Clone);
 /// a function of a module whose table `check` dropped), the environment its
 /// names resolve in and what it knows of its own function (`_ObsFn`).
 _ObsWalk :: struct(
-  in_progress : HashSet(String),
+  in_progress : HashSet(FuncId),
   cycle_hits : usize,
   env : Option(Environment),
   // `_spec_forbidden_calls()` and `unsafe`, built once per walk.
@@ -3431,12 +3432,12 @@ _ObsWalk :: struct(
 _obs_walk_new :: (fn() -> _ObsWalk)({
   forbidden := _spec_forbidden_calls();
   forbidden.push(String.from(BF_UNSAFE));
-  _ObsWalk(in_progress : HashSet(String).new(), cycle_hits : usize(0), env : Option(Environment).None, forbidden : forbidden, by_name : Option(_ObsFn).None)
+  _ObsWalk(in_progress : HashSet(FuncId).new(), cycle_hits : usize(0), env : Option(Environment).None, forbidden : forbidden, by_name : Option(_ObsFn).None)
 });
 /// What a walk by name knows of the function `fid`. A list of labels that
 /// does not correspond to its slots is left out: the walk then resolves the
 /// names of that list in the environment.
-_observer_fn_of :: (fn(fid : &String) -> _ObsFn)({
+_observer_fn_of :: (fn(fid : &FuncId) -> _ObsFn)({
   params := ArrayList(_ObsParam).new();
   enums := ArrayList(TypeValue).new();
   match(
@@ -3610,7 +3611,7 @@ _observer_is_list_read_by_type :: (fn(table : &ExprInfoTable, st : &_ObsWalk, ca
 /// Whether the first parameter of the function `fid` is a borrow of an
 /// `ArrayList`: then `fid` is one of the list model's members, whoever it is
 /// called on.
-_observer_self_is_array_list :: (fn(fid : &String) -> bool)(
+_observer_self_is_array_list :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ param_types : pts, meta : _ })) => match(
@@ -3639,14 +3640,14 @@ _ObsVerdict :: struct(
   body : ExprId,
   ok : bool,
   step : String,
-  next : String
+  next : FuncId
 );
 derive(_ObsVerdict, Clone);
-(g_observer_verdicts : RefCell(HashMap(String, _ObsVerdict))) = RefCell(HashMap(String, _ObsVerdict)).new(HashMap(String, _ObsVerdict).new());
-_observer_verdict_get :: (fn(fid : &String) -> Option(_ObsVerdict))(
+(g_observer_verdicts : RefCell(HashMap(FuncId, _ObsVerdict))) = RefCell(HashMap(FuncId, _ObsVerdict)).new(HashMap(FuncId, _ObsVerdict).new());
+_observer_verdict_get :: (fn(fid : &FuncId) -> Option(_ObsVerdict))(
   g_observer_verdicts.with({ fid : &fid.* }(m) => m.get(fid).cloned())
 );
-_observer_verdict_note :: (fn(fid : &String, verdict : _ObsVerdict) -> unit)({
+_observer_verdict_note :: (fn(fid : &FuncId, verdict : _ObsVerdict) -> unit)({
   fid_owned := fid.clone();
   g_observer_verdicts.with_mut({ fid_owned, verdict }(m) => m.insert(fid_owned.clone(), verdict.clone()));
   ()
@@ -3655,15 +3656,15 @@ _observer_verdict_note :: (fn(fid : &String, verdict : _ObsVerdict) -> unit)({
 /// it failed through.
 _observer_why_text :: (fn(v : &_ObserverViolation) -> String)({
   out := v.why.clone();
-  (cur : String) = v.next.clone();
-  seen := HashSet(String).new();
-  while((cur.len() > usize(0)) && !seen.contains(&cur), {
+  (cur : FuncId) = v.next.clone();
+  seen := HashSet(FuncId).new();
+  while(!cur.is_empty() && !seen.contains(&cur), {
     seen.insert(cur.clone());
     match(
       _observer_verdict_get(&cur),
       .Some(cv) => cond(
         cv.ok => {
-          cur = String.new();
+          cur = FuncId.empty();
         },
         true => {
           out = `${out}, which ${cv.step}`;
@@ -3671,7 +3672,7 @@ _observer_why_text :: (fn(v : &_ObserverViolation) -> String)({
         }
       ),
       .None => {
-        cur = String.new();
+        cur = FuncId.empty();
       }
     );
   });
@@ -3689,7 +3690,7 @@ _observer_why_text :: (fn(v : &_ObserverViolation) -> String)({
 /// (`finished_walk_for`), as a generic `impl`'s member resolves in the
 /// `impl`'s. What only an evaluation can tell (the type of a `:=` local, of
 /// a field read) is not known to such a walk.
-_observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : &AstExpr, st : &mut _ObsWalk) -> Option(bool))({
+_observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &FuncId, body : &AstExpr, st : &mut _ObsWalk) -> Option(bool))({
   body_id := ast_expr_id(body);
   match(
     _observer_verdict_get(fid),
@@ -3727,7 +3728,7 @@ _observer_function_verdict :: (fn(table : &ExprInfoTable, fid : &String, body : 
   verdict := match(
     _observer_body_violation(table, body, st),
     .Some(v) => _ObsVerdict(body : body_id, ok : false, step : v.why.clone(), next : v.next.clone()),
-    .None => _ObsVerdict(body : body_id, ok : true, step : String.new(), next : String.new())
+    .None => _ObsVerdict(body : body_id, ok : true, step : String.new(), next : FuncId.empty())
   );
   st.in_progress.remove(fid);
   st.env = outer_env;
@@ -3965,7 +3966,7 @@ _observer_receiver_is_a_variant_path :: (fn(st : &_ObsWalk, receiver : &Option(A
           found = true;
         }),
         .Some(Rc(.FuncVal(nfvd, _))) => if(_observer_is_type_former(&nfvd.*.func_id), {
-          ctor = nfvd.*.func_id.clone();
+          ctor = nfvd.*.func_id.text().clone();
         }),
         _ => ()
       ),
@@ -3993,7 +3994,7 @@ _observer_receiver_is_a_variant_path :: (fn(st : &_ObsWalk, receiver : &Option(A
 /// a type (`Name :: (fn(comptime(T) : Type) -> comptime(Type))(..)`), so a
 /// call of it is a type (`Option(i64)`), which runs at compile time and
 /// builds nothing a specification reads.
-_observer_is_type_former :: (fn(fid : &String) -> bool)(
+_observer_is_type_former :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ result : r })) => cond(
@@ -4387,29 +4388,29 @@ call_default_arg :: (fn(call_id : ExprId, param_index : usize) -> Option(AstExpr
 /// lowered to YIR before then. An id spells the types of its instance, 5 KB on
 /// average in `yo check src/main.yo`, so a finished instance has no second
 /// entry here: 20,000 of them were 107 MB.
-(g_open_instance_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+(g_open_instance_base : RefCell(HashMap(FuncId, FuncId))) = RefCell(HashMap(FuncId, FuncId)).new(HashMap(FuncId, FuncId).new());
 /// V6 task 4: specialized FuncVal id → the base (unspecialized) id it
 /// was minted from. Written at the specialization mint (calls/helper.yo)
 /// so the verifier's mutual-recursion cliques can be spelled in BASE fids
 /// while the walk sees SPECIALIZED callee ids (`..._ret_N`). The instance's
 /// body is done, so its entry among the open ones goes.
-register_specialized_base :: (fn(spec_id : &String, base_id : &String) -> unit)({
+register_specialized_base :: (fn(spec_id : &FuncId, base_id : &FuncId) -> unit)({
   spec_id_owned := spec_id.clone();
   base_id_owned := base_id.clone();
   _ := g_specialized_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
   _open := g_open_instance_base.with_mut({ spec_id : &spec_id.* }(m) => m.remove(spec_id));
 });
-specialized_base_of :: (fn(id : &String) -> Option(String))(
+specialized_base_of :: (fn(id : &FuncId) -> Option(FuncId))(
   g_specialized_base.with({ id : &id.* }(m) => m.get(id).cloned())
 );
-note_open_instance :: (fn(spec_id : &String, base_id : &String, ensures(open_instance_base_of(spec_id).is_some())) -> unit)({
+note_open_instance :: (fn(spec_id : &FuncId, base_id : &FuncId, ensures(open_instance_base_of(spec_id).is_some())) -> unit)({
   spec_id_owned := spec_id.clone();
   base_id_owned := base_id.clone();
   _ := g_open_instance_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
 });
 /// The id that the specialization `id` is minted from, whether its body is
 /// done or not.
-open_instance_base_of :: (fn(id : &String, ensures(found.is_some() || specialized_base_of(id).is_none())) -> (found : Option(String)))(
+open_instance_base_of :: (fn(id : &FuncId, ensures(found.is_some() || specialized_base_of(id).is_none())) -> (found : Option(FuncId)))(
   match(g_open_instance_base.with({ id : &id.* }(m) => m.get(id).cloned()), .Some(base) => .Some(base), .None => specialized_base_of(id))
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an `assumed()` FuncVal id
@@ -4418,13 +4419,13 @@ open_instance_base_of :: (fn(id : &String, ensures(found.is_some() || specialize
 /// report can name the assumed contracts its proofs rest on even when the
 /// callee's module is not a verification target (std's, when a user file is
 /// verified).
-(g_assumed_fn_sites : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-record_assumed_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
+(g_assumed_fn_sites : RefCell(HashMap(FuncId, String))) = RefCell(HashMap(FuncId, String)).new(HashMap(FuncId, String).new());
+record_assumed_fn_site :: (fn(func_id : &FuncId, site : &String) -> unit)({
   func_id_owned := func_id.clone();
   site_owned := site.clone();
   _ := g_assumed_fn_sites.with_mut({ func_id_owned, site_owned }(m) => m.insert(func_id_owned.clone(), site_owned));
 });
-assumed_fn_site :: (fn(func_id : &String) -> Option(String))(
+assumed_fn_site :: (fn(func_id : &FuncId) -> Option(String))(
   g_assumed_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// WY3 (D11a's `runtime-checked` callees): a contracted FuncVal id → its
@@ -4432,13 +4433,13 @@ assumed_fn_site :: (fn(func_id : &String) -> Option(String))(
 /// caller's report can name a contract its proofs rest on that the run did not
 /// prove, a dependency's included (D10: its contracts are the consumer's
 /// assumptions).
-(g_contracted_fn_sites : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-record_contracted_fn_site :: (fn(func_id : &String, site : &String) -> unit)({
+(g_contracted_fn_sites : RefCell(HashMap(FuncId, String))) = RefCell(HashMap(FuncId, String)).new(HashMap(FuncId, String).new());
+record_contracted_fn_site :: (fn(func_id : &FuncId, site : &String) -> unit)({
   func_id_owned := func_id.clone();
   site_owned := site.clone();
   _ := g_contracted_fn_sites.with_mut({ func_id_owned, site_owned }(m) => m.insert(func_id_owned.clone(), site_owned));
 });
-contracted_fn_site :: (fn(func_id : &String) -> Option(String))(
+contracted_fn_site :: (fn(func_id : &FuncId) -> Option(String))(
   g_contracted_fn_sites.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned())
 );
 /// Task-registration hook: stash contract instances for every contracted
@@ -4769,7 +4770,7 @@ _stash_bound_member_contracts :: (
 /// else the function's own definition scope, its captures, which hold a
 /// specialization's type bindings too. The clause's module is the
 /// environment's, whatever module calls it.
-_callee_clause_env :: (fn(fid : &String, callee : &EvalValue, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ensures(r.frames_len() > usize(0))) -> (r : Environment))({
+_callee_clause_env :: (fn(fid : &FuncId, callee : &EvalValue, reqs : &ArrayList(AstExpr), enss : &ArrayList(AstExpr), ensures(r.frames_len() > usize(0))) -> (r : Environment))({
   match(clause_scope_of(fid), .Some(cs) => return(Rc.clone(cs.env)), .None => ());
   first := if(reqs.len() > usize(0), Rc.clone(reqs(usize(0))), Rc.clone(enss(usize(0))));
   module_path := Rc.clone(ast_expr_token(&first).*.module_path);
@@ -4924,7 +4925,7 @@ _push_clause_key_type :: (fn(key : &mut String, t : &TypeValue, ensures(key.len(
 /// function's own clauses is its captures', named by `env_key`
 /// (`_callee_clause_env`); the rest is `site`. A function whose captures have
 /// no such name has no key, and its instances are not shared.
-_clause_instance_key :: (fn(fid : &String, callee : &EvalValue, site : &ClauseSite, ensures(match(&r, .Some(k) => (k.len() > fid.len()), .None => true))) -> (r : Option(String)))({
+_clause_instance_key :: (fn(fid : &FuncId, callee : &EvalValue, site : &ClauseSite, ensures(match(&r, .Some(k) => (k.len() > fid.text().len()), .None => true))) -> (r : Option(String)))({
   env_key := match(callee, Rc(.FuncVal(data, _)) => data.*.*.env_key, _ => usize(0));
   if(env_key == usize(0), {
     return(Option(String).None);
@@ -5093,7 +5094,7 @@ _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
 /// Fresh-id copies of `clauses`, evaluated in `env`, each in the clause scope
 /// `scope` (`in_clause_scope`).
 _evaluated_clauses :: (
-  fn(clauses : &ArrayList(AstExpr), scope : &Option(String), env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (out.len() == clauses.len()), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError))
+  fn(clauses : &ArrayList(AstExpr), scope : &Option(FuncId), env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(out) => (out.len() == clauses.len()), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError))
 )({
   out := ArrayList(AstExpr).new();
   (i : usize) = usize(0);
@@ -5104,7 +5105,7 @@ _evaluated_clauses :: (
 });
 /// The `clause_scope_of` key of the trait's clauses in the variance task of
 /// the impl member `func_id`, whose parameters and label they read.
-_variance_scope_id :: (fn(func_id : &String, ensures(r.len() == (func_id.len() + usize(10)))) -> (r : String))(`${func_id.*}::variance`);
+_variance_scope_id :: (fn(func_id : &FuncId, ensures(r.text().len() == (func_id.text().len() + usize(10)))) -> (r : FuncId))(FuncId.new(`${func_id.*}::variance`));
 /// V6 task 1: the trait-contract VARIANCE obligations. An impl method
 /// carrying contracts against a trait method that also carries them must
 /// prove
@@ -5130,7 +5131,7 @@ register_impl_variance_task :: (
   fn(
     trait_id : &String,
     label : &String,
-    func_id : &String,
+    func_id : &FuncId,
     name_tok : &Token,
     fn_ty : &TypeValue,
     env : &Environment,
@@ -5274,8 +5275,8 @@ register_impl_variance_task :: (
   // Evaluate every predicate once with the params + label bound as unknowns
   // in the scoped frame above; the names must match the impl's.
   bind_clause_names(&pred_env, &p_names, &p_slots, name_tok);
-  t_scope := Option(String).Some(_variance_scope_id(func_id));
-  own_scope := Option(String).None;
+  t_scope := Option(FuncId).Some(_variance_scope_id(func_id));
+  own_scope := Option(FuncId).None;
   ev_t_reqs := try(_evaluated_clauses(&__t_reqs, &t_scope, &pred_env, ctx));
   ev_t_enss := try(_evaluated_clauses(&__t_enss, &t_scope, &pred_env, ctx));
   ev_i_reqs := try(_evaluated_clauses(&__i_reqs, &own_scope, &pred_env, ctx));
@@ -5874,13 +5875,13 @@ ensures_spliced_flags :: (fn(enss : &ArrayList(AstExpr), in_erased_fn : bool, ta
 /// `e`, a part of a contract clause spliced into a body, evaluated there in the
 /// scope the clause was declared in: `__yo_clause_scope("<id>", e)`
 /// (`evaluate_clause_scope`). `e` itself when `scope` is `.None`.
-in_clause_scope :: (fn(e : &AstExpr, scope : &Option(String), ensures(scope.is_some() || (ast_expr_id(&r) == ast_expr_id(e)))) -> (r : AstExpr))(
+in_clause_scope :: (fn(e : &AstExpr, scope : &Option(FuncId), ensures(scope.is_some() || (ast_expr_id(&r) == ast_expr_id(e)))) -> (r : AstExpr))(
   match(
     scope,
     .None => Rc.clone(e.*),
     .Some(id) => {
       tok := ast_expr_token(e);
-      key := _synth_atom(_synth_string_token_value(id), TokenKind.StringLit, tok.clone());
+      key := _synth_atom(_synth_string_token_value(id.text()), TokenKind.StringLit, tok.clone());
       Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BF_YO_CLAUSE_SCOPE), TokenKind.Identifier, tok.clone()), Rc.new(single2(&key, e)), false, tok.clone()))
     }
   )
@@ -5916,7 +5917,7 @@ signature_part :: (fn(e : &AstExpr, ensures(ast_expr_id(&r) == ast_expr_id(e))) 
 );
 /// The entry snapshots `name := e` of a clause's `old(e)` reads, each `e` in
 /// the clause's scope.
-snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(String), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
+snapshots_in_clause_scope :: (fn(snapshots : &ArrayList(AstExpr), scope : &Option(FuncId), ensures(r.len() == snapshots.len())) -> (r : ArrayList(AstExpr)))({
   out := ArrayList(AstExpr).new();
   for(&snapshots, sn => {
     out.push(
@@ -5985,7 +5986,7 @@ evaluate_clause_scope :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut Eva
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   tok := ast_expr_token(expr);
   quoted := ast_expr_text(&args(usize(0))).*.clone();
-  id := quoted.substring(usize(1), quoted.len() - usize(1));
+  id := FuncId.new(quoted.substring(usize(1), quoted.len() - usize(1)));
   scope := match(
     clause_scope_of(&id),
     .Some(s) => s,
@@ -6026,7 +6027,7 @@ _ReturnEnsures :: struct(
   returns_unit : bool,
   bind_op : String,
   /// `wrap_function_body_with_contracts`'s `clause_scope`.
-  clause_scope : Option(String)
+  clause_scope : Option(FuncId)
 );
 derive(_ReturnEnsures, Clone);
 /// A call in the body of a function with an `ensures`, recorded so that an
@@ -6374,7 +6375,7 @@ wrap_function_body_with_contracts :: (
     /// literal): the key of the scope their free names are read in
     /// (`clause_scope_of`). `.None` for the function's own clauses, which are
     /// written in the scope the body is evaluated in.
-    clause_scope : &Option(String),
+    clause_scope : &Option(FuncId),
     /// The parameter defaulted to `caller_location()`, if the function has
     /// one: a failed `requires` panics at the call's site
     /// (`_build_assert_call`).
@@ -6762,7 +6763,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   (p_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   (p_slots : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
   (ret_is_unit : bool) = false;
-  (key : String) = ast_expr_id(&evaluated).to_string();
+  (key : FuncId) = FuncId.new(ast_expr_id(&evaluated).to_string());
   (is_func : bool) = false;
   match(
     ft,
@@ -6788,7 +6789,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
       match(
         &__lm.*.origin_id,
         .Some(oid) => {
-          key = oid.clone();
+          key = FuncId.new(oid.clone());
         },
         .None => ()
       );

@@ -1,4 +1,5 @@
 //! Call/method/trait-dispatch emitter.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
@@ -420,7 +421,7 @@ _inline_alias_call_code :: (
 });
 /// The C function name registered for a func id, if any, for a call to it
 /// (noted for a generator's step: `note_step_call`).
-_c_func_name :: (fn(func_id : &String, context : &FunctionGenerationContext) -> Option(String))({
+_c_func_name :: (fn(func_id : &FuncId, context : &FunctionGenerationContext) -> Option(String))({
   note_step_call(func_id);
   match(context.base.get_function_entry(func_id), .Some(e) => Option(String).Some(e.c_name.clone()), .None => Option(String).None)
 });
@@ -2505,7 +2506,7 @@ _generate_runtime_enum_construct :: (
   )
 });
 /// FuncVal func_id, or empty if not a FuncVal.
-_func_val_id :: (fn(v : &EvalValue) -> String)(match(v, Rc(.FuncVal(__fvd2, _)) => __fvd2.*.*.func_id.clone(), _ => String.new()));
+_func_val_id :: (fn(v : &EvalValue) -> FuncId)(match(v, Rc(.FuncVal(__fvd2, _)) => __fvd2.*.*.func_id.clone(), _ => FuncId.empty()));
 /// The C of the call `call` whose result, typed `ty`, initializes a place of
 /// C type `decl`. A future typed by its erased interface (the declared
 /// result of a trait method, read in a trait's default body) is a cell
@@ -2516,7 +2517,7 @@ _func_val_id :: (fn(v : &EvalValue) -> String)(match(v, Rc(.FuncVal(__fvd2, _)) 
 /// plans/backlog/ALLOCATION_FREE_ASYNC.md) has no cell yet: the value is
 /// started, as at every slot that erases its future. Anything else is
 /// `call`.
-_future_call_result_code :: (fn(ty : &TypeValue, decl : &String, callee_fid : &Option(String), call : String, context : &mut FunctionGenerationContext) -> String)(
+_future_call_result_code :: (fn(ty : &TypeValue, decl : &String, callee_fid : &Option(FuncId), call : String, context : &mut FunctionGenerationContext) -> String)(
   cond(
     !(type_implements_future(ty) && decl.ends_with("*")) => call,
     true => {
@@ -2886,7 +2887,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           mut(dmd) := indent.clone();
           dmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
           dmd.push_str(" = ");
-          dmd.push_str(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).None, dm_call.clone(), context).as_str());
+          dmd.push_str(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(FuncId).None, dm_call.clone(), context).as_str());
           dmd.push_str(";");
           context.base.emitter.emit_string_line(&dmd);
           _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2956,7 +2957,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         match(
           lookup_method_callee_value(ast_expr_id(expr)),
           .Some(mcv) => if(is_func_val(&mcv), {
-            mfid2 := match(Rc.clone(mcv), Rc(.FuncVal(__fvd5, _)) => __fvd5.*.func_id.clone(), _ => String.from(""));
+            mfid2 := match(Rc.clone(mcv), Rc(.FuncVal(__fvd5, _)) => __fvd5.*.func_id.clone(), _ => FuncId.empty());
             mc_name = _c_func_name(&mfid2, context);
             method_fv = Option(EvalValue).Some(mcv);
           }),
@@ -2972,7 +2973,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               .Some(entry) => match(
                 entry.value.clone(),
                 .Some(mv) => if(is_func_val(&mv), {
-                  mfid := match(Rc.clone(mv), Rc(.FuncVal(__fvd4, _)) => __fvd4.*.func_id.clone(), _ => String.from(""));
+                  mfid := match(Rc.clone(mv), Rc(.FuncVal(__fvd4, _)) => __fvd4.*.func_id.clone(), _ => FuncId.empty());
                   mc_name = _c_func_name(&mfid, context);
                   method_fv = Option(EvalValue).Some(Rc.clone(mv));
                 }),
@@ -2995,7 +2996,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             is_function_value_with_only_builtin_yo_inline_function_call(&mfv),
             .Some(op) => {
               // The method's per-param ref flags: they gate the ref-amp below.
-              m_fid_amp := match(mfv, Rc(.FuncVal(__fvd6, _)) => __fvd6.*.func_id.clone(), _ => String.from(""));
+              m_fid_amp := match(mfv, Rc(.FuncVal(__fvd6, _)) => __fvd6.*.func_id.clone(), _ => FuncId.empty());
               ia_ft := get_func_type(&m_fid_amp);
               ia_pir := fn_abi_param_is_ptr(&ia_ft);
               mut(inline_args) := ArrayList(String).new();
@@ -3029,7 +3030,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           .None => ()
         );
         // The callee, for its emitted result (`_future_call_result_code`).
-        cm_fid := match(method_fv.clone(), .Some(Rc(.FuncVal(__fvcm, _))) => Option(String).Some(__fvcm.*.func_id.clone()), _ => Option(String).None);
+        cm_fid := match(method_fv.clone(), .Some(Rc(.FuncVal(__fvcm, _))) => Option(FuncId).Some(__fvcm.*.func_id.clone()), _ => Option(FuncId).None);
         match(
           mc_name,
           .Some(cn) => {
@@ -3043,7 +3044,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             cm_abi_ptr := match(
               method_fv.clone(),
               .Some(mfv3) => {
-                cm_ft := get_func_type(match(mfv3, Rc(.FuncVal(__fvd8, _)) => __fvd8.*.func_id.clone(), _ => String.from("")));
+                cm_ft := get_func_type(match(mfv3, Rc(.FuncVal(__fvd8, _)) => __fvd8.*.func_id.clone(), _ => FuncId.empty()));
                 fn_abi_param_is_ptr(&cm_ft)
               },
               .None => ArrayList(bool).new()
@@ -3724,7 +3725,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     .Some(fv) => if(is_func_val(&fv) && !cc_early_hit, {
       // Inline if the function body is a single builtin operator.
       match(is_function_value_with_only_builtin_yo_inline_function_call(&fv), .Some(op) => return(Option(String).Some(_inline_alias_call_code(&op, &args2, expr, &function_type, context, indent))), .None => ());
-      fid := match(Rc.clone(fv), Rc(.FuncVal(__fvd8, _)) => __fvd8.*.func_id.clone(), _ => String.from(""));
+      fid := match(Rc.clone(fv), Rc(.FuncVal(__fvd8, _)) => __fvd8.*.func_id.clone(), _ => FuncId.empty());
       match(
         _c_func_name(&fid, context),
         .Some(c_func_name) => {
@@ -3843,7 +3844,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 // treats as an ERROR (the windows-arm cross-emit leg). A
                 // callee that returns an `io.async` future's VALUE is started
                 // (`_future_call_result_code`).
-                line.push_str(_future_call_result_code(&result_type, &c_type, &Option(String).Some(fid.clone()), `${c_func_name}(${casted})`, context).as_str());
+                line.push_str(_future_call_result_code(&result_type, &c_type, &Option(FuncId).Some(fid.clone()), `${c_func_name}(${casted})`, context).as_str());
                 line.push_str(";");
                 context.base.emitter.emit_string_line(&line);
                 // The result temp's deferred drop reads its `sm->var_<id>`

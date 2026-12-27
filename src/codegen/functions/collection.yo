@@ -11,6 +11,7 @@
 //! hard-generic checks, resolved-concrete lookups; and the
 //! dispose-methods-from-generic-impls collection.
 //! See issues/retired/codegen-port-type-model-gaps.md.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -196,7 +197,7 @@ collect_record_member_functions :: (fn(mv : &EvalValue, context : &mut CodeGenCo
           field_values.get(i),
           .Some(fv) => cond(
             (is_func_val(&fv) && !is_module_namespace) => {
-              func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => String.from(""));
+              func_id := match(Rc.clone(fv), Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
               if(!context.has_function(func_id.clone()), {
                 context.register_function(func_id.clone(), &fv, function_c_name(&func_id));
                 body := match(fv, Rc(.FuncVal(__fvd2, _)) => Rc.clone(__fvd2.*.body), _ => make_err_expr());
@@ -421,8 +422,8 @@ register_all_ffi_decls :: (fn(context : &mut CodeGenContext, ensures(context.ffi
   });
 });
 /// func_id of a FuncVal EvalValue, or "".
-_func_val_id :: (fn(v : &EvalValue) -> String)(
-  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => String.from(""))
+_func_val_id :: (fn(v : &EvalValue) -> FuncId)(
+  match(v, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.func_id.clone(), _ => FuncId.empty())
 );
 /// body AstExpr of a FuncVal EvalValue, or an error placeholder.
 _func_val_body :: (fn(v : &EvalValue) -> AstExpr)(
@@ -499,7 +500,7 @@ _is_generic_unspecialized_func :: (fn(v : &EvalValue) -> bool)({
 /// without this gate the specialized wrapper body
 /// would be wrongly dropped (undeclared symbol). Concrete-signature functions
 /// are emitted.
-_func_has_some_param :: (fn(fid : &String) -> bool)(
+_func_has_some_param :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid),
     Rc(.Func({ param_types })) => {

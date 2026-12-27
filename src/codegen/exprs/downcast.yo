@@ -18,6 +18,7 @@
 //!   vtable in the program carries its type id, so the is-check can never hold
 //!   and the whole downcast is a constant `.None`
 //!   (`issues/fixed/downcast-to-a-never-dyned-value-type-emits-invalid-c.md`).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_strip_borrow_marker } :: import("../../expr.yo");
@@ -176,7 +177,7 @@ _downcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
     (box_opt : Option(TypeValue)) = Option(TypeValue).None;
     // The payload's `clone`, when the Dyn lists `Clone`: an owning payload
     // is copied out through it (below).
-    (clone_fid : String) = String.new();
+    (clone_fid : FuncId) = FuncId.empty();
     for(&context.base.dyn_impls, (_dk, de) => {
       // The entry's concrete is resolved through the SomeType's resolution before
       // keying — exactly like `generate_dyn_box_types` — so an entry whose
@@ -391,7 +392,7 @@ _upcast_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionG
 /// The function id of the `clone` in a Dyn impl's `Clone` evidence (the
 /// trait value at `Clone`'s position among the Dyn's required traits), or
 /// empty when the Dyn does not list `Clone`.
-dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &ArrayList(EvalValue)) -> String)({
+dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &ArrayList(EvalValue)) -> FuncId)({
   (ti : usize) = usize(0);
   while(ti < req_traits.len(), {
     if(match(req_traits.get(ti).cloned(), .Some(rt) => is_clone_trait_type(&rt), .None => false), {
@@ -404,7 +405,7 @@ dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &Ar
               match(
                 cl_vals.get(fi),
                 .Some(.Some(fv)) => if(is_func_val(&fv), {
-                  return(match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => String.new()));
+                  return(match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => FuncId.empty()));
                 }),
                 _ => ()
               );
@@ -417,11 +418,11 @@ dyn_impl_clone_fid :: (fn(req_traits : &ArrayList(TypeValue), trait_values : &Ar
     });
     ti = (ti + usize(1));
   });
-  String.new()
+  FuncId.empty()
 });
 /// Whether the `clone` with function id `fid` takes its `self : &Self` as a
 /// pointer (`fn_abi_param_is_ptr`) rather than as the value.
-clone_fn_takes_self_by_ptr :: (fn(fid : &String) -> bool)(
+clone_fn_takes_self_by_ptr :: (fn(fid : &FuncId) -> bool)(
   match(
     get_func_type(fid.clone()),
     Rc(.Func({ param_types : cpts })) => match(cpts.get(usize(0)), .Some(p0) => (is_pointer_type(&t_slot_pointee(&p0)) || t_slot_is_mut_ref(&p0)), .None => false),

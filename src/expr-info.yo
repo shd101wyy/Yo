@@ -20,6 +20,7 @@
 //!   stay non-optional. The `new_expr_info(env, ty)` factory initialises all
 //!   optional fields to `.None`.
 //!
+{ FuncId } :: import("./func-id.yo");
 { String } :: import("std/string");
 { Debug } :: import("std/fmt");
 { eprintln } :: import("std/fmt");
@@ -89,7 +90,7 @@ _c_len_16 :: (fn(m : &HashMap(ExprId, String)) -> usize)(m.len());
 _c_len_17 :: (fn(m : &HashMap(ExprId, ArrayList(AstExpr))) -> usize)(m.len());
 /// (seed window) The spec-report call-sum as a named fn (an empty-env
 /// literal at `with`'s generic-`R` slot spills void* under the seed).
-_sum_fid_rtcalls :: (fn(m : &HashMap(String, usize)) -> usize)({
+_sum_fid_rtcalls :: (fn(m : &HashMap(FuncId, usize)) -> usize)({
   (mut(acc) : usize) = usize(0);
   for(&m, (_k, c) => {
     acc = (acc + c.*);
@@ -101,6 +102,7 @@ _sum_fid_rtcalls :: (fn(m : &HashMap(String, usize)) -> usize)({
 /// bounds and the IntoIterator lookup fails on it (see refcell.yo's filler
 /// block for why these exist at all).
 _mm_count_keys :: (fn(m : &HashMap(String, usize)) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
+_fid_count_keys :: (fn(m : &HashMap(FuncId, usize), ensures(ids.len() == m.len())) -> (ids : ArrayList(FuncId)))(m.keys().cloned().collect(ArrayList(FuncId)));
 _node_eval_keys :: (fn(m : &HashMap(usize, usize)) -> ArrayList(usize))(m.keys().cloned().collect(ArrayList(usize)));
 // ---------------------------------------------------------------------------
 // Path and PathCollection
@@ -3172,17 +3174,17 @@ adopt_receiver_struct_instance :: (
 // whose every runtime call produced a spec is SUPERSEDED and skipped by
 // should_skip_function_codegen. A fid with any unspecialized call keeps its
 // emission (status quo).
-(g_fid_rtcalls : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
-(g_fid_specs : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+(g_fid_rtcalls : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
+(g_fid_specs : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
 /// Count a runtime call dispatch for `fid`.
-record_fid_rtcall :: (fn(fid : &String) -> unit)({
+record_fid_rtcall :: (fn(fid : &FuncId) -> unit)({
   n := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   fid_owned := fid.clone();
   g_fid_rtcalls.with_mut({ fid_owned, n : n.clone() }(m) => m.insert(fid_owned.clone(), n + usize(1)));
   ()
 });
 /// Count a successful call-site specialization of `fid`.
-record_fid_spec :: (fn(fid : &String) -> unit)({
+record_fid_spec :: (fn(fid : &FuncId) -> unit)({
   n := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   fid_owned := fid.clone();
   g_fid_specs.with_mut({ fid_owned, n : n.clone() }(m) => m.insert(fid_owned.clone(), n + usize(1)));
@@ -3190,7 +3192,7 @@ record_fid_spec :: (fn(fid : &String) -> unit)({
 });
 /// True when every counted runtime call of `fid` was specialized (and at
 /// least one was) — the original body is dead and must not be emitted.
-fid_fully_specialized :: (fn(fid : &String) -> bool)({
+fid_fully_specialized :: (fn(fid : &FuncId) -> bool)({
   specs := match(g_fid_specs.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   calls := match(g_fid_rtcalls.with({ fid : &fid.* }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
   (specs > usize(0)) && (specs >= calls)
@@ -3205,10 +3207,10 @@ fid_fully_specialized :: (fn(fid : &String) -> bool)({
 // (issues/fixed/2026-12-25-under-check-a-call-of-an-imported-function-keeps-its-impl-result-unresolved.md).
 // The loader keeps the stamp's type here while the table is alive
 // (`summarize_function_bodies`), for the functions that declare such a result.
-(g_function_body_results : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+(g_function_body_results : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
 /// Keep `body_ty` as the type the body of function `fid` evaluated to.
 note_function_body_result :: (
-  fn(fid : &String, body_ty : &TypeValue, ensures(g_function_body_results.with(m => m.len()) >= old(g_function_body_results.with(m => m.len())))) -> unit
+  fn(fid : &FuncId, body_ty : &TypeValue, ensures(g_function_body_results.with(m => m.len()) >= old(g_function_body_results.with(m => m.len())))) -> unit
 )({
   key := fid.clone();
   kept := Rc.clone(body_ty.*);
@@ -3216,13 +3218,13 @@ note_function_body_result :: (
 });
 /// The type the body of function `fid` evaluated to, when its module's
 /// evaluation kept it (`note_function_body_result`).
-function_body_result :: (fn(fid : &String, ensures(r.is_none() || (g_function_body_results.with(m => m.len()) > usize(0)))) -> (r : Option(TypeValue)))(
+function_body_result :: (fn(fid : &FuncId, ensures(r.is_none() || (g_function_body_results.with(m => m.len()) > usize(0)))) -> (r : Option(TypeValue)))(
   g_function_body_results.with({ fid : &fid.* }(m) => m.get(fid).cloned())
 );
 /// Forget the kept body results of `fids` (`mm_invalidate_document`: the
 /// functions of a module that is evaluated afresh).
 purge_function_body_results :: (
-  fn(fids : &ArrayList(String), ensures(g_function_body_results.with(m => m.len()) <= old(g_function_body_results.with(m => m.len())))) -> unit
+  fn(fids : &ArrayList(FuncId), ensures(g_function_body_results.with(m => m.len()) <= old(g_function_body_results.with(m => m.len())))) -> unit
 )({
   (i : usize) = usize(0);
   while(i < fids.len(), i = (i + usize(1)), {
@@ -3306,8 +3308,8 @@ lookup_generic_trial_error :: (fn(site : &String) -> Option(HollowBodyError))(g_
 /// specialization's func id; written once, by the first call that minted it.
 SpecInstantiation :: struct(call_token : Token, description : String);
 derive(SpecInstantiation, Clone);
-(g_spec_instantiations : RefCell(HashMap(String, SpecInstantiation))) = RefCell(HashMap(String, SpecInstantiation)).new(HashMap(String, SpecInstantiation).new());
-record_spec_instantiation :: (fn(spec_fid : &String, call_token : &Token, description : &String) -> unit)({
+(g_spec_instantiations : RefCell(HashMap(FuncId, SpecInstantiation))) = RefCell(HashMap(FuncId, SpecInstantiation)).new(HashMap(FuncId, SpecInstantiation).new());
+record_spec_instantiation :: (fn(spec_fid : &FuncId, call_token : &Token, description : &String) -> unit)({
   if(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid.clone()).cloned()).is_none(), {
     spec_fid_owned := spec_fid.clone();
     description_owned := description.clone();
@@ -3317,7 +3319,7 @@ record_spec_instantiation :: (fn(spec_fid : &String, call_token : &Token, descri
   });
   ()
 });
-lookup_spec_instantiation :: (fn(spec_fid : &String) -> Option(SpecInstantiation))(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid).cloned()));
+lookup_spec_instantiation :: (fn(spec_fid : &FuncId) -> Option(SpecInstantiation))(g_spec_instantiations.with({ spec_fid : &spec_fid.* }(m) => m.get(spec_fid).cloned()));
 (g_lowerings : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
 /// Record the node the call with this expr id was rewritten to.
 record_lowering :: (fn(call_id : ExprId, expanded : &AstExpr) -> unit)({
@@ -3795,7 +3797,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
   (total_calls : usize) = usize(0);
   rows := ArrayList(String).new();
   counts := ArrayList(usize).new();
-  ks := g_fid_specs.with(_mm_count_keys).into_iter();
+  ks := g_fid_specs.with(_fid_count_keys).into_iter();
   (going : bool) = true;
   while(going, {
     match(
@@ -3803,7 +3805,7 @@ print_spec_report_if_requested :: (fn() -> unit)({
       .Some(fid) => {
         n := match(g_fid_specs.with({ &fid }(m) => m.get(fid.clone()).copied()), .Some(v) => v, .None => usize(0));
         total_specs = (total_specs + n);
-        rows.push(fid.clone());
+        rows.push(fid.text().clone());
         counts.push(n);
       },
       .None => {

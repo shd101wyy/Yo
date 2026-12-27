@@ -29,6 +29,7 @@
 //! (`*__yo_res`); and `CoroutineState(Y, T) <C>_resume(<C>* self, R arg)`
 //! answers `.Yielded(item)` or `.Complete(result)`, and traps when the body
 //! has already ended (C10).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -520,7 +521,7 @@ _note_step_callee :: (fn(callee : String) -> unit)(
 /// coroutine whose `resume` it calls when `fid` is a coroutine's
 /// `Coroutine` method (`__yo_coro_resume(self, arg)`); each is always
 /// inlined like the step.
-_gen_next_callee_of :: (fn(fid : &String, context : &FunctionGenerationContext) -> Option(String))({
+_gen_next_callee_of :: (fn(fid : &FuncId, context : &FunctionGenerationContext) -> Option(String))({
   body := match(
     context.base.get_function_entry(fid),
     .Some(e) => match(&e.value, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => return(Option(String).None)),
@@ -542,7 +543,7 @@ _gen_step_edges :: (fn(context : &FunctionGenerationContext) -> HashMap(String, 
   for(&calls, (sid, fids) => {
     for(fids, fid => {
       match(
-        _gen_next_callee_of(fid, context),
+        _gen_next_callee_of(FuncId.new(fid.clone()), context),
         .Some(callee) => {
           if(!edges.contains_key(sid), {
             _none := edges.insert(sid.clone(), HashSet(String).new());

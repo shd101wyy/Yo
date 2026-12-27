@@ -6,6 +6,7 @@
 //!     plain value is E0620 (decision 49 S3b).
 //!   - Concrete `.trait` field access is NOT available; only SomeT, DynT,
 //!     and expected-DynType-from-context are supported.
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -732,11 +733,11 @@ _reject_dyn_borrowing_future_methods :: (
 /// via the get_trait_default fall-through. Returns `fv` unchanged when it is not
 /// a FuncVal or not the default.
 _monomorphize_default_fv :: (
-  fn(fv : &EvalValue, default_fid : &String, value_type : &TypeValue, caller_env : &Environment, ctx : &mut EvalContext) -> Result(EvalValue, AnyError)
+  fn(fv : &EvalValue, default_fid : &FuncId, value_type : &TypeValue, caller_env : &Environment, ctx : &mut EvalContext) -> Result(EvalValue, AnyError)
 )(
   cond(
     !is_func_val(fv) => .Ok(Rc.clone(fv.*)),
-    (default_fid.* == String.new()) => .Ok(Rc.clone(fv.*)),
+    default_fid.is_empty() => .Ok(Rc.clone(fv.*)),
     match(fv, Rc(.FuncVal(__mfv, _)) => (__mfv.*.*.func_id == default_fid.*), _ => false) => {
       default_ft := get_func_type(default_fid.clone());
       // Every parameter is a runtime argument of its declared type, `Self`
@@ -975,7 +976,7 @@ _synthesize_dyn_clone_fn :: (fn(payload_in : &TypeValue, dyn_type : &TypeValue, 
   match(
     generic_fv,
     .Some(fv) => {
-      fid := match(Rc.clone(fv), Rc(.FuncVal(sfd, _)) => sfd.*.func_id.clone(), _ => String.new());
+      fid := match(Rc.clone(fv), Rc(.FuncVal(sfd, _)) => sfd.*.func_id.clone(), _ => FuncId.empty());
       fn_ty := get_func_type(&fid);
       recv_name := String.from("__yo_dyn_clone_source");
       caller_env.push_frame(false);
@@ -1139,8 +1140,8 @@ _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue,
                 // there) or via the get_trait_default fall-through.
                 default_fid_for_field := match(
                   get_trait_default(trait_id.clone(), fname.clone()),
-                  .Some(dfv) => if(is_func_val(&dfv), match(dfv, Rc(.FuncVal(__dfvd, _)) => __dfvd.*.func_id.clone(), _ => String.new()), String.new()),
-                  .None => String.new()
+                  .Some(dfv) => if(is_func_val(&dfv), match(dfv, Rc(.FuncVal(__dfvd, _)) => __dfvd.*.func_id.clone(), _ => FuncId.empty()), FuncId.empty()),
+                  .None => FuncId.empty()
                 );
                 resolved_field := match(
                   exact,

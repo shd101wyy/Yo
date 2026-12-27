@@ -1,4 +1,5 @@
 //! Closure construction + capture emission.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
@@ -293,8 +294,8 @@ generate_closure_construction :: (fn(expr : &AstExpr, entry_codes : &ArrayList(S
   // as a bare Func/FnTraitT, so the FnTrait may be absent; fall back to the
   // recorded type itself. Only the evidence path needs the precise call type.
   call_type_opt := extract_fn_trait_from_type(&ei.ty());
-  fid := match(closure_fv, .Some(Rc(.FuncVal(__fvd1, _))) => __fvd1.*.func_id.clone(), _ => String.from(""));
-  function_c_name := match(context.base.functions.get(&fid).cloned(), .Some(fe) => fe.c_name.clone(), .None => if(is_rebuild, String.new(), return(codegen_fatal_expr(String.from("Closure implementation function not found in context")))));
+  fid := match(closure_fv, .Some(Rc(.FuncVal(__fvd1, _))) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
+  function_c_name := match(context.base.functions.get(fid.text()).cloned(), .Some(fe) => fe.c_name.clone(), .None => if(is_rebuild, String.new(), return(codegen_fatal_expr(String.from("Closure implementation function not found in context")))));
   if(is_dyn_type(&ei.ty()), {
     return(codegen_fatal_expr(String.from("Dyn(Fn(...)) closure construction not yet ported")));
   });
@@ -416,7 +417,7 @@ generate_closure_construction :: (fn(expr : &AstExpr, entry_codes : &ArrayList(S
       .Some(cvn) => get_variable_name_for_codegen_at(ast_expr_id(expr), &cvn.*, Option(Environment).Some(ei.env())),
       .None => {
         t := String.from("__capture_");
-        t.push_str(fid.as_str());
+        t.push_str(fid.text().as_str());
         t.push_str("_");
         n := g_closure_capture_counter;
         g_closure_capture_counter = (n + usize(1));
@@ -540,7 +541,8 @@ _enclosing_closure_capture_read :: (fn(key : ExprId, name : &String, env : &Envi
 /// call-site lookup misses. The capture struct comes from the
 /// get_closure_capture_info side-table (keyed by func_id).
 register_impl_closure_call_mappings :: (fn(context : &mut FunctionGenerationContext) -> unit)({
-  for(&context.base.functions, (fid, entry) => {
+  for(&context.base.functions, (id, entry) => {
+    fid := FuncId.new(id.clone());
     if(is_closure_fn(fid.clone()), {
       match(
         get_closure_capture_info(fid.clone()),

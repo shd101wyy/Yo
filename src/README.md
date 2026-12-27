@@ -18,6 +18,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `expr-traversal.yo` | Read-only walks over the AST |
 | `env.yo` | The evaluator's scopes: `Environment`, `Frame`, `Variable` |
 | `value.yo`, `function-value.yo` | `EvalValue`, the compile-time values |
+| `func-id.yo` | `FuncId`: a function's id, one text that its value and every table keyed by a function share |
 | `pattern.yo` | The pattern IR behind `match` |
 | `types/` | Type values: creation, substitution, compatibility, flow, interning |
 | `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |

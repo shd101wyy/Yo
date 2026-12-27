@@ -12,6 +12,7 @@
 //!     side-table (Gap 2).
 //!   * `getDeferredDropTargetVariable` — needs the `ExprInfoTable` to resolve
 //!     the target atom's binding env.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { env : cgu_env } :: import("std/env");
 // YO_DEBUG_MG=1 prints every module-global name resolution (name, token
@@ -176,7 +177,7 @@ ImplClosureCallInfo :: struct(
   consumed_captures : Option(ArrayList(String)),
   /// The closure impl fn's func_id (for get_func_type → its runtime param types,
   /// e.g. the spawn-wrapper's closure-arg zero-inits).
-  closure_fid : String
+  closure_fid : FuncId
 );
 impl(
   ImplClosureCallInfo,
@@ -334,7 +335,7 @@ CodeGenContext :: struct(
   /// which is unstable across compiler stages when the function set changes
   /// — breaking the stage2≡stage3 fixpoint. See
   /// issues/fixed/yo-self-emission-order-nondeterminism.md.
-  function_order : ArrayList(String),
+  function_order : ArrayList(FuncId),
   /// Extern functions (keyed by TypeId string).
   extern_functions : HashMap(String, CodegenExternFnEntry),
   /// The `c_include` declarations the program uses, in the order the
@@ -454,7 +455,7 @@ CodeGenContext :: struct(
   current_module_path : Option(String),
   /// Exported label names → func_id, for stable non-mangled C names in
   /// library/executable mode.
-  exported_function_labels : HashMap(String, String),
+  exported_function_labels : HashMap(FuncId, String),
   /// Type-tag dispose dispatch: dispose-function C name → its unique type id
   /// (1-based). The constructor stamps `header.type_id = id`; the dispose
   /// dispatch switch (deferred) reads the same map.
@@ -579,7 +580,7 @@ impl(
       types : HashMap(String, CodegenTypeEntry).new(),
       functions : HashMap(String, CodegenFunctionEntry).new(),
       registered_c_names : HashSet(String).new(),
-      function_order : ArrayList(String).new(),
+      function_order : ArrayList(FuncId).new(),
       extern_functions : HashMap(String, CodegenExternFnEntry).new(),
       ffi_checks : ArrayList(FfiCheck).new(),
       ffi_check_keys : HashSet(String).new(),
@@ -610,7 +611,7 @@ impl(
       dyn_impls : HashMap(String, DynImplEntry).new(),
       dyn_upcasts : HashMap(String, ArrayList(TypeValue)).new(),
       current_module_path : Option(String).None,
-      exported_function_labels : HashMap(String, String).new(),
+      exported_function_labels : HashMap(FuncId, String).new(),
       dispose_type_ids : HashMap(String, usize).new(),
       next_dispose_type_id : usize(1),
       sm_pool_ids : HashMap(String, usize).new(),
@@ -777,16 +778,16 @@ impl(
   /// C names are content-derived (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §5),
   /// so a sanitization collision between two DIFFERENT functions is possible —
   /// disambiguate with an `_x<k>` suffix rather than emit two definitions of one symbol.
-  register_function : (fn(self : &mut Self, func_id : &String, value : &EvalValue, c_name : &String) -> unit)({
+  register_function : (fn(self : &mut Self, func_id : &FuncId, value : &EvalValue, c_name : &String) -> unit)({
     // Record first-registration order (insertion order) so codegen emits
     // functions deterministically instead of in HashMap bucket order.
     // Re-registration keeps the original position.
-    if(!self.functions.contains_key(func_id.clone()), {
+    if(!self.functions.contains_key(func_id.text()), {
       self.function_order.push(func_id.clone());
     });
     (mut(final_name) : String) = c_name.clone();
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(existing) => {
         // Same func_id re-registered: keep the FIRST name it was given (the
         // plain-label path re-registers exports; renaming here would strand
@@ -809,15 +810,15 @@ impl(
       Rc(.FuncVal(fvd, _)) => ast_expr_token(&fvd.*.*.body).*.module_path.*.clone(),
       _ => String.new()
     );
-    self.functions.insert(func_id.clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
+    self.functions.insert(func_id.text().clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
     ()
   }),
   /// True if a function with this func_id is already registered.
-  has_function : (fn(self : &Self, func_id : &String) -> bool)(
-    self.functions.contains_key(func_id)
+  has_function : (fn(self : &Self, func_id : &FuncId) -> bool)(
+    self.functions.contains_key(func_id.text())
   ),
   /// Look up a registered function entry by func_id.
-  get_function_entry : (fn(self : &Self, func_id : &String) -> Option(CodegenFunctionEntry))(
+  get_function_entry : (fn(self : &Self, func_id : &FuncId) -> Option(CodegenFunctionEntry))(
     // Return an entry whose c_name is a CLONE, never the registry's own
     // String — Yo String is reference-semantics, so handing out the
     // stored buffer lets any consumer that builds on it (e.g. the index-call
@@ -827,7 +828,7 @@ impl(
     // def named `fn_x(&(*frame_ptr)->variables, j)`). Same hardening as
     // get_type_c_name above (the enum sibling-cname pollution).
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(fe) => Option(CodegenFunctionEntry).Some(CodegenFunctionEntry(value : Rc.clone(fe.value), c_name : fe.c_name.clone(), def_module : fe.def_module.clone())),
       .None => Option(CodegenFunctionEntry).None
     )
@@ -843,7 +844,7 @@ impl(
     false
   }),
   /// Record an exported function's label → func_id mapping (stable C name).
-  set_exported_function_label : (fn(self : &mut Self, func_id : &String, label : &String) -> unit)({
+  set_exported_function_label : (fn(self : &mut Self, func_id : &FuncId, label : &String) -> unit)({
     self.exported_function_labels.insert(func_id.clone(), label.clone());
     ()
   }),
@@ -1159,10 +1160,10 @@ pattern_literal_arm_guards :: (
 /// Collisions between two hashed signatures fall back to register_function's
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
-function_c_name :: (fn(func_id : &String) -> String)(
+function_c_name :: (fn(func_id : &FuncId) -> String)(
   cond(
-    (func_id.len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.clone()).to_string()}`,
-    true => c_symbol_name(func_id.clone())
+    (func_id.text().len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.text()).to_string()}`,
+    true => c_symbol_name(func_id.text())
   )
 );
 /// True when a binding named `name` with resolved type `ty` IS one of the

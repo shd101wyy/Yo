@@ -16,6 +16,7 @@
 //!  * Module-namespace UnknownValue.variableName resolution: `UnknownVal(ty)`
 //!    carries no variableName, so that sub-branch falls through
 //!    to the plain identifier lookup.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_text } :: import("../../expr.yo");
@@ -59,8 +60,8 @@ _stars :: (fn(n : usize) -> String)({
   out
 });
 /// The C function name for a func id (registered cName, else the id itself).
-_c_function_name :: (fn(context : &FunctionGenerationContext, func_id : String) -> String)(
-  match(context.base.get_function_entry(func_id.clone()), .Some(e) => e.c_name.clone(), .None => func_id)
+_c_function_name :: (fn(context : &FunctionGenerationContext, func_id : FuncId) -> String)(
+  match(context.base.get_function_entry(func_id.clone()), .Some(e) => e.c_name.clone(), .None => func_id.text().clone())
 );
 /// Whether `object_value` is a TypeValue wrapping an enum type.
 _is_typevalue_enum :: (fn(object_value : &Option(EvalValue)) -> bool)(
@@ -377,7 +378,7 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
   match(
     ei.value(),
     .Some(v) => if(is_func_val(&v), {
-      fid := match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => String.from(""));
+      fid := match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.func_id.clone(), _ => FuncId.empty());
       return(_c_function_name(context, fid));
     }),
     .None => ()
