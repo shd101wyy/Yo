@@ -66,7 +66,8 @@ _(env : warm_dbg_env) :: import("std/env");
 { UNSAFE_BASELINE_FILENAME, count_unsafe_functions, parse_unsafe_baseline } :: import("./unsafe-report.yo");
 { ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
-{ parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm, _find_available_compiler } :: import("./target.yo");
+{ parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm } :: import("./target.yo");
+{ default_cc } :: import("./toolchain.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -3395,8 +3396,8 @@ evaluate_build_file :: (
 // ---------------------------------------------------------------------------
 // Exports
 /// The build's C compiler: an explicit `--cc`/`--c-compiler` wins; otherwise
-/// the same discovery `yo compile` uses (`_find_available_compiler` — clang,
-/// cc, gcc, zig, first available), so a box without clang builds through
+/// the same discovery `yo compile` uses (`default_cc`: clang, cc, gcc, zig, the
+/// first available, then an installed bundled toolchain), so a box without clang builds through
 /// cc/gcc instead of dying on the first child spawn with a bare
 /// "file or directory not found" that names neither the compiler nor the
 /// step (issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md).
@@ -3408,7 +3409,7 @@ _resolve_c_compiler :: (
     explicit,
     .Some(cc) => .Ok(cc.clone()),
     .None => match(
-      _find_available_compiler(io),
+      default_cc(io),
       .Some(found) => .Ok(found),
       .None => return(.Err(dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))))
     )

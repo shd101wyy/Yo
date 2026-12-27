@@ -667,7 +667,7 @@ Options:
   --build-file <path>    构建文件路径（默认：./build.yo）
   --target <triple>      为所有产物覆盖目标
   --sysroot <path>       交叉编译的 sysroot 目录
-  --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc
+  --cc <compiler>        C 编译器：clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          详细构建输出
   --dry-run              解析构建图并打印，不执行任何构建
   --list-options         列出此构建文件声明的选项

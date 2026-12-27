@@ -678,7 +678,7 @@ Options:
   --build-file <path>    Path to build file (default: ./build.yo)
   --target <triple>      Override target for all artifacts
   --sysroot <path>       Sysroot directory for cross-compilation
-  --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc
+  --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          Verbose build output
   --dry-run              Resolve the build graph and print it; build nothing
   --list-steps           List available build steps

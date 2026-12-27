@@ -190,7 +190,8 @@
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
@@ -3883,7 +3884,8 @@ _opt_value :: (
   match(attached, .Some(v) => .Ok(v.clone()), .None => .Ok(try(_arg_val_req(argv, i, flag))))
 );
 /// `compiler --version` probe and the clang/cc/gcc/zig discovery that walks it
-/// live in target.yo (`_find_available_compiler`), shared with `yo build`.
+/// live in target.yo (`_find_available_compiler`) and toolchain.yo (`default_cc`),
+/// shared with `yo build`.
 /// The parent directory of a Windows-or-POSIX path (both separators).
 _win_dirname :: (fn(p : &String) -> String)({
   (last_sep : isize) = (isize(0) - isize(1));
@@ -4430,7 +4432,7 @@ _chunk_lto_arg :: (
   chunk_lto_wanted := ((optimize.* != "") && (optimize.* != "0"));
   if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(target)), {
     cond(
-      (cc.* == "clang") => {
+      ((cc.* == "clang") || (cc.* == BUNDLED_CC)) => {
         return(String.from("-flto=thin"));
       },
       (cc.* == "gcc") => {
@@ -4517,10 +4519,13 @@ _object_cache_off :: (fn() -> bool)(
 /// follows then fails and stores nothing.
 _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : String))({
   mut(probe) := Command.new(cc.as_str());
-  // zig's C compiler is its `cc` subcommand.
-  if(cc.* == "zig", {
-    probe = probe.arg("cc");
-  });
+  match(
+    cc_subcommand(cc),
+    .Some(tool) => {
+      probe = probe.arg(tool.as_str());
+    },
+    .None => ()
+  );
   probe = probe.arg("--version");
   match(
     io.await(probe.output(io)),
@@ -5727,7 +5732,12 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(cst.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
-    mut(arcmd) := Command.new("ar");
+    // The bundled toolchain has its own archiver, in the same executable.
+    own_ar := cc_subcommand(&cc).is_some_and(tool => (tool == "clang"));
+    mut(arcmd) := Command.new(if(own_ar, cc.as_str(), "ar"));
+    if(own_ar, {
+      arcmd = arcmd.arg("llvm-ar");
+    });
     arcmd = arcmd.arg("rcs");
     arcmd = arcmd.arg(plan.ar_out.as_str());
     arcmd = arcmd.arg(plan.obj_path.as_str());
@@ -5736,7 +5746,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
       ar_argv.push(String.from("rcs"));
       ar_argv.push(plan.ar_out.clone());
       ar_argv.push(plan.obj_path.clone());
-      _print_cc_argv(String.from("ar"), &ar_argv);
+      _print_cc_argv(if(own_ar, `${cc} llvm-ar`, String.from("ar")), &ar_argv);
     });
     ast := try(io.await(arcmd.status(io)));
     if(ast.raw != i32(0), {
@@ -5900,7 +5910,7 @@ run_compile :: (
   (input_path : String) = String.from("");
   (output : String) = String.from("a.out");
   // `cc` stays empty until the user passes it; resolution (wasm → emcc, else
-  // `_find_available_compiler`) happens after the loop.
+  // `default_cc`) happens after the loop.
   (cc : String) = String.from("");
   (target_triple : String) = String.from("");
   (sysroot : String) = String.from("");
@@ -6362,8 +6372,8 @@ run_compile :: (
     );
   });
   // ---- choices validation ----
-  if((cc != "") && (cc != "cc") && (cc != "gcc") && (cc != "clang") && (cc != "zig") && (cc != "emcc"), {
-    return(.Err(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: cc, gcc, clang, zig, emcc`))));
+  if((cc != "") && (cc != "cc") && (cc != "gcc") && (cc != "clang") && (cc != "zig") && (cc != "emcc") && (cc != BUNDLED_CC), {
+    return(.Err(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: bundled, cc, gcc, clang, zig, emcc`))));
   });
   // The test runner's flag, and only the test runner's: without
   // `--test-harness` it is an unknown option like any other.
@@ -6450,7 +6460,7 @@ run_compile :: (
   });
   if((cc == "") && !skip_cc, {
     match(
-      _find_available_compiler(io),
+      default_cc(io),
       .Some(found_cc) => {
         cc = found_cc;
       },
@@ -6486,6 +6496,25 @@ run_compile :: (
     .Ok(t) => t,
     .Err(e) => return(.Err(dyn(Box.new(`compile: ${e}`))))
   );
+  // The bundled toolchain says at once what it cannot build: before the
+  // front end's work, and with the target known.
+  (bundled : Option(BundledCc)) = Option(BundledCc).None;
+  if((cc == BUNDLED_CC) && !skip_cc, {
+    try(fetch_missing_toolchain(io));
+    bundled = match(
+      bundled_cc(&target, &sysroot, static_link, shared_library),
+      .Ok(found) => .Some(found),
+      .Err(why) => return(.Err(dyn(Box.new(`compile: ${why}`))))
+    );
+    if(
+      sanitize != "",
+      match(
+        bundled_sanitizer_problem(&sanitize, &target),
+        .Some(why) => return(.Err(dyn(Box.new(`compile: --sanitize ${sanitize}: ${why}`)))),
+        .None => ()
+      )
+    );
+  });
   // Publish the resolved target BEFORE the module is evaluated, so the
   // comptime `__yo_process_platform`/`_arch`/`_pointer_size_bits` builtins
   // fold for the TARGET rather than the emitting host. Must precede
@@ -7016,10 +7045,9 @@ run_compile :: (
   // jobs. `CcArgv.arg` matches `Command.arg`, so every assembly call site
   // below is unchanged.
   cmd := CcArgv.new();
-  // `zig` is invoked as `zig cc ...`.
-  if(cc == "zig", {
-    cmd.arg("cc");
-  });
+  // What is run, where `cc` is the name the user gave it.
+  cc_program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
+  match(cc_subcommand(&cc_program), .Some(tool) => cmd.arg(tool.as_str()), .None => ());
   cmd.arg("-std=c11");
   cmd.arg("-fno-strict-aliasing");
   // -fwrapv: define signed overflow as two's-complement wrap (MEMORY_SAFETY.md
@@ -7176,7 +7204,9 @@ run_compile :: (
       // init before main — skip the flags with a warning instead. The
       // probe runs through THIS cc (the driver about to link the real
       // binary), not the system `cc`.
-      if(_asan_runtime_is_usable(&output, cc.clone(), io), {
+      // The bundled toolchain brings the runtime of its own clang, and
+      // `bundled_sanitizer_problem` answered for the target.
+      if(bundled.is_some() || _asan_runtime_is_usable(&output, cc.clone(), io), {
         cmd.arg("-fsanitize=address");
         cmd.arg("-fno-omit-frame-pointer");
       }, {
@@ -7197,6 +7227,9 @@ run_compile :: (
       // UBSan run is not a gate. The help text has advertised
       // "undefined" all along; only the validation rejected it.
       cmd.arg("-fsanitize=undefined");
+      if(bundled.is_some() && is_target_musl(&target), {
+        cmd.arg("-fsanitize-minimal-runtime");
+      });
       cmd.arg("-fno-sanitize-recover=all");
       cmd.arg("-fno-omit-frame-pointer");
     },
@@ -7290,25 +7323,35 @@ run_compile :: (
   // which handles its own target internally — it
   // rejects `--target=wasm32-unknown-emscripten`.
   if(cc != "emcc", {
-    if(target_triple != "", {
-      // The canonical triple is what LLVM speaks, except MinGW
-      // (`<arch>-w64-mingw32`) and WASI (`wasm32-wasi`) — `clang_triple`
-      // owns those spellings, so never hand clang the raw --target string.
-      cmd.arg(`--target=${clang_triple(&target)}`.as_str());
-    }, {
-      // Native compiles trust the C compiler's DEFAULT triple to equal the
-      // host. On Windows that trust is misplaced: an x86_64 LLVM build runs
-      // transparently under Windows-on-ARM emulation and defaults to
-      // x86_64-pc-windows-msvc, so a native compile on an arm64 host would
-      // silently produce an x64 binary while every comptime platform/arch
-      // constant had already folded for arm64 (first hit: suite run
-      // 32413596987, where tests/asm.test.yo's aarch64 inline-asm templates
-      // reached an x64-targeting clang). Pin the resolved host triple
-      // explicitly — clang only; gcc has no --target flag.
-      if(is_target_windows(&target) && cc.contains("clang"), {
+    match(
+      &bundled,
+      .Some(b) => for(&b.flags, flag => cmd.arg(flag.as_str())),
+      .None => if(cc == "zig", {
+        // Zig takes neither LLVM's spelling nor a default for a Windows host:
+        // its own is `windows-gnu`, and the target here is `-msvc`.
+        if((target_triple != "") || is_target_windows(&target), {
+          cmd.arg(`--target=${zig_triple(&target)}`.as_str());
+        });
+      }, if(target_triple != "", {
+        // The canonical triple is what LLVM speaks, except MinGW
+        // (`<arch>-w64-mingw32`) and WASI (`wasm32-wasi`) — `clang_triple`
+        // owns those spellings, so never hand clang the raw --target string.
         cmd.arg(`--target=${clang_triple(&target)}`.as_str());
-      });
-    });
+      }, {
+        // Native compiles trust the C compiler's DEFAULT triple to equal the
+        // host. On Windows that trust is misplaced: an x86_64 LLVM build runs
+        // transparently under Windows-on-ARM emulation and defaults to
+        // x86_64-pc-windows-msvc, so a native compile on an arm64 host would
+        // silently produce an x64 binary while every comptime platform/arch
+        // constant had already folded for arm64 (first hit: suite run
+        // 32413596987, where tests/asm.test.yo's aarch64 inline-asm templates
+        // reached an x64-targeting clang). Pin the resolved host triple
+        // explicitly — clang only; gcc has no --target flag.
+        if(is_target_windows(&target) && cc.contains("clang"), {
+          cmd.arg(`--target=${clang_triple(&target)}`.as_str());
+        });
+      }))
+    );
     if(sysroot != "", {
       cmd.arg(`--sysroot=${sysroot}`.as_str());
     });
@@ -7382,7 +7425,7 @@ run_compile :: (
     cmd.arg(c_path.as_str());
     cmd.arg("-o");
     cmd.arg(obj_path.as_str());
-    lib_plan := _new_cc_plan(_CC_PLAN_STATIC_LIB, cc.clone(), c_path.clone(), output.clone());
+    lib_plan := _new_cc_plan(_CC_PLAN_STATIC_LIB, cc_program.clone(), c_path.clone(), output.clone());
     lib_plan.argv = cmd.recorded.clone();
     lib_plan.obj_path = obj_path;
     lib_plan.ar_out = if(output.clone().ends_with(".a"), output.clone(), `${output}.a`);
@@ -7401,6 +7444,25 @@ run_compile :: (
       });
     });
   });
+  // The bundled toolchain's own object of mimalloc takes the source's place.
+  match(
+    &bundled,
+    .Some(b) => if(
+      mimalloc_source.len() > usize(0),
+      match(
+        bundled_mimalloc_object(b, &target, &mimalloc_flags, &_bundled_mimalloc_dir(&std_root), io),
+        .Some(object) => {
+          with_object := ArrayList(String).new();
+          for(&cmd.recorded, a => with_object.push(if(a.* == mimalloc_source, object.clone(), a.clone())));
+          cmd.recorded = with_object;
+          link_only_sources.push(object);
+          mimalloc_source = String.new();
+        },
+        .None => ()
+      )
+    ),
+    .None => ()
+  );
   // The OpenSSL probe's INCLUDE flags must precede the chunk compiles below —
   // a chunk that pulls `openssl/ssl.h` is compiled with `cmd.recorded` as it
   // stands here, and the probe used to run only for the link step, so
@@ -7408,7 +7470,8 @@ run_compile :: (
   // program using std/crypto
   // (issues/fixed/chunked-emission-drops-probed-include-flags-and-an-extern-runtime-declaration.md).
   // The `-L`/`-l` half stays with the link flags below.
-  openssl_ok := (!is_target_windows(&target) && !is_target_wasm(&target) && _probe_openssl(io));
+  no_openssl := (bundled.is_some() && !bundled_links_openssl(&target));
+  openssl_ok := (!is_target_windows(&target) && !is_target_wasm(&target) && !no_openssl && _probe_openssl(io));
   if(openssl_ok, {
     (oii : usize) = usize(0);
     while(oii < g_openssl_includes.with(_c_len_1), {
@@ -7517,7 +7580,8 @@ run_compile :: (
     cmd.arg("-lsecur32");
     cmd.arg("-lcrypt32");
   });
-  plan := _new_cc_plan(if(chunk_c_files.len() > usize(0), _CC_PLAN_CHUNKED, _CC_PLAN_EXE), cc.clone(), c_path.clone(), output.clone());
+  match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  plan := _new_cc_plan(if(chunk_c_files.len() > usize(0), _CC_PLAN_CHUNKED, _CC_PLAN_EXE), cc_program.clone(), c_path.clone(), output.clone());
   plan.argv = cmd.recorded.clone();
   plan.chunk_flags = chunk_compile_flags;
   plan.chunk_files = chunk_c_files;
@@ -9185,6 +9249,27 @@ run_test :: (
   // What the shard and the resume left, before the pragma pre-scans below drop
   // files: an empty run is told apart by this number.
   files_before_skips := files.len();
+  // The bundled toolchain has sanitizer runtimes for this machine's own glibc
+  // target alone (`bundled_sanitizer_problem`): elsewhere the default ASan is
+  // left out and the run says so. A YO_TEST_SANITIZE is an order, and the
+  // compile answers it.
+  if(
+    (test_cc == "") && !test_target.starts_with("wasm"),
+    if(default_cc(io).is_some_and(found => (found == BUNDLED_CC)), {
+      test_cc = String.from(BUNDLED_CC);
+    })
+  );
+  if((test_cc == BUNDLED_CC) && !no_sanitize && proc_env.var("YO_TEST_SANITIZE").is_err(), {
+    sanitized_target := match(parse_target(&test_target), .Ok(t) => t, .Err(_) => host_target());
+    match(
+      bundled_sanitizer_problem(&String.from("address"), &sanitized_target),
+      .Some(why) => {
+        no_sanitize = true;
+        if(human, println(`Running without AddressSanitizer: ${why}`));
+      },
+      .None => ()
+    );
+  });
   // `Pragma.SkipWasm` pre-scan for wasm targets: a file whose
   // first 50 lines carry `pragma(Pragma.SkipWasm)` — or the targeted
   // `SkipWasm32Wasi`/`SkipWasm32Emscripten` variant — is skipped when the
@@ -9872,6 +9957,17 @@ run_test :: (
         });
         (lsan_supp_file : String) = String.from("");
         if(use_asan, {
+          // The bundled toolchain's own symbolizer names the frames of a report.
+          if(
+            (test_cc == BUNDLED_CC) && proc_env.var("ASAN_SYMBOLIZER_PATH").is_err(),
+            match(
+              find_toolchain(),
+              .Some(dir) => {
+                _sv_sym := proc_env.set_var("ASAN_SYMBOLIZER_PATH", `${dir}/bin/llvm-symbolizer`.as_str());
+              },
+              .None => ()
+            )
+          );
           _sv_asan := proc_env.set_var("ASAN_OPTIONS", if(leak_verdict, "detect_leaks=1", "detect_leaks=0"));
           // Every test child runs with the nested-event-loop guard ARMED: a blocking
           // await inside a task (C37) is a deterministic panic under `yo test`, while
@@ -11859,6 +11955,11 @@ run_build_cmd :: (
       })
     );
   });
+  // The compiles are processes of their own, and one with `--cc bundled` would
+  // fetch a missing toolchain.
+  if(offline, {
+    _set := proc_env.set_var("YO_OFFLINE", "1");
+  });
   mut(opts) := BuildOptions(
     steps : steps,
     c_compiler : c_compiler,
@@ -12666,7 +12767,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
 /// them. The unknown-subcommand error prints this list; it must name exactly
 /// the subcommands the dispatch below answers (a phantom `fetch` sat here
 /// for months after the subcommand was folded into `install`).
-SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|kernel|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
+SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|toolchain|test|check|fix|fmt|kernel|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
 _top_level_help_text :: (fn() -> String)({
   (h : String) = String.from("The Yo Programming Language ");
   h.push_str(CURRENT_YO_VERSION);
@@ -12713,6 +12814,7 @@ yo remove <name>                 Delete a dependency from yo.toml
 yo install                       Fetch what yo.toml declares, write yo.lock
 yo update [name...]              Re-resolve dependencies (--latest bumps ranges)
 yo cache <path|clean|gc>         Manage the global dependency store
+yo toolchain <path|install>      Manage the bundled C toolchain
 
 yo test [path] [options]         Run tests
 Example:
@@ -12810,6 +12912,7 @@ yo remove <name>                 从 yo.toml 删除依赖
 yo install                       抓取 yo.toml 声明的依赖并写入 yo.lock
 yo update [name...]              在范围内重新解析依赖
 yo cache <path|clean|gc>         管理全局依赖存储
+yo toolchain <path|install>      管理自带的 C 工具链
 
 yo test [path] [options]         运行测试
 示例：
@@ -13028,7 +13131,8 @@ Options:
                             pairing that --emit-chunks requires.
   -g, --debug-symbols       Emit debug symbols
   -s, --strip               Strip the output binary
-  --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc)
+  --cc, --c-compiler <cc>   C compiler to use (clang|gcc|zig|emcc, or bundled:
+                            Yo's own toolchain, see 'yo toolchain --help')
   -t, --target <triple>     Cross-compile target (e.g. x86_64-unknown-linux-gnu, wasm32-wasip1)
   --sysroot <dir>           Sysroot for cross-compilation
   --cflags '<flags>'        Extra flags passed to the C compiler
@@ -13087,7 +13191,8 @@ Examples:
                             还会启用 --emit-chunks 所依赖的 LTO 配对。
   -g, --debug-symbols       生成调试符号
   -s, --strip               剥离输出二进制
-  --cc, --c-compiler <cc>   使用的 C 编译器（clang|gcc|zig|emcc）
+  --cc, --c-compiler <cc>   使用的 C 编译器（clang|gcc|zig|emcc，或 bundled：
+                            Yo 自带的工具链，见 'yo toolchain --help'）
   -t, --target <triple>     交叉编译目标（如 x86_64-unknown-linux-gnu、wasm32-wasip1）
   --sysroot <dir>           交叉编译的 sysroot
   --cflags '<flags>'        传给 C 编译器的额外标志
@@ -13791,6 +13896,55 @@ Examples:
   $ yo cache path
   $ yo cache clean
   $ yo cache gc`
+      )
+    ),
+    "toolchain" => Option(String).Some(
+      tr(
+        `Usage: yo toolchain <action>
+
+The bundled C toolchain: clang and lld in one program, with the C library of
+each Linux target, so that '--cc bundled' needs no C compiler on the machine.
+
+Actions:
+  path                      Print the toolchain's directory
+  install                   Fetch it (about 33 MB) and check its SHA-256
+  install <file>            The same from a file, for a machine with no network;
+                            the error of a missing toolchain names the file
+
+It is looked for in $YO_TOOLCHAIN_DIR, then beside the installed versions of
+yo (<prefix>/lib/yo/toolchains/<id>), then in the cache
+(<cache>/toolchains/<id>). '--cc bundled' fetches it into the cache when it is
+in none of them, unless YO_OFFLINE=1.
+
+Without --cc, yo uses the first of clang, cc, gcc and zig on PATH, and the
+bundled toolchain when there is none.
+
+Examples:
+  $ yo toolchain path
+  $ yo compile main.yo --cc bundled -o app
+  $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app`,
+        `用法：yo toolchain <action>
+
+自带的 C 工具链：一个程序里的 clang 和 lld，加上每个 Linux 目标的 C 库，因此
+'--cc bundled' 不需要机器上有 C 编译器。
+
+动作：
+  path                      打印工具链所在目录
+  install                   下载（约 33 MB）并校验 SHA-256
+  install <file>            同上，但取自文件，用于没有网络的机器；
+                            缺少工具链时的错误信息会给出该文件
+
+查找顺序：$YO_TOOLCHAIN_DIR，然后是已安装的 yo 版本旁边
+（<prefix>/lib/yo/toolchains/<id>），然后是缓存（<cache>/toolchains/<id>）。都没有时，'--cc bundled' 会把它下载到缓存，除非
+YO_OFFLINE=1。
+
+不带 --cc 时，yo 使用 PATH 上 clang、cc、gcc、zig 中的第一个；都没有时使用自带的
+工具链。
+
+示例：
+  $ yo toolchain path
+  $ yo compile main.yo --cc bundled -o app
+  $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app`
       )
     ),
     "version" => Option(String).Some(
@@ -14595,6 +14749,8 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     try(run_update_cmd(&argv, io));
   }, if(subcmd == "cache", {
     try(run_cache(&argv, io));
+  }, if(subcmd == "toolchain", {
+    try(run_toolchain_cmd(&argv, io));
   }, if(subcmd == "effects", {
     try(run_effects(&argv, io));
   }, if(subcmd == "doc", {
@@ -14616,7 +14772,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  }))))))))))))))))))))))));
+  })))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();
