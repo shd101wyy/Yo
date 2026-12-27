@@ -994,7 +994,7 @@ _reference_copy_entry :: (
 /// list may read: the ones in scope whose names the body spells. A spelled name
 /// may be a field's or a local's of the body, so the caller keeps only those
 /// that the evaluated body read.
-_references_spelled_in :: (fn(body : &AstExpr, env : &Environment) -> ArrayList(Variable))({
+references_spelled_in :: (fn(body : &AstExpr, env : &Environment) -> ArrayList(Variable))({
   in_scope := ArrayList(String).new();
   (fi : usize) = env.frames_len();
   while(fi > usize(0), {
@@ -1042,6 +1042,138 @@ _references_spelled_in :: (fn(body : &AstExpr, env : &Environment) -> ArrayList(
 _is_shared_reference_binding :: (fn(v : &Variable) -> bool)(
   variable_is_reference_binding(v) && match(&reference_binding_read_type(v), Rc(.Reference(_, is_mut, _)) => !is_mut.*, _ => false)
 );
+/// Push the frame in which the body of a literal without a capture list reads
+/// the references it captures, and return the frame's index.
+push_reference_frame :: (fn(refs : &ArrayList(Variable), tok : &Token, env : &Environment) -> usize)({
+  _fr := env.push_frame(false);
+  for(refs, rv => {
+    match(
+      add_variable_to_env(env, rv.*.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.*.name, tok))),
+      .Some(cv) => {
+        variable_set_is_ref(&cv, true);
+        variable_set_reference_mut(&cv, false);
+        mark_reference_capture_binding(cv.*.id());
+      },
+      .None => ()
+    );
+  });
+  env.frames_len() - usize(1)
+});
+/// The entries of the references the body read from the frame `cfi` of
+/// `push_reference_frame`, which the caller has popped. They leave `caps`,
+/// whose other names are captured by value.
+take_reference_captures :: (
+  fn(
+    refs : &ArrayList(Variable),
+    cfi : usize,
+    caps : &mut Option(HashMap(String, CapturedVarInfo)),
+    tok : &Token,
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(ArrayList(_CapListEntry), AnyError)
+)({
+  entries := ArrayList(_CapListEntry).new();
+  match(
+    caps.*.take(),
+    .Some(taken) => {
+      mut(left) := taken;
+      for(refs, rv => {
+        name := rv.*.*.name.clone();
+        read_by_body := match(left.get(&name), .Some(ci) => (ci.frame_level == cfi), .None => false);
+        if(read_by_body, {
+          _read := left.remove(&name);
+          at := name_atom_at(&name, tok);
+          entries.push(try(_reference_copy_entry(&name, ast_expr_token(&at), &at, rv, env, ctx)));
+        });
+      });
+      caps.* = Option(HashMap(String, CapturedVarInfo)).Some(left);
+    },
+    .None => ()
+  );
+  .Ok(entries)
+});
+/// What a literal's capture struct holds, and how its entries' fields start.
+_CaptureStructFields :: struct(captures : Option(HashMap(String, FuncCapturedVarInfo)), inits : ArrayList(CaptureFieldInit));
+/// The fields of a literal's capture struct: the implicit captures by value,
+/// and one field per entry, used or not. A by-value entry's value lives in the
+/// closure, and a borrow entry's field is a pointer to its place.
+capture_struct_fields :: (
+  fn(by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), entry_frame : usize) -> _CaptureStructFields
+)({
+  mut(captures) := match(by_value, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
+  inits := ArrayList(CaptureFieldInit).new();
+  for(entries, ce => {
+    captures.insert(
+      ce.label.clone(),
+      FuncCapturedVarInfo(
+        frame_level : entry_frame,
+        usage : CaptureUsage.Read,
+        token : ce.label_tok.clone(),
+        ty : if(ce.is_borrow, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
+        value : Option(EvalValue).None,
+        is_effect_param : false,
+        mode : if(ce.is_borrow, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
+        decl_site : `${ce.label_tok.*.module_path.*}:${ce.label_tok.*.row.to_string()}:${ce.label_tok.*.column.to_string()}`
+      )
+    );
+    inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : ce.is_borrow));
+  });
+  _CaptureStructFields(
+    captures : if(captures.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(captures), Option(HashMap(String, FuncCapturedVarInfo)).None),
+    inits : inits
+  )
+});
+/// Register what a literal's captures borrow on its capture struct, for the
+/// escape, freeze and exclusivity checks: the places its entries name, and
+/// those an implicit capture by value holds (a holder `h` read in the body).
+register_literal_borrows :: (
+  fn(capture_type : &Option(TypeValue), by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), env : &Environment) -> unit
+)({
+  struct_id := match(capture_type, .Some(ct) => match(ct, Rc(.Struct({ id })) => id.clone(), _ => return(())), .None => return(()));
+  borrows := ArrayList(CaptureBorrow).new();
+  for(entries, ce => {
+    cond(
+      // The value's origin is the closure's (R-CLOSURE-LIT's by-value clause):
+      // one capture borrow per place, in the mode the reference holding it
+      // has, resolved where the entry was evaluated.
+      (ce.uses_origin_borrows || (ce.origin_borrows.len() > usize(0))) => {
+        for(&ce.origin_borrows, b => borrows.push(b.clone()));
+      },
+      ce.is_borrow => borrows.push(
+        CaptureBorrow(
+          label : ce.label.clone(),
+          is_mut : ce.is_mut,
+          root_id : ce.root_id,
+          root_name : ce.root_name.clone(),
+          path : ce.path.clone(),
+          root_is_value_param : ce.root_is_value_param,
+          through_value : false,
+          assumed : false,
+          site : `${ce.label_tok.*.module_path.*}:${(ce.label_tok.*.row + u32(1)).to_string()}:${(ce.label_tok.*.column + u32(1)).to_string()}`
+        )
+      ),
+      true => ()
+    );
+  });
+  match(
+    by_value,
+    .Some(m) => {
+      for(&m.*, (name, info) => {
+        cond(
+          type_holds_closure_loans(&info.ty) => collect_type_borrows(&info.ty, &mut borrows),
+          type_carries_origin(&info.ty) => match(
+            get_variables_from_env(env, name.clone()).last().cloned(),
+            .Some(v) => _capture_origin_borrows(name, &variable_holder_roots(&v), &info.token, env, &mut borrows),
+            .None => ()
+          ),
+          true => ()
+        );
+      });
+    },
+    .None => ()
+  );
+  register_capture_borrows(struct_id, &borrows);
+});
 /// Evaluate a closure's capture list `{ … }` (decision 35) in the scope that
 /// writes the literal. Each entry becomes one field of the capture struct:
 /// - `x` (or `x : e`) is by value: plain data copies, and a value that is
@@ -1854,7 +1986,7 @@ evaluate_anonymous_function_implementation :: (
   // parameters. The body sees exactly these names (plus module-level items),
   // and the capture struct is built from them, not from what the body reads.
   // -------------------------------------------------------------------------
-  cap_entries := match(
+  mut(cap_entries) := match(
     &cap_list_raw,
     .Some(cl_raw) => {
       // An `io.async` body owns its by-value entries, so it may move one out
@@ -1935,21 +2067,9 @@ evaluate_anonymous_function_implementation :: (
   // capture frame, as it reads an entry; every other name stays an implicit
   // capture of the enclosing binding. The entries are made once the evaluated
   // body says which of the names it read.
-  implicit_references := if(is_creating_closure && cap_list_raw.is_none(), _references_spelled_in(&body_expr, env), ArrayList(Variable).new());
+  implicit_references := if(is_creating_closure && cap_list_raw.is_none(), references_spelled_in(&body_expr, env), ArrayList(Variable).new());
   if(!implicit_references.is_empty(), {
-    _ref_fr := env.push_frame(false);
-    cap_frame_idx = Option(usize).Some(env.frames_len() - usize(1));
-    for(&implicit_references, rv => {
-      match(
-        add_variable_to_env(env, rv.*.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.*.name, &tok))),
-        .Some(cv) => {
-          variable_set_is_ref(&cv, true);
-          variable_set_reference_mut(&cv, false);
-          mark_reference_capture_binding(cv.*.id());
-        },
-        .None => ()
-      );
-    });
+    cap_frame_idx = Option(usize).Some(push_reference_frame(&implicit_references, &tok, env));
   });
   // -------------------------------------------------------------------------
   // Snapshot outer env for closure/function capture.
@@ -2494,7 +2614,7 @@ evaluate_anonymous_function_implementation :: (
   });
   (closure_capture_type : Option(TypeValue)) = Option(TypeValue).None;
   (closure_borrows_captures : bool) = false;
-  (closure_body_caps : Option(HashMap(String, CapturedVarInfo))) = Option(HashMap(String, CapturedVarInfo)).None;
+  (mut(closure_body_caps) : Option(HashMap(String, CapturedVarInfo))) = Option(HashMap(String, CapturedVarInfo)).None;
   // -------------------------------------------------------------------------
   // Definition-time body evaluation (closure-body def-eval wall).
   //
@@ -3295,26 +3415,14 @@ evaluate_anonymous_function_implementation :: (
   // Restore the parameter frame.
   // -------------------------------------------------------------------------
   env.pop_frame();
-  if(!implicit_references.is_empty(), {
-    env.pop_frame();
-    match(
-      closure_body_caps.take(),
-      .Some(taken) => {
-        mut(caps) := taken;
-        for(&implicit_references, rv => {
-          name := rv.*.*.name.clone();
-          read_by_body := match((caps.get(&name), cap_frame_idx), (.Some(ci), .Some(cfi)) => (ci.frame_level == cfi), _ => false);
-          if(read_by_body, {
-            _read := caps.remove(&name);
-            at := name_atom_at(&name, &tok);
-            cap_entries.push(try(_reference_copy_entry(&name, ast_expr_token(&at), &at, rv, env, ctx)));
-          });
-        });
-        closure_body_caps = Option(HashMap(String, CapturedVarInfo)).Some(caps);
-      },
-      .None => ()
-    );
-  });
+  match(
+    cap_frame_idx,
+    .Some(cfi) => if(!implicit_references.is_empty(), {
+      env.pop_frame();
+      cap_entries = try(take_reference_captures(&implicit_references, cfi, &mut closure_body_caps, &tok, env, ctx));
+    }),
+    .None => ()
+  );
   // Build the capture struct for an io.async closure (empty for no-capture; works
   // for deferred-generic closures too, which simply have no recorded captures).
   // Same pop-then-create order as closure-type.yo. Set on the ExprInfo below so
@@ -3341,27 +3449,10 @@ evaluate_anonymous_function_implementation :: (
     // by-value entry's value lives in the closure, and a borrow entry's
     // field is a pointer to its place. An implicit capture of a reference is
     // an entry too.
-    cvwv := if(cap_entries.is_empty() && cap_list_raw.is_none(), by_value.clone(), {
-      cl_map := match(&by_value, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
-      cl_inits := ArrayList(CaptureFieldInit).new();
-      for(&cap_entries, ce => {
-        cl_map.insert(
-          ce.label.clone(),
-          FuncCapturedVarInfo(
-            frame_level : match(cap_frame_idx, .Some(cfi) => cfi, .None => usize(0)),
-            usage : CaptureUsage.Read,
-            token : ce.label_tok.clone(),
-            ty : if(ce.is_borrow, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
-            value : Option(EvalValue).None,
-            is_effect_param : false,
-            mode : if(ce.is_borrow, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
-            decl_site : `${ce.label_tok.*.module_path.*}:${ce.label_tok.*.row.to_string()}:${ce.label_tok.*.column.to_string()}`
-          )
-        );
-        cl_inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : ce.is_borrow));
-      });
-      cap_field_inits = Option(ArrayList(CaptureFieldInit)).Some(cl_inits);
-      if(cl_map.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(cl_map), Option(HashMap(String, FuncCapturedVarInfo)).None)
+    fields := capture_struct_fields(&by_value, &cap_entries, cap_frame_idx.unwrap_or(usize(0)));
+    cvwv := fields.captures.clone();
+    if(!cap_entries.is_empty() || cap_list_raw.is_some(), {
+      cap_field_inits = Option(ArrayList(CaptureFieldInit)).Some(fields.inits.clone());
     });
     cap_res := create_capture_type_and_value(Option(TypeValue).None, &cvwv, env, &tok, closure_signature_key(&function_type), &enclosing_instance(ctx));
     closure_capture_type = cap_res.capture_type.clone();
@@ -3372,84 +3463,7 @@ evaluate_anonymous_function_implementation :: (
     // registers the capture struct's borrows on the future).
     // The borrow entries make the capture struct second-class (and, for a
     // `mut` entry, move-only): decision 38 A.
-    match(
-      &closure_capture_type,
-      .Some(cbt) => match(
-        cbt,
-        Rc(.Struct({ id : cb_sid })) => {
-          cbs := ArrayList(CaptureBorrow).new();
-          (cb_i : usize) = usize(0);
-          while(cb_i < cap_entries.len(), {
-            match(
-              cap_entries.get(cb_i).cloned(),
-              .Some(ce) => if(ce.uses_origin_borrows || (ce.origin_borrows.len() > usize(0)), {
-                // The value's origin is the closure's (R-CLOSURE-LIT's
-                // by-value clause): one capture borrow per place, in the
-                // mode the reference holding it has, resolved where the
-                // entry was evaluated.
-                (ob_i : usize) = usize(0);
-                while(ob_i < ce.origin_borrows.len(), {
-                  cbs.push(ce.origin_borrows(ob_i).clone());
-                  ob_i = (ob_i + usize(1));
-                });
-              }, if(ce.is_borrow, {
-                cbs.push(
-                  CaptureBorrow(
-                    label : ce.label.clone(),
-                    is_mut : ce.is_mut,
-                    root_id : ce.root_id,
-                    root_name : ce.root_name.clone(),
-                    path : ce.path.clone(),
-                    root_is_value_param : ce.root_is_value_param,
-                    through_value : false,
-                    assumed : false,
-                    site : `${ce.label_tok.*.module_path.*}:${(ce.label_tok.*.row + u32(1)).to_string()}:${(ce.label_tok.*.column + u32(1)).to_string()}`
-                  )
-                );
-              })),
-              .None => ()
-            );
-            cb_i = (cb_i + usize(1));
-          });
-          // An implicit capture of a value whose type carries an origin
-          // (a holder `h` read in the body) puts it in the closure too.
-          if(cap_list_raw.is_none(), {
-            match(
-              &by_value,
-              .Some(icv) => {
-                ic_iter := icv.keys().cloned().collect(ArrayList(String)).into_iter();
-                (ic_more : bool) = true;
-                while(ic_more, {
-                  match(
-                    ic_iter.next(),
-                    .None => {
-                      ic_more = false;
-                    },
-                    .Some(ic_name) => match(
-                      icv.get(ic_name.clone()).cloned(),
-                      .Some(ic_info) => if(type_holds_closure_loans(&ic_info.ty), {
-                        collect_type_borrows(&ic_info.ty, &mut cbs);
-                      }, if(type_carries_origin(&ic_info.ty), {
-                        match(
-                          get_variables_from_env(env, ic_name.clone()).last().cloned(),
-                          .Some(ic_var) => _capture_origin_borrows(&ic_name, &variable_holder_roots(&ic_var), &ic_info.token, env, &mut cbs),
-                          .None => ()
-                        );
-                      })),
-                      .None => ()
-                    )
-                  );
-                });
-              },
-              .None => ()
-            );
-          });
-          register_capture_borrows(cb_sid.clone(), &cbs);
-        },
-        _ => ()
-      ),
-      .None => ()
-    );
+    register_literal_borrows(&closure_capture_type, &by_value, &cap_entries, env);
     // Decision 43 N1f/N3: a closure holding a `&mut` capture is `FnMut`;
     // typed against an `Fn(...)` slot it is E0913 (VERDICTS-15 Q4/Q4′).
     if(expected_fn_base == "Fn", {
@@ -3711,4 +3725,4 @@ _mark_fnmut_capture_struct_of :: (fn(is_fnmut : bool, cap_ty : &Option(TypeValue
     match(cap_ty, .Some(Rc(.Struct({ id : cs_id }))) => mark_fnmut_capture_struct(&cs_id.*), _ => ());
   });
 });
-export(evaluate_anonymous_function_implementation);
+export(evaluate_anonymous_function_implementation, references_spelled_in, push_reference_frame, take_reference_captures, capture_struct_fields, register_literal_borrows);
