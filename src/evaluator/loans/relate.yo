@@ -51,7 +51,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { ExprId } :: import("../../expr.yo");
-{ TypeValue, SharedList, is_origin_kind, is_static_origin, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
+{ TypeValue, SharedList, is_origin_kind, is_static_origin, origin_argument_mark, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unit_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
@@ -942,10 +942,13 @@ _Frame :: struct(
   /// The constructor's origin parameters, by argument; empty when unknown.
   params : ArrayList(String),
   /// A constructor made it and its arguments are not recorded.
-  unrecorded : bool
+  unrecorded : bool,
+  /// By argument, whether the constructor marked all that it holds
+  /// (`_mark_told`); empty before the fields are read.
+  told : ArrayList(bool)
 );
 _no_frame :: (fn(ensures(!f.of_instance)) -> (f : _Frame))(
-  _Frame(of_instance : false, key : String.new(), id : String.new(), args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false)
+  _Frame(of_instance : false, key : String.new(), id : String.new(), args : ArrayList(Rc(_Node)).new(), starts : ArrayList(usize).new(), slots : ArrayList(_Slot).new(), params : ArrayList(String).new(), unrecorded : false, told : ArrayList(bool).new())
 );
 _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => (f.starts.len() == (f.args.len() + usize(1))), .Err(_) => true))) -> (r : Result(_Frame, ShapeError)))({
   starts := ArrayList(usize).new();
@@ -962,7 +965,7 @@ _frame_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(f) => 
   starts.push(slots.len());
   made := match(&n.*.*.ty, Rc(.Struct({ constructor_func_id })) => !constructor_func_id.is_empty(), _ => false);
   params := match(&w.origin_params, .Some(f) => f(&n.*.*.ty), .None => ArrayList(String).new());
-  .Ok(_Frame(of_instance : true, key : n.*.*.key.clone(), id : _declared_id(&n.*.*.ty), args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty())))
+  .Ok(_Frame(of_instance : true, key : n.*.*.key.clone(), id : _declared_id(&n.*.*.ty), args : n.*.*.children.clone(), starts : starts, slots : slots, params : params, unrecorded : (made && n.*.*.children.is_empty()), told : ArrayList(bool).new()))
 });
 /// `k` in a key, whose order as text is the order of the numbers.
 _ordinal :: (fn(k : usize, ensures(!text.is_empty())) -> (text : String))(
@@ -1187,6 +1190,47 @@ _marked :: (fn(f : &_Frame, origin : &TypeValue, ensures(!is_static_origin(origi
   });
   Option(ArrayList(usize)).Some(if(out.is_empty(), _every_argument(f), out))
 });
+/// Say of each argument of the frame whether the constructor marked every
+/// origin in it: `slots` are its fields'. The marks of an argument are written
+/// at one call, in every field that names the parameter, so an origin of a field
+/// that has none is then not that argument's: the definition elides it. An
+/// argument with an origin that no field marks says nothing: the instance may be
+/// the one of a type variable, filled in later, whose origins have no mark.
+_mark_told :: (fn(f : &mut _Frame, slots : &ArrayList(ArrayList(ArrayList(_Slot))), ensures(f.told.len() == f.args.len(), f.args.len() == old(f.args.len()))) -> unit)({
+  mut(marks) := ArrayList(String).new();
+  for(slots, fields => for(fields, field => for(field, s => match(origin_argument_mark(&s.own.origin), .Some(mark) => marks.push(mark), .None => ()))));
+  f.told.clear();
+  (mut(a) : usize) = usize(0);
+  while(a < f.args.len(), a = (a + usize(1)), {
+    (mut(all) : bool) = true;
+    (mut(k) : usize) = usize(0);
+    (mut(s) : usize) = f.starts(a);
+    while(s < f.starts(a + usize(1)), s = (s + usize(1)), {
+      own := f.slots(s).own.clone();
+      if((own.kind == PositionKind.Reference) || (own.kind == PositionKind.Argument), {
+        all = (all && (is_static_origin(&own.origin) || marks.contains(&`#${a}.${k}`)));
+        k = (k + usize(1));
+      });
+    });
+    f.told.push(all && (k > usize(0)));
+  });
+});
+/// Whether `s` is a reference that the definition writes and does not name: it
+/// has no mark, and every argument of its shape is one that the constructor
+/// marked (`_mark_told`).
+_is_own_elision :: (fn(f : &_Frame, s : &_Slot, ensures(!yes || !s.from.is_empty())) -> (yes : bool))({
+  unmarked := match(&s.own.origin, Rc(.OriginSet(places, elided)) => (elided.* && places.is_empty()), _ => false);
+  if(!unmarked || s.variable.is_some() || (s.own.kind != PositionKind.Reference) || s.from.is_empty(), {
+    return(false);
+  });
+  (mut(a) : usize) = usize(0);
+  while(a < f.args.len(), a = (a + usize(1)), {
+    if(!f.told.get(a).copied().unwrap_or(false) && s.from.iter().any({ f, a }(k) => ((k.* >= f.starts(a)) && (k.* < f.starts(a + usize(1))))), {
+      return(false);
+    });
+  });
+  true
+});
 _every_argument :: (fn(f : &_Frame, ensures(out.len() == f.slots.len())) -> (out : ArrayList(usize)))({
   out := ArrayList(usize).new();
   (i : usize) = usize(0);
@@ -1333,7 +1377,7 @@ _link_of :: (fn(f : &_Frame, s : &_Slot, ensures(!s.own.per_call || r.is_some())
     },
     .None => ()
   );
-  if(s.from.is_empty(), Option(_Link).None, Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)))
+  if(s.from.is_empty() || _is_own_elision(f, s), Option(_Link).None, Option(_Link).Some(_Link(args : s.from.clone(), held : ArrayList(usize).new(), fixed : false)))
 });
 /// The link of a position whose type does not say what it is. What an opaque
 /// value or an unbound variable holds may be an argument's (`f : Impl(Fn() ->
@@ -1445,7 +1489,7 @@ _placed_too :: (fn(known : _Placed, here : _Placed, ensures((r.invariant || !her
 _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= old(w.instances.len()))) -> (r : Result(bool, ShapeError)))({
   n := Rc.clone(w.instances(at).node);
   parts := Rc.clone(w.instances(at).parts);
-  frame := try(_frame_of(w, &n));
+  mut(frame) := try(_frame_of(w, &n));
   mut(placed) := ArrayList(_Placed).new();
   mut(claimed) := ArrayList(bool).new();
   (i : usize) = usize(0);
@@ -1459,24 +1503,27 @@ _settle_one :: (fn(w : &mut TypeWalk, at : usize, ensures(w.instances.len() >= o
     fields := ArrayList(ArrayList(_Slot)).new();
     (k : usize) = usize(0);
     while(k < parts.*(v).len(), k = (k + usize(1)), {
-      field := try(_slots(w, &parts.*(v)(k), &frame));
-      (s : usize) = usize(0);
-      while(s < field.len(), s = (s + usize(1)), {
-        match(
-          _link_of(&frame, &field(s)),
-          .Some(l) => {
-            (c : usize) = usize(0);
-            while(c < l.args.len(), c = (c + usize(1)), {
-              claimed(l.args(c)) = true;
-            });
-          },
-          .None => ()
-        );
-      });
-      fields.push(field);
+      fields.push(try(_slots(w, &parts.*(v)(k), &frame)));
     });
     slots.push(fields);
   });
+  _mark_told(&mut frame, &slots);
+  for(
+    &slots,
+    fields => for(
+      fields,
+      field => for(
+        field,
+        s => match(
+          _link_of(&frame, s),
+          .Some(l) => for(&l.args, c => {
+            claimed(c.*) = true;
+          }),
+          .None => ()
+        )
+      )
+    )
+  );
   free := ArrayList(usize).new();
   (u : usize) = usize(0);
   while(u < claimed.len(), u = (u + usize(1)), {
