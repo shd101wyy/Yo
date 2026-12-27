@@ -1008,7 +1008,9 @@ export(main);
   cloned with `xs.get(i).cloned()`, borrowed with `r := xs.index(i)`, or
   written in place with `r := xs.index_mut(i)` (or `xs(i).f = v`).
 - `&xs(i)` is not a place you can bind (E0927); borrow an element with
-  `xs.index(i)` or through the borrowed `for` below.
+  `xs.index(i)` or through the borrowed `for` below. As the result of a
+  block or an arm, `&xs(i)` and `&mut xs(i)` lend the element:
+  `into := if(c, &mut xs(i), &mut rest)`.
 
 ### Iteration
 
