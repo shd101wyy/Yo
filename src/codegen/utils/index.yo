@@ -1189,7 +1189,7 @@ pattern_literal_arm_guards :: (
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
 function_c_name :: (fn(func_id : &String) -> String)({
-  id := emitted_type_variables(func_id);
+  id := emitted_ids(func_id);
   cond(
     (id.len() > usize(160)) => `__yo_fs_${fnv1a64(&id).to_string()}`,
     true => c_symbol_name(&id)
@@ -1291,25 +1291,70 @@ emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0)
   );
   `${spelled}${s.substring(end, s.len())}`
 });
-/// The key or id `s` as a name in the C is made from it: the number of each
-/// type variable a call made is replaced by its order among those this
-/// emission has asked about, for the reason `emitted_minted_name` gives.
-emitted_type_variables :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || (r == s.*))) -> (r : String))({
-  if(g_debug_mg && s.contains(TYPE_VARIABLE_MARK), {
-    eprintln(`[tv] ${s.*}`);
-  });
-  map_type_variable_numbers(s, number => {
-    raw := `${TYPE_VARIABLE_MARK}${number.*}`;
-    match(
-      g_counted_names.with({ &raw }(m) => m.get(raw).cloned()),
-      .Some(known) => known,
-      .None => {
-        spelled := fresh_local_name(String.from("e"), &String.from(TYPE_VARIABLE_MARK));
-        g_counted_names.with_mut({ raw, spelled : spelled.clone() }(m) => m.insert(raw, spelled));
-        spelled
-      }
+/// The key or id `s` as a name in the C is made from it. Two numbers in it are
+/// replaced by their order among those this emission has asked about, for the
+/// reason `emitted_minted_name` gives: that of each type variable a call made,
+/// and that of each function id, which counts what was evaluated at the
+/// function's position (`stable_func_id`).
+emitted_ids :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
+  spelled := _emitted_function_ids(
+    map_type_variable_numbers(
+      s,
+      number => _emitted_number(`${TYPE_VARIABLE_MARK}${number.*}`, &String.from(TYPE_VARIABLE_MARK))
     )
-  })
+  );
+  if(g_debug_mg && (spelled != s.*), {
+    eprintln(`[id] ${fnv1a64(&spelled).to_string()} ${spelled}`);
+  });
+  spelled
+});
+/// The order of `raw` among the names of the family `family` that this emission
+/// has asked about.
+_emitted_number :: (
+  fn(
+    raw : &String,
+    family : &String,
+    ensures(g_counted_names.with({ raw : &raw.*, r : &r }(m) => (m.get(raw) == .Some(r))))
+  ) -> (r : String)
+)(
+  match(
+    g_counted_names.with({ raw : &raw.* }(m) => m.get(raw).cloned()),
+    .Some(known) => known,
+    .None => {
+      spelled := fresh_local_name(&String.new(), family);
+      g_counted_names.with_mut({ raw : raw.clone(), spelled : spelled.clone() }(m) => m.insert(raw, spelled));
+      spelled
+    }
+  )
+);
+/// What stands before the digits of a function id: the hash of its position and
+/// six digits of a count (`stable_func_id`).
+_FUNCTION_ID_MARK :: "yo_id_";
+_FUNCTION_ID_COUNT :: usize(6);
+_emitted_function_ids :: (fn(s : String, ensures(s.contains(_FUNCTION_ID_MARK) || (r == s))) -> (r : String))({
+  if(!s.contains(_FUNCTION_ID_MARK), {
+    return(s);
+  });
+  n := s.len();
+  mut(out) := String.new();
+  (mut(from) : usize) = usize(0);
+  while(true, {
+    start := match(s.find(_FUNCTION_ID_MARK, from), .Some(at) => (at + _FUNCTION_ID_MARK.len()), .None => break);
+    (mut(end) : usize) = start;
+    while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
+    if((end - start) > _FUNCTION_ID_COUNT, {
+      count_at := (end - _FUNCTION_ID_COUNT);
+      out.push_str(s.substring(from, count_at).as_str());
+      order := _emitted_number(&s.substring(start, end), &s.substring(start, count_at));
+      out.push_str("0".repeat(_FUNCTION_ID_COUNT.saturating_sub(order.len())).as_str());
+      out.push_str(&order);
+    }, {
+      out.push_str(s.substring(from, end).as_str());
+    });
+    from = end;
+  });
+  out.push_str(s.substring(from, n).as_str());
+  out
 });
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
@@ -2851,7 +2896,7 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     .Some(cn) => Option(String).Some(cn),
     .None => match(
       dyn_concrete_func_type(t),
-      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_type_variables(&type_key(&ft))).to_string()}`),
+      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_ids(&type_key(&ft))).to_string()}`),
       .None => Option(String).None
     )
   )
@@ -3104,7 +3149,7 @@ export(
   fresh_local_counts_reset,
   node_number,
   emitted_minted_name,
-  emitted_type_variables,
+  emitted_ids,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,
