@@ -103,3 +103,16 @@ The same trigger file and the same message suggest one cause, but that is a
 guess: neither the cause suspected above nor the date from which `yo check`
 fails has been looked into. The sentence above that `yo check` leaves nothing
 behind no longer holds.
+
+## Fixed 2026-12-27 (v0.2.95)
+
+The cause was not the rejected impls. `copy-trait.test.yo` and `impl.test.yo`
+each have a hand-written generic `Clone` (`impl(generic(T : Type), _CtHand(T),
+Clone(...))`), and one such impl anywhere made E0916 refuse `g.clone()` of every
+`mut` global: the check read a coarse pre-filter ("may this impl's pattern match
+the receiver?") as an answer. Now only an impl that can be the receiver's own
+counts (`_receiver_could_be`, `src/evaluator/values/impl.yo`;
+`tests/global-clone-beside-a-generic-clone.test.yo`).
+
+`yo check tests/copy-trait.test.yo zz_probe.yo` and `yo check tests/impl.test.yo
+zz_probe.yo` fail with v0.2.94 and pass now.

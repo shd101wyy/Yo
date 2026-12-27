@@ -9291,7 +9291,7 @@ heavy run, the command is given in item 2.
     - `tests/` (outside `tests/cli-cases`): 190 clones, 149 capture lists,
       24 `&` scrutinees and 2 call-site markers in 65 files (passes 345 / 20
       / 0). `tests/internal` is swept as its own batch
-      (`issues/2026-10-28-a-yo-fix-batch-over-tests-poisons-later-files-after-copy-trait-test.md`).
+      (`issues/fixed/2026-10-28-a-yo-fix-batch-over-tests-poisons-later-files-after-copy-trait-test.md`).
   - **Hand edits**, each for a shape the tool does not reach:
     - Five `mut` globals the sweep clones are `RefCell` cells
       (`src/env.yo`, `src/expr_info.yo`, `src/module_manager.yo`), and they
