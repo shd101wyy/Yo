@@ -91,3 +91,29 @@ test("a set, a map to unit, holds its keys through a growth and a removal", {
   assert(total == i32(10000), "their sum");
   assert(s.contains(&i32(199)) && !s.contains(&i32(198)), "lookups");
 });
+// A newtype over `unit` is held as the one-field struct it is written as: C's
+// `void` declares no variable
+// (issues/fixed/2026-12-26-a-value-of-a-newtype-over-unit-emits-a-void-c-variable.md).
+_Held :: struct(mark : _Marker, n : i32);
+_Twice :: newtype(once : _Marker);
+_pass :: (fn(m : _Marker) -> _Marker)(m);
+_GenericNew :: (fn(comptime(T) : Type) -> comptime(Type))(newtype(v : T));
+(comptime(_STATIC_MARK) : _Marker) = _Marker(it : ());
+test("a newtype of unit has values", {
+  z := _Marker(it : ());
+  kept := _pass(z);
+  h := _Held(mark : _pass(kept), n : i32(4));
+  _unit := h.mark.it;
+  match(h, { n, mark } => assert((n == i32(4)) && (size_of(type_of(mark)) == size_of(_Marker)), "taken apart"));
+  a := [_Marker(it : ()), _Marker(it : ())];
+  o := Option(_Marker).Some(_STATIC_MARK);
+  w := _Twice(once : _Marker(it : ()));
+  _inner := w.once.it;
+  g := _GenericNew(unit)(v : ());
+  _gv := g.v;
+  mut(xs) := ArrayList(_Marker).new();
+  xs.push(_Marker(it : ()));
+  xs.push(_Marker(it : ()));
+  assert((a.len() == usize(2)) && (xs.len() == usize(2)) && o.is_some(), "arrays, lists and options hold it");
+  assert(xs.pop().is_some() && (xs.len() == usize(1)), "and give it back");
+});

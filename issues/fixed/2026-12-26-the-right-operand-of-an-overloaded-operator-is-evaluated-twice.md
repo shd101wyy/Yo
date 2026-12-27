@@ -53,7 +53,7 @@ It is evaluated again, as before, when
 
 An unknown name is reported from the first evaluation. An operand with any other error is still evaluated twice at each level, because
 the parameter's type could have made it valid.
-See `issues/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md`.
+See `issues/fixed/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md`.
 
 ## Test
 

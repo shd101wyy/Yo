@@ -412,3 +412,37 @@ _panic_foo_of :: (fn(n : i32) -> Impl(_PanicFoo))({
 test("a returned panic does not decide the type behind an Impl result", {
   assert(_panic_foo_of(i32(3)).foo() == i32(3), "the later value's type is the result's");
 });
+
+// A `unit` result is checked like any other, at the tail and at a `return`
+// (issues/fixed/2026-12-27-an-ensures-on-a-unit-function-accepts-a-body-of-another-type.md).
+comptime_expect_error(
+  a_unit_body_of_another_type :: (fn(x : i32, ensures(x == x)) -> unit)(
+    Option(i32).Some(x)
+  ),
+  "Incompatible types"
+);
+comptime_expect_error(
+  a_unit_return_of_another_type :: (fn(x : i32, ensures(x == x)) -> unit)({
+    if(x > i32(0), {
+      return(x);
+    });
+  }),
+  "Incompatible types"
+);
+test("a unit function under an ensures runs its statements and its returns", {
+  bump :: (fn(n : &mut i32, stop : bool, ensures(n.* > i32(0))) -> unit)({
+    n.* = (n.* + i32(1));
+    if(stop, {
+      return();
+    });
+    n.* = (n.* + i32(1));
+  });
+  called :: (fn(n : &mut i32, ensures(n.* > i32(0))) -> unit)(
+    bump(&mut n.*, false)
+  );
+  mut(a) := i32(0);
+  bump(&mut a, true);
+  assert(a == i32(1), "a bare return");
+  called(&mut a);
+  assert(a == i32(3), "a tail call");
+});
