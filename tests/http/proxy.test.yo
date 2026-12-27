@@ -121,6 +121,7 @@ test("an http request names the whole URL to the proxy, with the proxy's credent
   // base64 of `alice:s@cret`
   assert(seen.contains(`Proxy-Authorization: Basic YWxpY2U6c0BjcmV0\r\n`), `the credentials: ${seen}`);
   assert(!seen.contains(`user:pw`), `the URL's own userinfo is not sent: ${seen}`);
+  assert(seen.contains(`Host: origin.invalid:8081\r\n`), `Host carries the URL's port: ${seen}`);
 });
 test("an http request to a proxy that wants credentials gets its 407", {
   log := _new_log();
@@ -129,6 +130,7 @@ test("an http request to a proxy that wants credentials gets its 407", {
   task := io.spawn(_serve(listener, _each("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"), Rc.clone(&log), io));
   _expect(io.await(_failure("http://origin.invalid/", _opts(`127.0.0.1:${port}`), io)), `status 407`);
   assert(!_entry(&log, usize(0)).contains(`Proxy-Authorization`), "no credentials were given, so none are sent");
+  assert(_entry(&log, usize(0)).contains(`Host: origin.invalid\r\n`), "no port written, none in Host");
   task.await();
 });
 test("an https request opens a tunnel and starts TLS in it for the target host", {

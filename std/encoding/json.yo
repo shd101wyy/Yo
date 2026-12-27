@@ -21,18 +21,12 @@
 //!
 //! Parsing rejects trailing content: `[1,2][3,4]` is an error, not `[1,2]`.
 //!
+//! As `serde_json`, a string rejects a raw control byte (U+0000-U+001F), which
+//! RFC 8259 §7 requires escaped, and bytes that are not UTF-8.
+//!
 //! ## Stability
 //!
-//! unstable — the open question is how strict the string scanner should be.
-//! The scanner
-//! accepts a raw control byte (U+0000-U+001F) where RFC 8259 §7 requires it
-//! escaped, and copies non-escape bytes through without UTF-8 validation, so
-//! invalid UTF-8 in the input reaches the resulting `String`. `serde_json`
-//! rejects both. Tightening either one turns input that parses today into an
-//! error, so it is a breaking change rather than a bug fix
-//! (`issues/stddoc-io-json-parse-string-accepts-raw-control-bytes.md`).
-//!
-//! The value tree itself is settled: `JsonValue`'s six variants, the `is_*` /
+//! unstable. The value tree is settled: `JsonValue`'s six variants, the `is_*` /
 //! `as_*` accessors, `pointer`, `insert`/`remove`/`object`, and the
 //! `ToJson`/`FromJson` traits are covered by tests.
 { String } :: import("../string");
@@ -57,7 +51,7 @@ JsonError :: enum(
   InvalidNumber,
   /// Invalid escape sequence in a string.
   InvalidEscape,
-  /// Invalid Unicode escape in a string.
+  /// A string holds a `\u` escape that names no scalar, or bytes that are not UTF-8.
   InvalidUnicode,
   /// Other error with a descriptive message.
   Other(msg : String)
@@ -645,11 +639,8 @@ impl(
   /// round-trip cannot silently change the data. Any other escape letter is
   /// `.Err(.InvalidEscape)`.
   ///
-  /// Two deliberate leniences, both wider than `serde_json`: a raw control
-  /// byte (U+0000-U+001F) inside the string is accepted where §7 requires it
-  /// escaped, and the non-escape bytes are copied through without UTF-8
-  /// validation, so invalid UTF-8 in the input reaches the resulting `String`.
-  /// See the module's `## Stability` note.
+  /// A raw control byte (U+0000-U+001F) is `.Err(.UnexpectedChar)` at its
+  /// offset, and bytes that are not UTF-8 are `.Err(.InvalidUnicode)`.
   parse_string : (fn(self : &mut Self) -> Result(String, JsonError))({
     self.advance(); // skip opening '"'
     mut(bytes) := ArrayList(u8).new();
@@ -762,6 +753,10 @@ impl(
                 }
               );
             },
+            // RFC 8259 §7: U+0000 through U+001F are written escaped.
+            (c < u8(0x20)) => {
+              return(.Err(.UnexpectedChar(c, self.pos)));
+            },
             true => {
               bytes.push(c);
               self.advance();
@@ -770,7 +765,8 @@ impl(
         }
       );
     });
-    .Ok(String.from_bytes(bytes))
+    // An escape writes a scalar, so only the input's own bytes can be ill-formed.
+    match(utf8.validate(&bytes), .Ok(_) => .Ok(String.from_bytes(bytes)), .Err(_) => .Err(.InvalidUnicode))
   }),
   /// RFC 8259 section 6:
   ///

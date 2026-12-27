@@ -2,7 +2,7 @@
 
 **Severity:** S2 — valid programs are refused, and the error is in the prelude's code.
 
-**Status:** OPEN, seen on develop 7c281c71f9.
+**Status:** fixed; seen on develop 7c281c71f9.
 
 **Found:** 2026-12-23, by lane `array-origins`, in a probe of stores into list elements.
 
@@ -40,3 +40,11 @@ Read, not traced. The prelude's `impl(…, Tuple(A, B), Eq(Self)(…))` compares
 ## Workaround
 
 Put the tuple in a struct: `ArrayList(G(Tuple(&T, i32)))` checks.
+
+## Fixed, 2026-12-28
+
+The prelude's `Eq` for tuples of arity 2 to 4 calls the element type's `==` with the two
+fields lent (`A.(==)(&lhs.0, &rhs.0)`), as `Ord`'s `cmp` does, so a `&T` component compares
+the values it refers to, as Rust's `&T: PartialEq` does. Test:
+`tests/tuple-trait-impls.test.yo`, "a tuple with a reference component compares the values
+it refers to".

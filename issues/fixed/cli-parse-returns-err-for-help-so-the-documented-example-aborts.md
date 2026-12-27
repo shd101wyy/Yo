@@ -5,7 +5,7 @@
 **Found**: 2026-09-04, by the std-API-audit re-measurement of the `cli` row.
 **Severity**: HIGH — the documented usage of a published `std` module dies with
 `rc 134` on the single most common CLI invocation, and the help text it was
-asked to print is thrown away. **Status**: OPEN.
+asked to print is thrown away. **Status**: fixed.
 
 `std/cli/arg_parser.yo:370-371` routes `--help` / `-h` through the same
 `err_msg` accumulator that carries "Unknown argument" and "Missing value for
@@ -207,3 +207,14 @@ prose in `std/term.yo` — `src/main.yo` hand-rolls its CLI and does not import
 
 Once an end-of-options latch lands, add: `--` followed by `--help` yields a
 positional `--help` and `help_requested()` stays false.
+
+## Fixed, 2026-12-28
+
+`ArgParser.parse` returns `Result(ParsedArgs, ArgError)`, and `--help` / `-h` is
+`.Err(.HelpRequested(help))`, clap's model, with the subcommand's screen when the flag
+followed one. The other variants are `UnknownArgument`, `MissingValue`, `FlagTakesNoValue`
+and `MissingArgument`, printing the messages the strings had. The variant was chosen over a
+`help_requested()` flag on `ParsedArgs` because a flag cannot carry the subcommand's screen
+and lets a caller run on a half-filled result. The module's example, which also did not
+compile, handles all three outcomes. Test: `tests/cli/arg-parser.test.yo`, "ArgParser:
+--help and -h are HelpRequested, a mistake is not".

@@ -46,3 +46,21 @@ Give `MaybeUninit` no drop glue: the compiler treats it like a `Copy`-less
 type with an empty destructor, whatever `BaseType` holds. Codegen's drop and
 dup emission skip it. A test asserts that no `drop` runs for an unwritten
 wrapper or for a written wrapper that is never assumed.
+
+## Looked at again, 2026-12-28: `std` cannot fix this
+
+`std` has no spelling for storage that holds a `T` and drops nothing:
+
+- a `union` field of a struct type is rejected, `Union type fields must be runtime types`
+  (`issues/2026-12-25-a-union-field-of-a-struct-tuple-or-array-type-is-rejected-as-not-a-runtime-type.md`),
+  and that is what `MaybeUninit(Tok)` would need;
+- an `enum(Empty, Full(value : T))` whose tag stays `Empty` drops nothing, but the payload
+  then sits after the tag, while `__yo_maybe_uninit_as_ptr` lowers to the wrapper's own
+  address (`src/codegen/exprs/inline-fns.yo`, and `AddrForm.MaybeUninitValue` in
+  `src/evaluator/yir-build/builtins.yo`), and `size_of(MaybeUninit(T)) == size_of(T)` would
+  no longer hold.
+
+So the fix is in the compiler: either the drop walk (`_type_needs_drop_inner`,
+`src/types/utils.yo`) and the drop and dup emission treat the prelude's `MaybeUninit` as
+owning nothing, or the union issue above is fixed first and `MaybeUninit(T)` becomes a
+`union`, as Rust's is.

@@ -796,7 +796,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
   tuple). `HashSet`/`BTreeSet`/`PriorityQueue` have no `&mut` form. A `mut(G)` global source is E0911.
 - **Read walk `for(&coll, x => …)`**: over `(&coll).into_iter()`, each element a `&(T, p)` reference,
   nothing copied. `x.* = …` / `x.f = …` are E0908; the body may read `coll` but not write it (E0911).
-  `return(x)` is E0912. Maps: `for(&map, (k, v) => …)`. Every std collection is a read-walk source. Works in
+  `return(x)` is E0912. Maps: `for(&map, (k, v) => …)`. Every std collection is a read-walk source, and an `Array(T, N)` is a source of both walks. Works in
   an `io.async` body with awaits in the loop.
 - A user type is a source by `impl(generic(p : Origin), &(C, p), IntoIterator(Item : &(T, p), IntoIter : MyCursor(p), …))`
   over a cursor struct holding `&(C, p)`.

@@ -602,10 +602,13 @@ _prepare :: (fn(url_str : &str, opts : &FetchOptions, keep_alive : bool) -> Resu
     req_path = `http://${host}:${port}${req_path}`;
   });
   mut(req) := HttpRequest.new(opts.method, req_path.as_str());
-  req.set_host(host.as_str());
+  // The URL's authority without its userinfo (RFC 9110 §7.2): the port is
+  // there when the URL writes one.
+  req.set_host(match(url.port(), .Some(p) => `${host}:${p}`, .None => host.clone()).as_str());
   // Add user-provided headers. APPEND, not set: a caller who added the same
   // name twice (two Accept-Encoding values, say) meant both, and `set_header`
-  // now replaces rather than accumulates. A caller who wrote
+  // now replaces rather than accumulates. `Host` is the exception: a request
+  // has exactly one, so the caller's replaces the URL's. A caller who wrote
   // `Connection: close` by hand gets what they asked for, and the pool has to
   // know about it.
   user_headers := opts.headers.entries();
@@ -613,7 +616,11 @@ _prepare :: (fn(url_str : &str, opts : &FetchOptions, keep_alive : bool) -> Resu
   (mut(user_close) : bool) = false;
   while(hi < user_headers.len(), {
     h := user_headers(hi).clone();
-    req.headers.append(h.name.as_str(), h.value.as_str());
+    if(h.name.to_lowercase() == `host`, {
+      req.set_host(h.value.as_str());
+    }, {
+      req.headers.append(h.name.as_str(), h.value.as_str());
+    });
     cond(
       ((h.name.to_lowercase() == `connection`) && _value_has_token(h.value.as_str(), "close")) => {
         user_close = true;
