@@ -994,7 +994,7 @@ _reference_copy_entry :: (
 /// list may read: the ones in scope whose names the body spells. A spelled name
 /// may be a field's or a local's of the body, so the caller keeps only those
 /// that the evaluated body read.
-references_spelled_in :: (fn(body : &AstExpr, env : &Environment) -> ArrayList(Variable))({
+references_spelled_in :: (fn(body : &AstExpr, env : &Environment, ensures(r.iter().all(v => _is_shared_reference_binding(v)))) -> (r : ArrayList(Variable)))({
   in_scope := ArrayList(String).new();
   (fi : usize) = env.frames_len();
   while(fi > usize(0), {
@@ -1044,7 +1044,7 @@ _is_shared_reference_binding :: (fn(v : &Variable) -> bool)(
 );
 /// Push the frame in which the body of a literal without a capture list reads
 /// the references it captures, and return the frame's index.
-push_reference_frame :: (fn(refs : &ArrayList(Variable), tok : &Token, env : &Environment) -> usize)({
+push_reference_frame :: (fn(refs : &ArrayList(Variable), tok : &Token, env : &Environment, ensures((r == old(env.frames_len())) && (env.frames_len() == (r + usize(1))))) -> (r : usize))({
   _fr := env.push_frame(false);
   for(refs, rv => {
     match(
@@ -1069,8 +1069,9 @@ take_reference_captures :: (
     caps : &mut Option(HashMap(String, CapturedVarInfo)),
     tok : &Token,
     env : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(ArrayList(_CapListEntry), AnyError)
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(taken) => ((taken.len() <= refs.len()) && (caps.*.is_some() == old(caps.*.is_some()))), .Err(_) => true))
+  ) -> (r : Result(ArrayList(_CapListEntry), AnyError))
 )({
   entries := ArrayList(_CapListEntry).new();
   match(
@@ -1098,7 +1099,7 @@ _CaptureStructFields :: struct(captures : Option(HashMap(String, FuncCapturedVar
 /// and one field per entry, used or not. A by-value entry's value lives in the
 /// closure, and a borrow entry's field is a pointer to its place.
 capture_struct_fields :: (
-  fn(by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), entry_frame : usize) -> _CaptureStructFields
+  fn(by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), entry_frame : usize, ensures(r.inits.len() == entries.len())) -> (r : _CaptureStructFields)
 )({
   mut(captures) := match(by_value, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
   inits := ArrayList(CaptureFieldInit).new();
