@@ -39,6 +39,12 @@ an elided `&` with no mark whose shape is that argument's cannot have come with 
 field's own position. `_mark_told` and `_is_own_elision` (`src/evaluator/loans/relate.yo`) say so where a type is walked to
 its positions and where two types are related.
 
-Tests, in `tests/origins/facts/review/`: `own-elided-field-beside-its-argument-pos` (this program, accepted), and three wrong
-ones that stay refused: `own-elided-field-beside-its-argument-kept` (E0911), `own-elided-field-in-a-generic-body` (E0923)
-and `own-elided-field-lent-mutably` (E0911).
+A function that makes such a type from a type variable (`_make(v : T, r : &X) -> H(T)`) is accepted now: the position `r` is
+its own there too, and a caller reads a position that a signature does not name as one that holds every reference
+parameter.
+
+Tests, in `tests/origins/facts/review/`: `own-elided-field-beside-its-argument-pos` (this program, accepted), and wrong ones
+that stay refused: `own-elided-field-beside-its-argument-kept` and `own-elided-field-lent-mutably` (E0911),
+`own-elided-field-in-a-generic-body` (its `main`, E0911), `own-elided-field-stored-by-a-function` (E0923) and
+`own-elided-field-read-under-its-arguments-origin` (E0923; the tree checker accepts that function, and AddressSanitizer
+reports a stack-use-after-scope).
