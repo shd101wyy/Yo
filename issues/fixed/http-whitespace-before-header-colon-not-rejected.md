@@ -1,5 +1,7 @@
 # `Content-Length : 5` — whitespace before a field-line colon is ignored instead of rejecting the message
 
+**Status: FIXED** (2026-12-28). `parse_request` answers `.InvalidHeaderLine` for whitespace before a colon, and for a line that starts with whitespace, so `HttpServer` sends `400`. Responses are unchanged: the rule binds servers. Test: `tests/http/server.test.yo`.
+
 **Severity:** S2 — `Content-Length : 5` reads as Absent instead of being rejected — latent request-smuggling desync
 
 **Found**: 2026-09-05, while fixing

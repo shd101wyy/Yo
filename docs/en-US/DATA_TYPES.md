@@ -838,7 +838,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `lock()`, `borrow()` / `borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with(v => ..)` / `c.with_mut(v => ..)` on `RefCell` | Access is scoped to a closure; there are no guards and no lock poisoning. |
 | `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are capabilities passed as parameters. |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
-| `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
+| `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. `sleep`, `timeout` and `wait_timeout_with` wait no time for one. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
 | `num_bigint::BigUint` (a crate) | `BigNat` (`std/big-nat`) | The name of the domain, a natural number with no sign and no width; `BigInt` is left for a signed type. |
 | `x.sqrt()`, `f64::consts::PI`, `f64::MAX` | `import("std/math");`, then `x.sqrt()`, `f64.PI`, `f64.MAX` | The import registers the float methods and constants; the module exports no names. |

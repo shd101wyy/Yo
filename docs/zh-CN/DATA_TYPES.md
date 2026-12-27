@@ -821,7 +821,7 @@ println(`intersection: ${set.intersection(&other).debug_string()}`); // {20}
 | `lock()`、`borrow()` / `borrow_mut()`、`Cell` | `m.with_lock(v => ..)`，`RefCell` 的 `c.with(v => ..)` / `c.with_mut(v => ..)` | 访问限定在闭包内；没有守卫，也没有锁中毒。 |
 | `io::Result<T>`、`thread::spawn`、`JoinHandle<T>` | `Result(T, IoError)` 与 `io : Io`、`Thread(T).spawn((io : Io) => ..)`、`t.join()` | I/O 和线程是作为参数传入的能力。 |
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
-| 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
+| 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。`sleep`、`timeout` 与 `wait_timeout_with` 对负的时间跨度不作等待。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |
 | `num_bigint::BigUint`（一个 crate） | `BigNat`（`std/big-nat`） | 用值域命名：没有符号、没有宽度的自然数；`BigInt` 留给有符号类型。 |
 | `x.sqrt()`、`f64::consts::PI`、`f64::MAX` | `import("std/math");`，然后写 `x.sqrt()`、`f64.PI`、`f64.MAX` | 该导入会注册浮点方法和常量；此模块不导出任何名称。 |

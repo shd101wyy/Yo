@@ -195,7 +195,7 @@ tells a server to answer 400 for a request that contains any. `Content-Length : 
 is therefore not a field line, and this scan reports it as `Absent` rather than
 rejecting the whole message — rejecting it needs a message-level validity
 channel that applies to every field name, not just these two. Filed as
-`issues/http-whitespace-before-header-colon-not-rejected.md`.
+`issues/fixed/http-whitespace-before-header-colon-not-rejected.md`.
 
 `HttpError.MalformedContentLength` escapes `HttpServer.serve_once` as a thrown
 exception (the connection closes with no response), exactly as

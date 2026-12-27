@@ -1,5 +1,7 @@
 # An option declared with an empty-string default is never materialized — `get_option` returns `.None` for a declared option
 
+**Status: FIXED** (2026-12-28). The default is recorded whether or not it is empty. Test: `tests/cli/arg-parser.test.yo`.
+
 **Severity:** S2 — an empty-string default never materializes — `get_option` returns `.None` as if undeclared
 
 **Found**: 2026-09-04, by the std-API-audit re-measurement of the `cli` row.

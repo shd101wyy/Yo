@@ -794,3 +794,18 @@ test("json.stringify escapes every control byte", {
   back := json.parse(out.as_str()).unwrap();
   assert(match(back, .Str(v) => (v == s), _ => false), "the escapes round-trip");
 });
+number_text :: (fn(n : f64) -> String)(json.stringify(.Number(n)));
+test("json.stringify writes a number that reads back as itself", {
+  assert(number_text(f64(123456789)) == `123456789`, "nine digits");
+  assert(number_text(f64(2147483647)) == `2147483647`, "i32.MAX");
+  assert(number_text(f64(9007199254740992.0)) == `9007199254740992`, "2^53");
+  assert(number_text(f64(0.1)) == `0.1`, "no extra digits");
+  assert(number_text(f64(100)) == `100`, "an integer is not written with an exponent");
+  assert(number_text(f64(3.141592653589793)) == `3.141592653589793`, "pi");
+  assert(number_text(f64(0.30000000000000004)) == `0.30000000000000004`, "17 digits");
+});
+test("json.stringify writes null for a number JSON cannot spell", {
+  zero := f64(0);
+  assert(number_text(f64(1) / zero) == `null`, "infinity");
+  assert(number_text(zero / zero) == `null`, "NaN");
+});

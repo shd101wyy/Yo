@@ -675,6 +675,10 @@ parse_response :: (fn(raw : &str) -> Result(HttpResponse, HttpParseError))({
 /// `HttpRequest`. The body is taken verbatim — `read_http_message` has
 /// already decoded chunked framing when it read the message. Errors name the
 /// defect (`Invalid request line`, unknown method, unsupported HTTP version).
+///
+/// A header line with whitespace before its colon, or starting with
+/// whitespace, is `.InvalidHeaderLine` (RFC 9112 §5), which `HttpServer`
+/// answers with `400`.
 parse_request :: (fn(raw : &str) -> Result(HttpRequest, HttpParseError))({
   header_end := match(raw.find(`\r\n\r\n`), .Some(p) => p, .None => raw.len());
   head := String.from(&raw(usize(0) .. header_end));
@@ -728,10 +732,26 @@ parse_request :: (fn(raw : &str) -> Result(HttpRequest, HttpParseError))({
   mut(j) := usize(1);
   while(j < lines.len(), j = (j + usize(1)), {
     // Read in place; only the error copies the line out.
+    cond(
+      // RFC 9112 §2.2 and §5.2: a line that starts with whitespace.
+      (lines(j).starts_with(` `) || lines(j).starts_with(`\t`)) => {
+        return(.Err(HttpParseError.InvalidHeaderLine(lines(j).clone())));
+      },
+      true => ()
+    );
     match(
       lines(j).find(`:`),
       .Some(colon) => {
-        hname := lines(j).substring(usize(0), colon).trim().to_string();
+        // RFC 9112 §5.1: a server rejects whitespace before the colon. The
+        // framer reads `Content-Length : 5` as no `Content-Length` at all.
+        before := lines(j).substring(usize(0), colon);
+        cond(
+          (before.ends_with(` `) || before.ends_with(`\t`)) => {
+            return(.Err(HttpParseError.InvalidHeaderLine(lines(j).clone())));
+          },
+          true => ()
+        );
+        hname := before.trim().to_string();
         hval := lines(j).substring(colon + usize(1), lines(j).len()).trim().to_string();
         req.headers.append(hname.as_str(), hval.as_str());
       },

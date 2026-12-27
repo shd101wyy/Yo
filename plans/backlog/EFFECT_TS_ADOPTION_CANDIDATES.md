@@ -378,7 +378,7 @@ Listed so nobody proposes it again.
 | A layer swapped for a test | A different value passed: an `Io` decorator, a `&Dyn(Trait)` | `tests/async/io-interface.test.yo` |
 | `Schema.decode`, `encode` | `derive(T, ToJson, FromJson)`, `decode(T, &s)`, `s.parse(T)`. FX5 is the gap | `std/encoding/json.yo` |
 | `Logger`: levels, a replaceable logger, a minimum level | `std/log`: `set_level`, `Sink`, targets, `*_lazy`, `YO_LOG` | `std/log.yo` |
-| `Duration`: "non-negative spans of time" ([Duration][e-duration]) | `Duration`, signed today; the open question is `issues/stddoc-io-negative-duration-sleeps-forever.md` | `std/time/duration.yo` |
+| `Duration`: "non-negative spans of time" ([Duration][e-duration]) | `Duration`, signed today; the open question is `issues/fixed/stddoc-io-negative-duration-sleeps-forever.md` | `std/time/duration.yo` |
 | `Effect.cached`, `once` *(names from memory)* | `Once`, `OnceLock` | `std/sync/once.yo` |
 | JavaScript is single-threaded, so fibers interleave only at suspension points | One event loop per thread; "async state needs no mutexes or atomics" | `pack/context.md` |
 | One version number for every package in v4 ([`MIGRATION.md`][e-migration]) | std is bundled with the compiler binary | `AGENTS.md`, "Build & test" |
