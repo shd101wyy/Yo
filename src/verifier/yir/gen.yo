@@ -262,6 +262,13 @@ _Call :: struct(stmt : StmtId, at : String, name : String);
 derive(_Call, Clone);
 _no_variables :: (fn(ensures(vs.declared.is_empty())) -> (vs : Variables))(Variables(declared : ArrayList(VcDecl).new(), whys : HashMap(String, String).new(), ranges : HashMap(String, VcTerm).new()));
 _sym :: (fn(id : usize, ensures(match(&v, Rc(.Sym(i)) => (i.* == id), _ => false))) -> (v : Val))(Rc.new(ValNode.Sym(id : id)));
+/// The symbol that a local without a value has, in every walk: before it is
+/// set, after its storage ended, and where some path has not set it. No valid
+/// body reads such a local, so it needs no name of its own, no call can change
+/// it, and no fact says what it is where paths meet. A body has thousands of
+/// temporaries and a few of them hold a value at a time.
+_UNSET :: usize(0);
+_is_unset :: (fn(v : &Val, ensures(!unset || match(v, Rc(.Sym(_)) => true, _ => false))) -> (unset : bool))(match(v, Rc(.Sym(id)) => (id.* == _UNSET), _ => false));
 _term :: (fn(t : VcTerm, ensures(match(&v, Rc(.Term(_)) => true, _ => false))) -> (v : Val))(Rc.new(ValNode.Term(t : t)));
 _whole :: (fn(root : Root, ensures((loc.root == root) && (loc.path.len() == usize(0)))) -> (loc : Loc))(Loc(root : root, path : ArrayList(PathStep).new()));
 /// The number of elements of an array type, `.None` for any other type and
@@ -287,9 +294,11 @@ _term_names :: (fn(t : &VcTerm, out : &mut HashSet(String), ensures(out.len() >=
 });
 impl(
   Walk,
-  new : (fn(ensures(w.types.len() == usize(0))) -> (w : Self))(
+  new : (fn(ensures(w.types.len() == usize(0))) -> (w : Self))({
+    mut(symbols) := Symbols.new();
+    _unset := symbols.fresh(&t_usize(), false, "unset");
     Self(
-      symbols : Symbols.new(),
+      symbols : symbols,
       types : ArrayList(TypeValue).new(),
       lent_mut : ArrayList(bool).new(),
       lent : ArrayList(bool).new(),
@@ -307,6 +316,14 @@ impl(
       next_epoch : usize(1),
       edge : HeadEdge.None,
       out : ArrayList(CheckObligation).new()
+    )
+  }),
+  /// What a local of the given kind and type holds when its body is entered.
+  first_val : (fn(self : &mut Self, kind : LocalKind, ty : &TypeValue, ensures(match(&v, Rc(.Sym(_)) => true, _ => false))) -> (v : Val))(
+    match(
+      kind,
+      (.Named | .Temp | .Hidden | .Old | .Result) => _sym(_UNSET),
+      _ => _sym(self.symbols.fresh(ty, match(kind, .Param => true, .Captures => true, _ => false), _why_of_local(kind).as_str()))
     )
   ),
   // -------------------------------------------------------------------------
@@ -429,7 +446,16 @@ impl(
   root_val : (fn(self : &mut Self, st : &State, root : Root, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (v : Option(Val)))(
     match(
       root,
-      .Local(i) => st.vals.get(i).cloned(),
+      .Local(i) => match(
+        st.vals.get(i),
+        .Some(v) => .Some(
+          if(_is_unset(v), {
+            ty := Rc.clone(self.types(i));
+            self.unknown(&ty, "unset")
+          }, Rc.clone(v))
+        ),
+        .None => .None
+      ),
       .Ref(sym) => if(sym < self.symbols.all.len(), self.referent(st, sym), Option(Val).None)
     )
   ),
@@ -466,7 +492,7 @@ impl(
       });
       index := match(
         step,
-        .Index(at) => match(st.vals.get(self.base + usize(at)).cloned(), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None),
+        .Index(at) => match(self.root_val(st, Root.Local(self.base + usize(at))), .Some(v) => self.term_of(&v), .None => Option(VcTerm).None),
         _ => Option(VcTerm).None
       );
       named := path_step(step, &index);
@@ -534,7 +560,7 @@ impl(
   _forget : (fn(self : &mut Self, st : &mut State, raw : bool, ensures(st.pointed.len() == usize(0))) -> unit)({
     (mut(i) : usize) = usize(0);
     while(i < st.vals.len(), i = (i + usize(1)), {
-      if(self.lent_mut(i) || (raw && self.lent(i)), {
+      if((self.lent_mut(i) || (raw && self.lent(i))) && !_is_unset(&st.vals(i)), {
         ty := Rc.clone(self.types(i));
         st.vals(i) = self.unknown(&ty, "memory");
       });
@@ -913,6 +939,9 @@ impl(
     // A local that some path has not set is not read after the paths meet.
     k = usize(0);
     while(k < vals.len(), k = (k + usize(1)), {
+      if(_is_unset(&vals(k)), {
+        return(_sym(_UNSET));
+      });
       if(match(&vals(k), Rc(.Sym(id)) => (self.symbols.all(id.*).why == "unset"), _ => false), {
         return(self.unknown(ty, "unset"));
       });
@@ -1041,6 +1070,12 @@ impl(
     mut(same) := ArrayList(VcTerm).new();
     i = usize(0);
     while(i < sts(usize(0)).vals.len(), i = (i + usize(1)), {
+      // Most locals are as they were on every path.
+      first := sts(usize(0)).vals.index(i);
+      if(sts.iter().all({ first, i }(one) => same_val(first, &one.vals(i))), {
+        st.vals.push(Rc.clone(first));
+        continue;
+      });
       mut(vals) := ArrayList(Val).with_capacity(sts.len());
       k = usize(0);
       while(k < sts.len(), k = (k + usize(1)), {
@@ -1588,7 +1623,8 @@ impl(
     while(l < callee.locals.len(), l = (l + usize(1)), {
       ty := Rc.clone(callee.locals(l).ty);
       self.types.push(Rc.clone(ty));
-      entry.vals.push(self.unknown(&ty, _why_of_local(callee.locals(l).kind).as_str()));
+      // A parameter's value is the argument's, below.
+      entry.vals.push(match(callee.locals(l).kind, .Param => _sym(_UNSET), .Captures => self.unknown(&ty, ""), _ => self.first_val(callee.locals(l).kind, &ty)));
     });
     l = usize(0);
     while(l < args.len(), l = (l + usize(1)), {
@@ -1719,7 +1755,10 @@ impl(
           .Some(d) => {
             l := (self.base + usize(body.places(usize(d.*)).local));
             ty := Rc.clone(self.types(l));
-            st.vals(l) = self.unknown(&ty, "loop");
+            // One that is unset here is set again in every turn that reads it.
+            if(!_is_unset(&st.vals(l)), {
+              st.vals(l) = self.unknown(&ty, "loop");
+            });
           },
           .None => ()
         ),
@@ -1823,7 +1862,9 @@ impl(
         .None => _give_up(&mut now)
       ),
       .Read(_) => (),
-      .StorageDead(_) => (),
+      .StorageDead(l) => {
+        now.vals(self.base + usize(l.*)) = _sym(_UNSET);
+      },
       .Drop(place, _, _) => if(
         _is_call_or_glue(body, s),
         match(
@@ -2100,8 +2141,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();
     w.types.push(Rc.clone(local.ty));
-    entry := match(local.kind, .Param => true, .Captures => true, _ => false);
-    st.vals.push(_sym(w.symbols.fresh(&local.ty, entry, _why_of_local(local.kind).as_str())));
+    st.vals.push(w.first_val(local.kind, &local.ty));
   });
   _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : replace(&mut w.out, ArrayList(CheckObligation).new()), vars : replace(&mut w.vars, _no_variables()))

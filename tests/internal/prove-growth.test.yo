@@ -1,12 +1,14 @@
-//! What the obligations of a body hold in memory grows with the body and no
-//! faster (plans/backlog/PROOF_KERNEL.md §11.2).
+//! What the obligations of a body take grows with the body and no faster
+//! (plans/backlog/PROOF_KERNEL.md §11.2).
 //!
 //! A program with `n` calls that owe a `requires` is lowered in this process,
-//! and one with `2n`. What is counted is the blocks of this file's heap that
-//! `BodyObligations` keeps: a count that is the same on every machine. The
-//! obligation of each call rests on all that the body says before it, so
-//! written out they would hold four times as much in the second program, which
-//! the test counts too.
+//! and one with `2n`. What is counted is blocks of this file's heap, a count
+//! that is the same on every machine: those that `BodyObligations` keeps, and
+//! those that were asked for on the way. The obligation of each call rests on
+//! all that the body says before it, so written out they would hold four times
+//! as much in the second program, which the test counts too. Each branch has a
+//! local of its own that a `&mut` is made of: the calls after it, which may
+//! write what a `&mut` names, must cost nothing for one whose storage ended.
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { assert, panic } :: import("std/assert");
@@ -19,11 +21,12 @@
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
 { Bodies, Posed, body_obligations } :: import("../../src/verifier/yir/gen.yo");
 /// The C library's heap, counting the blocks that are in use.
-_Counting :: struct(backing : SystemAlloc, held : atomic_size_t);
+_Counting :: struct(backing : SystemAlloc, held : atomic_size_t, asked : atomic_size_t);
 impl(
   _Counting,
   GlobalAlloc(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      _ := unsafe(atomic_fetch_add_size_t(addr_of(state.*.asked), usize(1), memory_order_relaxed));
       _ := unsafe(atomic_fetch_add_size_t(addr_of(state.*.held), usize(1), memory_order_relaxed));
       unsafe(SystemAlloc.alloc(addr_of(state.*.backing), size, align))
     }),
@@ -40,24 +43,27 @@ impl(
       unsafe(SystemAlloc.free(addr_of(state.*.backing), ptr, align))
     })
   ),
-  blocks : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.held), memory_order_relaxed)))
+  blocks : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.held), memory_order_relaxed))),
+  requests : (fn(state : *Self) -> usize)(unsafe(atomic_load_size_t(addr_of(state.*.asked), memory_order_relaxed)))
 );
-global_allocator :: _Counting(backing : System, held : atomic_size_t(usize(0)));
+global_allocator :: _Counting(backing : System, held : atomic_size_t(usize(0)), asked : atomic_size_t(usize(0)));
 _held :: (fn() -> usize)(unsafe(_Counting.blocks(addr_of(global_allocator))));
+_asked :: (fn() -> usize)(unsafe(_Counting.requests(addr_of(global_allocator))));
 /// `pick`, with `calls` calls of a function that wants a positive number, each
 /// in a branch, so that paths meet between them as after each test of a test
-/// program.
+/// program. `bump` calls itself, so no call of it is followed.
 _program :: (fn(calls : usize) -> String)({
-  mut(text) := String.from("positive :: (fn(x : i32, requires(x > i32(0))) -> i32)(x);\npick :: (fn(a : i32, b : i32) -> i32)({\n  mut(s) := b;\n");
+  mut(text) := String.from("positive :: (fn(x : i32, requires(x > i32(0))) -> i32)(x);\nbump :: (fn(x : &mut i32) -> unit)(if(x.* > i32(0), {\n  x.* = (x.* - i32(1));\n  recur(x);\n}));\npick :: (fn(a : i32, b : i32) -> i32)({\n  mut(s) := b;\n");
   (mut(i) : usize) = usize(0);
   while(i < calls, i = (i + usize(1)), {
-    text.push_str(`  if(a > i32(${i}), {\n    s = positive(a);\n  });\n`.as_str());
+    text.push_str(`  if(a > i32(${i}), {\n    mut(t${i}) := s;\n    bump(&mut t${i});\n    s = positive(a);\n  });\n`.as_str());
   });
   text.push_str("  s\n});\nexport(pick);\n");
   text
 });
-/// What the obligations of `pick` hold as they are, and all written out.
-_Held :: struct(checks : usize, kept : usize, posed : usize);
+/// The blocks that the walk of `pick` asked for, those that its obligations
+/// hold as they are, and those that they hold written out.
+_Held :: struct(asked : usize, kept : usize, posed : usize);
 _measure :: (fn(calls : usize) -> _Held)({
   std_path := resolve_std_path();
   path := `tests/yir/prove-growth-${calls}.yo`;
@@ -87,19 +93,22 @@ _measure :: (fn(calls : usize) -> _Held)({
   });
   n := pick.expect("`pick` is lowered");
   before := _held();
+  start := _asked();
   found := body_obligations(&bodies, n);
+  asked := (_asked() - start);
   kept := (_held() - before);
   mut(all) := ArrayList(Posed).new();
   for(&found.checks, c => match(&c.answer, .Asked(q) => all.push(found.pose(q)), _ => ()));
   assert(all.len() == calls, "each call gives one obligation");
-  _Held(checks : all.len(), kept : kept, posed : (_held() - before - kept))
+  _Held(asked : asked, kept : kept, posed : (_held() - before - kept))
 });
 test("prove growth: the obligations of a body of twice the calls hold about twice the memory", {
   yir_set_mode(YirMode.Off);
   assert(mm_preload_prelude(&resolve_std_path(), false, io).unwrap_or(false), "the prelude evaluates");
   one := _measure(usize(40));
   two := _measure(usize(80));
-  println(`kept ${one.kept} ${two.kept}, written out ${one.posed} ${two.posed}`);
+  println(`asked for ${one.asked} ${two.asked}, kept ${one.kept} ${two.kept}, written out ${one.posed} ${two.posed}`);
   assert((two.kept * usize(10)) < (one.kept * usize(24)), "the obligations hold about twice as much");
+  assert((two.asked * usize(10)) < (one.asked * usize(24)), "the walk asks for about twice as much");
   assert((two.posed * usize(10)) > (one.posed * usize(33)), "written out they would hold about four times as much");
 });
