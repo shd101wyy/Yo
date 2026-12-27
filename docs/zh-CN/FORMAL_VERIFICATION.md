@@ -717,7 +717,7 @@ not load`），无论是否带契约。
 ## 证明了什么
 
 加上 `--report`，`yo check`、`yo compile` 与 `yo build` 会尝试证明包中函数运行的每个检查：它的
-`ensures`、它所做的每次调用的 `requires`、它的 `assert`，以及编译器添加的保护（下标在界内、运算不溢出、
+`ensures`、它所做的每次调用的 `requires`、它的循环的 `invariant`、它的 `assert`，以及编译器添加的保护（下标在界内、运算不溢出、
 除数不为零、移位量与窄化转换在范围内）。
 
 **有没有 `--report`，程序都相同。** 已证明的检查仍然运行。
@@ -736,7 +736,7 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still runs
+contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
 ```
 
 `second` 在调用 `at_least` 之前检查了 `n`，所以被调用者的 `requires` 在那里成立。`first` 中没有任何东西
@@ -759,9 +759,10 @@ contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still 
 
 `runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
 未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
-`ensures`，往往就能让检查得到证明。任何结论都不是错误，也不改变退出码。
+`ensures`，往往就能让检查得到证明。对循环来说，这样的事实是一个会运行的 `invariant`：循环中和循环之后的检查
+可以使用它。不变式自己的那一行大多仍是 `runs`。任何结论都不是错误，也不改变退出码。
 
-证明器通常不跟踪以下内容，每一行会指出它遇到的那些：循环改变的东西、裸指针、通过函数值的调用、
+证明器通常不跟踪以下内容，每一行会指出它遇到的那些：循环改变而没有 `invariant` 说明的东西、裸指针、通过函数值的调用、
 递归的或过长的被调用者、通过引用写入过的内存，以及两个值的乘积。
 
 函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为

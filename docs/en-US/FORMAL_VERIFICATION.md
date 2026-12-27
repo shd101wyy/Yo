@@ -846,7 +846,7 @@ fails the run (`the body did not load`), contracted or not.
 
 `--report` makes `yo check`, `yo compile` and `yo build` try to prove every check
 that a function of the package runs: its `ensures`, the `requires` of each call it
-makes, its `assert`s, and the guards the compiler adds (an index in bounds, an
+makes, the `invariant`s of its loops, its `assert`s, and the guards the compiler adds (an index in bounds, an
 operation that does not overflow, a divisor that is not zero, a shift count and a
 narrowing cast in range).
 
@@ -866,7 +866,7 @@ src/table.yo:1:58: at_least: ensures: proved
 src/table.yo:1:85: at_least: overflow: proved
 src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
 src/table.yo:3:47: second: requires of at_least: proved
-contracts: 5 check(s): 3 proved (set f1568665), 2 not proved; every check still runs
+contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
 ```
 
 `second` tests `n` before it calls `at_least`, so the callee's `requires` holds there.
@@ -892,10 +892,11 @@ A `logic` function and a `lemma` have no lines for their bodies either, because 
 fact that is true but written in no clause is unknown to it: a private field that a
 module always keeps below 64 is one. Writing that fact as a `requires`, or as the
 `ensures` of the function that gives the value, is often what lets the check be
-proved. No verdict is an error, and none changes the exit code.
+proved. For a loop it is an `invariant` that runs: the checks in the loop and after it
+may use it. The line of the invariant itself mostly stays `runs`. No verdict is an error, and none changes the exit code.
 
 These are the common things the prover does not follow, and a row names the ones it met:
-what a loop changes, a raw pointer, a call through a function value, a recursive or a
+what a loop changes and no `invariant` says, a raw pointer, a call through a function value, a recursive or a
 long callee, memory that was written through a reference, and a product of two values.
 
 A function's own `requires` is always `runs`: any caller can break it. The same
