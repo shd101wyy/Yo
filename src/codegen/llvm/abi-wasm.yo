@@ -1,0 +1,65 @@
+//! The C ABI of WebAssembly, as WASI and Emscripten have it
+//! (plans/backlog/LLVM_BACKEND.md §3.4).
+//!
+//! An aggregate that holds one scalar and nothing else crosses as that scalar;
+//! any other through a pointer, `byval` as a parameter. A small integer of its
+//! own is widened; one out of an aggregate is not.
+{ String } :: import("std/string");
+{ TargetInfo } :: import("../../target.yo");
+{ ScalarKind, TypeShape, type_shape } :: import("../../layout/shape.yo");
+{ shape_layout, scalar_layout, scalar_table } :: import("../../layout/layout.yo");
+{ AbiAttr } :: import("./writer.yo");
+{ CValue, Passing, by_pointer, settled, scalar_of, whole, has_no_scalar } :: import("./abi-parts.yo");
+/// The scalar `shape` holds, `.None` when there is a second one, or padding.
+_only_scalar :: (fn(shape : &TypeShape, target : &TargetInfo, ensures(match(shape, .Scalar(own) => match(&r, .Ok(.Some(k)) => (k.* == own.*), _ => false), _ => true))) -> (r : Result(Option(ScalarKind), String)))({
+  whole_shape := settled(shape);
+  (found : Option(ScalarKind)) = match(
+    &whole_shape,
+    .Scalar(kind) => return(.Ok(.Some(kind.*))),
+    .Elements(elem, count) => {
+      if(count.* != usize(1), {
+        return(.Ok(.None));
+      });
+      try(recur(&type_shape(elem), target))
+    },
+    (.Record(_, members) | .Overlay(_, members)) => {
+      (mut(one) : Option(ScalarKind)) = .None;
+      for(members, m => {
+        if(!has_no_scalar(m), {
+          if(one.is_some(), {
+            return(.Ok(.None));
+          });
+          one = try(recur(m, target));
+          if(one.is_none(), {
+            return(.Ok(.None));
+          });
+        });
+      });
+      one
+    },
+    _ => .None
+  );
+  size := try(shape_layout(shape, target)).size;
+  .Ok(match(found, .Some(kind) => cond((scalar_layout(kind, &scalar_table(target)).size == size) => found, true => .None), .None => .None))
+});
+/// How a value crosses, as a parameter or as the result.
+wasm32_passing :: (fn(value : &CValue, target : &TargetInfo, is_result : bool, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(Passing, String)))({
+  match(scalar_of(&value.shape), .Some(kind) => return(.Ok(whole(value, kind, target, true))), .None => ());
+  layout := try(shape_layout(&value.shape, target));
+  if(has_no_scalar(&value.shape), {
+    return(.Ok(Passing.Nothing));
+  });
+  .Ok(
+    match(
+      try(_only_scalar(&value.shape, target)),
+      .Some(kind) => whole(value, kind, target, false),
+      .None => by_pointer(
+        cond(
+          is_result => AbiAttr.SRet(size : layout.size, align : layout.align),
+          true => AbiAttr.ByVal(size : layout.size, align : layout.align)
+        )
+      )
+    )
+  )
+});
+export(wasm32_passing);
