@@ -1005,6 +1005,11 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 /// within the function's C scope. NOT for file-scope names (two functions
 /// mint colliding `<prefix>0`); those derive from their own identity.
 (g_fresh_local_counts : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number the names of this emission give to each expression, by its id.
+(g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
+/// What the C calls each number a counter gave to a minted name in this
+/// emission, by the name up to the end of the number.
+(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
 /// ref_spill_counter_reset for the reasoning).
 fresh_local_counts_reset :: (fn() -> unit)({
@@ -1013,8 +1018,6 @@ fresh_local_counts_reset :: (fn() -> unit)({
   g_counted_names.with_mut(m => m.clear());
   ()
 });
-/// The number the names of this emission give to each expression, by its id.
-(g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
 /// How a name in the C refers to the expression `id`: the first expression
 /// asked about in this emission is 0, the next one 1. The id itself never goes
 /// into a name: it counts every expression the compiler has made before this
@@ -1250,19 +1253,21 @@ _counted_name_role_len :: (fn(s : &String, ensures(n <= s.len())) -> (n : usize)
     true => usize(0)
   )
 );
-/// What the C calls each number a counter gave to a minted name in this
-/// emission, by the name up to the end of the number.
-(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The end of the counter's number in the minted name `s`, 0 when `s` has none.
+_counted_name_end :: (fn(s : &String, ensures(end <= s.len())) -> (end : usize))({
+  role_len := _counted_name_role_len(s);
+  (i : usize) = role_len;
+  while((role_len > usize(0)) && (i < s.len()) && (s.byte_at(i) >= u8(48)) && (s.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+  if(i > role_len, i, usize(0))
+});
 /// A name the parser or the evaluator minted, with its counter's number
 /// replaced by `e<k>`: the k-th such name of its role that this emission
 /// spells. The counter runs over every module the compiler reads, so its number
 /// would make the C change with a module that the program does not use. Every
 /// other name is returned as it is, one already renumbered included.
-emitted_minted_name :: (fn(s : String) -> String)({
-  role_len := _counted_name_role_len(&s);
-  (end : usize) = role_len;
-  while((role_len > usize(0)) && (end < s.len()) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
-  if(end == role_len, {
+emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0))) -> (r : String))({
+  end := _counted_name_end(&s);
+  if(end == usize(0), {
     return(s);
   });
   counted := s.substring(usize(0), end);
@@ -1270,7 +1275,7 @@ emitted_minted_name :: (fn(s : String) -> String)({
     g_counted_names.with({ &counted }(m) => m.get(counted).cloned()),
     .Some(known) => known,
     .None => {
-      fresh := fresh_local_name(`${s.substring(usize(0), role_len)}e`, &String.new());
+      fresh := fresh_local_name(`${s.substring(usize(0), _counted_name_role_len(&s))}e`, &String.new());
       g_counted_names.with_mut({ counted, fresh : fresh.clone() }(m) => m.insert(counted, fresh));
       fresh
     }
