@@ -17,7 +17,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
-{ is_newtype_type } :: import("../types/guards.yo");
+{ is_transparent_newtype } :: import("../types/guards.yo");
 { AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
@@ -131,9 +131,7 @@ _on_demand_collect_and_declare :: (fn(t : &TypeValue, context : &mut CodeGenCont
       od_is_union := match(&od_ty, Rc(.Union(_, _, _)) => true, _ => false);
       od_is_future := match(&od_ty, Rc(.FutureTraitT(_, _, _)) => true, _ => false);
       od_need_fwd := cond(
-        od_is_struct => !(
-          is_newtype_type(&od_ty) && match(&od_ty, Rc(.Struct({ field_types : od_fts })) => (od_fts.len() == usize(1)), _ => false)
-        ),
+        od_is_struct => !is_transparent_newtype(&od_ty),
         od_is_enum => !(can_optimize_as_nullable_pointer(&od_ty).is_some() || can_optimize_as_simple_enum(&od_ty)),
         // Future trait interface uses the same `<cn>_struct` typedef pattern
         // (forward-declared like the other reference types).

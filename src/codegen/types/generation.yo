@@ -11,7 +11,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, t_refine_inner } :: import("../../types/definitions.yo");
-{ is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_transparent_newtype, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
 { is_opaque_value_type, resolution_chain_end, type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
@@ -98,12 +98,13 @@ _array_wrapper_names_sorted :: (fn(context : &CodeGenContext) -> ArrayList(Strin
 _emit_zst_dummy :: (fn(context : &mut CodeGenContext) -> unit)(
   context.emitter.emit_declaration_line("  uint8_t _zst_dummy; // member-less aggregate: 1 byte on every target (an empty struct is 4 on MSVC, 0 on GNU)")
 );
-/// Emit one array-wrapper typedef.
+/// Emit the definition of one array wrapper. Its name is declared already
+/// (`_forward_declare_array_wrappers`).
 _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> unit)({
   match(
     context.array_struct_types.get(name.clone()).cloned(),
     .Some(info) => {
-      context.emitter.emit_declaration_line("typedef struct { // Array wrapper struct");
+      context.emitter.emit_declaration_string_line(`struct ${name}_struct { // Array wrapper struct`);
       shape := array_shape(&info.element, usize(info.length));
       note_declared_type(name, &shape, .Some(Rc.new(TypeValueNode.Array(Rc.clone(&info.element), usize(info.length), String.new()))));
       match(
@@ -115,12 +116,21 @@ _emit_array_wrapper :: (fn(context : &mut CodeGenContext, name : &String) -> uni
         ),
         _ => ()
       );
-      context.emitter.emit_declaration_string_line(`} ${name};`);
+      context.emitter.emit_declaration_line("};");
       context.emitter.emit_declaration_line("");
     },
     .None => ()
   );
 });
+/// Declare the name of every wrapper in `names`. A wrapper waits for its
+/// element's definition, but a pointer to it does not: the `_ptr` of an
+/// `ArrayList(Array(String, 2))` is written before `String`
+/// (issues/fixed/2026-12-27-a-list-of-arrays-of-an-owned-type-uses-the-arrays-c-type-before-it-is-defined.md).
+_forward_declare_array_wrappers :: (fn(context : &mut CodeGenContext, names : &ArrayList(String)) -> unit)(
+  for(names, name => {
+    context.emitter.emit_declaration_string_line(`typedef struct ${name}_struct ${name}; // Forward declaration`);
+  })
+);
 /// The type a C pointer type points to, by name: `T` of `T*`, `T const *` or
 /// `T**`; the whole text when it is no pointer.
 _pointer_spelling_name :: (fn(c_type : &String, ensures(r.len() <= c_type.len())) -> (r : String))({
@@ -1335,14 +1345,14 @@ _walk_skip_some :: (fn(type : &TypeValue) -> bool)(
 /// The newtype that spells pointee `p` in C: `p` itself if it is a newtype,
 /// or the payload of an enum optimized as a nullable pointer whose payload is
 /// one (`Option(NT)` is emitted as `NT`'s typedef).
-_pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_newtype_type(nt), .None => true))) -> (r : Option(TypeValue)))({
+_pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_transparent_newtype(nt), .None => true))) -> (r : Option(TypeValue)))({
   // An opaque value type is spelled as its hidden type.
   t := if(is_opaque_value_type(p), resolution_chain_end(p), Rc.clone(p.*));
   cond(
-    (is_struct_type(&t) && is_newtype_type(&t)) => Option(TypeValue).Some(t),
+    (is_struct_type(&t) && is_transparent_newtype(&t)) => Option(TypeValue).Some(t),
     is_enum_type(&t) => match(
       can_optimize_as_nullable_pointer(&t),
-      .Some(payload) => if(is_struct_type(&payload) && is_newtype_type(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
+      .Some(payload) => if(is_struct_type(&payload) && is_transparent_newtype(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
       .None => Option(TypeValue).None
     ),
     true => Option(TypeValue).None
@@ -1452,15 +1462,15 @@ _walk_by_value_dep :: (fn(deps_set : &mut HashSet(String), ft : &TypeValue, self
     // issues/fixed/a-struct-field-of-type-option-box-emits-invalid-c.md).
     is_enum_type(ft) => match(
       if(guard_nullable, can_optimize_as_nullable_pointer(ft), Option(TypeValue).None),
-      .Some(payload) => if(is_newtype_type(&payload), {
+      .Some(payload) => if(is_transparent_newtype(&payload), {
         _walk_add_dep(deps_set, &payload, self_type_id, cname_to_typeid, context);
       }),
       .None => _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context)
     ),
-    is_newtype_type(ft) => {
+    is_transparent_newtype(ft) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
-    (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_newtype_type(ft))) => {
+    (is_struct_type(ft) && (!is_reference_struct_type(ft) && !is_transparent_newtype(ft))) => {
       _walk_add_dep(deps_set, ft, self_type_id, cname_to_typeid, context);
     },
     is_tuple_type(ft) => {
@@ -1876,7 +1886,7 @@ _deferred_decl_cnames :: (
 _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= context.types.len())) -> (r : HashSet(String)))({
   out := HashSet(String).new();
   for(&context.types, (_tid, entry) => {
-    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_newtype_type(&entry.ty), {
+    if(!(_walk_skip_some(&entry.ty) || entry.c_include.is_some() || context.on_demand_body_cnames.contains(entry.c_name.clone())) && is_struct_type(&entry.ty) && is_transparent_newtype(&entry.ty), {
       out.insert(entry.c_name.clone());
     });
   });
@@ -1922,10 +1932,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             },
             is_struct_type(&ty) => {
               // Newtypes are plain typedefs — no forward struct declaration.
-              is_nt_single := (
-                is_newtype_type(&ty) && match(ty, Rc(.Struct({ field_types })) => (field_types.len() == usize(1)), _ => false)
-              );
-              if(!is_nt_single, {
+              if(!is_transparent_newtype(&ty), {
                 l := String.from("typedef struct ");
                 l.push_str(cn.as_str());
                 l.push_str("_struct ");
@@ -2017,6 +2024,7 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   array_available := HashSet(String).new();
   array_deferred := _deferred_decl_cnames(context, &array_pending);
   array_newtypes := _deferred_newtype_cnames(context);
+  _forward_declare_array_wrappers(context, &array_pending);
   _drain_ready_array_wrappers(context, &mut array_pending, &mut array_available, &array_deferred, &array_newtypes);
   // Second pass: collect structs, complex enums, tuples for topological sorting.
   entries := ArrayList(_TypeWalkEntry).new();

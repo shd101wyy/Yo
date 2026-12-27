@@ -23,12 +23,12 @@
 { is_integer_type, is_float_type, is_bool_type, is_unit_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { type_is_sized } :: import("../../types/utils.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ AggregateKind, DataId, DataKind } :: import("../../yir/body.yo");
+{ AggregateKind, DataId, DataKind, FnRefId } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { const_needs_data } :: import("../../yir/validate.yo");
 { Lower, Stop } :: import("./walk.yo");
 { variant_index } :: import("./aggregates.yo");
-{ function_row } :: import("./calls.yo");
+{ function_row, extern_row } :: import("./calls.yo");
 { static_text } :: import("./roots.yo");
 { constant_object } :: import("./places.yo");
 /// What the walk made of a value: its row, or why it has none.
@@ -223,7 +223,14 @@ _datum :: (
       _ => .Ok(.Missing(why : _MISFIT))
     ),
     Rc(.PtrVal(_, _, _, at)) => match(&base, Rc(.Pointer(pointee)) => _address_of(lx, at, pointee, ty), _ => .Ok(.Missing(why : _MISFIT))),
-    Rc(.UnknownVal(_, _)) => .Ok(.Missing(why : "a value that is not known")),
+    // A C function: its compile-time value is a value of its type, which
+    // says which function it is
+    // (issues/fixed/2026-12-27-yir-refuses-a-constant-record-that-holds-a-c-function.md).
+    Rc(.UnknownVal(of, runtime_only)) => match(
+      if(runtime_only.*, Option(FnRefId).None, extern_row(lx, &step_base(of), Option(String).None)),
+      .Some(f) => .Ok(.Made(id : lx.b.add_data(ty, DataKind.Func(f : f)))),
+      .None => .Ok(.Missing(why : "a value that is not known"))
+    ),
     Rc(.TraitVal(_, _, _)) => .Ok(.Missing(why : "a trait object")),
     _ => .Ok(.Missing(why : "a compile-time value"))
   )

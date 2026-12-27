@@ -12248,6 +12248,24 @@ _probe_operand_type :: (
   );
   .None
 });
+/// The text of the last error an operator call on an operand of a concrete type
+/// raised: it was found with that operand's type settled and the other
+/// operand judged against its parameter. An operator around it gets no other
+/// answer by evaluating the whole operand again against its own parameter, so
+/// it reports the error as it is; without this every level of a nest did
+/// that, and the time of `yo check` doubled per level
+/// (issues/fixed/2026-12-26-an-operand-that-is-an-error-doubles-the-check-per-level.md).
+(g_settled_operand_error : RefCell(Option(String))) = RefCell(Option(String)).new(Option(String).None);
+/// Whether an operand of type `t` settles what an operator on it resolves to:
+/// a compile-time literal takes its type from the context, a type variable
+/// from the instantiation.
+_operand_type_settled :: (fn(t : &TypeValue) -> bool)(
+  !(is_comptime_int_type(t) || (is_comptime_float_type(t) || (is_comptime_string_type(t) || (get_all_some_types(t).len() > usize(0)))))
+);
+/// Whether `err` is the error `_probe_operand_type`'s operand settled inside it.
+_is_settled_operand_error :: (fn(err : &AnyError) -> bool)(
+  match(g_settled_operand_error.with(x => x.clone()), .Some(text) => (text == err.to_string()), .None => false)
+);
 /// Whether `err` is an unknown name (E0401). No parameter's type makes a name
 /// known, so an operand with this error is not evaluated again.
 _is_unknown_name_error :: (fn(err : &AnyError) -> bool)(
@@ -15649,11 +15667,14 @@ _evaluate_function_call_unanchored :: (
         snd_saved := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
         snd_ty_holder := ArrayList(TypeValue).new();
         snd_moves := open_move_log(env);
+        g_settled_operand_error.with_mut(x => {
+          x.* = Option(String).None;
+        });
         snd_error := _probe_operand_type(&snd_arg, env, ctx, &mut snd_ty_holder);
         ctx.expected_type = snd_saved;
         match(
           snd_error,
-          .Some(e) => if(_is_unknown_name_error(&e), {
+          .Some(e) => if(_is_unknown_name_error(&e) || _is_settled_operand_error(&e), {
             undo_move_log(&snd_moves);
             unmark_node_preevaluated(ast_expr_id(&first_arg));
             return(.Err(e));
@@ -15751,7 +15772,15 @@ _evaluate_function_call_unanchored :: (
       ctx.expected_type = saved_op_et;
       match(
         op_call_err,
-        .Some(op_e) => return(.Err(op_e)),
+        .Some(op_e) => {
+          if(_operand_type_settled(&receiver_ty), {
+            op_e_text := op_e.to_string();
+            g_settled_operand_error.with_mut({ op_e_text }(x) => {
+              x.* = Option(String).Some(op_e_text.clone());
+            });
+          });
+          return(.Err(op_e));
+        },
         .None => ()
       );
       call_result_op := match(
