@@ -1,5 +1,7 @@
 # `StringBuilder.write_f64` silently truncates at 63 bytes
 
+**Status: FIXED** (2026-12-28). `write_f64` asks `snprintf` for the length first and writes into the builder itself, so nothing is cut off. `write_hex` keeps its stack buffer: a `u64` is at most 16 digits. Test: `tests/string/string-builder.test.yo`.
+
 **Severity:** S2 — unchecked `snprintf` into a 64-byte buffer — large floats silently truncate to a prefix wrong by orders of magnitude
 
 **Status:** open (found by the `std/` `///` doc sweep, 2026-09-11)
