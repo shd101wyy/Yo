@@ -91,7 +91,7 @@ yo test ./tests/try.test.yo --bail -v --parallel 1 &> output.txt                
 yo test ./tests/try.test.yo --test-name-pattern "try in a closure" --parallel 1
 yo test ./tests --exclude tests/internal --exclude tests/cli-cases --bail          # language suite (both excludes required)
 yo test ./std --bail
-yo test ./tests/internal/parser.test.yo --parallel 1   # internal tests: ONE file at a time, never the whole directory
+yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --together --parallel 1   # internal tests: the files you need in ONE binary, never the whole directory
 
 yo check ./tmp/fixme.yo                                # tmp/ is the gitignored scratch area
 yo compile tmp/fixme.yo --emit-c --skip-c-compiler --optimize 2
@@ -139,7 +139,7 @@ A PR is admin-merged as soon as its Tier 1 passes; develop's battery is the full
 
 - **Tier 1, the merge gate** (~20–30 min, local, before opening the PR). Selection recipe: `testing.instructions.md`, "Choosing a Tier 1 gate".
   - `yo build --std-path ./std` when `src/` changed (otherwise reuse a develop-built binary); `check ./src` and `check ./std`.
-  - The feature's own tests and tests naming a changed identifier, one file per `yo test` call, plus the `tests/internal` files that import a changed `src/` module or name a changed identifier, capped at ~8 (list the rest under Deferred).
+  - The feature's own tests and tests naming a changed identifier, one file per `yo test` call, plus the `tests/internal` files that import a changed `src/` module or name a changed identifier, all in one `yo test … --together`, capped at ~8 (list the rest under Deferred).
   - `scripts/cli-diff-test.sh` when std, CLI output, diagnostics text or a `yo fix` migration changed; read each GOLDEN-DIFF before `--record`.
   - A change to what parses or type-checks outside `src/`/`std/` also needs: seed-run `yo test` steps in `.github/workflows/` run with the seed; `scripts/check-embedded-yo.sh`; and the tree binary first on `PATH` as `yo` for programs embedded in test string literals (`issues/fixed/2026-10-18-the-fv-job-runs-generation-a-test-files-with-the-seed.md`).
   - A change that touches sizes, capacities, integer bounds or bit math: its tests on wasm32 too (`--target wasm32-wasip1`; `usize` is 32 bits there; `testing.instructions.md`, "WASM testing").

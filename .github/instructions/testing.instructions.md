@@ -359,7 +359,9 @@ From an edit in `src/` to a tested binary, in this order:
    It takes its own slot of the heavy lock. It prints the errors `yo check` finds in everything `src/main.yo`
    reaches, so do not run `check ./src` just before it.
 2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
-   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file.
+   share, for `tests/internal` nearly the whole compiler, is evaluated and compiled once and not once a file:
+   `yir-build-bindings`, `binding`, `types-guards` and `match-binding-shadow` together took 592 s where the first
+   alone took 492 s (2026-12-28).
    `--shard`, `--test-name-pattern`, `--bail` and `--json` work as they do without it. Each file is a module of
    its own, so two files may use one name; each test is still a process of its own, under ASan, with the same
    leak verdict; an expression codegen could not transpile fails the compile, as in one file's batch. A file
@@ -821,7 +823,7 @@ new pin in the Yo PR.
 
 Tier 1 (AGENTS.md, "Gating: three tiers") is targeted at the diff; develop's battery runs everything.
 Picking every `tests/internal` file costs hours (each re-evaluates the compiler, 4–7 min, even for two
-tests), and passing many files to one `yo test` call fails in 0 s.
+tests); several files in one `yo test` call need `--together`.
 
 - **Always:** `yo build --std-path ./std` (when `src/` changed), `check ./src` and `check ./std` (each with
   `--std-path ./std`), `yo fmt --check` on the changed `.yo` files with the tree binary,
@@ -855,7 +857,7 @@ tests), and passing many files to one `yo test` call fails in 0 s.
     identifier (`grep -lw`);
   - a `std/`- or prelude-only change selects no file by import: add `compile.test.yo` as the
     self-compile smoke, plus any grep hit;
-  - cap the selection at ~8 files, one per call; leave the rest to develop's battery and say so under
+  - cap the selection at ~8 files, all in one `yo test <files> --together`; leave the rest to develop's battery and say so under
     Deferred. **Never run the whole `tests/internal` directory locally** (branch gates, reviews and
     regenerations alike, in-process or serial): it takes hours and concurrent runs collide on shared
     `/tmp` fixtures, producing false watch and module_invalidation failures.
@@ -929,6 +931,7 @@ file reaching `evaluator/index.yo` pays a compiler-sized compile.
 
 ```bash
 yo test ./tests/internal/parser.test.yo --parallel 1
+yo test ./tests/internal/parser.test.yo ./tests/internal/lexer.test.yo --together --parallel 1
 ```
 
 - **Several files in one binary with `--together`, never the whole directory locally** (see "The development
