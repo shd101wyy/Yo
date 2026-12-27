@@ -1,0 +1,33 @@
+// expect: accept
+// `&a.*.b.*.s` freezes `a`: the other task owns handles to both cells and drops or unshares each.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+Outer :: struct(b : Rc(P));
+derive(Outer, Clone);
+attack :: (fn(o : Rc(Outer), i : Rc(P), io : Io) -> Impl(Future(unit)))(
+  io.async({ o, i }(io : Io) => {
+    mut(x) := Rc.clone(o);
+    assert(Rc.get_mut(&mut x).is_none(), "the outer cell is shared");
+    Rc.make_mut(&mut x).b = Rc.new(P(s : String.from("another inner cell, long enough to be allocated")));
+    drop(x);
+    mut(y) := Rc.clone(i);
+    assert(Rc.get_mut(&mut y).is_none(), "the inner cell is shared");
+    Rc.make_mut(&mut y).s = String.from("the inner cell copied, long enough to be allocated");
+    match(Rc.try_unwrap(Rc.clone(i)), .Ok(_) => panic("alone"), .Err(_) => ());
+    ()
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  i := Rc.new(long("inner"));
+  a := Rc.new(Outer(b : Rc.clone(i)));
+  r := &a.*.b.*.s;
+  io.await(attack(Rc.clone(a), i, io));
+  println(r);
+});
+export(main);

@@ -1,0 +1,25 @@
+// expect: E0911
+// H9 of the review of 2026-12-24 (README.md beside this file): a trait member over two `Self` values joins two instances; a field read then trusts one of them.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+
+S :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E, w : i32));
+W :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+V :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &(i32, p)));
+Mg :: trait(merge : (fn(self : Self, other : Self) -> Self));
+impl(generic(p : Origin), V(p), Mg(merge : (fn(self : Self, other : Self) -> Self)(other)));
+f :: (fn(generic(M : Type), x : M, y : M, where(M <: Mg)) -> M)(x.merge(y));
+main :: (fn() -> unit)({
+  a := Box.new(i32(1));
+  mut(o) := Option(&i32).Some(&a.*);
+  {
+    b := Box.new(i32(2));
+    k := V(a)(r : &a.*);
+    j := V(b)(r : &b.*);
+    m := f(k, j);
+    o = .Some(m.r);
+  };
+  match(o, .Some(r) => println(r), .None => ());
+});
+export(main);

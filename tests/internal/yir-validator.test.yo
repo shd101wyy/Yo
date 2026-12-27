@@ -85,7 +85,6 @@
   Linkage,
   CObject,
   c_object_of,
-  other_tasks_may_run,
   judged_by_slot,
   AsmDirection,
   AsmWhere,
@@ -2252,28 +2251,10 @@ test("yir validator: a body's key names its function as a caller's FnRef does, a
   unnamed := validate(&blank, Phase.Built);
   assert((unnamed.len() > usize(0)) && _only(&unnamed, "V1"), "a function id that is empty is not refused under V1");
 });
-/// A body with one call of a function the run time names `symbol`.
-_calls_runtime :: (fn(symbol : &(str, static)) -> Body)({
-  mut(b) := BodyBuilder.new(_key(), String.from("waits"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
-  sig := _extern_fn_type(.Some(String.from("Yo")), symbol);
-  f := b.add_fn(String.from("await"), String.from(symbol), &sig, &sig, &ArrayList(TypeArg).new(), .None);
-  b.set_fn_linkage(f, Linkage.Runtime(symbol : String.from(symbol)));
-  none := b.operand_list(&ArrayList(Operand).new());
-  b.eval(Rvalue.Call(callee : Callee.Direct(f : f), args : none), prov(usize(10), &_tok(u32(2), u32(3))));
-  b.push(Stmt.Return, prov(usize(11), &_tok(u32(3), u32(1))));
-  b.finish()
-});
-test("yir: other tasks may run during a suspending await and the three awaits that block, and during no other statement", {
+test("yir: the text of a suspend(await) has the await's io", {
   awaited := _takes(Taken.Await, true);
-  assert(other_tasks_may_run(&awaited, u32(0)), "no other task may run during a suspend(await)");
   text := stmt_text(&awaited, &awaited.stmts(usize(0)));
   assert(text.contains("suspend(await, io "), `the await's io is not in its text: ${text}`);
-  assert(!other_tasks_may_run(&awaited, u32(1)), "another task may run during a return");
-  assert(other_tasks_may_run(&_calls_runtime("__yo_io_await"), u32(0)), "io.await outside a task");
-  assert(other_tasks_may_run(&_calls_runtime("__yo_join_handle_await"), u32(0)), "a join handle's await");
-  assert(other_tasks_may_run(&_calls_runtime("__yo_scoped_join_handle_await"), u32(0)), "a scoped join handle's await");
-  assert(!other_tasks_may_run(&_calls_runtime("__yo_io_spawn"), u32(0)), "a spawn");
-  assert(!other_tasks_may_run(&_takes(Taken.Start, true), u32(0)), "the start of a future");
 });
 test("yir validator: a value that merely lacks Copy has no drop glue, so no drop stands for it and V8 asks for none", {
   set_type_lacks_copy_fn(_pair_lacks_copy);

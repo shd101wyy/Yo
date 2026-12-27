@@ -26,10 +26,17 @@ The same body is accepted without the `ensures`, labeled result or not. A body t
 (`if(b, x, x)` with `x : &str`) is accepted with the `ensures`. An enum payload `w : &(str, static)` returned from a
 `match` under an `ensures` fails the same way: `Expected: str`, `Actual: &str`.
 
-## Root cause (to confirm)
+A `return(...)` of a literal passed `yo check`, and the hidden binding was typed `str` over a `&str` value: the lowered
+body broke rule V4 (`YO_YIR=survey`: "the value has type &str and its destination _2 has type str").
 
-The hidden exit binding of the contract wrapper is bound as the declared result
-(`_bind_contract_exit_reference`, `src/evaluator/exprs/initialization-assignment.yo`, the fix of
-`issues/fixed/2026-12-15-an-ensures-on-a-function-returning-a-reference-is-a-raw-pointer-in-safe-code.md`). A body whose
-value is not a place (a literal, a payload that is itself a reference) seems to be checked against the pointee type
-instead of the reference type.
+## Root cause
+
+A `&(str, static)` result is held in a value slot, `ValueSlot(&str)`, so `t_slot_is_borrow` is false of it. The wrapper of
+a contracted body (`wrap_function_body_with_contracts`, called in `src/evaluator/calls/function-type.yo`) binds each
+exit's value untyped for a reference result and at the recorded result type otherwise, and the recorded expression is the
+pointee's: the binding was `(ret : str) = v`.
+
+## Fix
+
+A value slot that holds a reference (`t_slot_is_value_ref`) binds untyped too. Test: `tests/exit-reference-value.test.yo`,
+"a static view result under an ensures".

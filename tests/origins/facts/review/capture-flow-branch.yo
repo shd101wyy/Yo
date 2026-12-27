@@ -1,0 +1,20 @@
+// expect: E0911
+// A store under a branch.
+// What the body puts from one capture into another is there from the literal on: `h` holds the loan of `x`, which ends before `h` is read (LOAN_FACTS_PASS §5.6).
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  z := String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  mut(h) := Option(&String).Some(&z);
+  {
+    x := String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+    (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut h, rx : &x, rz : &z }() => {
+      if(rx.*.len() > usize(3), {
+        s.* = .Some(rx);
+      });
+    });
+    c();
+  };
+  match(h, .Some(r) => println(`OUT: ${r.*.substring(usize(0), usize(5))}`), .None => println("none"));
+});
+export(main);

@@ -1,0 +1,29 @@
+// expect: E0911
+// The handle is a mutable global, which the other task reassigns.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+P :: struct(s : String);
+derive(P, Clone);
+long :: (fn(t : &str) -> P)(P(s : `${t}, long enough to be a string of the heap`));
+
+(mut(G) : Option(Rc(P))) = .None;
+attack :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((_io : Io) => {
+    G = .None;
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  G = .Some(Rc.new(long("first")));
+  match(
+    &G,
+    .Some(h) => {
+      r := &h.*.*.s;
+      io.await(attack(io));
+      println(r);
+    },
+    .None => ()
+  );
+});
+export(main);
