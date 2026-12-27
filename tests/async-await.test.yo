@@ -8302,3 +8302,101 @@ test("such a future is awaited in an async body, over a local and over a tempora
   });
   assert(io.await(outer) == usize(85), "39 and 45 bytes, and 1");
 });
+// An `io.async` body that names a `&` parameter captures the reference, as
+// `{ name }` does (VERDICTS-44 R-CAP-1), so its future holds the caller's
+// place: the caller keeps the place while the future lives.
+_length_named_in_the_body :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.len()
+  })
+);
+_length_listed :: (fn(kept : &String, io : Io) -> Impl(Future(usize)))(
+  io.async({ kept }(io : Io) => {
+    io.await(yield_now(io));
+    kept.len()
+  })
+);
+_number_named_in_the_body :: (fn(kept : &i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.*
+  })
+);
+_number_with_no_await :: (fn(kept : &i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => kept.*));
+_clone_named_in_the_body :: (fn(generic(T : Type), kept : &T, io : Io, where(T <: Clone)) -> Impl(Future(T)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    kept.clone()
+  })
+);
+_KeptName :: struct(text : String);
+impl(
+  _KeptName,
+  length : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+    io.async((io : Io) => {
+      io.await(yield_now(io));
+      self.text.len()
+    })
+  ),
+  length_of_the_field : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(_length_through_an_option(&self.text, io))
+);
+_length_by_a_function :: (fn(make : &Impl(Fn(kept : &String, io : Io) -> Impl(Future(usize))), kept : &String, io : Io) -> usize)({
+  f := make(kept, io);
+  k := _overwritten_stack(i32(7));
+  io.await(f) + usize(k - i32(14))
+});
+_kept_text :: (fn() -> String)(String.from("a text that is long enough for the heap"));
+test("an `io.async` body that names a `&` parameter reads the caller's place", {
+  s := _kept_text();
+  n := i32(41);
+  a := _length_named_in_the_body(&s, io);
+  b := _length_listed(&s, io);
+  c := _number_named_in_the_body(&n, io);
+  d := _number_with_no_await(&n, io);
+  e := _clone_named_in_the_body(&s, io);
+  f := _clone_named_in_the_body(&n, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the calls are written over");
+  assert(io.await(a) == usize(39), "a String");
+  assert(io.await(b) == usize(39), "a String of a capture list");
+  assert(io.await(c) == i32(41), "an i32");
+  assert(io.await(d) == i32(41), "an i32, with nothing to wait for");
+  assert(io.await(e) == s, "a type variable that is a String");
+  assert(io.await(f) == n, "a type variable that is an i32");
+  assert(io.await(_length_named_in_the_body(&_kept_text(), io)) == usize(39), "a temporary lives to the end of the await");
+});
+test("a method's `self` and the parameter of a function value are the caller's places too", {
+  s := _kept_text();
+  p := _KeptName(text : _kept_text());
+  a := p.length(io);
+  b := p.length_of_the_field(io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frames of the calls are written over");
+  assert(io.await(a) == usize(39), "`self` named in the body");
+  assert(io.await(b) == usize(39), "a field of `self` inside another value");
+  assert(_length_by_a_function(&_length_named_in_the_body, &s, io) == usize(39), "a function");
+  assert(_length_by_a_function(&((t, io) => _length_through_an_option(t, io)), &s, io) == usize(39), "a closure");
+});
+test("the place that such a future holds is kept while the future lives", {
+  mut(n) := i32(41);
+  f := _number_named_in_the_body(&n, io);
+  comptime_expect_error({
+    n = i32(5);
+  }, "is still live");
+  assert(io.await(f) == i32(41), "the future reads n");
+  n = i32(5);
+  assert(n == i32(5), "the future has ended");
+  comptime_expect_error({
+    g := _length_named_in_the_body(&_kept_text(), io);
+    _ := io.await(g);
+  }, "temporary");
+  comptime_expect_error({
+    s := _kept_text();
+    _ := io.spawn(_length_named_in_the_body(&s, io));
+  }, "borrows");
+  comptime_expect_error({
+    s := _kept_text();
+    _ := BoxFuture.new(_length_named_in_the_body(&s, io));
+  }, "cannot be boxed");
+});
