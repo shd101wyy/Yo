@@ -398,6 +398,9 @@ Measured (interleaved, `check ./src`, 262/262 on every run):
 | **chunked N=4 + ThinLTO** | **87.41 s** | **-2.9% (faster)** |
 | chunked N=4, no LTO | 102.81 s | +14.2% |
 
+(2026-12-28: no longer so for the compiler at 32 units, +17% instructions. The two causes and their repair:
+[`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §7.3.)
+
 So the design decision changes: **a chunked build at `-O1`+ gets `-flto=thin`
 automatically** (`--no-chunk-lto` opts out, wasm excluded; at `-O0` it is
 skipped — see the `-O0` measurement under step 3). It is not a tuning knob at
