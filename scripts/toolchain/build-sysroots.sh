@@ -29,6 +29,7 @@ MIMALLOC=$PWD/vendor/mimalloc
 
 # shellcheck disable=SC2046 # one word for each package
 apk add --no-cache -q $(awk '$1 == "apk" && $2 ~ /^(cmake|ninja-build|python3|make|patch|llvm22)$/ { print $2 "=" $3 }' toolchain.lock)
+sh scripts/toolchain/apk-set.sh sysroots
 for t in cc gcc clang ld; do
   if command -v $t >/dev/null; then echo "this image has $t: something could be built by it"; exit 1; fi
 done

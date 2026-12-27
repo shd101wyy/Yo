@@ -128,8 +128,9 @@ Alpine's clang and libstdc++, a static link, no LTO. Musl's malloc and its x86_6
 `scripts/musl-fastmem.c`, as in Yo's own release: `yo-cc` compiles `yo.c` at `-O2` in 205 s with them and in 243 s
 without, and in 268 s and 328 s on another runner (S0). Two builds of one
 day gave the same executable, byte for byte (S0). The image and
-the exact version of each Alpine package are pinned: when Alpine replaces one, the build fails and the pin is moved on
-purpose.
+the exact version of each Alpine package are pinned, and the content of every package of the build's container, those
+that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
+moved on purpose.
 
 **How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
 
