@@ -42,6 +42,7 @@
 } :: import("../../types/guards.yo");
 { is_opaque_value_type, opaque_types_text, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
+{ lookup_recursive_type_ref } :: import("../../evaluator/calls/comptime-fn.yo");
 { stable_type_identity, nominal_instance_node_id } :: import("../../types/type-key.yo");
 {
   CodeGenContext,
@@ -242,13 +243,22 @@ collect_named_type :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensu
   collect_type(type, context);
   g_collect_open_types = saved;
 });
+/// Whether `type` is what a type constructor gives for a call of itself while it
+/// runs (`_recursive_placeholder`, evaluator/calls/comptime-fn.yo).
+_stands_for_itself :: (fn(type : &TypeValue) -> bool)(match(type, Rc(.SomeT({ id })) => lookup_recursive_type_ref(id).is_some(), _ => false));
 /// Whether `type` is an instance at a generic definition's own parameters
 /// (`Option(V)`, the map entry `Tuple(K, V)`): a type variable that no value
 /// decides is part of its layout. It comes from the body of a generic
 /// function, which has no C of its own; each specialization has its own types.
 /// A type variable in a function-typed field is erased, so it does not count.
-_is_open_instance :: (fn(type : &TypeValue, visited : &mut HashSet(String), ensures(is_open || !type_contains_some_type(type))) -> (is_open : bool))({
+/// Neither does the one that stands for a constructor inside itself, where
+/// another constructor names it (`Bk(q, p)` in `Nd(p, q)`): the instance is
+/// known, and the program holds values of it.
+_is_open_instance :: (fn(type : &TypeValue, visited : &mut HashSet(String), ensures(is_open || !type_contains_some_type(type) || _stands_for_itself(type))) -> (is_open : bool))({
   ty := resolve_struct_shell(resolve_enum_shell(type));
+  if(_stands_for_itself(&ty), {
+    return(false);
+  });
   if(type_contains_some_type(&ty), {
     return(true);
   });

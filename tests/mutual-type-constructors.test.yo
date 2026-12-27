@@ -1,0 +1,38 @@
+//! Two type constructors that hold each other. While `_Nd(p, q)` is made, the
+//! evaluator writes the `_Nd` inside `_Bk(q, p)` as a stand-in. A value of
+//! `_Nd` is a concrete type all the same: its C struct and those of its fields
+//! are declared. What a program cannot do with the field yet is in
+//! issues/2026-12-28-two-type-constructors-that-hold-each-other-cannot-use-the-link.md.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+_Bk :: (fn(comptime(r) : Origin, comptime(s) : Origin) -> comptime(Type))(struct(link : Option(Box(_Nd(s, r))), c : &(String, r)));
+_Nd :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(a : &(String, p), b : &(String, q), next : Option(Box(_Bk(q, p))))
+);
+test("a value of a type that holds the other constructor in a box", {
+  x := String.from("x");
+  y := String.from("y");
+  n := _Nd(x, y)(a : &x, b : &y, next : .None);
+  assert((n.a.* == "x") && (n.b.* == "y"), "the fields");
+});
+
+_RcB :: (fn(comptime(r) : Origin, comptime(s) : Origin) -> comptime(Type))(struct(link : Option(Rc(_RcA(s, r))), c : &(String, r)));
+_RcA :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(a : &(String, p), b : &(String, q), next : Option(Rc(_RcB(q, p))))
+);
+test("in a counted reference", {
+  x := String.from("x");
+  y := String.from("y");
+  n := _RcA(x, y)(a : &x, b : &y, next : .None);
+  assert((n.a.* == "x") && (n.b.* == "y"), "the fields");
+});
+
+_EnB :: (fn(comptime(r) : Origin, comptime(s) : Origin) -> comptime(Type))(enum(Leaf(c : &(String, r)), Up(link : Box(_EnA(s, r)))));
+_EnA :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(enum(End(a : &(String, p)), Down(next : Box(_EnB(q, p)))));
+test("in a variant of an enum", {
+  x := String.from("x");
+  y := String.from("y");
+  n := _EnA(x, y).End(&x);
+  assert(match(&n, .End(a) => (a.*.* == "x"), .Down(_) => false) && (y == "y"), "the variant");
+});
