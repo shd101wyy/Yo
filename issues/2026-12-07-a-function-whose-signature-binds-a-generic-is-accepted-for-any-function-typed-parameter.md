@@ -88,3 +88,25 @@ reaches `check_if_function_parameter_matches_argument`'s `are_types_compatible` 
 The gate should ask whether the given type has FREE type variables: a walk that skips the variables a
 nested `Func` binds in its own `forall_types`. `are_types_compatible` already rejects the pair (the
 binding form). The regression test is the reproducer as a `comptime_expect_error` case in `tests/`.
+
+## Re-check, 2026-12-27
+
+Still real in the code of v0.2.95, and it is a memory-safety defect: safe code reads and writes through
+a pointer that nothing set. Here `wrong` is called with one of its three arguments, saves the old value of
+`s.*` (a read) and writes 1234 there; AddressSanitizer reports a SEGV. By `issues/README.md` that is S1.
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Gen :: struct(f : (fn(generic(T : Type), x : T) -> T));
+Callback :: (fn(x : i32) -> i32);
+call :: (fn(f : Callback) -> i32)(f(i32(7)));
+wrong :: (fn(x : i32, s : &mut i32, g : Gen) -> i32)({
+  s.* = i32(1234);
+  x
+});
+main :: (fn() -> unit)({
+  println(call(wrong));
+});
+export(main);
+```

@@ -3705,7 +3705,7 @@ and in git, not a silent edit.
         and first-class, and `xs(i)` is re-derived by the user or by a
         non-escaping closure: `xs.indices().map(i => xs(i).len())` —
         Swift's index model. Growth mid-walk is an out-of-bounds error, not
-        UB (the test `issues/collection-iterators-have-no-sound-post-v2b-shape.md`
+        UB (the test `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`
         requires).
       - **`into_iter()` consumes**, and `iter()` on an `Rc(C)` iterates a
         shared container through a first-class handle with decision 38 D's
@@ -3738,7 +3738,7 @@ and in git, not a silent edit.
       a clone per walk being the hidden copy this plan removes.
     - **The shape, settled 2026-10-17 (V2b B7, before decision 43's
       reference types exist).** The open S2
-      `issues/collection-iterators-have-no-sound-post-v2b-shape.md` asked
+      `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md` asked
       which iterator survives a uniquely owned buffer when no borrow can sit
       in a struct. The position:
       - **Three forms, one per need, and no iterator value holds the
@@ -6047,7 +6047,7 @@ lands after V1 step 2, because its resource cells are the unique `Box`
     that copied the descriptor ran on a closed, possibly reused one once the
     handle moved and dropped), so `read`/`write` live in the `Reader`/`Writer`
     impls (a function cannot yet return another call's borrowing future,
-    `issues/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`);
+    `issues/fixed/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`);
     the HTTP deadline's exchange is a scoped child; `Child` closes its pipe
     ends on drop; close paths mark the state closed before the close is
     submitted; `BufReader.into_inner` and `BufWriter.into_parts` give the
@@ -8827,7 +8827,7 @@ heavy run, the command is given in item 2.
          `xs.clone().into_iter()`.
      - Needs: B6 (the iterators read through the accessors). Valid before
        the flip: a `ref` container moved into `into_iter` still copies.
-       Closes `issues/collection-iterators-have-no-sound-post-v2b-shape.md`.
+       Closes `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`.
      - Tier 1: build if src changed; `tests/for_macro_borrow.test.yo`,
        `tests/for_macro_borrow_strict.test.yo`,
        `tests/iterator_combinators.test.yo`,

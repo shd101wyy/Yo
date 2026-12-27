@@ -9,7 +9,7 @@ threads a procedure through a closure hits it — the SICP-in-Yo book hit it in
 
 - Filed: 2026-12-12, found writing SICP-in-Yo chapter 3 (`sicp-yo`).
 - No duplicate: the nearest docs are
-  [`2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument`](../2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument.md)
+  [`2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument`](2026-11-10-a-fn-value-lent-to-a-projections-impl-fn-slot-emits-a-void-pointer-argument.md)
   (passing a lent `fn` value into an `Impl(Fn)` slot, a call site) and
   [`2026-10-17-a-declared-send-binding-of-a-named-function-is-rejected`](../2026-10-17-a-declared-send-binding-of-a-named-function-is-rejected.md).
   This one is a **capture** the type checker accepts: the closure's stored

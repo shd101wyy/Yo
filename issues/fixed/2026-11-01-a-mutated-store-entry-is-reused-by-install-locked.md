@@ -27,4 +27,4 @@ Cost: one sha256 pass over each dependency tree per `yo install`. The trees are 
 ## Follow-ups (not this fix)
 
 - `yo cache verify` (walk the store, report mismatched entries) and making landed trees read-only on disk are the harder bars; file separately if wanted.
-- The tool that wrote into the store is its own bug: `issues/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`.
+- The tool that wrote into the store is its own bug: `issues/fixed/2026-11-01-a-sweep-tool-wrote-into-the-content-addressed-store.md`.

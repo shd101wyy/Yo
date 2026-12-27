@@ -34,7 +34,7 @@ error[E0909]: This value borrows `self` (the capture `self : &self` at .../std/n
 Two halves must agree and do not:
 
 1. The test-batch generator (the self-test harness in `src/main.yo` that writes `.yo_selftest_batch_*`) prints a method call whose result is returned as a parenthesized callee — `(s.read)(args)` — rather than the sugar form `s.read(args)` the source carried.
-2. #1602's callee lend (the fix behind `issues/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`) re-roots the returned future's borrows at the caller's argument places only when it can see the method-call structure; the fn-value call form carries no receiver mapping, so `reject_second_class_return` still finds the borrow rooted at the callee's `self` and rejects.
+2. #1602's callee lend (the fix behind `issues/fixed/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`) re-roots the returned future's borrows at the caller's argument places only when it can see the method-call structure; the fn-value call form carries no receiver mapping, so `reject_second_class_return` still finds the borrow rooted at the callee's `self` and rejects.
 
 The same divergence would bite any test that RETURNS a borrowing method call, not just these rows.
 

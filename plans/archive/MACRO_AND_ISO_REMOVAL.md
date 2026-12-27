@@ -941,7 +941,7 @@ touches every `for` in 48 files under `tests/`, 25 of them `*.test.yo`). Bootstr
     wanted, is a desugar/builtin — not a macro.
 - **C6 — records.**
   - **KEEP the nested-eval issue open**
-    (`issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`):
+    (`issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`):
     its remaining fragility is a nested `evaluate_expression_raw` inside a
     DERIVE-generated body, and derive stays. Retitle it without "macro".
   - **The `FnOnce`-twice S2**

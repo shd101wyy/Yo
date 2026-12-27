@@ -1165,7 +1165,7 @@ freed memory; this lane did not repeat the sanitizer runs); every program of row
   cannot be moved, and cannot be lent when it is `mut` (E0916). What is left are the borrows lent to calls, which the
   checker judges there (E0910), and the references a `match` binds. No program was found that the checker accepts
   there and that is unsound. When a block's bindings become locals
-  (`issues/2026-12-24-a-local-of-a-module-level-initializers-block-is-undeclared-in-the-c.md`), an initializer holds
+  (`issues/fixed/2026-12-24-a-local-of-a-module-level-initializers-block-is-undeclared-in-the-c.md`), an initializer holds
   the loans a function body does, and the pass needs no change.
 - **The codes and sites.** E0910 against E0911 and E0912 against E0911 are decided by different facts than
   today. Hence the `code` and `site` kinds.

@@ -125,7 +125,7 @@ Nothing enforces this; the failure mode is silent. The bill so far:
 - `issues/fixed/yo-self-macro-dispatch-corruption.md` — macro dispatch
   intermittently corrupted the heap; `MACRO_DISPATCH_ENABLED` stayed `false`
   in committed builds for months (`src/evaluator/calls/function.yo:118`).
-- `issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`
+- `issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`
   — **still open**: nested eval inside a macro/derive-generated body corrupts
   the enclosing module evaluation.
 - `issues/fixed/recur-short-circuit-inside-macro-body.md`,
@@ -310,7 +310,7 @@ tests/ uses both heavily).
   port artifact). Touches node-identity/ExprInfo-keying invariants — bigger
   and riskier; only worth it if the remaining macro set grows.
 - Root-cause the open nested-eval corruption
-  (`issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`)
+  (`issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`)
   — likely falls out of `plans/archive/YO_SELF_ENV_SHARING.md`.
 
 ## Part 4 — Documentation

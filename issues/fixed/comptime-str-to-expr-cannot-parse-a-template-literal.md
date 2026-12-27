@@ -88,7 +88,7 @@ return(comptime(Expr)); got Comptime": the parse error was swallowed and the
 half-built value reported its own type.
 
 This is the same injected import behind
-`issues/nested-backtick-template-interpolates-the-injected-import.md`.
+`issues/fixed/nested-backtick-template-interpolates-the-injected-import.md`.
 
 ## Fix
 

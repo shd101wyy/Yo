@@ -6,7 +6,7 @@ specialization worked, so nothing was reported. Phase 6 steps 3–4 of
 would have turned it into a false error on the prelude.
 
 **Status:** FIXED 2026-10-01 on branch `tss/generic-extern-trial`. Found the same day while
-tracing `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md` with
+tracing `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md` with
 `YO_DEBUG_SWALLOW=1`: the prelude's `GcTracer.visit` (`std/prelude.yo`) failed its trial on
 every `check`.
 
@@ -124,7 +124,7 @@ because the trial never records one. A concrete specialization reports it.
   (`std/imm/sorted_map.yo:647`). Added: 1 × `Incompatible type with expected type …
   Actual: unit` at `std/imm/map.yo:1042` (`Map(K, U).new()` in `map_values`). This is not a
   new defect. The trial now gets past `_map_values_node` and reaches a later statement that
-  hits the existing `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md` family;
+  hits the existing `issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md` family;
   the same message is already swallowed at `map.yo:1018` and `1026` (`List(K).new()`).
 - Hello-world `check` (prelude + `std/fmt`): 110 → 108 swallows. The two removed lines are
   both `GcTracer.visit`.

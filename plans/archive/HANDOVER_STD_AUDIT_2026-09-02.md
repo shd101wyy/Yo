@@ -589,7 +589,7 @@ nested if, claimed drop at :1780190 outside). The general fix needs the
 emitter to track which C block each temp was declared in — architecture
 work. Decision: #397 closed with the full analysis (branch deleted; three
 attempted designs preserved in the issue text), bug filed OPEN at
-`issues/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md` with the author
+`issues/fixed/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md` with the author
 workaround (begin-form arm bodies). #398 was rebuilt standalone off develop
 (branch force-pushed as std-string-row-closure; NOT stacked): the three
 `&&`-in-non-begin-arm test asserts reshaped to `begin(...)` form — string
@@ -620,7 +620,7 @@ just reports the batch eval error first (reproduced locally in seconds).
 PR398 merged (squash) into develop after 26/26 green checks (three CI rounds:
 round 1 = the staged codegen fix's json UAF; round 2 = the FromIterator
 regression; round 3 clean). #397 closed with analysis; the codegen bug is
-OPEN at issues/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md. The audit's
+OPEN at issues/fixed/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md. The audit's
 string row and regex row are now CLOSED. Post-merge develop run to watch;
 next queue item unchanged (blocked set + polish rows: cli typed values, LSP
 UTF-16, D4 PR 9, fmt dedup, collections drain/HashSet/BTreeMap real tree,

@@ -156,7 +156,7 @@ The spelling `dyn(Rc.new(f, alloc : …))` reaches user code with static-argumen
 One gap found by the same probe: a **closure literal** inside `dyn(rc(<closure>, alloc : …))` is rejected
 ("Expected a function type"). The contextual typing that `dyn(rc(u => …))` relies on matches only a one-argument
 cell call (`src/evaluator/values/dyn.yo:986`). Filed as
-`issues/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` (S2). Workaround: bind the
+`issues/fixed/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` (S2). Workaround: bind the
 closure with a type first.
 
 ## 3. Explicit and implicit

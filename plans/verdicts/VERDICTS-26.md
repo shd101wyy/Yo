@@ -17,7 +17,7 @@
 3. *A unique value in a counted cell* — confirmed: `generate_dyn_box_functions` builds every auto-box with `__yo_rc_alloc` under a `__yo_ref_header_t` (functions/dyn.yo:140-148), and the vtable prefix is `{type_id, retain, release, clone}` (gc_runtime.yo:631-636), so a decision-7 `Dyn` pays a count and, for `Send`, atomics (`_A` keys, exprs/dyn.yo:127-131) that nothing reads.
 4. *Hidden allocation* — confirmed. Probe `p3`: a plain `dyn(v)` puts 0 blocks in a counting allocator and one on the global heap; `dyn(Rc.new(v, alloc : .Some(a)))` puts 1 in `a`; the clone of that `Dyn(T, Clone)` lands in `a` (2 blocks); `Rc(Dyn(Probe)).new(dyn(v), alloc : .Some(a))` puts 1 in `a` and one hidden global block. Also measured: **the v0.2.75 seed rejects `dyn(Box.new(v))`** outright (`p2`: "Type Box(Sq) does not implement the trait Probe required by dyn(Probe)") — the generations in Q5 follow from that.
 
-**One correction to the brief's premises.** The open S2 `issues/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` is **fixed on develop**: `_dyn_cell_args_recognized` (dyn.yo:156-178, B3's widening per VERDICTS-7 Q1 condition 3) accepts `(<closure>, alloc : a)`, and probe `p4` — `use_cb(41, dyn(Rc.new(u => (u + k), alloc : .Some(a))))` — compiles and prints 42. Its repro file still spells the deleted `rc(`, which is why it looks open (E0401). It moves to `issues/fixed/` with the counting-allocator row it asks for (nobody added it; `tests/rc_cell.test.yo` has no `alloc : .Some` row). Not a decision item; a housekeeping PR.
+**One correction to the brief's premises.** The open S2 `issues/fixed/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` is **fixed on develop**: `_dyn_cell_args_recognized` (dyn.yo:156-178, B3's widening per VERDICTS-7 Q1 condition 3) accepts `(<closure>, alloc : a)`, and probe `p4` — `use_cb(41, dyn(Rc.new(u => (u + k), alloc : .Some(a))))` — compiles and prints 42. Its repro file still spells the deleted `rc(`, which is why it looks open (E0401). It moves to `issues/fixed/` with the counting-allocator row it asks for (nobody added it; `tests/rc_cell.test.yo` has no `alloc : .Some` row). Not a decision item; a housekeeping PR.
 
 Confidence: 0.95 on removing auto-boxing; the model is Q2's.
 
@@ -152,7 +152,7 @@ Fix: decision 49 (VERDICTS-26): `dyn(h)` yields `Rc(Dyn(Bump))`, read-only throu
 is E0919 — Gen A removes the adoption path; Gen B adds the `comptime_expect_error` row to tests/dyn.test.yo.
 ```
 
-Also: move `issues/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` to `issues/fixed/` (fixed by B3's recognizer widening; probe `p4`), adding the counting-allocator row it specifies to `tests/rc_cell.test.yo` and respelling its repro's `rc(` as `Rc.new(`.
+Also: move `issues/fixed/2026-10-24-dyn-of-a-placed-rc-closure-literal-is-not-typed-from-the-dyn.md` to `issues/fixed/` (fixed by B3's recognizer widening; probe `p4`), adding the counting-allocator row it specifies to `tests/rc_cell.test.yo` and respelling its repro's `rc(` as `Rc.new(`.
 
 ---
 

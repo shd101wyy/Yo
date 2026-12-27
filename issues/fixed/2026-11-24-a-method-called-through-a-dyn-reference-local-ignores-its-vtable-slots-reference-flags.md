@@ -115,5 +115,5 @@ fixed one (after):
 `probes/cells/tip/dv06_dyn_ref_generic_id.yo` now compiles and prints `OUT: 72` ASan-clean.
 
 A neighbour outside the slot path stays open:
-`issues/2026-11-24-a-reference-to-a-dyn-reference-binding-passed-to-a-reference-to-reference-parameter-passes-the-pair.md`
+`issues/fixed/2026-11-24-a-reference-to-a-dyn-reference-binding-passed-to-a-reference-to-reference-parameter-passes-the-pair.md`
 (`f(&d)` at `f : fn(dd : &(&Dyn(T)))` passes `d`'s pair instead of its address; the test row spells `&dd.*`).

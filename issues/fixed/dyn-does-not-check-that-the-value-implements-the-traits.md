@@ -253,7 +253,7 @@ declared trait bound (symptom 2). One std site was in the second category
 
 ## Two neighbouring defects found while building the canary set — filed separately
 
-- `issues/dyn-of-a-static-method-call-in-a-bare-tail-fn-body-loses-the-payload-type.md`
+- `issues/fixed/dyn-of-a-static-method-call-in-a-bare-tail-fn-body-loses-the-payload-type.md`
   — `dyn(String.from("…"))` as a fn's BARE TAIL types the payload as
   `fn(T : Type) -> Type` and pastes that text into C identifiers. Pre-existing;
   the new check deliberately does not fire (the payload reads as undecidable).

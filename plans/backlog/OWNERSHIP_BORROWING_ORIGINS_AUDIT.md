@@ -141,25 +141,25 @@ basename), or the fix lane that owns it. Severity is `issues/README.md`'s scale.
 | Id | Finding | Sev | Since | Where |
 | --- | --- | --- | --- | --- |
 | B1 | A self-recursive generic function crashes the checker with unbounded specialization | S1 | pre | `issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md` |
-| B2 | A trait-qualified call passes check and emits the trait's type name as a C value | S2 | pre | `issues/2026-11-11-a-trait-qualified-call-passes-check-and-emits-the-traits-type-name-as-a-c-value.md` |
+| B2 | A trait-qualified call passes check and emits the trait's type name as a C value | S2 | pre | `issues/fixed/2026-11-11-a-trait-qualified-call-passes-check-and-emits-the-traits-type-name-as-a-c-value.md` |
 | B3 | A `where`-generic body forwarding a reference to an origin-generic impl passes its address | S2 | pre | `issues/fixed/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` |
 | B4 | A struct with a `&mut &T` field passes check and its C names an undeclared type | S2 | new (P3); fixed — the dependency walk peels every reference level (`fix/develop-c4-asan-pos`, caught by develop's battery on the gcc-built stage-1) | `issues/fixed/2026-11-11-a-struct-with-a-mut-ref-ref-field-passes-check-and-its-c-names-an-undeclared-type.md` |
 | B5 | A lend of a module-level constant in a constructor field emits the address of a literal | S2 | pre | `issues/fixed/2026-11-11-a-lend-of-a-module-level-constant-in-a-constructor-field-emits-the-address-of-a-literal.md` |
 | B6 | `RefCell.with(&mut pick)` with `pick :: (fn(v : &String) -> &String)(v)` passes check and the C does not compile | S2 | pre | the R3 family: add the row to `issues/fixed/2026-11-06-a-generic-result-at-t-reference-is-lowered-as-a-projection.md`'s tests |
 | B7 | A closure that returns an `io.async` future passes check and the C does not compile (`void *` initialized with a struct) | S2 | pre | already open: `issues/fixed/an-impl-fn-local-returning-a-future-is-declared-as-a-void-pointer.md` (the closure-capture form is one more row for it) |
 | B8 | A generic `-> Tuple(T, T)` whose body is `(b, a)` at `T := &i32` emits invalid C | S2 | new (R3, #1904; v0.2.76 rejects with E0901); fixed by #1920 | `issues/fixed/2026-11-12-a-tuple-of-by-value-reference-parameters-emits-invalid-c.md` |
-| B9 | A non-generic `Array(&i32, 2)(rx, rx)` passes check and emits `*rx` into a pointer slot; the lend spelling `Array(&i32, 2)(&x, &x)` is rejected | S2 | pre (v0.2.76 fails it in the evaluator) | `issues/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md` |
+| B9 | A non-generic `Array(&i32, 2)(rx, rx)` passes check and emits `*rx` into a pointer slot; the lend spelling `Array(&i32, 2)(&x, &x)` is rejected | S2 | pre (v0.2.76 fails it in the evaluator) | `issues/fixed/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md` |
 
 ### 3.3 Wrongly rejected, and diagnostics
 
 | Id | Finding | Sev | Since | Where |
 | --- | --- | --- | --- | --- |
-| C1 | A composite holding a shared reference is not `Copy` although the reference is | S2 | pre | `issues/2026-11-11-a-composite-holding-a-shared-reference-is-not-copy-although-the-reference-is.md` |
+| C1 | A composite holding a shared reference is not `Copy` although the reference is | S2 | pre | `issues/fixed/2026-11-11-a-composite-holding-a-shared-reference-is-not-copy-although-the-reference-is.md` |
 | C2 | std `mem.replace` and `Option.take` reject a value that carries an origin, inside std | S2 | pre | `issues/fixed/2026-11-11-std-mem-replace-and-option-take-reject-a-value-that-carries-an-origin-inside-std.md` |
 | C3 | A `match` over a reference-returning call is rejected as a copy of a move-only value | S2 | pre | `issues/2026-11-11-a-match-over-a-reference-returning-call-is-rejected-as-a-copy-of-a-move-only-value.md` |
 | C4 | Decision 18 rule 3 rejects a call while a local borrows an unmarked module-level binding | S2 | pre | `issues/2026-11-11-decision-18-rule-3-rejects-a-call-while-a-local-borrows-an-unmarked-module-level-binding.md` |
 | C5 | An `FnMut` closure cannot write its own non-Copy state through a `&mut self` method | S2 | pre | `issues/2026-11-11-an-fnmut-closure-cannot-write-its-own-non-copy-state-through-a-mut-self-method.md` |
-| C6 | A reference-field write is rejected as a read of the reference (also a `&mut` lend of a `&`-typed field or tuple slot, `set(&mut s.r, &inner)`, re-probe 2026-11-12) | S2 | pre | `issues/2026-11-11-a-reference-field-write-is-rejected-as-a-read-of-the-reference.md` |
+| C6 | A reference-field write is rejected as a read of the reference (also a `&mut` lend of a `&`-typed field or tuple slot, `set(&mut s.r, &inner)`, re-probe 2026-11-12) | S2 | pre | `issues/fixed/2026-11-11-a-reference-field-write-is-rejected-as-a-read-of-the-reference.md` |
 | C7 | A reference carried in by a by-value parameter cannot be returned | S2 | n/a (the spelling is new) | `issues/2026-11-11-a-reference-carried-in-by-a-by-value-parameter-cannot-be-returned.md` |
 | C8 | Borrow and ownership diagnostics name the wrong place, mode or rule | S3 | pre | `issues/2026-11-11-borrow-and-ownership-diagnostics-name-the-wrong-place-mode-or-rule.md` |
 | C9 | A borrowing future bound with a spelled type is rejected as second-class | S3 | pre | `issues/2026-11-11-a-borrowing-future-bound-with-a-spelled-type-is-rejected-as-second-class.md` |
