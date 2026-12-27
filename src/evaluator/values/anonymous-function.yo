@@ -40,7 +40,9 @@
   rewrite_projection_tails,
   rewrite_value_reference_tails,
   owner_deref_object,
-  ast_place_text
+  ast_place_text,
+  name_atom_at,
+  spelled_names_of
 } :: import("../../expr.yo");
 {
   new_expr_info,
@@ -794,24 +796,22 @@ Use a closure (=> syntax) instead, or refactor the function to not reference out
                     match(
                       frame.variable_at(vi),
                       .Some(v) => if(v.*.name == k, {
-                        // A binding of a `&` match is a pointer into the
-                        // scrutinee, but an implicit capture copies its part
-                        // (the field holds the value), as it did when the
-                        // binding was a copy.
-                        if(v.*.is_ref() && !in_cap_frame && !v.*.is_borrow_match_binding(), {
+                        // A `&` reference is captured by an entry of the
+                        // capture frame, so a reference left here is `&mut`.
+                        if(variable_is_reference_binding(&v) && !in_cap_frame, {
                           // A judged tree names the reference itself (VERDICTS-44
-                          // R-CAP-1): `{ y }` copies a `&T`, `{ m : &mut m.* }`
-                          // reborrows a `&mut T`. Compiler-synthesized code, which
+                          // R-CAP-1): `{ m }` moves a `&mut T`, `{ m : &mut m.* }`
+                          // reborrows it. Compiler-synthesized code, which
                           // keeps the old reading, names a borrow of the place.
                           how := cond(
-                            deref_rule_applies(&ci.token, ctx) => `Name it in the capture list: \`{ ${k} }(...) => ...\` copies a \`&T\` reference (the closure then refers to what \`${k}\` refers to), and \`{ ${k} : &mut ${k}.* }(...) => ...\` reborrows a \`&mut T\`.`,
-                            true => `Name it in a capture list (\`{ &${k} }(...) => ...\` or \`{ &mut ${k} }(...) => ...\`), which keeps the closure second-class, or read the value into a local first.`
+                            deref_rule_applies(&ci.token, ctx) => `Name it in the capture list: \`{ ${k} }(...) => ...\` moves the reference into the closure, and \`{ ${k} : &mut ${k}.* }(...) => ...\` reborrows it.`,
+                            true => `Name it in a capture list (\`{ &mut ${k} }(...) => ...\`), which keeps the closure second-class, or read the value into a local first.`
                           );
                           try(
                             _raise_capture_rejection(
                               ctx,
                               &ci.token,
-                              `Cannot capture the borrow '${k}' in a closure implicitly: '${k}' is a local borrow (\`${k} := &place\`, \`${k} := &mut place\`), a second-class borrow of another place, and an implicit capture would copy the borrow into a closure that may outlive it. ${how}`
+                              `Cannot capture the borrow '${k}' in a closure implicitly: '${k}' is a \`&mut\` reference, which one binding holds at a time, and an implicit capture would take it from '${k}' unseen. ${how}`
                             )
                           );
                         });
@@ -935,6 +935,113 @@ _cap_place_root :: (fn(place : &AstExpr, fields : &mut ArrayList(String)) -> Opt
   });
   Option(AstExpr).Some(cur)
 });
+/// VERDICTS-44 R-CAP-1: the capture `label` of the reference binding `rv`, the
+/// entry `y` / `r : y` of a capture list or a name the body of a literal
+/// without a list reads, copies the REFERENCE (a `&T` is `Copy`, decision 43),
+/// not the value it refers to. The field is a pointer to what `rv` refers to,
+/// as a borrow entry's is, and the closure's capture borrows are the places
+/// the origin of `rv` names (R-CAP-2), so the closure outlives the binding but
+/// not what it refers to.
+/// A `&mut` reference is move-only (VERDICTS-76 row 20): the entry moves it
+/// into the closure, which writes through it, and a later use of the binding is
+/// E0901; `{ m : &mut m.* }` reborrows instead.
+_reference_copy_entry :: (
+  fn(
+    label : &String,
+    label_tok : &Token,
+    /// An atom that names `rv`.
+    init : &AstExpr,
+    rv : &Variable,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(entry) => (entry.is_borrow && entry.uses_origin_borrows), .Err(_) => true))
+  ) -> (r : Result(_CapListEntry, AnyError))
+)({
+  read_ty := reference_binding_read_type(rv);
+  is_mut := match(&read_ty, Rc(.Reference(_, m, _)) => m.*, _ => false);
+  is_static := (param_is_static_reference(rv, env, ctx) || match(&read_ty, Rc(.Reference(_, _, o)) => is_static_origin(o), _ => false));
+  saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
+  binder_read_mark(init);
+  read := try(evaluate_expression_raw(init, env, ctx));
+  binder_read_clear();
+  ctx.expected_type = saved_expected;
+  try(require_expr_not_consumed(&read, env, ctx));
+  if(is_mut, {
+    try(set_expr_as_consumed(&read, env, false, ctx));
+  });
+  borrows := ArrayList(CaptureBorrow).new();
+  _capture_origin_borrows(label, &origin_of(&read, env, ctx), label_tok, env, &mut borrows);
+  .Ok(
+    _CapListEntry(
+      label : label.clone(),
+      label_tok : Rc.clone(label_tok),
+      is_borrow : true,
+      is_mut : is_mut,
+      is_static : is_static,
+      value_ty : variable_value_type(rv),
+      init : read,
+      root_id : rv.*.*.id(),
+      root_name : rv.*.*.name.clone(),
+      path : ArrayList(String).new(),
+      root_is_value_param : _root_is_value_param(rv),
+      outer : Option(BorrowCaptureOuter).None,
+      origin_borrows : borrows,
+      uses_origin_borrows : true
+    )
+  )
+});
+/// The `&` reference bindings that the body of a literal without a capture
+/// list may read: the ones in scope whose names the body spells. A spelled name
+/// may be a field's or a local's of the body, so the caller keeps only those
+/// that the evaluated body read.
+_references_spelled_in :: (fn(body : &AstExpr, env : &Environment) -> ArrayList(Variable))({
+  in_scope := ArrayList(String).new();
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    match(
+      env.frame_at(fi),
+      .Some(frame) => {
+        n := frame.variables_len();
+        // The frames of a body lie above the module's.
+        if(match(frame.variable_at(usize(0)), .Some(first) => first.*.is_module_level(), .None => false), {
+          break;
+        });
+        (vi : usize) = usize(0);
+        while(vi < n, vi = (vi + usize(1)), {
+          match(
+            frame.variable_at(vi),
+            .Some(v) => if(_is_shared_reference_binding(&v), {
+              in_scope.push(v.*.name.clone());
+            }),
+            .None => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
+  found := ArrayList(Variable).new();
+  if(in_scope.is_empty(), {
+    return(found);
+  });
+  spelled := ArrayList(String).new();
+  spelled_names_of(body, &in_scope, &mut spelled);
+  for(&spelled, name => {
+    match(
+      get_variables_from_env(env, name.clone()).last().cloned(),
+      // The innermost binding of the name is the one the body reads.
+      .Some(v) => if(_is_shared_reference_binding(&v), {
+        found.push(v);
+      }),
+      .None => ()
+    );
+  });
+  found
+});
+_is_shared_reference_binding :: (fn(v : &Variable) -> bool)(
+  variable_is_reference_binding(v) && match(&reference_binding_read_type(v), Rc(.Reference(_, is_mut, _)) => !is_mut.*, _ => false)
+);
 /// Evaluate a closure's capture list `{ … }` (decision 35) in the scope that
 /// writes the literal. Each entry becomes one field of the capture struct:
 /// - `x` (or `x : e`) is by value: plain data copies, and a value that is
@@ -1182,47 +1289,8 @@ _evaluate_capture_list :: (
         )
       );
     }, if(ref_copy_var.is_some(), {
-      // VERDICTS-44 R-CAP-1: the entry `y` / `r : y` of a reference binding
-      // copies the REFERENCE (a `&T` is `Copy`, decision 43), not the value it
-      // refers to. The field is a pointer to what `y` refers to, as a borrow
-      // entry's is, and the closure's capture borrows are the places `y`'s
-      // origin names (R-CAP-2), so the closure outlives `y` the binding but
-      // not what `y` refers to.
-      // A `&mut` reference is move-only (VERDICTS-76 row 20): the entry
-      // moves it into the closure, which writes through it, and a later use
-      // of the binding is E0901; `{ m : &mut m.* }` reborrows instead.
       rv := match(&ref_copy_var, .Some(v) => Rc.clone(v), .None => return(.Ok(out)));
-      ref_is_mut := match(&reference_binding_read_type(&rv), Rc(.Reference(_, rc_m, _)) => rc_m.*, _ => false);
-      ref_is_static := (param_is_static_reference(&rv, env, ctx) || match(&reference_binding_read_type(&rv), Rc(.Reference(_, _, rc_o)) => is_static_origin(rc_o), _ => false));
-      saved_rexp := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-      binder_read_mark(&init_e);
-      ev_ref := try(evaluate_expression_raw(&init_e, env, ctx));
-      binder_read_clear();
-      ctx.expected_type = saved_rexp;
-      try(require_expr_not_consumed(&ev_ref, env, ctx));
-      if(ref_is_mut, {
-        try(set_expr_as_consumed(&ev_ref, env, false, ctx));
-      });
-      ref_borrows := ArrayList(CaptureBorrow).new();
-      _capture_origin_borrows(&label, &origin_of(&ev_ref, env, ctx), &name_tok, env, &mut ref_borrows);
-      out.push(
-        _CapListEntry(
-          label : label,
-          label_tok : name_tok,
-          is_borrow : true,
-          is_mut : ref_is_mut,
-          is_static : ref_is_static,
-          value_ty : variable_value_type(&rv),
-          init : ev_ref.clone(),
-          root_id : rv.*.id(),
-          root_name : rv.*.name.clone(),
-          path : ArrayList(String).new(),
-          root_is_value_param : _root_is_value_param(&rv),
-          outer : Option(BorrowCaptureOuter).None,
-          origin_borrows : ref_borrows,
-          uses_origin_borrows : true
-        )
-      );
+      out.push(try(_reference_copy_entry(&label, &name_tok, &init_e, &rv, env, ctx)));
     }, {
       // By value: the initializer is stored in the field, the move point of
       // a record field.
@@ -1860,6 +1928,27 @@ evaluate_anonymous_function_implementation :: (
         .None => ()
       );
       cfe_i = (cfe_i + usize(1));
+    });
+  });
+  // An implicit capture of a `&` reference is the entry `{ name }`
+  // (VERDICTS-44 R-CAP-1): it copies the reference. The body reads it from a
+  // capture frame, as it reads an entry; every other name stays an implicit
+  // capture of the enclosing binding. The entries are made once the evaluated
+  // body says which of the names it read.
+  implicit_references := if(is_creating_closure && cap_list_raw.is_none(), _references_spelled_in(&body_expr, env), ArrayList(Variable).new());
+  if(!implicit_references.is_empty(), {
+    _ref_fr := env.push_frame(false);
+    cap_frame_idx = Option(usize).Some(env.frames_len() - usize(1));
+    for(&implicit_references, rv => {
+      match(
+        add_variable_to_env(env, rv.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.name, &tok))),
+        .Some(cv) => {
+          variable_set_is_ref(&cv, true);
+          variable_set_reference_mut(&cv, false);
+          mark_reference_capture_binding(cv.*.id());
+        },
+        .None => ()
+      );
     });
   });
   // -------------------------------------------------------------------------
@@ -2980,7 +3069,7 @@ evaluate_anonymous_function_implementation :: (
     // thus populates captures; a deferred generic closure has none → empty struct.)
     closure_body_caps = body_eval_ctx.captured_variables.take();
     match(
-      cap_frame_idx,
+      if(cap_list_raw.is_some(), cap_frame_idx, Option(usize).None),
       .Some(cfi) => match(
         &closure_body_caps,
         // The list is exhaustive (decision 35): a read of any local outside
@@ -3206,58 +3295,71 @@ evaluate_anonymous_function_implementation :: (
   // Restore the parameter frame.
   // -------------------------------------------------------------------------
   env.pop_frame();
+  if(!implicit_references.is_empty(), {
+    env.pop_frame();
+    match(
+      closure_body_caps.take(),
+      .Some(taken) => {
+        mut(caps) := taken;
+        for(&implicit_references, rv => {
+          if(match(caps.get(&rv.*.name), .Some(ci) => cap_frame_idx.is_some_and({ level : ci.frame_level }(cfi) => (cfi == level)), .None => false), {
+            caps.remove(&rv.*.name);
+            at := name_atom_at(&rv.*.name, &tok);
+            cap_entries.push(try(_reference_copy_entry(&rv.*.name, ast_expr_token(&at), &at, rv, env, ctx)));
+          });
+        });
+        closure_body_caps = Option(HashMap(String, CapturedVarInfo)).Some(caps);
+      },
+      .None => ()
+    );
+  });
   // Build the capture struct for an io.async closure (empty for no-capture; works
   // for deferred-generic closures too, which simply have no recorded captures).
   // Same pop-then-create order as closure-type.yo. Set on the ExprInfo below so
   // generate_io_async_sync_call can resolve the SM's __capture field type.
   (cap_field_inits : Option(ArrayList(CaptureFieldInit))) = Option(ArrayList(CaptureFieldInit)).None;
   if(mark_closure_for_codegen, {
-    cvwv := cond(
-      // A capture list's struct has one field per entry, used or not: a
-      // by-value entry's value lives in the closure, and a borrow entry's
-      // field is a pointer to its place.
-      cap_list_raw.is_some() => {
-        cl_map := HashMap(String, FuncCapturedVarInfo).new();
-        cl_inits := ArrayList(CaptureFieldInit).new();
-        (cm_i : usize) = usize(0);
-        while(cm_i < cap_entries.len(), {
-          match(
-            cap_entries.get(cm_i).cloned(),
-            .Some(ce) => {
-              cl_map.insert(
-                ce.label.clone(),
-                FuncCapturedVarInfo(
-                  frame_level : match(cap_frame_idx, .Some(cfi) => cfi, .None => usize(0)),
-                  usage : CaptureUsage.Read,
-                  token : ce.label_tok.clone(),
-                  ty : if(ce.is_borrow, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
-                  value : Option(EvalValue).None,
-                  is_effect_param : false,
-                  mode : if(ce.is_borrow, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
-                  decl_site : `${ce.label_tok.*.module_path.*}:${ce.label_tok.*.row.to_string()}:${ce.label_tok.*.column.to_string()}`
-                )
-              );
-              cl_inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : ce.is_borrow));
-            },
-            .None => ()
-          );
-          cm_i = (cm_i + usize(1));
-        });
-        cap_field_inits = Option(ArrayList(CaptureFieldInit)).Some(cl_inits);
-        if(cl_map.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(cl_map), Option(HashMap(String, FuncCapturedVarInfo)).None)
-      },
-      !is_creating_closure => Option(HashMap(String, FuncCapturedVarInfo)).None,
+    // The implicit captures by value: what the body read of the enclosing
+    // scope and no entry holds.
+    by_value := cond(
+      cap_list_raw.is_some() || !is_creating_closure => Option(HashMap(String, FuncCapturedVarInfo)).None,
       true => match(
         &closure_body_caps,
         .None => Option(HashMap(String, FuncCapturedVarInfo)).None,
         .Some(cv) => if(cv.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(enrich_captured_variables(&cv.*, env)), Option(HashMap(String, FuncCapturedVarInfo)).None)
       )
     );
-    // Transfer the implicit captures into the capture struct BEFORE building
-    // it: each is a field store that moves or copies. A capture list's
-    // by-value initializers are field stores already.
+    // Transfer them into the capture struct BEFORE building it: each is a
+    // field store that moves or copies. A capture list's by-value
+    // initializers are field stores already.
     if(cap_list_raw.is_none(), {
-      closure_borrows_captures = try(transfer_captured_variables(&cvwv, env, ctx, &tok, closure_literal_is_borrowed(expr)));
+      closure_borrows_captures = try(transfer_captured_variables(&by_value, env, ctx, &tok, closure_literal_is_borrowed(expr)));
+    });
+    // A capture list's struct has one field per entry, used or not: a
+    // by-value entry's value lives in the closure, and a borrow entry's
+    // field is a pointer to its place. An implicit capture of a reference is
+    // an entry too.
+    cvwv := if(cap_entries.is_empty() && cap_list_raw.is_none(), by_value.clone(), {
+      cl_map := match(&by_value, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
+      cl_inits := ArrayList(CaptureFieldInit).new();
+      for(&cap_entries, ce => {
+        cl_map.insert(
+          ce.label.clone(),
+          FuncCapturedVarInfo(
+            frame_level : match(cap_frame_idx, .Some(cfi) => cfi, .None => usize(0)),
+            usage : CaptureUsage.Read,
+            token : ce.label_tok.clone(),
+            ty : if(ce.is_borrow, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
+            value : Option(EvalValue).None,
+            is_effect_param : false,
+            mode : if(ce.is_borrow, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
+            decl_site : `${ce.label_tok.*.module_path.*}:${ce.label_tok.*.row.to_string()}:${ce.label_tok.*.column.to_string()}`
+          )
+        );
+        cl_inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : ce.is_borrow));
+      });
+      cap_field_inits = Option(ArrayList(CaptureFieldInit)).Some(cl_inits);
+      if(cl_map.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(cl_map), Option(HashMap(String, FuncCapturedVarInfo)).None)
     });
     cap_res := create_capture_type_and_value(Option(TypeValue).None, &cvwv, env, &tok, closure_signature_key(&function_type), &enclosing_instance(ctx));
     closure_capture_type = cap_res.capture_type.clone();
@@ -3311,7 +3413,7 @@ evaluate_anonymous_function_implementation :: (
           // (a holder `h` read in the body) puts it in the closure too.
           if(cap_list_raw.is_none(), {
             match(
-              &cvwv,
+              &by_value,
               .Some(icv) => {
                 ic_iter := icv.keys().cloned().collect(ArrayList(String)).into_iter();
                 (ic_more : bool) = true;
@@ -3563,7 +3665,7 @@ evaluate_anonymous_function_implementation :: (
       _ => ()
     );
   });
-  if(cap_frame_idx.is_some(), {
+  if(cap_list_raw.is_some(), {
     env.pop_frame();
   });
   // VERDICTS-37 Q3: the body's stores through its `&mut` captures join the
