@@ -1,5 +1,7 @@
 # A method call on a generic `T` bound to a reference type unifies the receiver with the referent
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program is rejected with E0601: a generic body calls a trait method on `t : T` where `T := &C` and the impl is `impl(&C, Trait)`, and the checker unifies `C` with `&C`.
 
 Filed 2026-11-23 by the test 7 lane while respelling the audit corpus's drifted negatives

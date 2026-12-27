@@ -1,5 +1,7 @@
 # An expected `&&T` type collapses a generic call's lend of a reference binding (E0601)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. A correct program is rejected. A generic call that lends a reference binding (`rid(&r)` with
 `r : &i32`, P3: `&r` is a `&&i32`) checks when its result is bound bare, and fails when the result meets an expected
 `&&i32`: a typed binding, or a constructor field such as `Option(&(&i32)).Some(rid(&r))`.

@@ -1,8 +1,10 @@
 # A `(rs : &str)` local passed at a `?Sized` generic `&P` slot emits invalid C
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid call `show(rs)` with `rs` annotated `&str` fails the C compiler; the unannotated `rs := s.as_str()` compiles, so the workaround is to drop the annotation
 
-**Status:** OPEN
+**Status when filed:** OPEN
 
 **Found:** 2026-12-09 by the VERDICTS-102 probes (`p5`, `p6`, `p7`; `ToPath`'s lane, STD_RUST_ALIGNMENT P-2). Reproduced on the v0.2.85 seed against develop's std at `2c1dc51ab`. It is not the path trait's: any `generic(P : ?Sized), v : &P` parameter has it (`Path.join`, `HashMap.get`, a `Display`-bounded helper).
 

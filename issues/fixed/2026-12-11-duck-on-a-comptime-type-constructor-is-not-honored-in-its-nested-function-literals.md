@@ -1,5 +1,7 @@
 # `duck(T)` on a `comptime(T)` type constructor is not honored in its nested function literals
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a type constructor whose nested `logic`/function literal uses `T` per instantiation is rejected with E0634 even though its signature lists `T` in `duck(...)`; the only way out is a bound, which does not exist for `T(<literal>)`
 
 **Found:** 2026-12-11, sweeping every `tests/**/*.yo` with the GCM-3 compiler (develop 7d20cdb7c; same on 2f2a11692) for E0634 sites after #2410.

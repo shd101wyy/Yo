@@ -1,5 +1,7 @@
 # A `-> never` call through a `ctl` field or a function value, in statement position, emits a `void` temp, and the C does not compile
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. `yo check` accepts the program, and then the C compiler rejects the emitted code.
 
 - Filed 2026-11-27 from VERDICTS-89 §9 finding 2 (probe p22). Reproduced with a stage 1 of `wip/v0281-dupdrop-r9` merged with develop `bc706b0a3` (v0.2.80).

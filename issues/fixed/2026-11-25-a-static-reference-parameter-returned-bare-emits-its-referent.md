@@ -1,8 +1,10 @@
 # A static reference parameter returned bare emits its referent
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed between v0.2.94 and v0.2.95. Test: `tests/unsized-places.test.yo`.
+
 **Severity:** S2 (a valid program does not compile: the emitted C returns a struct where the function returns a pointer).
 
-**Status:** OPEN. Found 2026-11-25 by the P12 lane (VERDICTS-74) on `v0280/p12-static-origin` at `41f23ee2a`. Before P12's rule-3 fix the checker rejected the program (E0923), so codegen never saw it.
+**Status when filed:** OPEN. Found 2026-11-25 by the P12 lane (VERDICTS-74) on `v0280/p12-static-origin` at `41f23ee2a`. Before P12's rule-3 fix the checker rejected the program (E0923), so codegen never saw it.
 
 ## The repro
 

@@ -1,5 +1,7 @@
 # A closure whose captures are all references is accepted by `with_mut`'s `sink` parameter; add one owned capture and the same reference capture is E0909
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — the checker gives two answers for one capture: `{ tok }` and `{ tok : &tok.* }` (where `tok : &Token`) pass into `RefCell.with_mut`'s `sink(body)` alone and fail with E0909 beside an owned capture, so either a borrow is moved into a by-value slot (an accepted invalid program; no exploit found) or a valid program is rejected.
 
 - 2026-12-17: the `sink` word is deleted (`VALUES_AND_OWNERSHIP.30-sink-deleted`); `with_mut`'s slot is the by-value
@@ -51,3 +53,29 @@ The first step is a verdict on the rule. If its letter stands, the reference-onl
 site that relies on them moves to a hoisted value (the retype prep PRs already do this for `Token`). If the per-call
 reading is the intent, the mixed forms are accepted and `{ tok }` becomes the one-token spelling. Either way, the
 regression test goes in `tests/` beside the capture-list tests with both shapes and one expected verdict.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `ok`.
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ HashSet } :: import("std/collections/hash-set");
+{ RefCell } :: import("std/sync/refcell");
+TokD :: struct(off : u32, path : String);
+Tok :: Rc(TokD);
+(g_keys : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+key_of :: (fn(tok : &Tok) -> String)(tok.*.*.path.clone());
+note2 :: (fn(tok : &Tok, other : &Tok) -> unit)({
+  pre := String.from("p");
+  _new := g_keys.with_mut({ tok : &tok.*, pre }(s) => s.insert(`${pre}${key_of(tok)}`));
+});
+main :: (fn() -> unit)({
+  a := Rc(TokD).new(TokD(off : u32(1), path : String.from("a")));
+  b := Rc(TokD).new(TokD(off : u32(2), path : String.from("b")));
+  note2(&a, &b);
+  println("ok");
+});
+export(main);
+```

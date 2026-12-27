@@ -1,5 +1,7 @@
 # A concrete `impl(&str, …)` method passes the wrong indirection in the emitted C
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2: a program the evaluator accepts fails in the C compiler — a call to a `self : &Self` method of a
 concrete `impl(&str, Tr)` passes the `&str` value (`__yo_str`) where the `&&str` slot (`__yo_str *`) is expected, and
 inside such a method `str.m(self.*)` passes `self` (`__yo_str *`) where `str`'s `&str` slot (`__yo_str`) is expected.

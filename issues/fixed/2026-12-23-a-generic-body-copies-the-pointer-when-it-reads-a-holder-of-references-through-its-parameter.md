@@ -1,5 +1,7 @@
 # A generic body copies the pointer when it reads a holder of references through its parameter
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2: a valid program passes `yo check` and does not compile. The emitted C is refused by the C compiler.
 
 **Found:** 2026-12-23, by lane `array-origins`. v0.2.91 has it.

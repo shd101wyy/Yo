@@ -1,5 +1,7 @@
 # A `match` arm block whose last statement diverges on every path leaves its tail unevaluated, and codegen voids the whole function
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program passes `yo check` and `yo compile --skip-c-compiler` (rc=0), but the
 emitted C replaces the whole enclosing function with an abort stub that carries
 `__attribute__((error(...)))`: the C step then fails every caller with a message about a swallowed
@@ -84,3 +86,42 @@ marker, and PR #275's rewrite then voids the whole function. The sites are not t
 
 Not fixed. The regression test is the program above as a `tests/` case: the emitted C has no
 `// Failed to transpile` marker and the program prints `9`.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `9` twice.
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+found :: (fn(xs : &ArrayList(i32)) -> i32)({
+  mut(i) := usize(0);
+  while(i < xs.len(), {
+    x := match(xs.get(i), .Some(r) => Option(i32).Some(r.*), .None => Option(i32).None);
+    i = (i + usize(1));
+    v := match(
+      x,
+      .Some(n) => n,
+      .None => {
+        if(i == usize(1), {
+          continue;
+        }, {
+          return(i32(-1));
+        });
+        i32(7)
+      }
+    );
+    println(&v);
+    return(v);
+  });
+  i32(0)
+});
+
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(9));
+  println(&found(&xs));
+});
+export(main);
+```

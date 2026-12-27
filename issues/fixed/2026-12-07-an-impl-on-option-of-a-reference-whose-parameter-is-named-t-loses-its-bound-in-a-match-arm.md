@@ -1,5 +1,7 @@
 # An impl on `Option(&T)` whose parameter is named `T` loses its bound in a `.Some(r)` arm
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid generic impl is rejected (E0610 at definition); renaming the impl's parameter works around it.
 
 Found 2026-12-07 while adding `Option(&A).cloned()` / `copied()` to the prelude (STD_RUST_ALIGNMENT P-1).

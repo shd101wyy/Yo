@@ -1,5 +1,7 @@
 # `&d` of a `&Dyn` binding passed to a `&(&Dyn(T))` parameter passes the binding's fat pair, not its address
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a program `yo check` accepts fails the C compile: the call casts the `&Dyn` fat pair to a pointer to it.
 
 Filed 2026-11-24 by the `s1-dyn-ref-local` lane while covering the `&&Dyn` sibling of

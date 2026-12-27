@@ -1,5 +1,7 @@
 # A `&Dyn(T)` bound out of an `Option` and rewrapped in `.Some` emits a dereference of the fat pointer
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a program `yo check` accepts fails in the C compiler ("indirection requires pointer operand").
 Returning the original `Option` instead of rebuilding it is the workaround (`std/error`'s `ErrorChain.next`
 uses it).

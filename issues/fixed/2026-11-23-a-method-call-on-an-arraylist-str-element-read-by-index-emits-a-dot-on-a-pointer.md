@@ -1,8 +1,10 @@
 # A method call on an `ArrayList(str)` element read by index emits a `.` on a pointer
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/unsized-places.test.yo`.
+
 **Severity:** S2 (a valid program does not compile: the emitted C is rejected by the C compiler; binding the element first works around it).
 
-**Status:** OPEN. Found 2026-11-23 by the P12 lane while gating `tests/unsized-places.test.yo`; present on develop `f06ff5889` (not introduced by P12).
+**Status when filed:** OPEN. Found 2026-11-23 by the P12 lane while gating `tests/unsized-places.test.yo`; present on develop `f06ff5889` (not introduced by P12).
 
 ## The repro
 
@@ -42,3 +44,18 @@ Not fixed here: the fix belongs with the value-`str` alias work (S3b-str PR B de
 receiver probe. The regression test is the repro as a row of `tests/unsized-places.test.yo` (or of
 `tests/collections/array-list` tests): `xs(usize(0)).len()` over an `ArrayList(str)` and an
 `ArrayList(&(str, static))`.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. The assertion passes.
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(&str).new();
+  xs.push("def");
+  assert(xs(usize(0)).len() == usize(3), "element len");
+});
+export(main);
+```

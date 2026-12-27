@@ -1,5 +1,7 @@
 # The trait-path `Clone.clone` of a `str` lowers through an undefined vtable symbol
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program's C references a vtable struct that is never defined, so the link fails
 (`undeclared identifier`/undefined symbol); reachable through the direct trait-member spelling, found by
 the f1 lane while probing the reachability of `issues/fixed/2026-11-17-str-clone-derefs-its-fat-reference-receiver-and-emits-invalid-c.md`.

@@ -136,7 +136,7 @@ seed) after these hand edits; none of them is fixed in the tool, which is delete
     `throw` as `return(.Err(x))`, so the `if` exited on every path and the tail value that gave the
     arm its type was never evaluated: `yo check ./src` passed, `yo compile --skip-c-compiler` exited
     0, and the emitted C voided the whole function with an abort stub (the seed's own defect,
-    `issues/2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function.md`).
+    `issues/fixed/2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function.md`).
     E-4d's stage-1 C compile would have failed on it. Fixed by hand: the two exits before the `match`.
     E-4b's rule ("the dead statements after a throw go", shape `issues/fixed/2026-12-02-…`) looked at
     the throw's own block only.

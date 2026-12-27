@@ -1,9 +1,11 @@
 # A generic `From(E)` impl into `AnyError` is not found by `try`, and E0935 renders `AnyError` as `Box(Dyn(Display, , Clone))`
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program with a generic `From` impl is rejected (E0935), with a diagnostic that misprints the type; a concrete impl per error type works around it.
 
 - Filed: 2026-12-02 by lane v84-e3 (ERRORS_AS_VALUES E-3), while giving std's error enums a way into `AnyError`. Reproduced with a stage 1 of develop `4aed994b4` plus E-2's tool (v0.2.82 + `try`).
-- Status: open. E-3 writes one concrete `impl(AnyError, From(X)(...))` per std error enum it returns (`IoError`, `NetError`, `CryptoError`, `EncodingError`, `JsonError`, `UrlError`, …); a fix lets one blanket impl in `std/error.yo` replace them.
+- Status when filed: open. E-3 writes one concrete `impl(AnyError, From(X)(...))` per std error enum it returns (`IoError`, `NetError`, `CryptoError`, `EncodingError`, `JsonError`, `UrlError`, …); a fix lets one blanket impl in `std/error.yo` replace them.
 
 ## Reproducer
 
@@ -40,3 +42,22 @@ Not yet traced. Two observations:
 ## Fix direction
 
 Find where impl lookup handles `impl(generic(...), Target, Trait(Param))` and match the trait argument against the queried one; fix the `Dyn` renderer's trait list. A test in `tests/try.test.yo` with the reproducer's blanket impl (it fails today) goes with the fix.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `err neg`: `std/error` now has the blanket `From` impl and `try` finds it.
+
+```yo
+{ Error, AnyError } :: import("std/error");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+s :: (fn(n : i32) -> Result(i32, String))(cond((n < i32(0)) => .Err(`neg`), true => .Ok(n)));
+h :: (fn(n : i32) -> Result(i32, AnyError))({
+  v := try(s(n));
+  .Ok(v + i32(1))
+});
+main :: (fn() -> unit)({
+  match(h(i32(-1)), .Ok(v) => println(`ok ${v}`), .Err(e) => println(`err ${e.*.to_string()}`));
+});
+export(main);
+```

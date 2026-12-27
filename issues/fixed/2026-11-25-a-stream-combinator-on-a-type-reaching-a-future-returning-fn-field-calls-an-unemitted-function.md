@@ -1,5 +1,7 @@
 # A `Stream` combinator on a type whose fields reach a future-returning function type calls a function that is never emitted
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a program `yo check` accepts fails the C compile: `s.map(f)` calls a specialization the C never defines.
 
 Filed 2026-11-25 by the `v81-io-1b` lane. Pre-existing: develop `8da9761d1` fails the same way when the
@@ -76,3 +78,35 @@ and treats a future-returning function type as making the type async-shaped; not
 
 None yet (the lane that found it does not fix it). The fix adds the reproducer as a test under
 `tests/async/` that prints through `map`.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `built`.
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Stream } :: import("std/async/stream");
+Ev :: struct(name : String);
+derive(Ev, Clone);
+_St :: struct(_io : Io, n : i32);
+namesOf :: (fn(e : Ev) -> String)(e.name.clone());
+Src :: struct(_cell : _St);
+impl(
+  Src,
+  Stream(
+    Item : Ev,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Ev))))(
+      io.async({ self : &mut self.* }(io : Io) => {
+        Option(Ev).Some(Ev(name : String.from("x")))
+      })
+    )
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  s := Src(_cell : _St(_io : io, n : i32(21)));
+  m := s.map(namesOf);
+  println("built");
+});
+export(main);
+```

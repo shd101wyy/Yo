@@ -1,12 +1,14 @@
 # An array of pointers to a newtype is emitted before the newtype typedef (invalid C)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. A valid program holding an array of pointers (`addr_of(x)`) to a newtype value passes
 `yo check`. `yo compile` then writes C that does not compile: `unknown type name '__yo_t_…'`, the newtype's C
 name.
 
 - Filed: 2026-12-18 by lane v91-gh-codegen, found while auditing the array-wrapper ordering fix for GitHub #2526
   (`issues/fixed/2026-12-18-a-static-array-of-str-emits-its-wrapper-before-the-str-typedef.md`).
-- Status: open.
+- Status when filed: open.
 
 ## Reproducer
 
@@ -60,3 +62,23 @@ wrapper's readiness must consider the C spelling's base name, not only an exact 
 
 To add with the fix: a `tests/ptr.test.yo` or `tests/array.test.yo` case that compiles and runs an array of
 `addr_of` newtype values (the reproducer above), and the same for a pointer to a nullable-pointer enum alias.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `4`.
+
+```yo
+{ println } :: import("std/fmt");
+
+Meters :: newtype(n : i32);
+
+main :: (fn() -> unit)({
+  mut(a) := Meters(n : i32(3));
+  mut(b) := Meters(n : i32(4));
+  xs := [unsafe(addr_of(a)), unsafe(addr_of(b))];
+  v := unsafe(xs(usize(1)).*.n);
+  println(`${v}`);
+});
+
+export(main);
+```

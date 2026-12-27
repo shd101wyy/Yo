@@ -1,5 +1,7 @@
 # A deref of a reference-to-a-reference operator operand is an internal error
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. `rhs.*.n` with `rhs : & &Bar` in an operator impl body stops the evaluator with the internal invariant message `check_if_function_parameter_matches_argument: arg has no ExprInfo` — no error code, no help — instead of a diagnostic; the same `.*` on a `& &str` slot is accepted as a function body and rejected as an operator operand, so nothing about the shape is consistent. Nothing is miscompiled (the file fails, rc=1), but this exact operand shape is on the road to valid code (`impl(Foo, Eq(&Bar))`'s `rhs : & &Bar` slot, VERDICTS-62 decision 6), where it would reject a valid program.
 
 Filed 2026-11-14 by the d49-str lane (VERDICTS-62 §3, Fable's probe `b2-ice`). Reproduces on the installed seed v0.2.77 (bundled std) and on a develop-tip binary at `57fb978f9` alike.
