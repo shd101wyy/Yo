@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-26.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-27.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -20,10 +20,10 @@ default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and the C backend stays maintained.
 
-## Now: v0.2.95 to v0.2.100, then v0.3.0
+## Now: v0.2.96 to v0.2.100, then v0.3.0
 
-Last published: v0.2.94 (2026-12-26), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.94>.
+Last published: v0.2.95 (@@DATE@@), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.95>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -40,7 +40,6 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.95 | **Function bodies are lowered to YIR, those that suspend too**, with none refused in std and the compiler, and the loan-facts pass runs beside the borrow checker on every develop battery (B3). Neither changes a result yet. `--report` on `yo check`, `yo compile` and `yo build` says which checks are proved (step KR); every check still runs. `Pragma.AllowUnsafe` is deleted. A list in an `ensures`, an `invariant`, or the `where` of a `trait` or a `derive` is refused (E0957), and so is an argument of an `impl` that gives it nothing (E0640). A loop's `invariant` is checked when the program runs. | Checkpoint CK1 (§14.4). It also decides whether the printer goes on, or waits and v0.3.0 is cut after B4 |
 | v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
@@ -74,28 +73,21 @@ program: std is evaluated once per toolchain and stored (Linux in v0.2.97, macOS
 and Windows in v0.2.98). Beside it the compiler's own build, from v0.2.96. None
 holds a release.
 
-### v0.2.95, piece by piece
-
-Merged:
-
-- `Pragma.AllowUnsafe` is deleted, with its lines in std and the compiler: step UA-B, part 2 ([`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) §3).
-- `yo upgrade` and the other downloads go through the proxy the environment names; `std/http` takes one with `FetchOptions.with_proxy`.
-- `yo fix --rest-patterns` writes `.V(..)` for `.V(_, _)`, and the tree is swept with it.
+### v0.2.96, piece by piece
 
 Open:
 
-- The few test bodies that YIR still refuses, the parts of constants that hold addresses, and the pass's rules for the programs it still judges wrongly ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
-- The build of Yo's own clang and lld for Linux x86_64 ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S0).
+- The switch of the borrow checker (B4): the six kinds of programs the pass still judges wrongly, its messages, its cost, then the switch itself with the user docs of its rules ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+- The C printer that reads YIR, and the calling convention its LLVM twin needs ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
+- The C library of every Linux target and one archive for each Linux host ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S1).
+- The names in the emitted C no longer depend on the order in which things are compiled, which the stored std needs first ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
 
-Open fixes, each an S1:
+Open fixes:
 
-- An `Impl(Trait)` value keeps its type through every generic call.
-- Two `::` constants with equal initializers are two objects, and the address of a part of a constant points into it.
-- The address of an argument is taken before the later arguments run.
-- A function fills an `Fn(…)` slot only with the slot's signature, and an `impl` takes its receiver by value only where the trait does or the type is `Copy`.
-- Two generic impls that match one type are refused, and a type that differs in a value parameter alone has members of its own.
+- Seven faults of async code, two of them S1s.
+- `--report` on a very large function takes gigabytes, because each check keeps a full copy of the facts before it.
 
-Beside these, and holding nothing: the proof steps. KS is merged: Yo's own kernel accepts a proof of 332 of the 333 linear obligations in the fixtures and of 62% of std's, in tests only. KL is merged: that kernel opens its slice of Lean core in 0.2 s instead of 12 (K-D15). KY (obligations from YIR) and KR (`--report`: what a build proved) are merged; the kernel proves 2,240 of std's 3,923 checks (Linux, 2026-12-27; 29 more have nothing to prove). What separates that from erasing (KE) is listed in PROOF_KERNEL §11.2.
+Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2.
 
 ### Rules until v0.3.0
 
