@@ -16,10 +16,12 @@
 { GlobalAlloc } :: import("std/heap");
 { System, SystemAlloc } :: import("std/heap/system");
 { atomic_size_t, memory_order_relaxed, atomic_load_size_t, atomic_fetch_add_size_t, atomic_fetch_sub_size_t } :: import("std/libc/stdatomic");
+{ Thread } :: import("std/thread");
+{ VcTermNode } :: import("../../src/verifier/terms.yo");
 { parse } :: import("../../src/parser.yo");
 { mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
-{ Bodies, Posed, body_obligations } :: import("../../src/verifier/yir/gen.yo");
+{ Bodies, Fact, Facts, Posed, body_obligations } :: import("../../src/verifier/yir/gen.yo");
 /// The C library's heap, counting the blocks that are in use.
 _Counting :: struct(backing : SystemAlloc, held : atomic_size_t, asked : atomic_size_t);
 impl(
@@ -111,4 +113,15 @@ test("prove growth: the obligations of a body of twice the calls hold about twic
   assert((two.kept * usize(10)) < (one.kept * usize(24)), "the obligations hold about twice as much");
   assert((two.asked * usize(10)) < (one.asked * usize(24)), "the walk asks for about twice as much");
   assert((two.posed * usize(10)) > (one.posed * usize(33)), "written out they would hold about four times as much");
+});
+test("a list of a million facts is let go on a small stack", {
+  handle := Thread(usize).spawn((_io : Io) => {
+    mut(facts) := Facts.new();
+    truth := Rc.new(VcTermNode.BoolLit(true));
+    for(usize(0) .. usize(1000000), i => facts.push(Fact(id : i, term : Rc.clone(truth), defines : false)));
+    other := facts.clone();
+    facts = Facts.new();
+    other.len()
+  });
+  assert(handle.join() == usize(1000000), "every fact was there");
 });

@@ -112,6 +112,27 @@ _Link :: struct(fact : Fact, len : usize, before : Option(Rc(Self)));
 /// they take the room of one.
 Facts :: struct(last : Option(Rc(_Link)));
 derive(Facts, Clone);
+// One link after the other: a list is as long as its body, and letting go of
+// each link inside the drop of the next would take a stack frame a fact.
+impl(
+  Facts,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      mut(rest) := self.last.take();
+      while(true, {
+        link := match(replace(&mut rest, Option(Rc(_Link)).None), .Some(l) => l, .None => break);
+        match(
+          Rc.try_unwrap(link),
+          .Ok(alone) => {
+            mut(l) := alone;
+            rest = l.before.take();
+          },
+          .Err(_shared) => break
+        );
+      });
+    })
+  )
+);
 impl(
   Facts,
   new : (fn(ensures(fs.last.is_none())) -> (fs : Self))(Self(last : .None)),
@@ -2146,4 +2167,4 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   _returned := w.run(bodies, body, st);
   BodyObligations(name : body.name.clone(), skipped : .None, checks : replace(&mut w.out, ArrayList(CheckObligation).new()), vars : replace(&mut w.vars, _no_variables()))
 });
-export(Question, Posed, CheckAnswer, CheckObligation, HeadEdge, BodyObligations, Bodies, skip_reason, body_obligations);
+export(Fact, Facts, Question, Posed, CheckAnswer, CheckObligation, HeadEdge, BodyObligations, Bodies, skip_reason, body_obligations);
