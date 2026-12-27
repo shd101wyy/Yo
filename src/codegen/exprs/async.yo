@@ -88,7 +88,8 @@
   future_value_info,
   register_future_value,
   unsized_place_fat_code,
-  borrow_capture_stores_pair
+  borrow_capture_stores_pair,
+  node_number
 } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { generate_function_prototype } :: import("../functions/declarations.yo");
@@ -2128,7 +2129,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   // Nested fusion (F3): the enclosing fused blocks are the segments of the
   // prefix in force. A wrapper already on that chain is recursive through the
   // fused path (§3.1 rule 5), and the chain stops at depth 4.
-  own_segment := `${ast_expr_id(&io_call).to_string()}_`;
+  own_segment := `${node_number(ast_expr_id(&io_call))}_`;
   chain := context.fusion_field_prefix.split("__fz").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
   (mut(depth) : usize) = usize(0);
   (mut(ci) : usize) = usize(0);
@@ -4431,7 +4432,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("");
   sync_site := _block_site(expr);
   _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &call_args, &capture_inline_lines, context);
-  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => `__io_async_result_${ast_expr_id(expr).to_string()}`), false);
+  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => fresh_local_name(String.from("__io_async_result_"), &context.base.current_function_name)), false);
   var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so
   // the closure value (an anon-fn function reference) is NOT a capture

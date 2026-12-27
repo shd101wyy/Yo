@@ -92,7 +92,7 @@ mark_uses_tls :: (fn() -> unit)({
   g_uses_tls = true;
 });
 get_uses_tls :: (fn() -> bool)(g_uses_tls);
-{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
+{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   AstExpr,
   ast_expr_is_address_of_call,
@@ -1006,12 +1006,35 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 /// within the function's C scope. NOT for file-scope names (two functions
 /// mint colliding `<prefix>0`); those derive from their own identity.
 (g_fresh_local_counts : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number the names of this emission give to each expression, by its id.
+(g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
+/// What the C calls each number a counter gave to a minted name in this
+/// emission, by the name up to the end of the number.
+(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
 /// ref_spill_counter_reset for the reasoning).
 fresh_local_counts_reset :: (fn() -> unit)({
   g_fresh_local_counts.with_mut(m => m.clear());
+  g_node_numbers.with_mut(m => m.clear());
+  g_counted_names.with_mut(m => m.clear());
   ()
 });
+/// How a name in the C refers to the expression `id`: the first expression
+/// asked about in this emission is 0, the next one 1. The id itself never goes
+/// into a name: it counts every expression the compiler has made before this
+/// one, so the C would change with a module that the program does not use.
+node_number :: (fn(id : usize, ensures(n < g_node_numbers.with(_numbered_nodes))) -> (n : usize))(
+  match(
+    g_node_numbers.with({ id }(m) => m.get(&id).copied()),
+    .Some(n) => n,
+    .None => {
+      n := g_node_numbers.with(_numbered_nodes);
+      g_node_numbers.with_mut({ id, n }(m) => m.insert(id, n));
+      n
+    }
+  )
+);
+_numbered_nodes :: (fn(m : &HashMap(usize, usize), ensures(n == m.len())) -> (n : usize))(m.len());
 fresh_local_name :: (fn(prefix : &String, current_function_name : &String) -> String)({
   key := `${prefix}@${current_function_name}`;
   k := match(
@@ -1207,6 +1230,61 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
   });
   sanitized
 });
+/// The length of the part of `s` that ends before a number the parser or the
+/// evaluator took from a counter, when `s` is a name that one of them minted
+/// (`__yo_tpl_<n>`, `__sf_<n>_<field>`, ...); 0 for every other name.
+_counted_name_role_len :: (fn(s : &String, ensures(n <= s.len())) -> (n : usize))(
+  cond(
+    !s.starts_with("__") => usize(0),
+    s.starts_with("__yo_tpl_") => usize(9),
+    s.starts_with("__yo_spec_") => usize(10),
+    s.starts_with("__yo_return_await_") => usize(18),
+    (s.starts_with("__yo_try_s_") || s.starts_with("__yo_try_v_") || s.starts_with("__yo_try_e_")) => usize(11),
+    s.starts_with("__yo_contract_old_") => usize(18),
+    s.starts_with("__yo_cv_ret_") => usize(12),
+    s.starts_with("__yo_yields_item_") => usize(17),
+    s.starts_with(CONTRACT_RET_PREFIX) => CONTRACT_RET_PREFIX.len(),
+    s.starts_with(CORO_ARG_SNAPSHOT_PREFIX) => CORO_ARG_SNAPSHOT_PREFIX.len(),
+    // A shape form's names: `__yo_sf_<role>_<n>`, and its fields' binders.
+    s.starts_with("__yo_sf_") => {
+      (i : usize) = usize(8);
+      while((i < s.len()) && (s.byte_at(i) != u8(95)), i = (i + usize(1)), {});
+      if(i < s.len(), i + usize(1), usize(0))
+    },
+    s.starts_with("__sf_") => usize(5),
+    (s.starts_with("__sfa_") || s.starts_with("__sfb_")) => usize(6),
+    true => usize(0)
+  )
+);
+/// The end of the counter's number in the minted name `s`, 0 when `s` has none.
+_counted_name_end :: (fn(s : &String, ensures(end <= s.len())) -> (end : usize))({
+  role_len := _counted_name_role_len(s);
+  (i : usize) = role_len;
+  while((role_len > usize(0)) && (i < s.len()) && (s.byte_at(i) >= u8(48)) && (s.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+  if(i > role_len, i, usize(0))
+});
+/// A name the parser or the evaluator minted, with its counter's number
+/// replaced by `e<k>`: the k-th such name of its role that this emission
+/// spells. The counter runs over every module the compiler reads, so its number
+/// would make the C change with a module that the program does not use. Every
+/// other name is returned as it is, one already renumbered included.
+emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0))) -> (r : String))({
+  end := _counted_name_end(&s);
+  if(end == usize(0), {
+    return(s);
+  });
+  counted := s.substring(usize(0), end);
+  spelled := match(
+    g_counted_names.with({ &counted }(m) => m.get(counted).cloned()),
+    .Some(known) => known,
+    .None => {
+      fresh := fresh_local_name(`${s.substring(usize(0), _counted_name_role_len(&s))}e`, &String.new());
+      g_counted_names.with_mut({ counted, fresh : fresh.clone() }(m) => m.insert(counted, fresh));
+      fresh
+    }
+  );
+  `${spelled}${s.substring(end, s.len())}`
+});
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
 /// A Yo name is emitted under the prefix `__yo_v_`, which no header defines:
@@ -1220,17 +1298,19 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
 /// with `_` (temps `_<n>_temp_<n>`, `__yo_*`, this prefix itself, `_u42_`)
 /// and `fn_yo_id_…`, `yo_id_…`, `closure_yo_id_…`, `var_…` (state-machine
 /// locals), and numeric literals (a leading digit). Such a name that is a C
-/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix.
+/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix, and the number a
+/// counter gave it is this emission's own (`emitted_minted_name`).
 ///
 /// `is_extern_c`: a real C symbol (a `c_include`/`extern("c")` function or
 /// global, a member of a struct adopted from a header) keeps its spelling.
 /// Symbols with an ABI of their own (exported library functions, extern
 /// "Yo" imports, function ids) go through `c_symbol_name` instead.
 sanitize_for_c_identifier :: (fn(s : &String, is_extern_c : bool) -> String)({
-  sanitized := _mangle_c_identifier_bytes(s);
+  mangled := _mangle_c_identifier_bytes(s);
   if(is_extern_c, {
-    return(sanitized);
+    return(mangled);
   });
+  sanitized := emitted_minted_name(mangled);
   if(!_is_compiler_shaped_identifier(&sanitized), {
     mut(prefixed) := String.from("__yo_v_");
     prefixed.push_str(sanitized.as_str());
@@ -2996,6 +3076,8 @@ export(
   get_ffi_check_errors,
   set_on_demand_declare_fn,
   fresh_local_counts_reset,
+  node_number,
+  emitted_minted_name,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,
