@@ -6,7 +6,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
-{ _is_link_only_flag, _mimalloc_object_key } :: import("../../src/cli.yo");
+{ _is_link_only_flag, _mimalloc_object_key, _directive_lines } :: import("../../src/cli.yo");
 _flags :: (fn(a : &(str, static), b : &(str, static)) -> ArrayList(String))({
   mut(out) := ArrayList(String).new();
   out.push(String.from(a));
@@ -42,4 +42,8 @@ test("flags that only the linker reads stay out of the object's compile", {
   assert(!_is_link_only_flag(String.from("-std=c11")), "-std");
   assert(!_is_link_only_flag(String.from("-fsanitize=address")), "-fsanitize");
   assert(!_is_link_only_flag(String.from("cc")), "zig's subcommand");
+});
+test("the preprocessor lines of a C text are taken whole", {
+  text := `int a;\n#include <stdio.h>\n  # define TWO \\\n  2\nint b; // # no\n#endif`;
+  assert(_directive_lines(&text) == `#include <stdio.h>\n  # define TWO \\\n  2\n#endif\n`, "a continued line, an indented one and the last one");
 });
