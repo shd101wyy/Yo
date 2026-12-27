@@ -1941,7 +1941,7 @@ evaluate_anonymous_function_implementation :: (
     cap_frame_idx = Option(usize).Some(env.frames_len() - usize(1));
     for(&implicit_references, rv => {
       match(
-        add_variable_to_env(env, rv.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.name, &tok))),
+        add_variable_to_env(env, rv.*.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.*.name, &tok))),
         .Some(cv) => {
           variable_set_is_ref(&cv, true);
           variable_set_reference_mut(&cv, false);
@@ -3302,10 +3302,12 @@ evaluate_anonymous_function_implementation :: (
       .Some(taken) => {
         mut(caps) := taken;
         for(&implicit_references, rv => {
-          if(match(caps.get(&rv.*.name), .Some(ci) => cap_frame_idx.is_some_and({ level : ci.frame_level }(cfi) => (cfi == level)), .None => false), {
-            caps.remove(&rv.*.name);
-            at := name_atom_at(&rv.*.name, &tok);
-            cap_entries.push(try(_reference_copy_entry(&rv.*.name, ast_expr_token(&at), &at, rv, env, ctx)));
+          name := rv.*.*.name.clone();
+          read_by_body := match((caps.get(&name), cap_frame_idx), (.Some(ci), .Some(cfi)) => (ci.frame_level == cfi), _ => false);
+          if(read_by_body, {
+            _read := caps.remove(&name);
+            at := name_atom_at(&name, &tok);
+            cap_entries.push(try(_reference_copy_entry(&name, ast_expr_token(&at), &at, rv, env, ctx)));
           });
         });
         closure_body_caps = Option(HashMap(String, CapturedVarInfo)).Some(caps);
