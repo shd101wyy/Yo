@@ -31,8 +31,10 @@ test("a block that became the most recent one gives its bytes back, and grows in
   q := a.alloc(usize(32), usize(16)).unwrap();
   unsafe(Allocator.free(.Some(q), usize(32), usize(16)));
   unsafe(Allocator.free(.Some(p), usize(32), usize(16)));
-  assert((fba.used_bytes() == usize(0)) && (fba.live_blocks() == usize(0)), "released in reverse order, the buffer is empty again");
+  // Not `used_bytes() == 0`: a buffer of bytes may start at any address, and the padding before the first block stays taken.
+  assert((fba.used_bytes() < after_p) && (fba.live_blocks() == usize(0)), "released in reverse order, both blocks' bytes are back");
   r := a.alloc(usize(32), usize(16)).unwrap();
+  assert((r == p) && (fba.used_bytes() == after_p), "the next block takes the first one's place");
   s := a.alloc(usize(32), usize(16)).unwrap();
   unsafe(Allocator.free(.Some(s), usize(32), usize(16)));
   grown := unsafe(Allocator.realloc(r, usize(32), usize(64), usize(16))).unwrap();
