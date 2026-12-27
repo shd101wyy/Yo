@@ -347,14 +347,14 @@ impl(
     })
   )
 );
-/// Value iterator over a Deque — walks the ring in logical order (front
-/// first) and yields each element BY VALUE, dup'ing a refcounted `T`. This is
-/// what `into_iter()`, and therefore `for(deque, ...)`, returns; `iter()`
-/// lends each element and `iter_raw()` yields pointers.
+/// Owning iterator over a Deque — walks the ring in logical order (front
+/// first) and yields each element BY VALUE. This is what `into_iter()`, and
+/// therefore `for(deque, ...)`, returns; `iter()` lends each element and
+/// `iter_raw()` yields pointers.
 ///
-/// The element count is captured when the iterator is made, so pushes during
-/// the walk are not seen — and a pop is worse than unseen: it moves `_head`,
-/// which shifts every remaining position. Double-ended: `next_back` takes
+/// It owns the deque, and each element MOVES out of its slot, so a move-only
+/// `T` works and nothing is copied. Dropping the iterator drops the elements
+/// it has not yielded and then frees the ring. Double-ended: `next_back` takes
 /// from the far end of the same window.
 DequeIntoIter :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
@@ -374,7 +374,9 @@ impl(
         true => {
           idx := ((self._deque._head + self._pos) % self._deque._cap());
           buf := self._deque._buf.unwrap();
-          value := unsafe((buf.add(idx)).*);
+          // SAFETY: the slot leaves the window, which `Drop` and the next
+          // step read no further.
+          value := unsafe(__yo_ptr_read(buf.add(idx)));
           self._pos = (self._pos + usize(1));
           self._remaining = (self._remaining - usize(1));
           .Some(value)
@@ -398,10 +400,31 @@ impl(
           self._remaining = (self._remaining - usize(1));
           idx := ((self._deque._head + self._pos + self._remaining) % self._deque._cap());
           buf := self._deque._buf.unwrap();
-          .Some(unsafe((buf.add(idx)).*))
+          .Some(unsafe(__yo_ptr_read(buf.add(idx))))
         }
       )
     )
+  )
+);
+impl(
+  generic(T : Type),
+  DequeIntoIter(T),
+  Drop(
+    /// Drops the elements not yet yielded, then empties the deque so its own
+    /// `Drop` frees only the ring: every other slot was moved out.
+    drop : (fn(self : &mut Self) -> unit)({
+      match(
+        self._deque._buf,
+        .Some(buf) => {
+          (mut(i) : usize) = usize(0);
+          while(i < self._remaining, i = (i + usize(1)), {
+            unsafe(drop_in_place(buf.add((self._deque._head + self._pos + i) % self._deque._cap())));
+          });
+        },
+        .None => ()
+      );
+      self._deque._len = usize(0);
+    })
   )
 );
 impl(

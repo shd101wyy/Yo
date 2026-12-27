@@ -4,6 +4,7 @@
 { Deque } :: import("std/collections/deque");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
 // ===== Construction Tests =====
 test("Deque.new creates empty deque", {
   d := Deque(i32).new();
@@ -385,6 +386,70 @@ test("Deque into_iter - wrapping circular buffer", {
     sum = (sum + x);
   });
   assert(sum == i32(6));
+});
+// A walk by value moves each element out of the ring
+// (issues/fixed/2026-11-29-a-deque-of-a-move-only-type-cannot-be-walked-by-value.md).
+_Tok :: struct(id : i32, drops : Rc(RefCell(ArrayList(i32))));
+impl(
+  _Tok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.drops.*.with_mut({ id : self.id }(xs) => xs.push(id));
+    })
+  )
+);
+// 1, 2, 3 in order, the first of them wrapped to the end of the ring.
+_tok_deque :: (fn(drops : &Rc(RefCell(ArrayList(i32)))) -> Deque(_Tok))({
+  mut(d) := Deque(_Tok).new();
+  d.push_back(_Tok(id : i32(2), drops : Rc.clone(drops)));
+  d.push_back(_Tok(id : i32(3), drops : Rc.clone(drops)));
+  d.push_front(_Tok(id : i32(1), drops : Rc.clone(drops)));
+  d
+});
+_drop_count :: (fn(drops : &Rc(RefCell(ArrayList(i32))), id : i32) -> usize)(
+  drops.*.*.with({ id }(xs) => {
+    mut(n) := usize(0);
+    mut(i) := usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      if(xs(i) == id, {
+        n = (n + usize(1));
+      });
+    });
+    n
+  })
+);
+_each_dropped_once :: (fn(drops : &Rc(RefCell(ArrayList(i32)))) -> bool)(
+  (_drop_count(drops, i32(1)) == usize(1)) && (_drop_count(drops, i32(2)) == usize(1)) && (_drop_count(drops, i32(3)) == usize(1))
+);
+test("Deque into_iter - a move-only element moves out in order, dropped once", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(order) := i32(0);
+    for(_tok_deque(&drops), t => {
+      order = ((order * i32(10)) + t.id);
+    });
+    assert(order == i32(123), "front first");
+  };
+  assert(_each_dropped_once(&drops), "each once");
+});
+test("Deque into_iter - an abandoned walk drops the elements it did not yield", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(it) := _tok_deque(&drops).into_iter();
+    front := it.next();
+    back := it.next_back();
+    assert(front.is_some() && back.is_some(), "both ends yield");
+    assert((_drop_count(&drops, i32(1)) + _drop_count(&drops, i32(3))) == usize(0), "the yielded values are alive");
+  };
+  assert(_each_dropped_once(&drops), "each once");
+});
+test("Deque(String) is walked by value and extends a list", {
+  mut(d) := Deque(String).new();
+  d.push_back(`x`);
+  d.push_back(`y`);
+  mut(xs) := ArrayList(String).new();
+  xs.extend(d);
+  assert((xs.len() == usize(2)) && (xs(usize(0)) == "x") && (xs(usize(1)) == "y"), "moved over");
 });
 test("Deque iter_raw - empty deque", {
   d := Deque(i32).new();

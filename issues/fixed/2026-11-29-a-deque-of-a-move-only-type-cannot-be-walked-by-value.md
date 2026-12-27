@@ -45,3 +45,11 @@ Move out with `__yo_ptr_read` in `next` and `next_back`, and give `DequeIter` a 
 ## Test (lands with the fix)
 
 `tests/collections/deque.test.yo`: a `Deque(String)` walked by value (`for(d, s => ...)` and `d.into_iter().collect(ArrayList(String))`) yields every element in order and frees each exactly once (a `Drop` counter), including a walk abandoned half way. It fails today at compile time with the E0901 above.
+
+## Fixed, 2026-12-28
+
+`DequeIntoIter` moves each element out of the ring (`__yo_ptr_read`) and has a `Drop`, as
+`ArrayListIntoIter` does: it drops the elements not yet yielded and sets the deque's length
+to zero, so the deque's own `Drop` frees only the buffer. Tests:
+`tests/collections/deque.test.yo`, "Deque into_iter - a move-only element moves out in
+order, dropped once" and the two after it.
