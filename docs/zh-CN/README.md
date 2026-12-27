@@ -24,7 +24,7 @@ Yo 是一门编译型系统编程语言，其设计目标是让 LLM 写出安全
 - [所有权与借用](./OWNERSHIP_AND_BORROWING.md) —— 默认是值：一个所有者，最后一次使用时移动，拷贝要显式写 `.clone()`；`&T`/`&mut T` 引用的类型带有它的来源，像 Rust 的借用检查器一样在编译期检查；共享用 `Rc`/`Arc` 显式表达。
 - [默认内存安全](./MEMORY_SAFETY.md) —— 对裸指针的每次使用、C 调用和内联汇编都写在 `unsafe(...)` 里；`yo unsafe-report` 列出 unsafe 表面。
 - [显式分配器](./EXPLICIT_ALLOCATORS.md) —— 默认使用全局分配器，也可以在创建处传一个参数指定。
-- [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约在每次构建中都作为运行时断言检查；无法运行的子句计为 `unchecked`，因为本版本中没有命令进行证明。
+- [形式化验证](./FORMAL_VERIFICATION.md) —— `requires`/`ensures` 契约在每次构建中都作为运行时断言检查；`--report` 显示哪些已被证明；无法运行的子句计为 `unchecked`。
 - [编译期求值](./CTFE.md) —— 类型是一等值，带 `comptime` 参数的函数在编译器中运行。
 - [显式能力](./CAPABILITIES.md) —— I/O、内存分配和失败都写在每个签名里（`io : Io`、一个分配器实参、一个 `Result`），`yo effects` 会报告它们。
 - [async/await](./ASYNC_AWAIT.md) —— 编译器基于 `Io` 做的变换，运行在单线程事件循环上。
