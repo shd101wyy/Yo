@@ -47,6 +47,7 @@ bump :: (fn(p : *i32) -> i32)(
 | `addr_of(x)` | `x : &mut T`, or pass the owner |
 | **rule P**: a call whose callee's declared signature takes a type that exposes `*(T)`: `p.add(n)`, `drop_in_place(p)`, any function on a pointer | the safe wrapper of that function |
 | an `extern "c"` call, and a runtime extern (`__yo_*`) called outside std | a std wrapper (`std/sys`, `std/fs`) |
+| **making a function value of such a function**: `f := C.toupper`, or `C.toupper` as an argument, field, element or result (`judge_extern_function_value`, `src/evaluator/calls/function.yo`) | a Yo function that checks its arguments and makes the call |
 | `asm(...)`, a `union(...)` member read | an `enum` and `match` |
 | the ownership intrinsics (`__yo_drop_in_place`, the reference-count forms), the heap-cell primitives | `drop(x)`, `Rc.new(v)`, `Arc.new(v)` |
 | a `Send` or `Sync` claim, `unsafe(impl(T, Send()))` | a type whose fields are `Send` |
@@ -124,7 +125,9 @@ before the prelude loads. There are no comment directives. A pragma that named a
 
 ## FFI
 
-Any file may declare an `extern("c", …)` or `c_include(...)` member, and each call site is wrapped in `unsafe(...)`. std
+Any file may declare an `extern("c", …)` or `c_include(...)` member, and each call site is wrapped in `unsafe(...)`. A
+call through a function value needs the mark only by rule P, never by which function the value holds: `unsafe(C.f)`,
+where the value is made, answers for the C function. `g :: C.f` and `type_of(C.f)` make none. std
 wraps the C library in safe functions (`std/sys`, `std/fs`, `std/libc/*` behind safe callers). A name starting with
 `__yo_` cannot be bound by an FFI member outside std (E0407, VALUES_AND_OWNERSHIP §9).
 
