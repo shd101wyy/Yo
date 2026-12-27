@@ -28,7 +28,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
-{ fnv1a64, stable_id_module_path } :: import("../../utils.yo");
+{ fnv1a64, stable_id_module_path, map_type_variable_numbers, TYPE_VARIABLE_MARK } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
@@ -1182,12 +1182,13 @@ pattern_literal_arm_guards :: (
 /// Collisions between two hashed signatures fall back to register_function's
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
-function_c_name :: (fn(func_id : &String) -> String)(
+function_c_name :: (fn(func_id : &String) -> String)({
+  id := emitted_type_variables(func_id);
   cond(
-    (func_id.len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.clone()).to_string()}`,
-    true => c_symbol_name(func_id.clone())
+    (id.len() > usize(160)) => `__yo_fs_${fnv1a64(&id).to_string()}`,
+    true => c_symbol_name(id)
   )
-);
+});
 /// True when a binding named `name` with resolved type `ty` IS one of the
 /// extern-C globals declared under that name: the registry is name-keyed and
 /// holds EVERY declaration's type, so a local that merely shares the name
@@ -1284,6 +1285,23 @@ emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0)
   );
   `${spelled}${s.substring(end, s.len())}`
 });
+/// The key or id `s` as a name in the C is made from it: the number of each
+/// type variable a call made is replaced by its order among those this
+/// emission has asked about, for the reason `emitted_minted_name` gives.
+emitted_type_variables :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || (r == s.*))) -> (r : String))(
+  map_type_variable_numbers(s, number => {
+    raw := `${TYPE_VARIABLE_MARK}${number.*}`;
+    match(
+      g_counted_names.with({ &raw }(m) => m.get(raw).cloned()),
+      .Some(known) => known,
+      .None => {
+        spelled := fresh_local_name(String.from("e"), &String.from(TYPE_VARIABLE_MARK));
+        g_counted_names.with_mut({ raw, spelled : spelled.clone() }(m) => m.insert(raw, spelled));
+        spelled
+      }
+    )
+  })
+);
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
 /// A Yo name is emitted under the prefix `__yo_v_`, which no header defines:
@@ -2824,7 +2842,7 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     .Some(cn) => Option(String).Some(cn),
     .None => match(
       dyn_concrete_func_type(t),
-      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(type_key(&ft)).to_string()}`),
+      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_type_variables(&type_key(&ft))).to_string()}`),
       .None => Option(String).None
     )
   )
@@ -3077,6 +3095,7 @@ export(
   fresh_local_counts_reset,
   node_number,
   emitted_minted_name,
+  emitted_type_variables,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,

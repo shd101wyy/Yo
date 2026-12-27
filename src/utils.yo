@@ -265,6 +265,44 @@ stable_occurrence_reset :: (fn() -> unit)({
   g_stable_occurrence.with_mut(m => m.clear());
   ()
 });
+/// What the id of a type variable made for one call starts with
+/// (`generate_some_type_id`); a number follows. No Yo name starts with a digit.
+TYPE_VARIABLE_MARK :: "0tv";
+/// `s` with the number of each type variable in it (`TYPE_VARIABLE_MARK`)
+/// replaced by what `name` gives for that number. The numbers count every type
+/// variable the compiler has made, so a name in the C, or a hash that ends in
+/// one, that holds them would change with a module the program does not use.
+map_type_variable_numbers :: (fn(s : &String, name : Impl(Fn(number : &String) -> String), ensures(s.contains(TYPE_VARIABLE_MARK) || (r == s.*))) -> (r : String))({
+  if(!s.contains(TYPE_VARIABLE_MARK), {
+    return(s.clone());
+  });
+  n := s.len();
+  mut(out) := String.new();
+  (mut(from) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    marked := ((s.byte_at(i) == u8(48)) && ((i + usize(3)) < n) && (s.byte_at(i + usize(1)) == u8(116)) && (s.byte_at(i + usize(2)) == u8(118)));
+    if(marked, {
+      start := (i + usize(3));
+      (mut(end) : usize) = start;
+      while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
+      out.push_str(s.substring(from, start).as_str());
+      if(end > start, {
+        out.push_str(name(&s.substring(start, end)).as_str());
+      });
+      from = end;
+      i = end;
+    }, {
+      i = (i + usize(1));
+    });
+  });
+  out.push_str(s.substring(from, n).as_str());
+  out
+});
+/// `s` without the numbers of its type variables: what the evaluator hashes
+/// into an id. Two keys that differ in those numbers alone then have one hash,
+/// so the caller tells them apart by a suffix.
+without_type_variable_numbers :: (fn(s : &String, ensures(r.len() <= s.len())) -> (r : String))(map_type_variable_numbers(s, _number => String.new()));
 /// Emission-name occurrence counters — a SEPARATE namespace from
 /// `g_stable_occurrence`, reset at the start of EVERY compile (cold or warm).
 /// Emission names (temp variables, loop labels, short-circuit temps) are
@@ -643,6 +681,9 @@ export(
   stable_decl_key,
   stable_occurrence_reset,
   emission_occurrence_reset,
+  TYPE_VARIABLE_MARK,
+  map_type_variable_numbers,
+  without_type_variable_numbers,
   fnv1a64,
   _stable_id_module_stem
 );
@@ -950,7 +991,9 @@ generate_new_temp_variable_name :: (
   k := fnv1a64(&key);
   // EMISSION-name namespace (reset per compile) — see g_emission_occurrence.
   n := emission_occurrence_hashed(k);
-  `${prefix}${k.to_string()}${n.to_string()}`
+  // `9`, the hash in twenty digits, the index: the emitter reads the parts back
+  // and numbers the temporaries of one site by their order in the C.
+  `${prefix}9${k:020}${n.to_string()}`
 });
 /// The name of an owning local that the program does not name, from a name
 /// `temp` minted at its site (`generate_new_temp_variable_name`):

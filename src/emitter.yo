@@ -284,6 +284,107 @@ line_directive :: (fn(path : &String, row : u32, ensures(line.starts_with("#line
 /// their own directives and nothing else. A function, not a `::` constant —
 /// a module-level `String.from(...)` is a runtime value.
 line_restore_marker :: (fn() -> String)(String.from("#line 00000000 \""));
+/// The numbers this emission gives to the temporaries of one site.
+///
+/// A temporary's name is minted while a body is evaluated
+/// (`generate_new_temp_variable_name`): `9`, the hash of its site in twenty
+/// digits, and how many temporaries the site had before. A generic function's
+/// site has one for each instance of any module, so that count would make the C
+/// change with a module the program does not use. What the C says instead is the
+/// hash and the order in which the emission first writes the site's
+/// temporaries. The hash of a written name starts with `0` or `1`, so a text
+/// that is emitted twice is left as it is.
+_TempNumbers :: struct(
+  /// The count of the site's first temporary, by the site's hash; most have one.
+  first : HashMap(u64, u64),
+  /// The counts of the others, in order.
+  others : HashMap(u64, ArrayList(u64))
+);
+impl(
+  _TempNumbers,
+  new : (fn(ensures(r.first.is_empty())) -> (r : Self))(Self(first : HashMap(u64, u64).new(), others : HashMap(u64, ArrayList(u64)).new())),
+  /// The number of the site's temporary that has the count `count`.
+  number : (fn(self : &mut Self, site : u64, count : u64, ensures(!self.first.is_empty())) -> (n : usize))({
+    match(
+      self.first.get(&site).copied(),
+      .None => {
+        self.first.insert(site, count);
+        return(usize(0));
+      },
+      .Some(c) => if(c == count, {
+        return(usize(0));
+      })
+    );
+    if(!self.others.contains_key(&site), {
+      self.others.insert(site, ArrayList(u64).new());
+    });
+    match(
+      self.others.get_mut(&site),
+      .Some(counts) => {
+        at := counts.iter().position(c => (c.* == count));
+        match(
+          at,
+          .Some(i) => (i + usize(1)),
+          .None => {
+            counts.push(count);
+            counts.len()
+          }
+        )
+      },
+      .None => usize(0)
+    )
+  }),
+  /// `text` with each minted temporary's name as this emission writes it.
+  renumber : (fn(self : &mut Self, text : &String, ensures(r.len() <= text.len())) -> (r : String))({
+    if(!text.contains("_9"), {
+      return(text.clone());
+    });
+    n := text.len();
+    mut(out) := String.new();
+    (mut(from) : usize) = usize(0);
+    (mut(i) : usize) = usize(1);
+    while(i < n, {
+      if((text.byte_at(i) == u8(57)) && (text.byte_at(i - usize(1)) == u8(95)), {
+        (mut(end) : usize) = (i + usize(1));
+        while((end < n) && (text.byte_at(end) >= u8(48)) && (text.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
+        // `9`, twenty digits, at least one.
+        if((end > (i + usize(21))) && _ends_a_minted_role(text, i), {
+          site_end := (i + usize(21));
+          m := self.number(_decimal(text, i + usize(1), site_end), _decimal(text, site_end, end));
+          out.push_str(text.substring(from, i).as_str());
+          out.push_str(text.substring(i + usize(1), site_end).as_str());
+          out.push_str(m.to_string().as_str());
+          from = end;
+        });
+        i = end;
+      }, {
+        i = (i + usize(1));
+      });
+    });
+    if(from == usize(0), {
+      return(text.clone());
+    });
+    out.push_str(text.substring(from, n).as_str());
+    out
+  })
+);
+/// Whether `text` up to `at` ends in the part of a minted name that stands
+/// before its digits (`generate_new_temp_variable_name`, `hidden_local_name`).
+_ends_a_minted_role :: (fn(text : &String, at : usize, ensures(!r || (at >= usize(5)))) -> (r : bool))(
+  _ends_with_at(text, at, "_temp_") || _ends_with_at(text, at, "_pin_") || _ends_with_at(text, at, "_discard_")
+);
+_ends_with_at :: (fn(text : &String, at : usize, role : &str, ensures(!r || (at >= role.len()))) -> (r : bool))(
+  (at >= role.len()) && text.substring(at - role.len(), at).starts_with(role)
+);
+/// The number that the decimal digits `[start, end)` of `text` spell.
+_decimal :: (fn(text : &String, start : usize, end : usize, ensures((start < end) || (v == u64(0)))) -> (v : u64))({
+  (mut(v) : u64) = u64(0);
+  (mut(i) : usize) = start;
+  while(i < end, i = (i + usize(1)), {
+    v = v.wrapping_mul(u64(10)).wrapping_add(u64(text.byte_at(i) - u8(48)));
+  });
+  v
+});
 /// Simple string emitter with three output sections.
 ///
 /// Three buffers are maintained separately so that forward declarations
@@ -344,7 +445,8 @@ Emitter :: struct(
   /// The code-section text written since the last newline, while a move is
   /// pending: a line assembled from `emit`/`emit_string` pieces is checked
   /// whole when its newline arrives.
-  partial_line : String
+  partial_line : String,
+  temp_numbers : _TempNumbers
 );
 /// The code buffer is spilled once it holds this much (8 MiB).
 CODE_SPILL_BYTES :: usize(8388608);
@@ -367,7 +469,8 @@ impl(
       line_last_path : Option(String).None,
       line_last_row : usize(0),
       move_zeroes : HashMap(String, String).new(),
-      partial_line : String.new()
+      partial_line : String.new(),
+      temp_numbers : _TempNumbers.new()
     )
   ),
   /// Empty a slot right after the line holding `marker` is emitted.
@@ -405,7 +508,7 @@ impl(
         .Some(k) => match(
           self.move_zeroes.remove(&k),
           .Some(stmts) => {
-            self.code.push_str(stmts.as_str());
+            self.code.push_str(self.temp_numbers.renumber(&stmts).as_str());
             self.code.push_str("\n");
           },
           .None => ()
@@ -512,11 +615,11 @@ impl(
   }),
   /// Append a raw `String` value to the headers section.
   emit_header_string : (fn(self : &mut Self, c : &String) -> unit)(
-    self.headers.push_str(c.as_str())
+    self.headers.push_str(self.temp_numbers.renumber(c).as_str())
   ),
   /// Append a raw `String` value + newline to the headers section.
   emit_header_string_line : (fn(self : &mut Self, c : &String) -> unit)({
-    self.headers.push_str(c.as_str());
+    self.headers.push_str(self.temp_numbers.renumber(c).as_str());
     self.headers.push_str("\n");
   }),
   /// Append text + newline to the declarations section.
@@ -530,11 +633,11 @@ impl(
   ),
   /// Append a raw `String` value (no newline) to the declarations section.
   emit_declaration_string : (fn(self : &mut Self, c : &String) -> unit)(
-    self.declarations.push_str(c.as_str())
+    self.declarations.push_str(self.temp_numbers.renumber(c).as_str())
   ),
   /// Append a raw `String` value + newline to the declarations section.
   emit_declaration_string_line : (fn(self : &mut Self, c : &String) -> unit)({
-    self.declarations.push_str(c.as_str());
+    self.declarations.push_str(self.temp_numbers.renumber(c).as_str());
     self.declarations.push_str("\n");
   }),
   /// Append a raw `String` value to the code section.
@@ -542,13 +645,13 @@ impl(
     if(self.move_zeroes.len() > usize(0), {
       self.partial_line.push_str(c.as_str());
     });
-    self.code.push_str(c.as_str());
+    self.code.push_str(self.temp_numbers.renumber(c).as_str());
   }),
   /// Append a raw `String` value + newline to the code section.
   emit_string_line : (fn(self : &mut Self, c : &String) -> unit)({
     match(&self.declared_ref, .Some(s) => s.*.*.with_mut({ c : &c.* }(set) => _emitter_record_declared_temp(set, c.clone())), .None => ());
     match(&self.scope_ref, .Some(st) => st.*.*.with_mut({ c : &c.* }(stack) => _emitter_track_scope(stack, c.clone())), .None => ());
-    self.code.push_str(c.as_str());
+    self.code.push_str(self.temp_numbers.renumber(c).as_str());
     self.code.push_str("\n");
     if(self.move_zeroes.len() > usize(0), {
       self._flush_move_zeroes(c);
