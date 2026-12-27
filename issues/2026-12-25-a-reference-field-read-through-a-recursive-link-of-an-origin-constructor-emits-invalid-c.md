@@ -29,7 +29,7 @@ The generated code takes `k.*.*.a` for a `String`, and the field holds a pointer
 
 What works: the plain field, `&k.*.*.i`, prints `1`; the same struct with no origin parameter, `Nd :: struct(a : &String, i : i32, next : Option(Box(Self)))`, prints `x`. The link written `Box(Self)` in the constructor with the origin parameter fails too, with "incompatible pointer types" between two C types for one `Box`.
 
-`issues/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md` is the enum's failure; whether the cause is one was not looked into.
+`issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md` is the enum's failure; whether the cause is one was not looked into.
 
 ## Root cause
 
