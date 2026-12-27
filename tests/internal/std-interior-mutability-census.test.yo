@@ -169,17 +169,17 @@
 /// src/ module exports them): `e` is an `Atom`; `e` is a `FnCall` whose head
 /// atom's text is `head` with `n` arguments (`.None` = any).
 _census_is_atom :: (fn(e : &AstExpr) -> bool)(
-  match(e, Rc(.Atom(_, _)) => true, _ => false)
+  match(e, Rc(.Atom(..)) => true, _ => false)
 );
 _census_is_call :: (fn(e : &AstExpr, head : &(str, static), n : Option(usize)) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func_box, Rc(cargs), _, _)) => {
       head_matches := match(
         func_box,
         Rc(.Atom(_, htok)) => (htok.*.*.value.* == head),
-        Rc(.FnCall(_, _, _, _, _)) => false
+        Rc(.FnCall(..)) => false
       );
       if(!head_matches, {
         return(false);
@@ -310,7 +310,7 @@ _census_contains_atom_named :: (fn(e : &AstExpr, name : &String) -> bool)(
 _census_contains_addr_of :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
       _census_is_call(e, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => true,
       _census_is_call(e, BF_ADDR_OF, Option(usize).Some(usize(1))) => true,
@@ -343,7 +343,7 @@ _census_contains_addr_of :: (fn(e : &AstExpr) -> bool)(
 _census_derefs_rooted :: (fn(e : &AstExpr, rooted : &ArrayList(String)) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       deref_here := cond(
         _census_is_call(e, BF_DOT, Option(usize).Some(usize(2))) => match(
@@ -534,7 +534,7 @@ _census_binder_names :: (fn(lhs : &AstExpr, is_binding : bool, out : &mut ArrayL
 _census_root_walk :: (fn(e : &AstExpr, rooted : &mut ArrayList(String), changed : &mut bool) -> unit)({
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       // a binding or a reassignment (`:=` and `=` are INFIX calls:
       // parser.yo binds with them like every binary head, so no is_infix
@@ -682,7 +682,7 @@ _census_root_walk :: (fn(e : &AstExpr, rooted : &mut ArrayList(String), changed 
             });
           });
         },
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
       // keep walking
       _census_root_walk(func, rooted, changed);
@@ -1254,7 +1254,7 @@ _census_plain_writes :: (fn(e : &AstExpr, rooted : &ArrayList(String), names : &
             true => false
           )
         },
-        Rc(.FnCall(_, _, _, _, _)) => cond(
+        Rc(.FnCall(..)) => cond(
           _census_is_variant_head(pw_func) => true,
           _census_is_cast_head(pw_func) => true,
           true => {
@@ -1297,7 +1297,7 @@ _census_write_form :: (
 )(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       // W1: an assignment whose PLACE writes `self` (the predicate
       // correction: the letter of the rule is "a `&Self`-receiver method
@@ -1357,7 +1357,7 @@ _census_writer_free :: (
 )(
   match(
     e,
-    Rc(.Atom(_, _)) => true,
+    Rc(.Atom(..)) => true,
     Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
       _census_write_form(e, rooted, names, member) => false,
       _census_writer_free(func, rooted, names, member) => {
@@ -1394,7 +1394,7 @@ _census_head_text :: (fn(e : &AstExpr) -> String)(
 _census_form_desc :: (fn(e : &AstExpr) -> String)(
   match(
     e,
-    Rc(.Atom(_, _)) => String.from("?"),
+    Rc(.Atom(..)) => String.from("?"),
     Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
       _census_is_call(e, BK_ASSIGN, Option(usize).Some(usize(2))) => match(
         args.get(usize(0)).cloned(),
@@ -1438,7 +1438,7 @@ _census_collect_forms :: (
 )({
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       if(_census_write_form(e, rooted, names, member), {
         d := _census_form_desc(e);

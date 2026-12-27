@@ -202,7 +202,7 @@ _lv_span_end :: (fn(e : &AstExpr, w : &mut _LiveWalk) -> u64)({
   (m : u64) = _lv_pos(ast_expr_token(e), w);
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       fe := recur(&func_box.*, w);
       if(fe > m, {
@@ -310,7 +310,7 @@ _lv_set_to_scope_end :: (fn(id : &String, w : &mut _LiveWalk) -> unit)(
 _lv_place_root :: (fn(e : &AstExpr) -> AstExpr)(
   match(
     e.clone(),
-    Rc(.Atom(_, _)) => Rc.clone(e.*),
+    Rc(.Atom(..)) => Rc.clone(e.*),
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => cond(
       ast_expr_is_fn_call_of(e.clone(), ".", Option(usize).Some(usize(2))) => match(args.get(usize(0)).cloned(), .Some(obj) => recur(&obj), .None => Rc.clone(e.*)),
       true => recur(&func_box)
@@ -325,7 +325,7 @@ _lv_mark_scope :: (fn(e : &AstExpr, w : &mut _LiveWalk, context : &FunctionGener
       .Some(v) => _lv_set_to_scope_end(_lv_id(&v, w), w),
       .None => ()
     ),
-    Rc(.FnCall(_, _, _, _, _)) => ()
+    Rc(.FnCall(..)) => ()
   )
 );
 /// A closure literal's capture list (`{ &x }(...) => body`, an `io.async`
@@ -337,23 +337,23 @@ _lv_mark_scope :: (fn(e : &AstExpr, w : &mut _LiveWalk, context : &FunctionGener
 _lv_mark_capture_list_borrows :: (fn(closure : &AstExpr, lhs : &AstExpr, w : &mut _LiveWalk, context : &FunctionGenerationContext) -> unit)({
   entries := match(
     lhs,
-    Rc(.FnCall(_, cl_callee, _, _, _)) => match(cl_callee, Rc(.FnCall(_, _, Rc(ents), _, _)) => ents.clone(), Rc(.Atom(_, _)) => return(())),
-    Rc(.Atom(_, _)) => return(())
+    Rc(.FnCall(_, cl_callee, _, _, _)) => match(cl_callee, Rc(.FnCall(_, _, Rc(ents), _, _)) => ents.clone(), Rc(.Atom(..)) => return(())),
+    Rc(.Atom(..)) => return(())
   );
   (ei : usize) = usize(0);
   while(ei < entries.len(), ei = (ei + usize(1)), {
     ent := match(entries.get(ei).cloned(), .Some(x) => x, .None => return(()));
     // The pun `&x` / `&mut x`, or `y : &place` / `z : &mut place`.
     place := cond(
-      ast_expr_is_capture_mode_entry(&ent) => match(ent, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None),
+      ast_expr_is_capture_mode_entry(&ent) => match(ent, Rc(.FnCall(_, _, Rc(pa), _, _)) => pa.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None),
       ast_expr_is_fn_call_of(&ent, ":", Option(usize).Some(usize(2))) => match(
         ent,
         Rc(.FnCall(_, _, Rc(la), _, _)) => if(
           match(la.get(usize(0)).cloned(), .Some(lbl) => ast_expr_is_capture_mode_entry(&lbl), .None => false),
-          match(la.get(usize(1)).cloned(), .Some(init) => match(init, Rc(.FnCall(_, _, Rc(ia), _, _)) => ia.get(usize(0)).cloned(), Rc(.Atom(_, _)) => Option(AstExpr).None), .None => Option(AstExpr).None),
+          match(la.get(usize(1)).cloned(), .Some(init) => match(init, Rc(.FnCall(_, _, Rc(ia), _, _)) => ia.get(usize(0)).cloned(), Rc(.Atom(..)) => Option(AstExpr).None), .None => Option(AstExpr).None),
           Option(AstExpr).None
         ),
-        Rc(.Atom(_, _)) => Option(AstExpr).None
+        Rc(.Atom(..)) => Option(AstExpr).None
       ),
       true => Option(AstExpr).None
     );
@@ -368,7 +368,7 @@ _lv_mark_capture_list_borrows :: (fn(closure : &AstExpr, lhs : &AstExpr, w : &mu
             .Some(v) => _lv_set_to_scope_end(_lv_id(&v, w), w),
             .None => ()
           ),
-          Rc(.FnCall(_, _, _, _, _)) => ()
+          Rc(.FnCall(..)) => ()
         );
       },
       .None => ()
@@ -472,7 +472,7 @@ _lv_note_temp :: (fn(e : &AstExpr, consumed_at : u64, block_end : u64, w : &mut 
 _lv_pattern_binds_by_copy :: (fn(pat : &AstExpr) -> bool)(
   match(
     pat.clone(),
-    Rc(.Atom(_, _)) => true,
+    Rc(.Atom(..)) => true,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(pat, "&&", Option(usize).None) || ast_expr_is_fn_call_of(pat, BK_MUT, Option(usize).None) || ast_expr_is_address_of_call(pat.clone(), Option(usize).None) || ast_expr_is_fn_call_of(pat, BK_BORROW_MUT, Option(usize).None), {
         return(false);
@@ -500,7 +500,7 @@ _lv_scrutinee_read_at_entry :: (fn(args : &ArrayList(AstExpr), context : &Functi
         Rc(.FnCall(_, _, Rc(arm_args), _, _)) => if(!match(arm_args.get(usize(0)).cloned(), .Some(pat) => _lv_pattern_binds_by_copy(&pat), .None => false), {
           return(false);
         }),
-        Rc(.Atom(_, _)) => ()
+        Rc(.Atom(..)) => ()
       );
     }, {
       scrutinee_ok = (ast_expr_is_atom(&a) && match(context.base.get_expr_info(&a), .Some(si) => (!t_slot_is_borrow(&si.ty()) && !type_contains_rc_cell_or_move_only(&si.ty())), .None => false));
@@ -516,15 +516,15 @@ _lv_binding_name_atom :: (fn(st : &AstExpr) -> Option(AstExpr))(
     Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
       (ast_expr_is_fn_call_of(st.clone(), ":=", Option(usize).Some(usize(2))) || (ast_expr_is_fn_call_of(st.clone(), "=", Option(usize).Some(usize(2))) && match(args.get(usize(0)).cloned(), .Some(l) => ast_expr_is_fn_call_of(&l, ":", Option(usize).None), .None => false))) => {
         lhs := match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(Option(AstExpr).None));
-        name_atom := match(lhs.clone(), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => lhs.clone()), Rc(.Atom(_, _)) => lhs.clone());
+        name_atom := match(lhs.clone(), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => lhs.clone()), Rc(.Atom(..)) => lhs.clone());
         cond(
-          match(name_atom.clone(), Rc(.Atom(_, ntok)) => (ntok.*.kind == TokenKind.Identifier), Rc(.FnCall(_, _, _, _, _)) => false) => Option(AstExpr).Some(name_atom),
+          match(name_atom.clone(), Rc(.Atom(_, ntok)) => (ntok.*.kind == TokenKind.Identifier), Rc(.FnCall(..)) => false) => Option(AstExpr).Some(name_atom),
           true => Option(AstExpr).None
         )
       },
       true => Option(AstExpr).None
     ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// `e` holds a `yield` of this body (one inside a nested `gen` belongs to
@@ -533,7 +533,7 @@ _lv_contains_yield :: (fn(e : &AstExpr) -> bool)({
   match(lookup_lowering(ast_expr_id(e)), .Some(x) => return(recur(&x)), .None => ());
   match(
     e.clone(),
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func_box, Rc(args), _, _)) => cond(
       ast_expr_is_fn_call_of(e.clone(), BF_YIELD, Option(usize).None) => true,
       ast_expr_is_fn_call_of(e.clone(), BF_GEN, Option(usize).None) => false,
@@ -713,7 +713,7 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
           rhs := match(args.get(usize(1)).cloned(), .Some(r) => r, .None => return(()));
           recur(rhs.clone(), stmt_end, block_end, w, context);
           lhs := match(args.get(usize(0)).cloned(), .Some(l) => l, .None => return(()));
-          name_atom := match(lhs.clone(), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => lhs.clone()), Rc(.Atom(_, _)) => lhs.clone());
+          name_atom := match(lhs.clone(), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => lhs.clone()), Rc(.Atom(..)) => lhs.clone());
           name := ast_expr_text(&name_atom).*.clone();
           match(
             _lv_resolve_keyed(ast_expr_id(name_atom.clone()), e.clone(), &name, w, context),
@@ -842,7 +842,7 @@ _lv_walk :: (fn(e : &AstExpr, stmt_end : u64, block_end : u64, w : &mut _LiveWal
                     );
                     match(arm_args.get(usize(1)).cloned(), .Some(body) => recur(&body, stmt_end, arm_end, w, context), .None => ());
                   },
-                  Rc(.Atom(_, _)) => ()
+                  Rc(.Atom(..)) => ()
                 );
               }, {
                 recur(&a, if(at_entry, _lv_span_end(&a, w), stmt_end), block_end, w, context);
@@ -991,7 +991,7 @@ compute_cross_boundary_variables :: (
         }),
         .None => ()
       ),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   (pi : usize) = usize(0);

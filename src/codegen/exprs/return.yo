@@ -36,7 +36,7 @@ _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get(usize(0)).cloned(), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// The Variable a drop expression targets (resolved via the atom's ExprInfo env).
@@ -110,7 +110,7 @@ _max_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Token)
       });
       acc
     },
-    Rc(.Atom(_, _)) => best2
+    Rc(.Atom(..)) => best2
   )
 });
 _get_last_comparable_token_in_expr :: (fn(expr : &AstExpr, reference : &Token) -> Token)({
@@ -580,7 +580,7 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
 });
 _generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, ensures(context.return_at.is_none() || old(context.return_at.is_some()))) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("return expression missing metadata"))));
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   match(
     args.get(usize(0)).cloned(),
     .Some(arg) => {
@@ -1001,7 +1001,7 @@ generate_implicit_return_statement :: (fn(expr : &AstExpr, indent : &String, con
   (
     match(
       expr,
-      Rc(.Atom(_, _)) => {
+      Rc(.Atom(..)) => {
         final_code := generate_atom(expr, context, indent.clone());
         // Own-param scope-end drops (function-scope, excluded from the caller's
         // flush-first — generation.yo non-begin path): BEFORE the return.
@@ -1012,7 +1012,7 @@ generate_implicit_return_statement :: (fn(expr : &AstExpr, indent : &String, con
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       },
-      Rc(.FnCall(_, _, _, _, _)) => if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), {
+      Rc(.FnCall(..)) => if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), {
         // Control-flow tail (`return(...)`): its generator already emits the
         // full return statement, so emit as-is — do NOT wrap in another
         // `return` (that produced `return return (void*){0};`). A RETURN tail

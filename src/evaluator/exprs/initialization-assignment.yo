@@ -249,7 +249,7 @@ _is_subscript_shape :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.FnCall(_, ss_callee, Rc(ss_args), ss_infix, _)) => ((!ss_infix.* && (ss_args.len() == usize(1))) && (ast_expr_is_atom(&ss_callee.*) || ast_expr_is_fn_call_of(&ss_callee.*, BF_DOT, Option(usize).Some(usize(2))))),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 _inout_place_chain :: (fn(place : &AstExpr, hops : &mut ArrayList(_InoutPlaceHop)) -> Option(AstExpr))({
@@ -265,7 +265,7 @@ _inout_place_chain :: (fn(place : &AstExpr, hops : &mut ArrayList(_InoutPlaceHop
           hops.push(_InoutPlaceHop(node : Rc.clone(cur), field : fld));
           cur = recv;
         },
-        Rc(.Atom(_, _)) => {
+        Rc(.Atom(..)) => {
           walking = false;
         }
       );
@@ -361,7 +361,7 @@ _evaluate_inout_local_binding :: (
   // The LHS: `mut(name)`, one identifier, and the annotation `T` of
   // `(name : &T) = &place`, which the parse-time rewrite (decision 42) passes
   // as a second argument.
-  lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  lhs_args := match(lhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   if((lhs_args.len() == usize(0)) || (lhs_args.len() > usize(3)), {
     return(
       .Err(
@@ -914,7 +914,7 @@ _expr_last_byte_offset :: (fn(e : &AstExpr) -> u32)({
         });
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   best
 });
@@ -1459,7 +1459,7 @@ _bind_projection_result :: (
     // result's roots (audit A56).
     root_arg_is_ref_binding := match(
       &root.arg,
-      Rc(.Atom(_, _)) => match(
+      Rc(.Atom(..)) => match(
         get_variables_from_env(env, ast_expr_token(&root.arg).*.value.*.clone()).last().cloned(),
         .Some(rarv) => variable_is_reference_binding(&rarv),
         .None => false
@@ -1665,7 +1665,7 @@ _subscript_root_args :: (fn(call : &AstExpr) -> ArrayList(ProjectionRootArg))({
   match(
     call,
     Rc(.FnCall(_, sr_callee, _, _, _)) => out.push(ProjectionRootArg(arg : sr_callee.clone(), is_mut : false, label : String.from("self"), by_value : false)),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   out
 });
@@ -1790,14 +1790,14 @@ _note_peeled_unsafe_wrap :: (fn(place : &AstExpr) -> unit)(
 /// pin, `lowered_to` = the cell expression it takes.
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   _note_peeled_unsafe_wrap(&rhs);
   lhs_tok := ast_expr_token(&lhs);
   is_mut := ast_expr_is_inout_mode_call(&lhs, .None);
   sig := if(is_mut, String.from("&mut "), String.from("&"));
-  lhs_args := match(Rc.clone(lhs), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  lhs_args := match(Rc.clone(lhs), Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   name_expr := match(lhs_args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   if((lhs_args.len() != usize(1)) || !ast_expr_is_atom(&name_expr), {
     return(.Err(dyn(Box.new(format_error_message(&lhs_tok, `A re-point names the local borrow it moves (\`cur = ${sig}place\`).`)))));
@@ -2111,7 +2111,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
 /// f(..)`, `t := h.r`): R-ASSIGN takes any reference-typed value
 /// (VERDICTS-117, BORROW_CHECKER_COMPLETENESS P1b-1b).
 is_reference_repoint_by_move :: (fn(expr : &AstExpr, env : &Environment, ctx : &EvalContext) -> bool)({
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(false));
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(false));
   if(!(ast_expr_is_atom(&lhs) && ast_expr_is_atom(&rhs)), {
@@ -2145,7 +2145,7 @@ is_reference_repoint_by_move :: (fn(expr : &AstExpr, env : &Environment, ctx : &
 /// `__yo_mut(a) = m`), a pointer copy.
 evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   lhs_tok := ast_expr_token(&lhs);
@@ -2235,7 +2235,7 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   rp := match(
     expr,
     Rc(.FnCall(_, ef, _, e_infix, etok)) => Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ast_expr_token(&ef.*))), Rc.new(rp_args), e_infix.*, Rc.clone(etok.*))),
-    Rc(.Atom(_, _)) => Rc.clone(expr.*)
+    Rc(.Atom(..)) => Rc.clone(expr.*)
   );
   mode_info := new_expr_info(&env, t_unit());
   mode_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -2260,7 +2260,7 @@ is_reference_assign_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : 
   if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
     return(false);
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(false));
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(false));
   if(!ast_expr_is_atom(&lhs) || ast_expr_is_atom(&rhs), {
@@ -2294,7 +2294,7 @@ is_reference_assign_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : 
 /// is no local borrow (a reference parameter).
 evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   name := ast_expr_token(&lhs).*.value.*.clone();
@@ -2433,13 +2433,13 @@ is_annotated_reference_binding_candidate :: (fn(expr : &AstExpr, env : &Environm
   if(ctx.is_evaluating_function_body_or_async_block.is_none() || ctx.force_compile_time_bindings, {
     return(false);
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => return(false));
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => return(false));
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => return(false));
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => return(false));
   if(!ast_expr_is_fn_call_of(&lhs, BK_COLON, Option(usize).Some(usize(2))) || !deref_rule_applies(ast_expr_token(&lhs), ctx), {
     return(false);
   });
-  name := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => return(false)), Rc(.Atom(_, _)) => return(false));
+  name := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(n) => n, .None => return(false)), Rc(.Atom(..)) => return(false));
   if(!ast_expr_is_atom(&name) || !is_valid_variable_name(&name), {
     return(false);
   });
@@ -2481,10 +2481,10 @@ _annotated_binding_as_written :: (fn(expr : &AstExpr, ann : &AstExpr, rhs : &Opt
 /// The `=` node is lowered to the binding `name := e`.
 evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   (env : Environment) = Rc.clone(env_in);
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
-  lhs_args := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => la.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  lhs_args := match(&lhs, Rc(.FnCall(_, _, Rc(la), _, _)) => la.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   name := match(lhs_args.get(usize(0)).cloned(), .Some(n) => n, .None => make_err_expr());
   ann := match(lhs_args.get(usize(1)).cloned(), .Some(t) => t, .None => make_err_expr());
   var_name := ast_expr_token(&name).*.value.*.clone();
@@ -2592,7 +2592,7 @@ _rhs_is_bare_variant_literal :: (fn(written : &AstExpr) -> bool)({
     ast_expr_is_fn_call_of(h, BF_DOT, Option(usize).Some(usize(1))) && match(
       h,
       Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(a) => ast_expr_is_atom(&a), .None => false),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   );
   cond(
@@ -2600,7 +2600,7 @@ _rhs_is_bare_variant_literal :: (fn(written : &AstExpr) -> bool)({
     true => match(
       e,
       Rc(.FnCall(_, func, _, _, _)) => head_ok(&func.*),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   )
 });
@@ -2644,7 +2644,7 @@ _lend_binding :: (fn(bind : &AstExpr, is_mut : bool, name_atom : &AstExpr, place
   match(
     bind,
     Rc(.FnCall(_, bf, _, b_infix, btok)) => Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(alloc_global_expr_id(), ast_expr_token(&bf.*))), Rc.new(args), b_infix.*, Rc.clone(btok.*))),
-    Rc(.Atom(_, _)) => Rc.clone(bind.*)
+    Rc(.Atom(..)) => Rc.clone(bind.*)
   )
 });
 /// `recv.label` at `at`'s position (a tuple's digit label is an integer token).
@@ -2739,9 +2739,9 @@ _global_allocator_unemittable_part :: (fn(value : &EvalValue, ty : &TypeValue, d
     (depth > u32(64)) => .None,
     true => match(
       value,
-      Rc(.UnknownVal(_, _)) => .Some(`a part of type \`${type_to_string(ty)}\` that is not known at compile time`),
+      Rc(.UnknownVal(..)) => .Some(`a part of type \`${type_to_string(ty)}\` that is not known at compile time`),
       Rc(.PtrVal(..)) => .None,
-      Rc(.FuncVal(_, _)) => .None,
+      Rc(.FuncVal(..)) => .None,
       Rc(.EnumVal(_, ev_fields)) => {
         (mut(ev_out) : Option(String)) = .None;
         (mut(evi) : usize) = usize(0);
@@ -2927,12 +2927,12 @@ evaluate_initialization_assignment :: (
   (lhs : AstExpr) = match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   (rhs : AstExpr) = match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-    Rc(.Atom(_, _)) => make_err_expr()
+    Rc(.Atom(..)) => make_err_expr()
   );
   // `name := rhs` and `name := &mut place` declare RUNTIME storage, so
   // neither can appear in a compile-time context: the body of a function
@@ -3017,7 +3017,7 @@ evaluate_initialization_assignment :: (
     actual_lhs = match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
   });
   // `name := &mut place` — a LOCAL second-class reference binding
@@ -3033,7 +3033,7 @@ evaluate_initialization_assignment :: (
     n_given_args := match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(gargs), _, _)) => gargs.len(),
-      Rc(.Atom(_, _)) => usize(0)
+      Rc(.Atom(..)) => usize(0)
     );
     if(n_given_args != usize(1), {
       return(
@@ -3053,7 +3053,7 @@ evaluate_initialization_assignment :: (
     actual_lhs = match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(gargs), _, _)) => match(gargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
   });
   // `thread_local(name) := init;` — the inferred form of a module-level
@@ -3068,7 +3068,7 @@ evaluate_initialization_assignment :: (
   // modifier still here is malformed and is rejected below.
   (is_thread_local_decl : bool) = (ast_expr_is_atom(&lhs) && is_thread_local_binding(&ast_expr_token(&lhs), &ast_expr_token(&lhs).*.value.*));
   if(ast_expr_is_fn_call(&lhs) && ast_expr_is_fn_call_of(&lhs, BK_THREAD_LOCAL, .None), {
-    n_tl_args := match(Rc.clone(lhs), Rc(.FnCall(_, _, Rc(targs), _, _)) => targs.len(), Rc(.Atom(_, _)) => usize(0));
+    n_tl_args := match(Rc.clone(lhs), Rc(.FnCall(_, _, Rc(targs), _, _)) => targs.len(), Rc(.Atom(..)) => usize(0));
     if(n_tl_args != usize(1), {
       return(
         .Err(
@@ -3086,7 +3086,7 @@ evaluate_initialization_assignment :: (
     tl_atom := match(
       Rc.clone(lhs),
       Rc(.FnCall(_, _, Rc(targs), _, _)) => match(targs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     if(!ast_expr_is_atom(&tl_atom), {
       return(
@@ -3971,7 +3971,7 @@ Use \`::\` for compile-time definitions inside impl.`
     destr_consumes := (
       !effective_is_compile_time_only && !is_const && ctx.is_evaluating_function_body_or_async_block.is_some() && match(
         &rhs_info_opt,
-        .Some(dc_info) => ((is_struct_type(&dc_info.ty()) || is_tuple_type(&dc_info.ty()) || is_enum_type(&dc_info.ty())) && try(decide_destructuring_consumes(&match(expr, Rc(.FnCall(_, _, Rc(dc_args), _, _)) => match(dc_args.get(usize(1)).cloned(), .Some(dc_raw) => dc_raw, .None => Rc.clone(rhs)), Rc(.Atom(_, _)) => Rc.clone(rhs)), &rhs, dc_info, &env, ctx))),
+        .Some(dc_info) => ((is_struct_type(&dc_info.ty()) || is_tuple_type(&dc_info.ty()) || is_enum_type(&dc_info.ty())) && try(decide_destructuring_consumes(&match(expr, Rc(.FnCall(_, _, Rc(dc_args), _, _)) => match(dc_args.get(usize(1)).cloned(), .Some(dc_raw) => dc_raw, .None => Rc.clone(rhs)), Rc(.Atom(..)) => Rc.clone(rhs)), &rhs, dc_info, &env, ctx))),
         .None => false
       )
     );

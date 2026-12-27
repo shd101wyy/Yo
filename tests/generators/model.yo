@@ -447,7 +447,7 @@ same_shape :: (fn(a : &Ty, b : &Ty) -> bool)(
     ),
     .GenT(id, _, _) => match(&b.*.*, .GenT(id2, _, _) => (id.* == id2.*), .Unknown => true, _ => false),
     .DynT(k, y, _, _, _, _) => match(&b.*.*, .DynT(k2, y2, _, _, _, _) => ((k.* == k2.*) && recur(&y.*, &y2.*)), .Unknown => true, _ => false),
-    .Func(_, _, _) => match(&b.*.*, .Func(_, _, _) => true, .Unknown => true, _ => false)
+    .Func(..) => match(&b.*.*, .Func(..) => true, .Unknown => true, _ => false)
   )
 );
 /// Copy types: scalars and shared references (and pairs of them).
@@ -498,8 +498,8 @@ needs_drop :: (fn(t : &Ty) -> bool)(
         d
       }
     ),
-    .GenT(_, _, _) => true,
-    .DynT(_, _, _, _, _, _) => true,
+    .GenT(..) => true,
+    .DynT(..) => true,
     _ => false
   )
 );
@@ -731,7 +731,7 @@ droppers :: (fn(ck : &Ck) -> u64)({
   });
   acc
 });
-is_gen_like :: (fn(t : &Ty) -> bool)(match(&t.*.*, .GenT(_, _, _) => true, .DynT(_, _, _, _, _, _) => true, _ => false));
+is_gen_like :: (fn(t : &Ty) -> bool)(match(&t.*.*, .GenT(..) => true, .DynT(..) => true, _ => false));
 /// An access to place `p` while the places live in `live` hold their
 /// loans: a live exclusive loan on `p` conflicts with any access, a shared
 /// one with a write, a move or a `&mut` borrow (G7's freeze).
@@ -941,7 +941,7 @@ widen_through :: (fn(ck : &mut Ck, r : &Ty, a : &Ty, inst : u64) -> unit)(
           while(q < ck.pl_ty.len(), {
             if((ao.* & bit(q)) != u64(0), {
               t := Rc.clone(&ck.pl_ty(q));
-              ck.pl_ty(q) = match(&t.*, .Con(_, _) => widen_refs(&t, inst), _ => t);
+              ck.pl_ty(q) = match(&t.*, .Con(..) => widen_refs(&t, inst), _ => t);
             });
             q = (q + usize(1));
           });
@@ -1470,7 +1470,7 @@ check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
       reach(ck, p, true);
       if(p != NONE, {
         pt := Rc.clone(&ck.pl_ty(p));
-        match(&pt.*, .Ref(_, _, _) => access_val(ck, p, false, after), _ => access(ck, p, true, after));
+        match(&pt.*, .Ref(..) => access_val(ck, p, false, after), _ => access(ck, p, true, after));
       });
     },
     sx_head_is(s, "push") => {
@@ -2497,7 +2497,7 @@ new_inst :: (fn(rt : &mut Rt, kind : usize, node : Sx) -> usize)({
   rt.i_kind.len() - usize(1)
 });
 is_moved_val :: (fn(v : &Val) -> bool)(
-  match(&v.*.*, .Int(_) => false, .Ref(_, _) => false, .Unit => false, .Done => false, .ColdNext(_) => false, .Pending(_) => false, _ => true)
+  match(&v.*.*, .Int(_) => false, .Ref(..) => false, .Unit => false, .Done => false, .ColdNext(_) => false, .Pending(_) => false, _ => true)
 );
 /// The value a name holds, moved out of its cell when it is not `Copy`
 /// (a moved generator relocates). A read of a cell the frame walk freed is
@@ -2587,7 +2587,7 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
           match(
             &w.*,
             .List(items) => cond((items.len() > usize(0)) => Rc.clone(&items(usize(0))), true => Rc.new(ValE.Int(i64(0)))),
-            .Ref(_, _) => cond(sx_head_is(e, "elem") => w, true => Rc.new(ValE.Int(i64(0)))),
+            .Ref(..) => cond(sx_head_is(e, "elem") => w, true => Rc.new(ValE.Int(i64(0)))),
             _ => Rc.new(ValE.Int(i64(0)))
           )
         }

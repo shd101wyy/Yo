@@ -173,7 +173,7 @@ _written_token :: (fn(e : &AstExpr, ensures(match(&r, .Some(t) => !t.*.*.module_
   });
   match(
     e,
-    Rc(.Atom(_, _)) => .None,
+    Rc(.Atom(..)) => .None,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       match(
         _written_token(func),
@@ -198,8 +198,8 @@ _written_token :: (fn(e : &AstExpr, ensures(match(&r, .Some(t) => !t.*.*.module_
 });
 /// Whether `stop` is a fault, which aborts the run, and not a form that is
 /// only counted.
-stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (is_fault : bool))(
-  match(stop, .Unlowered(_) => false, .Fault(_, _, _) => true)
+stop_is_fault :: (fn(stop : &Stop, ensures(is_fault != match(stop, .Unlowered(_) => true, .Fault(..) => false))) -> (is_fault : bool))(
+  match(stop, .Unlowered(_) => false, .Fault(..) => true)
 );
 /// What the caller will do with a node's value.
 ///
@@ -665,7 +665,7 @@ run_time_type :: (fn(info : &ExprInfo, ensures(info.value().is_some() || !(is_co
 });
 /// How many `&` a type starts with, through the slots and refinements a
 /// step looks through (`step_base`).
-ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(_, _, _)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
+ref_depth :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference(..)) => (depth > usize(0)), _ => true))) -> (depth : usize))({
   (mut(cur) : TypeValue) = step_base(ty);
   (mut(n) : usize) = usize(0);
   (mut(going) : bool) = true;
@@ -693,7 +693,7 @@ head_of :: (fn(node : &AstExpr, ensures(head.len() > usize(0))) -> (head : Strin
     Rc(.FnCall(_, func, _, _, _)) => match(
       func,
       Rc(.Atom(_, tok)) => if(tok.*.*.value.*.len() > usize(0), tok.*.*.value.*.clone(), String.from("(call)")),
-      Rc(.FnCall(_, _, _, _, _)) => String.from("(call)")
+      Rc(.FnCall(..)) => String.from("(call)")
     )
   )
 );
@@ -767,7 +767,7 @@ impl(
     expr_info_table_get(&self.infos, record_id(node))
   ),
   /// The evaluator's record of `node`; a fault when it has none.
-  info : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(ExprInfo, Stop)))(
+  info : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(ExprInfo, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
       .Some(i) => .Ok(i),
@@ -793,7 +793,7 @@ impl(
   /// The type of `node` when the program runs (`run_time_type`), read through
   /// `opened`. The two are independent: `stored_type` leaves an `Impl(...)`
   /// as it is.
-  type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(_, _, _) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
+  type_of : (fn(self : &Self, node : &AstExpr, ensures(match(&r, .Ok(_) => true, .Err(e) => match(e, .Fault(..) => true, .Unlowered(_) => false)))) -> (r : Result(TypeValue, Stop)))(
     match(
       expr_info_table_get(&self.infos, record_id(node)),
       .Some(i) => .Ok(self.opened(&run_time_type(&i))),
@@ -801,14 +801,14 @@ impl(
     )
   ),
   /// The stop of a form no family lowers yet, named by `node`'s head.
-  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+  unlowered : (fn(self : &Self, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => true, .Fault(..) => false))) -> (stop : Stop))({
     _note_unlowered(token_position(&ast_expr_token(node)));
     Stop.Unlowered(head : head_of(node))
   }),
   /// The stop of a form that is counted under `head`, a name that is not
   /// `node`'s own head ("(variable of an enclosing body)"): the survey
   /// prints `node`'s position with it.
-  unlowered_as : (fn(self : &Self, node : &AstExpr, head : &(str, static), ensures(match(&stop, .Unlowered(_) => true, .Fault(_, _, _) => false))) -> (stop : Stop))({
+  unlowered_as : (fn(self : &Self, node : &AstExpr, head : &(str, static), ensures(match(&stop, .Unlowered(_) => true, .Fault(..) => false))) -> (stop : Stop))({
     _note_unlowered(token_position(&ast_expr_token(node)));
     Stop.Unlowered(head : String.from(head))
   }),
@@ -816,7 +816,7 @@ impl(
   /// is a short stable name (`no-record`, `no-local`, `place-type`,
   /// `move-copy`, a validator rule), `what` the sentence for the reader.
   fault : (
-    fn(self : &Self, rule : &(str, static), what : String, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => false, .Fault(_, _, _) => true))) -> (stop : Stop)
+    fn(self : &Self, rule : &(str, static), what : String, node : &AstExpr, ensures(match(&stop, .Unlowered(_) => false, .Fault(..) => true))) -> (stop : Stop)
   )(
     Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
   ),
@@ -840,7 +840,7 @@ impl(
   /// when that is `node` (`as_built`), and `node`'s own where a family
   /// passed it on without `lower`. An atom has none.
   written_statements : (
-    fn(self : &Self, node : &AstExpr, ensures(match(node, Rc(.FnCall(_, _, Rc(given), _, _)) => (written.len() == given.len()), Rc(.Atom(_, _)) => (written.len() == usize(0))))) -> (written : ArrayList(AstExpr))
+    fn(self : &Self, node : &AstExpr, ensures(match(node, Rc(.FnCall(_, _, Rc(given), _, _)) => (written.len() == given.len()), Rc(.Atom(..)) => (written.len() == usize(0))))) -> (written : ArrayList(AstExpr))
   )(
     match(
       node,
@@ -849,7 +849,7 @@ impl(
         .Some(Rc(.FnCall(built_id, _, Rc(built), _, _))) => if((built_id.* == id.*) && (built.len() == given.len()), built.clone(), given.clone()),
         _ => given.clone()
       ),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     )
   ),
   // -------------------------------------------------------------------------
@@ -1279,7 +1279,7 @@ impl(
     while(i < names.len(), i = (i + usize(1)), {
       match(
         &types(i),
-        Rc(.OriginSet(_, _)) => match(
+        Rc(.OriginSet(..)) => match(
           t_origin_spelled_names(&types(i)),
           .Some(spelled) => {
             o := self._named_origin(names(i).clone(), OriginKind.Declared);
@@ -1906,7 +1906,7 @@ impl(
           &p.origin,
           // An elided position: of a parameter or of the capture record,
           // an origin of its own (the result's are `_enter_union`'s).
-          Rc(.OriginSet(_, _)) => if(in_signature, {
+          Rc(.OriginSet(..)) => if(in_signature, {
             o := self.b.add_origin(`${label}.${k}`, fresh_kind);
             self._row_named(l, k, o);
           }),
@@ -2335,7 +2335,7 @@ impl(
         // A `ref` is the reference already, whatever type the evaluator
         // gave its node (`addr_of(place)` is typed `*(T)`): neither a
         // future's value nor a pointer to borrow through.
-        is_ref := match(&rv, .Ref(_, _, _) => true, _ => false);
+        is_ref := match(&rv, .Ref(..) => true, _ => false);
         if(!is_ref && future_start_due(&ty, &slot), {
           t := try(self.temp_for(node));
           at := self.b.place_of(t);
@@ -3131,8 +3131,8 @@ lower_effect :: (
 _known_and_runs :: (fn(lx : &Lower, node : &AstExpr, info : &ExprInfo, ensures(!runs || !ast_expr_is_atom(node))) -> (runs : bool))({
   (kind, args) := match(
     node,
-    Rc(.FnCall(_, func, Rc(args), infix, _)) => (match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args.len(), infix.*).ok(), Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None), args.clone()),
-    Rc(.Atom(_, _)) => return(false)
+    Rc(.FnCall(_, func, Rc(args), infix, _)) => (match(func, Rc(.Atom(_, tok)) => yir_kind_of_head(&tok.*.*.value.*, args.len(), infix.*).ok(), Rc(.FnCall(..)) => Option(YirKind).None), args.clone()),
+    Rc(.Atom(..)) => return(false)
   );
   match(
     kind,
@@ -3157,9 +3157,9 @@ lowers_to_no_statement :: (fn(lx : &Lower, node : &AstExpr, ensures(!free || exp
       match(i.value(), .Some(v) => !is_unknown_val(&v), .None => false) => !_known_and_runs(lx, node, &i),
       true => match(
         node,
-        Rc(.Atom(_, _)) => true,
+        Rc(.Atom(..)) => true,
         Rc(.FnCall(_, func, Rc(args), _, _)) => cond(
-          ((args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(_, _, _, _, _)) => false)) => match(
+          ((args.len() == usize(2)) && match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.* == BF_DOT), Rc(.FnCall(..)) => false)) => match(
             args.get(usize(0)).cloned(),
             .Some(object) => lowers_to_no_statement(lx, &object),
             .None => false

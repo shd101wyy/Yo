@@ -1203,7 +1203,7 @@ _locals_moved_inside :: (fn(e : &AstExpr, env : &Environment) -> ArrayList(_Move
 _specialize_index_method :: (
   fn(mv : &Option(EvalValue), mty : &TypeValue, expr : &AstExpr, caller_env : &Environment, ctx : &mut EvalContext, idx_expr : &AstExpr, out : &mut ArrayList(EvalValue)) -> unit
 )({
-  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
+  recv := match(expr, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func.*), Rc(.Atom(..)) => Rc.clone(expr.*));
   margs := ArrayList(AstExpr).new();
   margs.push(Rc.clone(recv));
   margs.push(Rc.clone(idx_expr.*));
@@ -1550,7 +1550,7 @@ _try_comptime_custom_type_index :: (
   });
   _ct_frame := ct_callee_env.push_frame(false);
   ct_param_token := ast_expr_token(
-    match(expr, Rc(.FnCall(_, ct_func_slot, _, _, _)) => Rc.clone(ct_func_slot.*), Rc(.Atom(_, _)) => Rc.clone(expr.*))
+    match(expr, Rc(.FnCall(_, ct_func_slot, _, _, _)) => Rc.clone(ct_func_slot.*), Rc(.Atom(..)) => Rc.clone(expr.*))
   );
   _ct_add_self := add_variable_to_env(
     &ct_callee_env,
@@ -1601,7 +1601,7 @@ _try_comptime_custom_type_index :: (
   ctx.is_validating_function_definition = false;
   ct_result := try(
     evaluate_comptime_fn_call(
-      Option(AstExpr).Some(match(expr, Rc(.FnCall(_, ct_func_slot2, _, _, _)) => Rc.clone(ct_func_slot2.*), Rc(.Atom(_, _)) => Rc.clone(expr.*))),
+      Option(AstExpr).Some(match(expr, Rc(.FnCall(_, ct_func_slot2, _, _, _)) => Rc.clone(ct_func_slot2.*), Rc(.Atom(..)) => Rc.clone(expr.*))),
       &ct_fn_type,
       &ct_fn_value,
       &mut ct_arg_values,
@@ -2104,8 +2104,8 @@ _is_index_call :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
 _promote_index_call :: (fn(call : &AstExpr, env : &Environment, ctx : &mut EvalContext, is_addr_of : bool) -> Result(unit, AnyError))({
   info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(call)), .Some(i) => i, .None => return(.Ok(())));
   read_ty := match(expr_info_index_method_type(&info), .Some(t) => t, .None => return(.Ok(())));
-  (recv : AstExpr) = match(call, Rc(.FnCall(_, pc_callee, _, _, _)) => Rc.clone(pc_callee.*), Rc(.Atom(_, _)) => return(.Ok(())));
-  (idx : AstExpr) = match(call, Rc(.FnCall(_, _, Rc(pc_args), _, _)) => match(pc_args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Ok(()))), Rc(.Atom(_, _)) => return(.Ok(())));
+  (recv : AstExpr) = match(call, Rc(.FnCall(_, pc_callee, _, _, _)) => Rc.clone(pc_callee.*), Rc(.Atom(..)) => return(.Ok(())));
+  (idx : AstExpr) = match(call, Rc(.FnCall(_, _, Rc(pc_args), _, _)) => match(pc_args.get(usize(0)).cloned(), .Some(a) => a, .None => return(.Ok(()))), Rc(.Atom(..)) => return(.Ok(())));
   recv_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)), .Some(ri) => Rc.clone(ri.ty()), .None => return(.Ok(())));
   arg_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&idx)), .Some(ai) => Rc.clone(ai.ty()), .None => return(.Ok(())));
   read_shape := match(_index_shape_of(&read_ty, &arg_ty), .Some(sh) => sh, .None => return(.Ok(())));
@@ -2327,7 +2327,7 @@ promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx 
         },
         true => Option(AstExpr).None
       ),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     );
     match(
       next,
@@ -2464,7 +2464,7 @@ _is_range_argument :: (fn(idx : &AstExpr, env : &Environment, ensures(!r || ast_
   match(
     idx,
     Rc(.Atom(_, ra_tok)) => match(get_variables_from_env(env, ra_tok.*.*.value.*.clone()).last().cloned(), .Some(ra_v) => _is_range_struct(&variable_value_type(&ra_v)), .None => false),
-    Rc(.FnCall(_, _, _, _, _)) => (ast_expr_is_fn_call_of(idx, "..", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(idx, "..=", Option(usize).Some(usize(2))))
+    Rc(.FnCall(..)) => (ast_expr_is_fn_call_of(idx, "..", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(idx, "..=", Option(usize).Some(usize(2))))
   )
 );
 /// The static type of the place `e` when it is a projection chain rooted at
@@ -2541,14 +2541,14 @@ _is_reference_binding_atom :: (fn(e : &AstExpr, env : &Environment) -> bool)(
   match(
     e,
     Rc(.Atom(_, rb_tok)) => match(get_variables_from_env(env, rb_tok.*.*.value.*.clone()).last().cloned(), .Some(rb_v) => variable_is_reference_binding(&rb_v), .None => false),
-    Rc(.FnCall(_, _, _, _, _)) => false
+    Rc(.FnCall(..)) => false
   )
 );
 /// `e`, a projection chain, has a non-`.` call step (an element access).
 _chain_has_index_step :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, ch_callee, Rc(ch_args), _, _)) => cond(
       ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => recur(&ch_args(usize(0))),
       true => true

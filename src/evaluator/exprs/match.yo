@@ -176,7 +176,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
     e,
     Rc(.FnCall(_, _, Rc(eargs), _, _)) =>
       match(eargs.get(usize(1)).cloned(), .Some(a1) => ast_expr_is_atom(&a1), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   );
   if(!(ast_expr_is_fn_call_of(e, ".", .Some(usize(2))) && outer_field_is_atom), {
     return(false);
@@ -185,7 +185,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
   (root : AstExpr) = match(
     e,
     Rc(.FnCall(_, _, Rc(eargs0), _, _)) => match(eargs0.get(usize(0)).cloned(), .Some(a0) => a0, .None => Rc.clone(e.*)),
-    Rc(.Atom(_, _)) => Rc.clone(e.*)
+    Rc(.Atom(..)) => Rc.clone(e.*)
   );
   walking := true;
   while(walking, {
@@ -198,7 +198,7 @@ is_place_expression :: (fn(e : &AstExpr, env : &Environment) -> bool)({
           rargs.get(usize(0)).cloned(),
           Option(AstExpr).None
         ),
-      Rc(.Atom(_, _)) => Option(AstExpr).None
+      Rc(.Atom(..)) => Option(AstExpr).None
     );
     match(
       nxt,
@@ -289,7 +289,7 @@ _variant_pattern_has_literal_sub :: (fn(p : &Pattern) -> bool)(
     _ => false
   )
 );
-_pattern_is_const :: (fn(p : &Pattern) -> bool)(match(p, .Const(_, _, _, _, _) => true, _ => false));
+_pattern_is_const :: (fn(p : &Pattern) -> bool)(match(p, .Const(..) => true, _ => false));
 /// Compute the GADT-refined expected type for a match branch. If the expected type is the
 /// SAME SomeT as one of the enum's type-constructor args, the branch
 /// refines it to the variant's `-> recur(...)` arg at that position
@@ -449,8 +449,8 @@ _GUARD_HELP :: "an arm with a guard (`p && (guard)`) does not count toward exhau
 _scrutinee_crosses_raw_pointer :: (fn(scr : &AstExpr, ctx : &EvalContext) -> bool)({
   (cur : AstExpr) = Rc.clone(scr.*);
   while(ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))), {
-    (base : AstExpr) = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => Rc.clone(cur));
-    is_deref := match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(f) => ast_expr_is_atom_of(&f, "*"), .None => false), Rc(.Atom(_, _)) => false);
+    (base : AstExpr) = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(..)) => Rc.clone(cur));
+    is_deref := match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(f) => ast_expr_is_atom_of(&f, "*"), .None => false), Rc(.Atom(..)) => false);
     if(is_deref && deref_operand_is_raw_pointer(&base, ctx), {
       return(true);
     });
@@ -466,7 +466,7 @@ _scrutinee_root_variable :: (fn(scr : &AstExpr, env : &Environment) -> Option(Va
   while(walking, {
     cond(
       ast_expr_is_fn_call_of(&cur, BF_DOT, Option(usize).Some(usize(2))) => {
-        cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(_, _)) => Rc.clone(cur));
+        cur = match(Rc.clone(cur), Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(b) => b, .None => make_err_expr()), Rc(.Atom(..)) => Rc.clone(cur));
       },
       true => {
         walking = false;
@@ -495,7 +495,7 @@ _scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
           .None => false
         )
       ),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   )
 );
@@ -928,7 +928,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       });
       .Ok(p.clone())
     },
-    .Const(_, _, _, _, _) => cond(
+    .Const(..) => cond(
       (own.add_hidden && !in_cell && _part_has_drop(ty)) => {
         b := _ownership_hidden_bind(own, ty, env);
         pat := Pattern.At(name : b.name.clone(), token : ast_expr_token(&b.atom), atom : Rc.clone(b.atom), sub : Box.new(p.clone()));
@@ -937,7 +937,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       },
       true => .Ok(p.clone())
     ),
-    .Range(_, _, _, _, _, _, _) => .Ok(p.clone()),
+    .Range(..) => .Ok(p.clone()),
     .Variant(vname, vidx, field_idx, subs, enum_ty, through_ptr, arity) => {
       cell := (in_cell || through_ptr.* || pattern_position_is_cell(ty));
       ftys := variant_field_types(resolve_enum_shell(&enum_ty.*), vidx.*);
@@ -1252,7 +1252,7 @@ _evaluate_match_impl :: (
   all_args := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(all_args.len() < usize(2), {
     return(
@@ -1280,7 +1280,7 @@ _evaluate_match_impl :: (
       all_args.get(mk_i).cloned(),
       .Some(mk_arm) => if(ast_expr_is_fn_call_of(&mk_arm, "=>", Option(usize).Some(usize(2))), {
         try(reject_malformed_mut_marker(&mk_arm, usize(0)));
-        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get(usize(0)).cloned(), .Some(mk_pat) => try(reject_malformed_pattern_mut_markers(&mk_pat)), .None => ()), Rc(.Atom(_, _)) => ());
+        match(mk_arm, Rc(.FnCall(_, _, Rc(mk_args), _, _)) => match(mk_args.get(usize(0)).cloned(), .Some(mk_pat) => try(reject_malformed_pattern_mut_markers(&mk_pat)), .None => ()), Rc(.Atom(..)) => ());
       }),
       .None => ()
     );
@@ -1609,12 +1609,12 @@ _evaluate_match_impl :: (
     (pattern_ast : AstExpr) = match(
       Rc.clone(arm_expr),
       Rc(.FnCall(_, _, Rc(pargs), _, _)) => match(pargs.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     body_ast := match(
       Rc.clone(arm_expr),
       Rc(.FnCall(_, _, Rc(pargs), _, _)) => match(pargs.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
-      Rc(.Atom(_, _)) => make_err_expr()
+      Rc(.Atom(..)) => make_err_expr()
     );
     // `{ x, y } => …` is a record pattern; `{ … }(params) => …` is a closure
     // with a capture list, which only a closure position accepts (decision
@@ -1636,7 +1636,7 @@ _evaluate_match_impl :: (
     // `(p && (g)) => body`: a guard.
     (guard_ast : Option(AstExpr)) = Option(AstExpr).None;
     if(ast_expr_is_fn_call_of(&pattern_ast, "&&", .Some(usize(2))), {
-      gargs := match(Rc.clone(pattern_ast), Rc(.FnCall(_, _, Rc(ga), _, _)) => ga.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+      gargs := match(Rc.clone(pattern_ast), Rc(.FnCall(_, _, Rc(ga), _, _)) => ga.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
       guard_ast = gargs.get(usize(1)).cloned();
       pattern_ast = match(gargs.get(usize(0)).cloned(), .Some(a) => a, .None => pattern_ast);
     });
