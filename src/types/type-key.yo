@@ -34,13 +34,12 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // C structs (`assigning from incompatible type` when one is stored into the
 // other). Eval mints fresh ids per instantiation (the same divergence the
 // struct cfid scheme already compensates for), so dedup at codegen here: map an enum's STRUCTURAL
-// signature (variant names + discriminants + field-type keys, NO id) to the
-// FIRST-seen full key, and reuse that for later structural duplicates. Single
-// enums are unaffected (they register their own key and get it back), so this is
-// minimal — only genuine duplicates collapse, and only to a C-layout-identical
-// peer. Reference-semantics enums are excluded (they key by id for recursion
+// signature (variant names + discriminants + field-type keys, NO id) to one
+// key, its declaration's head (`_enum_key_head`) and the field keys, and reuse
+// that for later structural duplicates: only genuine duplicates collapse, and
+// only to a C-layout-identical peer. Reference-semantics enums are excluded (they key by id for recursion
 // termination). See issues/fixed/yo-self-iterator-option-identity.md.
-// sig → canonical_key, FIRST registration wins (HashMap — same O(n²)-scan
+// sig → canonical_key (HashMap — same O(n²)-scan
 // fix as g_struct_cfid_keys above).
 //
 // The signature also carries the enum's DECLARATION identity
@@ -65,61 +64,91 @@ _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // `Option(T)` temp got the user enum's C struct.
 (g_enum_bare_claims : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 (g_enum_bare_unclaimed : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// The canonical key for an enum of structural signature `bare` and
-/// declaration identity `decl` ("" = none recorded); registers `full_key`
-/// as the canonical on first sight.
+/// Every canonical key and the signature it stands for. A key starts with the
+/// declaration (`_enum_key_head`), which does not say everything a signature
+/// does (two modules of one stem, a discriminant that is a comptime
+/// parameter), so a key that another signature has takes a suffix.
+(g_enum_canonical_sigs : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// `key`, or `key_x<k>` when another signature than `sig` has it.
+_claim_enum_key :: (fn(key : &String, sig : &String, ensures(r.starts_with(key))) -> (r : String))({
+  (mut(candidate) : String) = key.clone();
+  (mut(k) : usize) = usize(1);
+  while(match(g_enum_canonical_sigs.with({ &candidate }(m) => m.get(candidate).cloned()), .Some(owner) => (owner != sig.*), .None => false), {
+    k = (k + usize(1));
+    candidate = `${key.*}_x${k.to_string()}`;
+  });
+  g_enum_canonical_sigs.with_mut({ candidate : candidate.clone(), sig : sig.clone() }(m) => m.insert(candidate, sig));
+  candidate
+});
+/// What the keys of an enum's instances start with: the id without the count
+/// of the instances minted before it (`stable_type_id`'s `_n<k>`). The first
+/// instance keyed gives the class its key, so the count would make the key,
+/// and the C name made of it, change with a module the program does not use.
+_enum_key_head :: (fn(eid : &String, ensures(eid.starts_with(&r))) -> (r : String))(
+  match(
+    eid.rfind("_n"),
+    .Some(at) => {
+      (i : usize) = (at + usize(2));
+      while((i < eid.len()) && (eid.byte_at(i) >= u8(48)) && (eid.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+      counted := ((i > (at + usize(2))) && ((i == eid.len()) || eid.substring(i, eid.len()).starts_with("_x")));
+      if(counted, eid.substring(usize(0), at), eid.clone())
+    },
+    .None => eid.clone()
+  )
+);
+/// The head of the key of the prelude's enum of a given shape (its variant
+/// names and discriminants), for the rendition of it that has no id
+/// (`create_option_type`'s `Option`).
+(g_prelude_enum_heads : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The canonical key for an enum of shape `shape` (variant names and
+/// discriminants), field suffix `fields` and declaration identity `decl` (""
+/// = none recorded), whose id is `eid`.
 // The returned canonical is always a CLONE: a returned String shares the map
 // value's buffer, so an in-place push by any caller would corrupt the
 // canonical (the IoError stage-2 typedef split). Same hardening on the
 // struct cfid-key returns below.
-_lookup_or_register_enum_sig :: (fn(bare : &String, decl : &String, full_key : &String) -> String)(
-  cond(
-    (decl.len() == usize(0)) => match(
-      g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-      .Some(k) => k.clone(),
-      .None => match(
-        g_enum_bare_unclaimed.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-        .Some(k) => k.clone(),
-        .None => {
-          full_key_owned := full_key.clone();
-          bare_owned := bare.clone();
-          g_enum_bare_unclaimed.with_mut({ full_key_owned, bare_owned }(m) => m.insert(bare_owned, full_key_owned.clone()));
-          bump_type_key_epoch();
-          full_key.clone()
-        }
-      )
-    ),
-    true => {
-      sig := `${bare}@${decl}`;
+_lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &String, eid : &String) -> String)({
+  bare := `${shape.*}${fields.*}`;
+  if(decl.len() == usize(0), {
+    return(
       match(
-        g_enum_sig_keys.with({ &sig }(m) => m.get(sig).cloned()),
-        .Some(k) => k.clone(),
-        .None => {
-          canonical := cond(
-            !is_prelude_enum_decl(decl) => full_key.clone(),
-            true => match(
-              g_enum_bare_claims.with({ bare : &bare.* }(m) => m.get(bare).cloned()),
-              .Some(_) => full_key.clone(),
-              .None => {
-                adopted := match(g_enum_bare_unclaimed.with({ bare : &bare.*, full_key : &full_key.* }(m) => m.get(bare).cloned()), .Some(k) => k.clone(), .None => full_key.clone());
-                bare_owned2 := bare.clone();
-                adopted_owned := adopted.clone();
-                g_enum_bare_claims.with_mut({ bare_owned2, adopted_owned }(m) => m.insert(bare_owned2.clone(), adopted_owned));
-                adopted
-              }
-            )
-          );
-          // Owned captures (`with_mut`'s callback is a by-value parameter).
-          esk_key := sig.clone();
-          esk_val := canonical.clone();
-          g_enum_sig_keys.with_mut({ esk_key, esk_val }(m) => m.insert(esk_key, esk_val));
-          bump_type_key_epoch();
-          canonical
-        }
+        g_enum_bare_claims.with({ &bare }(m) => m.get(bare).cloned()),
+        .Some(k) => k,
+        .None => match(
+          g_enum_bare_unclaimed.with({ &bare }(m) => m.get(bare).cloned()),
+          .Some(k) => k,
+          .None => {
+            head := match(g_prelude_enum_heads.with({ shape : &shape.* }(m) => m.get(shape).cloned()), .Some(h) => h, .None => _enum_key_head(eid));
+            canonical := _claim_enum_key(&`${head}${fields.*}`, &bare);
+            g_enum_bare_unclaimed.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
+            bump_type_key_epoch();
+            canonical
+          }
+        )
       )
+    );
+  });
+  sig := `${bare}@${decl.*}`;
+  match(
+    g_enum_sig_keys.with({ &sig }(m) => m.get(sig).cloned()),
+    .Some(k) => k,
+    .None => {
+      head := _enum_key_head(eid);
+      prelude_claims := (is_prelude_enum_decl(decl) && !g_enum_bare_claims.with({ &bare }(m) => m.contains_key(bare)));
+      if(is_prelude_enum_decl(decl), {
+        g_prelude_enum_heads.with_mut({ shape : shape.clone(), head : head.clone() }(m) => m.insert(shape, head));
+      });
+      adopted := if(prelude_claims, g_enum_bare_unclaimed.with({ &bare }(m) => m.get(bare).cloned()), Option(String).None);
+      canonical := match(adopted, .Some(k) => k, .None => _claim_enum_key(&`${head}${fields.*}`, &sig));
+      if(prelude_claims, {
+        g_enum_bare_claims.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
+      });
+      g_enum_sig_keys.with_mut({ sig : sig.clone(), canonical : canonical.clone() }(m) => m.insert(sig, canonical));
+      bump_type_key_epoch();
+      canonical
     }
   )
-);
+});
 
 // Monotonic set of named-type ids currently on the `_type_key_at` expansion
 // path (reset per top-level `type_key` call). A named type re-encountered
@@ -733,13 +762,9 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           });
           field_part.push_str(_known_values_part(&eid).as_str());
         });
-        // Full key = id-based (UNCHANGED behavior). This is what a single,
-        // first-seen enum gets.
-        key := eid.clone();
-        key.push_str(field_part.as_str());
         // Reference-semantics enums keep the id-based key verbatim (no structural
         // dedup — their id is load-bearing for recursion termination).
-        if(e_is_ref, key, {
+        if(e_is_ref, `${eid}${field_part}`, {
           // Structural signature = variant names + discriminants + field suffix
           // (NO id). Two generic instantiations of the same enum (e.g. two
           // `Option(i32)` with distinct eval ids) produce the SAME sig and so
@@ -763,9 +788,8 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
             );
             si = (si + usize(1));
           });
-          sig.push_str(field_part.as_str());
           decl := match(enum_decl_identity(&eid), .Some(d) => d, .None => String.new());
-          _lookup_or_register_enum_sig(&sig, &decl, &key)
+          _lookup_or_register_enum_sig(&sig, &field_part, &decl, &eid)
         })
       })
     },
