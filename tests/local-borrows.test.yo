@@ -1581,3 +1581,23 @@ test("a store into a pattern's name ends its borrow at the name's last use", {
   ys.push(k);
   assert(ys.len() == usize(4), "`ys` is written after each borrow's last use");
 });
+// `recur(&mut local, ...)` passes the local's address
+// (issues/fixed/2026-10-24-recur-lends-a-local-mut-by-value-in-c.md).
+_RecurSlot :: struct(n : i32);
+_recur_bump :: (fn(x : &mut _RecurSlot, depth : usize) -> unit)(
+  cond(
+    (depth == usize(0)) => {
+      x.n = (x.n + i32(1));
+    },
+    true => {
+      mut(child) := _RecurSlot(n : x.n);
+      recur(&mut child, depth - usize(1));
+      x.n = child.n;
+    }
+  )
+);
+test("recur(&mut local) passes the local's address", {
+  mut(s) := _RecurSlot(n : i32(0));
+  _recur_bump(&mut s, usize(2));
+  assert(s.n == i32(1), "the write two calls down reached the caller's local");
+});

@@ -7,6 +7,7 @@
 //! (issues/fixed/2026-10-25-an-early-return-in-a-loop-body-that-ends-in-a-return-skips-the-drops-of-the-functions-locals.md).
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 (mut(g_lbr_dropped) : i32) = i32(0);
 LbrFd :: struct(n : i32, s : String);
 impl(
@@ -117,4 +118,30 @@ test("a continue reaches the step when the loop body ends in return or break", {
   assert(_lbr_first_above(&xs, i32(20)) == i32(-1), "the loop ended at its condition");
   assert(_lbr_first_above_break(&xs, i32(5)) == usize(2), "the step ran after each continue before the break");
   assert(_lbr_first_above_both(&xs, i32(5)) == i32(7), "the step ran when every branch leaves the body");
+});
+// An arm that completes in no branch (`if` over a `return` and a `continue`)
+// in a value position assigns nothing to the match's result
+// (issues/fixed/2026-12-25-an-if-whose-arms-return-and-continue-in-a-value-position-emits-c-that-does-not-compile.md).
+_lbr_sum_until_none :: (fn(xs : &ArrayList(Option(i32)), stop : bool) -> Option(i32))({
+  (mut(sum) : i32) = i32(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    n := match(
+      xs(i),
+      .Some(x) => x,
+      .None => if(stop, return(.None), {
+        continue;
+      })
+    );
+    sum = (sum + n);
+  });
+  .Some(sum)
+});
+test("an `if` whose arms return and continue can be the value of a match arm", {
+  mut(xs) := ArrayList(Option(i32)).new();
+  xs.push(.Some(i32(1)));
+  xs.push(.None);
+  xs.push(.Some(i32(2)));
+  assert(_lbr_sum_until_none(&xs, false).unwrap() == i32(3), "continue skips the empty element");
+  assert(_lbr_sum_until_none(&xs, true).is_none(), "return leaves at it");
 });

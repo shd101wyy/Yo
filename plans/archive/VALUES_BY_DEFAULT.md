@@ -10300,7 +10300,7 @@ The rule, layout, prelude and tests are in decision 49 (§4).
 **Why** (measured on develop `58ec8be03`/`935c6ee69` with v0.2.75):
 
 - **`dyn(x)` had two meanings, chosen by `x`'s type.** It boxed a plain value into a fresh global `Rc` cell (an `Arc` cell for `Send`). It adopted the cell of an `Rc`/`Arc` argument instead.
-  - The adoption is an S2: `issues/2026-11-05-a-dyn-over-a-shared-rc-cell-writes-its-payload-through-a-mut-self-method.md`.
+  - The adoption is an S2: `issues/fixed/2026-11-05-a-dyn-over-a-shared-rc-cell-writes-its-payload-through-a-mut-self-method.md`.
   - A uniquely owned `Dyn` paid for a count and atomics that nothing read.
   - `dyn(v)` was the one allocating spelling with no `alloc` argument.
 - **A closed "no `?Sized`" rule would have meant two implementations of `Box`**: the generic one, and a compiler-owned one for `Box(Dyn)`. User generics could not name what the prelude could. `?Sized` makes `Box(Dyn(...))` the one generic `Box` at an unsized argument.

@@ -1,13 +1,14 @@
 # `Path.new` silently drops a leading `..`, turning a sibling of the cwd into a child of it
 
+**Status:** fixed (#418). Test: `tests/path.test.yo`, "Path.new keeps EVERY leading ..".
+
 **Severity:** S2 — a leading `..` is silently dropped — `../foo` (a sibling of the cwd) becomes `foo` (a child of it)
 
 **Found**: 2026-09-04, during the std-API audit re-measurement of the path row.
 The plan (`plans/archive/STD_API_AUDIT.md`, path row) frames the item as "revisit eager
 `..` normalization (symlink semantics)" — an eager-vs-lazy design question. The
 symlink question is real but secondary: this value is wrong under BOTH
-conventions. **Status**: OPEN. **Severity**: wrong-value.
-
+conventions. 
 ## Symptom
 
 ```rust

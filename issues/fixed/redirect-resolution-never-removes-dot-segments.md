@@ -1,10 +1,10 @@
 # Redirect resolution never runs `remove_dot_segments`, so `..` and `.` reach the wire
 
+**Status:** fixed (#508): a `Location` is resolved by `Url.join`. Test: `tests/url/url.test.yo`, the RFC 3986 §5.4 examples.
+
 **Severity:** S2 — RFC 3986 `remove_dot_segments` is never applied — literal `..`/`.` reach the wire and per-server normalization decides the resource
 
-## Status
-
-**OPEN** — found 2026-09-04 during the std-API audit re-measurement of the
+Found 2026-09-04 during the std-API audit re-measurement of the
 `url` row. **Severity: wrong-value** (the resolved target depends on how each
 server happens to normalize, and a chain of `../` hops can walk above the
 document root). Reproduced at runtime with v0.2.24.

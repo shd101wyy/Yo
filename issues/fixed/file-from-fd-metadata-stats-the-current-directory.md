@@ -1,13 +1,14 @@
 # `File.from_fd(fd).metadata()` returns the CURRENT DIRECTORY's metadata, not the file behind the descriptor
 
+**Status:** fixed (#419). Test: `tests/fs/metadata.test.yo`, "File.metadata fstats THIS descriptor".
+
 **Severity:** S2 — `File.from_fd(fd).metadata()` silently returns the CWD's metadata for the open file
 
 **Found**: 2026-09-04, during the std-API audit re-measurement of the fs row
 (`plans/archive/STD_API_AUDIT.md` item "stop `metadata` re-stat by path", which the plan
 files under EXTEND + POLISH). It is not polish — it is a wrong-value bug that
 hands a caller plausible metadata for a completely different object with no
-error. **Status**: OPEN. **Severity**: wrong-value.
-
+error. 
 ## Symptom
 
 `File.from_fd` wraps an already-open descriptor. Ask the wrapped handle for its

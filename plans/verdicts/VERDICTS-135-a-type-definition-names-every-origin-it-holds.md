@@ -326,7 +326,7 @@ owner lane deref-store-root. Park the five as pending rows.
   and is filed, not re-baselined.
 - **P5, P6** (added 2026-12-23 by the coordinator). Two right programs the declared form refuses today are accepted:
   a second assignment of a member's `Self` result
-  (`issues/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`), and a returned
+  (`issues/fixed/2026-12-23-a-local-bound-to-a-members-self-result-is-typed-over-the-impls-own-origin.md`), and a returned
   copy of a holder read through a reference
   (`issues/2026-12-23-a-copy-of-a-holder-read-through-a-reference-cannot-be-returned-under-its-declared-origin.md`).
 
