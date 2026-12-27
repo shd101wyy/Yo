@@ -22,15 +22,9 @@
 //!
 //! unstable — the core (`new`, `write_str`, `write_string`, `write_byte`,
 //! `write_rune`, `len`, `to_string`) is settled and heavily used, but the
-//! helpers transplanted from `Writer` are not. `write_hex` and `write_f64`
-//! render through a fixed-size stack buffer and TRUNCATE silently rather than
-//! growing it (`write_f64(f64(1.0e300), i32(2))` yields 63 digits of a
-//! 302-digit number — `issues/stddoc-str-string-builder-write-f64-truncates.md`),
-//! and `clear` releases the buffer where Rust's `String::clear` keeps the
-//! capacity (`issues/fixed/stddoc-str-string-builder-clear-drops-capacity.md`).
-//! Freezing follows fixing those two and deciding whether number formatting
-//! belongs on a text builder at all — it is here because of a dependency
-//! direction, not because it was designed here.
+//! helpers transplanted from `Writer` are not. Freezing follows deciding
+//! whether number formatting belongs on a text builder at all — it is here
+//! because of a dependency direction, not because it was designed here.
 { ArrayList } :: import("../collections/array-list.yo");
 { snprintf } :: import("../libc/stdio.yo");
 { replace } :: import("../mem.yo");
@@ -177,12 +171,20 @@ impl(
     unsafe(snprintf((*char)(buf_ptr), usize(20), "%llx", n));
     self.write_str(unsafe(String.from_cstr(buf_ptr)).unwrap().as_str());
   }),
-  /// Append `n` with exactly `precision` decimal places.
+  /// Append `n` with exactly `precision` decimal places. The text is as
+  /// long as the value needs: `%f` is fixed point, so `f64.MAX` is 309
+  /// integer digits.
   write_f64 : (fn(self : &mut Self, n : f64, precision : i32) -> unit)({
-    buf := Array(u8, usize(64)).fill(u8(0));
-    buf_ptr := unsafe(addr_of(buf(usize(0))));
-    unsafe(snprintf((*char)(buf_ptr), usize(64), "%.*f", precision, n));
-    self.write_str(unsafe(String.from_cstr(buf_ptr)).unwrap().as_str());
+    mut(none) := u8(0);
+    // With a size of 0, `snprintf` writes nothing and returns the length.
+    needed := usize(unsafe(snprintf((*char)(addr_of(none)), usize(0), "%.*f", precision, n)));
+    start := self._buf.len();
+    mut(i) := usize(0);
+    // The text and `snprintf`'s NUL, which is dropped afterwards.
+    while(i <= needed, i = (i + usize(1)), self._buf.push(u8(0)));
+    dest := unsafe(self._buf.ptr().unwrap().add(start));
+    unsafe(snprintf((*char)(dest), needed + usize(1), "%.*f", precision, n));
+    self._buf.truncate(start + needed);
   }),
   /// Append `s` padded to `width` RUNES with `pad`, aligned per `align`.
   /// A `s` already at or over the width is written unpadded.

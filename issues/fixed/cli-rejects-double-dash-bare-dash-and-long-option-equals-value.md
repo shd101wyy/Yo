@@ -1,5 +1,7 @@
 # `std/cli` rejects `--`, a bare `-`, any `-`-leading positional and `--opt=value` as "Unknown argument"
 
+**Status: FIXED** (2026-12-28). `--` ends the options, a bare `-` is a positional, and `--name=value` gives an option its value (`--flag=value` is refused). `-5` still needs `--`. Test: `tests/cli/arg-parser.test.yo`.
+
 **Severity:** S2 — `--`, bare `-`, `-`-leading positionals and `--opt=value` all rejected — std/cli cannot back real tools
 
 **Found**: 2026-09-04, by the std-API-audit re-measurement of the `cli` row.

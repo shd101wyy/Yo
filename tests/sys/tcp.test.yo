@@ -309,3 +309,33 @@ test("the stream-write op to a closed peer fails with an error instead of SIGPIP
   io.await(tcp.close(client_fd, io));
   io.await(tcp.close(fds.server, io));
 });
+// Text `inet_pton` refused used to leave the address zero: the WILDCARD.
+test("make_sockaddr_in and make_sockaddr_in6 refuse text that is not an address", {
+  v4 :: (fn(text : &str) -> bool)({
+    c := text.to_owned().to_cstr();
+    match(
+      unsafe(tcp.make_sockaddr_in(c.ptr().unwrap(), u16(80))),
+      .Ok(sa) => {
+        unsafe(tcp.free_sockaddr(sa));
+        true
+      },
+      .Err(_) => false
+    )
+  });
+  v6 :: (fn(text : &str) -> bool)({
+    c := text.to_owned().to_cstr();
+    match(
+      unsafe(tcp.make_sockaddr_in6(c.ptr().unwrap(), u16(80))),
+      .Ok(sa) => {
+        unsafe(tcp.free_sockaddr(sa));
+        true
+      },
+      .Err(_) => false
+    )
+  });
+  assert(v4("127.0.0.1") && v4("0.0.0.0") && v4("255.255.255.255"), "IPv4 addresses");
+  assert(!v4("not-an-ip") && !v4("") && !v4("999.999.999.999"), "garbage");
+  assert(!v4("::1"), "the other family");
+  assert(v6("::1") && v6("2001:db8::1"), "IPv6 addresses");
+  assert(!v6("garbage") && !v6("") && !v6("1.2.3.4"), "garbage, and the other family");
+});

@@ -1,5 +1,7 @@
 # An early `try` or `return` between `Mutex.lock` and `Mutex.unlock` (`std/async/mutex`) leaves the lock held
 
+**Status: FIXED** (2026-12-28). `Mutex.with_lock_async(section, io)` runs a section that awaits and releases the lock however the section ends (the `_AsyncUnlocker` of `with_lock`). It is the closure-scoped shape `std/sync` has, not the guard sketched below: std has no guards (`STD_RUST_ALIGNMENT.divergences`). `lock`/`unlock` stay, documented as untied. Tests: `tests/async-mutex.test.yo`.
+
 **Severity:** S2 — the one critical section that may span an `await` has no structural release, so an ordinary error path leaves the mutex locked and every later `lock` waits for it with nothing to wake it; the documented usage pattern is the one that does it.
 
 - Filed: 2026-12-17 from the Hylo study (`plans/backlog/HYLO_ADOPTION_CANDIDATES.md` §3.1 "The gap that is left", H1; Q3).

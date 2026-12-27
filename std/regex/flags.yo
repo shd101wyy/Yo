@@ -16,26 +16,19 @@
 //! - `s` — dotAll. HONOURED: `.` also matches `\n`.
 //! - `y` — sticky. HONOURED: a match must start exactly where asked, and the
 //!   literal-prefix skip is disabled so it cannot jump ahead.
-//! - `g` — global. PARSED AND IGNORED. The engine has no `lastIndex`; "all
-//!   occurrences" is a method choice (`find_all` / `find_iter` /
-//!   `replace_all`), not a flag.
-//! - `u` — unicode. PARSED AND IGNORED. The VM decodes UTF-8 and matches whole
-//!   runes unconditionally, so there is no non-unicode mode to switch out of.
-//!
-//! The last two are accepted for JavaScript source compatibility and are
-//! filed as `issues/stddoc-str-regex-g-and-u-flags-are-silently-ignored.md`:
-//! accepting a flag and doing nothing is worse than rejecting it, because
-//! `Regex.new_with_flags(p, "g").replace(...)` looks like it replaces all and
-//! does not.
+//! - `g` — global. HONOURED by `replace` and `replace_with`, which replace
+//!   every match. There is no `lastIndex`: `find` still returns the first
+//!   match, and `find_all` / `find_iter` are how to get the rest.
+//! - `u` — unicode. ALWAYS IN FORCE: the VM decodes UTF-8 and matches whole
+//!   runes, with or without the flag.
 //!
 //! ## Stability
 //!
 //! unstable — and not public: `RegexFlags` is an internal type, reached only
-//! through the flag STRING of `Regex.new_with_flags`. Two things have to be
-//! settled before even that string is frozen: what `g` and `u` should do
-//! (implement, or reject as invalid — either is a behaviour change for
-//! existing callers), and whether `i` grows real Unicode case folding, which
-//! would change what existing `i` patterns match. The Rust regex crate spells
+//! through the flag STRING of `Regex.new_with_flags`. One thing has to be
+//! settled before even that string is frozen: whether `i` grows real Unicode
+//! case folding, which would change what existing `i` patterns match. The Rust
+//! regex crate spells
 //! these as inline `(?i)` groups rather than a trailing flag string; adopting
 //! that would replace this module rather than extend it.
 { String } :: import("std/string");
@@ -45,7 +38,7 @@ import("std/collections/array-list");
 /// execution. Produced only by `parse`; `Regex` keeps one and never mutates
 /// it, so a compiled pattern's flags are fixed for its lifetime.
 RegexFlags :: struct(
-  /// `g`. Set by `parse` and READ BY NOBODY — see the module header.
+  /// `g` — `replace` and `replace_with` replace every match.
   global : bool,
   /// `i` — ASCII-only case folding in the VM's character, class and
   /// backreference comparisons.
@@ -56,8 +49,7 @@ RegexFlags :: struct(
   /// `s` — `.` matches `\n` as well. Without it, `.` matches any rune except
   /// `\n`.
   dot_all : bool,
-  /// `u`. Set by `parse` and READ BY NOBODY — the engine is always
-  /// rune-based. See the module header.
+  /// `u`. The engine is always rune-based, so nothing reads it.
   unicode : bool,
   /// `y` — anchor every attempt at the requested start offset instead of
   /// scanning forward for one that matches.
