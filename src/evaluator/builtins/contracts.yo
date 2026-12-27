@@ -4382,30 +4382,35 @@ call_default_arg :: (fn(call_id : ExprId, param_index : usize) -> Option(AstExpr
   key := _call_default_arg_key(call_id, param_index);
   g_call_default_args.with({ key : &key }(m) => m.get(key).cloned())
 });
+/// A specialization whose body is being evaluated → the id it is minted from.
+/// `g_specialized_base` has it only once that body is done, and a body is
+/// lowered to YIR before then. An id spells the types of its instance, 5 KB on
+/// average in `yo check src/main.yo`, so a finished instance has no second
+/// entry here: 20,000 of them were 107 MB.
+(g_open_instance_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// V6 task 4: specialized FuncVal id → the base (unspecialized) id it
 /// was minted from. Written at the specialization mint (calls/helper.yo)
 /// so the verifier's mutual-recursion cliques can be spelled in BASE fids
-/// while the walk sees SPECIALIZED callee ids (`..._ret_N`).
+/// while the walk sees SPECIALIZED callee ids (`..._ret_N`). The instance's
+/// body is done, so its entry among the open ones goes.
 register_specialized_base :: (fn(spec_id : &String, base_id : &String) -> unit)({
   spec_id_owned := spec_id.clone();
   base_id_owned := base_id.clone();
   _ := g_specialized_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
+  _open := g_open_instance_base.with_mut({ spec_id : &spec_id.* }(m) => m.remove(spec_id));
 });
 specialized_base_of :: (fn(id : &String) -> Option(String))(
   g_specialized_base.with({ id : &id.* }(m) => m.get(id).cloned())
 );
-/// A specialization whose body is or was evaluated → the id it is minted from.
-/// `g_specialized_base` has it only once that body is done, and a body is
-/// lowered to YIR before then.
-(g_open_instance_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 note_open_instance :: (fn(spec_id : &String, base_id : &String, ensures(open_instance_base_of(spec_id).is_some())) -> unit)({
   spec_id_owned := spec_id.clone();
   base_id_owned := base_id.clone();
   _ := g_open_instance_base.with_mut({ spec_id_owned, base_id_owned }(m) => m.insert(spec_id_owned.clone(), base_id_owned));
 });
-_instance_count :: (fn(bases : &HashMap(String, String), ensures(n == bases.len())) -> (n : usize))(bases.len());
-open_instance_base_of :: (fn(id : &String, ensures(found.is_none() || (g_open_instance_base.with(_instance_count) > usize(0)))) -> (found : Option(String)))(
-  g_open_instance_base.with({ id : &id.* }(m) => m.get(id).cloned())
+/// The id that the specialization `id` is minted from, whether its body is
+/// done or not.
+open_instance_base_of :: (fn(id : &String, ensures(found.is_some() || specialized_base_of(id).is_none())) -> (found : Option(String)))(
+  match(g_open_instance_base.with({ id : &id.* }(m) => m.get(id).cloned()), .Some(base) => .Some(base), .None => specialized_base_of(id))
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an `assumed()` FuncVal id
 /// → its report id (`fn@<module>:<row>`, the `VerifyTask.fn_id` spelling).
