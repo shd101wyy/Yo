@@ -1,7 +1,7 @@
 # Compile time and disk: faster than Rust, smaller than Rust
 
-**Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the order in §4 is accepted by the
-coordinator; B1 is built (§7). Nothing else is.**
+**Status: PROPOSED 2026-12-27. The goal is decided (`COMPILE_TIME.goal`); the orders of §5 and §7 are accepted by
+the coordinator; B1 is built (§7). Nothing else is.**
 
 **The goal** (maintainer, 2026-12-27): *Yo compiles faster than Rust and uses less disk than Rust, at the least; as fast
 as Blood, Silk and Zig if possible.*
@@ -18,11 +18,12 @@ half from one hour to the next, so compare within a table and not between tables
 ## 0. The answer
 
 1. **There are two problems, and they have different answers.** (A) A small program: Yo needs 14 s where rustc needs
-   1.1 s, and 0.3 s with a fast linker. (B) The compiler's own build: 824 s on the M4. A comes first, because every user meets it on every command.
+   1.1 s, and 0.3 s with a fast linker. (B) The compiler's own build: 824 s on the M4. A comes first, because every
+   user meets it on every command.
 2. **A is one cost: the prelude and std are evaluated again by every process.** The user's own file is 0.3 s of a 14 s
    check. No tuning gives the factor of 10 and more that is needed. The evaluated state has to be stored once per
    toolchain, and the form to build is a **process image** (§5).
-3. **B has one large mistake and then a long tail.** One quadratic sort was 27% of an emission. It is fixed (B1).
+3. **B has one large mistake and then a long tail.** One quadratic sort was 30% of an emission. It is fixed (B1).
    After it, evaluation is about three quarters of what is left, and no function in it is above 8%.
 4. **Yo already uses less disk than Rust per project** and per toolchain; what it lacks is cleaning up (§6).
 5. **A 4-second self-build is not reachable by tuning** (§4.3).
@@ -118,7 +119,7 @@ Against [`EVALUATOR_PERFORMANCE`](EVALUATOR_PERFORMANCE.md) §0, by category:
 | Clauses that walk | not listed | 2.7% and more | new (§3) |
 
 A plain compile does not pay for YIR: none of the 46,103 samples has a frame of `src/yir`, `src/evaluator/yir-build`,
-`src/evaluator/loans` or the verifier (M). When B4 makes the loan-facts pass the borrow checker (v0.2.96), it will; the
+`src/evaluator/loans` or the verifier (M). When the loan-facts pass becomes the borrow checker (v0.2.96), it will; the
 pass needs a row here from its first day.
 
 ### 2.3 A small program
@@ -141,20 +142,31 @@ Replacing all of them by `true` and building both versions the same way gives:
 
 | Input | With the clauses | Without | They cost |
 | --- | ---: | ---: | ---: |
-@@CLAUSES@@
+| `println`, `ArrayList`, `HashMap` | 42.9 G | 40.1 G | 6.4% |
+| `src/lexer.yo` | 90.5 G | 85.9 G | 5.1% |
+| `src/main.yo` | 4,333.6 G | 4,166.8 G | 3.8% |
 
 std's own clauses stay in both versions, so this is the cost of `src/`'s clauses only.
+
+Most of the 3.8% is one clause, the first row below, and about 1% is left for the others (E).
+
+**What this does not say.** The maintainer wants contracts proved and then erased in users' programs
+([`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md)), and nothing here is a reason to slow that work. The table covers the
+clauses of the compiler's own source and nothing else. What std's clauses cost, and what a user's clauses cost in a
+user's program, is not measured yet; a clause inside a hot loop can cost far more than these do.
+
+The instruction counts of this section are of develop `7b71610839`, a day's work after the tree of §2.2.
 
 3,011 of them compare fields, tags and lengths. 410 call something that searches, hashes or walks. Those are the class to
 look at; the sites that matter for time, and what to do with each:
 
 | Clause of | Calls | Keep in a release build? |
 | --- | --- | --- |
-| `inherent_impl_providers`, `_find_associated_type_in_impls`, `_headers_of`, `_abstract_associated_type`, `_register_checked_generic_impl` | `generic_impl_entry_count`: clones every bucket. 2.7% of a check, nearly all from the first | Yes, once the count is a counter kept by the registry. It says "the registry is not empty", which a counter answers |
-| `generic_impls_snapshot`, `type_trait_methods_snapshot` | the same count | Yes: called by the LSP's leak gate only |
+| `inherent_impl_providers`, `_find_associated_type_in_impls`, `_headers_of`, `_abstract_associated_type`, `_register_checked_generic_impl` | `generic_impl_entry_count`: clones every bucket. 2.7% of a check, nearly all from the first | Yes. The count reads the lists in place now and clones nothing: §7.1, B2a |
+| `generic_impls_snapshot`, `type_trait_methods_snapshot` | the same kind of count | Yes: called by the LSP's leak gate only |
 | `fn_params` | `get_func_type` and `fn_param_slots`: the lookup its cache exists to avoid, 0.5% | No: move it to a test |
 | `somes_all_opaque_values`, `type_has_unresolved_impl`, `bound_types_conflict`, `_type_is_closed`, `_names_type_variable`, `_names_type_variable_or_impl` | `get_all_some_types`: a second walk of the type, 0.3% | No: each repeats the walk its body has just made |
-| `nominal_may_carry_origin`, `_holds_unnamed_origin`, `_origin_held_by`, `_type_origin_excess`, `associated_type_*`, `_associated_type_spelled`, `_layout_carries_origin`, `_type_holds_storable_loan` | `type_carries_origin`: a walk per call | Decide after B4, which owns these functions |
+| `nominal_may_carry_origin`, `_holds_unnamed_origin`, `_origin_held_by`, `_type_origin_excess`, `associated_type_*`, `_associated_type_spelled`, `_layout_carries_origin`, `_type_holds_storable_loan` | `type_carries_origin`: a walk per call | Decide after the loan-facts pass, which owns these functions, is the borrow checker |
 | `_note_origin_computed`, `settle_literal_component`, `argument_origin_type` and 14 more | `expr_info_table_get`: one hash lookup | Yes: under 0.05% together in the samples |
 | `_type_bound_to_name`, `_value_bound_to_name`, `clause_trait_of`, `place_is_behind_reference`, `_wall_origin_name_is_static` | `get_variables_from_env`: builds a list to ask whether it is empty | Yes, with a "has a variable" question that builds nothing |
 | `type_is_trivial_drop`, `_drop_does_nothing` | `type_contains_rc_cell_or_move_only`: a walk | No: move to a test |
@@ -163,7 +175,7 @@ look at; the sites that matter for time, and what to do with each:
 | The rest (`.contains` and `.starts_with` on short strings, `contains_key` of a side table) | constant or short | Yes |
 
 **A rule for new clauses**: a clause may read fields and ask one table; a clause that walks a type, a list or a registry
-belongs in a test. The class is found by `clauses.py` in the lane's logs; it should become a script in `scripts/`.
+belongs in a test. A script in `scripts/` that lists the second kind would keep it so.
 
 ## 4. What the others do
 
@@ -206,7 +218,7 @@ P4). They cannot split the evaluation of one program.
 
 ### 4.3 Is a 4-second self-build reachable?
 
-No, not by the items of this plan. After every item of §5 and B1 to B5 the estimate is 200 to 270 s on the M4 (E). Four
+No, not by the items of this plan. After B1 to B5 the estimate is 250 to 300 s on the M4 (E). Four
 seconds needs all of: types and names as ids; a check of a body that does not depend on the order of the others, so that
 cores can be used; no instance evaluated twice; and a backend that does not go through clang. The second is a change of
 the evaluator's model, and for a language whose types are compile-time values it is research. **Blood's figure, one to
@@ -214,9 +226,9 @@ two minutes on 8 cores, is the reachable neighbour**, and it needs the threads o
 
 ### 4.4 A direct backend
 
-Not in this plan. For a small program the C step falls to a few tenths of a second by A3, and for the self-build an unoptimized clang run is 161 G instructions in all (R, LLVM_BACKEND §3.8), about 3 s on
-8 cores (E). A direct backend would save part of that and cost a second code generator for each target, beside two that
-are already planned. Look at it again when evaluation is under 30 s.
+Not in this plan. For a small program the C step falls to a few tenths of a second by A3, and for the self-build an
+unoptimized clang run is 161 G instructions in all (R, LLVM_BACKEND §3.8), about 3 s on 8 cores (E). A direct backend
+would save part of that and cost a second code generator for each target, beside two that are already planned. Look at it again when evaluation is under 30 s.
 
 ## 5. Order A: a small program, and an edit
 
@@ -297,7 +309,8 @@ importing module's closure, which should give this; it is the claim to test firs
 If step 3 finds that the C cannot be made identical with modules present that are not imported, the image holds the
 prelude alone. That gives about 4.5 of the 10 s and A2 has to carry the rest.
 
-A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are B4's.
+A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are
+the loan-facts pass's until v0.2.96 is cut.
 
 ## 6. Disk
 
@@ -325,12 +338,14 @@ What to do (A4):
 
 ## 7. Order B: the self-build
 
+The letters are this plan's own: the "B3" and "B4" of the roadmap are steps of the loan-facts pass.
+
 | | Item | Expected | When |
 | --- | --- | --- | --- |
-| **B1** | The order of the type declarations in linear time | @@B1@@ | v0.2.95 or .96 |
-| **B2** | Scans and clauses that walk: a counter for the impl registry, a visited set in `_collect_some_types_into`, a remembered answer in `_canonical`, the clauses §3 says to move | 10 to 15% of evaluation (E: the rows of §2.2 it touches add up to 17%) | v0.2.96 |
+| **B1** | The order of the type declarations in linear time | 30% less time and 56% fewer instructions for an emission (M) | v0.2.95 or .96 |
+| **B2** | Scans and clauses that walk: the count of the impl registry (B2a), a visited set in `_collect_some_types_into`, a remembered answer in `_canonical`, the clauses §3 says to move | 10 to 15% of evaluation (E: the rows of §2.2 it touches add up to 17%) | v0.2.96 |
 | **B3** | The compiler's development build compiles its C in chunks, unoptimized on request (P2) | 112 s to 30 to 50 s on the M4 (E; R: 72 to 34 s in August, with a third of the C) | v0.2.96 |
-| **B4b** | `merge_and_check_envs`, `_frame_index_for` (EP4) and generic-impl matching (EP3 (c), (d)) | 10% of evaluation (E) | v0.2.97, after B4 |
+| **B4** | `merge_and_check_envs`, `_frame_index_for` (EP4) and generic-impl matching (EP3 (c), (d)) | 10% of evaluation (E) | v0.2.97, after the loan-facts pass |
 | **B5** | Types and names as ids (EP9, EP10); an instance is not evaluated again (EP11 (b)); literal tables read without evaluating each element (the two of markdown-yo are 94 s, 6% of evaluation) | Evaluation to about half (E); EP11 (b) alone up to 24% | v0.2.98 to v0.3.x |
 | **B6** | Threads: one session object, trees that no longer change, then bodies on workers (P5) | 3 to 4 times on 8 cores (E, from Blood's check: 177.6 CPU seconds in 30.3) | v0.3.x |
 
@@ -338,34 +353,42 @@ Dropped: forked emission (P3), §2.1.
 
 **What not to touch.** The old C emitter is replaced by a printer that reads YIR (v0.2.96 to v0.2.98) and deleted in
 v0.2.99 ([`LOWERED_IR`](LOWERED_IR.md) §14), so nothing here speeds up the emission of bodies. The file of B1 is
-outside that: type declarations are kept by both printers. B4, the loan-facts pass, edits origins, borrows and
+outside that: type declarations are kept by both printers. The loan-facts pass edits origins, borrows and
 `src/evaluator/calls` in v0.2.96; `_carries_origin_inner`, `merge_and_check_envs` and the early-exit walks of
 `begin.yo` wait for it.
 
 ### 7.1 The first two pull requests
 
 **B1, built on `v0295/type-decl-sort`.** `generate_type_declarations` keeps the graph as indexes: the number of types
-each entry waits for, and the list of entries that wait for it. The emission reads an entry by its index. Gate: the C of
-`src/main.yo` and of about twenty test programs is byte-identical. @@B1RESULT@@
+each entry waits for, and the list of entries that wait for it. The emission reads an entry by its index. The C of
+`src/main.yo` and of 21 test programs is byte-identical. Both compilers side by side on this box, `src/main.yo`:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Instructions | 11,956 G | 5,220 G |
+| Codegen, emit | 784 s | 119 s |
+| The emission | 2,266 s | 1,580 s |
+
+**B2a, built on `v0295/impl-entry-counter`.** `generic_impl_entry_count` adds the lengths of the lists in place. A
+separate counter would have to be kept right by every push and purge. @@B2A@@
 
 **B2.** Files: `src/evaluator/values/impl.yo`, `src/types/utils.yo`, `src/evaluator/module-loader.yo`,
 `src/evaluator/utils.yo` (`fn_params` only).
 
-1. `generic_impl_entry_count` reads a counter that the push and the purge of the registry keep.
-2. `_collect_some_types_into` keeps its visited handles in a set once the list is longer than eight, and compares
+1. `_collect_some_types_into` keeps its visited handles in a set once the list is longer than eight, and compares
    handles before id strings.
-3. `_canonical` remembers the last path it was asked for, beside its table.
-4. The clauses that §3 answers "No" become assertions in the internal tests of their functions.
+2. `_canonical` remembers the last path it was asked for, beside its table.
+3. The clauses that §3 answers "No" become assertions in the internal tests of their functions.
 
 Gate: `check src/main.yo`, `check ./std` and the C of `src/main.yo` unchanged; the instruction ratchet
-(`scripts/bootstrap/memory-ratchet.tsv`) lowered in the same PR. Expected: 3,968 G to 3,400 to 3,600 G (E).
+(`scripts/bootstrap/memory-ratchet.tsv`) lowered in the same PR. Expected, after B2a: 10 to 15% off the 4,334 G of today's develop (E).
 
 ### 7.2 Decisions of older plans to reopen
 
 - **The allocator on macOS.** Yo links the system's, because mimalloc was slower there. It was then compiled in debug
   mode. With a release build of it put under the same compiler on the M4, `check src/lexer.yo` runs 25% fewer
-  instructions and 12% less CPU time, and `check src/evaluator/utils.yo` 15% and 3% (M, four rounds and one). Small, and
-  one line to change.
+  instructions and 12% less CPU time, and `check src/evaluator/utils.yo` 15% and 3% (M, four rounds and one). A small gain,
+  for a small change in `src/main.yo`.
 - **The Linux release is static musl.** It was 1.64 times slower than a glibc build of the same source on 2026-11-10 (R).
   §1's pair cannot decide it: the two binaries are different sources, and the musl one is faster on one program and
   slower on the other. It needs its own measurement, in one source and with instructions counted.
