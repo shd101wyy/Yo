@@ -10,6 +10,7 @@
 //! async/await runtime, parallelism runtime, GC/RC runtime functions
 //! (__yo_incr_rc/__yo_decr_rc/__yo_malloc/…), object + closure constructor
 //! functions.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { read_file_sync } :: import("../../manifest.yo");
@@ -653,7 +654,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       prev_scope_ref := context.base.emitter.scope_ref.clone();
       context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
       context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
-      trace_body_begin(&body_box, &func_id, c_function_name);
+      trace_body_begin(&body_box, func_id.text(), c_function_name);
       generate_function_body(&body_box, &function_type, String.from("  "), context);
       trace_scope_end(&body_box, context);
       trace_body_end();
@@ -999,7 +1000,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
 /// native Io (`__yo_io_native()`) for an `io : Io` parameter, every other
 /// runtime parameter zero-initialized as `(<cType>){0}` (`entry_param_c_value`).
 /// (Evidence-param mains are unimplemented.)
-_main_call_args :: (fn(main_func_id : &String, context : &mut FunctionGenerationContext) -> String)({
+_main_call_args :: (fn(main_func_id : &FuncId, context : &mut FunctionGenerationContext) -> String)({
   pts := match(get_func_type(main_func_id), Rc(.Func({ param_types : pt })) => Rc.clone(pt), _ => no_types());
   out := String.from("(");
   n := pts.len();
@@ -1511,11 +1512,11 @@ emit_thread_local_accessors :: (
 /// empty), evidence-param mains (Phase 5).
 generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_vars : &ArrayList(ModuleLevelVarEntry)) -> unit)({
   // Find __yo_user_main and its func_id.
-  (main_func_id : String) = String.from("");
+  (main_func_id : FuncId) = FuncId.empty();
   (found : bool) = false;
   for(&context.base.functions, (fid, _e) => {
     match(
-      context.base.get_function_entry(fid),
+      context.base.get_function_entry(FuncId.new(fid.clone())),
       .Some(entry) => if(entry.c_name == "__yo_user_main", {
         match(
           Rc.clone(entry.value),

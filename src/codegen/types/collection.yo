@@ -12,6 +12,7 @@
 //!   * SourceNamespace/Trait field-FUNCTION collection is not type-driven —
 //!     types carry no field values; those functions are
 //!     reached from the module StructVal via the expr walker instead.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -651,8 +652,8 @@ collect_types_from_function_type :: (fn(function_type : &TypeValue, context : &m
   )
 );
 /// func_id of a FuncVal EvalValue, or "".
-_fv_id :: (fn(v : &EvalValue) -> String)(
-  match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => String.from(""))
+_fv_id :: (fn(v : &EvalValue) -> FuncId)(
+  match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => FuncId.empty())
 );
 /// body AstExpr of a FuncVal EvalValue, or an error placeholder.
 _fv_body :: (fn(v : &EvalValue) -> AstExpr)(
@@ -834,7 +835,7 @@ collect_required_types :: (fn(module_value : &EvalValue, context : &mut CodeGenC
 /// The emission's skip predicate (`should_skip_function_codegen`,
 /// functions/declarations.yo, which this module cannot import): a function
 /// it skips has no C body.
-SkipEmissionFn :: (fn(func_id : &String, c_name : &String, value : &EvalValue) -> bool);
+SkipEmissionFn :: (fn(func_id : &FuncId, c_name : &String, value : &EvalValue) -> bool);
 /// Collect the types (signature and body) of every registered function not
 /// yet in `processed`, to a fixpoint: a body walk registers the functions it
 /// reaches (the closures it constructs among them), whose types are walked in
@@ -852,16 +853,16 @@ collect_types_of_registered_functions :: (fn(context : &mut CodeGenContext, info
   (found_new : bool) = true;
   while(found_new, {
     found_new = false;
-    keys := ArrayList(String).new();
+    keys := ArrayList(FuncId).new();
     for(&context.functions, (k, _v) => {
-      keys.push(k.clone());
+      keys.push(FuncId.new(k.clone()));
     });
     nk := keys.len();
     (ki : usize) = usize(0);
     while(ki < nk, {
-      key := match(keys.get(ki).cloned(), .Some(k) => k, .None => String.from(""));
-      if(!processed.contains(key.clone()), {
-        processed.insert(key.clone());
+      key := match(keys.get(ki).cloned(), .Some(k) => k, .None => FuncId.empty());
+      if(!processed.contains(key.text()), {
+        processed.insert(key.text().clone());
         found_new = true;
         match(
           context.get_function_entry(key.clone()),

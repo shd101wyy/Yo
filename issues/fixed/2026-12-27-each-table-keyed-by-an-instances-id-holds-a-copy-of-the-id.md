@@ -2,6 +2,8 @@
 
 **Severity:** S3: `yo check src/main.yo` holds about 200 MB of repeated text, 5% of its memory.
 
+**Status:** FIXED 2026-12-27 (v0.2.96).
+
 ## Symptom
 
 Live heap at the peak of `check src/main.yo` by allocation site (compiler and
@@ -33,10 +35,27 @@ Any program with many instances over long types. `check src/main.yo` is the one
 measured; a small program such as `std/http/index.yo` has few instances and shows
 little.
 
-## Directions
+## Fix
 
-- The id as an `Rc(String)` in `FuncValData` and in the keys of the registries.
-- Or a short id for an instance: a number, or a hash of the spelled types, with
-  the long spelling kept once for messages. This one also makes the emitted
-  names and each lookup's hash cheaper, and it changes every golden that has an
-  instance's name.
+An id is a `FuncId` (`src/func-id.yo`): one counted cell that holds the text and
+its hash. The function's value and every table keyed by a function hold that
+cell, so a second holder costs a pointer and a lookup does not hash the text
+again. Two ids of one text are equal whichever cell holds them. The names in the
+C and every output stay as they were.
+
+`check src/main.yo` of develop 3a48530357 on Linux went from 3,894,508 to
+3,020,232 kB of max RSS (-22.4%), and from 3,967.6 to 3,550.1 billion
+instructions (-10.5%). The four sites above explain about 200 MB of that. The
+ids had more holders, which the same census shows as other copies of long
+strings: 1,345 MB in 314,653 blocks, those four sites included.
+
+A type constructor's id stays a `String`, since types hold it by its text. So do
+the C emitter's table of functions and its set of step calls: the order they are
+walked in is in the C.
+
+`tests/internal/func-id.test.yo` tests the type. The guard of the memory is
+`check_src_main_max_rss_kb` in `scripts/bootstrap/memory-ratchet.tsv`.
+
+Not done: a short id for an instance (a number, or a hash of the spelled types),
+which would also make the emitted names shorter and would change every golden that
+has an instance's name.

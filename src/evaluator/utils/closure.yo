@@ -5,6 +5,7 @@
 //!   - `create_capture_type_and_value`          → simplified inference only;
 //!     explicit capture struct type deferred to Phase 4.
 //!   - `autoDeriveTraitsAndAddRcFunctions…`     → calls auto_derive_traits_for_struct_type
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
@@ -275,25 +276,25 @@ _declared_bound_requires :: (fn(ty : &TypeValue, trait_type : &TypeValue) -> boo
 /// The closures created against each closure-typed SomeT, by the SomeT's id —
 /// the only handle a type-level judgement (`Channel(typeof(k))`, a generic
 /// binder bound to `k`'s type) has on the closure behind the type.
-(g_closure_fids_by_some : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+(g_closure_fids_by_some : RefCell(HashMap(String, ArrayList(FuncId)))) = RefCell(HashMap(String, ArrayList(FuncId))).new(HashMap(String, ArrayList(FuncId)).new());
 /// The closures behind each capture struct, by the struct's id. Identity
 /// treats a closure identity as its capture struct
 /// (plans/reference/TYPE_IDENTITY.md), so a type argument can hold the bare
 /// struct (`ArrayList(T)` with `T` bound through the wrapper's resolution),
 /// and a capture-free closure's struct has no fields at all: judged as a
 /// struct, it would be `Send` whatever its code reaches.
-(g_closure_fids_by_capture : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+(g_closure_fids_by_capture : RefCell(HashMap(String, ArrayList(FuncId)))) = RefCell(HashMap(String, ArrayList(FuncId))).new(HashMap(String, ArrayList(FuncId)).new());
 _some_id_of :: (fn(ty : &TypeValue) -> String)(
   match(ty, Rc(.SomeT(sid, _, _, _, _, _, _)) => sid.clone(), _ => String.new())
 );
 _capture_id_of :: (fn(ty : &TypeValue) -> String)(
   if(is_closure_capture_struct(ty), match(ty, Rc(.Struct({ id : cid })) => cid.clone(), _ => String.new()), String.new())
 );
-_note_fid_for_some_id :: (fn(sid : &String, fid : &String) -> unit)(
+_note_fid_for_some_id :: (fn(sid : &String, fid : &FuncId) -> unit)(
   // Owned captures: `with_mut`'s callback is a by-value parameter.
   g_closure_fids_by_some.with_mut({ sid : sid.clone(), fid : fid.clone() }(m) => _note_fid_in(m, &sid, &fid))
 );
-_note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(String)), sid : &String, fid : &String) -> unit)({
+_note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(FuncId)), sid : &String, fid : &FuncId) -> unit)({
   if(sid.is_empty(), {
     return(());
   });
@@ -317,14 +318,14 @@ _note_fid_in :: (fn(registry : &mut HashMap(String, ArrayList(String)), sid : &S
       });
     },
     .None => {
-      fids := ArrayList(String).new();
+      fids := ArrayList(FuncId).new();
       fids.push(fid.clone());
       registry.insert(sid.clone(), fids);
     }
   );
 });
 /// Record that the SomeT with id `sid` names closure `fid`.
-note_closure_for_some_id :: (fn(sid : &String, fid : &String) -> unit)(_note_fid_for_some_id(sid, fid));
+note_closure_for_some_id :: (fn(sid : &String, fid : &FuncId) -> unit)(_note_fid_for_some_id(sid, fid));
 /// A SomeT minted as a copy of closure SomeT `of_id` (a specialization's
 /// fresh binder for a closure argument) names the same closures.
 alias_closure_some_id :: (fn(new_id : &String, of_id : &String) -> unit)({
@@ -396,7 +397,7 @@ _borrowed_captures_offense :: "it borrows its captures (it is the literal argume
 /// `Sync` iff every captured value is, as for an `imm` capture.
 record_closure_capture_verdicts :: (
   fn(
-    fid : &String,
+    fid : &FuncId,
     cvwv : &Option(HashMap(String, FuncCapturedVarInfo)),
     capture_ty : &Option(TypeValue),
     env : &Environment,
@@ -471,7 +472,7 @@ _FNMUT_NOT_SYNC :: "it is an `FnMut(...)` closure (it holds a `&mut` capture or 
 /// `body` is walked only when no verdict was memoized: a closure's own is
 /// taken where it is created, with its defining env.
 _function_value_offense :: (
-  fn(fid : &String, body : &Option(AstExpr), marker : &TypeValue, env : &Environment, ctx : &EvalContext) -> Option(String)
+  fn(fid : &FuncId, body : &Option(AstExpr), marker : &TypeValue, env : &Environment, ctx : &EvalContext) -> Option(String)
 )({
   mname := type_to_string(marker);
   // A `Sync` slot (`Impl(Fn(...), Sync)`) may call the closure from several
@@ -763,7 +764,7 @@ register_function_value_marker :: (fn() -> unit)({
 validate_send_closure_global_reach :: (
   fn(
     wrapper_type : &TypeValue,
-    closure_fid : &String,
+    closure_fid : &FuncId,
     closure_body : &AstExpr,
     // The closure's capture struct: its environment dies where the closure
     // does, so a closure that runs on another thread drops its captures there
@@ -1870,7 +1871,7 @@ evaluate_yo_capture_field :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut
 /// struct of a closure that captures nothing, which its C function then takes:
 /// an `io.async` call calls its body so.
 make_captureless_closure :: (
-  fn(func_id : &String, fn_ty : &TypeValue, info : &ExprInfo, env : &Environment, tok : &Token, ctx : &EvalContext, ensures(is_closure_fn(func_id))) -> unit
+  fn(func_id : &FuncId, fn_ty : &TypeValue, info : &ExprInfo, env : &Environment, tok : &Token, ctx : &EvalContext, ensures(is_closure_fn(func_id))) -> unit
 )({
   mark_as_closure_fn(func_id);
   record := create_capture_type_and_value(Option(TypeValue).None, Option(HashMap(String, FuncCapturedVarInfo)).None, env, tok, closure_signature_key(fn_ty), &enclosing_instance(ctx));

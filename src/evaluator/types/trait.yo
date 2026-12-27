@@ -14,6 +14,7 @@
 //!     side is still skipped — trait-field fn types do not register
 //!     per-param comptime flags
 //!   - Function parameter annotation validation skipped (no exprs stored in TraitT fields)
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 import("std/fmt");
 {
@@ -1027,14 +1028,15 @@ _evaluate_trait_field :: (
       // fn-type EXPRESSION id — module-local and unstable. Copy them
       // under the durable `${trait_id}::${label}` key so impl
       // registration can read them (variance obligations + inheritance).
-      __reqs := get_func_requires_exprs(ast_expr_id(&type_expr).to_string());
-      __enss := get_func_ensures_exprs(ast_expr_id(&type_expr).to_string());
+      fn_type_key := FuncId.new(ast_expr_id(&type_expr).to_string());
+      __reqs := get_func_requires_exprs(&fn_type_key);
+      __enss := get_func_ensures_exprs(&fn_type_key);
       __trait_id := match(
         trait_ty,
         Rc(.TraitT(_, _, tid, _, _, _)) => tid.clone(),
         _ => String.new()
       );
-      __measure := get_func_decreases_expr(ast_expr_id(&type_expr).to_string());
+      __measure := get_func_decreases_expr(&fn_type_key);
       if(((__reqs.len() > usize(0)) || (__enss.len() > usize(0)) || __measure.is_some()) && (__trait_id.len() > usize(0)), {
         register_trait_method_contracts(
           __trait_id.clone(),
@@ -1042,7 +1044,7 @@ _evaluate_trait_field :: (
           &__reqs,
           &__enss,
           &__measure,
-          get_func_return_label(ast_expr_id(&type_expr).to_string())
+          get_func_return_label(&fn_type_key)
         );
         register_clause_scope(&trait_clause_scope_id(&__trait_id, &label_str), &clause_env_of_trait(env_mut, trait_ty, &ast_expr_token(&type_expr)), &ArrayList(String).new());
       });

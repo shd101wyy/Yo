@@ -36,6 +36,7 @@
 //! `env.yo:get_type_trait_methods_by_name_from_env` and by the
 //! receiver-method-lookup path that's still in flight
 //! (`getReceiverMethodsByNameFromEnv`).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -283,7 +284,7 @@ set_registration_owner :: (fn(owner : &String) -> unit)({
 /// modules. `mm_invalidate_document` takes each removed module's ids and
 /// purges them from every such table (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md
 /// Phase 1 step 5).
-(g_owned_func_ids : RefCell(HashMap(String, HashMap(String, bool)))) = RefCell(HashMap(String, HashMap(String, bool))).new(HashMap(String, HashMap(String, bool)).new());
+(g_owned_func_ids : RefCell(HashMap(String, HashMap(FuncId, bool)))) = RefCell(HashMap(String, HashMap(FuncId, bool))).new(HashMap(String, HashMap(FuncId, bool)).new());
 /// The current owner tag ("" outside any module evaluation). Read by this
 /// module's own registration and by impl.yo's generic-impl registry.
 registration_owner :: (fn() -> String)(_registration_owner.clone());
@@ -322,7 +323,7 @@ _vh_owned_expr_id_entries :: (fn(m : &HashMap(String, ArrayList(usize))) -> usiz
   });
   acc
 });
-_vh_owned_func_id_entries :: (fn(m : &HashMap(String, HashMap(String, bool))) -> usize)({
+_vh_owned_func_id_entries :: (fn(m : &HashMap(String, HashMap(FuncId, bool))) -> usize)({
   (mut(acc) : usize) = usize(0);
   for(&m, (_k, ids) => {
     acc = (acc + ids.len());
@@ -343,21 +344,21 @@ take_owned_expr_ids :: (fn(owner : &String) -> ArrayList(usize))({
   match(g_owned_expr_ids.with_mut({ owner_owned }(m) => m.remove(&owner_owned)), .Some(ids) => ids, .None => ArrayList(usize).new())
 });
 /// Record `func_id` under the current owner (no-op outside a module load).
-record_owned_func_id :: (fn(func_id : &String) -> unit)({
+record_owned_func_id :: (fn(func_id : &FuncId) -> unit)({
   cur_owner := _registration_owner.clone();
   if((cur_owner.len() == usize(0)) || !owner_logs_enabled(), {
     return(());
   });
   // Owned capture (`with_mut`'s callback is a by-value parameter).
   frm_key := cur_owner.clone();
-  ids := match(g_owned_func_ids.with_mut({ frm_key }(m) => m.remove(&frm_key)), .Some(m) => m, .None => HashMap(String, bool).new());
+  ids := match(g_owned_func_ids.with_mut({ frm_key }(m) => m.remove(&frm_key)), .Some(m) => m, .None => HashMap(FuncId, bool).new());
   _old := ids.insert(func_id.clone(), true);
   fins_key := cur_owner.clone();
   g_owned_func_ids.with_mut({ fins_key, ids }(m) => m.insert(fins_key, ids));
 });
 /// Remove and return the function ids `owner`'s evaluation registered.
-take_owned_func_ids :: (fn(owner : &String) -> ArrayList(String))({
-  out := ArrayList(String).new();
+take_owned_func_ids :: (fn(owner : &String) -> ArrayList(FuncId))({
+  out := ArrayList(FuncId).new();
   // Owned capture (`with_mut`'s callback is a by-value parameter).
   tf_key := owner.clone();
   match(
@@ -700,7 +701,7 @@ register_provisional_trait_method :: (
 /// are values, so the list is taken out, updated and stored back. Returns
 /// whether an entry was updated.
 update_type_trait_method_entry :: (
-  fn(registry_provisional : bool, type_id_ : &String, match_fid : &String, ty : &TypeValue, value : &EvalValue, source_trait_id : &String) -> bool
+  fn(registry_provisional : bool, type_id_ : &String, match_fid : &FuncId, ty : &TypeValue, value : &EvalValue, source_trait_id : &String) -> bool
 )({
   (updated : bool) = false;
   take_key := type_id_.clone();
@@ -720,8 +721,8 @@ update_type_trait_method_entry :: (
       list.get(i).cloned(),
       .Some(entry0) => {
         mut(entry) := entry0;
-        entry_fid := match(entry.value.clone(), .Some(ev) => match(ev, Rc(.FuncVal(fd, _)) => fd.*.func_id.clone(), _ => String.new()), .None => String.new());
-        if((entry_fid.len() > usize(0)) && (entry_fid == match_fid.*), {
+        entry_fid := match(entry.value.clone(), .Some(ev) => match(ev, Rc(.FuncVal(fd, _)) => fd.*.func_id.clone(), _ => FuncId.empty()), .None => FuncId.empty());
+        if(!entry_fid.is_empty() && (entry_fid == match_fid.*), {
           entry.ty = Rc.clone(ty);
           entry.value = Option(EvalValue).Some(Rc.clone(value));
           if(source_trait_id.len() > usize(0), {
@@ -1174,8 +1175,8 @@ trait_method_return_label :: (fn(trait_id : &String, label : &String) -> Option(
 /// pattern as impl.yo's set_register_trait_value_fn). Installed by
 /// function.yo's init binding; before installation the readers return
 /// empty and the writer is a no-op.
-TraitContractReadFn :: (fn(id : &String) -> ArrayList(AstExpr));
-TraitReturnLabelReadFn :: (fn(id : &String) -> Option(String));
+TraitContractReadFn :: (fn(id : &FuncId) -> ArrayList(AstExpr));
+TraitReturnLabelReadFn :: (fn(id : &FuncId) -> Option(String));
 /// V6 task 3: the refine() ANNOTATION-registry write hook — contracts.yo
 /// (evaluate_refine) records an annotation node's predicate id into the
 /// registry types/function.yo owns; the two modules cannot import each
@@ -1212,21 +1213,21 @@ set_func_contract_hooks :: (
   g_func_ensures_read = Option(TraitContractReadFn).Some(e);
   g_func_return_label_read = Option(TraitReturnLabelReadFn).Some(l);
 });
-hook_func_requires :: (fn(id : &String) -> ArrayList(AstExpr))(
+hook_func_requires :: (fn(id : &FuncId) -> ArrayList(AstExpr))(
   match(
     g_func_requires_read,
     .Some(f) => f(id.clone()),
     .None => ArrayList(AstExpr).new()
   )
 );
-hook_func_ensures :: (fn(id : &String) -> ArrayList(AstExpr))(
+hook_func_ensures :: (fn(id : &FuncId) -> ArrayList(AstExpr))(
   match(
     g_func_ensures_read,
     .Some(f) => f(id.clone()),
     .None => ArrayList(AstExpr).new()
   )
 );
-hook_func_return_label :: (fn(id : &String) -> Option(String))(
+hook_func_return_label :: (fn(id : &FuncId) -> Option(String))(
   match(
     g_func_return_label_read,
     .Some(f) => f(id.clone()),
