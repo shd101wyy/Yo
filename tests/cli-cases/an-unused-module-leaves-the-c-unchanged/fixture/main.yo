@@ -2,6 +2,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ Thread } :: import("std/thread");
 _unused :: usize(0); ///////////
 /// A contract: the names of the result and of an `old(...)` snapshot.
 add_to :: (fn(xs : &mut ArrayList(i32), x : i32, ensures(n == (old(xs.len()) + usize(1)))) -> (n : usize))({
@@ -29,6 +30,24 @@ kind :: (fn(m : &mut HashMap(i32, i32), k : i32) -> &(str, static))({
   )
 });
 twice :: (fn(io : Io, x : i32) -> Impl(Future(i32)))(io.async(io => (x * i32(2))));
+/// A coroutine of a generic `impl`: its functions are made once per instance.
+Counts :: trait(up : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32)))));
+Of :: (fn(comptime(U) : Type) -> comptime(Type))(struct(a : U));
+impl(
+  generic(U : Type),
+  Of(U),
+  Counts(
+    up : (fn(self : &Self, d : i32) -> (c : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+      coro({ d }(a : i32) => {
+        b := yield(d + a);
+        b
+      })
+    )
+  )
+);
+/// A closure that a generic function takes, inside another one.
+doubled :: (fn(f : Impl(Fn(x : i32) -> i32), x : i32) -> i32)(applied({ &f }(y) => (f(y) + f(y)), x));
+applied :: (fn(f : Impl(Fn(x : i32) -> i32), x : i32) -> i32)(f(x));
 main :: (fn(io : Io) -> unit)({
   mut(xs) := ArrayList(i32).new();
   n := add_to(&mut xs, i32(3));
@@ -40,6 +59,12 @@ main :: (fn(io : Io) -> unit)({
       io.await(twice(io, i32(1))) + io.await(twice(io, i32(2))) + match(h.await(), .Some(v) => v, .None => i32(0))
     })
   );
+  of := Of(i32)(a : i32(1));
+  mut(up) := of.up(i32(4));
+  step := match(up.resume(i32(2)), .Yielded(v) => v, .Complete(v) => v);
+  seed := i32(5);
+  far := Thread(String).spawn({ seed }(_io) => `far ${seed}`).join();
+  println(`${step} ${doubled({ seed }(x) => (x + seed), i32(1))} ${far}`);
   println(`${n} ${label(.Ok(i32(7))).unwrap()} ${Pair(a : i32(1), b : i32(2)).total()} ${kind(&mut m, i32(1))} ${total}`);
 });
 export(main);
