@@ -1608,7 +1608,7 @@ closure_identity_of :: (fn(ty : &TypeValue) -> Option(TypeValue))({
 _clone_receiver_is_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => true,
+    Rc(.Atom(..)) => true,
     Rc(.FnCall(_, cr_callee, Rc(cr_args), cr_infix, _)) => cond(
       // `ptr.*` over a pure address (`p.add(i)` with a place `p` and place
       // or literal offsets) is a place: the expansion reads it once per
@@ -1619,7 +1619,7 @@ _clone_receiver_is_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
         .None => false
       ),
       ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => (
-        match(cr_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, _))) => true, _ => false) && match(cr_args.get(usize(0)).cloned(), .Some(cr_base) => recur(&cr_base, ctx), .None => false)
+        match(cr_args.get(usize(1)).cloned(), .Some(Rc(.Atom(..))) => true, _ => false) && match(cr_args.get(usize(0)).cloned(), .Some(cr_base) => recur(&cr_base, ctx), .None => false)
       ),
       // `xs(i)`: the index read's own ExprInfo carries the `Index`-dispatch
       // markers (a plain function call carries none).
@@ -1641,10 +1641,10 @@ _clone_address_is_pure :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
           match(ca_dot_args.get(usize(1)).cloned(), .Some(Rc(.Atom(_, ca_m))) => (ca_m.*.value.* == "add"), _ => false)
           && match(ca_dot_args.get(usize(0)).cloned(), .Some(ca_p) => _clone_receiver_is_place(&ca_p, ctx), .None => false)
         ),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       )
       && (ca_args.len() == usize(1))
-      && match(ca_args.get(usize(0)).cloned(), .Some(Rc(.Atom(_, _))) => true, .Some(ca_off) => _clone_receiver_is_place(&ca_off, ctx), .None => false)
+      && match(ca_args.get(usize(0)).cloned(), .Some(Rc(.Atom(..))) => true, .Some(ca_off) => _clone_receiver_is_place(&ca_off, ctx), .None => false)
     ),
     _ => false
   )
@@ -1665,7 +1665,7 @@ _is_index_read_place :: (fn(e : &AstExpr, ctx : &EvalContext) -> bool)(
 _clone_subst_receiver :: (fn(e : &AstExpr, recv : &AstExpr) -> AstExpr)(
   match(
     e,
-    Rc(.Atom(_, _)) => if(ast_expr_is_atom_of(e, _CLONE_RECV_HOLE), clone_expr_fresh_ids(recv), e.clone()),
+    Rc(.Atom(..)) => if(ast_expr_is_atom_of(e, _CLONE_RECV_HOLE), clone_expr_fresh_ids(recv), e.clone()),
     Rc(.FnCall(cs_id, cs_func, Rc(cs_args), cs_infix, cs_tok)) => {
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
@@ -1794,7 +1794,7 @@ structural_clone_expansion :: (
       },
       .None => ()
     );
-    rec_callee := match(Rc.clone(record), Rc(.FnCall(_, rc_f, _, _, _)) => Rc.clone(rc_f), Rc(.Atom(_, _)) => record.clone());
+    rec_callee := match(Rc.clone(record), Rc(.FnCall(_, rc_f, _, _, _)) => Rc.clone(rc_f), Rc(.Atom(..)) => record.clone());
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rec_callee)),
       .Some(rc_info) => match(

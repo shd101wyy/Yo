@@ -512,7 +512,7 @@ _misfit :: (
     if((usize(row.stmt) >= n) || (usize(row.var) >= vars), {
       return(.Some(`lent place ${i} names a statement or a variable the body does not have`));
     });
-    own := match(facts.vars(usize(row.var)).owner, .Static => false, .Named(_) => false, .Position(_, _) => false, .Made(stmt, _) => (stmt == row.stmt));
+    own := match(facts.vars(usize(row.var)).owner, .Static => false, .Named(_) => false, .Position(..) => false, .Made(stmt, _) => (stmt == row.stmt));
     if(!own, {
       return(.Some(`lent place ${i} is in a variable that its statement did not make`));
     });
@@ -567,7 +567,7 @@ _may_be_one :: (
   true
 });
 _is_index :: (fn(step : Step, ensures(!yes || (step != Step.DerefRaw))) -> (yes : bool))(
-  match(step, .Field(_) => false, .Payload(_, _) => false, .Index(_) => true, .DerefRef(_) => false, .DerefOwn(_) => false, .DerefRaw => false)
+  match(step, .Field(_) => false, .Payload(..) => false, .Index(_) => true, .DerefRef(_) => false, .DerefOwn(_) => false, .DerefRaw => false)
 );
 /// Two steps are one step of a path. An `index` step is the same whatever
 /// local holds the index: the elements of one container overlap.
@@ -575,7 +575,7 @@ _same_step :: (fn(a : Step, b : Step, ensures(same || (a != b))) -> (same : bool
   match(
     a,
     .Field(_) => (a == b),
-    .Payload(_, _) => (a == b),
+    .Payload(..) => (a == b),
     .Index(_) => _is_index(b),
     .DerefRef(_) => (a == b),
     .DerefOwn(_) => (a == b),
@@ -709,7 +709,7 @@ _tables :: (
       match(
         body.steps(usize(place.first_step + k)),
         .Field(_) => (),
-        .Payload(_, _) => (),
+        .Payload(..) => (),
         .Index(_) => if(uncut, {
           cut = (k + u32(1));
         }),
@@ -766,7 +766,7 @@ _tables :: (
       match(
         body.steps(usize(place.first_step + k)),
         .Field(_) => (),
-        .Payload(_, _) => (),
+        .Payload(..) => (),
         .Index(_) => (),
         .DerefRef(is_mut) => {
           if(!through_ref.get(i) && !is_mut, {
@@ -897,7 +897,7 @@ _judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), en
     (mut(v) : usize) = usize(0);
     while(!handed_on && (v < facts.vars.len()), v = (v + usize(1)), {
       if(reached.get(usize(t.class_of(v))), {
-        handed_on = match(facts.vars(v).owner, .Static => true, .Named(_) => true, .Position(_, _) => true, .Made(stmt, _) => (stmt != row.stmt));
+        handed_on = match(facts.vars(v).owner, .Static => true, .Named(_) => true, .Position(..) => true, .Made(stmt, _) => (stmt != row.stmt));
       });
     });
     if(handed_on, {
@@ -1000,7 +1000,7 @@ _overlaps :: (
     apart := match(
       body.steps(usize(q.first_step + i)),
       .Field(_) => false,
-      .Payload(_, _) => false,
+      .Payload(..) => false,
       .Index(_) => false,
       .DerefRef(is_mut) => (!deep || !is_mut),
       .DerefOwn(_) => false,
@@ -1086,14 +1086,14 @@ _ends_storage :: (
     // return of a parameter's body; 2: anything else.
     what := match(
       &body.stmts(next),
-      .Assign(_, _) => usize(2),
+      .Assign(..) => usize(2),
       .Read(_) => usize(2),
-      .Drop(_, _, _) => usize(0),
+      .Drop(..) => usize(0),
       .StorageDead(local) => if(local.* == place.local, usize(1), usize(0)),
-      .Check(_, _, _) => usize(2),
-      .Suspend(_, _, _, _) => usize(2),
-      .Asm(_, _, _, _) => usize(2),
-      .Branch(_, _) => usize(2),
+      .Check(..) => usize(2),
+      .Suspend(..) => usize(2),
+      .Asm(..) => usize(2),
+      .Branch(..) => usize(2),
       .Jump(_) => usize(2),
       .Return => if(local_role(body, place.local) == LocalRole.Param, usize(1), usize(2)),
       .Diverge => usize(2)
@@ -1149,14 +1149,14 @@ _at_scope_end :: (fn(body : &Body, s : StmtId, access : Access, requires(usize(s
     .Assign => false,
     .Drop(_) => match(
       &body.stmts(usize(s)),
-      .Assign(_, _) => false,
+      .Assign(..) => false,
       .Read(_) => false,
       .Drop(_, why, _) => match(why.*, .Scope => true, .Exit => true, .OldValue => false, .ArmEnd => true, .Statement => false, .Consume => false),
       .StorageDead(_) => false,
-      .Check(_, _, _) => false,
-      .Suspend(_, _, _, _) => false,
-      .Asm(_, _, _, _) => false,
-      .Branch(_, _) => false,
+      .Check(..) => false,
+      .Suspend(..) => false,
+      .Asm(..) => false,
+      .Branch(..) => false,
       .Jump(_) => false,
       .Return => false,
       .Diverge => false
@@ -1189,17 +1189,17 @@ _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), e
           shape.two_phase = (is_mut.* && activation.is_some());
         },
         .AddrOf(_) => (),
-        .Aggregate(_, _, _) => {
+        .Aggregate(..) => {
           shape.aggregate = true;
         },
-        .Call(_, _) => {
+        .Call(..) => {
           shape.call = true;
         },
         .Discriminant(_) => (),
         .Len(_) => (),
-        .Prim(_, _, _) => (),
-        .Cast(_, _, _) => (),
-        .Opaque(_, _, _) => ()
+        .Prim(..) => (),
+        .Cast(..) => (),
+        .Opaque(..) => ()
       );
       match(
         dest,
@@ -1213,16 +1213,16 @@ _shape :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), e
       );
     },
     .Read(_) => (),
-    .Drop(_, _, _) => {
+    .Drop(..) => {
       shape.drop = true;
     },
     .StorageDead(_) => (),
-    .Check(_, _, _) => (),
-    .Suspend(_, _, _, _) => {
+    .Check(..) => (),
+    .Suspend(..) => {
       shape.suspends = true;
     },
-    .Asm(_, _, _, _) => (),
-    .Branch(_, _) => (),
+    .Asm(..) => (),
+    .Branch(..) => (),
     .Jump(_) => (),
     .Return => (),
     .Diverge => ()

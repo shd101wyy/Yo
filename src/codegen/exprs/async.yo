@@ -310,12 +310,12 @@ _collect_operand_holds_list :: (fn(operands : &ArrayList(AstExpr), out : &mut Ar
 _collect_capture_list_holds :: (
   fn(list : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext, ensures(out.*.len() >= old(out.*.len()))) -> unit
 )({
-  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(_, _)) => return(()));
+  entries := match(list, Rc(.FnCall(_, _, Rc(e), _, _)) => e.clone(), Rc(.Atom(..)) => return(()));
   mut(operands) := ArrayList(AstExpr).new();
   (mut(i) : usize) = usize(0);
   while(i < entries.len(), i = (i + usize(1)), {
     entry := entries(i).clone();
-    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(_, _)) => Rc.clone(entry)));
+    operands.push(match(&entry, Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&entry, BK_COLON, Option(usize).Some(usize(2))), pair(usize(1)).clone(), Rc.clone(entry)), Rc(.Atom(..)) => Rc.clone(entry)));
   });
   _collect_operand_holds_list(&operands, out, seen, context);
   (mut(k) : usize) = usize(0);
@@ -327,7 +327,7 @@ is_any_identifier_atom :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.Atom(_, tok)) => (tok.*.*.kind == TokenKind.Identifier),
-    Rc(.FnCall(_, _, _, _, _)) => false
+    Rc(.FnCall(..)) => false
   )
 );
 /// The function type the call `expr` is emitted against: its callee's, or the
@@ -361,7 +361,7 @@ _lent_operand_may_be_temporary :: (fn(op : &AstExpr, context : &FunctionGenerati
   });
   match(
     op,
-    Rc(.Atom(_, _)) => !is_any_identifier_atom(op),
+    Rc(.Atom(..)) => !is_any_identifier_atom(op),
     Rc(.FnCall(_, _, Rc(lt_args), _, _)) => cond(
       ast_expr_is_fn_call_of(op, BF_DOT, Option(usize).Some(usize(2))) => match(
         (lt_args.get(usize(0)).cloned(), lt_args.get(usize(1)).cloned()),
@@ -414,7 +414,7 @@ _collect_lent_holds :: (
 _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(OperandHold), seen : &mut HashSet(usize), context : &FunctionGenerationContext) -> unit)(
   match(
     expr,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, fn_box, Rc(args), _, _)) => {
       match(
         lookup_lowering(ast_expr_id(expr)),
@@ -429,7 +429,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
                 .Some(a) => if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).None), {
                   match(
                     a,
-                    Rc(.Atom(_, _)) => (),
+                    Rc(.Atom(..)) => (),
                     Rc(.FnCall(_, _, Rc(branch_args), _, _)) => {
                       (mut(bj) : usize) = usize(0);
                       while(bj < branch_args.len(), {
@@ -474,7 +474,7 @@ _collect_operand_holds_walk :: (fn(expr : &AstExpr, out : &mut ArrayList(Operand
                     // A callee that is a value a call produces, or a function
                     // variable, is the call's first operand
                     // (`_callee_value_before_args`).
-                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(_, _))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
+                    if((_place_evaluation_runs_a_call(&fn_box.*, context) || _names_assignable_function(&fn_box.*, context)) && lookup_method_callee_type(ast_expr_id(expr)).is_none() && match(context.base.get_expr_info(&fn_box.*), .Some(cf_ei) => match(cf_ei.value(), .Some(Rc(.TypeVal(_))) => false, .Some(Rc(.FuncVal(..))) => !is_function_type(&cf_ei.ty()), _ => true), .None => false), {
                       mut(with_callee) := ArrayList(AstExpr).new();
                       with_callee.push(Rc.clone(fn_box.*));
                       with_callee.extend(ra.clone());
@@ -949,17 +949,17 @@ _dep_named_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationC
 _dep_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext) -> Option(String))(
   match(
     t,
-    Rc(.FnTraitT(_, _, _, _, _, _)) => Option(String).None,
-    Rc(.FutureTraitT(_, _, _)) => Option(String).None,
-    Rc(.Tuple(_, _)) => _dep_named_type_string(t, context),
-    Rc(.Union(_, _, _)) => _dep_named_type_string(t, context),
-    Rc(.Struct(_, _, _, _, _, _, _, _, _, _)) => _dep_named_type_string(t, context),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => match(
+    Rc(.FnTraitT(..)) => Option(String).None,
+    Rc(.FutureTraitT(..)) => Option(String).None,
+    Rc(.Tuple(..)) => _dep_named_type_string(t, context),
+    Rc(.Union(..)) => _dep_named_type_string(t, context),
+    Rc(.Struct(..)) => _dep_named_type_string(t, context),
+    Rc(.EnumT(..)) => match(
       can_optimize_as_nullable_pointer(t),
       .Some(_) => Option(String).Some(get_type_string(t, &mut context.base)),
       .None => _dep_named_type_string(t, context)
     ),
-    Rc(.DynT(_, _, _, _)) => _dep_named_type_string(t, context),
+    Rc(.DynT(..)) => _dep_named_type_string(t, context),
     _ => Option(String).Some(get_type_string(t, &mut context.base))
   )
 );
@@ -1021,7 +1021,7 @@ _build_deferred_deps :: (
         .Some(_) => (),
         .None => {
           await_expr := Rc.clone(ap.base.expr);
-          is_fn_call := match(Rc.clone(await_expr), Rc(.FnCall(_, _, _, _, _)) => true, _ => false);
+          is_fn_call := match(Rc.clone(await_expr), Rc(.FnCall(..)) => true, _ => false);
           if(is_fn_call, {
             args := ast_call_args_unmarked(&await_expr);
             match(
@@ -2076,7 +2076,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   if(!_async_fusion_enabled(), {
     return(Option(FusedAwaitSite).None);
   });
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
+  await_args := match(await_expr, Rc(.FnCall(..)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
   // `io.await(unsafe(f(p, io)))`: the wrap is no part of the call it wraps.
   future_arg := match(await_args.get(usize(0)).cloned(), .Some(f) => ast_expr_strip_unsafe(&f), .None => return(Option(FusedAwaitSite).None));
   cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
@@ -2967,8 +2967,8 @@ _report_hollow_async_body :: (fn(body_expr : &AstExpr, via_fsm : bool) -> unit)(
 /// The declaration site (`module:row:col`) of parameter `name` in the closure
 /// literal an `io.async(...)` call passes, or "" when it is not found.
 _closure_param_decl_site :: (fn(io_async_call : &AstExpr, name : &String) -> String)({
-  closure := match(io_async_call, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(c) => c, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
-  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get(usize(0)).cloned(), .Some(p) => p, .None => return(String.from(""))), Rc(.Atom(_, _)) => return(String.from("")));
+  closure := match(io_async_call, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(c) => c, .None => return(String.from(""))), Rc(.Atom(..)) => return(String.from("")));
+  params := match(closure, Rc(.FnCall(_, _, Rc(ca), _, _)) => match(ca.get(usize(0)).cloned(), .Some(p) => p, .None => return(String.from(""))), Rc(.Atom(..)) => return(String.from("")));
   _first_atom_site(&params, name)
 });
 /// The declaration sites of parameter `name` in a closure's parameter list:
@@ -3868,7 +3868,7 @@ _register_io_async_future_value :: (fn(expr : &AstExpr, ei : &ExprInfo, async_bl
 /// Recursively search `expr` for async blocks and pre-register their state-machine
 /// types (forward-declared struct typedefs), and flag uses_async / uses_parallelism.
 preregister_async_blocks_in_expr :: (fn(expr : &AstExpr, context : &mut FunctionGenerationContext) -> unit)({
-  is_fn_call := match(expr, Rc(.FnCall(_, _, _, _, _)) => true, _ => false);
+  is_fn_call := match(expr, Rc(.FnCall(..)) => true, _ => false);
   if(!is_fn_call, return());
   ei_opt := context.base.get_expr_info(expr);
   // Async-block path (struct name always _state_t).

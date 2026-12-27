@@ -202,7 +202,7 @@ _place :: (fn(d : &mut _Derive, body : &Body, place : PlaceId, stmt : StmtId, en
         value = if(match(&base, Rc(.Str) => true, _ => false), _Value(view : type_view(&t_u8()), at : ArrayList(_Vars).new()), try(_part_value(d, &value, TypeStep.Element, stmt)));
       },
       .DerefRef(is_mut) => {
-        if(match(&base, Rc(.Reference(_, _, _)) => false, _ => true), {
+        if(match(&base, Rc(.Reference(..)) => false, _ => true), {
           return(.Err(_fault(stmt, .NoStep(base))));
         });
         through.push(_Through(is_mut : is_mut, own : value.at(usize(0)).clone()));
@@ -215,7 +215,7 @@ _place :: (fn(d : &mut _Derive, body : &Body, place : PlaceId, stmt : StmtId, en
         pointee := match(
           &base,
           Rc(.Pointer(to)) => Rc.clone(to),
-          Rc(.Reference(_, _, _)) => return(.Err(_fault(stmt, .RawCapture))),
+          Rc(.Reference(..)) => return(.Err(_fault(stmt, .RawCapture))),
           _ => return(.Err(_fault(stmt, .NoStep(Rc.clone(base)))))
         );
         view := type_view(&pointee);
@@ -331,8 +331,8 @@ _ref :: (
 )({
   p := try(_place(d, body, place, stmt));
   // The reference's own position is its type's first.
-  direct := match(&step_base(&into.view.ty), Rc(.Reference(_, _, _)) => (into.at(usize(0)).len() == usize(1)), _ => false);
-  of_reference := match(&step_base(&p.value.view.ty), Rc(.Reference(_, _, _)) => true, _ => false);
+  direct := match(&step_base(&into.view.ty), Rc(.Reference(..)) => (into.at(usize(0)).len() == usize(1)), _ => false);
+  of_reference := match(&step_base(&p.value.view.ty), Rc(.Reference(..)) => true, _ => false);
   own := if(direct, into.at(usize(0))(usize(0)), d.facts.add_made_var(stmt));
   mut(of_own) := _Vars.new();
   of_own.push(own);
@@ -856,7 +856,7 @@ _origin_binders :: (fn(args : &ArrayList(TypeArg), ensures(names.len() <= args.l
   mut(names) := ArrayList(String).new();
   (mut(i) : usize) = usize(0);
   while(i < args.len(), i = (i + usize(1)), {
-    if(match(&args(i).ty, Rc(.OriginSet(_, _)) => true, _ => false), {
+    if(match(&args(i).ty, Rc(.OriginSet(..)) => true, _ => false), {
       names.push(args(i).name.clone());
     });
   });
@@ -1301,7 +1301,7 @@ _closure_receiver :: (fn(recv : &Option(_Value), ensures(recv.is_some() || r.hol
     recv,
     .Some(v) => match(
       step_base(&v.view.ty),
-      Rc(.Reference(_, _, _)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
+      Rc(.Reference(..)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
       _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
     ),
     .None => _no_receiver()
@@ -1364,7 +1364,7 @@ _call :: (
       // The trait's `Self` is the `Dyn` the receiver is.
       mut(own) := ArrayList(TypeArg).new();
       params := sig_params(&sig);
-      lent := match(params.get(usize(0)).cloned(), .Some(p) => match(&p, Rc(.Reference(_, _, _)) => true, _ => false), .None => false);
+      lent := match(params.get(usize(0)).cloned(), .Some(p) => match(&p, Rc(.Reference(..)) => true, _ => false), .None => false);
       recv := _first(&operands);
       match(
         &recv,
@@ -1400,7 +1400,7 @@ _assign :: (fn(d : &mut _Derive, body : &Body, dest : Option(PlaceId), rv : &Rva
   match(
     rv,
     .Call(callee, args) => return(_call(d, body, callee, args.*, &into, stmt)),
-    .Opaque(_, _, _) => return(.Err(_fault(stmt, .Unlowered))),
+    .Opaque(..) => return(.Err(_fault(stmt, .Unlowered))),
     _ => ()
   );
   // An rvalue evaluated for its effect gives a `unit` or nothing.
@@ -1423,10 +1423,10 @@ _assign :: (fn(d : &mut _Derive, body : &Body, dest : Option(PlaceId), rv : &Rva
     .Len(_) => .Ok(()),
     // A reference built from a raw pointer and a length has its type's positions
     // and no loan: unsafe code is outside the model.
-    .Prim(_, _, _) => .Ok(()),
+    .Prim(..) => .Ok(()),
     // Answered above.
-    .Call(_, _) => .Ok(()),
-    .Opaque(_, _, _) => .Ok(())
+    .Call(..) => .Ok(()),
+    .Opaque(..) => .Ok(())
   )
 });
 /// `suspend(kind, value, dest)`: an awaited future hands over a result that may
@@ -1456,8 +1456,8 @@ _suspend :: (
           d.facts.vars(usize(from(i))).owner,
           .Static => (),
           .Named(_) => (),
-          .Position(_, _) => return(.Err(_fault(stmt, .UnnamedYield))),
-          .Made(_, _) => return(.Err(_fault(stmt, .UnnamedYield)))
+          .Position(..) => return(.Err(_fault(stmt, .UnnamedYield))),
+          .Made(..) => return(.Err(_fault(stmt, .UnnamedYield)))
         );
       });
       .Ok(())
@@ -1470,12 +1470,12 @@ _statement :: (fn(d : &mut _Derive, body : &Body, stmt : StmtId, requires(usize(
     .Assign(dest, rv) => _assign(d, body, dest.*, rv, stmt),
     .Suspend(kind, _, value, dest) => _suspend(d, body, kind.*, value.*, dest.*, stmt),
     .Read(_) => .Ok(()),
-    .Drop(_, _, _) => .Ok(()),
+    .Drop(..) => .Ok(()),
     .StorageDead(_) => .Ok(()),
-    .Check(_, _, _) => .Ok(()),
+    .Check(..) => .Ok(()),
     // Its operands are numbers and raw pointers.
-    .Asm(_, _, _, _) => .Ok(()),
-    .Branch(_, _) => .Ok(()),
+    .Asm(..) => .Ok(()),
+    .Branch(..) => .Ok(()),
     .Jump(_) => .Ok(()),
     .Return => .Ok(()),
     .Diverge => .Ok(())
@@ -1572,7 +1572,7 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
       at := usize(pl.first_step + i);
       step := body.steps(at);
       base := step_base(&ty);
-      if(match(step, .Field(_) => true, _ => false) && match(&base, Rc(.Union(_, _, _)) => true, _ => false), {
+      if(match(step, .Field(_) => true, _ => false) && match(&base, Rc(.Union(..)) => true, _ => false), {
         of_union(at) = true;
       });
       ty = match(step_type(body, &ty, step), .Ok(next) => next, .Err(_) => return(.Err(DeriveError(stmt : .None, why : .NoStep(base)))));

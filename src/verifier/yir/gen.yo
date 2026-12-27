@@ -338,7 +338,7 @@ impl(
     Rc.new(VcTermNode.Var(name : name.clone(), sort : Rc.clone(sort)))
   }),
   /// A variable no term has used.
-  new_variable : (fn(self : &mut Self, letter : &str, sort : &VcSort, ensures(match(&t, Rc(.Var(_, _)) => true, _ => false))) -> (t : VcTerm))({
+  new_variable : (fn(self : &mut Self, letter : &str, sort : &VcSort, ensures(match(&t, Rc(.Var(..)) => true, _ => false))) -> (t : VcTerm))({
     n := self.next_name;
     self.next_name = (n + usize(1));
     self.variable(&`${letter}${n}`, sort)
@@ -350,7 +350,7 @@ impl(
   /// The value `t`, of sort `s`, under a name of its own: a new variable that
   /// the state defines as `t`. A variable or a literal is its own name.
   define : (fn(self : &mut Self, st : &mut State, t : VcTerm, s : Scalar, ensures(match(&v, Rc(.Term(_)) => true, _ => false))) -> (v : Val))({
-    simple := match(&t, Rc(.Var(_, _)) => true, Rc(.BvLit(_, _)) => true, Rc(.BoolLit(_)) => true, _ => false);
+    simple := match(&t, Rc(.Var(..)) => true, Rc(.BvLit(..)) => true, Rc(.BoolLit(_)) => true, _ => false);
     if(simple, {
       return(_term(t));
     });
@@ -487,7 +487,7 @@ impl(
       step := body.steps(usize(pl.first_step + i));
       if(!exact, {
         // The rest of the path starts from a value nothing is known of.
-        raw = (raw || match(step, .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(_) => true, .Field(_) => false, .Payload(_, _) => false, .Index(_) => false));
+        raw = (raw || match(step, .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(_) => true, .Field(_) => false, .Payload(..) => false, .Index(_) => false));
         continue;
       });
       index := match(
@@ -504,7 +504,7 @@ impl(
         _ => path_step_type(body, &ty, &named)
       );
       ty = try(next);
-      overlaps := (is_unsafe_cell_type(&base) || match(&base, Rc(.Union(_, _, _)) => true, _ => false));
+      overlaps := (is_unsafe_cell_type(&base) || match(&base, Rc(.Union(..)) => true, _ => false));
       match(
         step,
         .DerefRef(_) => {
@@ -648,7 +648,7 @@ impl(
   /// enum, that its variant is still the one `v` has.
   _with_known_part : (fn(self : &mut Self, body : &Body, st : &mut State, v : &Val, ty : &TypeValue, step : &PathStep, part : &Val, part_ty : &TypeValue, ensures(st.facts.len() >= old(st.facts.len()))) -> (r : Val))({
     r := self.unknown(ty, "memory");
-    if(match(step.step, .Payload(_, _) => true, _ => false), {
+    if(match(step.step, .Payload(..) => true, _ => false), {
       match(
         self.discriminant(v),
         .Some(before) => match(
@@ -1211,7 +1211,7 @@ _static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), en
 _is_call_or_glue :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!is || (body.stmts.len() > usize(0)))) -> (is : bool))(
   match(
     &body.stmts(s),
-    .Assign(_, rv) => match(rv, .Call(_, _) => true, _ => false),
+    .Assign(_, rv) => match(rv, .Call(..) => true, _ => false),
     .Drop(place, _, _) => match(place_type(body, place.*), .Ok(t) => has_drop_glue(&t), .Err(_) => true),
     _ => false
   )
@@ -1262,7 +1262,7 @@ head_checks_end :: (fn(body : &Body, r : RegionId, requires(usize(r) < body.regi
   while((s < usize(region.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
     match(
       &body.stmts(s),
-      .Check(_, _, _) => if((farthest <= s) && (_invariant_of(body, s) == Option(RegionId).Some(r)), {
+      .Check(..) => if((farthest <= s) && (_invariant_of(body, s) == Option(RegionId).Some(r)), {
         end = (s + usize(1));
       }),
       .Jump(target) => {
@@ -1329,8 +1329,8 @@ skip_reason :: (fn(body : &Body, ensures(why.is_some() || (body.complete && body
   while(s < body.stmts.len(), s = (s + usize(1)), {
     why := match(
       &body.stmts(s),
-      .Suspend(_, _, _, _) => Option(String).Some(String.from("suspends")),
-      .Asm(_, _, _, _) => Option(String).Some(String.from("asm")),
+      .Suspend(..) => Option(String).Some(String.from("suspends")),
+      .Asm(..) => Option(String).Some(String.from("asm")),
       .Jump(target) => if(_target_ok(body, s, target.*), Option(String).None, Option(String).Some(String.from("jump"))),
       .Branch(_, targets) => {
         (mut(i) : u32) = u32(0);
@@ -1558,7 +1558,7 @@ impl(
         );
         .Some(match(t, .Some(c) => c, .None => self.unknown(&ty, "conversion")))
       },
-      .Opaque(_, _, _) => .None
+      .Opaque(..) => .None
     )
   }),
   /// The obligation of a call `assert(cond, …)` of `std/assert`, which YIR
@@ -1934,8 +1934,8 @@ impl(
       .Diverge => {
         falls = false;
       },
-      .Suspend(_, _, _, _) => _give_up(&mut now),
-      .Asm(_, _, _, _) => _give_up(&mut now)
+      .Suspend(..) => _give_up(&mut now),
+      .Asm(..) => _give_up(&mut now)
     );
     if(falls && !now.ended && ((s + usize(1)) < waiting.len()), {
       waiting(s + usize(1)).push(now);

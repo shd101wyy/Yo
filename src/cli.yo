@@ -215,14 +215,14 @@ C_TMP :: "/tmp/yo_self_out.c";
 extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
   match(
     e,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(..)) => Option(String).None,
     Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => cond(
       is_infix.* => Option(String).None,
       (fn_imp_args.len() != usize(1)) => Option(String).None,
       !match(
         func_box,
         Rc(.Atom(_, tok)) => (tok.*.*.value.* == BK_IMPORT),
-        Rc(.FnCall(_, _, _, _, _)) => false
+        Rc(.FnCall(..)) => false
       )
       => Option(String).None,
       true => match(
@@ -230,7 +230,7 @@ extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
         .None => Option(String).None,
         .Some(path_arg) => match(
           path_arg,
-          Rc(.FnCall(_, _, _, _, _)) => Option(String).None,
+          Rc(.FnCall(..)) => Option(String).None,
           Rc(.Atom(_, ptok)) => {
             raw := ptok.*.value.*.clone();
             n := raw.len();
@@ -251,12 +251,12 @@ extract_bare_import_path :: (fn(e : &AstExpr) -> Option(String))(
 extract_import_path :: (fn(expr : &AstExpr) -> Option(String))(
   match(
     expr,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(..)) => Option(String).None,
     Rc(.FnCall(_, func_box, Rc(fn_imp_args), is_infix, _)) => {
       fval := match(
         func_box,
         Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(),
-        Rc(.FnCall(_, _, _, _, _)) => String.new()
+        Rc(.FnCall(..)) => String.new()
       );
       cond(
         // Pattern: { Names } :: import("path") (infix ::)
@@ -297,7 +297,7 @@ collect_import_paths_recursive :: (
   );
   match(
     expr,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, fb, Rc(walk_args), _, _)) => {
       recur(&fb.*, out);
       (i : usize) = usize(0);
@@ -362,14 +362,14 @@ try_populate_expr_info_table :: (
 extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
   match(
     expr,
-    Rc(.Atom(_, _)) => Option(String).None,
+    Rc(.Atom(..)) => Option(String).None,
     Rc(.FnCall(_, func_box, Rc(fn_args), is_infix, _)) => cond(
       is_infix.* => Option(String).None,
       (fn_args.len() < usize(2)) => Option(String).None,
       !match(
         func_box,
         Rc(.Atom(_, ftok)) => (ftok.*.*.value.* == "test"),
-        Rc(.FnCall(_, _, _, _, _)) => false
+        Rc(.FnCall(..)) => false
       )
       => Option(String).None,
       true => match(
@@ -377,7 +377,7 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
         .None => Option(String).None,
         .Some(name_expr) => match(
           name_expr,
-          Rc(.FnCall(_, _, _, _, _)) => Option(String).None,
+          Rc(.FnCall(..)) => Option(String).None,
           Rc(.Atom(_, ntok)) => cond(
             (ntok.*.kind == TokenKind.StringLit) => {
               // The token value is the RAW quoted source: decode the escapes
@@ -403,7 +403,7 @@ extract_test_name :: (fn(expr : &AstExpr) -> Option(String))(
 extract_test_body :: (fn(expr : &AstExpr) -> Option(AstExpr))(
   match(
     expr,
-    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.Atom(..)) => Option(AstExpr).None,
     Rc(.FnCall(_, _, Rc(fn_args), _, _)) => cond(
       (fn_args.len() < usize(2)) => Option(AstExpr).None,
       true => fn_args.get(usize(1)).cloned()
@@ -2672,7 +2672,7 @@ _mn_collect_literals :: (
 )({
   match(
     e,
-    Rc(.Atom(_, _)) => (),
+    Rc(.Atom(..)) => (),
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       fname := match(func, Rc(.Atom(_, ft)) => ft.*.*.value.*.clone(), _ => String.new());
       if((fname == BK_IMPORT) && (args.len() == usize(1)), {
@@ -10553,7 +10553,7 @@ _effect_walk :: (
       });
     },
     // A function value: code the caller supplies, called indirectly.
-    Rc(.Func(_, _, _, _, _, _, _)) => {
+    Rc(.Func(..)) => {
       fn_traits := ArrayList(String).new();
       fn_traits.push(String.from("fn"));
       _push_effect_leaf(leaves, String.from("handler"), path, fn_traits, String.from("dyn"));
@@ -10584,8 +10584,8 @@ _effect_handler_traits :: (fn(bounds : &ArrayList(TypeValue), env : &Environment
   while(i < bounds.len(), {
     declares := match(
       &bounds(i),
-      Rc(.FnTraitT(_, _, _, _, _, _)) => true,
-      Rc(.FutureTraitT(_, _, _)) => true,
+      Rc(.FnTraitT(..)) => true,
+      Rc(.FutureTraitT(..)) => true,
       Rc(.TraitT({ body })) => {
         member_types := body.field_types();
         (mi : usize) = usize(0);
@@ -10748,7 +10748,7 @@ _effect_classify_result :: (fn(t : &TypeValue) -> _EffectResult)({
     },
     true => match(
       t,
-      Rc(.FutureTraitT(_, _, _)) => traits.push(Rc.clone(t)),
+      Rc(.FutureTraitT(..)) => traits.push(Rc.clone(t)),
       Rc(.SomeT({ bounds })) => {
         traits = bounds.required();
       },
@@ -10775,7 +10775,7 @@ _effect_classify_result :: (fn(t : &TypeValue) -> _EffectResult)({
         fallible_in = String.from("output");
         carried = .Some(Rc.clone(output));
       },
-      Rc(.FnTraitT(_, _, _, _, _, _)) => {
+      Rc(.FnTraitT(..)) => {
         protocol = String.from("fn");
       },
       Rc(.TraitT({ name, assoc_constraint_labels, assoc_constraint_types })) => {

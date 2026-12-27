@@ -1163,7 +1163,7 @@ lhs_binds_name :: (fn(lhs : &AstExpr, name : &String) -> bool)({
         .Some(inner) => inner,
         .None => Rc.clone(cur)
       ),
-      Rc(.Atom(_, _)) => Rc.clone(cur)
+      Rc(.Atom(..)) => Rc.clone(cur)
     );
   });
   cond(
@@ -1184,7 +1184,7 @@ module_expr_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
           .Some(first) => (ast_expr_to_string(&first) == name.*),
           .None => false
         ),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       ),
     // `X :: rhs` / `X : rhs` / `X = rhs` (module-level bindings).
     (ast_expr_is_fn_call_of(e, BK_CONST, .Some(usize(2))) || ast_expr_is_fn_call_of(e, BK_COLON, .Some(usize(2))) || ast_expr_is_fn_call_of(e, BK_ASSIGN, .Some(usize(2)))) =>
@@ -1195,7 +1195,7 @@ module_expr_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
           .Some(lhs) => lhs_binds_name(&lhs, name),
           .None => false
         ),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       ),
     // `comptime(X) := ...` at module level.
     ast_expr_is_fn_call_of(e, BK_COMPTIME, .None) =>
@@ -1206,7 +1206,7 @@ module_expr_binds_name :: (fn(e : &AstExpr, name : &String) -> bool)(
           .Some(lhs) => lhs_binds_name(&lhs, name),
           .None => false
         ),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       ),
     true => false
   )
@@ -1707,7 +1707,7 @@ is_module_erased_fn_def :: (fn(path : &String, name : &String) -> bool)({
                   .Some(rhs) => _is_erased_fn_form(&rhs, Option(usize).None),
                   .None => false
                 ),
-                Rc(.Atom(_, _)) => false
+                Rc(.Atom(..)) => false
               )
             );
           },
@@ -2347,7 +2347,7 @@ impl_receiver_head_name :: (fn(recv : &AstExpr) -> String)(
     _is_reference_impl_receiver(recv) => match(
       recv,
       Rc(.FnCall(_, _, Rc(rargs), _, _)) => match(rargs.get(usize(0)).cloned(), .Some(pointee) => recur(&pointee), .None => String.new()),
-      Rc(.Atom(_, _)) => String.new()
+      Rc(.Atom(..)) => String.new()
     ),
     ast_expr_is_atom(recv) => ast_expr_token(recv).*.value.*.clone(),
     ast_expr_is_fn_call_of(recv, BF_DOT, .Some(usize(2))) =>
@@ -2358,7 +2358,7 @@ impl_receiver_head_name :: (fn(recv : &AstExpr) -> String)(
           .Some(member) => cond(ast_expr_is_atom(&member) => ast_expr_token(&member).*.value.*.clone(), true => String.new()),
           .None => String.new()
         ),
-        Rc(.Atom(_, _)) => String.new()
+        Rc(.Atom(..)) => String.new()
       ),
     ast_expr_is_fn_call(recv) =>
       match(
@@ -2367,7 +2367,7 @@ impl_receiver_head_name :: (fn(recv : &AstExpr) -> String)(
           (ast_expr_is_atom(&callee.*) && !ast_expr_is_atom_and_operator(&callee.*)) => ast_expr_token(&callee.*).*.value.*.clone(),
           true => String.new()
         ),
-        Rc(.Atom(_, _)) => String.new()
+        Rc(.Atom(..)) => String.new()
       ),
     true => String.new()
   )
@@ -2527,7 +2527,7 @@ _impl_expr_declares_move_only :: (fn(e : &AstExpr) -> bool)(
             Rc(.FnCall(_, callee, _, _, _)) => if(ast_expr_is_atom(&callee) && is_drop_trait_name(&ast_expr_token(&callee).*.value.*), {
               return(true);
             }),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           ),
           .None => ()
         );
@@ -2535,7 +2535,7 @@ _impl_expr_declares_move_only :: (fn(e : &AstExpr) -> bool)(
       });
       false
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// (seed window) The empty-name probe as a named fn: an empty-env closure
@@ -2822,7 +2822,7 @@ _extern_member_names :: (fn(e : &AstExpr) -> ArrayList(String))({
                 }),
                 .None => ()
               ),
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           }),
           .None => ()
@@ -2830,7 +2830,7 @@ _extern_member_names :: (fn(e : &AstExpr) -> ArrayList(String))({
         i = (i + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   names
 });
@@ -2854,7 +2854,7 @@ _is_extern_decl_destructure :: (fn(e : &AstExpr) -> bool)(
         ),
         .None => false
       ),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
 );
 /// The names a `{ pattern } :: extern(...)` statement BINDS: every declared
@@ -2862,10 +2862,10 @@ _is_extern_decl_destructure :: (fn(e : &AstExpr) -> bool)(
 /// the new name for `(a : b)`. These are the statement's pending members.
 _extern_decl_bound_names :: (fn(e : &AstExpr) -> ArrayList(String))({
   names := ArrayList(String).new();
-  dargs := match(e, Rc(.FnCall(_, _, a, _, _)) => Rc.clone(a).*.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  dargs := match(e, Rc(.FnCall(_, _, a, _, _)) => Rc.clone(a).*.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(dargs.get(usize(0)).cloned(), .Some(l) => l, .None => Rc.clone(e.*));
   rhs := match(dargs.get(usize(1)).cloned(), .Some(r) => r, .None => Rc.clone(e.*));
-  fields := match(lhs, Rc(.FnCall(_, _, fa, _, _)) => Rc.clone(fa).*.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  fields := match(lhs, Rc(.FnCall(_, _, fa, _, _)) => Rc.clone(fa).*.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   (i : usize) = usize(0);
   while(i < fields.len(), {
     match(
@@ -2898,7 +2898,7 @@ _extern_decl_bound_names :: (fn(e : &AstExpr) -> ArrayList(String))({
               true => ()
             );
           },
-          Rc(.Atom(_, _)) => ()
+          Rc(.Atom(..)) => ()
         ),
         true => ()
       ),
@@ -3001,7 +3001,7 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
           true => _make_pending_def(&lhs_name, e, index, false)
         )
       },
-      Rc(.Atom(_, _)) => Option(PendingDef).None
+      Rc(.Atom(..)) => Option(PendingDef).None
     ),
     ast_expr_is_fn_call_of(e, BK_IMPL_LOWER, .None) => match(
       e,
@@ -3024,7 +3024,7 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
           }
         )
       },
-      Rc(.Atom(_, _)) => Option(PendingDef).None
+      Rc(.Atom(..)) => Option(PendingDef).None
     ),
     true => Option(PendingDef).None
   )
@@ -3048,7 +3048,7 @@ _derive_target :: (fn(e : &AstExpr) -> Option(AstExpr))(
         true => Option(AstExpr).None
       )
     },
-    Rc(.Atom(_, _)) => Option(AstExpr).None
+    Rc(.Atom(..)) => Option(AstExpr).None
   )
 );
 /// Keep `[A-Za-z0-9_]` of an anchor label; anything else becomes `_`.
@@ -3525,13 +3525,13 @@ publish_pending_phase_a :: (fn(rhs_id : usize, value : &EvalValue, ty : &TypeVal
             _is_erased_fn_form(&r, Option(usize).Some(usize(1))) => match(
               r,
               Rc(.FnCall(_, _, Rc(gargs), _, _)) => match(gargs.get(usize(0)).cloned(), .Some(gl) => ast_expr_id(&gl), .None => usize(0)),
-              Rc(.Atom(_, _)) => usize(0)
+              Rc(.Atom(..)) => usize(0)
             ),
             true => ast_expr_id(&r)
           ),
           .None => usize(0)
         ),
-        Rc(.Atom(_, _)) => usize(0)
+        Rc(.Atom(..)) => usize(0)
       );
       if(def_rhs_id == rhs_id, {
         def.*.set_phase_a_value(Option(EvalValue).Some(Rc.clone(value.*)));
@@ -3576,7 +3576,7 @@ _def_lhs_token_is :: (fn(def : &PendingDef, tok : &Token) -> bool)(
       },
       .None => false
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 pending_prebound_variable :: (fn(name : &String, lhs_tok : &Token) -> Option(Variable))(
@@ -3851,7 +3851,7 @@ resolve_pending_definition :: (fn(name : &String, module_path : &String) -> Pend
               lhs_tok := match(
                 def.*.expr(),
                 Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(l) => ast_expr_token(&l), .None => ast_expr_token(&def.*.expr())),
-                Rc(.Atom(_, _)) => ast_expr_token(&def.*.expr())
+                Rc(.Atom(..)) => ast_expr_token(&def.*.expr())
               );
               match(
                 add_variable_to_env(module_walk_force_env(&walk), def.*.name.clone(), &fty, Option(EvalValue).Some(fv), true, false, false, false, &lhs_tok),
@@ -3925,7 +3925,7 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
                       Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&m, BK_COLON, Option(usize).Some(usize(2))), {
                         found = match(pair.get(usize(0)).cloned(), .Some(l) => (ast_expr_token(&l).*.value.* == label.*), .None => false);
                       }),
-                      Rc(.Atom(_, _)) => ()
+                      Rc(.Atom(..)) => ()
                     ),
                     .None => ()
                   );
@@ -3933,7 +3933,7 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
                 });
               }
             ),
-            Rc(.Atom(_, _)) => ()
+            Rc(.Atom(..)) => ()
           ),
           .None => ()
         );
@@ -3941,7 +3941,7 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
       });
       found
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// Force every Unforced pending `impl` whose receiver head is `type_name`, plus
@@ -4027,7 +4027,7 @@ _impl_arg_trait_name :: (fn(arg : &AstExpr) -> String)(
     ast_expr_is_fn_call_of(arg, BF_DOT, .Some(usize(2))) => match(
       arg,
       Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(1)).cloned(), .Some(member) => recur(&member), .None => String.new()),
-      Rc(.Atom(_, _)) => String.new()
+      Rc(.Atom(..)) => String.new()
     ),
     true => match(
       arg,
@@ -4035,7 +4035,7 @@ _impl_arg_trait_name :: (fn(arg : &AstExpr) -> String)(
         (ast_expr_is_atom(&callee.*) || ast_expr_is_fn_call_of(&callee.*, BF_DOT, .Some(usize(2)))) => recur(&callee.*),
         true => String.new()
       ),
-      Rc(.Atom(_, _)) => String.new()
+      Rc(.Atom(..)) => String.new()
     )
   )
 );
@@ -4061,7 +4061,7 @@ _impl_expr_names_trait :: (fn(expr : &AstExpr, trait_name : &String) -> bool)(
       });
       found
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// Is an `impl` statement of the type head `type_name` being evaluated? The
@@ -4223,7 +4223,7 @@ type_head_name_for_impl_forcing :: (fn(ty : &TypeValue) -> String)({
     Rc(.SliceT(_)) => String.from("Slice"),
     // `[T; N]` is `Array(T, N)`, the head an `impl(Array(T, N), …)` is
     // pending under (decision 49).
-    Rc(.Array(_, _, _)) => String.from("Array"),
+    Rc(.Array(..)) => String.from("Array"),
     _ => String.new()
   );
   match(
