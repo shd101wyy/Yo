@@ -204,3 +204,115 @@ test("a temporary of the returned value that has a `Drop`", {
   assert(x == i32(6), "it was dropped once");
   assert(_through(&mut x, false) == usize(0), "the end");
 });
+
+/// The same exits of a coroutine. A temporary of the result is dropped once,
+/// and a local the result moves out of its slot is not.
+/// issues/fixed/2026-12-26-a-coroutine-with-completes-never-drops-a-temporary-of-a-returned-value.md
+TellDrop :: struct(at : Rc(Cell(i32)), name : String);
+impl(
+  TellDrop,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      assert(self.name.len() > usize(0), "the guard is whole when it is dropped");
+      self.at.*.set(self.at.*.get() + i32(1));
+    })
+  )
+);
+_name_len :: (fn(t : &TellDrop) -> i32)(i32(t.name.len()));
+_told :: (fn(at : &Rc(Cell(i32)), name : &str) -> TellDrop)(TellDrop(at : at.clone(), name : String.from(name)));
+_ends :: (
+  fn(
+    at : Rc(Cell(i32)),
+    ensures(completes(g, (a, r) => (r > i32(0)))),
+    ensures(completes(g, (a, r) => (at.*.get() == i32(1))))
+  ) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := i32)))
+)(
+  coro({ at }(first : i32) => {
+    next := yield(first);
+    if(next == i32(1), return(_name_len(&_told(&at, "one"))));
+    if(next == i32(2), {
+      t := _told(&at, "local");
+      return(_name_len(&t));
+    });
+    if(next == i32(3), return(yield(i32(0)) + _name_len(&_told(&at, "after a yield"))));
+    _name_len(&_told(&at, "the end"))
+  })
+);
+test("a temporary of a coroutine's result", {
+  lens := [i32(7), i32(3), i32(5), i32(113)];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(4), k = (k + i32(1)), {
+    at := Rc.new(Cell(i32).new(i32(0)));
+    {
+      mut(c) := _ends(at.clone());
+      match(c.resume(i32(10)), .Yielded(n) => assert(n == i32(10), "the first step"), .Complete(..) => assert(false, "yields first"));
+      (mut(step) : CoroutineState(i32, i32)) = c.resume(k);
+      if(k == i32(3), {
+        step = c.resume(i32(100));
+      });
+      match(step, .Yielded(..) => assert(false, "completes"), .Complete(v) => assert(v == lens(usize(k)), "the result"));
+      assert(at.*.get() == i32(1), "dropped where the coroutine completed");
+    };
+    assert(at.*.get() == i32(1), "and once");
+  });
+});
+_gives :: (fn(at : Rc(Cell(i32)), ensures(completes(g, (a, r) => (r.name.len() > usize(0))))) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := TellDrop))))(
+  coro({ at }(first : i32) => {
+    t := _told(&at, "moved");
+    next := yield(first);
+    if(next == i32(1), return(t));
+    if(next == i32(2), {
+      inner := _told(&at, "inner");
+      return(inner);
+    });
+    t
+  })
+);
+test("a local a coroutine returns", {
+  names := [String.from("moved"), String.from("moved"), String.from("inner")];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    at := Rc.new(Cell(i32).new(i32(0)));
+    {
+      mut(c) := _gives(at.clone());
+      match(c.resume(i32(10)), .Yielded(n) => assert(n == i32(10), "the first step"), .Complete(..) => assert(false, "yields first"));
+      match(
+        c.resume(k),
+        .Yielded(..) => assert(false, "completes"),
+        .Complete(v) => {
+          assert(v.name == names(usize(k)), "the result is whole");
+          assert(at.*.get() == if(k == i32(2), i32(1), i32(0)), "only a local that stayed is gone");
+        }
+      );
+    };
+    assert(at.*.get() == if(k == i32(2), i32(2), i32(1)), "each is dropped once");
+  });
+});
+/// The end of the body gives a local away in one arm, with no `return`.
+_gives_at_end :: (fn(at : Rc(Cell(i32)), ensures(completes(g, (a, r) => (r.name.len() > usize(0))))) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := TellDrop))))(
+  coro({ at }(first : i32) => {
+    t := _told(&at, "kept");
+    next := yield(first);
+    cond((next == i32(1)) => t, true => _told(&at, "other"))
+  })
+);
+test("a local that one arm of a coroutine's end gives away", {
+  names := [String.from("other"), String.from("kept")];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(2), k = (k + i32(1)), {
+    at := Rc.new(Cell(i32).new(i32(0)));
+    {
+      mut(c) := _gives_at_end(at.clone());
+      _ := c.resume(i32(10));
+      match(
+        c.resume(k),
+        .Yielded(..) => assert(false, "completes"),
+        .Complete(v) => {
+          assert(v.name == names(usize(k)), "the result is whole");
+          assert(at.*.get() == if(k == i32(0), i32(1), i32(0)), "and the local is dropped where the other arm ran");
+        }
+      );
+    };
+    assert(at.*.get() == if(k == i32(0), i32(2), i32(1)), "each is dropped once");
+  });
+});

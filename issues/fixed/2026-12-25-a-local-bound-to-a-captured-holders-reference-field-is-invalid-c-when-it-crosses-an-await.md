@@ -2,6 +2,8 @@
 
 **Severity:** S2 — a right program passes `yo check` and its C does not compile.
 
+**Status:** fixed (v0.2.96).
+
 **Found:** 2026-12-25, by lane `future-holds-arguments`, with the lane's compiler and with one built from develop before it.
 
 ## Reproducer
@@ -40,3 +42,9 @@ Observed only. `r` becomes a field of the task's state machine when it lives acr
 ## What to write until then
 
 Read through the holder after the `await` (`h.r.*`), or capture the reference itself.
+
+## Fix
+
+A `:=` whose value is read as the reference a field holds folds `(*p)` back to `p` (`_reference_read_init_code`,
+`src/codegen/exprs/init-assignment.yo`). The branch that stores into a slot of the frame did not do it. Test:
+`tests/async/borrowed-local-across-await.test.yo`.

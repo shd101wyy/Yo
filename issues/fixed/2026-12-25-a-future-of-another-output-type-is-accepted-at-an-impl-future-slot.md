@@ -3,6 +3,8 @@
 **Severity:** S2: a wrong program passes when the callee does not read the future's output; when it does, the error is reported
 inside the callee instead of at the argument.
 
+**Status:** fixed (v0.2.96).
+
 - Filed: 2026-12-25, found by the twin table of `2026-12-25-a-parameter-built-over-a-type-variable-accepts-an-argument-of-any-type`
   (`issues/fixed/`): the hand-written non-generic parameter accepts it too, so this is not about generics.
 
@@ -38,3 +40,9 @@ has `function_value_slot_mismatch` (`src/evaluator/trait-checking.yo`) for this,
 ## Test
 
 `comptime_expect_error(hold(io.async(…)), …)` naming E0601, beside the same call with a future of an `i32`.
+
+## Fix
+
+The outputs are compared where both are known, for a declared parameter and for one that a type variable's solution gives
+(`future_slot_output_mismatch` in `src/evaluator/trait-checking.yo`, called by `judge_future_argument`). The error is E0601 at the argument
+and names both futures. Tests: `tests/async-future-parameter.test.yo`.

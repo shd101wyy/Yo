@@ -197,7 +197,7 @@
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { place_part_type, CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where, inherent_impl_providers, find_generic_impl_method_entries, _substitute_assoc_in_method_ty } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
+{ settle_open_argument, _collect_atom_names_into, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error, as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, check_decided_requires_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_type, specialization_is_pending, _evaluate_argument, bound_self_type, bound_types_conflict, evaluate_written_type_args, written_type_arg_help } :: import("./helper.yo");
 { get_func_type, register_func_type, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
@@ -11000,8 +11000,9 @@ _fv_argument_is_open :: (fn(aty : &TypeValue, forall_names : &ArrayList(String),
 /// - an argument whose own type is open is judged where its type variables
 ///   have types (a generic body's specialization); an untyped literal at a
 ///   closed type and an `Impl(...)` parameter are
-///   `check_argument_for_parameter`'s, and a function value is judged by its
-///   slot's rule (`function_value_slot_mismatch`).
+///   `check_argument_for_parameter`'s, a function value is judged by its
+///   slot's rule (`function_value_slot_mismatch`), and a future by its output
+///   (`judge_future_argument`).
 ///
 /// It runs for a call with a compile-time result too
 /// (issues/fixed/2026-12-25-a-parameter-built-over-a-type-variable-accepts-an-argument-of-any-type.md).
@@ -11088,6 +11089,7 @@ _fv_check_arguments :: (
       );
       continue;
     });
+    try(judge_future_argument(&pty, &info.ty(), &tok, ctx));
     if(is_type_variable(&pty) || is_type_variable(&aty) || type_contains_some_type_deep(&aty) || is_function_type(&aty), {
       continue;
     });

@@ -33,7 +33,7 @@
 { RefCell } :: import("std/sync/refcell");
 { AnyError } :: import("std/error");
 { GenTypeInfo, gen_type_info, gen_type_info_of, record_gen_type, forget_gen_type } :: import("../shared/gen-types.yo");
-{ Token, TokenKind, TokenData } :: import("../../token.yo");
+{ Token, TokenKind, TokenData, token_after } :: import("../../token.yo");
 {
   AstExpr,
   AstExprNode,
@@ -142,7 +142,7 @@
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { pattern_name_is_constant } :: import("../exprs/pattern-compile.yo");
 { add_comptime_var } :: import("../../env.yo");
-{ call_params, method_call_receiver, LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin, place_require_mut, reject_write_through_rc, result_chain_leaves_into, variable_is_reference_binding } :: import("../utils.yo");
+{ call_params, method_call_receiver, LocalBorrowInfo, local_borrows_live_at, local_borrow_place_of, source_expr_end_byte, source_span_from_anchor, attach_temp_variable_to_expr, is_yield_origin_root, projection_call_mode_of, capture_borrow_origin, place_require_mut, reject_write_through_rc, result_chain_leaves_into, variable_is_reference_binding, _last_token_of } :: import("../utils.yo");
 { throw_if_mut_lend_through_atomic_object, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { register_type_trait, resolve_assoc_type_for_target } :: import("../trait-checking.yo");
 { contract_reject_not_ghost_context, in_clause_scope, signature_part, snapshots_in_clause_scope, contract_assert_call, contract_hoist_old, contract_synth_atom, contract_rename_names_fresh, contract_typed_binding, contract_is_step_clause, step_clause_checked_at_sites, ensures_is_runtime_checkable, resolve_verify_mode, verify_proves_bodies_in } :: import("./contracts.yo");
@@ -324,6 +324,25 @@ reject_await_in_gen_body :: (fn(tok : &Token) -> Result(unit, AnyError))(
       f.suspends => _raise(tok, String.from("`io.await` in a `gen` body: a generator is stepped by `next`, which cannot wait."), Option(String).Some(String.from("await first and walk the result, or implement `Stream` for a sequence that waits")), E_AWAIT_IN_GEN_BODY),
       true => .Ok(())
     ),
+    .None => .Ok(())
+  )
+);
+/// `recur` written in a `gen` or `coro` body (not in a literal nested in
+/// one): the body is a state machine stepped by `next` or `resume`, and no
+/// function that a call could run again.
+reject_recur_in_gen_body :: (fn(tok : &Token) -> Result(unit, AnyError))(
+  match(
+    _innermost(),
+    .Some(f) => if(f.suspends, {
+      head := if(f.is_coro, "coro", "gen");
+      what := _value_word(&f);
+      _raise(
+        tok,
+        `\`recur\` in a \`${head}\` body: the body is the steps of a ${what}, not a function that can be called again.`,
+        Option(String).Some(`call the function that returns this ${what} by its name, and box what the body keeps across a \`yield\``),
+        E_GEN_BODY_FORM
+      )
+    }, .Ok(())),
     .None => .Ok(())
   )
 );
@@ -4861,18 +4880,22 @@ _CORO_RET :: "__yo_cv_ret";
 /// the `return`'s value, as an `ensures`'s do, so they run after its drops of
 /// the body's locals (`emit_drops_before_exit_check` in
 /// src/codegen/exprs/return.yo). `x` stands outside it: it can suspend.
+/// The `return` stands just past `x`, as `try`'s does: a value `x` moves is gone
+/// there and a temporary of `x` is live, so the exit leaves the one alone and
+/// drops the other.
 _completion_stmts :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> ArrayList(AstExpr))({
   stmts := ArrayList(AstExpr).new();
   stmts.push(contract_typed_binding(&String.from(_CORO_RET), ret_ty, x, at));
+  past := token_after(&_last_token_of(x, at), &at.*.*.value.*);
   checked := ArrayList(AstExpr).new();
   (ki : usize) = usize(0);
   while(ki < checks.len(), ki = (ki + usize(1)), {
     checked.push(_fresh_check(&checks(ki)));
   });
-  checked.push(contract_synth_atom(&String.from(_CORO_RET), at));
+  checked.push(contract_synth_atom(&String.from(_CORO_RET), &past));
   r_args := ArrayList(AstExpr).new();
-  r_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), at), Rc.new(checked), false, Rc.clone(at.*))));
-  stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_RETURN), at), Rc.new(r_args), false, Rc.clone(at.*))));
+  r_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &past), Rc.new(checked), false, Rc.clone(past))));
+  stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_RETURN), &past), Rc.new(r_args), false, Rc.clone(past))));
   stmts
 });
 _checked_completion :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> AstExpr)(
@@ -5579,6 +5602,7 @@ export(
   enter_anonymous_body,
   leave_anonymous_body,
   reject_await_in_gen_body,
+  reject_recur_in_gen_body,
   gen_body_item,
   coro_result_type_of,
   all_gen_closure_fids,

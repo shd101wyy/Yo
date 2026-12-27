@@ -143,6 +143,7 @@
   fn_constrained_param_requires_callable,
   fn_argument_not_callable_message,
   function_value_slot_mismatch,
+  future_slot_output_mismatch,
   is_slot_typed_literal,
   raise_function_value_origin_mismatch,
   impl_param_unmet_trait,
@@ -1801,6 +1802,15 @@ _arg_rule_throw_types :: (fn(tok : &Token, msg : &String, a : &TypeValue, b : &T
   try(raise_flow_violation(mark_generic_independent(format_error_message(tok, msg), a, b), ctx));
   .Ok(())
 });
+/// A future at an `Impl(Future(T))` parameter has the output `T`: the callee
+/// reads the value it completes with as a `T`.
+judge_future_argument :: (fn(param_ty : &TypeValue, arg_ty : &TypeValue, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
+  match(
+    future_slot_output_mismatch(param_ty, arg_ty),
+    .Some((want, have)) => _arg_rule_throw_types(tok, `Incompatible types:\n- Expected: Impl(Future(${type_to_string(&want)}))\n- Given   : Impl(Future(${type_to_string(&have)}))`, param_ty, arg_ty, ctx),
+    .None => .Ok(())
+  )
+);
 /// The token a place's source text starts at: its first name, through field
 /// and dereference steps (`p.name`, `r.*`) and element calls (`xs(i)`).
 _place_first_token :: (fn(e : &AstExpr) -> Token)(
@@ -2044,6 +2054,7 @@ check_argument_for_parameter :: (
     .Some(fv_note) => try(_arg_rule_throw_types(arg_tok, `Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(&lowered)}${fv_note}`, resolved_pt, &lowered, ctx)),
     .None => ()
   );
+  try(judge_future_argument(resolved_pt, &lowered, arg_tok, ctx));
   // O7 for the same route (audit A48): the value's result origin within the
   // slot's, its parameters' origins related no more than the slot's. A
   // closure LITERAL adopts the slot's signature, so only a value whose type
@@ -11510,7 +11521,7 @@ export(_try_call_fn_with_args_trapped);
 /// Public name of `_forall_binding_now` for the inline FuncVal arm.
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
-export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
+export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, written_lend_of_place, note_comptime_string_lend, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, judge_future_argument);
 export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
