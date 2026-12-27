@@ -46,6 +46,7 @@
 //!    parameters pass through in order and its head is one codegen emits
 //!    inline. A function with a run-time clause is an ordinary call, since
 //!    the clause is part of its body.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 {
@@ -122,6 +123,7 @@
 { apply_builtin, check_bounds, lower_builtin } :: import("./builtins.yo");
 { place_drop } :: import("./drops.yo");
 { YirKind, yir_kind_of_head } :: import("./kinds.yo");
+{ noted_result } :: import("./results.yo");
 { Lower, Lowered, Reach, Stop, Want, head_of, stored_type, run_time_type, lower_effect, lower_into, lower_operand_before, lower_operands, lower_place, lower_value } :: import("./walk.yo");
 { field_index, static_lend } :: import("./places.yo");
 // ---------------------------------------------------------------------------
@@ -976,8 +978,8 @@ _read_off_instance :: (fn(declared : &TypeValue, callee : &Option(EvalValue), na
   _read_at(declared, &_Sig(ty : Rc.clone(&own), slots : sig_params(&own), result : fn_result_slot(&own)), name)
 });
 /// The id of the function `value`, empty for any other value.
-_func_id_of :: (fn(value : &EvalValue, ensures((id.len() == usize(0)) || is_func_val(value))) -> (id : String))(
-  match(value, Rc(.FuncVal(data, _)) => data.*.*.func_id.clone(), _ => String.new())
+_func_id_of :: (fn(value : &EvalValue, ensures(id.is_empty() || is_func_val(value))) -> (id : FuncId))(
+  match(value, Rc(.FuncVal(data, _)) => data.*.*.func_id.clone(), _ => FuncId.empty())
 );
 /// The name the dump prints for the callee of `node`: a member's label, or
 /// the head.
@@ -1279,7 +1281,7 @@ _trait_signature :: (
     lx : &mut Lower,
     node : &AstExpr,
     value : &EvalValue,
-    def : &String,
+    def : &FuncId,
     sig : &TypeValue,
     label : &String,
     ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))
@@ -1374,7 +1376,8 @@ _trait_signature :: (
 /// definition's signature, what its binders are bound to, its instance.
 /// `declared` is its own type, for a definition that registered none. A
 /// method of a trait is entered with the trait's signature
-/// (`_trait_signature`); `def` stays the impl's.
+/// (`_trait_signature`); `def` stays the impl's. With it goes what its body
+/// gave an opaque result (`noted_result`).
 _enter_function :: (
   fn(
     lx : &mut Lower,
@@ -1391,15 +1394,26 @@ _enter_function :: (
   def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
   match(
     _trait_signature(lx, node, value, &def, sig, &name),
-    .Some(w) => return(.Ok(lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(String).Some(fid)))),
+    .Some(w) => {
+      f := lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(FuncId).Some(fid.clone()));
+      _say_what_it_holds(lx, f, noted_result(&w.sig, &fid, sig, &w.type_args, false));
+      return(.Ok(f));
+    },
     .None => ()
   );
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
   def_flags := _flags_at(&def, &def_ty);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &def_ty, &def_flags, base.is_some()));
-  .Ok(lx.b.add_fn(name, def, &_runtime_sig(&def_ty, &def_flags), sig, &type_args, Option(String).Some(fid)))
+  def_sig := _runtime_sig(&def_ty, &def_flags);
+  f := lx.b.add_fn(name, def, &def_sig, sig, &type_args, Option(FuncId).Some(fid.clone()));
+  _say_what_it_holds(lx, f, noted_result(&def_sig, &fid, sig, &type_args, true));
+  .Ok(f)
 });
+/// Enter what the opaque result of `f` holds, when its body was judged.
+_say_what_it_holds :: (fn(lx : &mut Lower, f : FnRefId, holds : Option(ArrayList(String)), requires(usize(f) < lx.b.body.fns.len()), ensures(lx.b.body.fns.len() == old(lx.b.body.fns.len()))) -> unit)(
+  match(holds, .Some(names) => lx.b.set_fn_result_holds(f, names), .None => ())
+);
 /// The function trait that `slot`, a parameter of a definition, is a function
 /// of: the one that its variable or its `Impl(...)` is bounded by. `.None` for
 /// another slot, and for a trait that spells an origin: that name is the
@@ -1468,7 +1482,7 @@ function_ref :: (
   fn(lx : &mut Lower, node : &AstExpr, value : &EvalValue, ensures(match(&r, .Ok(f) => (usize(f.*) < lx.b.body.fns.len()), .Err(_) => true))) -> (r : Result(FnRefId, Stop))
 )({
   fid := _func_id_of(value);
-  if((fid.len() == usize(0)) || is_closure_fn(&fid), {
+  if(fid.is_empty() || is_closure_fn(&fid), {
     return(.Err(lx.unlowered(node)));
   });
   registered := get_func_type(&fid);
@@ -1492,7 +1506,7 @@ function_row :: (
   fn(lx : &mut Lower, value : &EvalValue, ty : &TypeValue, ensures(match(&r, .Ok(.Some(f)) => (usize(f.*) < lx.b.body.fns.len()), _ => true))) -> (r : Result(Option(FnRefId), Stop))
 )({
   fid := _func_id_of(value);
-  if((fid.len() == usize(0)) || is_closure_fn(&fid), {
+  if(fid.is_empty() || is_closure_fn(&fid), {
     return(.Ok(.None));
   });
   registered := get_func_type(&fid);
@@ -1539,7 +1553,7 @@ _over_unsized_binders :: (fn(value : &EvalValue, sig : &TypeValue, ensures(is_fu
 /// compile-time ones. An instance of a generic function that is called in its
 /// own body is registered with the definition's type until that body is
 /// evaluated, and the flags are the definition's.
-_flags_at :: (fn(fid : &String, declared : &TypeValue, ensures(is_function_type(declared) || (flags.len() == get_func_param_comptime(fid).len()))) -> (flags : ArrayList(bool)))({
+_flags_at :: (fn(fid : &FuncId, declared : &TypeValue, ensures(is_function_type(declared) || (flags.len() == get_func_param_comptime(fid).len()))) -> (flags : ArrayList(bool)))({
   own := get_func_param_comptime(fid);
   if(!own.is_empty(), {
     return(own);
@@ -1610,7 +1624,7 @@ _call_self :: (
   ) -> Result(Lowered, Stop)
 )({
   // A literal's body has no instance of its own: it has the literal's function.
-  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => match(&lx.spec.func_value, .Some(literal) => _func_id_of(literal), .None => String.new()));
+  instance := match(lx.spec.instance_fn.clone(), .Some(id) => id, .None => match(&lx.spec.func_value, .Some(literal) => _func_id_of(literal), .None => FuncId.empty()));
   if(is_closure_fn(&instance), {
     return(_call_own_closure(lx, node, &instance, recorded, args, want));
   });
@@ -1632,7 +1646,7 @@ _call_self :: (
   sig := _at_futures(lx, &at_call, declared_sig, &lowered);
   operands := _futures_moved(lowered, &sig.slots);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &def_ty, &flags, instance != def));
-  f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(String).Some(instance));
+  f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(FuncId).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
 });
@@ -1642,14 +1656,13 @@ _call_self :: (
 /// of an `FnOnce` owns its record and may have moved out of it: such a call
 /// is counted `unlowered: recur of a literal`. So is one in the body of a
 /// future or a generator (`recur of a future or a generator`): it is a plain
-/// call where the body never suspends, and a body that does has no function
-/// to call
-/// (issues/2026-12-25-recur-in-an-async-lambda-that-awaits-passes-check-and-emits-c-that-does-not-compile.md).
+/// call where the body never suspends, and the evaluator refuses it in a body
+/// that does (`reject_recur_of_suspending_body`, `reject_recur_in_gen_body`).
 _call_own_closure :: (
   fn(
     lx : &mut Lower,
     node : &AstExpr,
-    instance : &String,
+    instance : &FuncId,
     recorded : Option(TypeValue),
     args : &ArrayList(AstExpr),
     want : Want,
@@ -1735,13 +1748,23 @@ extern_ref :: (
   if(!_names_extern(lx, node, &declared), {
     return(.None);
   });
-  symbol := match(&declared, Rc(.Func({ meta : m })) => m.*.*.extern_name.clone().unwrap_or(String.new()), _ => return(.None));
+  extern_row(lx, &declared, match(_member_of(node), .Some(member) => .Some(member.label.clone()), .None => .Some(head_of(node))))
+});
+/// The entry of the body's table for the extern function of type `declared`,
+/// which says which one it is: the compile-time value of a C function is no
+/// more than a value of its type. `label` is the name the program gives it,
+/// its symbol when `.None`. `.None` for a type that names no extern, and for a
+/// builtin that codegen spells inline, which has no address.
+extern_row :: (
+  fn(lx : &mut Lower, declared : &TypeValue, label : Option(String), ensures(match(&r, .Some(f) => (usize(f.*) < lx.b.body.fns.len()), .None => true))) -> (r : Option(FnRefId))
+)({
+  symbol := match(declared, Rc(.Func({ meta : m })) => match(&m.*.*.extern_name, .Some(n) => if(m.*.*.is_extern.is_some(), n.clone(), return(.None)), .None => return(.None)), _ => return(.None));
   if(is_builtin_yo_inline_function(&symbol), {
     return(.None);
   });
-  name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
-  f := lx.b.add_fn(name, symbol, &declared, &declared, &ArrayList(TypeArg).new(), Option(String).None);
-  linkage := _linkage_of(lx, &declared);
+  name := match(label, .Some(n) => n, .None => symbol.clone());
+  f := lx.b.add_fn(name, FuncId.new(symbol), declared, declared, &ArrayList(TypeArg).new(), Option(FuncId).None);
+  linkage := _linkage_of(lx, declared);
   lx.b.set_fn_linkage(f, linkage);
   .Some(f)
 });
@@ -1965,7 +1988,7 @@ _call_named :: (
     node : &AstExpr,
     declared : &TypeValue,
     def : String,
-    instance : Option(String),
+    instance : Option(FuncId),
     written : &Option(_Written),
     args : &ArrayList(AstExpr),
     want : Want,
@@ -1993,10 +2016,10 @@ _call_named :: (
   at_call := _at_operands(lx, declared, sig, &operands);
   f := match(
     written,
-    .Some(w) => lx.b.add_fn(_callee_name(node), def, &w.sig, &at_call.ty, &w.type_args, instance),
+    .Some(w) => lx.b.add_fn(_callee_name(node), FuncId.new(def), &w.sig, &at_call.ty, &w.type_args, instance),
     .None => {
       type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), declared, &ArrayList(bool).new(), false));
-      lx.b.add_fn(_callee_name(node), def, declared, &at_call.ty, &type_args, instance)
+      lx.b.add_fn(_callee_name(node), FuncId.new(def), declared, &at_call.ty, &type_args, instance)
     }
   );
   linkage := _linkage_of(lx, declared);
@@ -2518,7 +2541,7 @@ lower_call :: (
         lx.note("call: a method with no resolved function");
         at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => if(member.is_some(), bound_member_sig(&ast_expr_token(&parts(usize(1)))), Option(TypeValue).None), Rc(.Atom(..)) => Option(TypeValue).None);
         by_trait := _hidden_member(lx, &callee, &t, &Option(TypeValue).None, &at_bound);
-        return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &by_trait, &args, want));
+        return(_call_named(lx, node, &t, _callee_name(node), Option(FuncId).None, &by_trait, &args, want));
       },
       .None => ()
     );
@@ -2554,7 +2577,7 @@ lower_call :: (
         sig := try(_sig_at(lx, node, &callee_ty, &args));
         _lower_alias(lx, node, &name, args.len(), &sig.slots, &args, want)
       },
-      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(String).None, &Option(_Written).None, &args, want),
+      _names_extern(lx, &callee, &callee_ty) => _call_named(lx, node, &callee_ty, name, Option(FuncId).None, &Option(_Written).None, &args, want),
       // `f` that holds a C function: what it holds now is called.
       true => _call_indirect(lx, node, &callee, &callee_ty, &args, want)
     ),
@@ -2581,4 +2604,4 @@ lower_call :: (
     }
   )
 });
-export(function_ref, function_row, extern_ref, lower_call);
+export(function_ref, function_row, extern_ref, extern_row, lower_call);

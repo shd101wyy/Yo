@@ -9,7 +9,7 @@ A survey (`YO_YIR=survey`) over the 476 files of `tests/` on 2026-12-27, with th
 | `closure-capture-list` 1415 | `recur` of a future or a generator | none |
 | `closure` 587, `explicit-allocators` 195 and 199, `unsafe-cast-rc-borrow` 17 and 28, `unsized-places` 378 | an expression with no lowering | none |
 | `generic-instantiation-compat` 180, 186, 189 | a variable of an enclosing body | none |
-| `c-function-value` 302 | a constant record that holds a C function | `issues/2026-12-27-yir-refuses-a-constant-record-that-holds-a-c-function.md` |
+| `c-function-value` 302 | a constant record that holds a C function | `issues/fixed/2026-12-27-yir-refuses-a-constant-record-that-holds-a-c-function.md` |
 | `spec/refine-types` 52, 133, 152 | nothing binds a type argument computed at compile time | `issues/2026-12-27-yir-refuses-a-call-whose-result-type-is-computed-from-a-compile-time-value.md` |
 
 The numbers are the lines of the bodies.

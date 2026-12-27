@@ -1,0 +1,20 @@
+// expect: E0912
+{ String } :: import("std/string");
+// The future holds the lent local, through a second helper.
+_work :: (fn(text : &String, io : Io) -> Impl(Future(usize)))(
+  io.async({ text }(e : Io) => text.len())
+);
+_again :: (fn(other : &String, text : &String, io : Io) -> Impl(Future(usize)))({
+  _n := other.len();
+  _work(text, io)
+});
+_outer :: (fn(held : &String, io : Io) -> Impl(Future(usize)))({
+  local := String.from("twelve");
+  _again(held, &local, io)
+});
+main :: (fn(io : Io) -> unit)({
+  s := String.from("a");
+  got := io.await(_outer(&s, io));
+  _ := got;
+});
+export(main);

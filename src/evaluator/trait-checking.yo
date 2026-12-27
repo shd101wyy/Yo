@@ -82,6 +82,8 @@
   fn_trait_call_func_type,
   type_identity_slot,
   type_identity_slot_holds,
+  resolution_chain_end,
+  type_contains_some_type_deep
 } :: import("../types/utils.yo");
 { type_to_string, type_key_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, TypeHead, declaring_module, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn, force_pending_impls_of_trait, negative_impl_pending_of } :: import("./context.yo");
@@ -2996,7 +2998,7 @@ is_coroutine_trait :: (fn(trait_type : &TypeValue) -> bool)({
       get_variables_from_env(&pe, &String.from("Coroutine")).last().cloned(),
       .Some(v) => {
         bound := v.*.value().get(usize(0));
-        match(&bound, .Some(Rc(.FuncVal(fvd, _))) => (fvd.*.*.func_id == ctor), _ => false)
+        match(&bound, .Some(Rc(.FuncVal(fvd, _))) => (fvd.*.*.func_id.text().* == ctor), _ => false)
       },
       .None => false
     ),
@@ -3464,6 +3466,24 @@ function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, g
   });
   Option(String).None
 });
+/// When a future of type `given` cannot stand in a slot of type `expected`
+/// (`Impl(Future(T))`) because its output is another type: the two outputs, as
+/// `(expected, given)`. A side with an open type variable is judged where the
+/// variable has a type.
+future_slot_output_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) -> Option(Tuple(TypeValue, TypeValue)))(
+  match(
+    _future_output_of(expected),
+    .Some(want) => match(
+      _future_output_of(given),
+      .Some(have) => if(type_contains_some_type_deep(&want) || type_contains_some_type_deep(&have) || are_types_compatible(&have, &want), .None, .Some((want, have))),
+      .None => .None
+    ),
+    .None => .None
+  )
+);
+_future_output_of :: (fn(ty : &TypeValue) -> Option(TypeValue))(
+  match(extract_future_trait_from_type(ty), .Some(Rc(.FutureTraitT({ output : o }))) => Option(TypeValue).Some(resolution_chain_end(&o)), _ => Option(TypeValue).None)
+);
 /// Is `e` a function or closure literal (`x => …`, `x -> …`), whose parameters
 /// take their types from the slot it is written in?
 is_slot_typed_literal :: (fn(e : &AstExpr, ensures(!r || !ast_expr_is_atom(e))) -> (r : bool))(
@@ -4294,7 +4314,7 @@ export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target, bound_item_origin_violation);
 export(extract_fn_trait_from_type);
-export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
+export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, future_slot_output_mismatch, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
 export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);

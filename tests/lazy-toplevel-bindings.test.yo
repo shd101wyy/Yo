@@ -361,3 +361,19 @@ test("body of the wrong type is rejected", {
     wrong_body()
   });
 });
+// ---------- an impl above the impl of its supertrait, or above a derive ----------
+// (issues/fixed/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md)
+_Sup :: trait(sup_tag : (fn(self : &Self) -> i32));
+_Sub :: trait(where(Self <: _Sup));
+_CopySub :: trait(where(Self <: Copy));
+_Above :: struct(x : i32);
+impl(_Above, _Sub());
+impl(_Above, _Sup(sup_tag : (fn(self : &Self) -> i32)(self.x)));
+impl(_Above, _CopySub());
+derive(_Above, Clone, Copy);
+test("an impl above the impl or derive that its trait requires", {
+  p := _Above(x : i32(3));
+  q := p;
+  assert(p.sup_tag() == i32(3), "the supertrait's member");
+  assert(q.x == i32(3), "a Copy of it");
+});

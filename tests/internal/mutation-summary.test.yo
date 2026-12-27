@@ -13,6 +13,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
+{ FuncId } :: import("../../src/func-id.yo");
 { Token, TokenKind, TokenData } :: import("../../src/token.yo");
 { AstExpr, AstExprNode } :: import("../../src/expr.yo");
 { expr_info_table_new } :: import("../../src/expr-info.yo");
@@ -42,7 +43,7 @@ _register :: (fn(fid : &(str, static), label0 : &(str, static), label1 : &(str, 
   mut(tys) := ArrayList(TypeValue).new();
   tys.push(t_i32());
   tys.push(t_i32());
-  register_func_type(String.from(fid), t_func_simple(labels, tys, t_unit()));
+  register_func_type(FuncId.new(String.from(fid)), t_func_simple(labels, tys, t_unit()));
 });
 /// `<name>` with node id `id`.
 _atom :: (fn(name : &(str, static), id : usize) -> AstExpr)(Rc.new(AstExprNode.Atom(id, _tok(name))));
@@ -77,18 +78,18 @@ _share_body :: (fn(read : &(str, static), tail_type : &(str, static), id : usize
 test("a body that shares its first parameter's cell mutates nothing, even with no ExprInfo for it", {
   _register("fn_yo_id_test_msp_share_first", "self", "other");
   body := _share_body("self", "Self", usize(900001));
-  mask := function_param_mutation_mask(&String.from("fn_yo_id_test_msp_share_first"), &body, &expr_info_table_new());
+  mask := function_param_mutation_mask(&FuncId.new(String.from("fn_yo_id_test_msp_share_first")), &body, &expr_info_table_new());
   assert(param_mutation_mask_is_empty(&mask), "a new handle to `self`'s cell writes nothing through any parameter");
 });
 test("the shape is exact: a handle to another parameter's cell keeps the conservative answer", {
   _register("fn_yo_id_test_msp_share_second", "self", "other");
   body := _share_body("other", "Self", usize(900101));
-  mask := function_param_mutation_mask(&String.from("fn_yo_id_test_msp_share_second"), &body, &expr_info_table_new());
+  mask := function_param_mutation_mask(&FuncId.new(String.from("fn_yo_id_test_msp_share_second")), &body, &expr_info_table_new());
   assert(!param_mutation_mask_is_empty(&mask), "an unevaluated body that does not read the first parameter's cell stays `all`");
 });
 test("the shape is exact: a body whose tail is not `Self.from_raw` keeps the conservative answer", {
   _register("fn_yo_id_test_msp_other_tail", "self", "other");
   body := _share_body("self", "Other", usize(900201));
-  mask := function_param_mutation_mask(&String.from("fn_yo_id_test_msp_other_tail"), &body, &expr_info_table_new());
+  mask := function_param_mutation_mask(&FuncId.new(String.from("fn_yo_id_test_msp_other_tail")), &body, &expr_info_table_new());
   assert(!param_mutation_mask_is_empty(&mask), "another type's `from_raw(cell)` is not the handle's own");
 });

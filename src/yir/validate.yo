@@ -18,6 +18,7 @@
 //! this file's: a place's type against the node's `ExprInfo.ty` (it calls
 //! `place_type`), and each `move` or `copy` against the evaluator's decision
 //! (it reads `stmt_accesses`).
+{ FuncId } :: import("../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
@@ -739,7 +740,7 @@ _v1 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
   if(body.provenance.len() != n, {
     _report(out, Rule.V1, .None, .None, `the body has ${n} statement(s) and ${body.provenance.len()} provenance row(s)`);
   });
-  if(match(&body.key.function, .Some(id) => (id.len() == usize(0)), .None => false), {
+  if(match(&body.key.function, .Some(id) => id.is_empty(), .None => false), {
     _report(out, Rule.V1, .None, .None, String.from("the key names the body's function by an empty id"));
   });
   // The regions.
@@ -3590,7 +3591,7 @@ report_v8 :: (fn(body : &Body, ensures((body.regions.len() > usize(0)) || (findi
 /// that has that table runs (the builder from L3 on). A body that breaks
 /// rule V1 gets that rule's violations alone.
 validate_resolved :: (
-  fn(body : &Body, phase : Phase, instances : &HashSet(String), ensures((body.regions.len() > usize(0)) || (violations.len() > usize(0)))) -> (violations : ArrayList(Violation))
+  fn(body : &Body, phase : Phase, instances : &HashSet(FuncId), ensures((body.regions.len() > usize(0)) || (violations.len() > usize(0)))) -> (violations : ArrayList(Violation))
 )({
   mut(out) := validate(body, phase);
   (mut(indexed) : bool) = true;
@@ -3614,7 +3615,7 @@ validate_resolved :: (
 /// `instances`) or an `extern`, and every indirect call's target has a
 /// function type. An incomplete body has no finding: its callees are not
 /// all resolved yet.
-report_v12 :: (fn(body : &Body, instances : &HashSet(String), ensures(body.complete || (findings.len() == usize(0)))) -> (findings : ArrayList(Violation)))({
+report_v12 :: (fn(body : &Body, instances : &HashSet(FuncId), ensures(body.complete || (findings.len() == usize(0)))) -> (findings : ArrayList(Violation)))({
   mut(out) := ArrayList(Violation).new();
   if(!body.complete, {
     return(out);

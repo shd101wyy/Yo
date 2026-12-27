@@ -30,3 +30,36 @@ From the code, not probed: a result `-> Array(&(T, p), 1)` then counts as a resu
 ## Fix direction
 
 An arm for `Array` and for the slice type in each of these walks. Every check that names an array holder's origins then starts to work, so the corpora, `src` and `std` have to be swept for new rejections. The parked branch refuses every store of such an element instead, the right one over `p` included.
+
+## More shapes (2026-12-27)
+
+Each is accepted by the tree of the v0.2.95 cut and by v0.2.94, and each is a stack-use-after-scope under ASan.
+
+The element needs no reference to the array: with `xs : Array(&(T, q), usize(1))` by value, `a.* = xs(usize(0))`,
+`v := xs(usize(0)); a.* = v;` and the same `v` captured by an `io.async` body are all accepted.
+
+The wrong program needs no second origin. This signature is right, and it is the caller that is accepted: nothing
+relates the argument's elements to `p`.
+
+```yo
+{ println } :: import("std/fmt");
+_mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+_put :: (fn(generic(p : Origin), a : &mut&(i32, p), xs : &[&(i32, p)]) -> unit)({
+  a.* = xs(usize(0));
+});
+main :: (fn() -> unit)({
+  x := i32(1);
+  mut(o) := &x;
+  {
+    y := i32(2);
+    arr := _mk(&y);
+    _put(&mut o, &arr(usize(0) .. usize(1)));
+  };
+  println(o);
+});
+export(main);
+```
+
+The same with `xs : &Array(&(i32, p), usize(1))` and `&arr` as the argument. The `ArrayList` form of this caller is
+E0911.
+

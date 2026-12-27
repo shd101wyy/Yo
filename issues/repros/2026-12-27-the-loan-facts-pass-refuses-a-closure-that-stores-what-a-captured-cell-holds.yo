@@ -1,0 +1,21 @@
+// expect: accept
+// `y` outlives `slot`, and the closure is not used after the block.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+L :: (fn() -> String)(String.from("a text that is long enough for the heap"));
+{ Cell } :: import("std/sync/cell");
+main :: (fn() -> unit)({
+  y := L();
+  mut(slot) := Option(&str).None;
+  cell := Cell(Option(&str)).new(.None);
+  (mut(c) : Impl(FnMut() -> unit)) = ({ s : &mut slot, k : &cell }() => {
+    s.* = k.get();
+  });
+  {
+    cell.set(.Some(y.as_str()));
+    c();
+    cell.set(.None);
+  };
+  match(slot, .Some(r) => println(`OUT: ${r}`), .None => ());
+});
+export(main);

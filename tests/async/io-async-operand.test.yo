@@ -93,3 +93,16 @@ test("a future that is never awaited", {
   (g : Impl(Fn(e : Io) -> usize)) = ({ s }(_e : Io) => s.len());
   _f := io.async(g);
 });
+
+/// A parameter typed by a bounded type variable, returned and awaited here.
+/// issues/fixed/2026-12-27-io-async-of-a-parameter-of-a-bounded-type-variable-is-an-internal-compiler-error.md
+_run_bounded :: (fn(generic(F : Type), f : F, io : Io, where(F <: (Fn(e : Io) -> usize))) -> Impl(Future(usize)))(io.async(f));
+_await_bounded :: (fn(generic(F : Type), f : F, io : Io, where(F <: (Fn(e : Io) -> usize))) -> usize)(io.await(io.async(f)));
+_any_bounded :: (fn(generic(R : Type, F : Type), f : F, io : Io, where(F <: (Fn(e : Io) -> R))) -> Impl(Future(R)))(io.async(f));
+test("a parameter of a bounded type variable", {
+  s := String.from("abcde");
+  assert(io.await(_run_bounded((_e : Io) => usize(4), io)) == usize(4), "returned");
+  assert(io.await(_run_bounded({ s : s.clone() }(_e : Io) => s.len(), io)) == usize(5), "with a capture");
+  assert(_await_bounded({ s }(_e : Io) => s.len(), io) == usize(5), "awaited in the function");
+  assert(io.await(_any_bounded((_e : Io) => String.from("own"), io)) == String.from("own"), "any result");
+});

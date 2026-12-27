@@ -37,6 +37,7 @@
 //!
 //! A family that is not written yet answers `Stop.Unlowered`: the body is
 //! skipped and counted "unlowered: <head>".
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
@@ -82,6 +83,7 @@
 { fill_constants, fill_statics } :: import("./static-data.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
 { lower_suspend } :: import("./suspend.yo");
+{ has_opaque_result, note_result } :: import("./results.yo");
 // ---------------------------------------------------------------------------
 // The knob and the counts
 // ---------------------------------------------------------------------------
@@ -1016,7 +1018,9 @@ _register :: (fn(ensures(g_registered)) -> unit)({
 });
 /// Whether a body holds what the loans pass reads: a `ref` statement, or a
 /// local whose type has an origin position. Under `YO_YIR=loans` a body
-/// with neither is counted "skipped: no loan".
+/// with neither is counted "skipped: no loan", unless it returns an
+/// `Impl(...)`: its callers read what that holds from the body
+/// (`note_result`).
 _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(0)))) -> (holds : bool))({
   (mut(i) : usize) = usize(0);
   while(i < body.locals.len(), i = (i + usize(1)), {
@@ -1315,7 +1319,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None);
           });
         },
-        ((g_level == u8(1)) && !_holds_a_loan(&built.body)) => _count(String.from("skipped: no loan")),
+        ((g_level == u8(1)) && !_holds_a_loan(&built.body) && !has_opaque_result(&built.body)) => _count(String.from("skipped: no loan")),
         true => {
           leaks := match(
             _validated(&built.body, &spec.root),
@@ -1330,7 +1334,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
           );
           _count(String.from("lowered"));
           if(borrow_facts_on(), {
-            half := report_body(&built.body, &Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone()));
+            given := Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone());
+            note_result(&built.body, &given);
+            half := report_body(&built.body, &given);
             asks = half.stores.clone();
             _give_half(&spec.root, loans, half.text.clone(), half.rejects, &half.detail);
           });
@@ -1534,7 +1540,8 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 ///   whose hidden type is not known yet: `_open_reason`);
 /// - "skipped: abstract trial" (a definition-time trial of a generic body:
 ///   a local's type names an open type variable);
-/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false).
+/// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false and the
+///   result is no `Impl(...)`).
 ///
 /// A body with a head no family lowers yet is counted
 /// "unlowered: <head>". A built body is validated (`_validated`). A fault
@@ -1561,7 +1568,7 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   captures_something := match(&ctx.captured_variables, .Some(captured) => (captured.len() > usize(0)), .None => false);
   // A `=>` literal's function has a `closure_` id (`stable_func_id` in
   // values/anonymous-function.yo), whether or not it captures anything.
-  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.starts_with("closure_"), _ => false);
+  is_closure := match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => data.*.func_id.text().starts_with("closure_"), _ => false);
   if((kind == BodyKind.Async) || is_closure || captures_something, {
     _count(String.from("skipped: literal"));
     return(());
@@ -1580,18 +1587,18 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   // context's value is a stand-in (a function written with its type first).
   own_id := match(
     fb.published_fn_id.clone(),
-    .Some(published) => Option(String).Some(published),
-    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(String).Some(data.*.func_id.clone()), _ => Option(String).None)
+    .Some(published) => Option(FuncId).Some(published),
+    .None => match(fb.func_value.clone(), .Some(Rc(.FuncVal(data, _))) => Option(FuncId).Some(data.*.func_id.clone()), _ => Option(FuncId).None)
   );
   specialized := match(
     &ctx.currently_specializing_function,
-    .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(String).Some(sf.specialized_func_id.clone()), Option(String).None), .None => Option(String).None),
-    .None => Option(String).None
+    .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(FuncId).Some(sf.specialized_func_id.clone()), Option(FuncId).None), .None => Option(FuncId).None),
+    .None => Option(FuncId).None
   );
   // An instance is keyed as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
   instance := match(&specialized, .Some(id) => `${id} ${type_to_string(&fn_ty)}`, .None => String.new());
-  instance_fn := match(&specialized, .Some(id) => Option(String).Some(id.clone()), .None => own_id.clone());
+  instance_fn := match(&specialized, .Some(id) => Option(FuncId).Some(id.clone()), .None => own_id.clone());
   // An instance reads its signature's origin rows from the definition's
   // function type (`Lower.definition_slot`).
   definition := match(&specialized, .Some(_) => match(&ctx.currently_specializing_function, .Some(sf) => Option(TypeValue).Some(get_func_type(&sf.original_func_id)), .None => Option(TypeValue).None), .None => Option(TypeValue).None);

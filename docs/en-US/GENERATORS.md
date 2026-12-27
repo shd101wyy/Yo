@@ -550,7 +550,7 @@ a body is a `gen`.
 | --- | --- |
 | E0941 | `yield` outside a `gen` or `coro` body, or inside a closure or `fn` literal nested in one |
 | E0942 | a value is live across a `yield` that cannot be: a borrow of the body's own local or a by-value capture, a method receiver borrowed before a `yield` in its arguments, or a value that carries the resume argument's lend |
-| E0943 | the body's form: not a closure literal, a `gen` with a parameter or a `return(v)`, a `coro` with two or more parameters, a resume type that is not known or spells an origin |
+| E0943 | the body's form: not a closure literal, a `gen` with a parameter or a `return(v)`, a `coro` with two or more parameters, a resume type that is not known or spells an origin, or a `recur` in the body, which is no function (call the outer function by name) |
 | E0944 | the frame contains itself; box the recursive use (`yo fix` writes the box) |
 | E0945 | `io.await` in the body |
 | E0946 | `try` in a `gen` body whose item is not a `Result` |

@@ -4,6 +4,7 @@
 //!   - Simple atom LHS:           x = rhs
 //!   - Typed binding LHS:         (x : T) = rhs
 //!   - Property / index LHS:      x.a = rhs, arr(0) = rhs
+{ FuncId } :: import("../../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -1440,7 +1441,7 @@ _mask_by_declared :: (fn(by_slot : ParamMutationMask, params : &CallParams, ensu
 /// std's own internal writes are written inside `unsafe(...)` like any other.
 /// The summary target is the specialization when one exists.
 d3_check_pending :: (
-  fn(pending : &ArrayList(D3PendingInout), callee_fid : &String, callee_body : &AstExpr, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
+  fn(pending : &ArrayList(D3PendingInout), callee_fid : &FuncId, callee_body : &AstExpr, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if((pending.len() == usize(0)) || ctx.is_in_function_call_checking_phase, {
     return(.Ok(()));
@@ -1468,7 +1469,7 @@ d3_check_pending :: (
   // unsafe functions and are exactly the writes this rejects. A mask the analysis cannot
   // resolve (`all`) counts as a write, as it does for D3: `push_str` writes
   // through `ArrayList`'s raw pointers, which the analysis does not follow.
-  try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid, ctx));
+  try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid.text(), ctx));
   try(_d3_judge_local_borrows(pending, &borrow_mask, call, ctx));
   // An `atomic_hop` entry is a candidate only: it counts when its evaluated
   // place passes through an atomic object. Resolve those first, so a call

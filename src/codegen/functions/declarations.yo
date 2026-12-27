@@ -1,6 +1,7 @@
 //! Function declaration emission.
 //!
 //! The function-prototype/declaration emitters.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, no_types, no_labels, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_pointee } :: import("../../types/definitions.yo");
@@ -14,6 +15,7 @@
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, is_function_value_with_only_builtin_yo_inline_function_call, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
 { opaque_result_of } :: import("../../lowering-records.yo");
+{ note_prototype } :: import("./abi-check.yo");
 { check_opaque_result_record } :: import("../utils/record-check.yo");
 { replace } :: import("std/mem");
 /// Generate a C function prototype string `<ret> <cName>(<params>)`.
@@ -366,7 +368,7 @@ _func_value_body :: (fn(value : &EvalValue) -> Option(AstExpr))(
 ///   - skip_unemittable: hard-generic (generic / SomeT param)
 ///   - skip1: hard-generic, comptime-only result or builtin-inline-only body
 ///   - skip2: generic params, or generic return that is not a plain `Impl(...)`
-should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value : &EvalValue) -> bool)({
+should_skip_function_codegen :: (fn(func_id : &FuncId, c_name : &String, value : &EvalValue) -> bool)({
   function_type := get_func_type(func_id.clone());
   is_user_main := (c_name.* == "__yo_user_main");
   // Io async state-machine closures are generated via the deferred async
@@ -633,7 +635,7 @@ _return_type_override :: (
 ///
 /// `.None` for a func_id with no registered entry or no Func type.
 emitted_return_type_string :: (
-  fn(func_id : &String, context : &mut CodeGenContext) -> Option(String)
+  fn(func_id : &FuncId, context : &mut CodeGenContext) -> Option(String)
 )(
   match(
     context.get_function_entry(func_id.clone()),
@@ -678,7 +680,7 @@ emitted_return_type_string :: (
 /// `dispose_fn_thunk`
 /// (issues/fixed/2026-10-24-two-async-functions-through-one-function-typed-parameter-are-called-through-an-incompatible-pointer-type.md).
 /// `.None` when `func_id` has no registered entry.
-fn_value_c_name :: (fn(func_id : &String, context : &mut CodeGenContext) -> Option(String))(
+fn_value_c_name :: (fn(func_id : &FuncId, context : &mut CodeGenContext) -> Option(String))(
   match(
     context.get_function_entry(func_id.clone()),
     .None => Option(String).None,
@@ -769,6 +771,7 @@ static_dispatch_callee_return_type :: (
 generate_function_declaration :: (fn(function_type : &TypeValue, c_function_name : &String, is_extern : bool, is_exported : bool, body : &Option(AstExpr), is_closure : bool, context : &mut CodeGenContext) -> unit)({
   override := _return_type_override(function_type, body, context);
   prototype := generate_function_prototype(function_type, c_function_name.clone(), context, &override, is_closure);
+  note_prototype(c_function_name, function_type, &override, is_closure);
   // Three arms, matching generate_function's linkage EXACTLY (see the comment
   // there): extern, exported (no prefix), otherwise `static inline`. The dead
   // `always_inline` RC arm was removed from both sides together — it keyed on a

@@ -11,6 +11,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
+{ FuncId } :: import("../../src/func-id.yo");
 { Token, TokenKind, TokenData } :: import("../../src/token.yo");
 { AstExpr, AstExprNode } :: import("../../src/expr.yo");
 { EvalValue, EvalValueNode, FuncValData, no_values } :: import("../../src/value.yo");
@@ -26,7 +27,7 @@ _mk_func_val :: (fn(fid : &(str, static), label : &(str, static), param : TypeVa
   labels.push(String.from(label));
   mut(tys) := ArrayList(TypeValue).new();
   tys.push(param);
-  register_func_type(String.from(fid), t_func_simple(labels, tys, t_unit()));
+  register_func_type(FuncId.new(String.from(fid)), t_func_simple(labels, tys, t_unit()));
   tok := Rc.new(
     TokenData(
       kind : TokenKind.Identifier,
@@ -46,7 +47,7 @@ _mk_func_val :: (fn(fid : &(str, static), label : &(str, static), param : TypeVa
     body : Rc.new(AstExprNode.Atom(usize(1), tok)),
     cap_names : ArrayList(String).new(),
     cap_tys : ArrayList(TypeValue).new(),
-    func_id : String.from(fid)
+    func_id : FuncId.new(String.from(fid))
   );
   Rc.new(EvalValueNode.FuncVal(Rc.new(data), no_values()))
 });
@@ -56,12 +57,12 @@ test("a `K : &Type` parameter slot makes the original unemittable", {
 });
 test("a `&T` slot over an unresolved SomeT counts as a generic parameter", {
   _fv := _mk_func_val("fn_yo_id_test_slot_some_param", "x", t_some_t(String.from("T"), usize(0)));
-  assert(_func_has_some_param(String.from("fn_yo_id_test_slot_some_param")), "SomeT behind a `&` slot");
+  assert(_func_has_some_param(FuncId.new(String.from("fn_yo_id_test_slot_some_param"))), "SomeT behind a `&` slot");
 });
 test("a concrete `&i32` slot is emittable", {
   fv := _mk_func_val("fn_yo_id_test_slot_concrete_param", "x", Rc.new(TypeValueNode.Int(u8(32), true)));
   assert(!_is_generic_unspecialized_func(&fv), "a concrete parameter is emittable");
-  assert(!_func_has_some_param(String.from("fn_yo_id_test_slot_concrete_param")), "no SomeT");
+  assert(!_func_has_some_param(FuncId.new(String.from("fn_yo_id_test_slot_concrete_param"))), "no SomeT");
 });
 _record_of :: (fn(id : &(str, static), name : &(str, static), first : TypeValue) -> TypeValue)({
   mut(labels) := ArrayList(String).new();

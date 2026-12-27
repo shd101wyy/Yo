@@ -208,7 +208,10 @@ order, by one `match` over the type constructors with no `_` arm: a reference ha
 pointee's; a struct, enum, tuple, array, `Box`, cell and container have their arguments' and fields' (corrected
 2026-12-24: a struct's or an enum's are its arguments', then one for each thing it holds and names nowhere, an
 elided `&` of a field or what a closure in a field holds, since O2 gives each its own origin; a field's
-positions *are* some of these, so the type of a place is read with `part`, which says which); a type
+positions *are* some of these, so the type of a place is read with `part`, which says which. An elided `&` whose type
+is an argument's too is the field's own when the constructor marked every origin of that argument, since a mark is
+then in each field that names the parameter; without the marks it stays the argument's; `_mark_told`, added
+2026-12-27); a type
 variable and `Self` have the positions of what they are bound to, and in a signature they are opaque (one set of
 positions for all occurrences of the variable); a literal's capture record has its captures' positions; a value
 seen through an opaque type (`Impl(...)`, `Dyn(...)`, a `Future`, a generator's type) has one position, "what it
@@ -444,9 +447,22 @@ once, by `relate`. There is no table of "what a payload holds".
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
   instantiated result type to the destination's, all at the `call` step. A callee's body is never consulted
-  (O3: "a `&mut` argument is an exclusive access whatever the callee does with it").
+  (O3: "a `&mut` argument is an exclusive access whatever the callee does with it"), but for the row after next.
 - An opaque result (`Impl(...)`, a future, a generator) of a function with reference parameters holds every one of
   them (G7, Q4): its one position takes a flow from each.
+- **An opaque result of a function the call names holds what the function's body gave it** (the exception to both
+  rows above, ruled 2026-12-25; every `Impl(...)`: a future, a closure, a generator). `result_origins`
+  (`loans/result.yo`) follows the callee's own facts back from the one position of `_0`, every flow taken to hold
+  everywhere, to the origins of its signature. The hook notes the answer for each body that returns an `Impl(...)`,
+  whether or not the body holds a loan, and a call that names the function enters it in the body's table beside the
+  callee's signature (`FnRef.result_holds`, `yir-build/results.yo`): origin parameters by name, any other origin by
+  the parameters that hold it, nothing for a result that borrows nothing. A body
+  judged with a `static` origin answers only for a call that has `static` there too, since its note does not name it. `derive` reads that field alone, never the
+  callee. The callee is judged before its caller is lowered, because the caller needs the type the result hides. The
+  first row stands where there is no body to read: a function value, a trait's member through a bound, a cycle, a
+  callee the pass has no verdict on (a `Dyn`'s method and a function pointer cannot return an `Impl(...)`, E0632).
+  The tree checker has the same rule for futures and closures and not for generators, so there the pass accepts
+  more. Rows: `result-holds-*` in `tests/origins/facts/review/`.
 
 ## 5. The solver
 

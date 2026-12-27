@@ -12,6 +12,7 @@
 //!     side-table (Gap 2).
 //!   * `getDeferredDropTargetVariable` — needs the `ExprInfoTable` to resolve
 //!     the target atom's binding env.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { env : cgu_env } :: import("std/env");
 // YO_DEBUG_MG=1 prints every module-global name resolution (name, token
@@ -91,7 +92,7 @@ mark_uses_tls :: (fn() -> unit)({
   g_uses_tls = true;
 });
 get_uses_tls :: (fn() -> bool)(g_uses_tls);
-{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
+{ ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   AstExpr,
   ast_expr_is_address_of_call,
@@ -176,7 +177,7 @@ ImplClosureCallInfo :: struct(
   consumed_captures : Option(ArrayList(String)),
   /// The closure impl fn's func_id (for get_func_type → its runtime param types,
   /// e.g. the spawn-wrapper's closure-arg zero-inits).
-  closure_fid : String
+  closure_fid : FuncId
 );
 impl(
   ImplClosureCallInfo,
@@ -334,7 +335,7 @@ CodeGenContext :: struct(
   /// which is unstable across compiler stages when the function set changes
   /// — breaking the stage2≡stage3 fixpoint. See
   /// issues/fixed/yo-self-emission-order-nondeterminism.md.
-  function_order : ArrayList(String),
+  function_order : ArrayList(FuncId),
   /// Extern functions (keyed by TypeId string).
   extern_functions : HashMap(String, CodegenExternFnEntry),
   /// The `c_include` declarations the program uses, in the order the
@@ -454,7 +455,7 @@ CodeGenContext :: struct(
   current_module_path : Option(String),
   /// Exported label names → func_id, for stable non-mangled C names in
   /// library/executable mode.
-  exported_function_labels : HashMap(String, String),
+  exported_function_labels : HashMap(FuncId, String),
   /// Type-tag dispose dispatch: dispose-function C name → its unique type id
   /// (1-based). The constructor stamps `header.type_id = id`; the dispose
   /// dispatch switch (deferred) reads the same map.
@@ -579,7 +580,7 @@ impl(
       types : HashMap(String, CodegenTypeEntry).new(),
       functions : HashMap(String, CodegenFunctionEntry).new(),
       registered_c_names : HashSet(String).new(),
-      function_order : ArrayList(String).new(),
+      function_order : ArrayList(FuncId).new(),
       extern_functions : HashMap(String, CodegenExternFnEntry).new(),
       ffi_checks : ArrayList(FfiCheck).new(),
       ffi_check_keys : HashSet(String).new(),
@@ -610,7 +611,7 @@ impl(
       dyn_impls : HashMap(String, DynImplEntry).new(),
       dyn_upcasts : HashMap(String, ArrayList(TypeValue)).new(),
       current_module_path : Option(String).None,
-      exported_function_labels : HashMap(String, String).new(),
+      exported_function_labels : HashMap(FuncId, String).new(),
       dispose_type_ids : HashMap(String, usize).new(),
       next_dispose_type_id : usize(1),
       sm_pool_ids : HashMap(String, usize).new(),
@@ -777,16 +778,16 @@ impl(
   /// C names are content-derived (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §5),
   /// so a sanitization collision between two DIFFERENT functions is possible —
   /// disambiguate with an `_x<k>` suffix rather than emit two definitions of one symbol.
-  register_function : (fn(self : &mut Self, func_id : &String, value : &EvalValue, c_name : &String) -> unit)({
+  register_function : (fn(self : &mut Self, func_id : &FuncId, value : &EvalValue, c_name : &String) -> unit)({
     // Record first-registration order (insertion order) so codegen emits
     // functions deterministically instead of in HashMap bucket order.
     // Re-registration keeps the original position.
-    if(!self.functions.contains_key(func_id.clone()), {
+    if(!self.functions.contains_key(func_id.text()), {
       self.function_order.push(func_id.clone());
     });
     (mut(final_name) : String) = c_name.clone();
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(existing) => {
         // Same func_id re-registered: keep the FIRST name it was given (the
         // plain-label path re-registers exports; renaming here would strand
@@ -809,15 +810,15 @@ impl(
       Rc(.FuncVal(fvd, _)) => ast_expr_token(&fvd.*.*.body).*.module_path.*.clone(),
       _ => String.new()
     );
-    self.functions.insert(func_id.clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
+    self.functions.insert(func_id.text().clone(), CodegenFunctionEntry(value : Rc.clone(value.*), c_name : final_name, def_module : def_mod));
     ()
   }),
   /// True if a function with this func_id is already registered.
-  has_function : (fn(self : &Self, func_id : &String) -> bool)(
-    self.functions.contains_key(func_id)
+  has_function : (fn(self : &Self, func_id : &FuncId) -> bool)(
+    self.functions.contains_key(func_id.text())
   ),
   /// Look up a registered function entry by func_id.
-  get_function_entry : (fn(self : &Self, func_id : &String) -> Option(CodegenFunctionEntry))(
+  get_function_entry : (fn(self : &Self, func_id : &FuncId) -> Option(CodegenFunctionEntry))(
     // Return an entry whose c_name is a CLONE, never the registry's own
     // String — Yo String is reference-semantics, so handing out the
     // stored buffer lets any consumer that builds on it (e.g. the index-call
@@ -827,7 +828,7 @@ impl(
     // def named `fn_x(&(*frame_ptr)->variables, j)`). Same hardening as
     // get_type_c_name above (the enum sibling-cname pollution).
     match(
-      self.functions.get(func_id).cloned(),
+      self.functions.get(func_id.text()).cloned(),
       .Some(fe) => Option(CodegenFunctionEntry).Some(CodegenFunctionEntry(value : Rc.clone(fe.value), c_name : fe.c_name.clone(), def_module : fe.def_module.clone())),
       .None => Option(CodegenFunctionEntry).None
     )
@@ -843,7 +844,7 @@ impl(
     false
   }),
   /// Record an exported function's label → func_id mapping (stable C name).
-  set_exported_function_label : (fn(self : &mut Self, func_id : &String, label : &String) -> unit)({
+  set_exported_function_label : (fn(self : &mut Self, func_id : &FuncId, label : &String) -> unit)({
     self.exported_function_labels.insert(func_id.clone(), label.clone());
     ()
   }),
@@ -1005,12 +1006,35 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 /// within the function's C scope. NOT for file-scope names (two functions
 /// mint colliding `<prefix>0`); those derive from their own identity.
 (g_fresh_local_counts : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number the names of this emission give to each expression, by its id.
+(g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
+/// What the C calls each number a counter gave to a minted name in this
+/// emission, by the name up to the end of the number.
+(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
 /// ref_spill_counter_reset for the reasoning).
 fresh_local_counts_reset :: (fn() -> unit)({
   g_fresh_local_counts.with_mut(m => m.clear());
+  g_node_numbers.with_mut(m => m.clear());
+  g_counted_names.with_mut(m => m.clear());
   ()
 });
+/// How a name in the C refers to the expression `id`: the first expression
+/// asked about in this emission is 0, the next one 1. The id itself never goes
+/// into a name: it counts every expression the compiler has made before this
+/// one, so the C would change with a module that the program does not use.
+node_number :: (fn(id : usize, ensures(n < g_node_numbers.with(_numbered_nodes))) -> (n : usize))(
+  match(
+    g_node_numbers.with({ id }(m) => m.get(&id).copied()),
+    .Some(n) => n,
+    .None => {
+      n := g_node_numbers.with(_numbered_nodes);
+      g_node_numbers.with_mut({ id, n }(m) => m.insert(id, n));
+      n
+    }
+  )
+);
+_numbered_nodes :: (fn(m : &HashMap(usize, usize), ensures(n == m.len())) -> (n : usize))(m.len());
 fresh_local_name :: (fn(prefix : &String, current_function_name : &String) -> String)({
   key := `${prefix}@${current_function_name}`;
   k := match(
@@ -1159,10 +1183,10 @@ pattern_literal_arm_guards :: (
 /// Collisions between two hashed signatures fall back to register_function's
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
-function_c_name :: (fn(func_id : &String) -> String)(
+function_c_name :: (fn(func_id : &FuncId) -> String)(
   cond(
-    (func_id.len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.clone()).to_string()}`,
-    true => c_symbol_name(func_id.clone())
+    (func_id.text().len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.text()).to_string()}`,
+    true => c_symbol_name(func_id.text())
   )
 );
 /// True when a binding named `name` with resolved type `ty` IS one of the
@@ -1206,6 +1230,61 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
   });
   sanitized
 });
+/// The length of the part of `s` that ends before a number the parser or the
+/// evaluator took from a counter, when `s` is a name that one of them minted
+/// (`__yo_tpl_<n>`, `__sf_<n>_<field>`, ...); 0 for every other name.
+_counted_name_role_len :: (fn(s : &String, ensures(n <= s.len())) -> (n : usize))(
+  cond(
+    !s.starts_with("__") => usize(0),
+    s.starts_with("__yo_tpl_") => usize(9),
+    s.starts_with("__yo_spec_") => usize(10),
+    s.starts_with("__yo_return_await_") => usize(18),
+    (s.starts_with("__yo_try_s_") || s.starts_with("__yo_try_v_") || s.starts_with("__yo_try_e_")) => usize(11),
+    s.starts_with("__yo_contract_old_") => usize(18),
+    s.starts_with("__yo_cv_ret_") => usize(12),
+    s.starts_with("__yo_yields_item_") => usize(17),
+    s.starts_with(CONTRACT_RET_PREFIX) => CONTRACT_RET_PREFIX.len(),
+    s.starts_with(CORO_ARG_SNAPSHOT_PREFIX) => CORO_ARG_SNAPSHOT_PREFIX.len(),
+    // A shape form's names: `__yo_sf_<role>_<n>`, and its fields' binders.
+    s.starts_with("__yo_sf_") => {
+      (i : usize) = usize(8);
+      while((i < s.len()) && (s.byte_at(i) != u8(95)), i = (i + usize(1)), {});
+      if(i < s.len(), i + usize(1), usize(0))
+    },
+    s.starts_with("__sf_") => usize(5),
+    (s.starts_with("__sfa_") || s.starts_with("__sfb_")) => usize(6),
+    true => usize(0)
+  )
+);
+/// The end of the counter's number in the minted name `s`, 0 when `s` has none.
+_counted_name_end :: (fn(s : &String, ensures(end <= s.len())) -> (end : usize))({
+  role_len := _counted_name_role_len(s);
+  (i : usize) = role_len;
+  while((role_len > usize(0)) && (i < s.len()) && (s.byte_at(i) >= u8(48)) && (s.byte_at(i) <= u8(57)), i = (i + usize(1)), {});
+  if(i > role_len, i, usize(0))
+});
+/// A name the parser or the evaluator minted, with its counter's number
+/// replaced by `e<k>`: the k-th such name of its role that this emission
+/// spells. The counter runs over every module the compiler reads, so its number
+/// would make the C change with a module that the program does not use. Every
+/// other name is returned as it is, one already renumbered included.
+emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0))) -> (r : String))({
+  end := _counted_name_end(&s);
+  if(end == usize(0), {
+    return(s);
+  });
+  counted := s.substring(usize(0), end);
+  spelled := match(
+    g_counted_names.with({ &counted }(m) => m.get(counted).cloned()),
+    .Some(known) => known,
+    .None => {
+      fresh := fresh_local_name(`${s.substring(usize(0), _counted_name_role_len(&s))}e`, &String.new());
+      g_counted_names.with_mut({ counted, fresh : fresh.clone() }(m) => m.insert(counted, fresh));
+      fresh
+    }
+  );
+  `${spelled}${s.substring(end, s.len())}`
+});
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
 /// A Yo name is emitted under the prefix `__yo_v_`, which no header defines:
@@ -1219,17 +1298,19 @@ _mangle_c_identifier_bytes :: (fn(s : &String) -> String)({
 /// with `_` (temps `_<n>_temp_<n>`, `__yo_*`, this prefix itself, `_u42_`)
 /// and `fn_yo_id_…`, `yo_id_…`, `closure_yo_id_…`, `var_…` (state-machine
 /// locals), and numeric literals (a leading digit). Such a name that is a C
-/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix.
+/// keyword (`_Bool`) still gets the `__yo_c_reserved_` prefix, and the number a
+/// counter gave it is this emission's own (`emitted_minted_name`).
 ///
 /// `is_extern_c`: a real C symbol (a `c_include`/`extern("c")` function or
 /// global, a member of a struct adopted from a header) keeps its spelling.
 /// Symbols with an ABI of their own (exported library functions, extern
 /// "Yo" imports, function ids) go through `c_symbol_name` instead.
 sanitize_for_c_identifier :: (fn(s : &String, is_extern_c : bool) -> String)({
-  sanitized := _mangle_c_identifier_bytes(s);
+  mangled := _mangle_c_identifier_bytes(s);
   if(is_extern_c, {
-    return(sanitized);
+    return(mangled);
   });
+  sanitized := emitted_minted_name(mangled);
   if(!_is_compiler_shaped_identifier(&sanitized), {
     mut(prefixed) := String.from("__yo_v_");
     prefixed.push_str(sanitized.as_str());
@@ -2995,6 +3076,8 @@ export(
   get_ffi_check_errors,
   set_on_demand_declare_fn,
   fresh_local_counts_reset,
+  node_number,
+  emitted_minted_name,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,

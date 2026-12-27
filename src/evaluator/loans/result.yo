@@ -1,0 +1,62 @@
+//! What the opaque result of a body holds (plans/backlog/LOAN_FACTS_PASS.md
+//! §4, G7): the origins of the body's signature that reach the one position
+//! of `_0`.
+//!
+//! A signature `-> Impl(Future(T))` says nothing of what the future borrows, so
+//! a call of it alone must assume every parameter. The callee's body says it:
+//! `result_origins` follows the body's facts backward from the position, every
+//! flow taken to hold at every statement, so what it answers is never less than
+//! what the position holds when the body returns.
+//!
+//! This file reads `src/yir/` and this directory and nothing of the
+//! evaluator.
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, OriginId, OriginKind } :: import("../../yir/body.yo");
+{ Bits } :: import("../../yir/graph.yo");
+{ Facts } :: import("./facts.yo");
+/// The origins of `body`'s signature that a position of `_0` holds, `static`
+/// and the result's own name left out: none for a result that borrows
+/// nothing. `facts` are the facts of `body`.
+result_origins :: (fn(body : &Body, facts : &Facts, requires((usize(body.signature.result) + usize(1)) < facts.first_position.len()), ensures(held.len() <= body.signature.origins.len())) -> (held : ArrayList(OriginId)))({
+  mut(reached) := Bits.new(facts.vars.len());
+  l := usize(body.signature.result);
+  (mut(k) : usize) = usize(facts.first_position(l));
+  while(k < usize(facts.first_position(l + usize(1))), k = (k + usize(1)), {
+    reached.set(usize(facts.position_vars(k)));
+  });
+  (mut(changed) : bool) = true;
+  while(changed, {
+    changed = false;
+    // The facts are in the order of the statements, and a value mostly comes
+    // from an earlier one: backward, few turns are needed.
+    (mut(i) : usize) = facts.flows.len();
+    while(i > usize(0), {
+      i = (i - usize(1));
+      f := facts.flows(i);
+      if(reached.get(usize(f.sup)) && !reached.get(usize(f.sub)), {
+        reached.set(usize(f.sub));
+        changed = true;
+      });
+    });
+    i = facts.equalities.len();
+    while(i > usize(0), {
+      i = (i - usize(1));
+      e := facts.equalities(i);
+      if(reached.get(usize(e.a)) != reached.get(usize(e.b)), {
+        reached.set(usize(e.a));
+        reached.set(usize(e.b));
+        changed = true;
+      });
+    });
+  });
+  mut(held) := ArrayList(OriginId).new();
+  (mut(o) : usize) = usize(0);
+  while(o < facts.named.len(), o = (o + usize(1)), {
+    kind := body.signature.origins(o).kind;
+    if(reached.get(usize(facts.named(o))) && (kind != OriginKind.Static) && (kind != OriginKind.Result), {
+      held.push(u32(o));
+    });
+  });
+  held
+});
+export(result_origins);

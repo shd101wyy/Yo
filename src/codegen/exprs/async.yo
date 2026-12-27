@@ -1,4 +1,5 @@
 //! async — io.async block codegen (Phase 5).
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -87,7 +88,8 @@
   future_value_info,
   register_future_value,
   unsized_place_fat_code,
-  borrow_capture_stores_pair
+  borrow_capture_stores_pair,
+  node_number
 } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { generate_function_prototype } :: import("../functions/declarations.yo");
@@ -2048,7 +2050,7 @@ _async_fusion_enabled :: (fn() -> bool)(
 FusedAwaitSite :: struct(
   prefix : String,
   call : AstExpr,
-  wrapper_fid : String,
+  wrapper_fid : FuncId,
   wrapper_body : AstExpr,
   prologue : ArrayList(AstExpr),
   io_async_call : AstExpr,
@@ -2084,7 +2086,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
     return(Option(FusedAwaitSite).None);
   });
   wrapper_body := match(
-    context.base.functions.get(cand.func_id.clone()).cloned(),
+    context.base.functions.get(cand.func_id.text()).cloned(),
     .Some(fe) => match(Rc.clone(fe.value), Rc(.FuncVal(wfvd, _)) => Rc.clone(wfvd.*.body), _ => return(_fusion_not_lowered(await_expr, String.from("the wrapper has no body"), report))),
     .None => return(_fusion_not_lowered(await_expr, String.from("the wrapper is not emitted"), report))
   );
@@ -2127,7 +2129,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   // Nested fusion (F3): the enclosing fused blocks are the segments of the
   // prefix in force. A wrapper already on that chain is recursive through the
   // fused path (§3.1 rule 5), and the chain stops at depth 4.
-  own_segment := `${ast_expr_id(&io_call).to_string()}_`;
+  own_segment := `${node_number(ast_expr_id(&io_call))}_`;
   chain := context.fusion_field_prefix.split("__fz").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
   (mut(depth) : usize) = usize(0);
   (mut(ci) : usize) = usize(0);
@@ -2723,7 +2725,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
     },
     _ => ()
   );
-  trace_body_begin(&site.wrapper_body, &site.wrapper_fid, &String.from("-"));
+  trace_body_begin(&site.wrapper_body, site.wrapper_fid.text(), &String.from("-"));
   _emit_fused_statements_no_tail(&site.prologue, inner.clone(), context);
   match(
     &site.block.*.capture_type,
@@ -4430,7 +4432,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("");
   sync_site := _block_site(expr);
   _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &call_args, &capture_inline_lines, context);
-  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => `__io_async_result_${ast_expr_id(expr).to_string()}`), false);
+  result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => fresh_local_name(String.from("__io_async_result_"), &context.base.current_function_name)), false);
   var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so
   // the closure value (an anon-fn function reference) is NOT a capture

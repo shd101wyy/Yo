@@ -4327,6 +4327,46 @@ _chunk_read_stamp :: (fn(path : &String, io : Io) -> Option(String))(
 _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
   match(io.await(write_string(Path.new(path.as_str()), stamp.as_str(), io)), .Ok(v) => v, .Err(_e) => return(()));
 });
+/// The preprocessor lines of `text`, a continued one whole.
+_directive_lines :: (fn(text : &String) -> String)({
+  mut(out) := String.new();
+  (mut(at) : usize) = usize(0);
+  (mut(continued) : bool) = false;
+  n := text.len();
+  while(at < n, {
+    end := text.find("\n", at).unwrap_or(n);
+    (mut(first) : usize) = at;
+    while((first < end) && ((text.byte_at(first) == u8(32)) || (text.byte_at(first) == u8(9))), {
+      first = (first + usize(1));
+    });
+    if(continued || ((first < end) && (text.byte_at(first) == u8(35))), {
+      out.push_str(text.substring(at, end).as_str());
+      out.push_byte(u8(10));
+      continued = ((end > at) && (text.byte_at(end - usize(1)) == u8(92)));
+    });
+    at = (end + usize(1));
+  });
+  out
+});
+/// The hash of what the C headers give the file `probe` under `flags`: the
+/// text and the macros the preprocessor prints, whatever directory they came
+/// from. `.None` when the preprocessor fails: no object is reused then.
+_headers_hash :: (
+  fn(cc : &String, flags : &ArrayList(String), probe : &String, io : Io, ensures(match(&r, .Some(h) => (h.len() == usize(64)), .None => true))) -> (r : Option(String))
+)({
+  (argv : ArrayList(String)) = flags.clone();
+  argv.push(String.from("-E"));
+  argv.push(String.from("-P"));
+  argv.push(String.from("-dD"));
+  argv.push(probe.clone());
+  out := match(io.await(_cc_command(cc.clone(), &argv).output(io)), .Ok(o) => o, .Err(_) => return(.None));
+  if(out.status.raw != i32(0), {
+    return(.None);
+  });
+  .Some(sha256_hex(&out.stdout))
+});
+// Exported for tests/internal/mimalloc-object-key.test.yo.
+export(_directive_lines);
 /// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
 /// paths, honouring a content-addressed cache.
 ///
@@ -4339,10 +4379,13 @@ _chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
 /// `.o` cache still applies.
 ///
 /// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
-/// emission time, the compile flags, the C compiler with its version
-/// (`_cc_identity`), and Yo's version) — so a flag change, another C compiler
-/// or a type renumbering invalidates every chunk, which is the intended
-/// behaviour. `YO_BUILD_NO_CACHE=1` disables it.
+/// emission time, what the C headers gave (`_headers_hash`), the compile
+/// flags, the C compiler with its version (`_cc_identity`), and Yo's version)
+/// — so a flag change, another C compiler, an edited header or a type
+/// renumbering invalidates every chunk, which is the intended behaviour. The
+/// stamp of a unit is removed before the unit is compiled: a build that fails
+/// or is killed leaves no old stamp beside a new object.
+/// `YO_BUILD_NO_CACHE=1` disables it.
 /// A chunk's object file: `<chunk>.c` → `<chunk>.o`.
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
@@ -4562,6 +4605,7 @@ _compile_chunks_parallel :: (
     flags : &ArrayList(String),
     chunk_c_files : &ArrayList(String),
     chunk_text_hashes : &ArrayList(String),
+    headers_probe : &String,
     out_base : &String,
     jobs : usize,
     force_recompile : bool,
@@ -4572,13 +4616,16 @@ _compile_chunks_parallel :: (
   ) -> Result(ArrayList(String), AnyError)
 )({
   objs := ArrayList(String).new();
-  no_cache := (force_recompile || _object_cache_off());
+  headers := if(_object_cache_off(), Option(String).None, _headers_hash(cc, flags, headers_probe, io));
+  no_cache := (force_recompile || headers.is_none());
+  headers_key := headers.unwrap_or(String.new());
   flags_key := flags.join(" ");
   cc_key := _cc_identity(cc, io);
   // Per-chunk decision: reuse the cached `.o`, or add a compile line.
   lines := ArrayList(String).new();
   stamps := ArrayList(String).new();
   stamp_paths := ArrayList(String).new();
+  missing := ArrayList(usize).new();
   (i : usize) = usize(0);
   while(i < chunk_c_files.len(), {
     cf := match(chunk_c_files.get(i).cloned(), .Some(x) => x, .None => String.new());
@@ -4586,7 +4633,7 @@ _compile_chunks_parallel :: (
     objs.push(obj.clone());
     text_hash := match(chunk_text_hashes.get(i).cloned(), .Some(h) => h, .None => String.new());
     stamp_src := ArrayList(u8).new();
-    sb := `${text_hash}\n${flags_key}\n${cc_key}\n${CURRENT_YO_VERSION}`;
+    sb := `${text_hash}\n${headers_key}\n${flags_key}\n${cc_key}\n${CURRENT_YO_VERSION}`;
     (si : usize) = usize(0);
     while(si < sb.len(), {
       stamp_src.push(match(sb.get_byte(si), .Some(x) => x, .None => u8(0)));
@@ -4614,7 +4661,11 @@ _compile_chunks_parallel :: (
       if(verbose, {
         println(`Compiling with: ${cc} ${flags_key} -c ${cf} -o ${obj}`);
       });
+      // An absent stamp is what this wants, so a failure to remove one that
+      // is not there is no failure.
+      _gone := io.await(remove_file(Path.new(stamp_path.as_str()), io));
       lines.push(cmdline);
+      missing.push(i);
       stamps.push(stamp);
       stamp_paths.push(stamp_path);
     });
@@ -4629,11 +4680,11 @@ _compile_chunks_parallel :: (
   windows_host := is_target_windows(host_target());
   cond(
     windows_host => {
-      // No `sh`: compile sequentially, one Command per chunk.
+      // No `sh`: compile sequentially, one Command per unit that is missing.
       (li : usize) = usize(0);
-      while(li < chunk_c_files.len(), {
-        cf := match(chunk_c_files.get(li).cloned(), .Some(x) => x, .None => String.new());
-        obj := match(objs.get(li).cloned(), .Some(x) => x, .None => String.new());
+      while(li < missing.len(), {
+        cf := chunk_c_files(missing(li)).clone();
+        obj := objs(missing(li)).clone();
         mut(seq) := _cc_command(cc.clone(), flags);
         seq = seq.arg("-c");
         seq = seq.arg(cf.as_str());
@@ -4675,7 +4726,8 @@ _compile_chunks_parallel :: (
   );
   // Only stamp AFTER a successful compile, so a failed build never leaves a
   // stamp that would make the next run skip a missing/partial object.
-  (wi : usize) = usize(0);
+  // Without the headers' hash there is nothing to stamp.
+  (wi : usize) = if(headers_key.is_empty(), stamp_paths.len(), usize(0));
   while(wi < stamp_paths.len(), {
     _chunk_write_stamp(
       match(stamp_paths.get(wi).cloned(), .Some(p) => p, .None => String.new()),
@@ -5050,6 +5102,9 @@ CcPlan :: struct(
   chunk_flags : ArrayList(String),
   chunk_files : ArrayList(String),
   chunk_hashes : ArrayList(String),
+  /// CHUNKED: a C file with every preprocessor line of the units, for the
+  /// hash of what the headers give them (`_headers_hash`).
+  chunk_probe : String,
   jobs : usize,
   /// CHUNKED: the largest unit's C bytes (its body plus the shared header),
   /// and whether `jobs` was the default, which the memory cap may lower
@@ -5093,6 +5148,7 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     chunk_flags : ArrayList(String).new(),
     chunk_files : ArrayList(String).new(),
     chunk_hashes : ArrayList(String).new(),
+    chunk_probe : String.new(),
     jobs : usize(0),
     chunk_max_bytes : usize(0),
     jobs_memory_capped : false,
@@ -5187,6 +5243,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
   out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
   out.push_str(`mimalloc_source ${_cc_plan_escape(&plan.mimalloc_source)}\n`.as_str());
+  out.push_str(`chunk_probe ${_cc_plan_escape(&plan.chunk_probe)}\n`.as_str());
   out.push_str(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`.as_str());
   out.push_str(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`.as_str());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
@@ -5257,6 +5314,9 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           },
           (key == "ar_out") => {
             plan.ar_out = val;
+          },
+          (key == "chunk_probe") => {
+            plan.chunk_probe = val;
           },
           (key == "argv") => {
             plan.argv.push(val);
@@ -5715,6 +5775,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         &plan.chunk_flags,
         &plan.chunk_files,
         &plan.chunk_hashes,
+        &plan.chunk_probe,
         plan.output.clone(),
         chunk_jobs,
         false,
@@ -5751,6 +5812,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           &plan.chunk_flags,
           &plan.chunk_files,
           &plan.chunk_hashes,
+          &plan.chunk_probe,
           plan.output.clone(),
           chunk_jobs,
           true,
@@ -6515,10 +6577,12 @@ run_compile :: (
   // ---------------------------------------------------------------------
   (c_path : String) = String.new();
   // Chunked emission: every written chunk `.c` (all become cc inputs), plus a
-  // content hash per chunk taken AT WRITE TIME (the `.o` cache key's text
-  // half — hashing here avoids re-reading ~140 MB back off disk at link time).
+  // content hash per chunk, the shared header's text included, taken AT WRITE
+  // TIME (the `.o` cache key's text half — hashing here avoids re-reading
+  // ~140 MB back off disk at link time).
   chunk_c_files := ArrayList(String).new();
   chunk_text_hashes := ArrayList(String).new();
+  (chunk_probe : String) = String.new();
   // Whether the chunk `.o` cache actually served anything, plus the compile
   // flag prefix — both needed to retry without the cache if the link fails.
   chunk_compile_flags := ArrayList(String).new();
@@ -6873,6 +6937,10 @@ run_compile :: (
             write_string(Path.new(shared_h.as_str()), match(chunk_parts.get(usize(0)).cloned(), .Some(x) => x, .None => String.new()).as_str(), io)
           )
         );
+        // Every unit reads the shared header, so its text is in each unit's hash:
+        // a type's layout can change while the text that uses it does not.
+        shared_hash := sha256_hex(match(chunk_parts.get(usize(0)), .Some(x) => x.clone(), .None => String.new()).to_bytes());
+        probe_text := `#include "${shared_h_base}"\n`;
         (pi2 : usize) = usize(1);
         while(pi2 < chunk_parts.len(), {
           cf := `${c_base}_chunk${_pad3(pi2 - usize(1))}.c`;
@@ -6883,13 +6951,16 @@ run_compile :: (
           cbody.push_str(match(chunk_parts.get(pi2).cloned(), .Some(x) => x, .None => String.new()).as_str());
           try(io.await(write_string(Path.new(cf.as_str()), cbody.as_str(), io)));
           chunk_c_files.push(cf);
-          chunk_text_hashes.push(sha256_hex(cbody.to_bytes()));
+          chunk_text_hashes.push(sha256_hex(`${shared_hash}\n${cbody}`.to_bytes()));
+          probe_text.push_str(_directive_lines(&cbody).as_str());
           unit_bytes := (cbody.len() + match(chunk_parts.get(usize(0)).cloned(), .Some(h) => h.len(), .None => usize(0)));
           if(unit_bytes > chunk_max_bytes, {
             chunk_max_bytes = unit_bytes;
           });
           pi2 = (pi2 + usize(1));
         });
+        chunk_probe = `${c_base}_chunk_headers.c`;
+        try(io.await(write_string(Path.new(chunk_probe.as_str()), probe_text.as_str(), io)));
         c_path = match(chunk_c_files.get(usize(0)).cloned(), .Some(x) => x.clone(), .None => c_path.clone());
       },
       true => {
@@ -7451,6 +7522,7 @@ run_compile :: (
   plan.chunk_flags = chunk_compile_flags;
   plan.chunk_files = chunk_c_files;
   plan.chunk_hashes = chunk_text_hashes;
+  plan.chunk_probe = chunk_probe;
   plan.jobs = jobs;
   plan.chunk_max_bytes = chunk_max_bytes;
   plan.jobs_memory_capped = jobs_defaulted;
@@ -10662,7 +10734,7 @@ _effect_env_binding_name :: (fn(env : &Environment, key : &String, by_fn : bool)
               .Some(vv) => {
                 bound_here := match(
                   &vv,
-                  Rc(.FuncVal(fd, _)) => (by_fn && (fd.*.*.func_id == key.*)),
+                  Rc(.FuncVal(fd, _)) => (by_fn && (fd.*.*.func_id.text().* == key.*)),
                   Rc(.TypeVal(Rc(.TraitT({ id : bound_id })))) => (!by_fn && (bound_id.* == key.*)),
                   _ => false
                 );

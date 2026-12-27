@@ -1,7 +1,7 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stage S0 is done.** `yo-cc` for Linux x86_64 is built and proved by
-`.github/workflows/toolchain.yml`, and nothing in `yo` uses it yet. The maintainer decided the goal and the shape; the
+**Status: DECIDED 2026-12-25; stage S0 is done and S1 (Linux hosts) is being merged.** `.github/workflows/toolchain.yml`
+builds and proves the archives of the two Linux hosts. Nothing is published yet. The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -79,10 +79,12 @@ libstdc++ (M). macOS: links only `libSystem`, signed ad hoc. Windows: the static
 yo-toolchain-<id>-<host triple>/
   bin/yo-cc[.exe]
   bin/ld.lld, ld64.lld, wasm-ld, lld-link   links to yo-cc: clang looks for a linker by file name
+  bin/llvm-symbolizer                       a link to yo-cc: a sanitizer's runtime looks for it by file name
   lib/clang/<llvm major>/include/           clang's own headers (0.6 MB packed, M)
   lib/clang/<llvm major>/lib/<target>/      compiler-rt builtins of every target; sanitizer runtimes of the host's
   sysroot/<target>/include, lib             the C library of each bundled target (§5)
-  runtime/<target>/mimalloc.o               §9
+  runtime/<target>/mimalloc.o, mimalloc-lto.o   §9
+  runtime/mimalloc/source.sha256            the source they are made from (§9)
   NOTICES/                                  every licence text (§5.8)
   manifest.tsv                              file, SHA-256, origin, licence
 ```
@@ -118,14 +120,25 @@ driver that was just built; they do not depend on the host. The result is publis
 **Measured (S0, Linux x86_64):** 70, 97 and 114 minutes to compile and link in three runs on `ubuntu-latest` (3,343
 build steps). The longest whole job took 1 h 58 min, a third of the six-hour limit, so the job needs no split and no
 cache between runs. Actions' cache would not serve in any case: the repository's battery already fills its 10 GB. The
-build takes 4 GB of disk. The other five hosts are not measured. No money is spent at any step.
+build takes 4 GB of disk. S1's numbers for both Linux hosts are in §11; the other four hosts are not measured. No money
+is spent at any step.
 
 **How the Linux build is made** (`scripts/toolchain/build-yo-cc.sh`, in the Alpine image that `toolchain.lock` pins):
 Alpine's clang and libstdc++, a static link, no LTO. Musl's malloc and its x86_64 `memcpy` are replaced by mimalloc and
 `scripts/musl-fastmem.c`, as in Yo's own release: `yo-cc` compiles `yo.c` at `-O2` in 205 s with them and in 243 s
 without, and in 268 s and 328 s on another runner (S0). Two builds of one
-day gave the same executable, byte for byte (S0). The image is pinned and Alpine's packages are not, so a later build
-can link another libstdc++, zlib or zstd; S1 pins them before anything is published.
+day gave the same executable, byte for byte (S0). The image and
+the exact version of each Alpine package are pinned: when Alpine replaces one, the build fails and the pin is moved on
+purpose.
+
+**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
+
+- `scripts/toolchain/build-glibc.sh`, in a Debian 11 image with the packages of one day of Debian's archive: glibc with
+  gcc, for both architectures, and the kernel's user headers. gcc makes the start files and `libc_nonshared.a` alone.
+- `scripts/toolchain/build-sysroots.sh`, in the Alpine image with no other compiler in it: `yo-cc` builds musl, the
+  stubs, compiler-rt's builtins and start objects, wasi-libc, mimalloc and the sanitizer runtimes.
+- `scripts/toolchain/assemble.py` puts one host's tree together with its notices and manifest and packs it with no time
+  and no owner in the archive.
 
 ## 5. The C library of each target
 
@@ -139,7 +152,8 @@ packed (M).
 
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
-headers beside them. Output is static. MIT.
+headers beside them. Output is static. MIT. musl 1.2.6 has three known security faults with a fix and no release: the
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them, and leave with the next musl.
 
 ### 5.2 Linux, glibc
 
@@ -152,6 +166,10 @@ We do the same with **one baseline version, glibc 2.31**, built in CI: the heade
 `crtn.o`, `libc_nonshared.a`, and stubs of `libc.so.6`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1`
 and the loader. A program built this way runs on glibc 2.31 and newer.
 
+- The stubs are made from the symbol tables of that build (`scripts/toolchain/glibc-stubs.py`): each name with its
+  version, kind and size. Names that glibc keeps at one address, such as `environ` and `__environ`, stay at one address
+  in the stub: a program that takes a copy of the one must take the other with it. `libutil` and `libresolv` have stubs
+  too, since `-l` may name them.
 - Why 2.31: the runtime needs a Linux kernel of 5.6 or newer (R: INSTALL.md), and the distributions older than
   Debian 11 and Ubuntu 20.04 do not have one. Measured: the emitted C links for `x86_64-linux-gnu.2.31` and
   `aarch64-linux-gnu.2.31` and the x86_64 program runs on this box's glibc 2.40 (M: `probe/zc-summary.txt`).
@@ -164,7 +182,8 @@ and the loader. A program built this way runs on glibc 2.31 and newer.
 `std/crypto/tls` needs OpenSSL, and a project names its own libraries (`-l`, `--extern`, pkg-config). They are the
 machine's, not the toolchain's. When the target is the host's own, and only then, the machine's include and library
 directories are searched after the sysroot's. A cross build sees only the sysroot and what `-I`, `-L` and
-`--sysroot` name.
+`--sysroot` name. The machine's libraries may need names that only its own, newer glibc has, so such a link does not
+insist that every name a shared library needs is known (`--allow-shlib-undefined`).
 
 `detect_linux_abi` must tell a musl host from a glibc host (the loader `/lib/ld-musl-*.so.1`), because the default
 target of a Linux host is its own libc. S1 carries that fix.
@@ -271,6 +290,8 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 - A `--sanitize` the row does not have is an error that names the row, never a build without the flag.
 - `yo test` asks for ASan by default. On a musl host or target it runs without, and says so once.
 - Cost: 0.6 to 4.8 MB packed per host (M, from LLVM's own archives).
+- A runtime walks the stack with `_Unwind_Backtrace`, which gcc's toolchain takes from `libgcc_s`. LLVM's libunwind is
+  inside our runtimes, so a program needs nothing more.
 - `zig cc` links TSan and neither ASan nor MSan (M: LLVM_BACKEND §3.9). That stays true of `--cc zig`.
 
 ## 7. Size, download and updates
@@ -283,11 +304,12 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | the same with clang's headers and compiler-rt's x86_64 builtins | 27.0 | S0, `tar.xz`; 41.7 as `.tar.gz`, 29.5 as `.tar.zst` |
 | The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
 | Sanitizer runtimes | 0.6 to 4.8 | M |
-| `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0; S1 decides: without a symbolizer a sanitizer's stack trace has no function names or lines |
-| **One host's toolchain** | **43 to 57** | E: 27 (S0) and the two rows above, as `.tar.xz` |
+| `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0. The symbolizer is in from S1: without it a sanitizer's stack trace has no function names or lines. `dsymutil` is S2's |
+| **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57; macOS and Windows add their targets' libraries |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
-- **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0).
+- **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0). `yo` decodes it
+  itself (`src/xz.yo`), because a small machine has `tar` and no `xz` (`debian:stable-slim` is one).
 - **Not inside Yo's download.** The toolchain is three to four times Yo's size and changes about twice a year; Yo
   changes every few days. `install.sh` and `install.ps1` fetch both. `--no-toolchain` skips it.
 - **Where it lives.** `<prefix>/lib/yo/toolchains/<id>/`, beside the releases in `<prefix>/lib/yo/<tag>/`, so every
@@ -348,7 +370,8 @@ The 15.5 s are the loaded box's: the same compile takes 1.9 s on a free GitHub r
 **The ruling (BT-D8).**
 
 - **mimalloc: yes.** It is one C library with no option that a program sets. The download holds its object for each
-  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. The object cache gives the same
+  target, built at `-O2` by the pinned `yo-cc`, with a bitcode twin for an LTO build. Yo's copy of mimalloc changes more
+  often than the toolchain does, so `yo` takes the object only when its own copy has the hash that is beside it. The object cache gives the same
   gain to every build but the first of each compiler and flag set; what the shipped object still saves is that first
   compile. A sanitizer, `--cflags` or a sysroot gives another object, which the cache compiles from the source.
 - **The runtime templates: no.** They cost two to four seconds inside the program's own C. Precompiled, each
@@ -436,14 +459,26 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - The executable has no `INTERP` and no `DYNAMIC` header and no undefined symbol: it needs the kernel, `/proc`
   (mounted in every container) and, for one command that compiles and links, a directory for temporary files.
 
+**Stage S1** (LLVM 22.1.8; run 52080802529 built `yo-cc`, run 52100556076 the rest, both by hand):
+
+- `yo-cc` on free runners: x86_64 148 min, 106.6 MB raw, 26.3 MB packed; arm64 73 min, 100.1 MB raw, 23.7 MB packed.
+- The libraries: glibc and the kernel's headers 6 min, everything else 2 min, packing both hosts 3 min.
+- Two runs of the workflow (52100556076 and 52100601701, one `yo-cc`) gave the same two archives, byte for byte. A
+  build on another machine gave the same musl, glibc stubs, builtins, wasi-libc and mimalloc objects.
+- `prove-yo-cc.sh` passes on both architectures on `debian:stable-slim`, Alpine and an image with no file: S0's list with
+  the toolchain's own libraries, a program for each of the four Linux targets and for `wasm32-wasip1`, and on glibc each
+  of the five sanitizers finds its fault and names the line.
+- `yo.c` of v0.2.94 (153 MB) builds in 20 to 22 s at `-O0` and 200 to 228 s at `-O2`, and that yo emits the C that the
+  released one emits.
+
 **Not measured, not verified:**
 
-- `yo-cc` was built for Linux x86_64 only. Its build time and size on the five other hosts, and whether the multicall
-  build works on Windows, are S1's to S3's to measure.
+- `yo-cc` was built for the two Linux hosts only. Its build time and size on the four other hosts, and whether the
+  multicall build works on Windows, are S2's and S3's to measure.
 - The oldest kernel `yo-cc` runs on. The machines had 6.18 and 7.0.
 - Zig's mechanisms (the stub objects, the on-demand builds) are from its documented behaviour; only its tree was
   read.
-- The sizes of built sysroots are estimates from Zig's sources and Alpine's and Rust's packages.
+- The sizes of the macOS and Windows sysroots are estimates from Zig's sources and Rust's packages.
 - The Windows programs were linked and not run. Nothing was tried on a Windows host.
 - lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
 - No test suite ran on any bundled target; one program did.

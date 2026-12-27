@@ -1,0 +1,133 @@
+//! The C ABI of the LLVM backend (`src/codegen/llvm/abi*.yo`): the signatures
+//! of the shapes where a rule is easy to get wrong. Every line was read off
+//! clang 18 and 22; `scripts/abi-oracle.sh` compares thousands more on every
+//! target.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert, panic } :: import("std/assert");
+{ TypeValue } :: import("../../src/types/definitions.yo");
+{ t_bool, t_u8, t_i8, t_i16, t_i32, t_i64, t_f32, t_f64, t_ptr, t_c_char, t_c_longdouble } :: import("../../src/types/creators.yo");
+{ parse_target, TargetInfo } :: import("../../src/target.yo");
+{ MemberName, ScalarKind, TypeShape } :: import("../../src/layout/shape.yo");
+{ FnAttr, Writer } :: import("../../src/codegen/llvm/writer.yo");
+{ CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ CValue, Passing, c_value } :: import("../../src/codegen/llvm/abi-parts.yo");
+{ lower_signature } :: import("../../src/codegen/llvm/abi.yo");
+LINUX :: "x86_64-unknown-linux-gnu";
+MAC :: "x86_64-apple-darwin";
+ARM :: "aarch64-unknown-linux-gnu";
+_target :: (fn(triple : &str) -> TargetInfo)(
+  match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
+);
+_names :: (fn(n : usize) -> ArrayList(MemberName))((usize(0) .. n).map(i => MemberName.Fixed(name : `m${i}`)).collect(ArrayList(MemberName)));
+_of :: (fn(ty : TypeValue) -> TypeShape)(TypeShape.Same(ty : ty));
+_record :: (fn(generic(N : usize), members : Array(TypeShape, N)) -> TypeShape)(TypeShape.Record(names : _names(N), members : ArrayList(TypeShape).from(members)));
+_union :: (fn(generic(N : usize), members : Array(TypeShape, N)) -> TypeShape)(TypeShape.Overlay(names : _names(N), members : ArrayList(TypeShape).from(members)));
+_array :: (fn(elem : TypeValue, count : usize) -> TypeShape)(TypeShape.Elements(elem : elem, count : count));
+_value :: (fn(shape : TypeShape) -> CValue)(CValue(shape : shape, signed : false));
+_void :: (fn() -> CValue)(_value(TypeShape.Erased));
+/// The signature as clang writes it, the result first.
+_lowered :: (fn(triple : &str, params : &ArrayList(CValue), result : &CValue) -> String)({
+  mut(w) := Writer.new();
+  match(
+    lower_signature(&mut w, params, result, false, &_target(triple)),
+    .Ok(abi) => {
+      _f := w.declare_fn("f", abi.sig, &ArrayList(FnAttr).new());
+      text := write_text(&w, CLANG_FLOOR);
+      text.trim().to_owned().replace(String.from("declare "), "").replace(String.from(" nounwind"), "").replace(String.from("@f"), "")
+    },
+    .Err(why) => why
+  )
+});
+/// `want` is the function that takes one `shape`, `give` the one that returns
+/// it.
+_check :: (fn(triple : &str, shape : &TypeShape, want : &str, give : &str) -> unit)({
+  mut(one) := ArrayList(CValue).new();
+  one.push(_value(shape.clone()));
+  took := _lowered(triple, &one, &_void());
+  assert(took.as_str() == want.*, `${triple}: got ${took}, want ${want}`);
+  gave := _lowered(triple, &ArrayList(CValue).new(), &_value(shape.clone()));
+  assert(gave.as_str() == give.*, `${triple}: got ${gave}, want ${give}`);
+});
+test("llvm abi: System V has a class per eight bytes", {
+  _check(LINUX, &_record([_of(t_i64()), _of(t_i32())]), "void (i64, i32)", "{ i64, i32 } ()");
+  // The rest of the second eightbyte is padding, so the byte crosses alone.
+  _check(LINUX, &_record([_of(t_i64()), _of(t_u8())]), "void (i64, i8)", "{ i64, i8 } ()");
+  _check(LINUX, &_record([_array(t_u8(), usize(3)),]), "void (i24)", "i24 ()");
+  _check(LINUX, &_record([_array(t_u8(), usize(9)),]), "void (i64, i8)", "{ i64, i8 } ()");
+  // Two floats share a register, and a float beside an integer is one of its bytes.
+  _check(LINUX, &_record([_of(t_f32()), _of(t_f32()), _of(t_f32())]), "void (<2 x float>, float)", "{ <2 x float>, float } ()");
+  _check(LINUX, &_record([_of(t_f32()), _of(t_i32())]), "void (i64)", "i64 ()");
+  _check(LINUX, &_record([_of(t_f64()), _of(t_f32())]), "void (double, float)", "{ double, float } ()");
+  _check(LINUX, &_union([_of(t_f64()), _of(t_i64())]), "void (i64)", "i64 ()");
+  _check(LINUX, &_record([_of(t_ptr(t_u8())), _of(t_ptr(t_u8()))]), "void (ptr, ptr)", "{ ptr, ptr } ()");
+  _check(LINUX, &_record([_of(t_i64()), _of(t_i64()), _of(t_i64())]), "void (ptr byval([24 x i8]) align 8)", "void (ptr sret([24 x i8]) align 8)");
+});
+test("llvm abi: arrays without elements still have a place", {
+  // The second i32 is moved to 8, so the first one's eightbyte is all of it.
+  _check(LINUX, &_record([_of(t_i32()), _array(t_i64(), usize(0)), _of(t_i32())]), "void (i64, i32)", "{ i64, i32 } ()");
+  _check(LINUX, &_record([_of(t_f32()), _array(t_f64(), usize(0)), _of(t_f32())]), "void (double, float)", "{ double, float } ()");
+  _check(LINUX, &_record([_of(t_f32()), _array(t_f32(), usize(0)), _of(t_f64())]), "void (<2 x float>, double)", "{ <2 x float>, double } ()");
+  _check(LINUX, &_record([_array(t_i64(), usize(0)),]), "void ()", "void ()");
+  // On arm64 one ends a run of floats.
+  _check(ARM, &_record([_of(t_f32()), _array(t_f32(), usize(0))]), "void (i64)", "i32 ()");
+  _check(ARM, &_record([_array(t_i64(), usize(0)),]), "void ()", "void ()");
+});
+test("llvm abi: a long double is x87's on x86-64 and a quad on arm64", {
+  alone := _record([_of(t_c_longdouble()),]);
+  torn := _union([_of(t_c_longdouble()), _of(t_i64())]);
+  _check(LINUX, &alone, "void (ptr byval([16 x i8]) align 16)", "x86_fp80 ()");
+  _check(LINUX, &torn, "void (ptr byval([16 x i8]) align 16)", "void (ptr sret([16 x i8]) align 16)");
+  // macOS kept the first edition's rule.
+  _check(MAC, &torn, "void (i64, double)", "{ i64, double } ()");
+  _check(ARM, &alone, "void ([1 x fp128] alignstack(16))", "[1 x fp128] ()");
+  _check(ARM, &torn, "void (i128)", "i128 ()");
+});
+test("llvm abi: AAPCS64 has runs of floats, 16 bytes of integers, and copies", {
+  _check(ARM, &_record([_of(t_i64()), _of(t_i32())]), "void ([2 x i64])", "[2 x i64] ()");
+  // A result keeps its width.
+  _check(ARM, &_record([_array(t_u8(), usize(3)),]), "void (i64)", "i24 ()");
+  _check(ARM, &_record([_of(t_f32()), _of(t_f32()), _of(t_f32())]), "void ([3 x float] alignstack(8))", "[3 x float] ()");
+  _check(ARM, &_record([_array(t_f64(), usize(4)),]), "void ([4 x double] alignstack(8))", "[4 x double] ()");
+  _check(ARM, &_record([_array(t_f64(), usize(5)),]), "void (ptr)", "void (ptr sret([40 x i8]) align 8)");
+  _check(ARM, &_record([_of(t_f64()), _of(t_f32())]), "void ([2 x i64])", "[2 x i64] ()");
+  _check(ARM, &_union([_of(t_f32()), _array(t_f32(), usize(2))]), "void ([2 x float] alignstack(8))", "[2 x float] ()");
+  // An empty struct is skipped, but the padding it asks for ends the run.
+  _check(ARM, &_record([_of(t_f32()), _record([_array(t_f64(), usize(0)),])]), "void (i64)", "i64 ()");
+});
+test("llvm abi: what is left of the registers decides a later parameter", {
+  s12 := _value(_record([_of(t_i64()), _of(t_i32())]));
+  s24 := _value(_record([_of(t_i64()), _of(t_i64()), _of(t_i64())]));
+  thin := _value(_record([_of(t_ptr(t_u8())),]));
+  // The address of the result is the first of six, so the third struct has one.
+  got := _lowered(LINUX, &ArrayList(CValue).from([s12.clone(), s12.clone(), s12.clone(), thin]), &s24);
+  assert(got == "void (ptr sret([24 x i8]) align 8, i64, i32, i64, i32, ptr byval([16 x i8]) align 8, ptr)", got.as_str());
+  long := c_value(&t_i64(), &_target(LINUX));
+  small := _value(_record([_of(t_f32()),]));
+  double := c_value(&t_f64(), &_target(LINUX));
+  mut(full) := ArrayList(CValue).new();
+  for(usize(0) .. usize(8), _i => full.push(double.clone()));
+  // No float register: a copy, while an integer register is free.
+  full.push(small.clone());
+  assert(_lowered(LINUX, &full, &_void()).ends_with("double, ptr byval([4 x i8]) align 8)"), "a float struct is copied to the stack");
+  for(usize(0) .. usize(6), _i => full.push(long.clone()));
+  // Neither: the same bytes as an integer.
+  full.push(small);
+  assert(_lowered(LINUX, &full, &_void()).ends_with("i64, i64, i32)"), "a small struct is an integer on the stack");
+});
+_small :: (fn(triple : &str) -> String)({
+  target := _target(triple);
+  _lowered(triple, &ArrayList(CValue).from([c_value(&t_bool(), &target), c_value(&t_i8(), &target), c_value(&t_u8(), &target), c_value(&t_c_char(), &target), c_value(&t_i32(), &target)]), &c_value(&t_i16(), &target))
+});
+test("llvm abi: who widens a small integer", {
+  assert(_small(LINUX) == "signext i16 (i1 zeroext, i8 signext, i8 zeroext, i8 signext, i32)", _small(LINUX).as_str());
+  assert(_small(ARM) == "i16 (i1, i8, i8, i8, i32)", _small(ARM).as_str());
+  tag := _value(TypeShape.Scalar(kind : ScalarKind.Tag(wide : false)));
+  assert(_lowered(LINUX, &ArrayList(CValue).from([tag.clone(),]), &tag) == "i32 (i32)", "a C enum is an unsigned int");
+});
+test("llvm abi: a target without rules and a type C lays out are answers", {
+  (none : ArrayList(CValue)) = ArrayList(CValue).new();
+  assert(_lowered("x86_64-pc-windows-msvc", &none, &_void()) == "the C ABI of x86_64-pc-windows-msvc is not written yet", "windows");
+  file := _value(TypeShape.Unknown(why : String.from("FILE is laid out by the C compiler")));
+  assert(_lowered(LINUX, &ArrayList(CValue).from([file,]), &_void()) == "FILE is laid out by the C compiler", "an extern type");
+});

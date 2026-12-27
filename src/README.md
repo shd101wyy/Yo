@@ -18,6 +18,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `expr-traversal.yo` | Read-only walks over the AST |
 | `env.yo` | The evaluator's scopes: `Environment`, `Frame`, `Variable` |
 | `value.yo`, `function-value.yo` | `EvalValue`, the compile-time values |
+| `func-id.yo` | `FuncId`: a function's id, one text that its value and every table keyed by a function share |
 | `pattern.yo` | The pattern IR behind `match` |
 | `types/` | Type values: creation, substitution, compatibility, flow, interning |
 | `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |
@@ -49,7 +50,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
 | `codegen/chunk-assembly.yo` | Chunked C output |
 | `codegen/shared/` | What the two printers of lowered bodies both read, as data and no text: `unprinted.yo` (the reasons a body is left to another printer), `const-text.yo` (what a constant's text says) |
-| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo` alone: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`), `data.yo` (the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function) |
+| `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo`, and its `abi*.yo` by the knob `YO_ABI_CHECK`: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`), `data.yo` (the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function), `abi.yo` (the C signature of a function, with the rules of a family in `abi-x86-64.yo` and `abi-aarch64.yo`; `scripts/abi-oracle.sh` checks them) |
 
 ## Subcommands and tools
 
@@ -63,6 +64,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `doc/`, `doc-command.yo`, `context-command.yo` | `yo doc`; `yo context` |
 | `fix-generic-bounds.yo` | `yo fix --generic-bounds` (the other migrations are in `cli.yo`) |
 | `unsafe-report.yo`, `public-safe-report.yo` | `yo unsafe-report`, `yo public-safe-report` |
+| `xz.yo` | A decoder for `.xz` files, for the bundled toolchain's archive ([`BUNDLED_TOOLCHAIN.md`](../plans/backlog/BUNDLED_TOOLCHAIN.md) §7) |
 | `init.yo`, `cli-lang.yo`, `version.yo`, `version-cache.yo`, `pkg-config.yo`, `target.yo` | `yo init`, `--lang`/`YO_LANG`, `.yo-version`, the release-bundle cache, pkg-config, target triples |
 
 The compiler's own tests are in `tests/internal/`. Each file compiles the compiler, so run one at a time.

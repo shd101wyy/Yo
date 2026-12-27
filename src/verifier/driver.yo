@@ -11,6 +11,7 @@
 //! set, solver binary, mode, options — invalidates the key. Only
 //! reproducible verdicts are stored: sat, unsat, and an `unknown` whose
 //! deterministic `:rlimit` ran out; a wall-clock timeout is asked again.
+{ FuncId } :: import("../func-id.yo");
 { String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -851,7 +852,7 @@ VerifyFnObligation :: struct(
   (elision_only : bool) ?= false,
   /// S2: the FuncVal ids of the contracted callees whose `ensures` were on
   /// this obligation's path (`VcObligation.uses`).
-  uses : ArrayList(String),
+  uses : ArrayList(FuncId),
   /// DEFAULT_ON_VERIFICATION D17: nothing checks this obligation at run
   /// time (`VcObligation.no_fallback`, `requires#N@row:col`); `.None` when
   /// its check runs.
@@ -911,7 +912,7 @@ VerifyFnReport :: struct(
   subset_construct : String,
   subset_source : String,
   /// The FuncVal id: the `assumes` closure follows calls by it.
-  func_id : String,
+  func_id : FuncId,
   /// The report is a `law`'s (`VerifyTask.is_law`): nothing runs it, so it
   /// fails unless `ok` in every proving mode (D13).
   (is_law : bool) ?= false,
@@ -1285,7 +1286,7 @@ verify_registered_functions :: (fn(cfg : &VerifyRunConfig, binary : &String) -> 
   verify_and_strip_tasks(cfg, binary, take_verify_tasks())
 );
 /// What the walk of one registered function's body gives, before any solver.
-WalkedFn :: struct(fn_id : String, func_id : String, body : VcBodyResult);
+WalkedFn :: struct(fn_id : String, func_id : FuncId, body : VcBodyResult);
 /// The obligations of every function `verify_registered_functions` would walk,
 /// for a prover other than Z3 (PROOF_KERNEL's lane KS). Nothing is solved.
 walk_registered_functions :: (fn(cfg : &VerifyRunConfig, ensures(r.is_empty() || (r(usize(0)).fn_id.len() > usize(0)))) -> (r : ArrayList(WalkedFn)))({
@@ -1541,7 +1542,7 @@ verify_and_strip_tasks :: (
   // outcome (`_run_deferred_call_probes`).
   mut(pending) := ArrayList(PendingCallProbes).new();
   // S2: a callee's report id, for the probes and `assumes` to name it.
-  task_ids := HashMap(String, String).new();
+  task_ids := HashMap(FuncId, String).new();
   for(&tasks, t => {
     _ := task_ids.insert(t.func_id.clone(), t.fn_id.clone());
   });
@@ -1833,9 +1834,9 @@ PendingCallProbes :: struct(report : usize, all : ArrayList(VcObligation), sourc
 /// callee that is `ok`. A probe can make its function `infeasible`, and then
 /// its own callers' probes are due, so it repeats until no outcome changes.
 _run_deferred_call_probes :: (
-  fn(reports : &mut ArrayList(VerifyFnReport), pending : &mut ArrayList(PendingCallProbes), cfg : &VerifyRunConfig, binary : &String, task_ids : &HashMap(String, String)) -> unit
+  fn(reports : &mut ArrayList(VerifyFnReport), pending : &mut ArrayList(PendingCallProbes), cfg : &VerifyRunConfig, binary : &String, task_ids : &HashMap(FuncId, String)) -> unit
 )({
-  index_of := HashMap(String, usize).new();
+  index_of := HashMap(FuncId, usize).new();
   (ri : usize) = usize(0);
   while(ri < reports.len(), {
     _ := index_of.insert(reports(ri).func_id.clone(), ri);
@@ -2215,7 +2216,7 @@ _result_has_no_value :: (fn(t : &TypeValue) -> bool)({
 });
 /// Does a parameter of `fid` carry a `refine(T, p)` predicate (a contract, so
 /// the function is not read as its definition)?
-_has_refined_params :: (fn(fid : &String) -> bool)({
+_has_refined_params :: (fn(fid : &FuncId) -> bool)({
   (hit : bool) = false;
   preds := get_func_refined_params(fid);
   for(&preds, p => {
@@ -2227,7 +2228,7 @@ _has_refined_params :: (fn(fid : &String) -> bool)({
 });
 /// The classes that need no name lookup, in order: a test file's function, a
 /// function no module-level binding names, `main`, a trait's member.
-_spec_class_by_place :: (fn(module_path : &String, func_id : &String, entry : &Option(SpecName)) -> Option(String))(
+_spec_class_by_place :: (fn(module_path : &String, func_id : &FuncId, entry : &Option(SpecName)) -> Option(String))(
   cond(
     (module_path.ends_with(".test.yo") || is_test_harness_module(module_path)) => Option(String).Some(String.from("test")),
     entry.is_none() => Option(String).Some(String.from("nested")),
@@ -2347,7 +2348,7 @@ _classify_specs :: (
 /// (`_uncontracted_gap`): one that owes nothing and is neither `no-value` nor
 /// `suspended` is specified by its definition.
 _uncontracted_class :: (
-  fn(body : &AstExpr, result : &TypeValue, func_id : &String, entry : &SpecName, contracted : bool, has_measure : bool, ensures(!r.is_empty())) -> (r : String)
+  fn(body : &AstExpr, result : &TypeValue, func_id : &FuncId, entry : &SpecName, contracted : bool, has_measure : bool, ensures(!r.is_empty())) -> (r : String)
 )(
   cond(
     _states_no_value(result, func_id) => String.from("no-value"),
@@ -2433,7 +2434,7 @@ SpecJudgement :: struct(owing : ArrayList(SpecFinding), stale : ArrayList(SpecBa
 /// Does a function with this result have nothing to state, whatever its
 /// contract says (§2.4 item 3)? It does not return, or its result has no value
 /// and it takes no `&mut` parameter.
-_states_no_value :: (fn(result : &TypeValue, func_id : &String) -> bool)(
+_states_no_value :: (fn(result : &TypeValue, func_id : &FuncId) -> bool)(
   is_never_type(result) || (_result_has_no_value(result) && !fn_takes_mut_ref_param(func_id))
 );
 /// Why task `t`, bound as `entry`, is `unspecified`; `.None` when it is
@@ -2471,7 +2472,7 @@ _spec_gap :: (
 /// parameter, and its body is a definition that calls itself only under a
 /// `decreases`.
 _uncontracted_gap :: (
-  fn(body : &AstExpr, result : &TypeValue, func_id : &String, entry : &SpecName, contracted : bool, has_measure : bool, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true)))
+  fn(body : &AstExpr, result : &TypeValue, func_id : &FuncId, entry : &SpecName, contracted : bool, has_measure : bool, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true)))
   -> (r : Option(String))
 )({
   none := Option(String).None;
@@ -3052,7 +3053,7 @@ _run_trivial_probe :: (
 /// `assumes` is: an obligation whose path holds the fact without its proof
 /// needing it is capped too.
 _cap_on_unproven_lemmas :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit)({
-  index_of := HashMap(String, usize).new();
+  index_of := HashMap(FuncId, usize).new();
   (ri : usize) = usize(0);
   while(ri < reports.len(), {
     _ := index_of.insert(reports(ri).func_id.clone(), ri);
@@ -3285,7 +3286,7 @@ _unproved_call_without_check :: (fn(t : &VerifyTask, rp : &VerifyFnReport) -> Op
 /// The report id of a lemma among `uses` (callee FuncVal ids) that this run
 /// verified and did not prove, other than report `self_index` itself.
 _unproven_lemma_on_path :: (
-  fn(uses : &ArrayList(String), self_index : usize, reports : &ArrayList(VerifyFnReport), index_of : &HashMap(String, usize)) -> Option(String)
+  fn(uses : &ArrayList(FuncId), self_index : usize, reports : &ArrayList(VerifyFnReport), index_of : &HashMap(FuncId, usize)) -> Option(String)
 )({
   (ui : usize) = usize(0);
   while(ui < uses.len(), {
@@ -3385,7 +3386,7 @@ _verdict_rank :: (fn(v : &VerifyVerdict) -> usize)(
 /// tasks, then the contracted-function site table (a dependency's callee),
 /// each under the id as called and under its unspecialized base; the FuncVal
 /// id itself when none knows it.
-_callee_report_id :: (fn(fid : &String, task_ids : &HashMap(String, String)) -> String)({
+_callee_report_id :: (fn(fid : &FuncId, task_ids : &HashMap(FuncId, String)) -> String)({
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
   match(
     assumed_fn_site(fid.clone()),
@@ -3415,10 +3416,10 @@ _callee_report_id :: (fn(fid : &String, task_ids : &HashMap(String, String)) -> 
     },
     .None => ()
   );
-  match(contracted_fn_site(fid.clone()), .Some(site) => site, .None => match(contracted_fn_site(base.clone()), .Some(site) => site, .None => fid.clone()))
+  match(contracted_fn_site(fid.clone()), .Some(site) => site, .None => match(contracted_fn_site(base.clone()), .Some(site) => site, .None => fid.text().clone()))
 });
 /// Is `fid` (or its unspecialized base) an `assumed()` function?
-_is_assumed_callee :: (fn(fid : &String) -> bool)({
+_is_assumed_callee :: (fn(fid : &FuncId) -> bool)({
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
   assumed_fn_site(fid.clone()).is_some() || assumed_fn_site(&base).is_some()
 });
@@ -3555,7 +3556,7 @@ _run_call_probe :: (
     obligations : &mut ArrayList(VerifyFnObligation),
     cfg : &VerifyRunConfig,
     binary : &String,
-    task_ids : &HashMap(String, String)
+    task_ids : &HashMap(FuncId, String)
   ) -> VerifyProbeReport
 )({
   pcfg := small_budget_config(cfg);
@@ -3625,9 +3626,9 @@ _run_call_probe :: (
 /// infeasible) obligation's path. Transitively: both lists of every callee
 /// on such a path that this run proved, to a fixpoint (recursion closes
 /// cycles).
-_fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashMap(String, String)) -> unit)({
+_fill_assumes :: (fn(reports : &mut ArrayList(VerifyFnReport), task_ids : &HashMap(FuncId, String)) -> unit)({
   // The report index of each FuncVal id this run verified.
-  index_of := HashMap(String, usize).new();
+  index_of := HashMap(FuncId, usize).new();
   (ri : usize) = usize(0);
   while(ri < reports.len(), {
     _ := index_of.insert(reports(ri).func_id.clone(), ri);
