@@ -16,6 +16,14 @@ on:
         description: "Take yo-cc from this earlier run (its id) and build the rest. Empty: build it."
         required: false
         default: ""
+      archives_run:
+        description: "With the gate: take the archives from this earlier run (its id) and build none"
+        required: false
+        default: ""
+      gate:
+        description: "Also build this commit's yo and run the gate G-T with it"
+        type: boolean
+        default: false
 
 concurrency:
   group: toolchain-${{ github.ref }}
@@ -33,7 +41,7 @@ defaults:
 jobs:
   yo-cc:
     name: yo-cc for ${{ matrix.triple }}
-    if: inputs.yo_cc_run == ''
+    if: inputs.yo_cc_run == '' && inputs.archives_run == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     strategy:
@@ -99,7 +107,7 @@ jobs:
   archives:
     name: The C library of every target, and one archive for each host
     needs: yo-cc
-    if: ${{ !cancelled() && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
+    if: ${{ !cancelled() && inputs.archives_run == '' && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -209,3 +217,93 @@ jobs:
             "$RUNNER_TEMP/emitted" debian:stable-slim "$alpine" scratch 2>&1 | tee "$RUNNER_TEMP/proof.log"
           python3 -I scripts/toolchain/object-formats.py "$RUNNER_TEMP"/proof/out-debian-stable-slim/free* | tee -a "$RUNNER_TEMP/proof.log"
           { echo '```'; grep -E '^(ok|fact|time|machine|peak|format)' "$RUNNER_TEMP/proof.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  yo:
+    name: A static yo of this commit (${{ matrix.arch }})
+    if: inputs.gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - id: seed
+        run: |
+          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/install-seed
+        with:
+          version: ${{ steps.seed.outputs.version }}
+      - uses: ./.github/actions/install-deps
+      - name: Yo to C, then C to a static executable, as the release does
+        env:
+          YO_MAIN_STACK_MB: "4096"
+        run: |
+          yo compile src/main.yo --optimize 2 --std-path ./std --emit-c --skip-c-compiler -o yo-musl > /dev/null
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh scripts/musl-compile.sh yo-musl.c yo-musl
+          mkdir -p yo-bundle/bin yo-bundle/vendor
+          cp yo-musl yo-bundle/bin/yo
+          cp -R std pack yo-bundle/
+          cp -R vendor/mimalloc yo-bundle/vendor/mimalloc
+          tar cf "$RUNNER_TEMP/yo-bundle.tar" yo-bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yo-bundle-${{ matrix.arch }}
+          path: ${{ runner.temp }}/yo-bundle.tar
+          retention-days: 14
+
+  gate:
+    name: G-T ${{ matrix.part }} (${{ matrix.image }}, ${{ matrix.host.arch }})
+    needs: [archives, yo]
+    if: ${{ !cancelled() && (needs.archives.result == 'success' || inputs.archives_run != '') && needs.yo.result == 'success' }}
+    runs-on: ${{ matrix.host.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6 # the repository's other batteries use the same runners
+      matrix:
+        host:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+        image: ["debian:stable-slim", alpine]
+        part: [smoke, self, "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/archives
+          run-id: ${{ inputs.archives_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: yo-bundle-${{ matrix.host.arch }}
+          path: ${{ runner.temp }}/yo
+      - name: The gate
+        run: |
+          image=${{ matrix.image }}
+          if [ "$image" = alpine ]; then image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock); fi
+          tar xf "$RUNNER_TEMP/yo/yo-bundle.tar" -C "$RUNNER_TEMP/yo"
+          # shellcheck disable=SC2086 # a part is one or two words
+          sh scripts/toolchain/gate.sh "$RUNNER_TEMP/yo/yo-bundle" \
+            "$RUNNER_TEMP"/archives/yo-toolchain-*-${{ matrix.host.arch }}-unknown-linux-musl.tar.xz \
+            "$RUNNER_TEMP/gate" "$image" ${{ matrix.part }} 2>&1 | tee "$RUNNER_TEMP/gate.log"
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### G-T ${{ matrix.part }}, ${{ matrix.image }}, ${{ matrix.host.arch }}"; echo '```'
+            grep -E '^(ok|fact|time|machine|toolchain|FAIL)|passed|failed|✗' "$RUNNER_TEMP/gate.log" | tail -100
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
