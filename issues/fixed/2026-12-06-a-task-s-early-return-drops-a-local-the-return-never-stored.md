@@ -1,5 +1,7 @@
 # A task's early return drops a local the return never stored
 
+**Status:** fixed (in v0.2.92 or earlier; the commit was not looked for). Test: `tests/move-only.test.yo`, "a task's early return drops no local it never stored".
+
 **Severity:** S2 — inside an `io.async` body, a `return` taken through `try`'s failure arm (or the `match` it expands to) releases the slot of the local that arm was initializing, although nothing was ever stored there: the local's `Drop` runs on a zeroed value. The same body in a plain function releases nothing. A `Drop` that acts on a field (a descriptor, an address) acts on zero.
 
 - Filed: 2026-12-06 by lane v85-e6b (ERRORS_AS_VALUES E-6b), converting

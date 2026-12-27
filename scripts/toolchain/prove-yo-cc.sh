@@ -1,23 +1,25 @@
 #!/bin/sh
-# Proves a `yo-cc` built by scripts/toolchain/build-yo-cc.sh (plans/backlog/BUNDLED_TOOLCHAIN.md §10, stage S0).
+# Proves a toolchain put together by scripts/toolchain/assemble.py, on a machine of its host's architecture
+# (plans/backlog/BUNDLED_TOOLCHAIN.md §10). scripts/toolchain/gate.sh is the gate of `yo` with it.
 #
 #   sh scripts/toolchain/prove-yo-cc.sh <toolchain tree> <work dir> <C from a released yo> <image>...
 #
 # <C from a released yo>: a directory with hello.c and hello-mimalloc.c (`yo compile <x>.yo -t
-# x86_64-unknown-linux-musl --emit-c --skip-c-compiler` on scripts/toolchain/proof/<x>.yo).
+# <arch>-unknown-linux-musl --emit-c --skip-c-compiler` on scripts/toolchain/proof/<x>.yo).
 #
 # Each image is a machine with no C compiler, no linker and no C headers (checked), and has no network. The steps run
-# there with yo-cc alone against one sysroot: Alpine's musl, which is static. The name `scratch` runs the first steps in
-# an image with no file at all, so nothing but the kernel can help. Run from the repository root; needs docker.
+# there with yo-cc and the toolchain's own C libraries. The name `scratch` runs the first steps in an image with no file
+# at all, so nothing but the kernel can help. Run from the repository root; needs docker.
 #
 # YO_C=<file>       also builds Yo itself from the released yo.c, in the first image; that yo has to emit the C the
 #                   released yo emits. YO_RELEASED names the directory the release is unpacked in.
-# YO_CC_PLAIN=<file> with YO_C, also times the executable that is linked with musl's malloc and memcpy.
 set -eu
 
 if [ "${1:-}" = --inside ]; then
   T=/t/bin/yo-cc
-  F="--target=x86_64-unknown-linux-musl --sysroot=/s"
+  A=$(uname -m)
+  S=/t/sysroot/$A-unknown-linux-musl
+  F="--target=$A-unknown-linux-musl --sysroot=$S"
   # The flags `yo compile` passes for a static musl program.
   Y="$F -std=c11 -fno-strict-aliasing -fwrapv -w -static"
   cd /o
@@ -39,22 +41,14 @@ if [ "${1:-}" = --inside ]; then
 
   # 1. Compile and link as separate steps, by the executable's own name only.
   $T clang $F -O2 -c /p/hello.c -o hello.o
-  $T clang $F -O2 -c /p/add.ll -o add.o
+  $T clang $F -Wno-override-module -O2 -c /p/add.ll -o add.o
   B=$(dirname "$($T clang $F -print-libgcc-file-name)")
-  $T ld.lld -static -o hello-two-steps /s/usr/lib/crt1.o /s/usr/lib/crti.o hello.o add.o \
-    --start-group "$B/libclang_rt.builtins.a" /s/usr/lib/libc.a --end-group /s/usr/lib/crtn.o
+  $T ld.lld -static -o hello-two-steps $S/lib/crt1.o $S/lib/crti.o hello.o add.o \
+    --start-group "$B/libclang_rt.builtins.a" $S/lib/libc.a --end-group $S/lib/crtn.o
   WANT="yo-cc 42 3 1.414 22906492245"
   is "C and IR, compiled and linked in two steps" "$(./hello-two-steps)" "$WANT"
 
-  # 2. One command. clang looks for a FILE named ld.lld, in its own directory first, so the tree holds that name as a
-  # symbolic link. Without the link, clang does not find the linker that is in the same executable.
-  mkdir alone
-  cp $T alone/yo-cc
-  if alone/yo-cc clang -resource-dir "$(dirname "$(dirname "$B")")" $F -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-no-name 2>no-name.log; then
-    echo "fact: clang links with no file named ld.lld"
-  else
-    echo "fact: clang does not link with no file named ld.lld: $(grep -i 'ld\.lld\|execute' no-name.log | head -1)"
-  fi
+  # 2. One command.
   $T clang $F -O2 -static /p/hello.c /p/add.ll -lm -pthread -o hello-one-step
   is "C and IR, one command, with the link named ld.lld" "$(./hello-one-step)" "$WANT"
   $T clang $F -O2 -flto=thin -static /p/hello.c /p/add.ll -lm -pthread -o hello-lto
@@ -80,11 +74,43 @@ if [ "${1:-}" = --inside ]; then
   timed "mimalloc's static.c, -O2" $T clang $Y -O2 -DMI_BUILD_RELEASE -I/m/include -c /m/src/static.c -o mi.o
   $T clang $Y -O2 -I/m/include /c/hello-mimalloc.c mi.o -lm -pthread -o yo-hello-mi
   is "the emitted C of hello-mimalloc.yo, -O2" "$(./yo-hello-mi)" "hello 2 16"
+  $T clang $Y -O2 -I/m/include /c/hello-mimalloc.c /t/runtime/$A-unknown-linux-musl/mimalloc.o -lm -pthread -o yo-hello-shipped
+  is "the same with the toolchain's mimalloc" "$(./yo-hello-shipped)" "hello 2 16"
 
-  # 5. The other object formats, with no C library: what lld and the two other targets can do before their sysroots.
-  $T clang --target=aarch64-unknown-linux-musl -O2 -ffreestanding -c /p/free.c -o free-arm64.o
-  $T ld.lld -static -e entry -o free-arm64 free-arm64.o
-  ran "ELF aarch64, linked"
+  # 5. Every target it has a C library for. The programs of this machine's glibc run where there is a glibc.
+  for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+    case $target in *-musl) static=-static ;; *) static= ;; esac
+    $T clang --target=$target --sysroot=/t/sysroot/$target $static -O2 /p/hello.c /p/add.ll -lm -pthread -o hello-$target
+    ran "a program for $target"
+  done
+  $T clang --target=wasm32-wasip1 --sysroot=/t/sysroot/wasm32-wasip1 -O2 /p/wasi.c -o hello-wasi.wasm
+  ran "a program for wasm32-wasip1"
+  G="--target=$A-unknown-linux-gnu --sysroot=/t/sysroot/$A-unknown-linux-gnu"
+  if ls /lib*/ld-linux-*.so.* /lib/*/libc.so.6 >/dev/null 2>&1; then
+    is "the program for this machine's glibc" "$(./hello-$A-unknown-linux-gnu)" "$WANT"
+    $T clang $G -O2 -flto=thin /p/hello.c /p/add.ll -lm -pthread -o hello-gnu-lto
+    is "the same with ThinLTO" "$(./hello-gnu-lto)" "$WANT"
+    $T clang $G -O2 /p/environ.c -o environ
+    is "a program that shares environ with glibc" "$(YO=1 ./environ)" "1 2 2"
+
+    # 6. Each sanitizer finds its fault, and names the line.
+    for s in address undefined thread memory leak; do
+      $T clang $G -g -O1 -fsanitize=$s -fno-omit-frame-pointer -DFAULT_$s /p/faults.c -pthread -o fault-$s
+      if ASAN_SYMBOLIZER_PATH=/t/bin/llvm-symbolizer MSAN_SYMBOLIZER_PATH=/t/bin/llvm-symbolizer \
+        LSAN_SYMBOLIZER_PATH=/t/bin/llvm-symbolizer UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1:external_symbolizer_path=/t/bin/llvm-symbolizer \
+        TSAN_OPTIONS=external_symbolizer_path=/t/bin/llvm-symbolizer ./fault-$s >fault-$s.log 2>&1; then
+        fail "the $s sanitizer found nothing"
+      fi
+      grep -q "fault_$s.*faults.c:" fault-$s.log || { cat fault-$s.log; fail "the $s sanitizer's report has no line of faults.c"; }
+      ran "the $s sanitizer"
+    done
+  fi
+  $T clang $F -static -O1 -fsanitize=undefined -fsanitize-minimal-runtime -fno-sanitize-recover=all -DFAULT_undefined /p/faults.c -o fault-minimal
+  if ./fault-minimal 2>fault-minimal.log; then fail "the minimal UBSan found nothing"; fi
+  grep -q 'ubsan: ' fault-minimal.log || { cat fault-minimal.log; fail "the minimal UBSan said nothing"; }
+  ran "the minimal UBSan of musl"
+
+  # 7. The other object formats, with no C library: what lld and the two other targets can do before their sysroots.
   $T clang --target=wasm32-unknown-unknown -O2 -ffreestanding -c /p/free.c -o free-wasm.o
   $T wasm-ld --no-entry --export=entry -o free.wasm free-wasm.o
   ran "WebAssembly, linked"
@@ -99,16 +125,14 @@ if [ "${1:-}" = --inside ]; then
   exit 0
 fi
 
-# --inside-yo-c: Yo from its published C. The sysroot holds Alpine's static OpenSSL as well.
+# --inside-yo-c: Yo from its published C. /ssl holds Alpine's static OpenSSL, the one library the toolchain has not.
 if [ "${1:-}" = --inside-yo-c ]; then
-  F="--target=x86_64-unknown-linux-musl --sysroot=/s -std=c11 -fno-strict-aliasing -fwrapv -w"
-  for cc in /t/bin/yo-cc /plain/yo-cc; do
-    [ -e $cc ] || continue
-    for O in 0 2; do
-      s0=$(date +%s)
-      $cc clang $F -resource-dir /t/lib/clang/* -O$O -c /yo.c -o /o/yo-O$O.o
-      echo "time: yo.c ($(wc -c </yo.c) bytes) with $cc, -O$O: $(($(date +%s) - s0)) s"
-    done
+  A=$(uname -m)-unknown-linux-musl
+  F="--target=$A --sysroot=/t/sysroot/$A -I/ssl/include -L/ssl/lib -std=c11 -fno-strict-aliasing -fwrapv -w"
+  for O in 0 2; do
+    s0=$(date +%s)
+    /t/bin/yo-cc clang $F -O$O -c /yo.c -o /o/yo-O$O.o
+    echo "time: yo.c ($(wc -c </yo.c) bytes), -O$O: $(($(date +%s) - s0)) s"
   done
   echo "peak memory of this machine: $(($(cat /sys/fs/cgroup/memory.peak) / 1048576)) MB"
   /t/bin/yo-cc clang $F -O2 -DMI_BUILD_RELEASE -I/m/include -c /m/src/static.c -o /o/mi.o
@@ -132,15 +156,8 @@ EMITTED=$(cd "$3" && pwd)
 shift 3
 ALPINE=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
 
-# The sysroot: Alpine's musl and the kernel's user headers, as packaged. Stage S1 builds its own.
-rm -rf "$WORK/sysroot"
-mkdir -p "$WORK/sysroot"
-docker run --rm -v "$WORK/sysroot:/s" "$ALPINE" sh -euc \
-  "apk add --no-cache -q musl-dev linux-headers; mkdir -p /s/usr/lib; cp -R /usr/include /s/usr/;
-   cp /usr/lib/*crt*.o /usr/lib/lib*.a /s/usr/lib/; chown -R $(id -u):$(id -g) /s"
-
 mounts() {
-  echo "-v $TREE:/t:ro -v $WORK/sysroot:/s:ro -v $PWD/scripts/toolchain/proof:/p:ro -v $EMITTED:/c:ro \
+  echo "-v $TREE:/t:ro -v $PWD/scripts/toolchain/proof:/p:ro -v $EMITTED:/c:ro \
     -v $PWD/vendor/mimalloc:/m:ro -v $PWD/scripts/toolchain/prove-yo-cc.sh:/prove.sh:ro -v $1:/o"
 }
 
@@ -153,30 +170,35 @@ for image in "$@"; do
   if [ "$image" = scratch ]; then
     tar cf - -T /dev/null | docker import - yo-cc-scratch >/dev/null
     run() { docker run --rm --network none --user "$(id -u):$(id -g)" $(mounts "$out") yo-cc-scratch "$@"; }
-    run /t/bin/yo-cc clang --target=x86_64-unknown-linux-musl --sysroot=/s -w -O2 -c /c/hello.c -o /o/hello.o
-    b=$(run /t/bin/yo-cc clang --target=x86_64-unknown-linux-musl -print-libgcc-file-name)
-    run /t/bin/yo-cc ld.lld -static -o /o/hello /s/usr/lib/crt1.o /s/usr/lib/crti.o /o/hello.o \
-      --start-group "$b" /s/usr/lib/libc.a --end-group /s/usr/lib/crtn.o
+    musl=$(uname -m)-unknown-linux-musl
+    s=/t/sysroot/$musl
+    run /t/bin/yo-cc clang --target=$musl --sysroot=$s -w -O2 -c /c/hello.c -o /o/hello.o
+    b=$(run /t/bin/yo-cc clang --target=$musl -print-libgcc-file-name)
+    run /t/bin/yo-cc ld.lld -static -o /o/hello $s/lib/crt1.o $s/lib/crti.o /o/hello.o \
+      --start-group "$b" $s/lib/libc.a --end-group $s/lib/crtn.o
     got=$(run /o/hello)
     [ "$got" = "hello 2 16" ] || { echo "FAIL: '$got'"; exit 1; }
     echo "ok: the emitted C of hello.yo, compiled, linked and run in an image with no file"
   else
-    docker run --rm --network none --user "$(id -u):$(id -g)" $(mounts "$out") "$image" sh /prove.sh --inside
+    # ThreadSanitizer starts itself again with no address randomization, which docker's default profile refuses.
+    docker run --rm --network none --security-opt seccomp=unconfined --user "$(id -u):$(id -g)" $(mounts "$out") "$image" \
+      sh /prove.sh --inside
   fi
   echo "::endgroup::"
 done
 
 if [ -n "${YO_C:-}" ]; then
   echo "::group::yo.c on $1"
-  docker run --rm -v "$WORK/sysroot:/s" "$ALPINE" sh -euc \
-    "apk add --no-cache -q openssl-dev openssl-libs-static; cp -R /usr/include/openssl /s/usr/include/;
-     cp /usr/lib/libssl.a /usr/lib/libcrypto.a /s/usr/lib/; chown -R $(id -u):$(id -g) /s"
+  rm -rf "$WORK/ssl"
+  mkdir -p "$WORK/ssl/include" "$WORK/ssl/lib"
+  docker run --rm -v "$WORK/ssl:/s" "$ALPINE" sh -euc \
+    "apk add --no-cache -q openssl-dev openssl-libs-static; cp -R /usr/include/openssl /s/include/;
+     cp /usr/lib/libssl.a /usr/lib/libcrypto.a /s/lib/; chown -R $(id -u):$(id -g) /s"
   out=$WORK/out-yo-c
   rm -rf "$out"
-  mkdir -p "$out" "$WORK/plain"
-  if [ -n "${YO_CC_PLAIN:-}" ]; then cp "$YO_CC_PLAIN" "$WORK/plain/yo-cc"; fi
+  mkdir -p "$out"
   # shellcheck disable=SC2046 # the mounts are a word list
-  docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp $(mounts "$out") -v "$WORK/plain:/plain:ro" \
+  docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp $(mounts "$out") -v "$WORK/ssl:/ssl:ro" \
     -v "$(realpath "$YO_C"):/yo.c:ro" -v "$YO_RELEASED:/release:ro" "$1" sh /prove.sh --inside-yo-c
   echo "::endgroup::"
 fi

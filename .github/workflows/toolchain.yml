@@ -1,10 +1,11 @@
 name: Bundled toolchain
 
-# Builds `yo-cc`, the clang and lld that Yo will ship so that nobody installs a C compiler
-# (plans/backlog/BUNDLED_TOOLCHAIN.md): stage S0, Linux x86_64 only, from the LLVM source release that toolchain.lock pins.
+# Builds the toolchain that Yo will ship so that nobody installs a C compiler (plans/backlog/BUNDLED_TOOLCHAIN.md), for
+# the Linux hosts (stage S1), from the sources that toolchain.lock pins: `yo-cc`, which is clang and lld, on a runner of
+# each architecture, then once the C library of every target, then one archive for each host.
 #
-# Run by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner, and nothing in `yo` uses the result yet.
-# It publishes nothing: the toolchain is an artifact of the run.
+# Run by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
+# It publishes nothing: the archives are artifacts of the run.
 #
 # No Actions cache: the repository's 10 GB hold the compiler binaries that every battery restores.
 
@@ -12,20 +13,17 @@ on:
   workflow_dispatch:
     inputs:
       yo_cc_run:
-        description: "Prove the yo-cc of this earlier run (its id) and build nothing. Empty: build."
+        description: "Take yo-cc from this earlier run (its id) and build the rest. Empty: build it."
         required: false
         default: ""
 
 concurrency:
   group: toolchain-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
   actions: read # the artifact of an earlier run
-
-env:
-  YO_RELEASE: v0.2.93
 
 # `bash` by name turns `pipefail` on: a proof that fails must not pass because its output goes through `tee`.
 defaults:
@@ -34,10 +32,16 @@ defaults:
 
 jobs:
   yo-cc:
-    name: yo-cc for x86_64-unknown-linux-musl
+    name: yo-cc for ${{ matrix.triple }}
     if: inputs.yo_cc_run == ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, triple: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-musl }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,25 +74,16 @@ jobs:
           if readelf -lW tree/bin/yo-cc | grep -E 'INTERP|DYNAMIC'; then
             echo "::error::yo-cc is not a static executable"; exit 1
           fi
-          if readelf -sW yo-cc-musl-malloc tree/bin/yo-cc | grep -q ' UND [a-z]'; then
-            echo "::error::undefined symbols"; exit 1
+          if ! readelf -hW tree/bin/yo-cc | grep -q 'EXEC'; then
+            echo "::error::yo-cc is position independent: its relocations are applied at every start"; exit 1
           fi
-          readelf -SW tree/bin/yo-cc
-          name=yo-toolchain-llvm$LLVM_VERSION-x86_64-unknown-linux-musl
-          mv tree "$name"
-          XZ_OPT='-9e -T0' tar cJf "$name.tar.xz" "$name"
-          tar czf "$name.tar.gz" "$name"
-          tar cf - "$name" | zstd -q -19 --long=27 -T0 -o "$name.tar.zst"
-          xz -9 -T0 -k -c "$name/bin/yo-cc" > yo-cc.xz
-          gzip -9 -c "$name/bin/yo-cc" > yo-cc.gz
+          tar cf yo-cc.tar tree
           {
-            echo "### yo-cc, LLVM $LLVM_VERSION, x86_64-unknown-linux-musl"
+            echo "### yo-cc, LLVM $LLVM_VERSION, ${{ matrix.triple }}"
             echo
-            echo "| What | Bytes |"
+            echo "| Bytes, raw | \`xz -9\` |"
             echo "| --- | --- |"
-            for f in "$name/bin/yo-cc" yo-cc.xz yo-cc.gz yo-cc-musl-malloc yo-cc-more-tools "$name.tar.xz" "$name.tar.gz" "$name.tar.zst"; do
-              [ ! -e "$f" ] || echo "| \`$f\` | $(stat -c %s "$f") |"
-            done
+            echo "| $(stat -c %s tree/bin/yo-cc) | $(xz -9 -T0 -c tree/bin/yo-cc | wc -c) |"
             echo
             echo "| Phase | Seconds |"
             echo "| --- | --- |"
@@ -97,16 +92,12 @@ jobs:
           df -h /; du -sh "$RUNNER_TEMP/build"
       - uses: actions/upload-artifact@v4
         with:
-          name: yo-cc-x86_64-unknown-linux-musl
-          path: |
-            ${{ runner.temp }}/out/*.tar.xz
-            ${{ runner.temp }}/out/yo-cc-musl-malloc
-            ${{ runner.temp }}/out/times.tsv
-          compression-level: 0
+          name: yo-cc-${{ matrix.triple }}
+          path: ${{ runner.temp }}/out/yo-cc.tar
           retention-days: 30
 
-  prove:
-    name: Compile and link with yo-cc alone
+  archives:
+    name: The C library of every target, and one archive for each host
     needs: yo-cc
     if: ${{ !cancelled() && (needs.yo-cc.result == 'success' || inputs.yo_cc_run != '') }}
     runs-on: ubuntu-latest
@@ -117,34 +108,104 @@ jobs:
           submodules: recursive
       - uses: actions/download-artifact@v8
         with:
-          name: yo-cc-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/artifact
+          pattern: yo-cc-*
+          path: ${{ runner.temp }}/yo-cc
           run-id: ${{ inputs.yo_cc_run || github.run_id }}
           github-token: ${{ github.token }}
+      - name: Fetch the pinned sources and check their hashes
+        run: |
+          mkdir "$RUNNER_TEMP/src" "$RUNNER_TEMP/dl"
+          for name in llvm musl glibc linux wasi-libc; do
+            read -r _ _ sha url < <(grep "^$name " toolchain.lock)
+            file=$RUNNER_TEMP/dl/$name
+            curl -fsSL --retry 3 --retry-connrefused -o "$file" "$url"
+            echo "$sha  $file" | sha256sum -c -
+            mkdir "$RUNNER_TEMP/src/$name"
+            tar xf "$file" -C "$RUNNER_TEMP/src/$name" --strip-components=1
+            rm "$file"
+          done
+          for host in x86_64 aarch64; do
+            mkdir "$RUNNER_TEMP/$host"
+            tar xf "$RUNNER_TEMP/yo-cc/yo-cc-$host-unknown-linux-musl/yo-cc.tar" -C "$RUNNER_TEMP/$host"
+          done
+      - name: glibc
+        run: |
+          image=$(awk '$1 == "debian" { print $4 "@sha256:" $3 }' toolchain.lock)
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-glibc.sh /t/src/glibc /t/src/linux /t/glibc-build /t/glibc
+      - name: The other libraries, the compiler's runtimes and mimalloc
+        run: |
+          image=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
+          docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$PWD:/w:ro" -w /w -v "$RUNNER_TEMP:/t" "$image" \
+            sh scripts/toolchain/build-sysroots.sh /t/x86_64/tree /t/src /t/glibc /t/sysroots-build /t/sysroots
+      - name: The archives
+        run: |
+          for host in x86_64 aarch64; do
+            python3 -I scripts/toolchain/assemble.py $host-unknown-linux-musl "$RUNNER_TEMP/$host/tree" \
+              "$RUNNER_TEMP/sysroots" "$RUNNER_TEMP/src" "$RUNNER_TEMP/out" | tee "$RUNNER_TEMP/$host.txt"
+          done
+          {
+            echo "### The archives, as \`host\` lines of toolchain.lock"
+            echo '```'
+            for f in "$RUNNER_TEMP"/out/*.tar.xz; do
+              triple=$(basename "$f" .tar.xz | sed "s/^yo-toolchain-$(awk '$1 == "toolchain-id" { print $2 }' toolchain.lock)-//")
+              echo "host $triple $(sha256sum "$f" | cut -d' ' -f1) $(stat -c %s "$f")"
+            done
+            cat "$RUNNER_TEMP"/*.txt
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/out/*.tar.xz
+          compression-level: 0
+          retention-days: 90
+
+  prove:
+    name: Compile and link with the archive alone (${{ matrix.triple }})
+    needs: archives
+    if: ${{ !cancelled() && needs.archives.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, triple: x86_64-unknown-linux-musl, gnu: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-musl, gnu: aarch64-unknown-linux-gnu }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-archives
+          path: ${{ runner.temp }}/archives
+      - id: seed
+        run: |
+          echo "version=$(sed -n 's/^  SEED_VERSION: *//p' .github/workflows/test.yml | head -1)" >> "$GITHUB_OUTPUT"
       - name: Install the released yo whose C is compiled
         uses: ./.github/actions/install-seed
         with:
-          version: ${{ env.YO_RELEASE }}
+          version: ${{ steps.seed.outputs.version }}
       - name: Emit C with the released yo
         env:
           GH_TOKEN: ${{ github.token }}
+          YO_RELEASE: ${{ steps.seed.outputs.version }}
         run: |
           mkdir "$RUNNER_TEMP/emitted" "$RUNNER_TEMP/tree"
           for p in hello hello-mimalloc; do
-            yo compile scripts/toolchain/proof/$p.yo -t x86_64-unknown-linux-musl --emit-c --skip-c-compiler \
+            yo compile scripts/toolchain/proof/$p.yo -t ${{ matrix.triple }} --emit-c --skip-c-compiler \
               -o "$RUNNER_TEMP/emitted/$p" > /dev/null
           done
-          ls -l "$RUNNER_TEMP/emitted"
-          gh release download "$YO_RELEASE" -p "yo-$YO_RELEASE-x86_64-unknown-linux-gnu.c.gz" -O "$RUNNER_TEMP/yo.c.gz"
+          gh release download "$YO_RELEASE" -p "yo-$YO_RELEASE-${{ matrix.gnu }}.c.gz" -O "$RUNNER_TEMP/yo.c.gz"
           gunzip "$RUNNER_TEMP/yo.c.gz"
-          tar xf "$RUNNER_TEMP"/artifact/yo-toolchain-*.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
-          chmod +x "$RUNNER_TEMP/artifact/yo-cc-musl-malloc"
+          tar xf "$RUNNER_TEMP"/archives/yo-toolchain-*-${{ matrix.triple }}.tar.xz -C "$RUNNER_TEMP/tree" --strip-components=1
           echo "YO_RELEASED=$(dirname "$(dirname "$(realpath "$(command -v yo)")")")" >> "$GITHUB_ENV"
       - name: Prove
         run: |
           alpine=$(awk '$1 == "alpine" { print $4 "@sha256:" $3 }' toolchain.lock)
-          YO_C="$RUNNER_TEMP/yo.c" YO_CC_PLAIN="$RUNNER_TEMP/artifact/yo-cc-musl-malloc" \
-            sh scripts/toolchain/prove-yo-cc.sh "$RUNNER_TEMP/tree" "$RUNNER_TEMP/proof" "$RUNNER_TEMP/emitted" \
-            debian:stable-slim "$alpine" scratch 2>&1 | tee "$RUNNER_TEMP/proof.log"
+          YO_C="$RUNNER_TEMP/yo.c" sh scripts/toolchain/prove-yo-cc.sh "$RUNNER_TEMP/tree" "$RUNNER_TEMP/proof" \
+            "$RUNNER_TEMP/emitted" debian:stable-slim "$alpine" scratch 2>&1 | tee "$RUNNER_TEMP/proof.log"
           python3 -I scripts/toolchain/object-formats.py "$RUNNER_TEMP"/proof/out-debian-stable-slim/free* | tee -a "$RUNNER_TEMP/proof.log"
           { echo '```'; grep -E '^(ok|fact|time|machine|peak|format)' "$RUNNER_TEMP/proof.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
