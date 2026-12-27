@@ -31,8 +31,14 @@ shape of the type around it. `r` has no mark and no name, so its shape decides, 
 for both fields, bound to `n`, and `&m` may not be there. An elided origin without a mark can also have come with the type
 that replaced a type variable, so "no mark" does not say that the definition elides it.
 
-## Fix direction
+## Fix
 
-Rule O2-d (a type definition names every origin it holds) refuses `H` where it is written; it lands with B4
-(`tests/origins/facts/README.md`, the entry conditions of O2-d). Until then the row of `instance-field-own-elided` in
-`DISAGREEMENTS.tsv` names this entry.
+Fixed on 2026-12-27, without rule O2-d. A constructor marks every field that names one of its parameters with the origins of
+the argument (`#a.k`, `t_origin_of_argument`). So when the marks of a type's application cover every origin of an argument,
+an elided `&` with no mark whose shape is that argument's cannot have come with it: the definition wrote it, and it is the
+field's own position. `_mark_told` and `_is_own_elision` (`src/evaluator/loans/relate.yo`) say so where a type is walked to
+its positions and where two types are related.
+
+Tests, in `tests/origins/facts/review/`: `own-elided-field-beside-its-argument-pos` (this program, accepted), and three wrong
+ones that stay refused: `own-elided-field-beside-its-argument-kept` (E0911), `own-elided-field-in-a-generic-body` (E0923)
+and `own-elided-field-lent-mutably` (E0911).
