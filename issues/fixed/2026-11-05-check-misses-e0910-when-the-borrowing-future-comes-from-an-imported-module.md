@@ -1,5 +1,7 @@
 # `check` misses E0910 when the borrowing future comes from an imported module
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/cli-cases/check-a-borrowing-future-from-an-imported-module`.
+
 **Severity:** S2 — `yo check` accepts a program that `yo compile` rejects. An `io.await` whose future borrows a place and whose bundle is not a place passes `check`, and so passes the LSP and `check ./src`, when the async function is defined in another module. The error shows up only in codegen (`compile`, `build`).
 
 Found 2026-11-05 by V5 part B (the `ref`-declaration migration), on `vbd/v5-part-b` merged with develop `95209c9b5`, using the v0.2.74 seed with `--std-path ./std`.

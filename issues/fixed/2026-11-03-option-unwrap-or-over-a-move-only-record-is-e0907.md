@@ -1,5 +1,7 @@
 # `Option(P).unwrap_or(v)` over a move-only record is E0907 inside the prelude
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. `opt.unwrap_or(default)` fails to compile when the element is a record that is move-only only through its fields: a struct holding a `String`, an `ArrayList` or a `Drop` type, with no `Drop` of its own. The user gets E0907 at their call, pointing into the prelude's `unwrap_or`, and the only way out is to write the `match` by hand. Since B8 every struct holding a `String` or an `ArrayList` is such a record, so a very common pattern stops compiling.
 
 Found 2026-11-03 by B8 while writing a reproducer for another bug.

@@ -1,5 +1,7 @@
 # A borrow-returning generic method breaks its own `&T` parameters
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a generic impl method whose result type is `&T`/`&mut T` gets pointer-flavored `&T` parameters whose every use (forwarding to another `&T` parameter, reading into a `&T`-typed local) emits a C pointer where the callee expects the value, so the program does not compile; the check passes and the failure surfaces only in the C compiler.
 
 **Found:** 2026-10-25, implementing B7c (`HashMapEntry.or_insert` returning `&mut V`, decision 22). Reproduces identically on the seed `yo` v0.2.70 and on a b6-a tree build, so it is not new in the branch.
@@ -79,3 +81,33 @@ instead of the pointee.
   returning `V` (the pre-B7c contract) with the entry/slot machinery in
   place; flipping the return types is the follow-up.
 - `get_or_insert`/`get_or_insert_with` returning `&mut V` (Rust's shape).
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `9`.
+
+```yo
+{ println } :: import("std/fmt");
+Box2 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, w : T));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  Box2(T),
+  inner : (fn(self : &mut Self, value : &T) -> T)({
+    (out : T) = value.*;
+    out
+  }),
+  outer : (fn(self : &mut Self, d : &T) -> &mut T)({
+    (x : T) = self.inner(&d.*);
+    consume(self.v = x);
+    &mut self.v
+  })
+);
+main :: (fn() -> unit)({
+  mut(b) := Box2(i32)(v : i32(1), w : i32(2));
+  d := i32(9);
+  r := b.outer(&d);
+  println(&r.*);
+});
+export(main);
+```

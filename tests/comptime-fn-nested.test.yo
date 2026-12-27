@@ -100,3 +100,15 @@ test("comptime_fn: a reference parameter read with .* folds", {
   r_add1 :: c_add1(&v);
   assert(r_add1 == 21, "comptime_fn over a fn reading its &i32 parameter folds to 21");
 });
+
+test("comptime_assert on a nested-fn CTFE result is not vacuous", {
+  outer :: (fn(x : i32) -> i32)({
+    helper :: (fn(y : i32) -> i32)({
+      return(y * 2);
+    });
+    return(helper(x));
+  });
+  c :: comptime_fn(outer);
+  r :: c(20);
+  comptime_expect_error(comptime_assert(r == 999), "comptime_assert");
+});

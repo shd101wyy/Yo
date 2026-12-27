@@ -1,5 +1,7 @@
 # A `ref` payload in another variant makes a move-only match binding a borrow
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program is rejected with E0901. Matching an owned
 enum value whose type has a `ref` payload in ANY variant binds a move-only
 struct payload of a different variant as a borrow. Moving that binding out
@@ -7,7 +9,7 @@ of the arm is then "cannot be moved either: it is borrowed (a `&T`
 parameter or a `match`/`for` binding)". The same enum with a non-`ref`
 payload in the other variant compiles.
 
-**Status:** open. **Found:** 2026-10-23 by the V2b B8 flip probe
+**Status when filed:** open. **Found:** 2026-10-23 by the V2b B8 flip probe
 (`plans/handover/VBD_B8_PROBE_CENSUS_2026-10-22.md`), while it minimized the
 `derive(FromJson)` leak
 (`issues/fixed/2026-10-23-an-early-return-in-a-derive-generated-body-skips-the-drop-of-a-value-local.md`).
@@ -72,3 +74,20 @@ enum that keeps an `Rc`, `Arc` or other `ref` payload next to a move-only
 value payload (the `Dyn` and tree types of B12/B13) hits it. On develop
 today it blocks `derive(FromJson)` for every struct that has a move-only
 struct field.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `7`.
+
+```yo
+{ println } :: import("std/fmt");
+I :: struct(a : i32);
+R :: struct(b : i32);
+E :: enum(A(i : I), B(r : Rc(R)));
+main :: (fn() -> unit)({
+  e := E.A(I(a : i32(7)));
+  x := match(e, .A(o) => o, .B(..) => I(a : i32(0)));
+  println(&x.a);
+});
+export(main);
+```

@@ -95,7 +95,7 @@ The design is written out in `plans/VALUES_BY_DEFAULT.md`, decision 39,
        may keep using it; the `FnOnce` body spelling landed 2026-10-28
        (`issues/fixed/2026-10-25-a-generic-fnonce-parameter-cannot-be-called.md`),
        and `or_insert`/`or_insert_with` returning `&mut V` on
-       `issues/2026-10-25-a-borrow-returning-generic-method-breaks-its-own-typed-parameters.md`;
+       `issues/fixed/2026-10-25-a-borrow-returning-generic-method-breaks-its-own-typed-parameters.md`;
      - a consuming `into_iter(self : Self)`;
      - `iter()` and the `*Ptr` iterators under
        `pragma(Pragma.AllowUnsafe)`.

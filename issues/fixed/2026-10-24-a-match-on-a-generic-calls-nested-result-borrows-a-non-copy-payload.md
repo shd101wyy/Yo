@@ -1,8 +1,10 @@
 # A `match` on a generic call's `Result(Option(V), E)` cannot move a non-`Copy` payload out, so `HashMap(K, V).insert` rejects a `Clone`-only `V`
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — `HashMap(u64, Inner).insert(k, v)` is E0901 inside `std/collections/hash_map.yo` when `Inner` derives `Clone` without `Copy` (or has neither and no `Drop`), so such a map cannot be filled; deriving `Copy` or giving the type a `Drop` impl hides it.
 
-**Status:** open. Found 2026-10-24 while probing `&mut` projections for VBD P3. Pre-existing: the v0.2.68 seed and the develop tree binary (`f271ed005`) report the same error.
+**Status when filed:** open. Found 2026-10-24 while probing `&mut` projections for VBD P3. Pre-existing: the v0.2.68 seed and the develop tree binary (`f271ed005`) report the same error.
 
 ## Reproducer
 
@@ -39,3 +41,18 @@ The message prints the binding's type as `Option(V)`: the callee's DECLARED retu
 ## Fix plan
 
 Decide the match mode (and type the bindings) from the instantiated scrutinee type, then add the table's E0901 rows as passing tests: a `HashMap(i32, V)` of a `Clone`-only `V` in `tests/move_only_collections.test.yo`, and the repro's `passc` shape.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It compiles and runs.
+
+```yo
+{ HashMap } :: import("std/collections/hash-map");
+Inner :: struct(n : i32);
+derive(Inner, Clone);
+main :: (fn() -> unit)({
+  mut(m) := HashMap(u64, Inner).new();
+  consume(m.insert(u64(3), Inner(n : i32(10))));
+});
+export(main);
+```

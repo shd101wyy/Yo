@@ -1,8 +1,10 @@
 # A borrowing future returned through a delegating call is rejected (E0909)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a function cannot return another call's borrowing future, even when every place it borrows is rooted at the function's own `&` parameter, so a trait impl cannot delegate to an inherent method whose future borrows `self`.
 
-**Status:** open. Found 2026-10-25 on `feat/v3-std-cell-free-resources` (VBD V3 review round), when every resource I/O future started to borrow its handle: `TcpStream`'s `Reader.read` was `self.read(buf, size, io)` delegating to the inherent `read`, and that became E0909. Reproduces with the v0.2.69 seed.
+**Status when filed:** open. Found 2026-10-25 on `feat/v3-std-cell-free-resources` (VBD V3 review round), when every resource I/O future started to borrow its handle: `TcpStream`'s `Reader.read` was `self.read(buf, size, io)` delegating to the inherent `read`, and that became E0909. Reproduces with the v0.2.69 seed.
 
 ## Reproducer
 
@@ -56,3 +58,30 @@ the callee's future borrows a place that is itself the RETURNING function's
 borrow-of-a-borrow the re-rooting does not flatten; still E0909 with the same
 message (re-verified on the tree binary of head `6813beda2`). The issue stays
 open for that shape.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `3` twice.
+
+```yo
+{ println } :: import("std/fmt");
+S :: struct(x : Box(i32));
+impl(
+  S,
+  m : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
+    io.async({ s : &self.* }(io : Io) => s.x.*)
+  ),
+  d : (fn(self : &Self, io : Io) -> Impl(Future(i32)))(
+    self.*.m(io)
+  )
+);
+d2 :: (fn(s : &S, io : Io) -> Impl(Future(i32)))(
+  s.m(io)
+);
+main :: (fn(io : Io) -> unit)({
+  s := S(x : Box(i32).new(i32(3)));
+  println(io.await(s.d(io)));
+  println(io.await(d2(&s, io)));
+});
+export(main);
+```

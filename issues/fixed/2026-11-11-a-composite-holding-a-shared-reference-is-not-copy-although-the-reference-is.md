@@ -1,5 +1,7 @@
 # A composite holding a shared reference is not `Copy` although the reference is
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. Valid programs are rejected: `slot := Option(&i32).Some(&b); a := slot; c := slot;` is E0901
 "use of moved value: `slot`", and so is matching an `Option(&String)` twice or copying a `(&i32, &i32)` tuple.
 `&T` is `Copy` and the prelude has `impl(where(T <: Copy), Option(T), Copy())`, so the copies should be legal.

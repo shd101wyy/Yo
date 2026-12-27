@@ -1,5 +1,7 @@
 # A mutable local bound to a `fn` pointer parameter and lent with `&mut` emits `void*` and fails the C compile
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2: a program the checker accepts, and the diagnostics of the sibling
 issue name as "the working form", fails in the C compiler.
 
@@ -43,3 +45,24 @@ value (a bare function-pointer type) falls back to `void*`; a by-value parameter
 Open, not fixed. `tests/parameter_modes.test.yo` carries no case for it (the case that
 exposed it was dropped from the test for the sibling issue). A fix needs a test that
 runs this program.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `2`.
+
+```yo
+{ println } :: import("std/fmt");
+use_it :: (fn(p : &mut (fn(a : &i32) -> i32)) -> i32)({
+  x := i32(1);
+  p.*(&x)
+});
+apply :: (fn(f : (fn(a : &i32) -> i32)) -> i32)({
+  mut(g) := f;
+  use_it(&mut g)
+});
+main :: (fn() -> unit)({
+  inc := (fn(a : &i32) -> i32)(a.* + i32(1));
+  println(apply(inc));
+});
+export(main);
+```

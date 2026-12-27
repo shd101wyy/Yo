@@ -1,5 +1,7 @@
 # A string literal argument to a `*u8` parameter emits invalid C
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — in an `AllowUnsafe` file, passing a string literal to a
 Yo function whose parameter is `*u8` type-checks, and the C compiler then
 rejects the emitted call; spelling the conversion `*(u8)("abc")` works.
@@ -39,3 +41,18 @@ argument check should reject the implicit conversion for a Yo function (raw
 pointers are unsafe-only, and `*(u8)("abc")` states it), or the emitter should
 render it as the explicit cast does. Not investigated further: out of scope
 for the branch that found it.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `abc`.
+
+```yo
+{ printf } :: import("std/libc/stdio");
+show :: (fn(name : *u8) -> unit)({
+  unsafe(printf("%s\n", name));
+});
+main :: (fn() -> unit)({
+  unsafe(show("abc"));
+});
+export(main);
+```

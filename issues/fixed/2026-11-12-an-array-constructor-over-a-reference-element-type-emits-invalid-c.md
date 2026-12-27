@@ -1,5 +1,7 @@
 # An array constructor over a reference element type emits invalid C
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — `Array(&i32, 2)(rx, rx)` over a reference binding passes `yo check` but the C compiler rejects it, and no spelling of the constructor builds an array of references.
 
 - Filed: 2026-11-12 (tuplec lane, probing the array shape of `issues/fixed/2026-11-12-a-tuple-of-by-value-reference-parameters-emits-invalid-c.md`).

@@ -1,5 +1,7 @@
 # A trait-qualified call passes check and emits the trait's type name as a C value
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. A call qualified by the TRAIT name — `Bump.bump(&mut s)`, `Get.get(&s)`, `Store.put(&mut s, &b)` —
 passes `yo check`, and `yo compile` fails in the C compiler with "use of undeclared identifier `__yo_t_N`": the
 callee is emitted as a field of the trait's type, used as a value. The spelled forms `S.bump(&mut s)`,

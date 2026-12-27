@@ -1,5 +1,7 @@
 # A projection whose `cond`/`match` has a panicking arm is "a raw pointer value" in safe code
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program is rejected: a safe file cannot write a `-> &T` projection with a `panic` arm (`Option::expect`'s shape), which std (an unsafe-capable tree) can.
 
 Found while giving `OnceCell(T).get_or_init` Rust's `-> &T` result

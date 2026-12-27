@@ -1,5 +1,7 @@
 # A bound's method on a by-value `v : T` at `T := &Bag` is rejected, and `g(...).*` on a by-value reference result is an internal error
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/origins/reference-read-rule.test.yo`.
+
 **Severity:** S2: valid programs are rejected (compile-time only; nothing miscompiles).
 
 Found 2026-11-11 by the VERDICTS-54 probes (`fable/probe-54/q2.yo`). Present on develop `13aa6abe0` with the same two diagnostics, so R3 (narrowed) does not change it; it is the same class R3 opens (a by-value slot that is a reference VALUE), one step further.

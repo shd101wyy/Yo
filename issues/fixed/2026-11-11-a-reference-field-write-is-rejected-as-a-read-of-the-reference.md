@@ -1,5 +1,7 @@
 # A reference-field write is rejected as a read of the reference
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. Writing a reference field, `h.r = &y` (O3's canonical place write `v.xs = &y`), is rejected with
 E0926 "`h.r` is a reference (`&Rc(X)`): reading the value it refers to is spelled `h.r.*`", pointing at the LEFT
 side. The text describes a read, and its suggested repair `h.r.* = …` writes the referent, a different program.

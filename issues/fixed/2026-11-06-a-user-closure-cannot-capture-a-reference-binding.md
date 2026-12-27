@@ -1,5 +1,7 @@
 # A user closure cannot capture a reference binding (spelled files)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a closure that lists a reference binding in its capture list is rejected in every spelled file, so a closure cannot capture a borrow.
 
 - Filed: 2026-11-06 (deref adoption lane, `vbd/deref-adoption`).
@@ -70,3 +72,21 @@ kept on the old reading by `is_deref_rule_exempt`) together with the E0920
 fall-through (SEED_VERSION_AUTOMATION.md's third deletion).
 A failing-then-passing test belongs with that fix: the reproducer above
 against `tests/local_borrows.test.yo`.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `1`.
+
+```yo
+{ println } :: import("std/fmt");
+zz_cap5 :: (fn() -> i32)({
+  mut(x) := i32(1);
+  y := &x;
+  (g : Impl(Fn() -> i32)) = ({ y }() => y.*);
+  g()
+});
+main :: (fn() -> unit)({
+  println(zz_cap5());
+});
+export(main);
+```

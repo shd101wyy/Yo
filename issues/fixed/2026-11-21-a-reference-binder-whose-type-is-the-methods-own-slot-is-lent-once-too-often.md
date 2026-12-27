@@ -43,4 +43,4 @@ A reference binding's receiver read is one level erased (the read rule, decision
 
 `_receiver_own_reference_type` (`src/evaluator/calls/function.yo`) recovers the receiver's own reference type, `probe_base` becomes its pointee (`&String` for `rr : &&String`), `_r_probe_rank` ranks a reference base RELATIVE to the receiver's own type (the exact-type slot `&&String` is step 0 and outranks every autoref candidate), and `_lend_reference_receiver_at_double_slot` mints nothing when the winning slot IS the receiver's own type — "a receiver that is itself a reference value needs no borrow — the reference is the slot's value" (VERDICTS-75 row (b)). The call then lends the place `*rr`, whose address is the reference itself. Tests: `tests/impl-ref.test.yo` "(r3)": `hash_one(&ra) == hash_one(&a)` and `rr.to_string()` on `rr : &&String` rendering the referent.
 
-Same family as `issues/2026-11-11-a-bound-method-on-a-by-value-reference-parameter-is-rejected.md` (that one is by-value binders `v : T`, still open).
+Same family as `issues/fixed/2026-11-11-a-bound-method-on-a-by-value-reference-parameter-is-rejected.md` (that one is by-value binders `v : T`, still open).

@@ -1,8 +1,10 @@
 # A `usize` binder nested in a generic type argument is never inferred
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed between v0.2.94 and v0.2.95. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — `fn(generic(N : usize), xs : ArrayList(Array(i32, N)))` (or `Option(Array(i32, N))`) cannot be called at all: every call fails with E0604 "Function body has type `Type`" in the callee, even with a plain local argument, so a length parameter can only be inferred when the `Array` sits on the parameter's spine.
 
-**Status:** open. Found 2026-10-22 by the adversarial review of
+**Status when filed:** open. Found 2026-10-22 by the adversarial review of
 `fix/generic-binder-inference`, next to
 `issues/fixed/2026-10-20-a-usize-generic-binder-is-misbound-from-a-method-call-argument.md`.
 Not caused by that branch: the develop build it started from (`6cd3495c5`)
@@ -78,3 +80,22 @@ nominal type's identity consistent with its concrete twin
 When fixed, add a canary to `tests/type_soundness.test.yo` built from the
 reproducer (both parameter shapes, plus a method-call argument), next to the
 2026-10-20 length-binder canary.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. Both assertions pass.
+
+```yo
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+count_list :: (fn(generic(N : usize), xs : ArrayList(Array(i32, N))) -> usize)(N);
+count_opt :: (fn(generic(N : usize), o : Option(Array(i32, N))) -> usize)(N);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(Array(i32, 3)).new();
+  xs.push([i32(1), i32(2), i32(3)]);
+  assert(count_list(xs) == usize(3), "N = 3 through ArrayList(Array(i32, N))");
+  (o : Option(Array(i32, 3))) = .Some([i32(4), i32(5), i32(6)]);
+  assert(count_opt(o) == usize(3), "N = 3 through Option(Array(i32, N))");
+});
+export(main);
+```

@@ -6047,7 +6047,7 @@ lands after V1 step 2, because its resource cells are the unique `Box`
     that copied the descriptor ran on a closed, possibly reused one once the
     handle moved and dropped), so `read`/`write` live in the `Reader`/`Writer`
     impls (a function cannot yet return another call's borrowing future,
-    `issues/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`);
+    `issues/fixed/2026-10-25-a-borrowing-future-returned-through-a-delegating-call-is-rejected.md`);
     the HTTP deadline's exchange is a scoped child; `Child` closes its pipe
     ends on drop; close paths mark the state closed before the close is
     submitted; `BufReader.into_inner` and `BufWriter.into_parts` give the

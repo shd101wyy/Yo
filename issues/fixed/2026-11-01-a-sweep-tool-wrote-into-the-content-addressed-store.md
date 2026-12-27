@@ -1,5 +1,7 @@
 # A sweep/migration tool wrote into the content-addressed store, outside its worktree
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/cli-cases/build-store-tree-modified`.
+
 **Severity:** S2 — one machine's shared cache silently altered; every project compiling against the mutated entry built wrong code until the bytes were restored by hand (the damage itself is S1-class while it stands — see `issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md` — but the defect here is a tool's write discipline, bounded to this box and repairable).
 
 ## What happened

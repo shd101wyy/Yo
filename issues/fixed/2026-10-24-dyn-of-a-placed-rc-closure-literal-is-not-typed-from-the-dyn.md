@@ -1,10 +1,12 @@
 # `dyn(rc(<closure>, alloc : …))` rejects the closure literal that `dyn(rc(<closure>))` accepts
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program is rejected ("Expected a function type"): a closure literal cannot be placed
 in an allocator through `dyn(rc(…, alloc : …))`, which is the placement spelling of
 `plans/backlog/ALLOCATOR_PLACEMENT.md` §2.4. The workaround is to bind the closure with a declared type first.
 
-**Status:** open. Found 2026-10-24 while checking the placement examples of `plans/backlog/ALLOCATOR_PLACEMENT.md`.
+**Status when filed:** open. Found 2026-10-24 while checking the placement examples of `plans/backlog/ALLOCATOR_PLACEMENT.md`.
 
 ## Repro
 
@@ -46,3 +48,24 @@ Add a case to `tests/rc_cell.test.yo`'s "dyn over an rc-wrapped closure types th
 three closures with `alloc : .Some(a)`, `a` a counting allocator defined in the test file (`std/arena`, which
 the first draft of this test used, was deleted 2026-10-24). Each call returns the same value, and the counter
 sees one block per `Dyn`. The case fails to compile today.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `42` twice.
+
+```yo
+import("std/allocator");
+{ println } :: import("std/fmt");
+
+use_cb :: (fn(v : i32, cb : Box(Dyn(Fn(u : i32) -> i32))) -> i32)(cb(v));
+
+main :: (fn() -> unit)({
+  a := Allocator.global();
+  k := i32(1);
+  // Accepted: the closure is typed from the Dyn.
+  println(use_cb(i32(41), dyn(Box.new(u => (u + k)))));
+  // Rejected: "Expected a function type", only because `alloc :` is a second argument.
+  println(use_cb(i32(41), dyn(Box.new(u => (u + k), alloc : .Some(a)))));
+});
+export(main);
+```

@@ -1,5 +1,7 @@
 # A `fn` value lent to a projection's `&Impl(Fn(...) -> &T)` slot emits a `void**` C argument (clang rejects it)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2. A program that type-checks fails in the C compiler: the lent `fn` value's address is passed as
 `void**` where the specialization's parameter is a function pointer.
 

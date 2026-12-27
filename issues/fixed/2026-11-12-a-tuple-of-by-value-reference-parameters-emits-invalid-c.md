@@ -53,7 +53,7 @@ payload emitter already used (#1904) is now one helper, `reference_operand_is_va
 (`src/codegen/exprs/other_fn_call.yo`), shared by `_generate_runtime_enum_construct` and `_build_tuple`. A struct
 constructor's reference field was already right (`_lend_field_addr` keys on the recorded lend alone); an
 `Array(T, N)(…)` at `T := &U` already compiled. The non-generic `Array(&U, N)(…)` constructor is a separate,
-pre-R3 defect: `issues/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md`.
+pre-R3 defect: `issues/fixed/2026-11-12-an-array-constructor-over-a-reference-element-type-emits-invalid-c.md`.
 
 Test: `tests/origins/reference_read_rule.test.yo`, "a tuple of by-value reference parameters holds the
 references" (swap, a reference beside a value, a local tuple of the parameters, a `-> T` call's result as an

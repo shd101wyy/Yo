@@ -11,7 +11,7 @@ Found 2026-11-11 by the ownership / borrowing / origin audit
 (scheduled v0.2.78, branch `capture-lane`). Related:
 `issues/fixed/2026-11-11-a-capture-of-a-reference-parameter-carries-no-origin-so-the-closure-escapes-its-argument.md` (the
 same missing origin for a `{ p }` capture of a reference PARAMETER, A9) and
-`issues/2026-11-06-a-user-closure-cannot-capture-a-reference-binding.md` (the spelling this entry form came from).
+`issues/fixed/2026-11-06-a-user-closure-cannot-capture-a-reference-binding.md` (the spelling this entry form came from).
 
 ## Reproducers
 

@@ -273,7 +273,7 @@ class OptH(Holder):
         y, r = tg["rd"]("r", "r")
         py, pyr = pr(y, r)
         # `match(&h, …)`: an `Option(&T)` is not implicitly copyable, so a by-value match moves a place or a loop's slot
-        # (issues/2026-11-11-a-composite-holding-a-shared-reference-is-not-copy-although-the-reference-is.md)
+        # (issues/fixed/2026-11-11-a-composite-holding-a-shared-reference-is-not-copy-although-the-reference-is.md)
         b.emit(f'match(&{h[0]}, .Some(r) => {py.rstrip(";")}, .None => println("none"));', f"if let Some(r) = &{h[1]} {{ {pyr} }}")
 
 
