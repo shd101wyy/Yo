@@ -38,7 +38,8 @@ import("std/fmt");
   expr_info_table_set,
   expr_info_table_get,
   note_self_lend_operand,
-  note_mut_lend_value
+  note_mut_lend_value,
+  is_reference_self_place
 } :: import("../../expr-info.yo");
 { Environment, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
@@ -56,6 +57,12 @@ import("std/fmt");
   transfer_value_into,
   attach_temp_variable_to_expr,
   lend_place_reference_type,
+  component_lend_require_mut,
+  place_root_binding,
+  binding_require_mut,
+  local_borrow_require_writable,
+  local_borrow_root_is_shared_reference,
+  local_borrow_place_text,
   settle_literal_component,
   loans_active,
   local_borrow_place_of,
@@ -66,6 +73,7 @@ import("std/fmt");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { check_tuple_element_lends, check_literal_element_loans } :: import("../calls/function.yo");
+{ shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { comptime_numeric_slot_type, check_comptime_int_expr_fits } :: import("./integer.yo");
 // Local comptime-only check covering the primitive cases the evaluator
@@ -270,6 +278,28 @@ evaluate_tuple_element_value :: (
   // place, a write of it (E0911 against a live borrow), and in a callee's
   // body the `lends_mut` bit of the parameter it is rooted in.
   note_mut_lend_value(ast_expr_id(&evaluated_rhs), is_lend && lend_is_mut);
+  // Its place is writable, by the checks of `y := &mut place`: a `mut` root,
+  // module-level ones included, and no way to it through a `&` borrow.
+  if(is_lend && lend_is_mut, {
+    lent_tok := ast_expr_token(&elem_expr);
+    try(component_lend_require_mut(&evaluated_rhs, &lent_tok, "a tuple element", &env, ctx));
+    what := `lend \`${local_borrow_place_text(&evaluated_rhs)}\` \`&mut\` (a tuple element)`;
+    match(
+      place_root_binding(&evaluated_rhs, &env, ctx),
+      .Some(root) => if(root.*.is_module_level(), try(binding_require_mut(&root, &lent_tok, &what, ctx))),
+      .None => ()
+    );
+    match(
+      shared_borrow_param_root_of_place(&evaluated_rhs, &env, ctx),
+      .Some(shared) => try(reject_write_through_shared_borrow_param(&shared, &what, &lent_tok, ctx)),
+      .None => ()
+    );
+    match(
+      local_borrow_place_of(&evaluated_rhs, &env, ctx),
+      .Some(lent) => try(local_borrow_require_writable(&lent, local_borrow_root_is_shared_reference(&lent, &env) && !is_reference_self_place(ast_expr_id(&evaluated_rhs)), &what, &lent_tok, ctx)),
+      .None => ()
+    );
+  });
   if(is_lend && lend_is_mut && loans_active(), {
     match(
       local_borrow_place_of(&evaluated_rhs, &env, ctx),

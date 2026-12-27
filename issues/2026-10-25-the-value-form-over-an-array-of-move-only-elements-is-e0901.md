@@ -68,3 +68,14 @@ exactly once.
 ## Note (2026-12-16, language-feature gap audit G6)
 
 The borrowed walk `for(&arr, …)` / `for(&mut arr, …)` over an `Array(T, N)` is E0610, and that error text sends the reader to this value form. So an array of non-`Copy` values has no `for` at all. Filed as `issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`; fixing either one restores a walk.
+
+## Note (2026-12-28, v0.2.96)
+
+`Deque` had the same error and is fixed: its owning iterator takes from the deque's ends
+(`tests/move-only-collections.test.yo`). The array is open for two reasons, neither a line of code:
+
+- its storage. The iterator needs an `Array(T, N)` field that is not dropped as a whole. `MaybeUninit(Array(T, N))` is
+  that field once a `MaybeUninit` drops no payload, which `issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`
+  is about; today it drops it.
+- `Copy`. An iterator that drops what it has not yielded has a `Drop`, and `_ArrayIter` is `Copy` for a `Copy` element.
+  Recommendation: give up that impl and keep `Clone`, as Rust's `array::IntoIter` does.

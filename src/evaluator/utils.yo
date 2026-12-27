@@ -176,7 +176,7 @@
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ is_type_variable, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
+{ is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -5574,6 +5574,54 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
   try(binding_require_mut(&rv, tok, how, ctx));
   .Ok(())
 });
+/// An exclusive lend of a compile-time variable (`mut(c) :: i32(7)`) by code
+/// that runs at run time is an error: the variable has no run-time storage
+/// and its reads are folded, so a write through the lend would be lost
+/// (issues/fixed/2026-12-22-a-mut-lend-of-a-mutable-compile-time-variable-to-a-run-time-call-loses-the-write.md).
+/// Compile-time code may lend one: its callee runs at compile time too.
+reject_compile_time_exclusive_lend :: (
+  fn(
+    place : &AstExpr,
+    tok : &Token,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((ctx.ctfe_depth == usize(0)) || match(&r, .Ok(_) => true, .Err(_) => false))
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(ctx.ctfe_depth > usize(0), {
+    return(.Ok(()));
+  });
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.is_analyzing_ctfe_capability || in_compile_time_fn_body(ctx)), {
+    return(.Ok(()));
+  });
+  root := match(place_root_binding(place, env, ctx), .Some(v) => v, .None => return(.Ok(())));
+  if(!root.*.is_compile_time_only(), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message_with_help(
+          tok,
+          `Cannot lend \`&mut ${root.*.name}\` here: \`${root.*.name}\` is a compile-time variable with no runtime storage, and this code runs at run time, so a write through the lend would be lost.`,
+          Option(String).Some(`make it a run-time variable: \`mut(${root.*.name}) := ...\``)
+        )
+      )
+    )
+  )
+});
+/// `&mut place` as a component of a value being built (a payload, a field, a
+/// tuple element) writes the place like any other exclusive lend. The call's own
+/// check (`_check_call_global_lends`) does not see it where the constructor
+/// folds to a known value, and a tuple is no call
+/// (issues/fixed/2026-12-23-a-mut-lend-of-a-constant-in-a-payload-or-a-tuple-passes-the-check-and-fails-in-c.md).
+component_lend_require_mut :: (fn(place : &AstExpr, tok : &Token, form : &str, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
+  match(
+    place_require_mut(place, tok, &`lend \`&mut\` (${form})`, true, true, env, ctx),
+    .Ok(_) => reject_compile_time_exclusive_lend(place, tok, env, ctx),
+    .Err(e) => .Err(e)
+  )
+);
 // ---------------------------------------------------------------------------
 // The implicit-copy tables (plans/archive/VALUES_BY_DEFAULT.md §6, item 1)
 // ---------------------------------------------------------------------------
@@ -8335,12 +8383,13 @@ legacy_box_dyn_lend :: (fn(expected : &TypeValue, given : &TypeValue, arg : &Ast
   );
   .Ok(true)
 });
-/// A `generic(...)` fn item that no call has instantiated: its type still
-/// has binders (origin binders are not among them). It is a compile-time
+/// A generic fn item that no call has instantiated: its type still has binders
+/// (origin binders are not among them), or a parameter of an `Impl(...)` type,
+/// which each call gives its own type. It is a compile-time
 /// value, and only a call instantiates it; a run-time slot cannot hold it
 /// (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
 is_uninstantiated_generic_fn :: (fn(ty : &TypeValue, value : &Option(EvalValue)) -> bool)(
-  match(value, .Some(v) => is_func_val(v), .None => false) && match(t_refine_inner(ty), Rc(.Func({ forall_types : ugf_ft })) => (ugf_ft.len() > usize(0)), _ => false)
+  match(value, .Some(v) => is_func_val(v), .None => false) && fn_is_instantiated_by_calls(&t_refine_inner(ty))
 );
 /// The help for a generic fn item at a slot that expects `slot`: a closure
 /// calling it, its parameters named after the slot's signature.
@@ -8388,7 +8437,7 @@ generic_fn_item_slot_help :: (fn(slot : &TypeValue, fn_text : &String) -> String
 /// item, else `.None`: E0601 at a typed slot keeps its text and gains it.
 generic_fn_item_help_for :: (fn(slot : &TypeValue, given : &TypeValue, value_expr : &AstExpr) -> Option(String))(
   if(
-    match(t_refine_inner(given), Rc(.Func({ forall_types : gfh_ft })) => (gfh_ft.len() > usize(0)), _ => false) && !match(t_refine_inner(slot), Rc(.Func({ forall_types : gfh_st })) => (gfh_st.len() > usize(0)), _ => false),
+    fn_is_instantiated_by_calls(&t_refine_inner(given)) && !fn_is_instantiated_by_calls(&t_refine_inner(slot)),
     Option(String).Some(generic_fn_item_slot_help(slot, &ast_expr_to_string(value_expr))),
     Option(String).None
   )
@@ -8397,9 +8446,13 @@ generic_fn_item_help_for :: (fn(slot : &TypeValue, given : &TypeValue, value_exp
 /// (`h := f`, an unbounded type parameter): nothing names its binders.
 generic_fn_item_uninferred_error :: (fn(token : &Token, ty : &TypeValue, fn_text : &String) -> YoError)({
   binder := match(
-    t_refine_inner(ty),
-    Rc(.Func({ meta : gue_m })) => match(gue_m.*.forall_labels.get(usize(0)), .Some(l) => l, .None => String.from("T")),
-    _ => String.from("T")
+    fn_impl_parameter(&t_refine_inner(ty)),
+    .Some(gue_impl) => type_to_string(&gue_impl),
+    .None => match(
+      t_refine_inner(ty),
+      Rc(.Func({ meta : gue_m })) => match(gue_m.*.forall_labels.get(usize(0)), .Some(l) => l, .None => String.from("T")),
+      _ => String.from("T")
+    )
   );
   with_code(
     &format_error_message_with_help(
@@ -8422,12 +8475,12 @@ reject_generic_fn_item_at_slot :: (
   // parameter never does: a generic fn type there is a binder the argument
   // solved (`id(_len)`, `F` unbounded), which is E0613.
   slot_is_generic_fn := (
-    generic_slot_holds && match(t_refine_inner(&t_slot_pointee(slot)), Rc(.Func({ forall_types : gfs_sft })) => (gfs_sft.len() > usize(0)), _ => false)
+    generic_slot_holds && fn_is_instantiated_by_calls(&t_refine_inner(&t_slot_pointee(slot)))
   );
   if(!slot_is_generic_fn && is_uninstantiated_generic_fn(given, value), {
     gfs_slot := t_slot_pointee(slot);
     gfs_text := ast_expr_to_string(value_expr);
-    if(closure_fn_trait_of(&gfs_slot).is_some() || match(t_refine_inner(&gfs_slot), Rc(.Func({ forall_types : gfs_ft })) => (gfs_ft.len() == usize(0)), _ => false), {
+    if(closure_fn_trait_of(&gfs_slot).is_some() || (is_function_type(&t_refine_inner(&gfs_slot)) && !fn_is_instantiated_by_calls(&t_refine_inner(&gfs_slot))), {
       return(
         .Err(
           dyn(
@@ -21024,4 +21077,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

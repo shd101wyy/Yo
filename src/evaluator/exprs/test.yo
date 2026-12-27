@@ -19,6 +19,9 @@
   ast_expr_is_fn_call_of,
   ast_expr_to_string,
   make_err_expr,
+  ast_expr_is_atom,
+  is_function_literal,
+  BF_DOT,
   BK_TEST
 } :: import("../../expr.yo");
 {
@@ -49,7 +52,8 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
-{ format_error_message, format_eval_failure } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
+{ E_INCOMPATIBLE_TYPES } :: import("../../diagnostics.yo");
 { with_loop_entry_values } :: import("../builtins/contracts.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
@@ -131,6 +135,32 @@ _trial_eval_test_body :: (
   });
   .Ok(())
 });
+/// E0601 for a test body that runs nothing: a function literal, or a bare name
+/// or member, which can only be a function or a value read for nothing. The
+/// runner puts the body where a statement goes, so such a test passed whatever
+/// the function held
+/// (issues/fixed/2026-12-23-a-test-whose-body-is-a-function-literal-passes-without-running.md).
+/// A question about the written form: the runner asks it before it evaluates.
+reject_test_body_that_runs_nothing :: (fn(body : &AstExpr) -> Result(unit, AnyError))(
+  if(
+    is_function_literal(body) || ast_expr_is_atom(body) || ast_expr_is_fn_call_of(body, BF_DOT, Option(usize).Some(usize(2))),
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            &format_error_message_with_help(
+              &ast_expr_token(body),
+              &`The body of a \`test\` is code that runs, and ${if(is_function_literal(body), String.from("this one is a function that nothing calls"), `\`${ast_expr_to_string(body)}\` runs nothing`)}, so the test would pass whatever it holds.`,
+              &Option(String).Some(String.from("write the statements in a block, `test(\"...\", { ... })`; `io` is in scope there"))
+            ),
+            E_INCOMPATIBLE_TYPES
+          )
+        )
+      )
+    ),
+    .Ok(())
+  )
+);
 // ---------------------------------------------------------------------------
 // evaluate_test
 // ---------------------------------------------------------------------------
@@ -193,6 +223,7 @@ evaluate_test :: (
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
     Rc(.Atom(..)) => make_err_expr()
   );
+  try(reject_test_body_that_runs_nothing(&test_body_expr));
   // Evaluate test name to ensure it's a comptime_str.
   evaluated_test_name_expr := try(evaluate_expression_raw(&test_name_expr, &env, ctx));
   name_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_test_name_expr));
@@ -345,5 +376,5 @@ evaluate_test :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &result_info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_test);
+export(evaluate_test, reject_test_body_that_runs_nothing);
 export(set_strict_test_bodies);

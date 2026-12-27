@@ -838,7 +838,7 @@ There are three readings of the question, and the answer differs.
 magnitude. The evaluator re-evaluates the AST and has no bytecode; a compile-time loop stops at 10,000 turns
 (`src/evaluator/exprs/while.yo:59`); it "refuses to build" an `ArrayList`, a `String` or a `HashMap`
 (`issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md`); recursion has no bound
-(`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`); and one path accepts a false
+(`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`); and one path accepts a false
 `comptime_assert`
 (`issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`). A
 goal cannot reach such a library as a value: "no value becomes code"

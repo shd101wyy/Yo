@@ -1373,3 +1373,81 @@ test("soundness: a read after a sink move is E0901", {
   comptime_expect_error(b, "use of moved value");
   assert(m == i32(2), "the value was read before the move");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-07-a-function-whose-signature-binds-a-generic-is-accepted-for-any-function-typed-parameter.md:
+// the `T` that `_HoldsGeneric`'s field binds is no variable of a function that
+// takes a `_HoldsGeneric`, so such a function has one closed signature.
+// ---------------------------------------------------------------------------
+_HoldsGeneric :: struct(f : (fn(generic(T : Type), x : T) -> T));
+_i32_callback :: (fn(f : (fn(x : i32) -> i32)) -> i32)(f(i32(7)));
+_i32_callable :: (fn(f : Impl(Fn(x : i32) -> i32)) -> i32)(f(i32(7)));
+_callback_at :: (fn(generic(T : Type), t : T, f : (fn(x : T) -> i32)) -> i32)(f(t));
+_three_params :: (fn(x : i32, s : &mut i32, g : _HoldsGeneric) -> i32)({
+  s.* = i32(1234);
+  x
+});
+_one_other_param :: (fn(g : _HoldsGeneric) -> i32)(i32(4));
+_callback_of_holder :: (fn(f : (fn(g : _HoldsGeneric) -> i32), g : _HoldsGeneric) -> i32)(f(g));
+_identity :: (fn(generic(T : Type), x : T) -> T)(x);
+test("soundness: a function whose parameter holds a generic function is compared whole", {
+  comptime_expect_error(_i32_callback(_three_params), "Incompatible types");
+  comptime_expect_error(_i32_callback(_one_other_param), "Incompatible types");
+  comptime_expect_error(_i32_callable(_three_params), "Incompatible types");
+  comptime_expect_error(_callback_at(i32(3), _three_params), "Incompatible types");
+  assert(_callback_of_holder(_one_other_param, _HoldsGeneric(f : _identity)) == i32(4), "its own signature is taken");
+  assert(_callback_at(_HoldsGeneric(f : _identity), _one_other_param) == i32(4), "and by a generic callee");
+});
+_takes_callable :: (fn(f : Impl(Fn(a : i32) -> i32)) -> i32)(f(i32(3)));
+_takes_a_copy :: (fn(v : Impl(Copy)) -> i32)({
+  v;
+  i32(3)
+});
+_Callbacks :: struct(cb : (fn(x : i32) -> i32));
+test("soundness: a function with an Impl parameter is generic, and no value", {
+  comptime_expect_error(_i32_callback(_takes_callable), "Incompatible types");
+  comptime_expect_error(_i32_callback(_takes_a_copy), "Incompatible types");
+  comptime_expect_error(_i32_callable(_takes_a_copy), "Incompatible types");
+  comptime_expect_error(_Callbacks(cb : _takes_a_copy), "Incompatible types");
+  comptime_expect_error({
+    h := _takes_callable;
+  }, "a generic function is instantiated only by a call");
+  g :: _takes_callable;
+  assert(g(x => (x + i32(1))) == i32(4), "`::` keeps it generic");
+});
+_adder :: (fn(k : i32) -> Impl(Fn(x : i32) -> i32))(x => (x + k));
+test("soundness: a closure value fills no function pointer", {
+  comptime_expect_error(_i32_callback(_adder(i32(5))), "Incompatible types");
+  assert(_i32_callable(_adder(i32(5))) == i32(12), "it fills a callable parameter");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/runtime-str-plus-str-passes-check-and-fails-compile.md: an
+// operator that the operand's type has no impl for, and that names nothing in
+// scope, was a call of `unit`.
+// ---------------------------------------------------------------------------
+_joins :: (fn(a : &str, b : &str) -> String)(`${a}${b}`);
+_seven :: (fn() -> i32)(i32(7));
+test("soundness: an operator with no impl for its operand is an error", {
+  s := _joins("a", "b");
+  comptime_expect_error(s.as_str() + "b", "No matching call found for operator \"+\" with receiver type \"str\"");
+  comptime_expect_error(_seven == _seven, "No matching call found for operator \"==\"");
+  n := i32(1);
+  p := unsafe(addr_of(n));
+  comptime_expect_error(p + p, "No matching call found for operator \"+\"");
+  assert((s + _joins("c", "")) == _joins("ab", "c"), "Strings are joined with `+`");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md
+// ---------------------------------------------------------------------------
+_left_out :: (fn() -> unit)({ ... });
+test("soundness: `...` is no value", {
+  comptime_expect_error({
+    x := ...;
+  }, "`...` is not a value");
+  comptime_expect_error(...(i32(3)), "`...` is not a value");
+  comptime_expect_error({
+    ...;
+    i32(1)
+  }, "`...` is not a value");
+  _left_out();
+  assert(true, "a body that is left out is a body");
+});

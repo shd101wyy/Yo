@@ -242,3 +242,35 @@ test("a function and a method specialized for two values run each its own impl",
   assert(in_4.named_within() == i32(4), "a method, over 4");
   assert(in_5.named_within() == i32(5), "a method, over 5");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md:
+// a compile-time call that never ends is E1106, by the growing value and by the
+// growing type, and names a mutual recursion's other function.
+// ---------------------------------------------------------------------------
+_ct_up :: (fn(comptime(n) : usize) -> comptime(usize))(_ct_up(n + usize(1)));
+_ct_nest :: (fn(comptime(T) : Type) -> comptime(Type))(_ct_nest(Option(T)));
+_ct_ping :: (fn(comptime(n) : usize) -> comptime(usize))(_ct_pong(n + usize(1)));
+_ct_pong :: (fn(comptime(n) : usize) -> comptime(usize))(_ct_ping(n));
+_ct_sum :: (fn(comptime(n) : usize) -> comptime(usize))(cond((n == usize(0)) => usize(0), true => (n + _ct_sum(n - usize(1)))));
+test("a compile-time recursion that does not end is an error", {
+  comptime_expect_error(_ct_up(usize(0)), "at compile time is 1024 calls deep");
+  comptime_expect_error({
+    T :: _ct_nest(i32);
+  }, "at compile time is 128 calls deep");
+  comptime_expect_error(_ct_ping(usize(0)), "through `_ct_pong`");
+  assert(_ct_sum(usize(600)) == usize(180300), "one that ends is evaluated");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md:
+// `_GrList(T)` in its own body names the type being made at a type variable too.
+// ---------------------------------------------------------------------------
+_GrList :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(Box(_GrList(T)))));
+_gr_second :: (fn(n : &_GrList(i32)) -> i32)(match(n.next, .Some(c) => (n.v + c.v), .None => n.v));
+_gr_first :: (fn(generic(T : Type), n : &_GrList(T), where(T <: Copy)) -> T)(n.v);
+test("a generic constructor that names itself by its call", {
+  tail := _GrList(i32)(v : i32(2), next : .None);
+  head := _GrList(i32)(v : i32(1), next : .Some(Box.new(tail)));
+  assert(_gr_second(&head) == i32(3), "through the box");
+  assert(_gr_first(&head) == i32(1), "in a generic function");
+  assert(_gr_first(&_GrList(bool)(v : true, next : .None)), "at a second type");
+});

@@ -387,6 +387,10 @@ h := _len; // E0613: cannot infer `T` of `_len`
 g :: _len; // OK: `g` is the generic function itself
 ```
 
+A function with an `Impl(...)` parameter, `(fn(f : Impl(Fn(a : i32) -> i32)) -> i32)`, is generic in that parameter:
+each call makes a function for its argument's type. The same two errors and the same `::` apply to it. (An
+`Impl(Future(...))` parameter is one pointer in every call and does not make a function generic.)
+
 Each instantiation is specialized once, and a recursive call at an instantiation already in progress reuses it. A
 function that recurses at a growing instantiation never reaches one in progress (`up` at `N` calling
 `up(generic(N + 1), …)`, or `grow` at `T` calling `grow(Option(T).Some(v))`), so after 128 nested specializations of one function the call is E1106, naming the

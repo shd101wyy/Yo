@@ -251,6 +251,31 @@ test("Deque of a move-only element: push at both ends past a grow, pop at both e
   // 0..19 plus 100..119.
   assert(g_mc_sum == (sum_before + i32(2380)), "and each one by its own value");
 });
+// `for(deque, x => …)` moves each element out; what the loop leaves is dropped
+// with the iterator.
+_mc_three :: (fn() -> Deque(_McFd))({
+  mut(d) := Deque(_McFd).new();
+  d.push_back(_McFd(n : i32(1)));
+  d.push_back(_McFd(n : i32(2)));
+  d.push_front(_McFd(n : i32(0)));
+  d
+});
+test("Deque of a move-only element: the value form of for, and an iterator left half way", {
+  before := g_mc_dropped;
+  mut(order) := i32(0);
+  for(_mc_three(), v => {
+    order = ((order * i32(10)) + (v.n + i32(1)));
+  });
+  assert(order == i32(123), "front first");
+  assert(g_mc_dropped == (before + i32(3)), "each element once");
+  {
+    mut(it) := _mc_three().into_iter();
+    match(it.next_back(), .Some(v) => assert(_mc_take(v) == i32(2), "the back"), .None => assert(false, "non-empty"));
+    match(it.next(), .Some(v) => assert(_mc_take(v) == i32(0), "the front"), .None => assert(false, "non-empty"));
+    assert(g_mc_dropped == (before + i32(5)), "the two moved-out elements");
+  };
+  assert(g_mc_dropped == (before + i32(6)), "and the one that was left");
+});
 test("PriorityQueue of a move-only element", {
   mut(q) := PriorityQueue(_McTok).new();
   mut(i) := i32(0);

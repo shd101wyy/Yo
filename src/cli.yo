@@ -153,7 +153,7 @@
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
-{ set_strict_test_bodies } :: import("./evaluator/exprs/test.yo");
+{ set_strict_test_bodies, reject_test_body_that_runs_nothing } :: import("./evaluator/exprs/test.yo");
 {
   render_diagnostics_for_mode,
   keep_stdout_for_data,
@@ -7778,7 +7778,9 @@ test_harness_program :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(u
         (si : usize) = usize(0);
         while(si < selected.len(), si = (si + usize(1)), {
           if(selected(si) == ordinal, {
-            bodies(si) = match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
+            body := match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
+            try(reject_test_body_that_runs_nothing(&body));
+            bodies(si) = body;
           });
         });
         ordinal = (ordinal + usize(1));

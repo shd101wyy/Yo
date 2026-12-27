@@ -52,6 +52,8 @@
 {
   type_implements_runtime_builtin,
   get_all_some_types,
+  has_free_type_variable,
+  fn_is_instantiated_by_calls,
   is_opaque_value_type,
   type_mentions_some_type,
   enum_phantom_type_arg_somes,
@@ -3381,6 +3383,42 @@ _param_mode_spelling :: (fn(label : &String, ty : &Option(TypeValue), is_ref : b
     true => `${label} : &${ts}`
   )
 });
+/// One position of `_signature_fills`. A type variable inside a type is left
+/// to where it is solved; one that is the whole type is judged by its bounds,
+/// and an `Impl(...)` with its hidden type known by that type.
+_position_fills :: (fn(own : &TypeValue, slot : &TypeValue, ensures(r || !has_free_type_variable(slot))) -> (r : bool))({
+  o := t_slot_pointee(own);
+  s := t_slot_pointee(slot);
+  has_free_type_variable(slot) || (has_free_type_variable(&o) && !is_some_type(&o)) || are_types_compatible(&o, &s)
+});
+/// Does a function of signature `own` do for a slot that is called with the
+/// signature `slot`? Two closed signatures are compared whole. Where one has a
+/// type variable to solve, or `own` is generic, the parameter counts and each
+/// position closed on both sides are. A literal took its parameter types from
+/// the slot, so only its result is compared.
+_signature_fills :: (fn(own : &TypeValue, slot : &TypeValue, literal : bool, requires(is_function_type(own) && is_function_type(slot)), ensures(!r || (fn_param_slots(own).len() == fn_param_slots(slot).len()))) -> (r : bool))({
+  own_params := fn_param_slots(own);
+  slot_params := fn_param_slots(slot);
+  if(own_params.len() != slot_params.len(), {
+    return(false);
+  });
+  open := (has_free_type_variable(own) || has_free_type_variable(slot) || fn_is_instantiated_by_calls(own) || fn_is_instantiated_by_calls(slot));
+  if(!open && !literal, {
+    return(are_types_compatible(own, slot));
+  });
+  own_result := fn_result_slot(own);
+  slot_result := fn_result_slot(slot);
+  if(literal, {
+    return(t_slot_is_borrow(&slot_result) || t_slot_is_borrow(&own_result) || _position_fills(&own_result, &slot_result));
+  });
+  (i : usize) = usize(0);
+  while(i < own_params.len(), i = (i + usize(1)), {
+    if(!_position_fills(&own_params.*.items(i), &slot_params.*.items(i)), {
+      return(false);
+    });
+  });
+  (t_slot_is_borrow(&own_result) == t_slot_is_borrow(&slot_result)) && (t_slot_is_mut_ref(&own_result) == t_slot_is_mut_ref(&slot_result)) && _position_fills(&own_result, &slot_result)
+});
 /// When a FUNCTION VALUE of type `given` cannot stand in a slot of type
 /// `expected` (a parameter, an `Impl(Fn(...))` parameter), the note naming
 /// why, else `.None`. A parameter's mode is part of the function type
@@ -3394,12 +3432,17 @@ _param_mode_spelling :: (fn(label : &String, ty : &Option(TypeValue), is_ref : b
 ///   * the MODES of a function type or an `Fn(...)` carrier against a
 ///     function type or an `Fn(...)` carrier, position by position — modes
 ///     never depend on a type variable, so this holds for generic slots too;
-///   * a concrete `fn(...)` slot (no type variable anywhere in it) against a
-///     concrete argument, by `are_types_compatible`: the whole signature, so
-///     a function returning `i32` or a non-function cannot fill a slot whose
-///     type says otherwise. Generic slots bind by synthesis and are left to it;
-///   * a concrete `Fn(...)` slot (`Impl(Fn(...))`, `Dyn(Fn(...))`) against the
-///     concrete signature of a function or a closure, the same way.
+///   * a `fn(...)` slot against a function's signature (`_signature_fills`):
+///     the whole of it where both are closed, and otherwise the parameter
+///     count and each position that is closed on both sides, for a type
+///     variable is judged where it has a type;
+///   * a closed `fn(...)` slot against any other value, by
+///     `are_types_compatible`: a closure carries its captures and fills no
+///     function pointer;
+///   * an `Fn(...)` slot (`Impl(Fn(...))`, `Dyn(Fn(...))`) against the
+///     signature of a function or a closure, as the first.
+/// Closed means without a variable to solve (`has_free_type_variable`): one
+/// that a generic function INSIDE a parameter's type binds is none.
 /// A closure LITERAL (`is_slot_typed_literal`) adopts the slot's modes when it
 /// is typed against it, so it always agrees; so do its parameter types, which
 /// `evaluate_anonymous_function_implementation` compares where they are
@@ -3435,9 +3478,16 @@ function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, g
     ),
     .None => ()
   );
-  if(is_function_type(expected) && (get_all_some_types(expected).len() == usize(0)) && (get_all_some_types(given).len() == usize(0))
-  && !are_types_compatible(given, expected), {
-    return(Option(String).Some(String.from("")));
+  if(is_function_type(expected), {
+    fills := cond(
+      is_function_type(given) => _signature_fills(given, expected, false),
+      has_free_type_variable(expected) => true,
+      (has_free_type_variable(given) && extract_fn_trait_from_type(given).is_none()) => true,
+      true => are_types_compatible(given, expected)
+    );
+    if(!fills, {
+      return(Option(String).Some(String.from("")));
+    });
   });
   // An `Fn(...)` slot is called with ITS parameters and its result is read at
   // ITS type, so a function value or a closure typed with another signature
@@ -3447,17 +3497,8 @@ function_value_slot_mismatch :: (fn(expected : &TypeValue, given : &TypeValue, g
       _signature_func_of(expected),
       .Some(slot_sig) => match(
         _signature_func_of(given),
-        .Some(own_sig) => if((get_all_some_types(&slot_sig).len() == usize(0)) && (get_all_some_types(&own_sig).len() == usize(0)), {
-          slot_result := fn_result_slot(&slot_sig);
-          own_result := fn_result_slot(&own_sig);
-          fills := if(
-            given_is_literal,
-            t_slot_is_borrow(&slot_result) || t_slot_is_borrow(&own_result) || are_types_compatible(&own_result, &slot_result),
-            are_types_compatible(&own_sig, &slot_sig)
-          );
-          if(!fills, {
-            return(Option(String).Some(String.from("")));
-          });
+        .Some(own_sig) => if(!_signature_fills(&own_sig, &slot_sig, given_is_literal), {
+          return(Option(String).Some(String.from("")));
         }),
         .None => ()
       ),

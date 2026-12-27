@@ -25,6 +25,8 @@ test("With io", {
 });
 ```
 
+The second argument is the code that runs: a block, or a call. A function written there, `test("...", (fn() -> unit)(...))` or `test("...", my_fn)`, is E0601, since nothing would call it.
+
 ## Running Tests
 
 Tests can be run using the Yo CLI:

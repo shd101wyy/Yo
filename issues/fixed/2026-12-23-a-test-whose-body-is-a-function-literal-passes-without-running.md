@@ -2,7 +2,9 @@
 
 **Severity:** S2 — a test that would fail is reported as passed, with no diagnostic.
 
-**Status:** open. **Found:** 2026-12-23 by the `emitter-s1` lane; run on a compiler built from develop.
+**Status:** fixed in v0.2.96: E0601 in `yo check` and in `yo test` (`reject_test_body_that_runs_nothing`,
+`src/evaluator/exprs/test.yo`), for a function literal and for a bare name or member (`test("…", my_fn)`), which passed
+the same way. Test: `tests/cli-cases/test-a-function-as-the-body-is-an-error`. **Found:** 2026-12-23 by the `emitter-s1` lane; run on a compiler built from develop.
 
 ## Reproducer
 
@@ -31,7 +33,8 @@ Nobody calls a function value written there, so its statements never run. No tes
 
 ## Cause
 
-Not read in the source. By the output, the runner evaluates the second argument as an expression and discards the value.
+`test_harness_program` (`src/cli.yo`) puts the second argument where a statement goes in the generated `main`, and a
+statement that is a function value does nothing.
 
 ## Fix direction
 

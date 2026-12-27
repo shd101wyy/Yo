@@ -10,8 +10,8 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
 { type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
-{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, enum_is_recursive, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
-{ is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, is_prelude_enum_decl } :: import("./guards.yo");
+{ resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
+{ is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
 { debug_knob, parse_raw_int } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -339,6 +339,25 @@ _tk_arg_id :: (fn(t_in : &TypeValue, depth : usize) -> String)({
 _tk_enum_targs :: (fn(eid : &String, etas : &SharedList(TypeValue)) -> SharedList(TypeValue))(
   if(etas.len() > usize(0), Rc.clone(etas), enum_final_recorded_args(eid))
 );
+/// `rec:` and the declaration identity of enum id `eid`, or none for an id with
+/// no recorded declaration.
+_tk_enum_head :: (fn(eid : &String, ensures(match(&r, .Some(h) => h.starts_with("rec:"), .None => true))) -> (r : Option(String)))(
+  match(
+    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
+    .Some(h) => .Some(h),
+    .None => match(
+      enum_decl_identity(eid),
+      .Some(decl) => {
+        h := `rec:${decl}`;
+        hk := eid.clone();
+        hv := h.clone();
+        _ := g_tk_cut_heads.with_mut({ hk, hv }(m) => m.insert(hk, hv));
+        .Some(h)
+      },
+      .None => .None
+    )
+  )
+);
 /// How an enum instance renders where the key does not expand it: at a node
 /// the walk already expanded (the recursion cut) and past the depth cap.
 /// `rec:`, its declaration identity and the keys of its type arguments, never
@@ -347,24 +366,7 @@ _tk_enum_targs :: (fn(eid : &String, etas : &SharedList(TypeValue)) -> SharedLis
 /// (plans/reference/TYPE_IDENTITY.md; VERDICTS-77, I2). An id with no recorded
 /// declaration renders as the id.
 _tk_enum_cut :: (fn(eid : &String, cut_tas : &SharedList(TypeValue), depth : usize) -> String)({
-  out := match(
-    g_tk_cut_heads.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
-    .Some(h) => h,
-    .None => match(
-      enum_decl_identity(eid),
-      .Some(decl) => {
-        h := String.from("rec:");
-        h.push_str(decl.as_str());
-        hk := eid.clone();
-        hv := h.clone();
-        _ := g_tk_cut_heads.with_mut({ hk, hv }(m) => m.insert(hk, hv));
-        h
-      },
-      .None => {
-        return(eid.clone());
-      }
-    )
-  );
+  out := match(_tk_enum_head(eid), .Some(h) => h, .None => return(eid.clone()));
   (i : usize) = usize(0);
   while(i < cut_tas.len(), {
     match(
@@ -647,7 +649,20 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       // would cut at different depths there and key apart (VERDICTS-77, I2).
       // The recursive type inside it is the cut.
       e_guarded := ((eid.len() > usize(0)) && enum_is_recursive(&eid));
-      e_node := if(e_guarded, _tk_node_id(&eid, &e_node_targs), String.new());
+      // Headed by the declaration, as a struct's node is by its constructor and
+      // as the cut is: an instance's id differs between a constructor call and
+      // a substituted copy, and between two calls that differ in an origin
+      // only, which no key holds. Headed by the ids, `L(static)` inside
+      // `L(a)` was expanded once more instead of cut, and the two instances
+      // got two C types
+      // (issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md).
+      // A value argument is erased from the arguments' identities, so such
+      // an instance keeps its id.
+      e_node := cond(
+        !e_guarded => String.new(),
+        _tk_args_value_erased(&e_node_targs) => _tk_node_id(&eid, &e_node_targs),
+        true => _tk_node_id(&match(_tk_enum_head(&eid), .Some(h) => h, .None => eid.clone()), &e_node_targs)
+      );
       if(e_guarded && _tk_seen(&e_node), {
         return(_tk_enum_cut(&eid, &e_node_targs, depth));
       });

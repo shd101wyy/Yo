@@ -73,6 +73,28 @@ register_prelude_enum_decl :: (fn(decl : &String) -> unit)({
 is_prelude_enum_decl :: (fn(decl : &String) -> bool)(
   match(g_prelude_enum_decls.with({ decl : &decl.* }(m) => m.get(decl).copied()), .Some(_) => true, .None => false)
 );
+/// The recursive enums: the declarations one of whose payloads names the enum
+/// itself (held the self-shell), and the ids those instances have. Every enum
+/// registers a final; only these can occur inside themselves, so only they
+/// need the `type_key` cycle guard. The declaration counts, not only the id:
+/// an instance whose payload names another finished instance (`L(p)` in the
+/// body of `L(a)`, which differs in an origin only) held no shell of its own.
+(g_recursive_enums : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+mark_enum_recursive :: (fn(enum_id : &String) -> unit)({
+  rk := enum_id.clone();
+  _ := g_recursive_enums.with_mut({ rk }(m) => m.insert(rk));
+  match(
+    enum_decl_identity(enum_id),
+    .Some(decl) => {
+      _ := g_recursive_enums.with_mut({ decl }(m) => m.insert(decl));
+    },
+    .None => ()
+  );
+});
+enum_is_recursive :: (fn(eid : &String) -> bool)(
+  g_recursive_enums.with({ eid : &eid.* }(m) => m.contains(eid))
+  || g_enum_decl_identities.with({ eid : &eid.* }(ds) => match(ds.get(eid), .Some(decl) => g_recursive_enums.with({ decl : &decl.* }(m) => m.contains(decl)), .None => false))
+);
 /// The declaration identity recorded for enum id `enum_id` (a clone).
 enum_decl_identity :: (fn(enum_id : &String) -> Option(String))(
   g_enum_decl_identities.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned())
@@ -1474,6 +1496,8 @@ export(
   register_prelude_enum_decl,
   is_prelude_enum_decl,
   enum_decl_identity,
+  mark_enum_recursive,
+  enum_is_recursive,
   enum_decls_differ,
   type_decl_module,
   is_prelude_io_struct,
