@@ -16,14 +16,27 @@
   the search, the kernel or the validator.
 - Tests 200 to 259 in groups of ten: 372 to 472 MB each, and no growth.
 
-## Cause (from reading the code)
+## Cause
 
-Each check got a query of its own with a copy of all facts of its path and of the declarations of all variables they name, and all queries of a body
-were kept until its walk ended. The facts of one test stay in the state after it, so a body with twice the checks holds four times as much. Each state
-had its own copy of the list of facts as well.
+Two things that grow with the square of the body, one found by measuring what was left after the other:
+
+1. **A query for each check.** Each had its own copy of all facts of its path and of the declarations of the variables they name, and all queries of a
+   body were kept until its walk ended. The facts of one test stay in the state after it. Each state had its own copy of the list of facts too.
+2. **A symbol for each dead local.** A call that may write what some `&mut` names gave a new symbol to every local that was ever lent, and each place
+   where two paths meet one more to every local that differs, with facts that say what it is. In this `main` nearly all of the thousands of temporaries
+   are dead at any one time. So the queries were large as well: 381 of its 417 asserts were not read, "limit: the size of a term".
 
 ## Fix
 
-The list of facts shares what two of them have in common (`Facts`), so a check keeps only the end of its list, and `BodyObligations.pose` writes a
-query out when it is asked. The queries are the same, term for term. Test: `tests/internal/prove-growth.test.yo`, a body with 40 calls and one with 80.
-@@FACTS@@
+1. The list of facts shares what two of them have in common (`Facts`), so a check keeps only the end of its list, and `BodyObligations.pose` writes a
+   query out when it is asked. The queries are the same, term for term.
+2. A local that is not set, or whose storage ended, has one symbol that no call changes and no fact is about. No valid body reads it.
+
+| Tests 200 to 299 (`--prove-checks`, no C compiler) | CPU | Peak memory |
+| --- | --- | --- |
+| v0.2.95 | stopped after 2,237 s | 20.6 GB and growing |
+| with 1 | 1,230 s | 5.9 GB |
+| with 1 and 2 | 964 s | 517 MB |
+
+`tests/internal/prove-growth.test.yo` compares a body with 40 calls and one with 80, in what the obligations keep and in what the walk asks the heap for,
+and lets go of a list of a million facts on a thread.

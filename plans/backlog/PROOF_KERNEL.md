@@ -702,8 +702,11 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
 >      contracts of what it calls, the compiler's version and the target. By K-D11 a cached proof is a term that the
 >      kernel checks again; a cached "not proved" is an answer, because a wrong one hides a proof and makes none.
->   3. **The memory of a large run**
->      ([issue](../../issues/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)).
+>   3. **The memory of a large run.** Two parts of it are gone (2026-12-27). The validator of lowered bodies kept a set for
+>      every statement, which made `check ./src` jump past 12 GB before the first proof
+>      ([issue](../../issues/fixed/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)). And each obligation had its own
+>      copy of every fact before it, so one function with 900 checks passed 20 GB
+>      ([issue](../../issues/fixed/2026-12-27-the-obligations-of-one-large-body-take-gigabytes.md)).
 
 > **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover).
 >
@@ -716,7 +719,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - **The evidence.** Ten consecutive develop batteries in which no proved check fails (`proved-checks`, net N4), counted from
 >   #2797, and the twin fixtures of N8.
 > - **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a memory
->   that CI has. No run of it has come to its end yet: the memory jump of the issue above is open, and so is the budget.
+>   that CI has. @@SRCRUN@@
 > - **Not in the way:** a cache. It makes the second build cheap and changes no verdict.
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
