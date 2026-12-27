@@ -1,8 +1,10 @@
 # A symlinked `YO_STD` (e.g. macOS `/tmp`) silently loses the std pragma exemptions
 
+**Status: RETIRED** — the exemptions that the lexical prefix check guarded (macro definitions, `Pragma.AllowUnsafe`) no longer exist. (Checked 2026-12-27.)
+
 **Severity:** S2 — a symlinked std root breaks the lexical exemption prefix check — std's own macro modules rejected as user code
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-08-24, running a scratch battery with `YO_STD=/tmp/yo-unitfix/std`.
 **Severity:** low, but the error message points nowhere near the cause.
 

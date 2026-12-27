@@ -1,5 +1,7 @@
 # A local declared in the block of a module-level initializer is undeclared in the C
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid program that `yo check` accepts fails at the C compiler.
 
 **Found:** 2026-12-24, by lane `v0294/ir-roots`, reading how a module-level initializer is evaluated (develop `b8d6b1d679`, x86_64 Linux).

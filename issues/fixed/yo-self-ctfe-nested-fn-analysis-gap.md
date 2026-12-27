@@ -1,8 +1,10 @@
 # yo-self: CTFE analysis was never applied to NESTED functions
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/comptime-fn-nested.test.yo`.
+
 **Severity:** S2 — `comptime_assert` is vacuous — it silently accepts claims it cannot prove (the reported undeclared-identifier bug itself is fixed)
 
-**Status: the reported bug is FIXED (2026-08-05).** The file stays in `issues/`
+**Status when filed: the reported bug is FIXED (2026-08-05).** The file stays in `issues/`
 rather than `issues/fixed/` because one of TS's three call sites is deliberately
 still unwired — see "Remaining: the third site" at the end, which is a real finding
 in its own right.

@@ -2152,7 +2152,7 @@ emitted C, so it could not be randomized even if that were wanted.
    gives a PRIMITIVE type inherent methods from a non-prelude module — the
    prelude imports nothing and has no `c_include`, so it cannot host them. Its
    constants are Yo literals rather than libc's, which sidesteps
-   issues/c-include-rvalue-macro-constant-cannot-be-addressed.md and is the
+   issues/fixed/c-include-rvalue-macro-constant-cannot-be-addressed.md and is the
    better design anyway (comptime, no header dependency).
 
    **`Default` coverage: DONE (2026-09-09).** The finding was "Default on only

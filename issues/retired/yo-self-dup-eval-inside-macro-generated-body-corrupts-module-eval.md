@@ -1,10 +1,12 @@
 # yo-self: evaluating a fresh `___dup` expr inside a derive-generated body's def-time eval corrupts the enclosing module evaluation
 
+**Status: RETIRED** — the `ref` and `___dup` machinery that this was about no longer exists; a derived `Eq` and `Clone` followed by their use works. (Checked 2026-12-27.)
+
 **Severity:** S2 — a nested raw dup evaluation inside a derive-generated body corrupts module eval — "Variable not found" on the next statement (sidestepped, unowned)
 
 **Retitled 2026-12-09 (REMOVE_MACROS RM-3, §5.6):** the title said "macro-generated"; macros and derive rules are gone, and the fragility stays open for the bodies `derive` still generates (a nested evaluation inside a generated body). The file name keeps the old wording so citations resolve.
 
-**Status:** SIDESTEPPED for Stage 0 (fix direction 2 below implemented —
+**Status when filed:** SIDESTEPPED for Stage 0 (fix direction 2 below implemented —
 the marker now SYNTHESIZES the dup instead of evaluating it, and the
 deferred-dup emitter declare-assigns a synthesized dup's result temp via
 the get_variable_type_string choke-point). The underlying evaluator

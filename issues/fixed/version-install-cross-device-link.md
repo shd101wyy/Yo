@@ -1,8 +1,10 @@
 # `yo version install` fails with "cross-device link" when /tmp is tmpfs
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. No test: a rename across filesystems cannot be staged in one; `src/version-cache.yo` stages with `TempDir.new_in` beside the destination.
+
 **Severity:** S2 — `yo version install` aborts "cross-device link" after the download on any Linux where /tmp is tmpfs (fix on a branch; still OPEN here)
 
-**Status: OPEN** (hit 2026-09-08 installing the v0.2.28 seed on a normal
+**Status when filed: OPEN** (hit 2026-09-08 installing the v0.2.28 seed on a normal
 Linux desktop — Steam Deck, /tmp tmpfs, /home ext4).
 
 ## Error

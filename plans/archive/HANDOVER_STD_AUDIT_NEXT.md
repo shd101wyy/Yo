@@ -87,7 +87,7 @@ extracted into §6 below.
 - When using a bundle outside the repo: **`YO_STD=<bundle>/std` must be set**
   (or `--std-path`, but YO_STD behaves more consistently for import
   resolution; the test-runner/binary-tree interaction has its own issue doc,
-  `issues/test-runner-std-path-shadowed-by-binary-tree-std.md`).
+  `issues/fixed/test-runner-std-path-shadowed-by-binary-tree-std.md`).
 - Cross-emit smoke (no Windows box needed):
   `yo compile src/main.yo --std-path ./std --target x86_64-pc-windows-msvc`
   — this is the exact shape that caught #406's regression (§6, rule 1).
@@ -268,7 +268,7 @@ as standalone issue docs. All are on develop; read the doc before touching.
   `pair_same(generic(A), x : A, y : A)` accepts `(String, i32)`. Memory-safety
   face closed by C28's gate; wrong-value faces remain.
 - **Match-arm `&&` RHS-temp drop leaks the arm's C scope**
-  (`issues/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md`): surfaced by
+  (`issues/fixed/match-arm-and-or-rhs-temp-drop-leaks-arm-scope.md`): surfaced by
   #398's own tests. Three fix designs were tried and rejected; the correct
   fix needs emitter branch-scope tracking. Test authors work around it with
   begin-form arm bodies — the standing goal's "no workaround" makes this a

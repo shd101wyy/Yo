@@ -1,8 +1,10 @@
 # An `Option(Self)` inside a recursive enum's payload gives `Option(E)` two C types
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2: a valid program that `check` accepts fails in the C compiler (incompatible initializer types).
 
-**Status: OPEN.** Found 2026-10-14 by the v0.2.62 batch review. **Measured on:** develop a89b8356c and v0.2.61. #1341's `type_key` fix covers `ArrayList(ArrayList(Self))`, but not this shape.
+**Status when filed: OPEN.** Found 2026-10-14 by the v0.2.62 batch review. **Measured on:** develop a89b8356c and v0.2.61. #1341's `type_key` fix covers `ArrayList(ArrayList(Self))`, but not this shape.
 
 ## Symptom
 
@@ -32,3 +34,37 @@ A `TypeValue`-like enum with an `ArrayList(Option(Self))` or `Rc(Option(Self))` 
 ## Fix direction
 
 Key a node that contains the guarded enum the same way inside and outside the guard: resolve the self-shell to the final enum before keying, as #1341 did for type arguments. Add the program above as a test.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `some`.
+
+```yo
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+
+J :: enum(JStr(s : String), JOpt(o : ArrayList(Option(Self))));
+
+wrap :: (fn(x : J) -> Option(J))(.Some(x));
+
+main :: (fn() -> unit)({
+  mut(inner) := ArrayList(Option(J)).new();
+  inner.push(wrap(J.JStr(s : String.from("a"))));
+  mut(x) := J.JOpt(o : inner);
+  match(
+    &mut x,
+    .JStr(_) => println("str"),
+    .JOpt(o) => match(
+      o.pop(),
+      .Some(v) => match(
+        v,
+        .Some(_) => println("some"),
+        .None => println("none")
+      ),
+      .None => println("empty")
+    )
+  );
+});
+export(main);
+```

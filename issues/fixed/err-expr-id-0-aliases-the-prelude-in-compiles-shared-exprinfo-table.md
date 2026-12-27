@@ -1,8 +1,10 @@
 # `make_err_expr()`'s hard-coded ExprId 0 aliases the prelude in `compile`'s shared ExprInfoTable — a failed definition is masked, then blamed on a later, correct line
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — the error sentinel (ExprId 0) aliases the prelude in compile's shared table — masked errors, compile laxer than check
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Severity:** wrong-value. `yo check` and `yo compile` disagree about the SAME
 file: `check` reports the real error at the real line, `compile` either blames a
 correct line for a binding that exists, or silently succeeds and builds a binary
@@ -240,7 +242,7 @@ Three changes, in increasing order of how much they cost.
    `info.env.module_path == env.module_path`, and treat a mismatch as an internal
    error rather than silently replacing the frames. This is the same corruption
    shape as
-   `issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`
+   `issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md`
    ("the next module statement's type lookup misses a binding that exists"), which
    may well close with it.
 3. **Do not let `compile` be laxer than `check`.** After (1), `compile` will

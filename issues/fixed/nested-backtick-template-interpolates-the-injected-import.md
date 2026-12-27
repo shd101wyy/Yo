@@ -1,8 +1,10 @@
 # A nested backtick template inside `${…}` interpolates the auto-injected `import("std/fmt/to_string")` — reported as `E0403 Module field "to_string" not found in module type` at line 1, col 1
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a valid nested template is rejected; the interpolation grabs the injected import, caret at an unrelated line 1:1
 
-**Status:** OPEN — valid source is rejected, and the diagnostic names the wrong
+**Status when filed:** OPEN — valid source is rejected, and the diagnostic names the wrong
 thing at the wrong place. Found 2026-09-04 while writing probes for the
 std-API-audit re-measurement of the encoding/TOML row; the shape cost three
 debugging cycles because the caret points at an unrelated import.
@@ -162,3 +164,15 @@ No — it makes source compile that is rejected today.
 other open defect in this desugaring path (a `\\` immediately before `${…}`
 silently disables the interpolation). They are independent: that one is in the
 lexer's escape handling, this one is in the interpolation's sub-parse.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `C: inner`.
+
+```yo
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  println(`C: ${`inner`}`);
+});
+export(main);
+```

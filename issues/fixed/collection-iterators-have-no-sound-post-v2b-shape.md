@@ -1,5 +1,7 @@
 # Collection iterators have no sound post-V2b shape; decision 39 makes them index-based
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2
 
 Filed 2026-10-07 from the soundness audit in
@@ -127,3 +129,21 @@ The design is written out in `plans/VALUES_BY_DEFAULT.md`, decision 39,
   receiver. They are raw views for `pragma(Pragma.AllowUnsafe)` code.
 - What keeps this doc open: B7c, `HashMapEntry`'s `with` shape (it still
   holds the map).
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. `yo check` refuses the push with E0911: the iterator borrows the list.
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("a"));
+  mut(it) := xs.iter();
+  xs.push(String.from("b"));
+  match(it.next(), .Some(s) => println(s), .None => ());
+});
+export(main);
+```

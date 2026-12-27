@@ -36,7 +36,7 @@ The operator dispatch in `_evaluate_function_call_unanchored`
 (`src/evaluator/calls/function.yo`) raises `No matching call found for operator` for a
 primitive receiver with no impl of the operator. It exempted `unit`, because a generic
 body's trial can degrade an operand that fails to evaluate into a `unit` placeholder
-(`issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`). A `unit` receiver
+(`issues/fixed/generic-trial-degrades-a-failed-evaluation-to-unit.md`). A `unit` receiver
 therefore fell through to the call path. There the operator name has no binding and takes
 the identifier soft fallback (`evaluator/exprs/identifer_and_operator.yo`). The call
 evaluated to a `unit` with no callee, and codegen found it untranspilable.

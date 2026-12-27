@@ -1,8 +1,10 @@
 # `derive(ToString)` on a generic struct emits invalid C (`&(self.field)` on a pointer)
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — derive(ToString) on a generic struct emits invalid C (`&` of a pointer receiver) — clang failure
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-08-25, completeness-checking the fix for
 issues/fixed/derive-rules-name-types-through-a-display-renderer.md — i.e. asking
 which OTHER derive rules break on a generic struct.
@@ -59,3 +61,18 @@ and a single repair to the ref-ness propagation may cover them. Add a
 `derive(ToString)`-on-a-generic-struct case to `tests/derive.test.yo` at that
 point; the existing generic-derive coverage there is Eq/Clone/Default only,
 which is exactly why this went unnoticed.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `TSBox(5)`.
+
+```yo
+{ println, Debug } :: import("std/fmt");
+TSBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(value : T));
+derive(generic(T : Type), where(T <: Debug), TSBox(T), Debug);
+main :: (fn() -> unit)({
+  b := TSBox(i32)(value : i32(5));
+  println(`${b:?}`);
+});
+export(main);
+```

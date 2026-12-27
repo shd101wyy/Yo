@@ -55,7 +55,7 @@ named `…std` (a cli-case can copy the bundled std into its sandbox).
 
 ## Related
 
-- `issues/std-path-exemptions-are-lexical-so-tmp-symlink-breaks-them.md`:
+- `issues/retired/std-path-exemptions-are-lexical-so-tmp-symlink-breaks-them.md`:
   the other way a std root's spelling defeats an exemption.
 - The allocator interface switch (`std_allocator_abi_is_v2`,
   `src/codegen/utils/index.yo`) recognizes std's `AllocatorVTable` by the

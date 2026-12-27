@@ -1,8 +1,10 @@
 # An INHERENT associated constant does not resolve as an `Array` length
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — `Array(u8, T.BYTES)` spelled as an inherent assoc const is wrongly rejected (trait-member spelling works)
 
-**Status:** OPEN. Found 2026-09-16 while preparing the `std/` adoption that
+**Status when filed:** OPEN. Found 2026-09-16 while preparing the `std/` adoption that
 value substitution (#714) exists to unblock. It is a LIMITATION of that
 feature, not a regression — the case errors cleanly and never miscompiles.
 
@@ -95,3 +97,27 @@ length (`T.BYTES * 2`) and a projection whose receiver carries no such constant
 (`T.NOPE`). Adding forcing to a reader is exactly the kind of change that can
 turn a correct error into a wrong success, so both are pinned in
 `tests/array.test.yo` and both were re-checked against the reverted attempt.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `2` and `1`.
+
+```yo
+{ println } :: import("std/fmt");
+S :: struct(n : i32);
+impl(S, BYTES : usize(2));
+f :: (fn() -> usize)({
+  a := Array(u8, S.BYTES).fill(u8(0));
+  a.len()
+});
+g :: (fn() -> usize)({
+  a := Array(u8, u8.BYTES).fill(u8(0));
+  a.len()
+});
+impl(u8, BYTES : usize(1));
+main :: (fn() -> unit)({
+  println(f());
+  println(g());
+});
+export(main);
+```

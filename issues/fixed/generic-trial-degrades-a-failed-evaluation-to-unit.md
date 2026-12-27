@@ -1,8 +1,10 @@
 # A generic body's definition-time trial degrades a failed sub-evaluation to `unit`
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/cli-cases/check-reports-e0634-at-each-use-no-bound-provides`.
+
 **Severity:** S2 — a failed sub-evaluation is silently typed `unit` — genuine type errors in never-called generic bodies go unreported
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-09-28, Phase 6 step 2 (`plans/backlog/TYPE_SYSTEM_SOUNDNESS.md`): trialling EVERY deferred
 generic body (not only those whose result mentions a type variable) made `check ./std` fail at
 `std/prelude.yo`'s `to_be_bytes`.

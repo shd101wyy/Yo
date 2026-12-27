@@ -267,7 +267,7 @@ Docs describe only current features, in both languages:
 | `issues/fixed/derive-clone-costs-17-ms-per-type.md` (S3) | Fixed by RM-2 (2026-12-08): the measurement gate holds |
 | `issues/retired/derive-body-field-name-collides-with-a-builtin-type.md` (S2) | Retired at RM-3 (re-decided 2026-12-06, VERDICTS-99): its reproducer is a `derive(E, Error(…))`, which has no form left. RM-2a keeps a field named `unit` as a test of the seven |
 | `issues/retired/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md` (S2) | Retired by RM-3: no user path can place one argument twice. RM-3 carries a probe that the `for` and `try` lowerings do not either |
-| `issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md` (S2) | Stays open, retitled without "macro": the fragility is a nested evaluation inside a derive-generated body, and derived bodies remain |
+| `issues/retired/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md` (S2) | Stays open, retitled without "macro": the fragility is a nested evaluation inside a derive-generated body, and derived bodies remain |
 
 ## 6. Verification impact
 

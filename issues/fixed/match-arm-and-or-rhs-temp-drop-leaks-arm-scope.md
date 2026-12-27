@@ -1,5 +1,7 @@
 # A `&&` right operand inside a non-begin match arm leaks its temp's drop out of the arm's C scope
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a `&&`-RHS temp's drop is emitted outside its C scope — undeclared-identifier error on valid code
 
 ## Status
@@ -112,3 +114,26 @@ That is emitter architecture work, not a local patch.
 `.Some(p) => assert((p.0 == a) && (p.1 == b), ...)` — exactly the broken
 shape; the string-row test batch failed to compile. The tests were reshaped
 to `begin` form; this issue tracks the underlying codegen bug.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `true`.
+
+```yo
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+probe :: (fn(s : String) -> bool)({
+  match(
+    s.find("="),
+    .Some(i) => assert((i > usize(0)) && (String.from("k=v").len() > i), "arm"),
+    .None => assert(false, "none")
+  );
+  true
+});
+main :: (fn() -> unit)({
+  r := probe(String.from("k=v"));
+  println(&r);
+});
+export(main);
+```

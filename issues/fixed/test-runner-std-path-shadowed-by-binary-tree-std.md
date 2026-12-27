@@ -1,8 +1,10 @@
 # `yo test --std-path` is shadowed by the binary's own tree std in batch child compiles
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/cli-cases/test-std-path-forwarded`.
+
 **Severity:** S2 — an explicit `--std-path` is silently ignored in batch children — tests run against the wrong std tree
 
-**Status: OPEN.** Found 2026-08-22 while validating the enum-alignment fix
+**Status when filed: OPEN.** Found 2026-08-22 while validating the enum-alignment fix
 across worktrees; cost ~40 minutes of misdiagnosis as a miscompile.
 
 ## Symptom

@@ -1,8 +1,10 @@
 # `dyn(String.from(...))` as a fn's BARE TAIL loses the payload type and emits an unmangled C identifier
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a pretty-printed type is pasted into C identifiers — clang parse error on a valid throw
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-09-05, building the over-rejection canary set for
 `issues/fixed/dyn-does-not-check-that-the-value-implements-the-traits.md` (the
 canary that models the compiler's own `exn.throw(dyn(...))` path).
@@ -102,3 +104,20 @@ row.
 
 `tests/dyn.test.yo`: the bare-tail `dyn(String.from("…"))` throw, plus the two
 passing variants as canaries.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `plain string error`.
+
+```yo
+{ AnyError } :: import("std/error");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+
+take :: (fn(e : AnyError) -> unit)(println(e.*.to_string()));
+thrower :: (fn() -> unit)(take(dyn(Box.new(String.from("plain string error")))));
+main :: (fn() -> unit)({
+  thrower();
+});
+export(main);
+```

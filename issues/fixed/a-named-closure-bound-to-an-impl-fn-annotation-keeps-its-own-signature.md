@@ -1,8 +1,10 @@
 # A named closure bound to an `Impl(Fn(...))` annotation of another signature is accepted, and the annotation ignored
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed between v0.2.94 and v0.2.95. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — `(c2 : Impl(Fn(x : i32) -> i32)) = c` type-checks for a closure `c : Impl(Fn(t : String) -> usize)`; the binding silently takes `c`'s type, so the annotation states a signature the value does not have (calls through `c2` are checked against `c`'s real one, so no memory unsafety follows).
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-10-10, probing every route a function value takes into a function-typed slot for
 `issues/fixed/a-function-argument-is-not-checked-against-a-function-typed-parameter.md`. That fix
 rejects a closure whose parameter MODES differ from the annotation's

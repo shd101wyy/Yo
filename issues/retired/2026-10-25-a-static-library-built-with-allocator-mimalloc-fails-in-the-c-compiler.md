@@ -1,10 +1,12 @@
 # A `--static-library` built with `--allocator mimalloc` fails in the C compiler
 
+**Status: RETIRED** — there is no `--allocator` flag any more: the root module's `global_allocator` chooses the heap, and a value a library cannot hold is E0960. (Checked 2026-12-27.)
+
 **Severity:** S2 — `yo compile <lib>.yo --static-library --allocator mimalloc` never
 produces an archive: the C compiler is handed two sources and one `-o`, and
 refuses. The workaround is `--allocator system`.
 
-**Status:** open. Found 2026-10-25 by the review of the mimalloc hard-error change
+**Status when filed:** open. Found 2026-10-25 by the review of the mimalloc hard-error change
 (`issues/retired/explicit-allocator-mimalloc-falls-back-to-malloc-when-vendor-is-missing.md`).
 The seed (0.2.69) fails the same way, so the hard-error change did not cause it.
 

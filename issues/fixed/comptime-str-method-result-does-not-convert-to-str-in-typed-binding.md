@@ -1,5 +1,7 @@
 # A comptime_str METHOD RESULT does not convert to `str` in a typed binding — a `::`-bound value does
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — comptime method result rejected in a typed `str` binding ("Cannot unify comptime_str and str")
 
 Found while writing the D4 PR 7 comptime-basis tests (2026-08-26). Not a D4
@@ -69,3 +71,17 @@ Wherever the typed-binding path applies the comptime_str→str conversion for
 identifier operands, apply it to any operand whose `ExprInfo` carries a known
 comptime_str VALUE. Separately, the "Cannot unify" error should carry the
 binding's token instead of 1:1.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `2`.
+
+```yo
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  s :: "abc";
+  (a : str) = s.slice(1, 3);
+  println(a.len());
+});
+export(main);
+```

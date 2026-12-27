@@ -1,8 +1,10 @@
 # A `c_include`d constant that is an rvalue MACRO cannot be an `inout` receiver
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — method call on an rvalue macro constant fails at the C stage (cannot take the address of an rvalue)
 
-**Status:** OPEN
+**Status when filed:** OPEN
 **Found:** 2026-09-08, after fixing
 `issues/fixed/c-include-global-does-not-emit-its-header.md`.
 

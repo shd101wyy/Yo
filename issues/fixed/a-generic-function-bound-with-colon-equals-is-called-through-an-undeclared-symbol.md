@@ -1,6 +1,8 @@
 # A generic function bound with `:=` is called through an undeclared symbol
 
-**Status:** OPEN. **Found:** 2026-10-10, while probing
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
+**Status when filed:** OPEN. **Found:** 2026-10-10, while probing
 `issues/fixed/a-local-function-value-returning-an-impl-fn-calls-through-a-void-pointer-signature.md`
 (reproduces on the tree before and after that fix; independent of `Impl`).
 **Severity:** S2 — a program that passes `check` fails at the C compiler

@@ -1,8 +1,10 @@
 # A type-annotated local loses EVERY method on its type when its value comes from a trait-constrained receiver
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — a redundant type annotation poisons the local so every method call on it fails
 
-**Status: OPEN.** Severity: **valid code rejected** at check time, with a
+**Status when filed: OPEN.** Severity: **valid code rejected** at check time, with a
 diagnostic that names the method rather than the binding. Found 2026-09-04
 during the std-API-audit re-measurement of the `std/imm` set-pair dedupe row,
 at v0.2.24.
@@ -189,3 +191,39 @@ one impl, and a generic helper that binds the method's result to an
 **annotated** local and then calls a method on it. Assert the value, not just
 that it compiles. Add the inferred-binding twin in the same test so a future
 change that fixes one and breaks the other is caught.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `ok`.
+
+```yo
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+ListLike :: (fn(comptime(T) : Type) -> comptime(Trait))(
+  trait(to_list : (fn(self : &Self) -> ArrayList(T)))
+);
+W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  W(T),
+  ListLike(T)(
+    to_list : (fn(self : &Self) -> ArrayList(T))({
+      mut(l) := ArrayList(T).new();
+      l.push(self.v);
+      l
+    })
+  )
+);
+first :: (fn(generic(S : Type, T : Type), a : &S, where(S <: ListLike(T))) -> bool)({
+  (cur : ArrayList(T)) = a.to_list();
+  cur.len() == usize(1)
+});
+main :: (fn() -> unit)({
+  s := W(i32)(v : i32(1));
+  assert(first(&s), "has a first element");
+  println("ok");
+});
+export(main);
+```

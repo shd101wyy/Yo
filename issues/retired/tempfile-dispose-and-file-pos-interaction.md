@@ -1,8 +1,10 @@
 # `TempFile`/`TempDir` Dispose-on-drop fails when the file is run standalone, and making `read_bytes` position-aware SIGSEGVs six of those tests
 
+**Status: RETIRED** — the standalone `tests/fs/temp.test.yo` passes (10 of 10), and the change that crashed `read_bytes` was reverted and was written against the old `ref` `File`. (Checked 2026-12-27.)
+
 **Severity:** S2 — the position-aware `read_bytes` SIGSEGVs six tests (reverted) and Dispose failures are standalone-only — an unresolved codegen defect
 
-**Status: OPEN.** Two observations about the same corner, both measured
+**Status when filed: OPEN.** Two observations about the same corner, both measured
 2026-08-25 on `develop` at `340a9e735`.
 
 ## 1. Two Dispose tests fail standalone but pass in the suite

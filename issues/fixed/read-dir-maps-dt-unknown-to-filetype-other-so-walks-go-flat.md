@@ -1,9 +1,11 @@
 # `read_dir` maps `DT_UNKNOWN` to `FileType.Other`, so a recursive walk silently returns a flat listing and `remove_dir_all` calls `remove_file` on directories
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/fs/dir.test.yo`.
+
 **Severity:** S2 — on DT_UNKNOWN filesystems recursive walks silently return a flat listing and `remove_dir_all` calls `remove_file` on directories
 
 **Found**: 2026-09-04, during the std-API audit re-measurement of the fs row.
-**Status**: OPEN. **Severity**: wrong-value. **Verified by code reading** — the
+**Status when filed**: OPEN. **Severity**: wrong-value. **Verified by code reading** — the
 mechanism and the platform asymmetry are established below from the source and
 from emitted C; the triggering filesystems (XFS with `ftype=0`, several FUSE and
 network mounts) are not available on the machine this was found on, so no

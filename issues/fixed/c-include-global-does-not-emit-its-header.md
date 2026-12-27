@@ -103,4 +103,4 @@ A `c_include` field is declared as though it names an extern OBJECT, but many
 of these are MACROS expanding to an rvalue (`M_PI` → `3.14159...`), so `&` is
 invalid — while `stdout` is a real object and `errno` is a macro expanding to
 an LVALUE. See
-issues/c-include-rvalue-macro-constant-cannot-be-addressed.md.
+issues/fixed/c-include-rvalue-macro-constant-cannot-be-addressed.md.

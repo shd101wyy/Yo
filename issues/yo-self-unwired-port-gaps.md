@@ -1,7 +1,7 @@
 > **STATUS UPDATE (2026-08-06).** The ctfe_analysis gap is fixed. The
 > build_runner/version_cache unwired imports are now owned by the CLI-parity phase of
 > `plans/archive/SELF_HOSTING_COMPLETION.md` (P1) rather than this doc. Remaining here: the
-> anonymous-fn CTFE site (see `issues/yo-self-ctfe-nested-fn-analysis-gap.md`,
+> anonymous-fn CTFE site (see `issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`,
 > OPEN-DESIGN).
 
 # yo-self: three PORT GAPS found by import-closure comparison (1 FIXED, 2 OPEN)
@@ -51,7 +51,7 @@ yo-self's counterpart WAS an 18-line stub whose header claimed the analysis was
 "performed inline in `yo-self/evaluator/calls/comptime_fn.yo` (Phase 2/3 wiring)".
 
 **RESOLVED 2026-08-05 — the claim was FALSE, and the gap is now FIXED.** See
-`issues/yo-self-ctfe-nested-fn-analysis-gap.md`. Summary: the analysis WAS
+`issues/fixed/yo-self-ctfe-nested-fn-analysis-gap.md`. Summary: the analysis WAS
 implemented, but in `evaluator/builtins/comptime_fn.yo` (not `calls/`, so the stub
 named the wrong file) and reachable from that one builtin only, while TS invokes it
 at **three** sites. Nested functions met during a CTFE analysis were therefore never

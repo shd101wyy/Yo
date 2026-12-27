@@ -522,7 +522,7 @@ The accessor calls are `.get(`, `.get_key_value(`, `.get_index(`, `.first()`, `.
   - Internal: `compile`, `suspension_analysis`, `check_watch`, `module_invalidation`, `types_value`.
   - cli-diff. The seven `inout-*` panic cases keep their panic until B8.
   - `yo verify` on `tests/spec/fixtures/{valid,negative}/for_produced*.yo`; docs in both languages.
-- **Closes:** `issues/collection-iterators-have-no-sound-post-v2b-shape.md`, together with B7a and B7c.
+- **Closes:** `issues/fixed/collection-iterators-have-no-sound-post-v2b-shape.md`, together with B7a and B7c.
 
 #### B7c: the `HashMapEntry` with-shape (D22)
 

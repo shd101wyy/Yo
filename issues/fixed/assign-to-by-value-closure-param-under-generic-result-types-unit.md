@@ -1,8 +1,10 @@
 # Assigning to a by-value closure parameter under a generic result types the whole call `unit`
 
+**Status: FIXED** — does not reproduce in the code of v0.2.95 (re-checked 2026-12-27); fixed in v0.2.94 or earlier. Test: `tests/s2-triage.test.yo`.
+
 **Severity:** S2 — closure assigning its by-value param under a generic result resolves R to `unit` — nonsense error or clang failure
 
-**Status: OPEN.** Found 2026-08-26 while adding `RwLock(T).with_read`
+**Status when filed: OPEN.** Found 2026-08-26 while adding `RwLock(T).with_read`
 (STD_API_AUDIT §D7). Distinct from — but in the same family as —
 `issues/fixed/generic-r-callback-with-unit-closure-emits-void-star-temp.md`: that one
 is a codegen temp, this one is the evaluator picking the wrong `R`.
@@ -83,3 +85,23 @@ the tree: `src/evaluator/values/anonymous_function.yo`'s re-registration of the
 closure's body type (it already documents a COMPTIME exclusion and a
 `param_is_ref` loss in the same code path), and `check_and_add_argument`'s
 Step-6 synthesis in `src/evaluator/calls/helper.yo`.
+
+## Re-check, 2026-12-27
+
+The program in today's syntax. It prints `9`.
+
+```yo
+{ println } :: import("std/fmt");
+apply :: (fn(generic(R : Type), body : Impl(Fn(v : &mut i32) -> R)) -> R)({
+  mut(x) := i32(1);
+  body(&mut x)
+});
+main :: (fn() -> unit)({
+  b := apply(v => {
+    v.* = i32(9);
+    v.* + i32(0)
+  });
+  println(&b);
+});
+export(main);
+```
