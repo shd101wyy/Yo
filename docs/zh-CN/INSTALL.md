@@ -16,7 +16,8 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 脚本安装预编译的编译器（位于 `~/.local`，Windows 上为 `%LOCALAPPDATA%\Yo`），缺少
-clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
+clang 和 git 时一并安装（在 Linux 上，如果该版本带有 [Yo 自己的 C 工具链](#yo-自己的-c-工具链linux)，
+则用它代替 clang）。每个发行版本位于 `<prefix>/lib/yo/<tag>`，标准库、手册和上下文包
 与它并列，`<prefix>/bin/yo` 链接到它。
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` 列出全部选项：
 
@@ -26,6 +27,7 @@ clang 和 git 时一并安装。每个发行版本位于 `<prefix>/lib/yo/<tag>`
 | `--prefix=<dir>`           | 安装前缀（默认 `$HOME/.local`）                        |
 | `--from-source`            | 从发布的单文件 `yo.c` 构建（见下文）                   |
 | `--no-deps`、`--no-verify` | 跳过系统软件包安装，跳过 hello-world 检查              |
+| `--no-toolchain`           | 不下载 Yo 自己的 C 工具链                              |
 | `-f`、`--force`            | 重新安装已经安装过的版本                               |
 | `-u`、`--uninstall`        | 卸载                                                   |
 | `--dry-run`                | 只显示将要执行的操作，不做任何改动                     |
@@ -51,6 +53,33 @@ $ sudo pacman -S clang pkgconf
 ```
 
 你也可以通过传递 `--cc gcc` 或 `--cc zig` 使用 `gcc` 或 `zig` 代替 `clang`。
+
+#### Yo 自己的 C 工具链（Linux）
+
+发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标的 C 库。
+它是单独的下载，由所有使用它的已安装 `yo` 版本共享，`yo` 会用自己内置的哈希校验它。
+`yo toolchain path` 会说明它在哪里，或者说明该版本没有。
+
+```bash
+$ yo toolchain install                  # 下载（约 33 MB）
+$ yo toolchain install <file>           # 或者取自文件，不需要网络
+$ yo compile main.yo --cc bundled -o app
+$ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
+```
+
+- 不带 `--cc` 时，`yo` 使用 `PATH` 上 `clang`、`cc`、`gcc`、`zig` 中的第一个；都没有时
+  使用自带的工具链。
+- 机器上没有工具链时，`--cc bundled` 会下载它，`YO_OFFLINE=1` 时除外。
+- 它为 Linux x86_64 和 aarch64 构建，各有 `-gnu` 和 `-musl`，两种机器都可以互相构建。
+  `-gnu` 程序运行时需要 glibc 2.31 或更新；`-musl` 程序是静态的，包含 musl 的代码
+  （MIT 许可证）。
+- 只有为本机自己的目标构建时，才会查找本机的库，包括 `std/crypto/tls` 使用的 OpenSSL。
+  在 musl 机器上需要它们的静态形式（Alpine：`openssl-libs-static`）。
+- `--sanitize address|leak|thread|undefined` 可用于本机自己的 `-gnu` 目标；`-musl` 只支持
+  `undefined`。要得到可读的堆栈，请设置
+  `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"` 再运行程序；
+  `yo test` 会自动设置。
+- `YO_TOOLCHAIN_DIR` 指定解压在别处的工具链。
 
 ### macOS
 
