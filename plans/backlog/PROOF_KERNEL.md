@@ -676,6 +676,8 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > - A `requires` that the kernel proves with no fact at all is true for every argument and asks nothing of a call. It is
 >   counted on its own, `nothing to prove`, and neither as proved nor as not proved (coordinator, 2026-12-26). Between #2760 and
 >   #2770 every index of a list was such a clause, over a panic in the body, and it had passed for a proof.
+> - An `invariant` at the head of its loop has an obligation for each way there, on entry and by each way back (#2790). It is
+>   one check, so it is one row, `proved` when every one of them is; the row names the way that is not. KE may erase it only then.
 > - A `logic` function and a `lemma` never run, so what their bodies hold (an index, a subtraction) is no check and has no row.
 > - A row that is not proved says what the prover does not know. It never says "refuted": the search gives no values, and
 >   an obligation can fail on values that no run reaches (§11.5).

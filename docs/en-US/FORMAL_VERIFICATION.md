@@ -893,7 +893,9 @@ fact that is true but written in no clause is unknown to it: a private field tha
 module always keeps below 64 is one. Writing that fact as a `requires`, or as the
 `ensures` of the function that gives the value, is often what lets the check be
 proved. For a loop it is an `invariant` that runs: the checks in the loop and after it
-may use it. The line of the invariant itself mostly stays `runs`. No verdict is an error, and none changes the exit code.
+may use it. The invariant itself has one line. It is `proved` when it is proved on entry
+and again after a turn, by every way back to the head; otherwise the line says which of
+these has no proof. No verdict is an error, and none changes the exit code.
 
 These are the common things the prover does not follow, and a row names the ones it met:
 what a loop changes and no `invariant` says, a raw pointer, a call through a function value, a recursive or a
