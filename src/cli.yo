@@ -106,7 +106,7 @@
 { BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { YirMode, yir_on, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
-{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path } :: import("./utils.yo");
+{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
@@ -893,7 +893,7 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
   mut(reported) := g_spec_reported.clone();
   mut(modules) := ArrayList(String).new();
   for(&module_cache_keys(), k => {
-    path := canonical_module_file(k);
+    path := canonical_module_path(k);
     if((_is_verify_target(&path) || _is_verify_target(k)) && reported.insert(`${path}\tread`), {
       modules.push(path);
     });
@@ -1662,7 +1662,7 @@ _SPEC_BASELINE_HEADER :: "# The functions of this package that have no written s
 /// The package `path` is in, by its root (`package_root`): a directory
 /// that holds the `yo.toml` is in that package.
 _package_of_path :: (fn(path : &String, std_path : &String, io : Io, ensures(match(&r, .Ok(root) => !root.is_empty(), .Err(_) => true))) -> (r : Result(String, AnyError)))({
-  full := canonical_module_file(&_resolve_for_match(path));
+  full := canonical_module_path(&_resolve_for_match(path));
   meta := try(io.await(metadata(Path.new(path.as_str()), io)));
   probe := if(meta.is_dir(), `${full}/_`, full);
   match(
@@ -1696,7 +1696,7 @@ _run_fix_spec_baseline :: (fn(paths : &ArrayList(String), excludes : &ArrayList(
   mut(modules) := ArrayList(String).new();
   mut(read_modules) := HashSet(String).new();
   for(&try(collect_check_files(&root, excludes, io)), f => {
-    path := canonical_module_file(f);
+    path := canonical_module_path(f);
     rel := match(Path.new(path.as_str()).strip_prefix(Path.new(root.as_str())), .Some(r) => r.to_string(), .None => path.clone());
     own := match(package_root(&path, &Option(String).Some(std_path.clone())), .Some(of) => (of == root), .None => false);
     if(own && !f.ends_with(".test.yo") && spec_baseline_reason(&waived, &rel, &String.from("*")).is_none(), {
@@ -2569,7 +2569,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
   if(!warnings_enabled(), {
     return;
   });
-  anchor_abs := _resolve_for_match(&module_fs_path(anchor));
+  anchor_abs := _resolve_for_match(anchor.replace(String.from("file://"), ""));
   root := match(
     find_manifest(&_mn_parent(&anchor_abs)),
     .Some(m) => _mn_parent(&_resolve_for_match(&m)),
@@ -2582,7 +2582,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
   seen := HashSet(String).new();
   (mut(i) : usize) = usize(0);
   while(i < paths.len(), i = (i + usize(1)), {
-    abs := _resolve_for_match(&module_fs_path(&paths(i)));
+    abs := _resolve_for_match(paths(i).replace(String.from("file://"), ""));
     if(!abs.ends_with(".yo") || !abs.starts_with(`${root}/`) || abs.starts_with(`${cache_root}/`) || _module_name_exempt(&abs), {
       continue;
     });
@@ -3096,7 +3096,7 @@ _run_module_names :: (
           // file counts as not resolving.
           reach = match(
             resolve_module_path_ex(spec.clone(), file_dir.clone(), std_abs.clone(), true),
-            .Found(p) => if(file_exists_sync(module_fs_path(&p)), p, String.new()),
+            .Found(p) => if(file_exists_sync(p.replace(String.from("file://"), "")), p, String.new()),
             _ => String.new()
           );
           // An exempt file (a cli-case fixture) keeps a broken import as
@@ -3129,7 +3129,7 @@ _run_module_names :: (
               n_imports = (n_imports + usize(1));
               verify_file.push(file.clone());
               verify_spec.push(new_spec);
-              verify_target.push(_mn_new_path(&_resolve_for_match(&module_fs_path(&reach)), &ren));
+              verify_target.push(_mn_new_path(&_resolve_for_match(reach.replace(String.from("file://"), "")), &ren));
               verify_at.push(`${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}`);
             });
           });
@@ -3238,7 +3238,7 @@ _run_module_names :: (
       new_file := _mn_new_path(&verify_file(vk), &ren);
       reached := match(
         resolve_module_path_ex(verify_spec(vk).clone(), _mn_parent(&new_file), std_abs.clone(), true),
-        .Found(p) => _resolve_for_match(&module_fs_path(&p)),
+        .Found(p) => _resolve_for_match(p.replace(String.from("file://"), "")),
         _ => String.new()
       );
       if(reached != verify_target(vk), {
@@ -3621,7 +3621,7 @@ run_fix :: (
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            module_fs_path(&mm_resolve_entry_abs(file.clone(), std_path.clone()))
+            mm_resolve_entry_abs(file.clone(), std_path.clone()).replace(String.from("file://"), "")
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits

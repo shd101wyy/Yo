@@ -29,8 +29,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
-{ OrderedMap } :: import("std/collections/ordered-map");
-{ fnv1a64, stable_id_module_path, map_type_variable_numbers, TYPE_VARIABLE_MARK, is_std_module_key, std_module_display } :: import("../../utils.yo");
+{ fnv1a64, stable_id_module_path } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
@@ -324,16 +323,11 @@ SmStructText :: struct(
 );
 derive(SmStructText, Clone);
 /// The base C code generation context. See header above.
-///
-/// A map that a pass walks is an `OrderedMap`: its order is the order in which
-/// the program was collected. A key can hold a number that the evaluation of
-/// another module moves, so the bucket order of a `HashMap` is not the
-/// program's own.
 CodeGenContext :: struct(
   /// Collected types that need to be generated (keyed by TypeId string).
-  types : OrderedMap(String, CodegenTypeEntry),
+  types : HashMap(String, CodegenTypeEntry),
   /// Collected functions that need to be generated (keyed by func_id).
-  functions : OrderedMap(String, CodegenFunctionEntry),
+  functions : HashMap(String, CodegenFunctionEntry),
   /// Every C name handed out by register_function — O(1) collision check.
   registered_c_names : HashSet(String),
   /// Insertion order of func_ids registered into `functions`. Codegen emits
@@ -343,7 +337,7 @@ CodeGenContext :: struct(
   /// issues/fixed/yo-self-emission-order-nondeterminism.md.
   function_order : ArrayList(FuncId),
   /// Extern functions (keyed by TypeId string).
-  extern_functions : OrderedMap(String, CodegenExternFnEntry),
+  extern_functions : HashMap(String, CodegenExternFnEntry),
   /// The `c_include` declarations the program uses, in the order the
   /// collection meets them, each checked once against its header
   /// (`emit_ffi_header_checkers`). `ffi_check_keys` holds what is recorded.
@@ -354,7 +348,7 @@ CodeGenContext :: struct(
   /// `c_include` lists.
   ffi_non_value_atoms : HashSet(ExprId),
   /// Array struct types that need to be generated (keyed by C name).
-  array_struct_types : OrderedMap(String, ArrayStructInfo),
+  array_struct_types : HashMap(String, ArrayStructInfo),
   /// C header files that need to be included.
   c_includes : HashSet(String),
   /// Emitter for generating C code.
@@ -434,7 +428,7 @@ CodeGenContext :: struct(
   /// passes were still running, by C name: pass 5 emits their bodies, and
   /// generate_type_declarations emits any pass 5 did not reach (one the hook
   /// met DURING pass 5, after its key walk passed it).
-  on_demand_fwd_only : OrderedMap(String, TypeValue),
+  on_demand_fwd_only : HashMap(String, TypeValue),
   /// __yo_dyn_box_* typedefs already emitted. Shared between the type-decl
   /// phase's box pass and the function phase's ctor pass: dyn impls register
   /// LAZILY (at use sites during body generation), so a box first seen by
@@ -444,7 +438,7 @@ CodeGenContext :: struct(
   dyn_box_typedefs : HashSet(String),
   /// dyn() usages → box types / vtables / wrappers (keyed by a
   /// "<concrete_id>_<dyn_id>" string, fixed up to C names post type-gen).
-  dyn_impls : OrderedMap(String, DynImplEntry),
+  dyn_impls : HashMap(String, DynImplEntry),
   /// `upcast(d, Dyn(Tgt))` targets per SOURCE Dyn, keyed by the source's
   /// `type_key` (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 2.8). Filled by the
   /// collection pass; every vtable of the source carries one
@@ -465,7 +459,7 @@ CodeGenContext :: struct(
   /// Type-tag dispose dispatch: dispose-function C name → its unique type id
   /// (1-based). The constructor stamps `header.type_id = id`; the dispose
   /// dispatch switch (deferred) reads the same map.
-  dispose_type_ids : OrderedMap(String, usize),
+  dispose_type_ids : HashMap(String, usize),
   next_dispose_type_id : usize,
   /// State-machine types whose released memory goes back to a per-type pool
   /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 7): dispose-function C
@@ -540,7 +534,7 @@ CodeGenContext :: struct(
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
   /// future starts (`future_start_code`).
-  future_values : OrderedMap(String, FutureValueInfo),
+  future_values : HashMap(String, FutureValueInfo),
   /// The frame of each `io.async` instance a parent may embed, by its future
   /// value's C name (`FrameInfo`, AFA-3).
   frame_infos : HashMap(String, FrameInfo),
@@ -583,15 +577,15 @@ impl(
     ) -> Self
   )(
     Self(
-      types : OrderedMap(String, CodegenTypeEntry).new(),
-      functions : OrderedMap(String, CodegenFunctionEntry).new(),
+      types : HashMap(String, CodegenTypeEntry).new(),
+      functions : HashMap(String, CodegenFunctionEntry).new(),
       registered_c_names : HashSet(String).new(),
       function_order : ArrayList(FuncId).new(),
-      extern_functions : OrderedMap(String, CodegenExternFnEntry).new(),
+      extern_functions : HashMap(String, CodegenExternFnEntry).new(),
       ffi_checks : ArrayList(FfiCheck).new(),
       ffi_check_keys : HashSet(String).new(),
       ffi_non_value_atoms : HashSet(ExprId).new(),
-      array_struct_types : OrderedMap(String, ArrayStructInfo).new(),
+      array_struct_types : HashMap(String, ArrayStructInfo).new(),
       c_includes : HashSet(String).new(),
       emitter : emitter,
       info_table : info_table.clone(),
@@ -612,13 +606,13 @@ impl(
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
       type_declaration_passes_started : false,
-      on_demand_fwd_only : OrderedMap(String, TypeValue).new(),
+      on_demand_fwd_only : HashMap(String, TypeValue).new(),
       dyn_box_typedefs : HashSet(String).new(),
-      dyn_impls : OrderedMap(String, DynImplEntry).new(),
+      dyn_impls : HashMap(String, DynImplEntry).new(),
       dyn_upcasts : HashMap(String, ArrayList(TypeValue)).new(),
       current_module_path : Option(String).None,
       exported_function_labels : HashMap(FuncId, String).new(),
-      dispose_type_ids : OrderedMap(String, usize).new(),
+      dispose_type_ids : HashMap(String, usize).new(),
       next_dispose_type_id : usize(1),
       sm_pool_ids : HashMap(String, usize).new(),
       dispose_thunks : HashSet(String).new(),
@@ -634,7 +628,7 @@ impl(
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
       value_enum_rc_defs : String.new(),
-      future_values : OrderedMap(String, FutureValueInfo).new(),
+      future_values : HashMap(String, FutureValueInfo).new(),
       frame_infos : HashMap(String, FrameInfo).new(),
       frame_children : HashMap(String, ArrayList(EmbeddedChild)).new(),
       frame_scoped_slots : HashMap(String, ArrayList(ScopedSlot)).new(),
@@ -1189,13 +1183,12 @@ pattern_literal_arm_guards :: (
 /// Collisions between two hashed signatures fall back to register_function's
 /// `_x<k>` backstop; a hashed name can never equal a sanitized fid (those
 /// never start with `__yo_fs_`).
-function_c_name :: (fn(func_id : &FuncId) -> String)({
-  id := emitted_ids(func_id.text());
+function_c_name :: (fn(func_id : &FuncId) -> String)(
   cond(
-    (id.len() > usize(160)) => `__yo_fs_${fnv1a64(&id).to_string()}`,
-    true => c_symbol_name(&id)
+    (func_id.text().len() > usize(160)) => `__yo_fs_${fnv1a64(func_id.text()).to_string()}`,
+    true => c_symbol_name(func_id.text())
   )
-});
+);
 /// True when a binding named `name` with resolved type `ty` IS one of the
 /// extern-C globals declared under that name: the registry is name-keyed and
 /// holds EVERY declaration's type, so a local that merely shares the name
@@ -1291,71 +1284,6 @@ emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0)
     }
   );
   `${spelled}${s.substring(end, s.len())}`
-});
-/// The key or id `s` as a name in the C is made from it. Two numbers in it are
-/// replaced by their order among those this emission has asked about, for the
-/// reason `emitted_minted_name` gives: that of each type variable a call made,
-/// and that of each function id, which counts what was evaluated at the
-/// function's position (`stable_func_id`).
-emitted_ids :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
-  spelled := _emitted_function_ids(
-    &map_type_variable_numbers(
-      s,
-      number => _emitted_number(`${TYPE_VARIABLE_MARK}${number.*}`, &String.from(TYPE_VARIABLE_MARK))
-    )
-  );
-  if(g_debug_mg && (spelled != s.*), {
-    eprintln(`[id] ${fnv1a64(&spelled).to_string()} ${spelled}`);
-  });
-  spelled
-});
-/// The order of `raw` among the names of the family `family` that this emission
-/// has asked about.
-_emitted_number :: (
-  fn(
-    raw : &String,
-    family : &String,
-    ensures(g_counted_names.with({ raw : &raw.*, r : &r }(m) => (m.get(raw) == .Some(r))))
-  ) -> (r : String)
-)(
-  match(
-    g_counted_names.with({ raw : &raw.* }(m) => m.get(raw).cloned()),
-    .Some(known) => known,
-    .None => {
-      spelled := fresh_local_name(&String.new(), family);
-      g_counted_names.with_mut({ raw : raw.clone(), spelled : spelled.clone() }(m) => m.insert(raw, spelled));
-      spelled
-    }
-  )
-);
-/// What stands before the digits of a function id: the hash of its position and
-/// six digits of a count (`stable_func_id`).
-_FUNCTION_ID_MARK :: "yo_id_";
-_FUNCTION_ID_COUNT :: usize(6);
-_emitted_function_ids :: (fn(s : &String, ensures(s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
-  if(!s.contains(_FUNCTION_ID_MARK), {
-    return(s.clone());
-  });
-  n := s.len();
-  mut(out) := String.new();
-  (mut(from) : usize) = usize(0);
-  while(true, {
-    start := match(s.find(_FUNCTION_ID_MARK, from), .Some(at) => (at + _FUNCTION_ID_MARK.len()), .None => break);
-    (mut(end) : usize) = start;
-    while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
-    if((end - start) > _FUNCTION_ID_COUNT, {
-      count_at := (end - _FUNCTION_ID_COUNT);
-      out.push_str(s.substring(from, count_at).as_str());
-      order := _emitted_number(&s.substring(start, end), &s.substring(start, count_at));
-      out.push_str("0".repeat(_FUNCTION_ID_COUNT.saturating_sub(order.len())).as_str());
-      out.push_str(order.as_str());
-    }, {
-      out.push_str(s.substring(from, end).as_str());
-    });
-    from = end;
-  });
-  out.push_str(s.substring(from, n).as_str());
-  out
 });
 /// The C spelling of a Yo-derived LOCAL, PARAMETER or FIELD name.
 ///
@@ -2788,7 +2716,6 @@ _parse_decimal :: (fn(s : &String) -> usize)({
 _idx_c_string_literal :: (fn(path : &String) -> String)({
   s := cond(
     (path.starts_with(String.from("auto-generated://")) && path.contains(String.from("\n"))) => String.from("auto-generated://"),
-    is_std_module_key(path) => std_module_display(path),
     true => path.clone()
   );
   bytes := ArrayList(u8).new();
@@ -2898,7 +2825,7 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
     .Some(cn) => Option(String).Some(cn),
     .None => match(
       dyn_concrete_func_type(t),
-      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(emitted_ids(&type_key(&ft))).to_string()}`),
+      .Some(ft) => Option(String).Some(`__yo_fn_${fnv1a64(type_key(&ft)).to_string()}`),
       .None => Option(String).None
     )
   )
@@ -3151,7 +3078,6 @@ export(
   fresh_local_counts_reset,
   node_number,
   emitted_minted_name,
-  emitted_ids,
   note_line_position,
   get_deferred_drop_target_atom,
   deferred_drop_target_variable,

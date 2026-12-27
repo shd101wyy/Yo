@@ -200,10 +200,26 @@ awk "/cat > \/tmp\/probe.yo <<'EOF'\$/{f=1;next} f&&/^ *EOF\$/{exit} f" \
   .github/workflows/test.yml > "$WORK/docker_probe.raw"
 dedent "$WORK/docker_probe.raw" > "$WORK/docker_probe.yo"
 compiles "test.yml Docker default-seccomp probe" "$WORK/docker_probe.yo"
+# The leak verdict's probe is a test and leaks on purpose, so it is run with the
+# verdict off, where it must pass (`yo check` does not judge a test's body, and
+# accepts the form that was red). E1001 refused its bare `__yo_malloc` and the weekly
+# run was red before it judged a test
+# (issues/fixed/2026-12-27-the-leak-verdict-probe-calls-the-allocator-outside-unsafe.md).
+awk "/cat > \/tmp\/leak-probe.test.yo <<'EOF'\$/{f=1;next} f&&/^ *EOF\$/{exit} f" \
+  .github/workflows/leak-verdict.yml > "$WORK/leak_probe.raw"
+dedent "$WORK/leak_probe.raw" > "$WORK/leak_probe.test.yo"
+if [ ! -s "$WORK/leak_probe.test.yo" ]; then
+  fail "leak-verdict.yml probe: extraction produced nothing — the surrounding markers moved; update this script"
+elif ! YO_TEST_LEAK_VERDICT=0 "$YO" test "$WORK/leak_probe.test.yo" --parallel 1 > "$WORK/leak_probe.log" 2>&1; then
+  fail "leak-verdict.yml probe: does not pass with the leak verdict off"
+  sed 's/^/    /' "$WORK/leak_probe.log"
+else
+  echo "ok: leak-verdict.yml probe (runs)"
+fi
 compile_only_files="scripts/build-site.yo scripts/bench/io-budget.yo scripts/bench/io-bench.yo scripts/bench/async-chain.yo scripts/bench/async-vs-libuv/std-vs-raw.yo scripts/bench/arena-tokenizer.yo"
 for f in $compile_only_files; do
   compiles "$f" "$f"
 done
 
-echo "EMBEDDED_YO: sites=$((2 + 1 + n_win + site_count + 1 + 1 + $(echo $compile_only_files | wc -w))) failures=$fails"
+echo "EMBEDDED_YO: sites=$((2 + 1 + n_win + site_count + 1 + 1 + 1 + $(echo $compile_only_files | wc -w))) failures=$fails"
 [ "$fails" = "0" ] || exit 1
