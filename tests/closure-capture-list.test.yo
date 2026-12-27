@@ -1558,7 +1558,7 @@ _cl_implicit_unsized :: (fn(t : &str, xs : &[i32]) -> usize)({
 _ClCounted :: struct(items : ArrayList(i32));
 impl(
   _ClCounted,
-  above : (fn(self : &Self, limit : &i32) -> usize)(self.items.iter().filter(x => ((x.*).* > limit.*)).count() + self.items.iter().filter(_x => (self.items.len() > usize(2))).count())
+  holds_above : (fn(self : &Self, limit : &i32) -> bool)(self.items.iter().any(x => (x.* > limit.*)) && self.items.iter().any(_x => (self.items.len() > usize(2))))
 );
 test("an implicit capture of a reference copies the reference: a parameter, a local, a match binding, a nested closure", {
   n := _ClNamed(s : String.from("abcd"));
@@ -1571,18 +1571,18 @@ test("an implicit capture of a reference copies the reference: a parameter, a lo
   assert(g() == String.from("<abcd>"), "a name in a template is a capture too");
   assert(_cl_implicit_match(&Option(String).Some(String.from("abc"))) == usize(3), "a match binding");
   assert(_cl_implicit_nested(&n, usize(1)) == usize(6), "a nested closure captures from the outer one");
-  xs := [i32(1), i32(2)];
-  assert(_cl_implicit_unsized("abc", &xs(..)) == usize(5), "an unsized place is captured as the fat reference");
+  xs := Array(i32, usize(2))(i32(1), i32(2));
+  assert(_cl_implicit_unsized("abc", &xs(usize(0) .. usize(2))) == usize(5), "an unsized place is captured as the fat reference");
   c := _ClCounted(
     items : {
-      l := ArrayList(i32).new();
+      mut(l) := ArrayList(i32).new();
       l.push(i32(1));
       l.push(i32(5));
       l.push(i32(9));
       l
     }
   );
-  assert(c.above(&i32(4)) == usize(5), "`self` and a parameter");
+  assert(c.holds_above(&i32(4)) && !c.holds_above(&i32(9)), "`self` and a parameter");
 });
 test("an implicit capture of a reference holds what the reference refers to", {
   mut(n) := i32(3);
@@ -1594,11 +1594,14 @@ test("an implicit capture of a reference holds what the reference refers to", {
   assert(f() == i32(4), "f still reads n");
   n = i32(5);
   assert(n == i32(5), "the closure has ended");
-  // A parameter or a local of the literal that has the reference's name is
-  // no capture.
+});
+test("a parameter of a literal that has a reference's name is no capture", {
+  mut(n) := i32(3);
+  r := &n;
+  assert(r.* == i32(3), "the last use of the reference");
   (g : Impl(Fn(r : i32) -> i32)) = (r => (r + i32(1)));
   n = i32(6);
-  assert(g(n) == i32(7), "a parameter named `r`");
+  assert(g(n) == i32(7), "the closure holds nothing");
 });
 comptime_expect_error(
   _cl_implicit_over_a_local :: (fn() -> Impl(Fn() -> i32))({

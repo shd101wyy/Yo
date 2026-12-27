@@ -7810,22 +7810,19 @@ test("a match arm cannot bind a borrowing future, and _ := cannot discard one (ย
     ()
   }, "it borrows, so it cannot be discarded");
 });
-// A future that borrows a `&T` parameter keeps its own copy only through its
-// own capture-list entry; through a captured closure it would point at the
-// parameter's slot in the frame that returns
+// A returned future that borrows a `&T` parameter through a captured closure
+// points at the caller's place, which the function takes by pointer; it once
+// pointed at the parameter's slot in the frame that returns
 // (issues/fixed/a-returned-future-borrows-a-parameter-through-a-captured-closure.md).
 _A2Pair :: struct(n : i32, m : i32);
-comptime_expect_error(
-  _a2_via_closure :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))({
-    (f : Impl(Fn() -> i32)) = ({ c : &c.* }() => (c.n + c.m));
-    io.async((io : Io) => {
-      io.await(yield_now(io));
-      f()
-    })
-  }),
-  "through a value it captures"
-);
-/// The future's own entry is the accepted spelling.
+_a2_via_closure :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))({
+  (f : Impl(Fn() -> i32)) = ({ c : &c.* }() => (c.n + c.m));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    f()
+  })
+});
+/// Through the future's own entry.
 _a2_via_entry :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &c.* }(io : Io) => {
     io.await(yield_now(io));
@@ -7843,7 +7840,11 @@ _a2_run_body :: (fn(body : &Impl(Fn() -> i32), io : Io) -> Impl(Future(i32)))(
 );
 test("a returned future borrows a parameter through its own entry, or the closure a parameter lends (ยง3.13 A2)", {
   p := _A2Pair(n : i32(20), m : i32(22));
-  assert(io.await(_a2_via_entry(&p, io)) == i32(42), "the future's own `{ &c }` entry is copied");
+  assert(io.await(_a2_via_entry(&p, io)) == i32(42), "the future's own `{ &c }` entry");
+  f := _a2_via_closure(&p, io);
+  k := _overwritten_stack(i32(7));
+  assert(k == i32(14), "the frame of the call is written over");
+  assert(io.await(f) == i32(42), "a closure that the future captures");
   s := i32(41);
   assert(io.await(_a2_run_body({ &s }() => (s.* + i32(1)), io)) == i32(42), "a borrowing closure lent to a `&Impl(Fn)` parameter");
 });
