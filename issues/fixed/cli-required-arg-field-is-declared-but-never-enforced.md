@@ -1,5 +1,7 @@
 # `ArgDef._required` is a dead field — `std/cli` documents required arguments and enforces none
 
+**Status: FIXED** (2026-12-28). `parse` returns `Missing required argument: <name>` for an empty required positional; `add_positional` takes `(required : bool) ?= true` for an optional one, and a chosen subcommand lifts the requirement. Options were not given a `required` parameter. Test: `tests/cli/arg-parser.test.yo`.
+
 **Severity:** S2 — a missing required positional parses `.Ok` with `.None` — the documented required concept is never enforced
 
 **Found**: 2026-09-04, by the std-API-audit re-measurement of the `cli` row.

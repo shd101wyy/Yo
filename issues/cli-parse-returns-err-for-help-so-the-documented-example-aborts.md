@@ -173,7 +173,7 @@ that `src/main.yo:4802` and `:4819` demonstrate is necessary; the caller would
 have to re-derive "was this explicit or a bare invocation?" anyway.
 
 Note the interaction with the missing `--` support
-(`cli-rejects-double-dash-bare-dash-and-long-option-equals-value.md`): the help
+(`fixed/cli-rejects-double-dash-bare-dash-and-long-option-equals-value.md`): the help
 test is the **first** `cond` arm, so once an end-of-options latch exists it must
 be tested *ahead* of the help arm, or a pass-through `--help` after `--` gets
 swallowed — the hazard `src/main.yo:4826-4828` names explicitly.

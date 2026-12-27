@@ -338,7 +338,8 @@ impl(
 timeout :: (
   fn(generic(T : Type), fut : Impl(Future(T)), limit : Duration, io : Io) -> Impl(Future(Result(T, TimeoutError)))
 )({
-  ms := u64(limit.as_millis());
+  // The timers count unsigned: a negative limit must not wrap.
+  ms := cond((limit.as_millis() < i64(0)) => u64(0), true => u64(limit.as_millis()));
   io.async({ fut, ms }(io : Io) => {
     // Both are scoped children (plans/backlog/ALLOCATION_FREE_ASYNC.md §2):
     // their task blocks are fields of this frame, and each is joined on
