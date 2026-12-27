@@ -209,7 +209,7 @@ test("Rc(p) looks through an Rc child at any depth", {
       t,
       .Node(Rc(.Leaf(a)), Rc(.Leaf(b))) => (a.* + b.*),
       .Node(Rc(.Node(Rc(.Leaf(a)), _)), _) => (a.* * i32(10)),
-      .Node(_, _) => i32(-1),
+      .Node(..) => i32(-1),
       .Leaf(n) => n.*
     )
   );
@@ -287,7 +287,7 @@ test("Rc(p) at the scrutinee covers it with no catch-all", {
     match(
       b,
       Rc(.Leaf(n)) => n.*,
-      Rc(.Node(_, _)) => i32(-1)
+      Rc(.Node(..)) => i32(-1)
     )
   );
   assert(g(Rc.new(Tree.Leaf(5))) == i32(5));
@@ -298,7 +298,7 @@ test("exhaustiveness reaches through Rc(p) into the payload's variants", {
     match(
       t,
       .Node(Rc(.Leaf(_)), _) => i32(1),
-      .Node(Rc(.Node(_, _)), _) => i32(2),
+      .Node(Rc(.Node(..)), _) => i32(2),
       .Leaf(_) => i32(0)
     )
   );
@@ -310,7 +310,7 @@ test("Rc(name) binds the payload, a borrow of the shared cell", {
   k :: (fn(t : &Tree) -> i32)(
     match(
       t,
-      .Node(Rc(left), _) => match(left, .Leaf(n) => n.*, .Node(_, _) => i32(-2)),
+      .Node(Rc(left), _) => match(left, .Leaf(n) => n.*, .Node(..) => i32(-2)),
       .Leaf(_) => i32(0)
     )
   );
@@ -323,7 +323,7 @@ test("(name := Rc(p)) binds the cell, Rc((name := p)) the payload", {
       t,
       // `cell` borrows the bound handle: the count is read through it, and is at least 1.
       .Node(cell := Rc(.Leaf(n)), _) => (n.* + i32(Rc.strong_count(&cell.*))),
-      .Node(_, Rc(inner := .Leaf(n))) => match(inner, .Leaf(x) => (x.* + n.*), .Node(_, _) => i32(-3)),
+      .Node(_, Rc(inner := .Leaf(n))) => match(inner, .Leaf(x) => (x.* + n.*), .Node(..) => i32(-3)),
       _ => i32(0)
     )
   );
@@ -441,7 +441,7 @@ test("a missing case is printed through the Rc wrapper", {
     bad8 :: (fn(b : &Rc(Tree)) -> i32)(
       match(
         b,
-        Rc(.Node(_, _)) => i32(1)
+        Rc(.Node(..)) => i32(1)
       )
     );
     bad8(Rc.new(Tree.Leaf(1)))

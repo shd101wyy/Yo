@@ -212,7 +212,7 @@ yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_k
 yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() <= old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   mut(bodies) := ArrayList(Body).new();
   for(yir_take_kept(), entry => {
-    match(entry, .Lowered(body, _) => bodies.push(body), .Not(_, _, _, _) => ());
+    match(entry, .Lowered(body, _) => bodies.push(body), .Not(..) => ());
   });
   bodies
 });
@@ -499,7 +499,7 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
     .AddrOf(_) => lower_builtin(lx, node, reach, want),
     // A `->` literal captures nothing: it is a function value (`roots`).
     .Aggregate(_) => if(head_of(node) == "->", lower_root_operand(lx, node, reach, want), lower_aggregate(lx, node, reach, want)),
-    .Prim(_, _) => lower_builtin(lx, node, reach, want),
+    .Prim(..) => lower_builtin(lx, node, reach, want),
     .Len => lower_builtin(lx, node, reach, want),
     .Cast(cast) => match(cast, .DynErase => lower_aggregate(lx, node, reach, want), .DynUpcast => lower_aggregate(lx, node, reach, want), .DynDowncast => lower_aggregate(lx, node, reach, want), _ => lower_builtin(lx, node, reach, want)),
     .As => lower_builtin(lx, node, reach, want),
@@ -514,7 +514,7 @@ _constructs :: (fn(lx : &Lower, node : &AstExpr, ensures(!r || !ast_expr_is_atom
   match(
     node,
     Rc(.FnCall(_, func, _, _, _)) => match(lx.info_opt(func), .Some(ci) => match(ci.value(), .Some(v) => match(v, Rc(.TypeVal(_)) => true, _ => false), .None => false), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// A call whose head the table does not have, or whose callee is itself a
@@ -528,7 +528,7 @@ _constructs :: (fn(lx : &Lower, node : &AstExpr, ensures(!r || !ast_expr_is_atom
 /// `Reach.ValueCallee`), as is a closure's clone (`c.clone()`, whose record
 /// has `capture_field_inits`).
 _lower_by_callee :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop))({
-  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
   callee_is_cell := (ast_expr_is_fn_call_of(&callee, BK_YO_CELL, Option(usize).None) || ast_expr_is_fn_call_of(&callee, BK_YO_ATOMIC_CELL, Option(usize).None));
   // A closure's clone: a call whose own record carries the capture record's
   // field initializers builds a closure, as codegen's
@@ -556,16 +556,16 @@ lower_node :: (
       bare := match(yir_kind_of_head(&tok.*.*.value.*, usize(0), false), .Ok(kind) => match(kind, .Stmt(_) => Option(YirKind).Some(kind), _ => Option(YirKind).None), .Err(_) => Option(YirKind).None);
       return(match(bare, .Some(kind) => _route(lx, node, kind, want), .None => _lower_atom(lx, node, want)));
     },
-    Rc(.FnCall(_, _, _, _, _)) => ()
+    Rc(.FnCall(..)) => ()
   );
   by_name := match(
     node,
     Rc(.FnCall(_, func, Rc(args), infix, _)) => match(
       func,
       Rc(.Atom(_, htok)) => yir_kind_of_head(&htok.*.*.value.*, args.len(), infix.*).ok(),
-      Rc(.FnCall(_, _, _, _, _)) => Option(YirKind).None
+      Rc(.FnCall(..)) => Option(YirKind).None
     ),
-    Rc(.Atom(_, _)) => Option(YirKind).None
+    Rc(.Atom(..)) => Option(YirKind).None
   );
   // A word the builder never sees as a form (`own`, `given`, `sink`:
   // `NotSeen`) is an ordinary name anywhere else: `own(k)` indexes a local
@@ -573,7 +573,7 @@ lower_node :: (
   // read the head as an expression then, which leaves it a record (a
   // call can record its callee again without the variable, so the record
   // alone is asked), and the node is a call of what the name holds.
-  head_is_name := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func).is_some(), Rc(.Atom(_, _)) => false);
+  head_is_name := match(node, Rc(.FnCall(_, func, _, _, _)) => lx.info_opt(func).is_some(), Rc(.Atom(..)) => false);
   kind_opt := match(by_name, .Some(kind) => match(kind, .NotSeen(_) => if(head_is_name, Option(YirKind).None, by_name), _ => by_name), .None => by_name);
   // 1. Forms that need no record.
   match(
@@ -1029,7 +1029,7 @@ _holds_a_loan :: (fn(body : &Body, ensures(!holds || (body.locals.len() > usize(
   });
   i = usize(0);
   while(i < body.stmts.len(), i = (i + usize(1)), {
-    is_ref := match(&body.stmts(i), .Assign(_, rv) => match(rv, .Ref(_, _, _) => true, _ => false), _ => false);
+    is_ref := match(&body.stmts(i), .Assign(_, rv) => match(rv, .Ref(..) => true, _ => false), _ => false);
     if(is_ref, {
       return(true);
     });
@@ -1100,11 +1100,11 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
   (mut(opaque) : bool) = false;
   (mut(i) : usize) = usize(0);
   while(i < body.stmts.len(), i = (i + usize(1)), {
-    is_suspend := match(&body.stmts(i), .Suspend(_, _, _, _) => true, _ => false);
+    is_suspend := match(&body.stmts(i), .Suspend(..) => true, _ => false);
     if(is_suspend, {
       return(false);
     });
-    is_opaque := match(&body.stmts(i), .Assign(_, rv) => match(rv, .Opaque(_, _, _) => true, _ => false), _ => false);
+    is_opaque := match(&body.stmts(i), .Assign(_, rv) => match(rv, .Opaque(..) => true, _ => false), _ => false);
     if(is_opaque, {
       opaque = true;
     });
@@ -1425,10 +1425,10 @@ _name_in :: (fn(e : &AstExpr, target : ExprId, prefix : &String, ensures(match(&
   });
   match(
     e,
-    Rc(.Atom(_, _)) => .None,
+    Rc(.Atom(..)) => .None,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
-      first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new()), String.new());
+      head := match(func, Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => String.new());
+      first := if(args.len() > usize(0), match(&args(usize(0)), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => String.new()), String.new());
       binds := ((args.len() == usize(2)) && ((head == "::") || (head == ":=") || (head == ":")));
       inner := cond(
         (first.len() == usize(0)) => prefix.clone(),

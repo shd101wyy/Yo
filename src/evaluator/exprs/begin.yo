@@ -326,7 +326,7 @@ _m3_max_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Tok
       });
       acc
     },
-    Rc(.Atom(_, _)) => best2
+    Rc(.Atom(..)) => best2
   )
 });
 _m3_last_comparable_token_in_expr :: (fn(expr : &AstExpr, reference : &Token) -> Token)({
@@ -355,7 +355,7 @@ _m3_min_comparable_token :: (fn(node : &AstExpr, reference : &Token, best : &Tok
       });
       acc
     },
-    Rc(.Atom(_, _)) => best2
+    Rc(.Atom(..)) => best2
   )
 });
 /// Whether the token `t` lies within the source span of `node`'s tree. False
@@ -402,7 +402,7 @@ _m3_consumed_for_arm :: (fn(args : &ArrayList(AstExpr), i : usize, variable : &V
             }),
             .None => ()
           ),
-          Rc(.Atom(_, _)) => ()
+          Rc(.Atom(..)) => ()
         );
       }),
       .None => ()
@@ -456,7 +456,7 @@ _m3_arg_moves_variable :: (fn(a : &AstExpr, variable : &Variable, ct : &Token) -
   _m3_operand_moves_variable(a, variable, ct) || match(
     a,
     Rc(.FnCall(_, _, Rc(la), _, _)) => (ast_expr_is_fn_call_of(a, BK_COLON, Option(usize).Some(usize(2))) && match(la.get(usize(1)).cloned(), .Some(v) => _m3_operand_moves_variable(&v, variable, ct), .None => false)),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 _m3_operand_moves_variable :: (fn(a : &AstExpr, variable : &Variable, ct : &Token) -> bool)({
@@ -477,10 +477,10 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
       ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))) && match(
         func,
         Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get(usize(0)).cloned(), .Some(r) => _m3_arg_moves_variable(&r, variable, ct), .None => false),
-        Rc(.Atom(_, _)) => false
+        Rc(.Atom(..)) => false
       )
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   );
   if(receiver_moves, {
     return(Option(usize).Some(usize(0)));
@@ -508,7 +508,7 @@ _m3_first_arg_after_move :: (fn(call : &AstExpr, args : &ArrayList(AstExpr), var
 _m3_note_arg_move_region :: (fn(expr : &AstExpr, variable : &Variable, ct : &Token, ctx : &EvalContext) -> bool)(
   match(
     expr,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(..)) => false,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(false);
@@ -581,7 +581,7 @@ _m3_is_binding_statement_at :: (fn(stmt : &AstExpr, init_tok : &Token) -> bool)(
       (ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(stmt, BK_ASSIGN, Option(usize).Some(usize(2))))
       && match(sargs.get(usize(0)).cloned(), .Some(lhs) => _m3_has_token_at(&lhs, init_tok), .None => false)
     ),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 _m3_has_token_at :: (fn(node : &AstExpr, t : &Token) -> bool)({
@@ -604,7 +604,7 @@ _m3_has_token_at :: (fn(node : &AstExpr, t : &Token) -> bool)({
       });
       false
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 });
 /// `stmt` is an assignment statement, so its value, the old value it replaced,
@@ -664,7 +664,7 @@ _used_assignment_in :: (
       .None => ()
     );
   });
-  (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(Option(AstExpr).None));
+  (callee, args) := match(e, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(..)) => return(Option(AstExpr).None));
   n := args.len();
   is_block := ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None);
   is_choice := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
@@ -683,7 +683,7 @@ _used_assignment_in :: (
           test_hit := recur(&arm(usize(0)), true, ids, lowered, ctx);
           if(test_hit.is_some(), test_hit, recur(&arm(usize(1)), used, ids, lowered, ctx))
         },
-        Rc(.Atom(_, _)) => Option(AstExpr).None
+        Rc(.Atom(..)) => Option(AstExpr).None
       ),
       true => {
         reads := cond(
@@ -736,7 +736,7 @@ reject_used_assignment_loan :: (fn(body : &AstExpr, ids : &ArrayList(ExprId), ct
   match(
     _used_assignment_in(body, !is_test && !_result_type_rejects(body, ctx), ids, &mut lowered, ctx),
     .Some(a) => {
-      target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(_, _)) => String.new());
+      target := match(&a, Rc(.FnCall(_, _, Rc(as_args), _, _)) => match(as_args.get(usize(0)), .Some(l) => ast_expr_to_string(l), .None => String.new()), Rc(.Atom(..)) => String.new());
       raise_flow_violation(
         with_code(
           format_error_message_with_help(
@@ -802,7 +802,7 @@ _is_function_boundary_for_early_drop :: (fn(expr : &AstExpr, _ctx : &EvalContext
   match(
     expr,
     Rc(.FnCall(_, func, _, _, _)) => if(_is_fn_signature_head(&func.*) || _is_fn_signature_with_result(&func.*), return(true), ()),
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   );
   false
 });
@@ -822,7 +822,7 @@ _is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) && match(
     e,
     Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get(usize(0)).cloned(), .Some(lhs) => _is_fn_signature_head(&lhs), .None => false),
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 );
 /// An exit at which a value holding a scoped task's handle would be dropped
@@ -914,7 +914,7 @@ _m3_evaluated_token :: (fn(e : &AstExpr, t : &Token, ctx : &EvalContext, ensures
       });
       false
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 });
 /// The copies (each iteration's body, then its step) of the `while` call `e`,
@@ -1031,7 +1031,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
                     bj = (bj + usize(1));
                   });
                 },
-                Rc(.Atom(_, _)) => ()
+                Rc(.Atom(..)) => ()
               );
             }, {
               recur(&arg, variable, drop_expr, consumed, ctx);
@@ -1064,7 +1064,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         ai = (ai + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   )
 });
 /// The loop-exit counterpart of `_attach_early_return_only_drop_to_returns`:
@@ -1144,7 +1144,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
                     bj = (bj + usize(1));
                   });
                 },
-                Rc(.Atom(_, _)) => ()
+                Rc(.Atom(..)) => ()
               );
             }, {
               recur(&arg, variable, drop_expr, consumed, ctx);
@@ -1163,7 +1163,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         ai = (ai + usize(1));
       });
     },
-    Rc(.Atom(_, _)) => ()
+    Rc(.Atom(..)) => ()
   )
 });
 /// Does `e` (following `lowered_to`) contain an assignment `name = …`?
@@ -1232,10 +1232,7 @@ _subtree_assigns_variable :: (fn(e : &AstExpr, name : &String, ctx : &EvalContex
       found
     },
     Rc(
-      .Atom(
-        _,
-        _
-      )
+      .Atom(..)
     ) => false
   )
 );
@@ -1261,10 +1258,10 @@ _call_lends_receiver_mut :: (fn(e : &AstExpr, f : &AstExpr, fargs : &ArrayList(A
   if(!receiver_is_mut, {
     return(false);
   });
-  recv := match(f, Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(r) => r, .None => return(false)), Rc(.Atom(_, _)) => return(false));
+  recv := match(f, Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(dargs.get(usize(0)).cloned(), .Some(r) => r, .None => return(false)), Rc(.Atom(..)) => return(false));
   recv_is_type := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&recv)),
-    .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(_))) => true, .Some(Rc(.FuncVal(_, _))) => true, _ => false),
+    .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(_))) => true, .Some(Rc(.FuncVal(..))) => true, _ => false),
     .None => false
   );
   self_arg := if(recv_is_type, match(fargs.get(usize(0)).cloned(), .Some(a0) => ast_expr_strip_borrow_marker(&a0), .None => return(false)), recv);
@@ -1352,7 +1349,7 @@ _ic_jump_kind :: (fn(e : &AstExpr) -> Option(bool))(
 _ic_while_runs_body :: (fn(args : &ArrayList(AstExpr)) -> bool)(
   match(
     args.get(usize(0)).cloned(),
-    .Some(c) => (ast_expr_is_atom_of(&c, "true") || (ast_expr_is_fn_call_of(&c, "runtime", Option(usize).Some(usize(1))) && match(c, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(c0) => ast_expr_is_atom_of(&c0, "true"), .None => false), Rc(.Atom(_, _)) => false))),
+    .Some(c) => (ast_expr_is_atom_of(&c, "true") || (ast_expr_is_fn_call_of(&c, "runtime", Option(usize).Some(usize(1))) && match(c, Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(0)).cloned(), .Some(c0) => ast_expr_is_atom_of(&c0, "true"), .None => false), Rc(.Atom(..)) => false))),
     .None => false
   )
 );
@@ -1470,7 +1467,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
                   });
                 });
               },
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           }, {
             recur(&arm, v, site, acc, ctx);
@@ -1748,7 +1745,7 @@ _is_bare_variant_literal :: (fn(e : &AstExpr) -> bool)({
     ast_expr_is_fn_call_of(h, BF_DOT, Option(usize).Some(usize(1))) && match(
       h,
       Rc(.FnCall(_, _, Rc(hargs), _, _)) => match(hargs.get(usize(0)).cloned(), .Some(a) => ast_expr_is_atom(&a), .None => false),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   );
   cond(
@@ -1756,7 +1753,7 @@ _is_bare_variant_literal :: (fn(e : &AstExpr) -> bool)({
     true => match(
       e,
       Rc(.FnCall(_, func, _, _, _)) => head_ok(&func.*),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     )
   )
 });
@@ -1770,7 +1767,7 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
         .Some(a) => (ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == name.*)),
         .None => false
       ),
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     );
     if(is_it, {
       return(true);
@@ -1797,7 +1794,7 @@ _contains_return_of :: (fn(e : &AstExpr, name : &String) -> bool)({
       });
       false
     },
-    Rc(.Atom(_, _)) => false
+    Rc(.Atom(..)) => false
   )
 });
 /// O7 at a function's result `e` (a `return`'s argument, or the body's tail):
@@ -1893,7 +1890,7 @@ _variant_local_hint :: (
   if(!ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, Option(usize).Some(usize(2))), {
     return(Option(ExpectedTypeCtx).None);
   });
-  sargs := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  sargs := match(stmt, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs := match(sargs.get(usize(0)).cloned(), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
   rhs := match(sargs.get(usize(1)).cloned(), .Some(a) => a, .None => return(Option(ExpectedTypeCtx).None));
   rhs_is_async := is_io_async_call(&rhs);
@@ -1957,7 +1954,7 @@ _stmt_always_exits :: (fn(e : &AstExpr) -> bool)(
         // `{ a; return(x); }` parses with a trailing `tuple()` after the last
         // `;`: the block's last STATEMENT is what decides.
         (k : usize) = args.len();
-        while((k > usize(0)) && (ast_expr_is_fn_call_of(&args(k - usize(1)), BK_TUPLE, .Some(usize(0))) || match(&args(k - usize(1)), Rc(.Atom(_, ut)) => (ut.*.*.value.* == "()"), Rc(.FnCall(_, _, _, _, _)) => false)), {
+        while((k > usize(0)) && (ast_expr_is_fn_call_of(&args(k - usize(1)), BK_TUPLE, .Some(usize(0))) || match(&args(k - usize(1)), Rc(.Atom(_, ut)) => (ut.*.*.value.* == "()"), Rc(.FnCall(..)) => false)), {
           k = (k - usize(1));
         });
         (k > usize(0)) && _stmt_always_exits(&args(k - usize(1)))
@@ -1976,7 +1973,7 @@ _stmt_always_exits :: (fn(e : &AstExpr) -> bool)(
               Rc(.FnCall(_, _, Rc(aargs), _, _)) => if(!_stmt_always_exits(&aargs(usize(1))), {
                 all_exit = false;
               }),
-              Rc(.Atom(_, _)) => ()
+              Rc(.Atom(..)) => ()
             );
           });
           i = (i + usize(1));
@@ -2209,7 +2206,7 @@ _evaluate_begin_expression_impl :: (
   begin_args := if(is_begin_call, match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   ), {
     single := ArrayList(AstExpr).new();
     single.push(Rc.clone(expr.*));
@@ -2319,7 +2316,7 @@ _evaluate_begin_expression_impl :: (
         is_return_call && match(
           Rc.clone(expr_to_eval),
           Rc(.FnCall(_, _, Rc(ret_call_args), _, _)) => (ret_call_args.len() == usize(0)),
-          Rc(.Atom(_, _)) => false
+          Rc(.Atom(..)) => false
         )
       )
     );
@@ -2362,7 +2359,7 @@ _evaluate_begin_expression_impl :: (
           ret_arg := match(
             Rc.clone(expr_to_eval),
             Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr()),
-            Rc(.Atom(_, _)) => make_err_expr()
+            Rc(.Atom(..)) => make_err_expr()
           );
           // Decision 18 rule 1 (decision 38 A): a local borrow is
           // second-class and never crosses the function boundary.
@@ -2832,7 +2829,7 @@ _evaluate_begin_expression_impl :: (
             &ev_info_opt,
             .Some(ei) => match(
               ei.value(),
-              .Some(v) => match(v, Rc(.UnknownVal(_, _)) => true, _ => false),
+              .Some(v) => match(v, Rc(.UnknownVal(..)) => true, _ => false),
               .None => false
             ),
             .None => false
@@ -2922,7 +2919,7 @@ _evaluate_begin_expression_impl :: (
                       match(
                         Rc.clone(last_expr),
                         Rc(.FnCall(_, _, Rc(rv_args), _, _)) => match(rv_args.get(usize(0)).cloned(), .Some(rv_value) => try(reject_bare_callable_into_dyn_fn(&expected_ret, &return_type, &rv_value, String.from("the result"), ctx)), .None => ()),
-                        Rc(.Atom(_, _)) => ()
+                        Rc(.Atom(..)) => ()
                       );
                     });
                     synth_ok := _try_synthesize_return_type(&expected_ret, &return_type, &env);
@@ -2997,7 +2994,7 @@ _evaluate_begin_expression_impl :: (
     is_return_with_arg => match(
       Rc.clone(re_base),
       Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(0)).cloned(), .Some(a) => a, .None => Rc.clone(re_base)),
-      Rc(.Atom(_, _)) => Rc.clone(re_base)
+      Rc(.Atom(..)) => Rc.clone(re_base)
     ),
     true => re_base
   );

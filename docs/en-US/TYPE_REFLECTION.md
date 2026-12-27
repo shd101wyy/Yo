@@ -320,9 +320,9 @@ describe :: (fn(comptime(T) : Type) -> comptime(comptime_str))(
   match(
     Type.get_info(T),
     .I32 => "32-bit signed integer",
-    .Struct(_, _) => "struct type",
+    .Struct(..) => "struct type",
     .Enum(_) => "enum type",
-    .Array(_, _) => "array type",
+    .Array(..) => "array type",
     .Function(_) => "function type",
     _ => "other type"
   )

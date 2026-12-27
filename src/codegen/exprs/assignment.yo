@@ -59,7 +59,7 @@ _lhs_root_binder :: (fn(lhs : &AstExpr, name : &String, context : &FunctionGener
     });
     match(
       ast_rewritten_node(&cur),
-      Rc(.Atom(_, _)) => {
+      Rc(.Atom(..)) => {
         return(if(ast_expr_token(&cur).*.value.* == name.*, cur, Rc.clone(lhs.*)));
       },
       Rc(.FnCall(_, callee, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(&ast_rewritten_node(&cur), BF_DOT, Option(usize).None), {
@@ -77,7 +77,7 @@ _lhs_root_binder :: (fn(lhs : &AstExpr, name : &String, context : &FunctionGener
 /// `xs(i)`) are spliced, alone or as an operand.
 _spliced_right_side_runs_a_call :: (fn(e : &AstExpr, context : &FunctionGenerationContext, ensures(!r || !ast_expr_is_atom(&ast_rewritten_node(e)))) -> (r : bool))({
   node := ast_rewritten_node(e);
-  (callee, args) := match(&node, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(_, _)) => return(false));
+  (callee, args) := match(&node, Rc(.FnCall(_, f, Rc(a), _, _)) => (Rc.clone(f.*), a.clone()), Rc(.Atom(..)) => return(false));
   if(ast_expr_is_fn_call_of(&node, BF_DOT, Option(usize).Some(usize(2))) || match(context.base.get_expr_info(&node), .Some(ni) => expr_info_index_method_value(&ni).is_some(), .None => false), {
     return(_place_evaluation_runs_a_call(&node, context));
   });
@@ -136,12 +136,12 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
   if(match(expr_info_is_compile_time_only_assignment(&ei), .Some(b) => b, .None => false), {
     return(String.from(""));
   });
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   lhs0 := match(args.get(usize(0)).cloned(), .Some(x) => x, .None => return(codegen_fatal_expr(String.from("assignment missing lhs"))));
   rhs := match(args.get(usize(1)).cloned(), .Some(x) => x, .None => return(codegen_fatal_expr(String.from("assignment missing rhs"))));
   // `(lhs : T) = rhs` is an initialization; unwrap to the real lhs variable.
   is_init := ast_expr_is_fn_call_of(&lhs0, BK_COLON, Option(usize).Some(usize(2)));
-  lhs := if(is_init, match(Rc.clone(lhs0), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(x) => x, .None => Rc.clone(lhs0)), Rc(.Atom(_, _)) => Rc.clone(lhs0)), lhs0);
+  lhs := if(is_init, match(Rc.clone(lhs0), Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get(usize(0)).cloned(), .Some(x) => x, .None => Rc.clone(lhs0)), Rc(.Atom(..)) => Rc.clone(lhs0)), lhs0);
   lhs_ei := match(
     context.base.get_expr_info(&lhs),
     .Some(e) => e,

@@ -422,7 +422,7 @@ _lower_ref_arg :: (
     });
     // `&mut p` written: the borrow is the operand's, two-phase.
     if(ast_expr_is_fn_call_of(&arg, BK_BORROW_MUT, Option(usize).Some(usize(1))), {
-      operand := match(&arg, Rc(.FnCall(_, _, Rc(inner), _, _)) => Rc.clone(&inner(usize(0))), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, &arg))));
+      operand := match(&arg, Rc(.FnCall(_, _, Rc(inner), _, _)) => Rc.clone(&inner(usize(0))), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `a borrow is not an atom`, &arg))));
       place := try(lower_place(lx, &operand));
       return(_lend(lx, place, true, &arg, lends));
     });
@@ -647,7 +647,7 @@ _release_callee :: (
         }, {
           try(lower_effect(lx, &release));
         }),
-        Rc(.Atom(_, _)) => return(.Err(lx.fault("drop-target", `the release of a called closure is not a call`, node)))
+        Rc(.Atom(..)) => return(.Err(lx.fault("drop-target", `the release of a called closure is not a call`, node)))
       );
     });
   });
@@ -785,7 +785,7 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
   if(ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))), {
     return(.None);
   });
-  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(_, _)) => return(.None));
+  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.None));
   // `x.f(T)` writes no argument for the receiver; `S.f(x, T)` does, and
   // `json.decode(T, s)` has none: `json` is a module.
   has_receiver := match(
@@ -801,7 +801,7 @@ _written_type :: (fn(lx : &Lower, node : &AstExpr, label : &String, at : usize, 
       Rc(.FnCall(_, _, Rc(pair), _, _)) => if(ast_expr_is_fn_call_of(&written(i), BK_COLON, Option(usize).Some(usize(2))) && ast_expr_is_atom(&pair(usize(0))) && (ast_expr_token(&pair(usize(0))).*.value.* == label.*), {
         found = Option(AstExpr).Some(Rc.clone(&pair(usize(1))));
       }),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   skipped := if(has_receiver, usize(1), usize(0));
@@ -871,7 +871,7 @@ _push_impl_origins :: (
         bound := match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name));
         match(
           &bound,
-          .Some(Rc(.TypeVal(origin))) => if(match(origin, Rc(.OriginSet(_, _)) => true, _ => false), {
+          .Some(Rc(.TypeVal(origin))) => if(match(origin, Rc(.OriginSet(..)) => true, _ => false), {
             entries.push(TypeArg(name : name.clone(), ty : Rc.clone(origin)));
           }),
           _ => ()
@@ -899,7 +899,7 @@ _type_args_of :: (
     declared : &TypeValue,
     flags : &ArrayList(bool),
     resolved : bool,
-    ensures(match(&r, .Ok(_) => true, .Err(stop) => match(stop, .Fault(_, _, _) => true, .Unlowered(_) => false)))
+    ensures(match(&r, .Ok(_) => true, .Err(stop) => match(stop, .Fault(..) => true, .Unlowered(_) => false)))
   ) -> (r : Result(ArrayList(TypeArg), Stop))
 )({
   mut(entries) := ArrayList(TypeArg).new();
@@ -983,7 +983,7 @@ _func_id_of :: (fn(value : &EvalValue, ensures((id.len() == usize(0)) || is_func
 /// The name the dump prints for the callee of `node`: a member's label, or
 /// the head.
 _callee_name :: (fn(node : &AstExpr, ensures(name.len() > usize(0))) -> (name : String))({
-  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(_, _)) => return(head_of(node)));
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => Rc.clone(func), Rc(.Atom(..)) => return(head_of(node)));
   match(_member_of(&callee), .Some(member) => member.label.clone(), .None => head_of(node))
 });
 /// The name of the method an index `xs(i)` calls, which no node spells: the
@@ -1006,7 +1006,7 @@ _member_of :: (fn(callee : &AstExpr, ensures(member.is_none() || !ast_expr_is_at
       ),
       true => Option(_Member).None
     ),
-    Rc(.Atom(_, _)) => Option(_Member).None
+    Rc(.Atom(..)) => Option(_Member).None
   )
 );
 /// The type a member is taken of, as written: `T` in `(T <: Trait).member`,
@@ -1018,7 +1018,7 @@ _of_witness :: (fn(recv : &AstExpr, ensures(!ast_expr_is_atom(recv) || ast_expr_
       ast_expr_is_fn_call_of(recv, BK_IMPLEMENTS, Option(usize).Some(usize(2))) => Rc.clone(&args(usize(0))),
       true => Rc.clone(recv)
     ),
-    Rc(.Atom(_, _)) => Rc.clone(recv)
+    Rc(.Atom(..)) => Rc.clone(recv)
   )
 );
 /// `e` without its `unsafe(…)`.
@@ -1029,7 +1029,7 @@ _without_unsafe :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is
       ast_expr_is_fn_call_of(e, BF_UNSAFE, Option(usize).Some(usize(1))) => Rc.clone(&args(usize(0))),
       true => Rc.clone(e)
     ),
-    Rc(.Atom(_, _)) => Rc.clone(e)
+    Rc(.Atom(..)) => Rc.clone(e)
   )
 );
 /// The builtin's call in the body of `value` when `value` only wraps one
@@ -1044,12 +1044,12 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
       ast_expr_is_fn_call_of(&outer, BK_BEGIN, Option(usize).Some(usize(1))) => _without_unsafe(&body_args(usize(0))),
       true => Rc.clone(outer)
     ),
-    Rc(.Atom(_, _)) => return(.None)
+    Rc(.Atom(..)) => return(.None)
   );
   (head, args) := match(
     &call,
-    Rc(.FnCall(_, func, Rc(call_args), _, _)) => match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.*.clone(), call_args.clone()), Rc(.FnCall(_, _, _, _, _)) => return(.None)),
-    Rc(.Atom(_, _)) => return(.None)
+    Rc(.FnCall(_, func, Rc(call_args), _, _)) => match(func, Rc(.Atom(_, tok)) => (tok.*.*.value.*.clone(), call_args.clone()), Rc(.FnCall(..)) => return(.None)),
+    Rc(.Atom(..)) => return(.None)
   );
   // A cast needs its two types, which only the body's own node has.
   if((head == BF_YO_AS) || !is_builtin_yo_inline_function(&head), {
@@ -1063,7 +1063,7 @@ _alias_of :: (fn(value : &EvalValue, ensures(alias.is_none() || is_func_val(valu
       &plain,
       Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(),
       Rc(.FnCall(_, _, Rc(addressed), _, _)) => cond(
-        (ast_expr_is_address_of_call(&plain, .None) && (addressed.len() == usize(1))) => match(&ast_rewritten_node(&addressed(usize(0))), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => return(.None)),
+        (ast_expr_is_address_of_call(&plain, .None) && (addressed.len() == usize(1))) => match(&ast_rewritten_node(&addressed(usize(0))), Rc(.Atom(_, tok)) => tok.*.*.value.*.clone(), Rc(.FnCall(..)) => return(.None)),
         true => return(.None)
       )
     );
@@ -1286,14 +1286,14 @@ _trait_signature :: (
     ensures(match(&found, .Some(w) => is_function_type(&w.sig), .None => true))
   ) -> (found : Option(_Written))
 )({
-  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => ast_rewritten_node(func), Rc(.Atom(_, _)) => return(.None));
+  callee := match(node, Rc(.FnCall(_, func, _, _, _)) => ast_rewritten_node(func), Rc(.Atom(..)) => return(.None));
   at_bound := match(
     &callee,
     Rc(.FnCall(_, _, Rc(parts), _, _)) => cond(
       _member_of(&callee).is_some() => bound_member_sig(&ast_expr_token(&parts(usize(1)))),
       true => Option(TypeValue).None
     ),
-    Rc(.Atom(_, _)) => Option(TypeValue).None
+    Rc(.Atom(..)) => Option(TypeValue).None
   );
   match(_hidden_member(lx, &callee, sig, &impl_member_trait(def), &Option(TypeValue).None), .Some(read) => return(.Some(read)), .None => ());
   through_bound := at_bound.is_some();
@@ -1590,7 +1590,7 @@ _call_function :: (
   match(
     _alias_of(value),
     .Some(call) => {
-      (head, head_args) := match(&call, Rc(.FnCall(_, func, Rc(call_args), _, _)) => (ast_expr_token(func).*.value.*.clone(), call_args.len()), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `a wrapped builtin is not a call`, node))));
+      (head, head_args) := match(&call, Rc(.FnCall(_, func, Rc(call_args), _, _)) => (ast_expr_token(func).*.value.*.clone(), call_args.len()), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `a wrapped builtin is not a call`, node))));
       return(
         cond(
           (head == BF_YO_ARRAY_INDEX) => _lower_array_index(lx, node, args, &sig.result, want),
@@ -2438,7 +2438,7 @@ lower_call :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(_, _)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
+  (callee, written) := match(node, Rc(.FnCall(_, func, Rc(node_args), _, _)) => (ast_rewritten_node(func), node_args.clone()), Rc(.Atom(..)) => return(.Err(lx.fault("shape", `an atom has no callee`, node))));
   info := try(lx.info(node));
   // `xs(i)` through `Index` or `IndexMut`: the method's call, with the
   // indexed place as its receiver.
@@ -2529,7 +2529,7 @@ lower_call :: (
       recorded_ty,
       .Some(t) => {
         lx.note("call: a method with no resolved function");
-        at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => if(member.is_some(), bound_member_sig(&ast_expr_token(&parts(usize(1)))), Option(TypeValue).None), Rc(.Atom(_, _)) => Option(TypeValue).None);
+        at_bound := match(&callee, Rc(.FnCall(_, _, Rc(parts), _, _)) => if(member.is_some(), bound_member_sig(&ast_expr_token(&parts(usize(1)))), Option(TypeValue).None), Rc(.Atom(..)) => Option(TypeValue).None);
         by_trait := _hidden_member(lx, &callee, &t, &Option(TypeValue).None, &at_bound);
         return(_call_named(lx, node, &t, _callee_name(node), Option(String).None, &by_trait, &args, want));
       },

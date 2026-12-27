@@ -836,7 +836,7 @@ _derive_place_nodes :: (fn(template : &AstExpr, head : &ArrayList(AstExpr), trai
       );
       Rc.new(AstExprNode.FnCall(id.*, Rc.clone(f.*), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
     },
-    Rc(.Atom(_, _)) => Rc.clone(template.*)
+    Rc(.Atom(..)) => Rc.clone(template.*)
   )
 );
 /// The trait node the impl applies: the user's trait argument as written for
@@ -847,7 +847,7 @@ _derive_trait_node :: (fn(which : _DeriveTrait, trait_arg : &AstExpr) -> AstExpr
     which,
     .Eq => Rc.clone(trait_arg.*),
     .Ord => Rc.clone(trait_arg.*),
-    _ => match(trait_arg, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), Rc(.Atom(_, _)) => Rc.clone(trait_arg.*))
+    _ => match(trait_arg, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), Rc(.Atom(..)) => Rc.clone(trait_arg.*))
   )
 );
 /// Generate and evaluate `trait`'s impl for `target_type` (the builtin half
@@ -944,7 +944,7 @@ extract_derive_key :: (fn(e : &AstExpr) -> Option(String))(
     Rc(.FnCall(_, func_box, _, _, _)) => match(
       func_box,
       Rc(.Atom(_, ftok)) => Option(String).Some(ftok.*.*.value.*.clone()),
-      Rc(.FnCall(_, _, _, _, _)) => Option(String).None
+      Rc(.FnCall(..)) => Option(String).None
     )
   )
 );
@@ -1145,7 +1145,7 @@ _take_where_clauses :: (
         one.push(Rc.clone(bound.*));
         out.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.clone(callee.*), Rc.new(one), is_infix.*, tok.clone())));
       }),
-      Rc(.Atom(_, _)) => ()
+      Rc(.Atom(..)) => ()
     );
   });
   .Ok(())
@@ -1162,7 +1162,7 @@ _evaluate_derive_executing :: (
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+    Rc(.Atom(..)) => ArrayList(AstExpr).new()
   );
   if(args.len() < usize(2), {
     return(
@@ -1196,7 +1196,7 @@ _evaluate_derive_executing :: (
     forall_params := match(
       forall_expr,
       Rc(.FnCall(_, _, Rc(fps), _, _)) => fps.clone(),
-      Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      Rc(.Atom(..)) => ArrayList(AstExpr).new()
     );
     _fr := env.push_frame(false);
     (fpi : usize) = usize(0);
@@ -1211,12 +1211,12 @@ _evaluate_derive_executing :: (
           Rc(.Atom(_, op_tok)) => cond(
             (op_tok.*.value.* == ":") => match(
               fa2.get(usize(0)).cloned(),
-              .Some(na) => match(na, Rc(.Atom(_, ntok)) => ntok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")),
+              .Some(na) => match(na, Rc(.Atom(_, ntok)) => ntok.*.value.*.clone(), Rc(.FnCall(..)) => String.from("")),
               .None => String.from("")
             ),
             true => String.from("")
           ),
-          Rc(.FnCall(_, _, _, _, _)) => String.from("")
+          Rc(.FnCall(..)) => String.from("")
         )
       );
       if(fp_name.len() > usize(0), {
@@ -1238,9 +1238,9 @@ _evaluate_derive_executing :: (
               ),
               true => false
             ),
-            Rc(.FnCall(_, _, _, _, _)) => false
+            Rc(.FnCall(..)) => false
           ),
-          Rc(.Atom(_, _)) => false
+          Rc(.Atom(..)) => false
         );
         if(fp_kind_origin, {
           op_names := ArrayList(String).new();
@@ -1263,7 +1263,7 @@ _evaluate_derive_executing :: (
             match(
               fp,
               Rc(.FnCall(_, _, fa4, _, _)) => match(fa4.*.get(usize(1)).cloned(), .Some(ka4) => is_maybe_sized_kind_spelling(&ka4), .None => false),
-              Rc(.Atom(_, _)) => false
+              Rc(.Atom(..)) => false
             ),
             t_maybe_sized_kind(),
             Rc.new(TypeValueNode.TypeUni(usize(0)))
@@ -1364,7 +1364,7 @@ _evaluate_derive_executing :: (
   match(
     &target_type,
     Rc(.Struct({ id : _ })) => (),
-    Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => (),
+    Rc(.EnumT(..)) => (),
     _ => {
       return(
         .Err(
@@ -1553,11 +1553,11 @@ _shape_form_helper_at :: (fn(form : _ShapeForm) -> Option(usize))(
 /// The form a call `Type.<name>(...)` spells. `Type` is a builtin type
 /// keyword, resolved before any binding, so its spelling is its identity.
 _shape_form_of :: (fn(expr : &AstExpr) -> Option(_ShapeForm))({
-  callee := match(expr, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return(Option(_ShapeForm).None));
+  callee := match(expr, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(..)) => return(Option(_ShapeForm).None));
   if(!ast_expr_is_fn_call_of(&callee, BF_DOT, Option(usize).Some(usize(2))), {
     return(Option(_ShapeForm).None);
   });
-  dot_args := match(&callee, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  dot_args := match(&callee, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   obj := Rc.clone(dot_args(usize(0)));
   prop := Rc.clone(dot_args(usize(1)));
   if(!(ast_expr_is_atom(&obj) && ast_expr_is_atom(&prop) && (ast_expr_token(&obj).*.value.* == "Type")), {
@@ -1581,7 +1581,7 @@ _shape_form_is_place :: (fn(e : &AstExpr) -> bool)(
         field := Rc.clone(pa(usize(1)));
         recur(&base) && ast_expr_is_atom(&field) && (ast_expr_token(&field).*.kind == TokenKind.Identifier)
       },
-      Rc(.Atom(_, _)) => false
+      Rc(.Atom(..)) => false
     ),
     true => false
   )
@@ -1711,7 +1711,7 @@ _shape_form_helper_type :: (fn(form : _ShapeForm, helper : &AstExpr, env : &Envi
   bound := match(
     helper,
     Rc(.Atom(_, atok)) => match(get_variables_from_env(env, &atok.*.*.value.*.clone()).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None),
-    Rc(.FnCall(_, _, _, _, _)) => Option(TypeValue).None
+    Rc(.FnCall(..)) => Option(TypeValue).None
   );
   ty := match(
     bound,
@@ -1960,7 +1960,7 @@ _shape_form_place :: (
             si = (si + usize(1));
           });
         },
-        Rc(.FnCall(_, _, _, _, _)) => ()
+        Rc(.FnCall(..)) => ()
       );
       new_args := ArrayList(AstExpr).new();
       (i : usize) = usize(0);
@@ -2028,7 +2028,7 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
   tok := ast_expr_token(expr);
   form := match(_shape_form_of(expr), .Some(f) => f, .None => return(.Err(_shape_form_error(&tok, String.from("not a shape form")))));
   spelled := _shape_form_spelling(form);
-  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+  args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   is_build := _shape_form_is_build(form);
   is_query := _shape_form_is_variant_query(form);
   if(args.len() != _shape_form_arity(form), {
@@ -2080,7 +2080,7 @@ evaluate_shape_form :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalC
     return(.Err(_shape_form_error(&tok, `\`${spelled}\` walks the fields of \`${type_to_string(&target)}\`, a type variable: no bound provides a type's fields. Write the form where the type is known (a concrete type, or a generic type in its own \`impl\`).`)));
   });
   is_struct := match(&target, Rc(.Struct({ id : _ })) => true, _ => false);
-  is_enum := match(&target, Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => true, _ => false);
+  is_enum := match(&target, Rc(.EnumT(..)) => true, _ => false);
   shown := type_to_string(&target);
   if(!is_struct && !is_enum, {
     return(.Err(_shape_form_error(&tok, `\`${spelled}\` walks the fields of a struct or an enum, and \`${shown}\` is neither.`)));
