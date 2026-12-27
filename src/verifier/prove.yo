@@ -31,7 +31,7 @@ json :: import("std/encoding/json");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
-{ Bodies, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
+{ Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file } :: import("./lean/slice.yo");
 { Prover, Outcome, Reason, default_limits } :: import("./lean/prove.yo");
@@ -357,11 +357,11 @@ _empty_requires :: (fn(judge : &mut _Judge, bodies : &Bodies, n : usize, require
       out.push(
         match(
           &c.answer,
-          .Query(q, _, _) => {
-            mut(alone) := q.clone();
-            alone.assumptions.clear();
+          .Asked(q) => {
+            mut(alone) := found.pose(q);
+            alone.query.assumptions.clear();
             match(
-              Graph.of(&alone),
+              Graph.of(&alone.query),
               .Ok(g) => {
                 key := sha256_hex(&g.text().into_bytes());
                 judge.ask(g, &key).proved
@@ -403,38 +403,41 @@ _Asked :: struct(verdict : _Verdict, key : String, unknown : ArrayList(String), 
 _unasked :: (fn(why : String, requires(!why.is_empty()), ensures(!r.verdict.proved)) -> (r : _Asked))(
   _Asked(verdict : _Verdict(proved : false, why : why), key : String.new(), unknown : ArrayList(String).new(), through : ArrayList(String).new())
 );
-_ask_one :: (fn(judge : &mut _Judge, answer : &CheckAnswer, ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))(
+_ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requires(nth < found.checks.len()), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))(
   match(
-    answer,
+    &found.checks(nth).answer,
     .Unreached => _unasked(`no path was followed to it`),
     .NotAttempted(why) => _unasked(`not tried: the prover does not know ${_gap_text(why)}`),
-    .Query(q, lost, through) => match(
-      Graph.of(q),
-      .Err(why) => _unasked(`the prover does not read it: ${why}`),
-      .Ok(g) => {
-        key := sha256_hex(&g.text().into_bytes());
-        v := judge.ask(g, &key);
-        unknown := if(v.proved, ArrayList(String).new(), _gaps_text(lost));
-        _Asked(verdict : v, key : key, unknown : unknown, through : through.clone())
-      }
-    )
+    .Asked(q) => {
+      posed := found.pose(q);
+      match(
+        Graph.of(&posed.query),
+        .Err(why) => _unasked(`the prover does not read it: ${why}`),
+        .Ok(g) => {
+          key := sha256_hex(&g.text().into_bytes());
+          v := judge.ask(g, &key);
+          unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
+          _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
+        }
+      )
+    }
   )
 );
 /// Adds to `into` what of `more` it does not have.
 _add_new :: (fn(into : &mut ArrayList(String), more : &ArrayList(String), ensures(into.len() >= old(into.len()))) -> unit)(
   for(more, m => if(!into.contains(m), into.push(m.clone())))
 );
-/// The obligations `ways` of one check as one: it is proved when each of them
+/// The obligations `ways` of one check of `found` as one: it is proved when each of them
 /// is, and otherwise `why` says which way into the loop is not.
-_ask_all :: (fn(judge : &mut _Judge, checks : &ArrayList(CheckObligation), ways : &ArrayList(usize), requires(!ways.is_empty()), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))({
+_ask_all :: (fn(judge : &mut _Judge, found : &BodyObligations, ways : &ArrayList(usize), requires(!ways.is_empty()), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))({
   mut(proved) := true;
   mut(whys) := ArrayList(String).new();
   mut(keys) := ArrayList(String).new();
   mut(unknown) := ArrayList(String).new();
   mut(through) := ArrayList(String).new();
   for(ways, n => {
-    c := checks.index(n.*);
-    one := _ask_one(judge, &c.answer);
+    c := found.checks.index(n.*);
+    one := _ask_one(judge, found, n.*);
     keys.push(one.key.clone());
     _add_new(&mut through, &one.through);
     if(!one.verdict.proved, {
@@ -466,8 +469,8 @@ _ways_of :: (fn(checks : &ArrayList(CheckObligation), nth : usize, requires(nth 
   .Some(ways)
 });
 /// The row of the check whose obligations are `ways`, the first of them `nth`.
-_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, checks : &ArrayList(CheckObligation), ways : &ArrayList(usize), requires((b < bodies.all.len()) && (nth < checks.len()) && !ways.is_empty()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
-  c := checks.index(nth);
+_row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b : usize, nth : usize, name : &String, empty : bool, found : &BodyObligations, ways : &ArrayList(usize), requires((b < bodies.all.len()) && (nth < found.checks.len()) && !ways.is_empty()), ensures((r.status == CheckStatus.Proved) || !r.why.is_empty())) -> (r : CheckRow))({
+  c := found.checks.index(nth);
   instance := _instance_type(&bodies.all(b).key.instance);
   kind := kind_text(c.kind);
   // A coroutine's `accepts` is a `requires` of its body, and it is checked at each step.
@@ -475,7 +478,7 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
   asked := cond(
     empty => _unasked(`the clause is true whatever the arguments are`),
     (at_entry && (c.kind == CheckKind.Requires) && c.callee.is_none()) => _unasked(`it is checked at the function's entry, for every caller`),
-    true => _ask_all(judge, checks, ways)
+    true => _ask_all(judge, found, ways)
   );
   CheckRow(
     at : c.at.clone(),
@@ -535,7 +538,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
           owed = (owed + usize(1));
         });
       });
-      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found.checks, &ways);
+      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found, &ways);
       if(seen.insert(row.id.clone()), rows.push(row));
     });
   });
