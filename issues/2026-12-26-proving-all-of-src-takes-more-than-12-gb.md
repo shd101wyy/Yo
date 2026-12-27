@@ -31,8 +31,20 @@ Sampled every 3 to 15 s, with a mark at each step (0454cd98b6 and the measuring 
 
 ## Cause
 
-Of the jump: not known yet. It happens with the bodies kept, and lowering all of `src` without keeping them was measured at 5.6 to 7.3 GB.
+**Of the jump** (2026-12-27): the validator of lowered bodies. Six stack traces of a run above 7.7 GB were all in `validate` and `report_v8`,
+most of them in `_solve_forward` (`src/yir/validate.yo`), which kept a set of bits for every statement, each as wide as three bits a local
+(rule V6) or a bit a place and variant (V7, V8). That is statements times locals, and one body is very large: `decode_named_entity` and
+`lookup_emoji` of markdown-yo, which `src` uses, are one `match` over all names each, about 200,000 statements. The entity table alone shows it:
 
-## Next
+| `yo check entities.yo` (16c4404729) | Peak memory |
+| --- | --- |
+| no body lowered | 347 MB |
+| every body lowered (`YO_YIR=all`) | 3,209 MB |
 
-Stack traces while the process is above 9 GB, on a tree with #2786, which changed how bodies are kept.
+**Of the rest**: the growth from 5.7 to about 7 GB while `src` is evaluated and lowered is the kept bodies and is not explained further.
+
+## Fix of the jump
+
+A state is kept for the first statement of each run of statements alone, and a set is a tree of shared nodes (`src/yir/bits.yo`): a copy shares
+them, and what a branch costs is what it changes. `tests/internal/yir-growth.test.yo` compares a body with one of twice the branches.
+@@AFTER@@

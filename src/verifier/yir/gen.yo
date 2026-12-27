@@ -101,18 +101,62 @@
 // ---------------------------------------------------------------------------
 // The result
 // ---------------------------------------------------------------------------
-/// What became of one `check`. `Query`: its obligation, and `lost`, what the
-/// query does not say of the run: a callee that was not read, a loop, memory
-/// that is not kept. A proof of the query is a proof whatever was lost; a
-/// model of its negation refutes the check only when `lost` is empty, and
-/// says nothing otherwise. Refuted: some values of the parameters' types fail
-/// the check. The program may never pass them, since what a module keeps true
-/// of its private fields is written nowhere. `through` names the callees with a contract whose
-/// bodies the query was read through: a proof with one rests on more than the
-/// contract (PROOF_KERNEL §11.5, the note of 2026-12-25). `Unreached`: no path
-/// the walk follows gets to it. `NotAttempted`: the walk gave up before it on
-/// some path, and why.
-CheckAnswer :: enum(Query(q : VcQuery, lost : ArrayList(String), through : ArrayList(String)), Unreached, NotAttempted(why : String));
+/// A fact. `id` is one per fact added, so that the lists of two paths can be
+/// compared. `defines`: it only gives a new variable its value, so it holds
+/// on every path.
+Fact :: struct(id : usize, term : VcTerm, defines : bool);
+derive(Fact, Clone);
+_Link :: struct(fact : Fact, len : usize, before : Option(Rc(Self)));
+/// The facts of a path, a list whose copies share what they have in common:
+/// a body with n checks has n lists, each a little longer than the last, and
+/// they take the room of one.
+Facts :: struct(last : Option(Rc(_Link)));
+derive(Facts, Clone);
+impl(
+  Facts,
+  new : (fn(ensures(fs.last.is_none())) -> (fs : Self))(Self(last : .None)),
+  len : (fn(self : &Self, ensures(n == usize(0) == self.last.is_none())) -> (n : usize))(match(&self.last, .Some(link) => link.len, .None => usize(0))),
+  push : (fn(self : &mut Self, fact : Fact, ensures(self.len() == (old(self.len()) + usize(1)))) -> unit)({
+    n := self.len();
+    before := self.last.take();
+    self.last = .Some(Rc.new(_Link(fact : fact, len : (n + usize(1)), before : before)));
+  }),
+  /// The list without its last fact.
+  _shorter : (fn(self : &Self, ensures(fs.len() <= self.len())) -> (fs : Self))(match(&self.last, .Some(link) => Self(last : link.before.clone()), .None => Self.new())),
+  /// Whether the two are one list, and not two with the same facts.
+  _is : (fn(self : &Self, other : &Self, ensures(!same || (self.len() == other.len()))) -> (same : bool))(
+    match(&self.last, .Some(a) => match(&other.last, .Some(b) => Rc.ptr_eq(a, b), .None => false), .None => other.last.is_none())
+  ),
+  /// The facts after the first `n`, the oldest first.
+  after : (fn(self : &Self, n : usize, ensures(facts.len() == if(self.len() > n, self.len() - n, usize(0)))) -> (facts : ArrayList(Fact)))({
+    mut(facts) := ArrayList(Fact).new();
+    mut(rest) := self.clone();
+    while(rest.len() > n, {
+      match(&rest.last, .Some(link) => facts.push(link.fact.clone()), .None => ());
+      rest = rest._shorter();
+    });
+    facts.reverse();
+    facts
+  })
+);
+/// The obligation of one check: the facts of `facts` imply `goal`. `lost` is
+/// what they do not say of the run: a callee that was not read, a loop,
+/// memory that is not kept. `through` names the callees with a contract whose
+/// bodies they were read through: a proof with one rests on more than the
+/// contract (PROOF_KERNEL §11.5, the note of 2026-12-25).
+/// `BodyObligations.pose` writes it out, for one check at a time: written
+/// out, every check has its own copy of all that its body says before it.
+Question :: struct(name : String, facts : Facts, goal : VcTerm, lost : ArrayList(String), through : ArrayList(String));
+derive(Question, Clone);
+/// A question written out, and all that was lost. A proof of the query is a
+/// proof whatever was lost; a model of its negation refutes the check only
+/// when `lost` is empty, and says nothing otherwise. Refuted: some values of
+/// the parameters' types fail the check. The program may never pass them,
+/// since what a module keeps true of its private fields is written nowhere.
+Posed :: struct(query : VcQuery, lost : ArrayList(String));
+/// What became of one `check`. `Unreached`: no path the walk follows gets to
+/// it. `NotAttempted`: the walk gave up before it on some path, and why.
+CheckAnswer :: enum(Asked(q : Question), Unreached, NotAttempted(why : String));
 derive(CheckAnswer, Clone);
 /// One `check` statement of a body, or the `requires` of a function that
 /// statement `stmt` calls (`callee`: its name). The check of an invariant at
@@ -129,16 +173,21 @@ derive(CheckObligation, Clone);
 /// `check`, and one for each way into the head for an invariant's.
 /// `skipped` says why a body was not walked; its checks are then all
 /// `NotAttempted`.
-BodyObligations :: struct(name : String, skipped : Option(String), checks : ArrayList(CheckObligation));
+BodyObligations :: struct(name : String, skipped : Option(String), checks : ArrayList(CheckObligation), vars : Variables);
 derive(BodyObligations, Clone);
+/// The variables of a walk.
+Variables :: struct(
+  /// In the order they were first used.
+  declared : ArrayList(VcDecl),
+  /// For a variable of a symbol the walk lost the value of, why.
+  whys : HashMap(String, String),
+  /// For a variable that is an enum's variant, that the enum has that one.
+  ranges : HashMap(String, VcTerm)
+);
+derive(Variables, Clone);
 // ---------------------------------------------------------------------------
 // The state of a path
 // ---------------------------------------------------------------------------
-/// A fact. `id` is one per fact added, so that the lists of two paths can be
-/// compared. `defines`: it only gives a new variable its value, so it holds
-/// on every path.
-Fact :: struct(id : usize, term : VcTerm, defines : bool);
-derive(Fact, Clone);
 /// What the `&mut` symbol `sym` points at now.
 Pointed :: struct(sym : usize, val : Val);
 derive(Pointed, Clone);
@@ -153,7 +202,7 @@ State :: struct(
   pointed : ArrayList(Pointed),
   mut_epoch : usize,
   ref_epoch : usize,
-  facts : ArrayList(Fact),
+  facts : Facts,
   lost : ArrayList(String),
   through : ArrayList(String),
   gave_up : Option(String),
@@ -183,7 +232,7 @@ _MAX_FOLLOWED :: usize(6000);
 /// A walk of one body. `types`, `lent_mut` and `lent` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
-/// one; `declared` lists the variables in the order they were first used.
+/// one.
 Walk :: struct(
   symbols : Symbols,
   types : ArrayList(TypeValue),
@@ -196,12 +245,8 @@ Walk :: struct(
   followed : usize,
   /// The statement of the outermost frame that is walked now.
   now_at : StmtId,
-  declared : ArrayList(VcDecl),
+  vars : Variables,
   names : HashSet(String),
-  /// For a variable of a symbol the walk lost the value of, why.
-  whys : HashMap(String, String),
-  /// For a variable that is an enum's variant, that the enum has that one.
-  ranges : HashMap(String, VcTerm),
   /// Why the last call was not followed.
   declined : String,
   next_fact : usize,
@@ -215,6 +260,7 @@ Walk :: struct(
 /// it calls.
 _Call :: struct(stmt : StmtId, at : String, name : String);
 derive(_Call, Clone);
+_no_variables :: (fn(ensures(vs.declared.is_empty())) -> (vs : Variables))(Variables(declared : ArrayList(VcDecl).new(), whys : HashMap(String, String).new(), ranges : HashMap(String, VcTerm).new()));
 _sym :: (fn(id : usize, ensures(match(&v, Rc(.Sym(i)) => (i.* == id), _ => false))) -> (v : Val))(Rc.new(ValNode.Sym(id : id)));
 _term :: (fn(t : VcTerm, ensures(match(&v, Rc(.Term(_)) => true, _ => false))) -> (v : Val))(Rc.new(ValNode.Term(t : t)));
 _whole :: (fn(root : Root, ensures((loc.root == root) && (loc.path.len() == usize(0)))) -> (loc : Loc))(Loc(root : root, path : ArrayList(PathStep).new()));
@@ -227,9 +273,9 @@ _array_len :: (fn(ty : &TypeValue, ensures(n.is_none() || match(ty, Rc(.BoolT) =
 _term_names :: (fn(t : &VcTerm, out : &mut HashSet(String), ensures(out.len() >= old(out.len()))) -> unit)({
   match(
     t,
-    Rc(.Var(name, _)) => {
+    Rc(.Var(name, _)) => if(!out.contains(name), {
       _new := out.insert(name.clone());
-    },
+    }),
     Rc(.App(_, args)) => {
       (mut(i) : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
@@ -253,10 +299,8 @@ impl(
       call : .None,
       followed : usize(0),
       now_at : u32(0),
-      declared : ArrayList(VcDecl).new(),
+      vars : _no_variables(),
       names : HashSet(String).new(),
-      whys : HashMap(String, String).new(),
-      ranges : HashMap(String, VcTerm).new(),
       declined : String.new(),
       next_fact : usize(0),
       next_name : usize(0),
@@ -272,7 +316,7 @@ impl(
   variable : (fn(self : &mut Self, name : &String, sort : &VcSort, ensures(match(&t, Rc(.Var(n, _)) => (n.* == name.*), _ => false))) -> (t : VcTerm))({
     if(!self.names.contains(name), {
       _new := self.names.insert(name.clone());
-      self.declared.push(VcDecl(name : name.clone(), sort : Rc.clone(sort)));
+      self.vars.declared.push(VcDecl(name : name.clone(), sort : Rc.clone(sort)));
     });
     Rc.new(VcTermNode.Var(name : name.clone(), sort : Rc.clone(sort)))
   }),
@@ -308,7 +352,7 @@ impl(
           name := `v${id.*}`;
           why := self.symbols.all(id.*).why.clone();
           if(!why.is_empty(), {
-            _new := self.whys.insert(name.clone(), why);
+            _new := self.vars.whys.insert(name.clone(), why);
           });
           .Some(self.variable(&name, &sort_of_scalar(s)))
         },
@@ -676,7 +720,7 @@ impl(
           &t,
           .Some(which) => if(count > usize(0), {
             name := match(which, Rc(.Var(n, _)) => n.clone(), _ => String.new());
-            _new := self.ranges.insert(name, app2(VcOp.BvUlt, which, &bv_term(u64(count), pointer_bits())));
+            _new := self.vars.ranges.insert(name, app2(VcOp.BvUlt, which, &bv_term(u64(count), pointer_bits())));
           }),
           .None => ()
         );
@@ -780,19 +824,24 @@ _Pointee :: struct(len : Option(VcTerm), val : Option(Val));
 // ---------------------------------------------------------------------------
 // Joins
 // ---------------------------------------------------------------------------
-/// How many facts at the front the lists of all of `sts` share.
-_common_facts :: (fn(sts : &ArrayList(State), requires(sts.len() > usize(0)), ensures(n <= sts(usize(0)).facts.len())) -> (n : usize))({
-  (mut(n) : usize) = usize(0);
-  while(n < sts(usize(0)).facts.len(), n = (n + usize(1)), {
-    id := sts(usize(0)).facts(n).id;
-    (mut(k) : usize) = usize(1);
-    while(k < sts.len(), k = (k + usize(1)), {
-      if((n >= sts(k).facts.len()) || (sts(k).facts(n).id != id), {
-        return(n);
+/// The facts at the front that the lists of all of `sts` share.
+_common_facts :: (fn(sts : &ArrayList(State), requires(sts.len() > usize(0)), ensures(shared.len() <= sts(usize(0)).facts.len())) -> (shared : Facts))({
+  mut(rest) := ArrayList(Facts).with_capacity(sts.len());
+  for(sts, st => rest.push(st.facts.clone()));
+  while(rest.iter().any(fs => !fs._is(&rest(usize(0)))), {
+    mut(longest) := usize(0);
+    for(&rest, fs => {
+      if(fs.len() > longest, {
+        longest = fs.len();
+      });
+    });
+    for(rest.indices(), k => {
+      if(rest(k).len() == longest, {
+        rest(k) = rest(k)._shorter();
       });
     });
   });
-  n
+  rest(usize(0)).clone()
 });
 /// Whether `equal_leaves` compares every part of two values of type `ty`.
 _all_scalars :: (fn(ty : &TypeValue, ensures(!all || match(ty, Rc(.Str) => false, _ => true))) -> (all : bool))(
@@ -933,16 +982,13 @@ impl(
       pointed : ArrayList(Pointed).new(),
       mut_epoch : sts(usize(0)).mut_epoch,
       ref_epoch : sts(usize(0)).ref_epoch,
-      facts : ArrayList(Fact).new(),
+      facts : shared.clone(),
       lost : sts(usize(0)).lost.clone(),
       through : sts(usize(0)).through.clone(),
       gave_up : Option(String).None,
       ended : false
     );
     (mut(i) : usize) = usize(0);
-    while(i < shared, i = (i + usize(1)), {
-      st.facts.push(sts(usize(0)).facts(i).clone());
-    });
     truth := sort_of_scalar(Scalar.Truth);
     mut(guards) := ArrayList(VcTerm).with_capacity(sts.len());
     mut(seen) := HashSet(usize).new();
@@ -960,9 +1006,7 @@ impl(
       while(i < sts(k).through.len(), i = (i + usize(1)), {
         _add_name(&mut st.through, &sts(k).through(i));
       });
-      i = shared;
-      while(i < sts(k).facts.len(), i = (i + usize(1)), {
-        fact := sts(k).facts(i).clone();
+      for(sts(k).facts.after(shared.len()).into_iter(), fact => {
         cond(
           !fact.defines => self.add_fact(&mut st, vc_imp(&guard, &fact.term), false),
           !seen.contains(&fact.id) => {
@@ -1639,27 +1683,6 @@ impl(
     });
     .Some(match(at.loc.root, .Ref(sym) => self._fat_len(sym), .Local(_) => Option(VcTerm).None))
   }),
-  /// The query "the facts of `st` imply `goal`", with the variables it names
-  /// in the order the walk first used them.
-  query : (fn(self : &Self, st : &State, goal : &VcTerm, name : &String, ensures(q.assumptions.len() >= st.facts.len())) -> (q : VcQuery))({
-    mut(q) := new_vc_query(name);
-    mut(used) := HashSet(String).new();
-    _term_names(goal, &mut used);
-    (mut(i) : usize) = usize(0);
-    while(i < st.facts.len(), i = (i + usize(1)), {
-      _term_names(&st.facts(i).term, &mut used);
-      q.assume(&st.facts(i).term);
-    });
-    i = usize(0);
-    while(i < self.declared.len(), i = (i + usize(1)), {
-      if(used.contains(&self.declared(i).name), {
-        q.declarations.push(self.declared(i).clone());
-        match(self.ranges.get(&self.declared(i).name), .Some(range) => q.assume(range), .None => ());
-      });
-    });
-    q.goal = Rc.clone(goal);
-    q
-  }),
   /// The answer for a check with operand `goal` that `st` reaches.
   ask : (fn(self : &Self, st : &State, goal : &Option(VcTerm), name : &String, ensures(st.gave_up.is_none() || match(&a, .NotAttempted(_) => true, _ => false))) -> (a : CheckAnswer))({
     match(
@@ -1672,14 +1695,7 @@ impl(
     match(
       goal,
       .None => CheckAnswer.NotAttempted(why : String.from("operand")),
-      .Some(t) => {
-        q := self.query(st, t, name);
-        mut(lost) := st.lost.clone();
-        for(&q.declarations, d => {
-          match(self.whys.get(&d.name), .Some(why) => if(!lost.contains(why), lost.push(why.clone())), .None => ());
-        });
-        CheckAnswer.Query(q : q, lost : lost, through : st.through.clone())
-      }
+      .Some(t) => CheckAnswer.Asked(q : Question(name : name.clone(), facts : st.facts.clone(), goal : Rc.clone(t), lost : st.lost.clone(), through : st.through.clone()))
     )
   }),
   /// Forget at the head of loop `r` all that one turn of it may write: each
@@ -2027,6 +2043,30 @@ impl(
     if(self.ambiguous.contains(id), Option(usize).None, self.by_function.get(id).copied())
   )
 );
+impl(
+  BodyObligations,
+  /// `q`, of one of `checks`, written out: "the facts of `q` imply its goal",
+  /// with the variables it names in the order the walk first used them.
+  pose : (fn(self : &Self, q : &Question, ensures(posed.query.assumptions.len() >= q.facts.len())) -> (posed : Posed))({
+    mut(query) := new_vc_query(&q.name);
+    mut(used) := HashSet(String).new();
+    _term_names(&q.goal, &mut used);
+    for(q.facts.after(usize(0)).into_iter(), fact => {
+      _term_names(&fact.term, &mut used);
+      query.assume(&fact.term);
+    });
+    mut(lost) := q.lost.clone();
+    for(&self.vars.declared, d => {
+      if(used.contains(&d.name), {
+        query.declarations.push(d.clone());
+        match(self.vars.ranges.get(&d.name), .Some(range) => query.assume(range), .None => ());
+        match(self.vars.whys.get(&d.name), .Some(why) => if(!lost.contains(why), lost.push(why.clone())), .None => ());
+      });
+    });
+    query.goal = Rc.clone(q.goal);
+    Posed(query : query, lost : lost)
+  })
+);
 /// The obligations of the body `n` of `bodies`, one for each of its `check`
 /// statements and one for each `requires` of a call that is followed.
 body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(out.skipped.is_none() || (out.checks.len() <= bodies.all(n).stmts.len()))) -> (out : BodyObligations))({
@@ -2043,14 +2083,14 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
           _ => ()
         );
       });
-      return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks));
+      return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks, vars : _no_variables()));
     },
     .None => ()
   );
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
   w.raw = makes_raw_pointer(body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : ArrayList(Fact).new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();
@@ -2059,6 +2099,6 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
     st.vals.push(_sym(w.symbols.fresh(&local.ty, entry, _why_of_local(local.kind).as_str())));
   });
   _returned := w.run(bodies, body, st);
-  BodyObligations(name : body.name.clone(), skipped : .None, checks : w.out.clone())
+  BodyObligations(name : body.name.clone(), skipped : .None, checks : replace(&mut w.out, ArrayList(CheckObligation).new()), vars : replace(&mut w.vars, _no_variables()))
 });
-export(CheckAnswer, CheckObligation, HeadEdge, BodyObligations, Bodies, skip_reason, body_obligations);
+export(Question, Posed, CheckAnswer, CheckObligation, HeadEdge, BodyObligations, Bodies, skip_reason, body_obligations);
