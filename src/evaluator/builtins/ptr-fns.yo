@@ -47,6 +47,8 @@
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
 { call_promote_index_places_for_write } :: import("../context.yo");
+{ place_require_mut, reject_write_through_rc } :: import("../utils.yo");
+{ throw_if_mut_lend_through_atomic_object } :: import("../exprs/assignment.yo");
 { AnyError } :: import("std/error");
 { constant_place_of, is_constant_data } :: import("../../constant-object.yo");
 /// A fresh single-element PtrVal cell.
@@ -1194,8 +1196,23 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
       )
     }
   );
+  if(is_mut, {
+    try(judge_mut_lend_value(&evaluated, env, ctx));
+    try(place_require_mut(&evaluated, ast_expr_token(&operand), &String.from("lend `&mut` (a block's or an arm's result)"), true, true, env, ctx));
+  });
   out := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_address_call, evaluate_chain_lend);
+/// The written lend `&mut place` of an evaluated `place` becomes a value (a
+/// constructor's field, a payload, a tuple's element, an arm's result, a store
+/// into a reference field), through which the place is written later: its
+/// elements are reached by `index_mut`, whose receiver must be writable
+/// (E0908), and it is not in an `Arc` (D3) nor in an `Rc`'s payload (E0919).
+judge_mut_lend_value :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  try(call_promote_index_places_for_write(place, env, ctx));
+  try(throw_if_mut_lend_through_atomic_object(place, env, String.from("borrow `&mut` a place in"), ctx));
+  try(reject_write_through_rc(place, "mut-borrow", Option(TypeValue).None, ctx));
+  .Ok(())
+});
+export(evaluate_address_call, evaluate_chain_lend, judge_mut_lend_value);

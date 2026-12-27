@@ -94,6 +94,7 @@
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
+{ judge_mut_lend_value } :: import("../builtins/ptr-fns.yo");
 { raise_fn_definition_capture } :: import("./identifer-and-operator.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -789,8 +790,7 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
   );
   if(is_mut, {
     try(place_require_mut(&evaluated, &ast_expr_token(&operand), &String.from("lend `&mut` (a store into a reference field)"), true, true, env, ctx));
-    try(throw_if_mut_lend_through_atomic_object(&evaluated, env, String.from("borrow `&mut` a place in"), ctx));
-    try(reject_write_through_rc(&evaluated, "mut-borrow", Option(TypeValue).None, ctx));
+    try(judge_mut_lend_value(&evaluated, env, ctx));
     if(loans_active(), {
       match(
         local_borrow_place_of(&evaluated, env, ctx),
