@@ -1,0 +1,16 @@
+// expect: accept
+// Positive control of fn-slot-hidden-lend and fn-slot-hidden-copy: the holder names its origin, so the function's result is written over the origin of what it copies and not elided over its parameter.
+{ println } :: import("std/fmt");
+H :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(own : Box(i32), r : &(i32, p)));
+copy :: (fn(generic(p : Origin), x : &H(p)) -> H(p))(H(p)(own : Box.new(x.own.*), r : x.r));
+apply :: (fn(generic(T : Type), t : &T, f : Impl(Fn(x : &T) -> T)) -> T)(f(t));
+main :: (fn() -> unit)({
+  n := i32(3);
+  mut(keep) := H(n)(own : Box.new(i32(2)), r : &n);
+  {
+    h := H(n)(own : Box.new(i32(7)), r : &n);
+    keep = apply(&h, copy);
+  };
+  println(&keep.r.*);
+});
+export(main);

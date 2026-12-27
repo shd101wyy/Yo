@@ -776,8 +776,8 @@ contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still 
   `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
   `through`。
 
-两者都是 `yo check` 的标志；`yo compile --report` 与 `yo build --report` 打印汇总行。`yo build` 为其所有
-产物打印一行，两个产物共享的检查只计一次。
+两者都是 `yo check` 的标志。`yo compile --report` 与 `yo build --report` 打印与 `yo check --report` 相同的
+内容：每个检查一行，再加汇总。`yo build` 为其所有产物打印一份列表和一个汇总，两个产物共享的检查只计一次。
 
 汇总中的 `set` 为已证明检查的集合命名。它是这些检查在包中的位置及其所陈述内容的哈希，所以相同的源码、
 编译器与目标在每台机器上给出相同的值。没有结论取决于时间：搜索的每个上限都是步数。

@@ -1,0 +1,25 @@
+// expect: E0911
+// A store through a shared slice reaches the cell its element is.
+{ Cell } :: import("std/sync/cell");
+T :: struct(n : i32, m : i32);
+_see :: (fn(t : &T) -> unit)(
+  if(t.n == i32(99), {
+    __yo_panic("x");
+  })
+);
+_mk :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+_ca :: (fn(generic(E : Type), xs : &[E]) -> &E)(&unsafe(__yo_slice_ptr(xs).*));
+_put :: (fn(generic(p : Origin), xs : &[Cell(Option(&(T, p)))], v : &(T, p)) -> unit)({
+  _ca(xs).set(.Some(v));
+});
+main :: (fn() -> unit)({
+  base := T(n : i32(1), m : i32(0));
+  d := _mk(Cell(Option(&T)).new(.Some(&base)));
+  {
+    xs := T(n : i32(7), m : i32(0));
+    r := &xs;
+    _put(unsize(&d), r);
+  };
+  match(d(usize(0)).get(), .Some(v__) => _see(v__), .None => ());
+});
+export(main);

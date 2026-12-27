@@ -912,9 +912,9 @@ function has its lines once for each instance whose checks differ.
   `nothing_to_prove`, `set`, `unchecked`, `not_proving`) and `checks`, an array with the fields `at`,
   `function`, `instance`, `kind`, `callee`, `status`, `why`, `unknown` and `through`.
 
-Both are flags of `yo check`; `yo compile --report` and `yo build --report` print the
-summary line. `yo build` prints one line for all its artifacts and counts a check two
-artifacts share once.
+Both are flags of `yo check`. `yo compile --report` and `yo build --report` print the same
+lines as `yo check --report`, one for each check, and the summary. `yo build` prints one
+list and one summary for all its artifacts, and counts a check two artifacts share once.
 
 The `set` in the summary names the set of proved checks. It is a hash of their
 positions in the package and of what each states, so the same source, compiler and

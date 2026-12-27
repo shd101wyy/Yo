@@ -1,0 +1,23 @@
+// expect: E0923
+// `r` holds a reference of the caller, and `&r` is lent where `& &(String, static)` is asked for: the callee keeps it as a `static` one. ASan: stack-use-after-return.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Out :: struct(at : Option(&(String, static)));
+keep :: (fn(s : & &(String, static), out : &mut Out) -> unit)({
+  out.at = .Some(s.*);
+});
+pass :: (fn(g : &String, out : &mut Out) -> unit)({
+  r := g;
+  keep(&r, out);
+});
+main :: (fn() -> unit)({
+  mut(out) := Out(at : .None);
+  {
+    s := String.from("a string of the heap that is long enough to be allocated");
+    pass(&s, &mut out);
+  };
+  t := String.from("another string of the heap, also long enough to be allocated");
+  match(out.at, .Some(k) => println(k), .None => ());
+  println(&t);
+});
+export(main);

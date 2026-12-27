@@ -1,0 +1,50 @@
+// expect: E0923
+// Binder hygiene: `binder-method-direct-p` with the calling function's origin binder renamed `q` (issue 2026-12-25-a-method-results-origin-is-read-as-the-callers-own-binder-of-the-same-name).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+Own :: struct(text : String);
+View :: (fn(comptime(w) : Origin) -> comptime(Type))(struct(item : &(Own, w), kind : i32));
+Src :: (fn(comptime(k) : Origin) -> comptime(Type))(struct(list : &(ArrayList(Own), k), at : usize));
+impl(
+  generic(p : Origin),
+  Src(p),
+  view : (fn(self : &Self) -> View(p))(View(p)(item : self.list.index(usize(0)), kind : i32(1))),
+  pair : (fn(self : &Self) -> Tuple(i32, &(Own, p)))((i32(1), self.list.index(usize(0)))),
+  opt : (fn(self : &Self) -> Option(View(p)))(.Some(View(p)(item : self.list.index(usize(0)), kind : i32(1))))
+);
+impl(
+  generic(p : Origin),
+  Src(p),
+  Iterator(
+    Item : View(p),
+    next : (fn(self : &mut Self) -> Option(View(p)))(
+      cond(
+        (self.at >= self.list.len()) => .None,
+        true => {
+          i := self.at;
+          self.at = (i + usize(1));
+          .Some(View(p)(item : self.list.index(i), kind : i32(1)))
+        }
+      )
+    )
+  )
+);
+items :: (fn(generic(q : Origin), ts : &ArrayList(Own), other : &(Own, q)) -> ArrayList(&(Own, q)))({
+  mut(out) := ArrayList(&Own).new();
+  out.push(other);
+  mut(s) := Src(ts)(list : ts, at : usize(0));
+  out.push(s.view().item);
+  out
+});
+main :: (fn() -> unit)({
+  a := Own(text : String.from("alpha alpha alpha alpha alpha alpha"));
+  mut(m) := ArrayList(&Own).new();
+  {
+    mut(ts) := ArrayList(Own).new();
+    ts.push(Own(text : String.from("beta beta beta beta beta beta beta")));
+    m = items(&ts, &a);
+  };
+  println(&m(usize(1)).text);
+});
+export(main);

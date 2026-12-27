@@ -1134,18 +1134,18 @@ jobs:
   # them, and fails a test in which one of the proved places reports a failure. On develop's battery and not on a
   # PR's: it takes about three times what `test-suite` takes.
   proved-checks:
-    name: Proved checks hold in the test suite (N4, shard ${{ matrix.shard }}/8)
+    name: Proved checks hold in the test suite (N4, shard ${{ matrix.shard }}/12)
     needs: [changes, tree-hygiene, suite-candidate]
     if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       YO_MAIN_STACK_MB: "4096"
       YO_TEST_LEAK_VERDICT: "0"
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1165,12 +1165,16 @@ jobs:
           name: suite-candidate
           path: /tmp/yo-test-stage2
 
+      # A batch proves as it compiles, so 99 tests of tests/move-only.test.yo took more than the default 10 minutes. The
+      # tests of a batch are one body, and what the prover holds for a body grows faster than the body: tests 200 to 299 of
+      # tests/string/string.test.yo passed 20 GB, and the runner has 16. Hence batches of 25.
       - name: Prove the checks of each test program, then run it
         run: |
           chmod +x /tmp/yo-test-stage2/yo-candidate
           export YO_STD="$PWD/std"
           /tmp/yo-test-stage2/yo-candidate test ./tests --exclude tests/internal --exclude tests/cli-cases \
-            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/8
+            --prove-checks --verbose --c-compiler clang --shard ${{ matrix.shard }}/12 \
+            --compile-timeout-ms 3600000 --test-batch-size 25
 
   # The STAGE-2 candidate: the tree-built stage 1 (the `stage1` job) compiles
   # the tree again, so this binary's own C was emitted by the tree's codegen.
@@ -1592,6 +1596,93 @@ jobs:
         continue-on-error: true
         timeout-minutes: 20
         run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh target | tail -1
+
+  yir-ledgers:
+    # The ledgers of the lowered IR and of the loans pass
+    # (plans/backlog/LOWERED_IR.md §14.4, CK1; plans/backlog/LOAN_FACTS_PASS.md
+    # §8; tests/origins/facts/README.md). `tools` checks the two comparison
+    # tools against their own fixtures and always runs. The other legs run the
+    # tree binary under the knobs and are OFF until the repository variable
+    # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
+    # is printed and there is nothing to compare. They are reports
+    # (`continue-on-error`) until their gate is reached, and each then loses
+    # that line: `lower` at CK1's first item, `drops` at its third, `facts`
+    # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
+    #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
+    #          or is counted under a reason of LOAN_FACTS_PASS §2
+    #   facts  scripts/yir-facts-gate.sh: the pass's verdicts beside the
+    #          checker's over tests/origins and the generators corpus, against
+    #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
+    #          same logs
+    #   drops  scripts/yir-drop-compare.sh: the emitter's drop trace beside
+    #          the lowered body's drops over the accepted programs of
+    #          tests/origins/unsound, against tests/origins/facts/DROPS.tsv
+    name: YIR ledgers (${{ matrix.part }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
+    needs: [changes, tree-hygiene, stage1]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: tools
+          - part: lower
+          - { part: facts, shard: 0, shards: 4 }
+          - { part: facts, shard: 1, shards: 4 }
+          - { part: facts, shard: 2, shards: 4 }
+          - { part: facts, shard: 3, shards: 4 }
+          - { part: drops, shard: 0, shards: 2 }
+          - { part: drops, shard: 1, shards: 2 }
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: The comparison tools against their own fixtures
+        if: matrix.part == 'tools'
+        run: |
+          python3 -I scripts/yir-facts-compare.py --self-test
+          python3 -I scripts/yir-drop-compare.py --self-test
+          bash -n scripts/yir-facts-gate.sh
+          bash -n scripts/yir-drop-compare.sh
+          bash -n scripts/yir-lower-all.sh
+      - name: Download stage 1
+        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: yo-stage1
+      - name: Install the stage-1 binary
+        if: matrix.part != 'tools' && vars.YO_CI_YIR_LEDGERS == '1'
+        run: |
+          chmod +x yo-stage1
+          mv yo-stage1 /tmp/yo-stage1
+      # `check ./src` reads src/doc/render-html.yo, which imports a dependency.
+      - name: Fetch the project's Yo dependencies
+        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        uses: ./.github/actions/install-deps
+        with:
+          yo: /tmp/yo-stage1
+      - name: Every body of ./std and ./src lowers or is counted (CK1 item 1)
+        if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
+      - name: The pass beside the checker (stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: |
+          SHARD=${{ matrix.shard }}/${{ matrix.shards }} OUT=/tmp/yir-facts YO=/tmp/yo-stage1 \
+            bash scripts/yir-facts-gate.sh --gate b2 --allow-no-verdict
+      - name: The counts of the same programs
+        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: bash scripts/yir-lower-all.sh --sum /tmp/yir-facts/logs/*.log
+      - name: The drop trace beside the body's drops (stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        if: matrix.part == 'drops' && vars.YO_CI_YIR_LEDGERS == '1'
+        continue-on-error: true
+        run: |
+          SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 \
+            bash scripts/yir-drop-compare.sh --only origins --gate ck1
 
   kernel-arena:
     # The gate of `yo kernel check` (plans/backlog/PROOF_KERNEL.md, K2): every
@@ -3206,6 +3297,7 @@ jobs:
       - io-budgets
       - outside-project
       - origins-corpus
+      - yir-ledgers
       - kernel-arena
       - epoll-corpus
       - docker-seccomp-epoll
