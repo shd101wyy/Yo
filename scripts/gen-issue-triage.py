@@ -59,7 +59,6 @@ CONFIRMED = {
     "stddoc-coll-float-modulo-emits-invalid-c.md": "invalid C: `%` applied to two doubles",
     "stddoc-coll-imm-vec-dedup-leaks-rc-elements.md": "`disposed: 0 (expected 3)`",
     "stddoc-io-arg-parser-help-is-an-error-and-errors-are-strings.md": "both arms are `.Err(String)`; nothing distinguishes help from error",
-    "stddoc-io-arg-parser-positionals-are-never-required.md": "a missing required arg still parses `Ok`",
     "stddoc-io-json-parse-string-accepts-raw-control-bytes.md": "raw control bytes accepted inside a string",
 }
 # Curated 2026-09-14: verified STILL OPEN by reading the current source (the
