@@ -3,27 +3,20 @@
 //! with `tests/llvm/bodies.c` and run: every operator and conversion at every
 //! width with the values at the edges, against answers the C half writes out.
 //!
-//! `YO_LLVM_CLANGS` names the clangs to try, with a `:` between two; without
-//! it the test takes the `clang` of the `PATH`. Every version the backend
-//! supports (18 to 22) is run before a change of the printer lands, with
-//! `--timeout 600`: on a loaded machine five of them can pass a test's 60 s.
+//! `tests/llvm/clangs.yo` says which clangs.
 // wasm has no processes to spawn.
 pragma(Pragma.SkipWasm);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { assert } :: import("std/assert");
 { println } :: import("std/fmt");
-{ env } :: import("std/env");
 fs_file :: import("std/fs/file");
 { remove_file } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
-{ Command, Output } :: import("std/process/command");
+{ Command } :: import("std/process/command");
 { write_text } :: import("../../src/codegen/llvm/text.yo");
 { build_bodies } :: import("../llvm/bodies.yo");
-/// What a run left, for a message.
-_report :: (fn(what : &String, out : &Output) -> String)(
-  `${what}: exit ${out.status.code().unwrap_or(i32(-1))}\n${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`
-);
+{ clangs, report } :: import("../llvm/clangs.yo");
 test("llvm body: clang compiles the bodies and each operator gives the answer written for it", {
   // Removed when it is dropped, once its three files are.
   dir := io.await(TempDir.new(io)).unwrap();
@@ -31,37 +24,27 @@ test("llvm body: clang compiles the bodies and each operator gives the answer wr
   half := `${dir.path()}/bodies.o`;
   exe := `${dir.path()}/bodies`;
   p := build_bodies();
-  named := env.var("YO_LLVM_CLANGS").unwrap_or(`clang`);
-  mut(tried) := usize(0);
-  for(named.split(":"), one => {
-    clang := one.to_owned();
-    asked := io.await(Command.new(clang.as_str()).arg("--version").output(io)).expect(`${clang} does not run`.as_str());
-    says := String.from_bytes(asked.stdout.clone());
-    dumped := io.await(Command.new(clang.as_str()).arg("-dumpversion").output(io)).unwrap();
-    version := String.from_bytes(dumped.stdout.clone());
-    // Apple's version numbers are not LLVM's: its clang gets the floor's text.
-    major := cond(
-      says.contains("Apple") => u32(18),
-      true => version.substring(usize(0), version.find(".").unwrap()).parse(u32).unwrap()
-    );
+  tried := clangs(io);
+  for(&tried, found => {
+    clang := &found.command;
+    major := found.major;
     io.await(fs_file.write_string(&ir, write_text(&p.w, major).as_str(), io)).unwrap();
     // Compiled once: the levels are for the IR.
     c_half := io.await(Command.new(clang.as_str()).arg("-O0").arg("-c").arg("tests/llvm/bodies.c").arg("-o").arg(half.as_str()).output(io)).unwrap();
-    assert(c_half.status.success(), _report(&clang, &c_half));
+    assert(c_half.status.success(), report(clang, &c_half));
     for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
       what := `${clang} (LLVM ${major}) ${level}`;
       built := io.await(Command.new(clang.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
-      assert(built.status.success(), _report(&what, &built));
+      assert(built.status.success(), report(&what, &built));
       ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
-      assert(ran.status.success(), _report(&what, &ran));
+      assert(ran.status.success(), report(&what, &ran));
       stopped := io.await(Command.new(exe.as_str()).arg("tag").output(io)).unwrap();
-      assert(stopped.status.code() == Option(i32).Some(i32(9)), _report(&what, &stopped));
+      assert(stopped.status.code() == Option(i32).Some(i32(9)), report(&what, &stopped));
       println(`${what}: ${String.from_bytes(ran.stdout.clone())}`);
     });
-    tried = (tried + usize(1));
   });
   io.await(remove_file(&ir, io)).unwrap();
   io.await(remove_file(&half, io)).unwrap();
   io.await(remove_file(&exe, io)).unwrap();
-  assert(tried > usize(0), "no clang was tried");
+  assert(!tried.is_empty(), "no clang was tried");
 });

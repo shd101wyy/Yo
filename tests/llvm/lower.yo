@@ -1,0 +1,44 @@
+//! A Yo file evaluated in this process, with the lowered body of each of its
+//! functions: what the tests of the LLVM printer print
+//! (`tests/internal/llvm-values-clang.test.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Path } :: import("std/path");
+fs_file :: import("std/fs/file");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Body, token_position } :: import("../../src/yir/body.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+/// Whether the file was evaluated without an error, the bodies written in it,
+/// and the faults of the lowering.
+Program :: struct(ok : bool, bodies : ArrayList(Body), faults : ArrayList(String));
+_evaluate :: (fn(path : &String, text : &String, io : Io) -> bool)({
+  std_path := resolve_std_path();
+  mm_set_open_document(path.clone(), text.clone());
+  _known := mm_invalidate_document(path.clone());
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _outcome := analyze_document(path, text, &std_path, io, &mut out);
+  match(out.get(usize(0)), .Some(done) => done.ok, .None => false)
+});
+/// Lower the functions of the file at `path`. The prelude is evaluated first,
+/// so that its bodies are not among them.
+lower_file :: (fn(path : &String, io : Io) -> Program)({
+  yir_set_mode(YirMode.Off);
+  _warm := _evaluate(&`tests/llvm/warm.yo`, &`warm :: i32(0);\n`, io);
+  text := io.await(fs_file.read_to_string(Path.new(path.as_str()), io)).expect("the file is not readable");
+  _before := yir_take_bodies();
+  _faults := yir_take_faults();
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  ok := _evaluate(path, &text, io);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  mut(own) := ArrayList(Body).new();
+  for(yir_take_bodies(), body => {
+    if(token_position(&body.key.at).contains(path), {
+      own.push(body);
+    });
+  });
+  Program(ok : ok, bodies : own, faults : yir_take_faults())
+});
+export(Program, lower_file);

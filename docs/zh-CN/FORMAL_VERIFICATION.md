@@ -2,8 +2,9 @@
 
 契约在运行时检查。`requires`、`ensures` 以及本页的其他子句写在函数签名（或循环头）中，
 每个命令都会对它们做类型检查，并在程序运行时断言它们：`requires` 在入口处，`ensures`
-在每次返回时。违反的子句会让程序停止。本版本中没有命令证明契约：`check`、`compile` 与
-`build` 不调用任何求解器，无法运行的子句只计数，不证明（[运行与计数](#运行与计数)）。
+在每次返回时。违反的子句会让程序停止。`check`、`compile` 与 `build` 还可以尝试证明这些检查，
+并报告证明了哪些（[证明了什么](#证明了什么)）；已证明的检查仍然运行。无法运行的子句只计数
+（[运行与计数](#运行与计数)）。
 
 下文各节说某个证明欠下什么，说的就是该子句陈述了什么：以这种方式读取子句的验证器只在
 编译器自己的 CI 中运行，覆盖 std 与语言的测试。
@@ -713,6 +714,77 @@ contracts: 3 clause(s) unchecked — nothing checks them at run time, and no com
 与 `logic` 定义。函数体在其模块加载时没有通过类型检查的函数会让本次运行失败（`the body did
 not load`），无论是否带契约。
 
+## 证明了什么
+
+加上 `--report`，`yo check`、`yo compile` 与 `yo build` 会尝试证明包中函数运行的每个检查：它的
+`ensures`、它所做的每次调用的 `requires`、它的循环的 `invariant`、它的 `assert`，以及编译器添加的保护（下标在界内、运算不溢出、
+除数不为零、移位量与窄化转换在范围内）。
+
+**有没有 `--report`，程序都相同。** 已证明的检查仍然运行。
+
+```yo
+at_least :: (fn(n : i32, requires(n > i32(3)), ensures(r > i32(2))) -> (r : i32))(n - i32(1));
+first :: (fn(n : i32) -> i32)(at_least(n));
+second :: (fn(n : i32) -> i32)(if(n > i32(5), at_least(n), i32(0)));
+export(first, second);
+```
+
+```text
+$ yo check src/table.yo --report
+src/table.yo:1:37: at_least: requires: runs (it is checked at the function's entry, for every caller)
+src/table.yo:1:58: at_least: ensures: proved
+src/table.yo:1:85: at_least: overflow: proved
+src/table.yo:2:31: first: requires of at_least: runs (no proof was found)
+src/table.yo:3:47: second: requires of at_least: proved
+contracts: 5 check(s): 3 proved (set 127bb327), 2 not proved; every check still runs
+```
+
+`second` 在调用 `at_least` 之前检查了 `n`，所以被调用者的 `requires` 在那里成立。`first` 中没有任何东西
+说明这一点。
+
+每个检查占一行，带以下四种状态之一：
+
+| 状态 | 含义 |
+| --- | --- |
+| `proved` | 编译器找到了一个证明，并且本进程中的[证明内核](#检查-lean-证明yo-kernel-check)针对的正是这个检查接受了它 |
+| `runs` | 该检查会运行，且未被证明；括号中的文字说明原因 |
+| `nothing to prove` | 无论实参是什么都成立的 `requires`，因此它对该调用没有说明任何东西。映射的 `index` 的 `requires` 就是一例：键不存在是 `index` 内部的 panic，不是检查 |
+| `cannot run` | 运行时没有任何东西检查该子句（[运行与计数](#运行与计数)），本版本中也没有命令证明它 |
+
+函数自己到达的 panic（`panic`、对 `.None` 的 `unwrap`）不是检查，没有对应的行。编译器还不能把
+函数体交给证明器的函数也没有对应的行：它的检查仍然运行，汇总不计入它们。会挂起的函数体（`io.async`、`gen`、
+`coro`）的检查有对应的行，但都不会被证明。协程的 `accepts` 列为 `requires`，`yields` 和 `completes` 列为
+`ensures`。`logic` 函数和 `lemma`
+的函数体同样没有对应的行，因为它们从不运行。
+
+`runs` 并不说明代码有问题。对证明的搜索是不完备的，而且一个成立但没有写在任何子句中的事实，对它来说是
+未知的：例如模块始终保持在 64 以下的私有字段。把这个事实写成 `requires`，或写成给出该值的函数的
+`ensures`，往往就能让检查得到证明。对循环来说，这样的事实是一个会运行的 `invariant`：循环中和循环之后的检查
+可以使用它。不变式自己只有一行：只有在进入循环时得到证明，并且在每一轮之后（经由回到循环头的每条路径）也得到证明，
+它才是 `proved`；否则该行会指出其中哪一处没有证明。任何结论都不是错误，也不改变退出码。
+
+证明器通常不跟踪以下内容，每一行会指出它遇到的那些：循环改变而没有 `invariant` 说明的东西、裸指针、通过函数值的调用、
+递归的或过长的被调用者、通过引用写入过的内存，以及两个值的乘积。
+
+函数自己的 `requires` 总是 `runs`：任何调用者都可能违反它。同一子句在每次调用处是一个单独的检查，名为
+`requires of <被调用者>`，在那里它可以被证明。`ensures` 对函数的每个出口各占一行。泛型函数对检查
+不同的每个实例各列一次。
+
+- `--explain <function>` 只打印该函数的检查，并列出证明读取了哪些带契约函数的函数体。
+- `--format json` 打印一个对象：`summary`（`checks`、`proved`、`nothing_to_prove`、`set`、`unchecked`、
+  `not_proving`）与
+  `checks`，后者是一个数组，字段为 `at`、`function`、`instance`、`kind`、`callee`、`status`、`why`、`unknown` 与
+  `through`。
+
+两者都是 `yo check` 的标志；`yo compile --report` 与 `yo build --report` 打印汇总行。`yo build` 为其所有
+产物打印一行，两个产物共享的检查只计一次。
+
+汇总中的 `set` 为已证明检查的集合命名。它是这些检查在包中的位置及其所陈述内容的哈希，所以相同的源码、
+编译器与目标在每台机器上给出相同的值。没有结论取决于时间：搜索的每个上限都是步数。
+
+`yo test` 不证明任何东西，并运行每个检查。`yo test --prove-checks` 先证明测试程序的检查，若某个已证明的
+检查失败，则该测试失败。这样的失败是编译器的错误，绝不是测试的错误。
+
 ## 书面规约
 
 一个包可以要求每个函数都有书面规约：说明它返回什么，或者通过 `&mut` 参数写入什么。包在
@@ -764,7 +836,7 @@ Sized :: trait(
 的模块覆盖其下的每个模块。文件只能缩短：若某行的函数已有规约、不需要规约或并不存在，同样是
 E0953。`yo fix <path> --spec-baseline` 删除这样的行，从不添加行；`--dry-run` 打印它将写出的文件。
 
-该规则只看函数的形式。它不判断子句是否说得足够，而且本版本中没有命令证明该子句。
+该规则只看函数的形式。它不判断子句是否说得足够。
 
 ## 只有一种退出
 
