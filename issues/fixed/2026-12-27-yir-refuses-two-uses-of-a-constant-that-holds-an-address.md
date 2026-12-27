@@ -2,6 +2,8 @@
 
 **Severity:** S3 — only behind the `YO_YIR` knob; the body has no lowered form, and the default backend compiles it.
 
+**Status:** fixed (v0.2.95, `v0295/const-data`).
+
 **Found:** 2026-12-26, by the YIR survey over the language tests: `tests/constant-address-store.test.yo` 154:3, 160:44 and 169:3, `tests/ptr-constant-address.test.yo` 63:66 (`static-value`), and `tests/constant-object-identity.test.yo` 95:59 (`place-type`). `YO_YIR=survey yo check` shows both.
 
 ## A constant that is a raw pointer
@@ -48,4 +50,6 @@ export(main);
 
 ## Fix
 
-Both belong to the constants' data (branch `v0295/const-data`): a constant's address names the constant's own object there.
+A pointer and a lend inside a constant say which constant they are of (`PtrVal.place`, `LentVal`, `src/constant-object.yo`), and the lowering reads that: a pointer or a reference in a constant is an `address` row with the object of the constant it names and the path into it (`_address_of`, `static-data.yo`), and `HOLDS.r` leads to the object of `A` (`constant_place_of`, `places.yo`). An address of no named constant stays refused.
+
+Tests: `held` and `to_element` in `tests/yir/dump/roots/object-ids.yo`, `at` in `static-pointer.yo`, `number_of_deep` in `const-data.yo`, all in `tests/internal/yir-build-roots.test.yo`. The three language test files above have no fault under `YO_YIR=survey`.
