@@ -94,7 +94,6 @@
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
-{ judge_mut_lend_value } :: import("../builtins/ptr-fns.yo");
 { raise_fn_definition_capture } :: import("./identifer-and-operator.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -742,6 +741,17 @@ _note_reference_value_store :: (fn(rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &
     expr_info_set_converted_runtime_type(rhs_info, &rv_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(rhs), rhs_info);
   });
+});
+/// The written lend `&mut place` of an evaluated `place` becomes a value (a
+/// constructor's field, a payload, a tuple's element, an arm's result, a store
+/// into a reference field), through which the place is written later: its
+/// elements are reached by `index_mut`, whose receiver must be writable
+/// (E0908), and it is not in an `Arc` (D3) nor in an `Rc`'s payload (E0919).
+judge_mut_lend_value :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
+  try(call_promote_index_places_for_write(place, env, ctx));
+  try(throw_if_mut_lend_through_atomic_object(place, env, String.from("borrow `&mut` a place in"), ctx));
+  try(reject_write_through_rc(place, "mut-borrow", Option(TypeValue).None, ctx));
+  .Ok(())
 });
 /// The right side `&place` / `&mut place` of a store into the place of
 /// reference type `target` (`h.r = &y`, VERDICTS-78 Q1; `p.* = &y` through a
@@ -3401,6 +3411,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
 export(
   throw_if_write_through_atomic_root,
   throw_if_mut_lend_through_atomic_object,
+  judge_mut_lend_value,
   borrowed_value_root_of_place,
   shared_borrow_param_root_of_place,
   reject_write_through_shared_borrow_param,
