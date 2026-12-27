@@ -742,6 +742,39 @@ _note_reference_value_store :: (fn(rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(rhs), rhs_info);
   });
 });
+/// The written lend `&mut place` of an evaluated `place` becomes a value (a
+/// constructor's field, a payload, a tuple's element, an arm's result, a store
+/// into a reference field), through which the place is written later: its
+/// elements are reached by `index_mut`, whose receiver must be writable
+/// (E0908), and it is not in an `Arc` (D3) nor in an `Rc`'s payload (E0919).
+judge_mut_lend_value :: (fn(place : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(ctx.self_type.is_some() == old(ctx.self_type.is_some()))) -> Result(unit, AnyError))({
+  try(call_promote_index_places_for_write(place, env, ctx));
+  try(throw_if_mut_lend_through_atomic_object(place, env, String.from("borrow `&mut` a place in"), ctx));
+  try(reject_write_through_rc(place, "mut-borrow", Option(TypeValue).None, ctx));
+  .Ok(())
+});
+/// `judge_mut_lend_value` for a position no call judges (a block's or an arm's
+/// result, a tuple's element; `form` names it): the root of the place is
+/// writable too. It is not a `&T` parameter or a `&` borrow (E0908), nor a
+/// binding without `mut` (E0917).
+require_mut_lend :: (fn(place : &AstExpr, tok : &Token, form : &str, env : &Environment, ctx : &mut EvalContext, ensures(ctx.self_type.is_some() == old(ctx.self_type.is_some()))) -> Result(unit, AnyError))({
+  try(judge_mut_lend_value(place, env, ctx));
+  what := `lend \`&mut ${local_borrow_place_text(place)}\` (${form})`;
+  match(
+    shared_borrow_param_root_of_place(place, env, ctx),
+    .Some(param) => try(reject_write_through_shared_borrow_param(&param, &what, tok, ctx)),
+    .None => ()
+  );
+  if(local_borrows_active(), {
+    match(
+      local_borrow_place_of(place, env, ctx),
+      // `&mut r` of a reference binding lends `r` itself (§7 P3).
+      .Some(lent) => try(local_borrow_require_writable(&lent, local_borrow_root_is_shared_reference(&lent, env) && !is_reference_self_place(ast_expr_id(place)), &what, tok, ctx)),
+      .None => ()
+    );
+  });
+  place_require_mut(place, tok, &`lend \`&mut\` (${form})`, true, true, env, ctx)
+});
 /// The right side `&place` / `&mut place` of a store into the place of
 /// reference type `target` (`h.r = &y`, VERDICTS-78 Q1; `p.* = &y` through a
 /// `&mut &T`): a reference value
@@ -789,8 +822,7 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
   );
   if(is_mut, {
     try(place_require_mut(&evaluated, &ast_expr_token(&operand), &String.from("lend `&mut` (a store into a reference field)"), true, true, env, ctx));
-    try(throw_if_mut_lend_through_atomic_object(&evaluated, env, String.from("borrow `&mut` a place in"), ctx));
-    try(reject_write_through_rc(&evaluated, "mut-borrow", Option(TypeValue).None, ctx));
+    try(judge_mut_lend_value(&evaluated, env, ctx));
     if(loans_active(), {
       match(
         local_borrow_place_of(&evaluated, env, ctx),
@@ -3401,6 +3433,8 @@ comptime(${variable_name}) : ${dgc_ty_str}`
 export(
   throw_if_write_through_atomic_root,
   throw_if_mut_lend_through_atomic_object,
+  judge_mut_lend_value,
+  require_mut_lend,
   borrowed_value_root_of_place,
   shared_borrow_param_root_of_place,
   reject_write_through_shared_borrow_param,

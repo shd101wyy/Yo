@@ -67,6 +67,7 @@ import("std/fmt");
 { AnyError } :: import("std/error");
 { check_tuple_element_lends, check_literal_element_loans } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
+{ require_mut_lend } :: import("../exprs/assignment.yo");
 { comptime_numeric_slot_type, check_comptime_int_expr_fits } :: import("./integer.yo");
 // Local comptime-only check covering the primitive cases the evaluator
 // actually hits for tuple element types today.
@@ -270,6 +271,9 @@ evaluate_tuple_element_value :: (
   // place, a write of it (E0911 against a live borrow), and in a callee's
   // body the `lends_mut` bit of the parameter it is rooted in.
   note_mut_lend_value(ast_expr_id(&evaluated_rhs), is_lend && lend_is_mut);
+  if(is_lend && lend_is_mut, {
+    try(require_mut_lend(&evaluated_rhs, ast_expr_token(&evaluated_rhs), "a tuple's element", &env, ctx));
+  });
   if(is_lend && lend_is_mut && loans_active(), {
     match(
       local_borrow_place_of(&evaluated_rhs, &env, ctx),
