@@ -940,22 +940,18 @@ generic_impls_snapshot :: (
   });
   out
 });
-/// Total generic-impl entries across all buckets (LSP leak gate).
-generic_impl_entry_count :: (fn() -> usize)({
-  (total : usize) = usize(0);
-  (ki : usize) = usize(0);
-  while(ki < g_impl_registry_entry_lists.with(_c_len_3), {
-    match(
-      g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
-      .Some(list) => {
-        total = (total + list.len());
-      },
-      .None => ()
-    );
-    ki = (ki + usize(1));
-  });
-  total
-});
+/// Total generic-impl entries across all buckets. The lists are read in place:
+/// clauses ask it once per overloaded call, and a clone of a list clones every
+/// entry in it.
+generic_impl_entry_count :: (fn() -> usize)(
+  g_impl_registry_entry_lists.with(xs => {
+    (total : usize) = usize(0);
+    for(xs, list => {
+      total = (total + list.len());
+    });
+    total
+  })
+);
 /// For every registered generic impl, the number of required traits its
 /// binder named `binder_name` carries (one entry per such binder). A
 /// where-bound restated on several methods must be recorded once
