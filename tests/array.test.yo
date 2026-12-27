@@ -255,6 +255,39 @@ test("Array iter - borrowed walk over move-only elements drops nothing", {
   };
   assert(_dropped(&drops) == "10;20;40;", `dropped with the array: ${_dropped(&drops)}`);
 });
+test("Array iter - value form moves move-only elements out, each dropped once", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(sum) := i32(0);
+    for(_toks(&drops), k => {
+      sum = (sum + k.id);
+    });
+    assert(sum == i32(7), "every element is yielded");
+  };
+  assert(_dropped(&drops) == "1;2;4;", `walked: ${_dropped(&drops)}`);
+});
+test("Array iter - an abandoned walk drops the elements it did not yield", {
+  drops := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
+  {
+    mut(it) := _toks(&drops).into_iter();
+    front := it.next();
+    back := it.next_back();
+    assert(front.is_some() && back.is_some(), "both ends yield");
+    assert(_dropped(&drops) == "", "the yielded values are still alive");
+  };
+  text := _dropped(&drops);
+  assert((text.len() == "1;2;4;".len()) && text.contains("1;") && text.contains("2;") && text.contains("4;"), `each once: ${text}`);
+});
+_array_of :: (fn(generic(E : Type), e : E) -> Array(E, usize(1)))(Array(E, usize(1))(e));
+test("Array iter - value form over an array of references", {
+  base := i32(7);
+  r := &base;
+  mut(sum) := i32(0);
+  for(_array_of(r), x => {
+    sum = (sum + x.*);
+  });
+  assert(sum == i32(7), "each element is the reference");
+});
 // ===== Range-copy Iterator Tests =====
 test("Range copy iter - reads elements by value", {
   arr := [i32(100), i32(200), i32(300)];

@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-16 from the language-feature gap audit (G6, N16).
 - Status: fixed.
-- Related, not a duplicate: `issues/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md` (the value form `for(xs, x => …)` over `Array(T, N)` of move-only `T`). The E0610 text below is deliberate and points at that form, so the two defects close the loop: the borrowed form is absent, and the form it names is broken. Fixing either one restores a walk; the borrowed form is the one that matches `ArrayList`.
+- Related, not a duplicate: `issues/fixed/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md` (the value form `for(xs, x => …)` over `Array(T, N)` of move-only `T`). The E0610 text below is deliberate and points at that form, so the two defects close the loop: the borrowed form is absent, and the form it names is broken. Fixing either one restores a walk; the borrowed form is the one that matches `ArrayList`.
 
 ## Reproducer
 

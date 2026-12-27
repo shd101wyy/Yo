@@ -3872,7 +3872,7 @@ and in git, not a silent edit.
           became read walks by hand (the v0.2.70 seed carries B7a). A move-only
           source is now iterable by value (it moves into its iterator); an
           `Array(T, N)` of move-only elements is not yet, because `_ArrayIter`
-          still copies each element out (`issues/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md`);
+          still copies each element out (`issues/fixed/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md`);
         - `HashMapEntry` stops holding the map (decision 20's `with` shape).
 
         The S2 closes there.

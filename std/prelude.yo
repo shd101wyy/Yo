@@ -11952,9 +11952,13 @@ export(FromIterator);
 /// === Array Iterator ===
 /// Value iterator for Array(T, N) — yields elements by value. Backs
 /// the for-macro value form `for(arr, x => body)` via `into_iter`.
+///
+/// It owns the array, and each element MOVES out of its slot, so a move-only
+/// `T` works. Dropping the iterator drops the elements it has not yielded.
 _ArrayIter :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
   struct(
-    _arr : Array(T, N),
+    // `.Some` for the iterator's whole life; its `Drop` forgets the array.
+    _arr : Option(Array(T, N)),
     _index : usize,
     /// How many elements `next_back` has already taken off the END. A COUNTER
     /// rather than a back cursor, so it initialises from a plain `usize(0)`
@@ -11963,16 +11967,12 @@ _ArrayIter :: (fn(comptime(T) : Type, comptime(N) : usize) -> comptime(Type))(
     _back_taken : usize
   )
 );
-// Copy when its elements are (decision 36). Written out: a generic derive
-// cannot find `Array(T, N)`'s conditional impls under its own `where`
-// (issues/fixed/a-generic-derive-cannot-clone-a-field-whose-type-is-a-generic-container-of-its-parameter.md).
 impl(
   generic(T : Type, N : usize),
   where(T <: Copy),
   _ArrayIter(T, N),
   Clone(clone : (self -> Self(_arr : self._arr, _index : self._index, _back_taken : self._back_taken)))
 );
-impl(generic(T : Type, N : usize), where(T <: Copy), _ArrayIter(T, N), Copy());
 impl(
   generic(T : Type, N : usize),
   _ArrayIter(T, N),
@@ -11982,9 +11982,10 @@ impl(
       cond(
         ((self._index + self._back_taken) >= N) => .None,
         true => {
-          out := self._arr(self._index);
-          self._index = (self._index + usize(1));
-          .Some(out)
+          at := self._index;
+          self._index = (at + usize(1));
+          // SAFETY: the slot is behind `_index` now, which nothing reads again.
+          match(&mut self._arr, .Some(a) => unsafe(Option(T).Some(__yo_ptr_read(addr_of(a.*(at))))), .None => .None)
         }
       )
     )
@@ -12000,10 +12001,33 @@ impl(
         ((self._index + self._back_taken) >= N) => .None,
         true => {
           self._back_taken = (self._back_taken + usize(1));
-          .Some(self._arr(N - self._back_taken))
+          at := (N - self._back_taken);
+          // SAFETY: as `next`, from the far end.
+          match(&mut self._arr, .Some(a) => unsafe(Option(T).Some(__yo_ptr_read(addr_of(a.*(at))))), .None => .None)
         }
       )
     )
+  )
+);
+impl(
+  generic(T : Type, N : usize),
+  _ArrayIter(T, N),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      match(
+        &mut self._arr,
+        .Some(a) => {
+          end := (N - self._back_taken);
+          (mut(i) : usize) = self._index;
+          while(i < end, i = (i + usize(1)), {
+            unsafe(drop_in_place(addr_of(a.*(i))));
+          });
+        },
+        .None => ()
+      );
+      // Every element is moved out or dropped now: forget the array.
+      unsafe(__yo_ptr_write(addr_of(self._arr), .None));
+    })
   )
 );
 impl(
@@ -12013,7 +12037,7 @@ impl(
     Item : T,
     IntoIter : _ArrayIter(T, N),
     into_iter : (fn(self : Self) -> _ArrayIter(T, N))(
-      _ArrayIter(T, N)(_arr : self, _index : usize(0), _back_taken : usize(0))
+      _ArrayIter(T, N)(_arr : .Some(self), _index : usize(0), _back_taken : usize(0))
     )
   )
 );
