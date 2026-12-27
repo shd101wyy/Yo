@@ -10,6 +10,7 @@
 //! Also in this file:
 //!   * `generate_deferred_drop_expressions` — generates __yo_drop calls for RC vars
 //!   * `validate_function_return_type` — checks return type SomeTs are resolvable
+{ FuncId } :: import("../../func-id.yo");
 { String, StringBuilder } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -3187,7 +3188,7 @@ _compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &Array
 _find_specialization_cache :: (
   fn(
     ctx : &EvalContext,
-    func_id : &String,
+    func_id : &FuncId,
     compile_time_arg_values : &ArrayList(EvalValue),
     runtime_parameter_types : &ArrayList(TypeValue)
   ) -> Option(EvalValue)
@@ -3354,7 +3355,7 @@ _find_specialization_cache :: (
 _store_specialization_cache :: (
   fn(
     ctx : &EvalContext,
-    func_id : &String,
+    func_id : &FuncId,
     compile_time_arg_values : &ArrayList(EvalValue),
     runtime_parameter_types : &ArrayList(TypeValue),
     specialized_func_val : &EvalValue
@@ -3418,7 +3419,7 @@ _store_specialization_cache :: (
 /// each module its own table, so a specialization minted by an earlier module
 /// and served from the cache has none
 /// (issues/fixed/2026-12-05-d3-misses-a-dropped-join-future-when-std-async-made-the-same-scoped-handle-instance-first.md).
-specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
+specialized_body_result :: (fn(spec_func_id : &FuncId) -> Option(TypeValue))({
   (found : Option(TypeValue)) = Option(TypeValue).None;
   n_entries := g_specialized_fn_caches.with(_c_len_2);
   (ei : usize) = usize(0);
@@ -3798,7 +3799,7 @@ _impl_type_captures_sig :: (fn(fv : &EvalValue) -> String)({
 /// `bindings_sig` (see `_impl_type_captures_sig`) must ALSO match: a stack hit
 /// for the same func_id at a DIFFERENT impl instantiation is not recursion.
 _find_mutual_specializing_info :: (
-  fn(ctx : &EvalContext, fid : &String, bindings_sig : &String) -> Option(SpecializingFunctionInfo)
+  fn(ctx : &EvalContext, fid : &FuncId, bindings_sig : &String) -> Option(SpecializingFunctionInfo)
 )({
   top_is_fid := match(
     &ctx.currently_specializing_function,
@@ -3842,7 +3843,7 @@ _find_mutual_specializing_info :: (
 /// original. When it is not, no recursion guard can match a call to it,
 /// whatever the callee's impl-binding signature (`_impl_type_captures_sig`)
 /// says, so that signature is not built.
-_spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &String) -> bool)({
+_spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &FuncId) -> bool)({
   if(match(&ctx.currently_specializing_function, .Some(si) => (si.original_func_id == fid.*), .None => false), {
     return(true);
   });
@@ -3868,7 +3869,7 @@ _spec_stack_names_fid :: (fn(ctx : &EvalContext, fid : &String) -> bool)({
 /// specialization instead of minting it again, which never terminates
 /// (issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md).
 /// The signature is built only once an entry's id matches.
-_specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &String, callee_fv : &EvalValue) -> Option(TypeValue))(
+_specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &FuncId, callee_fv : &EvalValue) -> Option(TypeValue))(
   match(
     &ctx.currently_specializing_function_stack,
     .Some(stk) => {
@@ -3898,7 +3899,7 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &St
 /// Whether the specialization `specialized_func_id` is being minted: its body
 /// is under evaluation somewhere up the specializing stack, so nothing of the
 /// body has a type yet.
-specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &String, ensures(ctx.currently_specializing_function_stack.is_some() || !pending)) -> (pending : bool))(
+specialization_is_pending :: (fn(ctx : &EvalContext, specialized_func_id : &FuncId, ensures(ctx.currently_specializing_function_stack.is_some() || !pending)) -> (pending : bool))(
   match(&ctx.currently_specializing_function_stack, .Some(stk) => stk.iter().any({ specialized_func_id : &specialized_func_id.* }(si) => (si.specialized_func_id == specialized_func_id.*)), .None => false)
 );
 /// A reference VALUE passed to a borrow slot whose declared pointee names no
@@ -4028,7 +4029,7 @@ _specialized_pointer_borrows :: (fn(func_type : &TypeValue, runtime_param_tys : 
 /// because the value is a reference (never re-evaluated) and `EvalValue`
 /// is not clonable.
 _build_forward_ref_funcval :: (
-  fn(func_val : &Option(EvalValue), specialized_func_id : &String) -> EvalValue
+  fn(func_val : &Option(EvalValue), specialized_func_id : &FuncId) -> EvalValue
 )(
   match(
     func_val,
@@ -4751,7 +4752,7 @@ create_specialized_function_inline :: (
                   closure_fid_sig.push_str("_cl");
                   closure_fid_sig.push_str(cfi.to_string().as_str());
                   closure_fid_sig.push_str("_");
-                  closure_fid_sig.push_str(sanitize_for_sig(cf_fid.clone()).as_str());
+                  closure_fid_sig.push_str(sanitize_for_sig(cf_fid.text()).as_str());
                 },
                 // A FORWARDED closure param (`outer :: (fn(make : Impl(Fn()
                 // -> String)))(inner(Lv.A, make))`) has no FuncVal — its
@@ -4828,7 +4829,7 @@ create_specialized_function_inline :: (
           });
           specialized_func_id := if(
             sig.len() > usize(0),
-            `${func_id}_${sig}`,
+            FuncId.new(`${func_id}_${sig}`),
             func_id.clone()
           );
           if(sig.len() > usize(0), {
@@ -6237,8 +6238,8 @@ create_specialized_function_inline :: (
                   Option(TypeValue).None,
                   Option(HashMap(String, FuncCapturedVarInfo)).Some(enr_caps),
                   callee_env,
-                  synthetic_token(specialized_func_id.clone(), &callee_env.module_path().*),
-                  &specialized_func_id,
+                  synthetic_token(specialized_func_id.text(), &callee_env.module_path().*),
+                  specialized_func_id.text(),
                   // That id names the closure's own specialization, so it
                   // tells two enclosing instances apart already.
                   &String.new()
@@ -6404,8 +6405,8 @@ create_specialized_function_inline :: (
           // signature's own nodes (param labels unchanged by
           // specialization), so the walker's param rebinding applies
           // unchanged.
-          // The id handle is shared, not cloned (§0.23): these tables key by
-          // the id the specialized FuncVal already holds.
+          // These tables key by the id that the specialized FuncVal holds:
+          // a `FuncId` is one text, whoever holds it.
           copy_func_contract_exprs(&func_id, &specialized_func_id);
           register_specialized_base(&specialized_func_id, &func_id);
           // Register the SPECIALIZED Func TYPE under the specialized func_id so
@@ -7112,16 +7113,16 @@ create_specialized_function_inline :: (
 /// note that names it.
 /// One call-site specialization in progress (E1106): the original function,
 /// its instantiation as the note prints it, and the requesting call.
-SpecCallFrame :: struct(fid : String, description : String, token : Token);
+SpecCallFrame :: struct(fid : FuncId, description : String, token : Token);
 derive(SpecCallFrame, Clone);
 (g_spec_call_frames : RefCell(ArrayList(SpecCallFrame))) = RefCell(ArrayList(SpecCallFrame)).new(ArrayList(SpecCallFrame).new());
 /// A function whose specialization chain hit E1106, with the error, until a
 /// call reaches it again from outside every chain of it.
-SpecDepthExceeded :: struct(fid : String, error : YoError);
+SpecDepthExceeded :: struct(fid : FuncId, error : YoError);
 derive(SpecDepthExceeded, Clone);
 (g_spec_depth_exceeded : RefCell(ArrayList(SpecDepthExceeded))) = RefCell(ArrayList(SpecDepthExceeded)).new(ArrayList(SpecDepthExceeded).new());
 /// The E1106 recorded for `fid`'s chain, if it hit the limit.
-_spec_depth_exceeded_error :: (fn(fid : &String) -> Option(SpecDepthExceeded))({
+_spec_depth_exceeded_error :: (fn(fid : &FuncId) -> Option(SpecDepthExceeded))({
   xs := g_spec_depth_exceeded.with(ys => ys.clone());
   (found : Option(SpecDepthExceeded)) = Option(SpecDepthExceeded).None;
   (i : usize) = usize(0);
@@ -7137,7 +7138,7 @@ _spec_depth_exceeded_error :: (fn(fid : &String) -> Option(SpecDepthExceeded))({
   found
 });
 /// Forgets `fid`'s recorded E1106: a call from outside every chain of it.
-_spec_depth_exceeded_clear :: (fn(fid : &String) -> unit)({
+_spec_depth_exceeded_clear :: (fn(fid : &FuncId) -> unit)({
   xs := g_spec_depth_exceeded.with(ys => ys.clone());
   kept := ArrayList(SpecDepthExceeded).new();
   (i : usize) = usize(0);
@@ -7428,7 +7429,7 @@ create_specialization_at_call :: (
   // E1106: a recursion at a growing instantiation never reaches one in
   // progress, so it has no finite monomorphization; stop it at a fixed depth
   // per original function.
-  spec_fid := match(fv, Rc(.FuncVal(sd_fvd, _)) => sd_fvd.*.*.func_id.clone(), _ => String.new());
+  spec_fid := match(fv, Rc(.FuncVal(sd_fvd, _)) => sd_fvd.*.*.func_id.clone(), _ => FuncId.empty());
   elided := _instantiation_description_elided(callee_name, names, &av.forall_args);
   frames := g_spec_call_frames.with(xs => xs.clone());
   (sd_count : usize) = usize(0);
@@ -7449,7 +7450,7 @@ create_specialization_at_call :: (
   if(debug_knob(`YO_DEBUG_SPECDEPTH`).is_some(), {
     eprintln(`[spec-depth] ${callee_name} fid=${spec_fid} depth=${sd_count.to_string()} frames=${frames.len().to_string()} ${elided}`);
   });
-  if(spec_fid.len() > usize(0), {
+  if(!spec_fid.is_empty(), {
     // A chain that already hit the limit fails at once wherever it is
     // re-entered: a probe that swallows E1106 and retries one level up
     // would otherwise descend the 128 levels again from every level.
@@ -7530,7 +7531,7 @@ create_specialization_at_call :: (
 /// parameter is bound to, origin by origin (`bound_item_origin_violation`).
 /// The type check that decides the clause compares types without origins. It is
 /// a rule about signatures, which the loan-facts pass does not own.
-_check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &String, callee_env : &Environment, tok : &Token, ctx : &EvalContext, ensures(match(&r, .Err(e) => e.*.is(YoError), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
+_check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &FuncId, callee_env : &Environment, tok : &Token, ctx : &EvalContext, ensures(match(&r, .Err(e) => e.*.is(YoError), .Ok(..) => true))) -> (r : Result(unit, AnyError)))({
   if(!match(&wce.trait_ty, Rc(.TraitT({ assoc_constraint_types : at })) => (at.len() > usize(0)), _ => false), {
     return(.Ok(()));
   });
@@ -7584,7 +7585,7 @@ _check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &String,
 /// at instantiation (issues/fixed/yo-self-where-clause-full-enforcement.md).
 validate_where_constraints_for_call :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     callee_env : &Environment,
     tok : &Token,
     ctx : &EvalContext
@@ -7776,7 +7777,7 @@ validate_where_constraints_for_call :: (
 /// Called from BOTH call paths, like `validate_where_constraints_for_call`.
 reapply_where_clause_exprs_for_call :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     callee_env : &Environment,
     ctx : &mut EvalContext
   ) -> Result(unit, AnyError)
@@ -7863,7 +7864,7 @@ reapply_where_clause_exprs_for_call :: (
 /// a run-time global, `Self` when the call does not tell it) is left to the body's entry guard.
 check_decided_requires_for_call :: (
   fn(
-    func_id : &String,
+    func_id : &FuncId,
     params : &ArrayList(String),
     forall_names : &ArrayList(String),
     evidence : &ArrayList(String),
@@ -9247,15 +9248,15 @@ try_to_call_function_with_arguments :: (
       // runtime callee and passes every argument.
       defaults_key := match(
         func_val,
-        .Some(Rc(.FuncVal(__fvd11, _))) => Option(String).Some(__fvd11.*.*.func_id.clone()),
+        .Some(Rc(.FuncVal(__fvd11, _))) => Option(FuncId).Some(__fvd11.*.*.func_id.clone()),
         .Some(Rc(.UnknownVal(_, __uv_rt))) => cond(
-          (callee_is_extern && !__uv_rt.*) => __fm8.*.*.origin_id.clone(),
-          true => Option(String).None
+          (callee_is_extern && !__uv_rt.*) => __fm8.*.*.origin_id.as_ref().map(o => FuncId.new(o.clone())),
+          true => Option(FuncId).None
         ),
-        .Some(_) => Option(String).None,
+        .Some(_) => Option(FuncId).None,
         .None => cond(
-          (callee_is_extern && callee_is_declared_extern) => __fm8.*.*.origin_id.clone(),
-          true => Option(String).None
+          (callee_is_extern && callee_is_declared_extern) => __fm8.*.*.origin_id.as_ref().map(o => FuncId.new(o.clone())),
+          true => Option(FuncId).None
         )
       );
       call_param_defaults := match(&defaults_key, .Some(dk) => get_func_param_defaults(dk.clone()), .None => ArrayList(Option(EvalValue)).new());
@@ -10250,7 +10251,7 @@ try_to_call_function_with_arguments :: (
               // generic and earlier-parameter bindings layered on top — never
               // in the caller's scope.
               de_env := default_param_eval_env(
-                match(&defaults_key, .Some(dk) => dk.clone(), .None => String.new()),
+                match(&defaults_key, .Some(dk) => dk.clone(), .None => FuncId.empty()),
                 Option(Environment).Some(Rc.clone(callee_env_m)),
                 &callee_env_m
               );
@@ -11404,8 +11405,8 @@ try_to_call_function_with_arguments :: (
       if(!skip_specialization && is_func_generic, {
         callee_fid_g := match(
           func_val,
-          .Some(fv) => match(fv, Rc(.FuncVal(__fvd14, _)) => __fvd14.*.*.func_id.clone(), _ => String.from("")),
-          .None => String.from("")
+          .Some(fv) => match(fv, Rc(.FuncVal(__fvd14, _)) => __fvd14.*.*.func_id.clone(), _ => FuncId.empty()),
+          .None => FuncId.empty()
         );
         // The callee's impl-instantiation identity: one func_id is shared
         // across generic-impl method instantiations and the bindings are

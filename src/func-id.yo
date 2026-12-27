@@ -1,0 +1,50 @@
+//! `FuncId`: the name of a function in the compiler.
+//!
+//! An instance of a generic function is named by its definition's id and the
+//! types it is made with, 5 KB on average in `yo check src/main.yo` and up to
+//! 25 KB. The function's value and the tables that are keyed by a function hold
+//! the id, so an id is one text that its holders share: `clone` makes a second
+//! handle, not a second text.
+{ String } :: import("std/string");
+{ Display } :: import("std/fmt");
+{ fnv1a64 } :: import("./utils.yo");
+/// The text of an id, and its hash: a table would hash the text again at each
+/// lookup.
+_FuncIdText :: struct(text : String, hash : u64);
+FuncId :: struct(
+  /// Private: a handle made elsewhere could hold the hash of another text.
+  _shared : Rc(_FuncIdText)
+);
+impl(
+  FuncId,
+  /// The id spelled `text`. Two ids of one text are equal, and each holds a text
+  /// of its own: a holder of an id clones that id.
+  new : (fn(text : String, ensures(id._shared.*.hash == fnv1a64(id.text()))) -> (id : Self))({
+    hash := fnv1a64(&text);
+    Self(_shared : Rc.new(_FuncIdText(text : text, hash : hash)))
+  }),
+  /// The id of no function: its text is empty.
+  empty : (fn(ensures(id.is_empty())) -> (id : Self))(Self.new(String.new())),
+  is_empty : (fn(self : &Self) -> bool)(self._shared.*.text.is_empty()),
+  /// The text. It means the same in another process, unlike the handle.
+  text : (fn(self : &Self) -> &String)(&self._shared.*.text)
+);
+impl(FuncId, Clone(clone : (self -> Self(_shared : Rc.clone(self._shared)))));
+/// Equal texts are equal ids, whichever handles hold them. The hash tells two
+/// different ids apart, and one shared handle saves reading the text.
+impl(
+  FuncId,
+  Eq(FuncId)(
+    (==) : ((lhs, rhs) -> ((lhs._shared.*.hash == rhs._shared.*.hash) && (unsafe(__yo_ptr_eq(&lhs._shared, &rhs._shared)) || (lhs._shared.*.text == rhs._shared.*.text))))
+  )
+);
+impl(
+  FuncId,
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(
+      hasher.write_u64(self._shared.*.hash)
+    )
+  )
+);
+impl(FuncId, Display(fmt : ((self, f) -> f.write(self.text()))));
+export(FuncId);

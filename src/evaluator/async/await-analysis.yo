@@ -25,6 +25,7 @@
 //!   `Copy` to be both captured in `detect_fn` and passed separately to
 //!   `analyze_suspension_points`; `analyze_await_points_in_table` builds such a
 //!   getter over an `ExprInfoTable`.
+{ FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -682,10 +683,10 @@ analyze_yield_points :: (
 /// The yield analysis of each `gen` closure, by its func id (the codegen
 /// reads it to lay out and step the frame), as `g_closure_await_analysis`
 /// holds an `io.async` closure's.
-(g_gen_yield_analysis : RefCell(HashMap(String, AwaitAnalysisResult))) = RefCell(HashMap(String, AwaitAnalysisResult)).new(HashMap(String, AwaitAnalysisResult).new());
+(g_gen_yield_analysis : RefCell(HashMap(FuncId, AwaitAnalysisResult))) = RefCell(HashMap(FuncId, AwaitAnalysisResult)).new(HashMap(FuncId, AwaitAnalysisResult).new());
 /// Record the yield analysis of the `gen` closure `func_id`; a command that
 /// never generates code records nothing.
-register_gen_yield_analysis :: (fn(func_id : &String, result : &AwaitAnalysisResult) -> unit)({
+register_gen_yield_analysis :: (fn(func_id : &FuncId, result : &AwaitAnalysisResult) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
   });
@@ -694,7 +695,7 @@ register_gen_yield_analysis :: (fn(func_id : &String, result : &AwaitAnalysisRes
   g_gen_yield_analysis.with_mut({ func_id_owned, result_handle }(m) => m.insert(func_id_owned, result_handle));
 });
 /// The yield analysis recorded for the `gen` closure `func_id`, if any.
-get_gen_yield_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
+get_gen_yield_analysis :: (fn(func_id : &FuncId) -> Option(AwaitAnalysisResult))(
   g_gen_yield_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 // ---------------------------------------------------------------------------
@@ -712,11 +713,11 @@ get_gen_yield_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))
 /// `g_method_callee_values`. Set in `evaluate_anonymous_function_implementation`
 /// for marked io.async closures with awaits; read by the async dispatch +
 /// `generate_async_block` + `preregister_async_blocks_in_expr`.
-(g_closure_await_analysis : RefCell(HashMap(String, AwaitAnalysisResult))) = RefCell(HashMap(String, AwaitAnalysisResult)).new(HashMap(String, AwaitAnalysisResult).new());
+(g_closure_await_analysis : RefCell(HashMap(FuncId, AwaitAnalysisResult))) = RefCell(HashMap(FuncId, AwaitAnalysisResult)).new(HashMap(FuncId, AwaitAnalysisResult).new());
 /// Register a closure's await analysis by func_id (only when it has awaits).
 /// Record `result` for codegen; a command that never generates code records
 /// nothing (`codegen_tables_enabled`).
-register_closure_await_analysis :: (fn(func_id : &String, result : &AwaitAnalysisResult) -> unit)({
+register_closure_await_analysis :: (fn(func_id : &FuncId, result : &AwaitAnalysisResult) -> unit)({
   if(!codegen_tables_enabled(), {
     return(());
   });
@@ -728,7 +729,7 @@ register_closure_await_analysis :: (fn(func_id : &String, result : &AwaitAnalysi
 /// Record the await points of `body`, the evaluated body of the function
 /// `func_id`, where it has any: an `io.async` call whose body it is then
 /// suspends at them.
-register_await_points :: (fn(func_id : &String, body : &AstExpr, table : &ExprInfoTable, ensures(!suspends || !codegen_tables_enabled() || get_closure_await_analysis(func_id).is_some())) -> (suspends : bool))({
+register_await_points :: (fn(func_id : &FuncId, body : &AstExpr, table : &ExprInfoTable, ensures(!suspends || !codegen_tables_enabled() || get_closure_await_analysis(func_id).is_some())) -> (suspends : bool))({
   points := analyze_await_points_in_table(body, table);
   if(points.has_awaits, {
     register_closure_await_analysis(func_id, &points);
@@ -785,7 +786,7 @@ reject_recur_of_suspending_body :: (fn(body : &AstExpr) -> Result(unit, AnyError
   )
 );
 /// The await analysis recorded for `func_id`, if any.
-get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
+get_closure_await_analysis :: (fn(func_id : &FuncId) -> Option(AwaitAnalysisResult))(
   g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned())
 );
 // ---------------------------------------------------------------------------
@@ -802,7 +803,7 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 /// When the operand is a local bound from a call, `operand_expr` is that call
 /// and `local` the local's name (`""` otherwise): an await of the local is an
 /// edge to the call's future, reported and boxed where the local is bound.
-AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool, local : String);
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : FuncId, token : Token, operand_expr : AstExpr, generation : usize, scoped : bool, local : String);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
@@ -841,7 +842,7 @@ derive(SuspendableBody, Clone);
 /// the future a call of the function returns. An await of a call made while
 /// the callee's body is still being evaluated (a recursion) has no resolved
 /// type of its own; its callee names the instance.
-(g_ag_fn_body : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+(g_ag_fn_body : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
 /// The call each local future binding was initialized from, by the
 /// binding's variable id: an await of the local names that call's callee, so
 /// a recursion through a local (`f := fib(n - i32(1), io); io.await(f)`)
@@ -906,7 +907,7 @@ leave_suspendable_body :: (fn(depth : usize, expr_id : usize) -> unit)({
 /// `site` starting a future of type `operand`, the result of a call of
 /// `callee` (`""` when it is not a call), through the local `local` (`""`
 /// when the operand is not one).
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr, scoped : bool, local : &String) -> unit)({
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &FuncId, token : &Token, operand_expr : &AstExpr, scoped : bool, local : &String) -> unit)({
   entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation(), scoped : scoped, local : local.clone());
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
@@ -1212,7 +1213,7 @@ reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoT
 });
 /// Record that a call of the function `func_id` returns a future of type
 /// `body_ty` (its body's type).
-await_graph_note_function :: (fn(func_id : &String, body_ty : &TypeValue) -> unit)({
+await_graph_note_function :: (fn(func_id : &FuncId, body_ty : &TypeValue) -> unit)({
   fid := func_id.clone();
   bt := Rc.clone(body_ty);
   g_ag_fn_body.with_mut({ fid, bt }(m) => m.insert(fid, bt));
@@ -1232,7 +1233,7 @@ _ag_site_instance :: (fn(a : &AwaitGraphSite) -> Option(String))(
     await_graph_instance_of(&a.operand),
     .Some(k) => Option(String).Some(k),
     .None => if(
-      a.callee.len() == usize(0),
+      a.callee.is_empty(),
       Option(String).None,
       match(
         g_ag_fn_body.with({ f : &a.callee }(m) => m.get(f.clone()).cloned()),

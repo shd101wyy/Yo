@@ -9,6 +9,7 @@
 //! `is_temp_variable_name`, `random_id`, `generate_temp_variable_name_prefix`)
 //! were relocated to `src/utils.yo` — that split was safe because those
 //! helpers have no env/value dependencies.
+{ FuncId } :: import("../func-id.yo");
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -1503,7 +1504,7 @@ take_generic_bound_fixes :: (fn() -> ArrayList(GenericBoundFix))(
 /// `YO_DEBUG_GBC_TRACE`: one line per call the callee check reads
 /// (`[gbc-call] fid=... table=<where entries> labels=... duck=...`).
 gbc_trace_call :: (
-  fn(func_id : &String, from_table : usize, n_labels : usize, bound_names : &ArrayList(String), n_duck : usize, tok : &Token, ctx : &EvalContext) -> unit
+  fn(func_id : &FuncId, from_table : usize, n_labels : usize, bound_names : &ArrayList(String), n_duck : usize, tok : &Token, ctx : &EvalContext) -> unit
 )({
   if(g_gbc_trace, {
     eprintln(
@@ -3322,8 +3323,8 @@ _closure_binding_site :: (fn(v : &Variable, env : &Environment, ctx : &EvalConte
     .Some(sub) => match(
       sub.kind,
       .FunctionBody => {
-        fid := match(sub.func_value.clone(), .Some(fv) => match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => String.from("")), .None => String.from(""));
-        if((fid.len() == usize(0)) || !is_closure_fn(fid.clone()) || is_io_async_sm_closure(fid.clone()), {
+        fid := match(sub.func_value.clone(), .Some(fv) => match(fv, Rc(.FuncVal(fvd, _)) => fvd.*.func_id.clone(), _ => FuncId.empty()), .None => FuncId.empty());
+        if(fid.is_empty() || !is_closure_fn(fid.clone()) || is_io_async_sm_closure(fid.clone()), {
           return(u8(0));
         });
         body_level := sub.eval_env.frame_count();
@@ -3391,11 +3392,11 @@ _is_implicit_closure_capture :: (fn(v : &Variable, env : &Environment, ctx : &Ev
 /// the caller's values, decision 22). An `Fn(...)` call borrows its record
 /// shared, and a borrowed literal's record aliases the caller's storage, so a
 /// write there releases or reallocates what the caller still owns (audit A46).
-(g_capture_writing_closures : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+(g_capture_writing_closures : RefCell(HashMap(FuncId, bool))) = RefCell(HashMap(FuncId, bool)).new(HashMap(FuncId, bool).new());
 /// Record whether the closure `func_id`'s body may write an implicit capture
 /// (`g_capture_writing_closures`); set where the literal is typed, before its
 /// body is evaluated.
-set_closure_writes_captures :: (fn(func_id : &String, writes : bool) -> unit)({
+set_closure_writes_captures :: (fn(func_id : &FuncId, writes : bool) -> unit)({
   // Two closures, not one that moves its `fid` capture on one branch only:
   // such a closure leaks the capture when the other branch runs
   // (issues/fixed/2026-11-17-a-closure-moving-a-by-value-capture-on-one-branch-leaks-it-on-the-other.md).
@@ -3414,11 +3415,11 @@ set_closure_writes_captures :: (fn(func_id : &String, writes : bool) -> unit)({
 });
 /// The `func_id` of the closure whose body is being evaluated (empty outside
 /// a closure body).
-_current_closure_fid :: (fn(ctx : &EvalContext) -> String)(
+_current_closure_fid :: (fn(ctx : &EvalContext) -> FuncId)(
   match(
     &ctx.is_evaluating_function_body_or_async_block,
-    .Some(sub) => match(sub.func_value.clone(), .Some(Rc(.FuncVal(fvd, _))) => fvd.*.func_id.clone(), _ => String.new()),
-    .None => String.new()
+    .Some(sub) => match(sub.func_value.clone(), .Some(Rc(.FuncVal(fvd, _))) => fvd.*.func_id.clone(), _ => FuncId.empty()),
+    .None => FuncId.empty()
   )
 );
 /// Audit A46: the binding `v` is written at `tok` (`how`: "assign to", "lend
@@ -12273,13 +12274,13 @@ call_params :: (fn(call : &AstExpr, ft : &Option(TypeValue), ctx : &EvalContext,
   n_slots := match(ft, .Some(t) => fn_param_slots(t).len(), .None => usize(0));
   flags := match(
     _callee_declared_type(call, ft, ctx),
-    .Some(Rc(.Func({ meta : m }))) => match(&m.*.origin_id, .Some(id) => get_func_param_comptime(id), .None => ArrayList(bool).new()),
+    .Some(Rc(.Func({ meta : m }))) => match(&m.*.origin_id, .Some(id) => get_func_param_comptime(FuncId.new(id.clone())), .None => ArrayList(bool).new()),
     _ => ArrayList(bool).new()
   );
   _params_from_flags(flags, n_slots)
 });
 /// The same of the function `func_id` by itself, a specialization or a definition.
-fn_params :: (fn(func_id : &String, ensures(cp.n_slots == fn_param_slots(&get_func_type(func_id)).len())) -> (cp : CallParams))(
+fn_params :: (fn(func_id : &FuncId, ensures(cp.n_slots == fn_param_slots(&get_func_type(func_id)).len())) -> (cp : CallParams))(
   _params_from_flags(
     match(specialized_base_of(func_id), .Some(base) => get_func_param_comptime(&base), .None => get_func_param_comptime(func_id.clone())),
     fn_param_slots(&get_func_type(func_id)).len()
@@ -19996,12 +19997,12 @@ _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &
 /// or, for a generic callee whose specialization re-evaluated its result,
 /// what that specialization recorded under `callee_func_id`; `.None` when
 /// it returns none.
-fn_future_result_origins :: (fn(result : &TypeValue, callee_func_id : &String) -> Option(ArrayList(String)))({
+fn_future_result_origins :: (fn(result : &TypeValue, callee_func_id : &FuncId) -> Option(ArrayList(String)))({
   fid := _fn_future_result_key(result);
   if(fid.len() > usize(0), {
     match(g_fn_future_result_origins.with({ fid : &fid }(m) => m.get(fid).cloned()), .Some(ns) => return(Option(ArrayList(String)).Some(ns)), .None => ());
   });
-  if(callee_func_id.len() == usize(0), {
+  if(callee_func_id.is_empty(), {
     return(Option(ArrayList(String)).None);
   });
   ck := `fn:${callee_func_id.*}`;
