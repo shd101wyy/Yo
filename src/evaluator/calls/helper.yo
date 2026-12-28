@@ -5816,6 +5816,13 @@ create_specialized_function_inline :: (
                     },
                     _ => ()
                   );
+                  // A result that is a wrapper itself, `Impl(Future(T))`, holds
+                  // the declared binder where no lookup by name reaches it, as
+                  // the carrier of a future parameter does (`fw_bound` above)
+                  // (issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
+                  if(match(extract_fn_trait_from_type(&decl_pt), .Some(Rc(.FnTraitT({ call_result : cb_dr }))) => match(&cb_dr, Rc(.SomeT({ name : cb_drn })) => (cb_drn.* == "Impl"), _ => false), _ => false), {
+                    bind_pt_cl = _wrapper_carriers_by_name(&bind_pt_cl, callee_env);
+                  });
                   // Rules D1 + D4: the fresh binder names the ARGUMENT's
                   // closure, for a marker judgement of the parameter's type
                   // inside the body (`function_value_marker`).
@@ -8842,6 +8849,41 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     .Some(icr_c) => if(type_has_no_open_some(&icr_c), Rc.clone(icr_c), Rc.clone(declared)),
     .None => Rc.clone(declared)
   )
+});
+/// The wrapper `w` with each binder its bounds name replaced by the type that
+/// `env` holds under the binder's name. An instance's environment holds its type
+/// arguments so; an occurrence nested in a second wrapper has a frame level that
+/// `_resolve_wrapper_carriers_from_env` does not connect to them.
+_wrapper_carriers_by_name :: (fn(w : &TypeValue, env : &Environment, ensures(!is_some_type(w) || is_some_type(&r))) -> (r : TypeValue))({
+  ns := subst_new();
+  (any : bool) = false;
+  for(collect_wrapper_trait_somes(w), c => {
+    match(
+      &c,
+      Rc(.SomeT({ name : n, frame_level : lvl })) => if(n.* != "Impl", {
+        (held : Option(TypeValue)) = Option(TypeValue).None;
+        for(get_variables_from_env(env, &n.*), v => {
+          match(
+            v.*.value().get(usize(0)),
+            .Some(Rc(.TypeVal(t))) => if(!is_type_variable(&t), {
+              held = Option(TypeValue).Some(Rc.clone(t));
+            }),
+            _ => ()
+          );
+        });
+        match(
+          held,
+          .Some(t) => {
+            subst_add(&mut ns, &n.*, lvl.*, &t);
+            any = true;
+          },
+          .None => ()
+        );
+      }),
+      _ => ()
+    );
+  });
+  if(any, _substitute_wrapper_carriers(&mut ns, w), Rc.clone(w.*))
 });
 /// Does `t` name a type binder in `forall_names`, in its structure, in a type
 /// argument no field carries (`Tag(A)`) or in the bound of an `Impl(...)`?

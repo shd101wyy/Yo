@@ -19,6 +19,7 @@
 //! miscompiled with the `i32` specialization's type would print the right
 //! number for the wrong reason.
 { assert } :: import("std/assert");
+{ String } :: import("std/string");
 
 _Pair :: struct(lo : i32, hi : i32);
 derive(_Pair, Copy, Clone);
@@ -221,4 +222,55 @@ test("a generic Impl(Fn(...) -> Result(T, E)) closure ending in a bare-variant m
   f := _bare_fn(Option(i32).Some(i32(6)));
   r := f(i32(1));
   assert(match(r, .Ok(v) => (v == i32(6)), .Err(_) => false), "the Ok payload is the specialized T");
+});
+// The binder under the future a closure parameter returns: solved from the
+// closure's body, and read in the callee's.
+// issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md
+_second_of :: (fn(generic(T : Type), f : Impl(Fn(k : i32) -> Impl(Future(T))), io : Io) -> Impl(Future(T)))(
+  io.async({ f }(io : Io) => {
+    _first := io.await(f(i32(1)));
+    io.await(f(i32(2)))
+  })
+);
+_has :: (fn(generic(T : Type), f : Impl(Fn() -> Impl(Future(Option(T)))), io : Io) -> Impl(Future(bool)))(
+  io.async({ f }(io : Io) => {
+    r := io.await(f());
+    r.is_some()
+  })
+);
+_or_else :: (fn(generic(T : Type), fallback : T, f : Impl(Fn() -> Impl(Future(Option(T)))), io : Io) -> Impl(Future(T)))(
+  io.async({ f, fallback }(io : Io) => {
+    r := io.await(f());
+    r.unwrap_or(fallback)
+  })
+);
+_number :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(io.async({ k }(_io : Io) => k));
+_text :: (fn(k : i32, io : Io) -> Impl(Future(String)))(io.async({ k }(_io : Io) => `t${k}`));
+_maybe :: (fn(some : bool, io : Io) -> Impl(Future(Option(i32))))(io.async({ some }(_io : Io) => if(some, .Some(i32(1)), .None)));
+_nothing :: (fn(io : Io) -> Impl(Future(unit)))(io.async((_io : Io) => ()));
+_part :: (fn(k : i32, io : Io) -> Impl(Future(Result(String, i32))))(io.async({ k }(_io : Io) => if(k == i32(2), .Ok(`got ${k}`), .Err(k))));
+_retry :: (
+  fn(generic(T : Type, E : Type), n : i32, f : Impl(Fn(k : i32) -> Impl(Future(Result(T, E)))), io : Io) -> Impl(Future(Result(T, E)))
+)(
+  io.async({ f, n }(io : Io) => {
+    (mut(k) : i32) = i32(0);
+    while((k + i32(1)) < n, k = (k + i32(1)), {
+      match(io.await(f(k)), .Ok(v) => return(.Ok(v)), .Err(_) => ());
+    });
+    io.await(f(k))
+  })
+);
+_forwards :: (fn(generic(U : Type), g : Impl(Fn(k : i32) -> Impl(Future(U))), io : Io) -> Impl(Future(U)))(
+  io.async({ g }(io : Io) => io.await(_second_of({ g }(k : i32) => g(k), io)))
+);
+test("a binder under the future result of a closure parameter", {
+  assert(io.await(_second_of({ io }(k : i32) => _number(k, io), io)) == i32(2), "an `i32`");
+  assert(io.await(_second_of({ io }(k : i32) => _text(k, io), io)) == String.from("t2"), "a `String`");
+  assert(io.await(_second_of({ io }(k : i32) => _maybe(k == i32(2), io), io)) == Option(i32).Some(i32(1)), "an `Option`");
+  assert(io.await(_has({ io }() => _maybe(true, io), io)), "under an `Option` of the callee's");
+  assert(io.await(_or_else(i32(7), { io }() => _maybe(false, io), io)) == i32(7), "solved by another parameter as well");
+  io.await(_second_of({ io }(_k : i32) => _nothing(io), io));
+  assert(io.await(_retry(i32(5), { io }(k : i32) => _part(k, io), io)).unwrap_or(String.from("none")) == String.from("got 2"), "two binders");
+  assert(match(io.await(_retry(i32(2), { io }(k : i32) => _part(k, io), io)), .Ok(_) => i32(-1), .Err(e) => e) == i32(1), "the other one");
+  assert(io.await(_forwards({ io }(k : i32) => _number(k, io), io)) == i32(2), "through a caller's own binder");
 });

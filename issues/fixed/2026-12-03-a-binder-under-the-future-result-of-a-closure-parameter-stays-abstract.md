@@ -2,8 +2,8 @@
 
 **Severity:** S2 — a valid generic async combinator (a retry, a bounded fan-out, anything that takes a closure and awaits the future it returns) is rejected with E0610 or E0604, or its caller receives a value of the abstract type `T`. The workaround is to give the future its own binder and bound it in `where`.
 
-- Filed: 2026-12-03 by the Effect-TS audit lane ([`plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md`](../plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), FX2), while writing `retry(delays, op, io)`.
-- Status: open.
+- Filed: 2026-12-03 by the Effect-TS audit lane ([`plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md`](../../plans/backlog/EFFECT_TS_ADOPTION_CANDIDATES.md), FX2), while writing `retry(delays, op, io)`.
+- Status: fixed (v0.2.96); shape 4 is an issue of its own.
 - Reproduces on the v0.2.81 seed with its bundled std, and on a develop-built binary (`49b26f1f4`) with the tree's std at `55ae1f102`.
 - Not a duplicate of `issues/fixed/a-generic-t-bound-by-a-closure-returning-a-future-is-not-inferred.md`: there `T` is the whole future (`f : Impl(Fn() -> T)`), and that works. Here `T` is under the future. Not `issues/2026-11-28-a-comptime-type-that-no-runtime-parameter-names-is-abstract-in-the-body.md` either: the third shape below has `T` named by a runtime parameter and solved.
 
@@ -113,48 +113,25 @@ The occurrence here is under both: inside the `Fn` bound's result, as the output
 
 E-6 (`ERRORS_AS_VALUES`) removes the row argument from these types and does not change the shape.
 
-## A first attempt (2026-12-28), not merged
+## Fix (v0.2.96)
 
-Branch `v0296/closure-future-binder`. It found two causes for shapes 1 to 3:
+Shapes 1 to 3 had two causes:
 
-- **At the call.** `src/evaluator/values/anonymous-function.yo` records the type of a closure's body
-  (`register_closure_body_type`) only when no type variable is in it. A future is an `Impl(...)`, a variable in form, so
-  nothing was recorded and `T` stayed unsolved. With a future of a closed output recorded, `T = i32` is solved.
-- **In the instance.** The closure parameter's rebuild (`_capbind_` in `src/evaluator/calls/helper.yo`) copies the declared
-  bound with its `T`. `_resolve_wrapper_carriers_from_env` does not resolve that occurrence: the environment holds
-  `T := i32`, and the occurrence, inside a second wrapper, has a frame level that is not connected to it.
+- **At the call.** `src/evaluator/values/anonymous-function.yo` recorded the type of a closure's body
+  (`register_closure_body_type`), which inference reads, only when no type variable is in it. A future is an `Impl(...)`, a
+  variable in form, so nothing was recorded and `T` stayed unsolved. A future whose output is closed is recorded now
+  (`is_future_of_closed_output`).
+- **In the instance.** The closure parameter's rebuild (`_capbind_` in `src/evaluator/calls/helper.yo`) copied the declared
+  bound with its `T`. The environment holds `T := i32`, and the occurrence, inside a second wrapper, has a frame level that is
+  not connected to it, so it is read by its name (`_wrapper_carriers_by_name`). `collect_wrapper_trait_somes` enters an
+  `Impl(...)` in an `Fn`'s result to find it.
 
-The first half alone is worse than none: at ada9422c47 this program goes from E0610 to invalid C, because the call is typed
-and the instance is not.
+The first half alone is worse than none: the call is typed, the instance is not, and shape 1 becomes invalid C
+(`sm->var__a_... = ;`).
 
-```yo
-{ println } :: import("std/fmt");
-twice :: (fn(generic(T : Type), f : Impl(Fn() -> Impl(Future(T))), io : Io) -> Impl(Future(T)))(
-  io.async({ f }(io : Io) => {
-    _a := io.await(f());
-    io.await(f())
-  })
-);
-one :: (fn(io : Io) -> Impl(Future(i32)))(
-  io.async((io : Io) => i32(1))
-);
-main :: (fn(io : Io) -> unit)({
-  v := io.await(twice({ io }() => one(io), io));
-  println(`${v}`);
-});
-export(main);
-```
-
-```text
-error: expected expression
-  sm->var__a_11854302538263373569 = ;
-```
-
-The branch's tip (eb4a006af6) reads the binder by its name in the instance. It is not built or tested.
-
-Shape 4 is another bug, which needs no closure:
-[`a-comptime-type-parameter-under-a-future-result-is-e0604`](2026-12-28-a-comptime-type-parameter-under-a-future-result-is-e0604.md).
+Shape 4 is another bug, which needs no closure, and is open:
+[`a-comptime-type-parameter-under-a-future-result-is-e0604`](../2026-12-28-a-comptime-type-parameter-under-a-future-result-is-e0604.md).
 
 ## Test
 
-Once fixed, shapes 1 to 3 as cases in `tests/async-generic-future-return.test.yo`, each failing before the fix. Shape 5 passes today and can land first as a guard.
+`tests/async-generic-future-return.test.yo`, "a binder under the future result of a closure parameter".
