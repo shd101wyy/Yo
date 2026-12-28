@@ -113,6 +113,10 @@ _result :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : String, returned :
     true => .Ok(CValue.Code(code : code))
   )
 });
+/// The result slot `slot` holds a future.
+_is_future_slot :: (fn(slot : &TypeValue, ensures(!is || !is_function_type(slot))) -> (is : bool))(
+  some_t_requires_future(&match(slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot)))
+);
 /// The call of the program's function `f`.
 _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(r.is_err() || (body.operands.len() >= usize(args.count)))) -> (r : Result(CValue, Unprinted)))({
   // A member called before the impl that defines it was finished has no
@@ -129,8 +133,7 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
   // Which future it is the definition knows, where the call was lowered first.
-  returns_future := match(sig_result(&f.sig), .Some(slot) => some_t_requires_future(&match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot))), .None => false);
-  sig := if(returns_future, Rc.clone(symbol.sig), Rc.clone(f.sig));
+  sig := if(match(sig_result(&f.sig), .Some(slot) => _is_future_slot(&slot), .None => false), Rc.clone(symbol.sig), Rc.clone(f.sig));
   _result(n, &sig, code, &Option(String).Some(symbol.result.clone()), &f.name)
 });
 /// The functions that hand a closure, their last argument, to another thread.
@@ -186,11 +189,15 @@ _through_pointer :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : 
   pointer := n.fn_pointer_type(sig);
   result := match(sig_result(sig), .Some(slot) => slot, .None => return(.Err(_form(String.from("a call of what is no function")))));
   c_type := try(c_type_of(n, &result)).unwrap_or(String.from("void"));
-  // A future is returned as its interface, whatever the slot's type says.
+  called := `((${pointer})${code})${try(_c_arguments(p, n, body, sig, args, &name))}`;
+  // A future is returned as its interface, whatever the slot's type says, and
+  // its local has that type (`_settle_futures`, switch.yo).
+  if(_is_future_slot(&result), {
+    return(.Ok(CValue.Code(code : called)));
+  });
   if(!t_slot_is_borrow(&result) && !pointer.starts_with(`${c_type} (*)`), {
     return(.Err(unprinted(Why.Abi, `a function value that returns ${c_type} is a ${pointer}`)));
   });
-  called := `((${pointer})${code})${try(_c_arguments(p, n, body, sig, args, &name))}`;
   _result(n, sig, called, &Option(String).None, &name)
 });
 /// The call of the member `m` through the `Dyn` that `code` points at.
