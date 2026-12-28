@@ -2194,8 +2194,9 @@ _bind_await_result_to_temp :: (fn(expr : &AstExpr, out : &String, out_is_c_local
 });
 
 /// The resume function of a task, with its aborted-entry guard, and the head
-/// of its frame's step, up to the first statement of the step.
-emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, result_c : &String, has_await_slot : bool, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+/// of its frame's step, up to the first statement of the step. `lowered`: the
+/// step is printed from the lowered body.
+emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, result_c : &String, lowered : bool, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   frame_t := `${struct_name.*}_frame`;
   // The task's resume (the cell's `vt->resume`, and the continuation every
   // operation and child future this task waits on wakes): it steps the root
@@ -2225,7 +2226,12 @@ emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &S
   context.base.emitter.emit_string_line(`      sm->state = -2;`);
   context.base.emitter.emit_string_line(`      __yo_future_wake_waiters(sm_ptr);`);
   context.base.emitter.emit_string_line(`    }`);
-  if(has_await_slot, context.base.emitter.emit_string_line(`    if (sm->__yo_await_slot) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }`));
+  // A lowered body that aborted its own task and then waited holds what it
+  // waits for and its locals. They go now: an operation in the frame holds the
+  // task. After any other abort the walk has left nothing.
+  context.base.emitter.emit_string_line(
+    if(lowered, `    __yo_sm_drop_locals((void*)&sm->__yo_root, ${struct_name.*}_frame_walk);`, `    if (sm->__yo_await_slot) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }`)
+  );
   context.base.emitter.emit_string_line(`    __yo_decr_rc((void*)sm);`);
   context.base.emitter.emit_string_line(`    return;`);
   context.base.emitter.emit_string_line(`  }`);
@@ -2272,7 +2278,7 @@ generate_async_block_resume_function_inline :: (
     .Some(ft) => match(ft, Rc(.FutureTraitT({ output : o })) => is_valueless_type(&o), _ => false),
     .None => false
   );
-  emit_task_resume_and_step_head(async_block_id, struct_name, resume_function_name, result_c, true, context);
+  emit_task_resume_and_step_head(async_block_id, struct_name, resume_function_name, result_c, false, context);
   context.base.emitter.emit_string_line(`  goto __yo_dispatch;`);
   context.base.emitter.emit_string_line(`__yo_state_0: ;`);
   emit_frame_step_body(body_expr, async_block_id, struct_name, resume_function_name, analysis, future_type, capture_type, is_unit_result, "__YO_STEP_PENDING", &Option(HashMap(String, CapturedVariable)).None, context)
