@@ -1,0 +1,90 @@
+//! What a body printed by a test asks of the C program (`CNames`), answered
+//! without a compiler: the symbols the test names, and one C type for every
+//! type that has bytes.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ FuncId } :: import("../../src/func-id.yo");
+{ Token } :: import("../../src/token.yo");
+{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference, t_slot_is_borrow, t_slot_pointee } :: import("../../src/types/definitions.yo");
+{ is_unit_type } :: import("../../src/types/guards.yo");
+{ t_ptr } :: import("../../src/types/creators.yo");
+{ MemberName, is_erased_type } :: import("../../src/layout/shape.yo");
+{ Body } :: import("../../src/yir/body.yo");
+{ CNames, CSymbol } :: import("../../src/codegen/yir/names.yo");
+/// `symbols` by the instance a `FnRef` names. The glue of every type is the
+/// one function `drop_glue_of_test`.
+TestNames :: struct(symbols : HashMap(String, CSymbol));
+_c_type :: (fn(ty : &TypeValue, ensures(text.len() > usize(0))) -> (text : String))(cond((is_unit_type(ty) || is_erased_type(ty)) => `void`, true => `value`));
+impl(
+  TestNames,
+  new : (fn() -> Self)(TestNames(symbols : HashMap(String, CSymbol).new()))
+);
+impl(
+  TestNames,
+  CNames(
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> _c_type(ty)),
+    fn_symbol : ((self : &mut Self, instance : &FuncId) -> self.symbols.get(instance.text()).cloned()),
+    fn_value : ((self : &mut Self, instance : &FuncId) -> self.symbols.get(instance.text()).map(s => s.name.clone())),
+    drop_glue : ((self : &mut Self, ty : &TypeValue) -> `drop_glue_of_test`),
+    site_path : ((self : &Self, at : &Token, written : bool) -> `test`),
+    member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => label.clone(), .Fixed(fixed) => fixed.clone())),
+    holds_lent_value : ((self : &Self, _owner : &TypeValue, _name : &MemberName) -> false),
+    variant_tag : ((self : &Self, enum_ty : &TypeValue, variant : &String) -> `TAG_${variant}`),
+    type_id : ((self : &mut Self, ty : &TypeValue) -> `((uintptr_t)&type_id_of_test)`),
+    vtable : ((self : &mut Self, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue)) -> .None),
+    closure_symbol : ((self : &mut Self, record : &TypeValue) -> .None),
+    thread_entry : ((self : &mut Self, _record : &TypeValue) -> Option(String).None),
+    static_object : ((self : &mut Self, id : &String, c_type : &String, init : &String) -> id.clone()),
+    global_name : ((self : &Self, at : &Token, name : &String) -> .None),
+    fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> `value (*)(value)`),
+    use_intel_syntax : ((self : &mut Self) -> true),
+    check_failed : ((self : &mut Self) -> `check_failed`)
+  )
+);
+/// The type of a function of these parameters.
+func_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
+  mut(labels) := ArrayList(String).new();
+  for(params.indices(), i => labels.push(`p${i}`));
+  Rc.new(
+    TypeValueNode.Func(
+      no_types(),
+      shared_list(params.clone()),
+      no_types(),
+      no_types(),
+      Rc.clone(result),
+      Rc.new(
+        FuncMeta(
+          forall_labels : no_labels(),
+          param_labels : shared_list(labels),
+          implicit_labels : no_labels(),
+          result_is_comptime_only : false,
+          has_variadic : false,
+          is_extern : .None,
+          extern_name : .None,
+          variadic_label : .None,
+          variadic_comptime : false
+        )
+      ),
+      no_types()
+    )
+  )
+});
+/// The function `name` of the type `sig`.
+symbol_of :: (fn(name : &str, sig : &TypeValue) -> CSymbol)({
+  result := match(sig, Rc(.Func({ result : r })) => cond(t_slot_is_borrow(r) => `value`, true => _c_type(&t_slot_pointee(r))), _ => `void`);
+  CSymbol(name : name.to_owned(), sig : Rc.clone(sig), result : result, takes_captures : false)
+});
+/// The function `name` that `body` is. Each reference among its parameters is a
+/// `&mut`, which C passes as the address whatever the value is; its result is a
+/// pointer.
+symbol_for :: (fn(name : &str, body : &Body) -> CSymbol)({
+  mut(params) := ArrayList(TypeValue).new();
+  for(&body.signature.params, l => {
+    ty := Rc.clone(body.locals.index(usize(l.*)).ty);
+    params.push(cond(t_slot_is_borrow(&ty) => t_reference(&t_slot_pointee(&ty), true), true => ty));
+  });
+  result := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
+  symbol_of(name, &func_of(&params, &cond(t_slot_is_borrow(&result) => t_ptr(&t_slot_pointee(&result)), true => result)))
+});
+export(TestNames, func_of, symbol_of, symbol_for);

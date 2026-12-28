@@ -795,7 +795,8 @@ _ca_merge_ranges :: (
 });
 /// The chunk of each `static` function that only its own chunk names, among
 /// the functions the code buffer defines; a function that another chunk or the
-/// header names maps to `n`. `assigned` holds the chunk of each range of
+/// header names maps to `n`, and so does one that `outside` names, the text of a
+/// unit that is no chunk. `assigned` holds the chunk of each range of
 /// `fn_ranges` (`n`: header-routed), and `residue` belongs to chunk 0 with
 /// `globals`.
 _ca_function_homes :: (
@@ -808,6 +809,7 @@ _ca_function_homes :: (
     header_texts : &ArrayList(String),
     declarations : &String,
     header_defined : &HashSet(String),
+    outside : &Option(String),
     n : usize,
     requires(assigned.len() == fn_ranges.len()),
     ensures(!(residue.is_empty() && fn_ranges.is_empty()) || r.is_empty())
@@ -842,6 +844,7 @@ _ca_function_homes :: (
   for(header_texts, text => {
     _ca_mark_uses(text, n, n, &mut homes);
   });
+  match(outside, .Some(text) => _ca_mark_uses(text, n, n, &mut homes), .None => ());
   _ca_mark_uses(&_ca_take_prototypes(declarations, &homes, n).rest, n, n, &mut homes);
   homes
 });
@@ -864,7 +867,10 @@ assemble_chunks :: (
     /// files from (`<base>NNN.c`): non-empty makes this pass rewrite every
     /// restore marker to its chunk's real file and line. Empty (directives
     /// off) leaves the bodies untouched.
-    (chunk_base_opt : &Option(String)) ?= .None
+    (chunk_base_opt : &Option(String)) ?= .None,
+    /// The text of the unit that is linked beside the chunks (the LLVM IR of
+    /// `YO_BACKEND`): a function it names keeps external linkage.
+    (outside : &Option(String)) ?= .None
   ) -> ChunkAssembly
 )({
   chunk_base := match(chunk_base_opt, .Some(b) => b.clone(), .None => String.new());
@@ -956,7 +962,7 @@ assemble_chunks :: (
   for(header_ranges, hr => {
     header_texts.push(_ca_slice(&code_bytes, hr.start_b, hr.end_b));
   });
-  homes := _ca_function_homes(&code_bytes, fn_ranges, &assigned, &residue_text, globals, &header_texts, declarations, &header_defined, n);
+  homes := _ca_function_homes(&code_bytes, fn_ranges, &assigned, &residue_text, globals, &header_texts, declarations, &header_defined, outside, n);
   taken := _ca_take_prototypes(declarations, &homes, n);
   mut(keeps_static) := header_defined.clone();
   for(&homes, (name, home) => {
