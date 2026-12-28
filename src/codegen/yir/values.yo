@@ -1,0 +1,254 @@
+//! Operands, aggregates, the variant and the length of a value, `check` and
+//! `drop` as C (lane `p-values`, plans/backlog/LOWERED_IR.md §14.4 step 2).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Token } :: import("../../token.yo");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ is_source_location_type } :: import("../../types/guards.yo");
+{ integer_layout } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName, can_optimize_as_simple_enum } :: import("../../layout/shape.yo");
+{ Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
+{ step_base, operand_type, has_drop_glue } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ c_string_literal } :: import("../shared/c-text.yo");
+{ CNames } :: import("./names.yo");
+{ CValue, CPlace, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type, as_passed } :: import("./core.yo");
+{ is_its_part, place, address_of } :: import("./places.yo");
+{ constant, static_operand, function_address, aggregate_init, stored_parts, expression_of } :: import("./constants.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// The value of `o`. A move reads as a copy does: what it leaves behind is
+/// not read again (rule V7).
+operand :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(match(&r, .Ok(value) => match(value, .Effect(_) => false, .Code(_) => true, .Nothing => true), .Err(_) => true))) -> (r : Result(CValue, Unprinted)))({
+  read := match(
+    o,
+    .Copy(at) => at,
+    .Move(at) => at,
+    .Const(id) => return(constant(n, body, id)),
+    .Func(f) => return(.Ok(CValue.Code(code : try(function_address(n, body, f))))),
+    .Static(id) => return(.Ok(CValue.Code(code : try(static_operand(n, body, id)))))
+  );
+  .Ok(match(try(place(p, n, body, read)), .Some(at) => CValue.Code(code : at.code.clone()), .None => CValue.Nothing))
+});
+/// The type of `o`.
+type_of_operand :: (fn(body : &Body, o : Operand, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(TypeValue, Unprinted)))(
+  match(operand_type(body, o), .Ok(ty) => .Ok(ty), .Err(e) => .Err(_form(e.message.clone())))
+);
+/// The value of `o`, which has bytes.
+operand_code :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(match(&r, .Ok(answer) => (answer.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  match(try(operand(p, n, body, o)), .Code(code) => .Ok(code), _ => .Err(_form(String.from("an operand without bytes"))))
+);
+// ---------------------------------------------------------------------------
+// Aggregates
+// ---------------------------------------------------------------------------
+/// Fill the `count` elements of the array `into` with `o`. The value is read
+/// once and before the first store: `a = fill(a(0))` reads the old element.
+fill :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, into : &String, element : &TypeValue, count : usize, o : Operand, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  code := try(operand_code(p, n, body, o));
+  c_type := try(c_type_with_bytes(n, element));
+  value := p.temp(&c_type);
+  p.line(`${value} = ${code};`.as_str());
+  p.line(`for (size_t __yo_i = 0; __yo_i < ${count}; __yo_i++) ${into}.data[__yo_i] = ${value};`.as_str());
+  .Ok(())
+});
+/// The element type and the length of the array type `ty`.
+array_of :: (fn(ty : &TypeValue, ensures(r.is_some() == match(step_base(ty), Rc(.Array(..)) => true, _ => false))) -> (r : Option(Tuple(TypeValue, usize))))(
+  match(step_base(ty), Rc(.Array(element, count, _)) => .Some((Rc.clone(element), count)), _ => .None)
+);
+/// The allocation of a `ref` struct or a `ref` enum: its constructor takes the
+/// fields that have bytes, in the type's order.
+_counted :: (fn(n : &mut Dyn(CNames), base : &TypeValue, kind : AggregateKind, parts : &ArrayList(Option(String)), ensures(match(&r, .Ok(answer) => answer.starts_with("__yo_new_"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  handle := try(c_type_with_bytes(n, base));
+  mut(code) := `__yo_new_${handle.trim_end_matches("*")}`;
+  match(
+    base,
+    Rc(.EnumT({ variant_names })) => {
+      name := match(kind, .Variant(v) => variant_names.get_cloned(usize(v)), _ => Option(String).None);
+      match(name, .Some(variant) => code.push_str(`_${variant}`.as_str()), .None => return(.Err(_form(`${type_to_string_for_message(base)} is built without a variant`))));
+    },
+    _ => ()
+  );
+  code.push_str("(");
+  (mut(any) : bool) = false;
+  for(parts, part => {
+    match(
+      part,
+      .Some(text) => {
+        if(any, code.push_str(", "));
+        code.push_str(text.as_str());
+        any = true;
+      },
+      .None => ()
+    );
+  });
+  code.push_str(")");
+  .Ok(code)
+});
+/// An `aggregate`, as an expression of the type it builds.
+aggregate :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : AggregateKind, ty : &TypeValue, operands : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  if(has_no_bytes(ty), {
+    return(.Ok(CValue.Nothing));
+  });
+  if(kind == AggregateKind.FutureOf, {
+    return(.Err(unprinted(Why.Suspend, String.from("a future of a function value"))));
+  });
+  base := step_base(ty);
+  c_type := try(c_type_with_bytes(n, ty));
+  if(kind == AggregateKind.ArrayFill, {
+    (element, count) := match(array_of(&base), .Some(found) => found, .None => return(.Err(_form(String.from("a fill of what is no array")))));
+    made := p.temp(&c_type);
+    // Elements without bytes: C sees one dead byte, which nothing reads.
+    if(has_no_bytes(&element), {
+      p.line(`${made} = (${c_type}){0};`.as_str());
+    }, {
+      try(fill(p, n, body, &made, &element, count, body.operands(usize(operands.first))));
+    });
+    return(.Ok(CValue.Code(code : made)));
+  });
+  mut(parts) := ArrayList(Option(String)).new();
+  for(operands.first .. (operands.first + operands.count), i => {
+    // A field spells `&T` as `T*`, as a prototype does.
+    given := body.operands(usize(i));
+    parts.push(match(try(operand(p, n, body, given)), .Code(code) => Option(String).Some(as_passed(n, &try(type_of_operand(body, given)), &code)), _ => Option(String).None));
+  });
+  is_ref := match(&base, Rc(.Struct({ is_reference_semantics })) => is_reference_semantics.*, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false);
+  if(is_ref, {
+    return(.Ok(CValue.Code(code : try(_counted(n, &base, kind, &stored_parts(&base, &parts))))));
+  });
+  .Ok(CValue.Code(code : expression_of(&c_type, &try(aggregate_init(n, kind, ty, &parts)))))
+});
+// ---------------------------------------------------------------------------
+// The variant and the length
+// ---------------------------------------------------------------------------
+/// The index of the variant whose tag `tag` is: the tag itself where the
+/// discriminants count from 0, a test of each otherwise.
+_index_of_tag :: (fn(n : &mut Dyn(CNames), base : &TypeValue, tag : &String, ensures(match(&r, .Ok(answer) => (answer.len() > tag.len()), .Err(u) => (u.why == Why.Form)))) -> (r : Result(String, Unprinted)))(
+  match(
+    base,
+    Rc(.EnumT({ variant_names, variant_discriminants })) => {
+      (mut(counted) : bool) = true;
+      for(usize(0) .. variant_names.len(), i => {
+        counted = (counted && (variant_discriminants.get(i).unwrap_or(i64(i)) == i64(i)));
+      });
+      if(counted, {
+        return(.Ok(`((size_t)${tag})`));
+      });
+      mut(code) := String.from("(");
+      for(usize(0) .. variant_names.len(), i => {
+        name := variant_names.get_cloned(i).unwrap_or(String.new());
+        code.push_str(`${tag} == ${n.variant_tag(base, &name)} ? (size_t)${i} : `.as_str());
+      });
+      code.push_str("SIZE_MAX)");
+      .Ok(code)
+    },
+    _ => .Err(_form(`${type_to_string_for_message(base)} is no enum`))
+  )
+);
+/// The index of the variant an enum place holds.
+discriminant :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, at : PlaceId, requires(usize(at) < body.places.len()), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  held := match(try(place(p, n, body, at)), .Some(found) => found, .None => return(.Err(_form(String.from("the variant of a value without bytes")))));
+  base := step_base(&held.ty);
+  if(is_its_part(&base), {
+    // A nullable pointer: NULL is the variant without a payload.
+    empty := match(&base, Rc(.EnumT({ variant_fields })) => match(variant_fields.get(usize(0)), .Some(fields) => if(fields.len() == usize(0), usize(0), usize(1)), .None => usize(0)), _ => return(.Err(_form(`${type_to_string_for_message(&base)} is no enum`))));
+    return(.Ok(CValue.Code(code : `((size_t)(${held.code} ${if(empty == usize(0), "!=", "==")} NULL))`)));
+  });
+  is_ref := match(&base, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false);
+  tag := cond(is_ref => `${held.code}->tag`, can_optimize_as_simple_enum(&base) => held.code.clone(), true => `${held.code}.tag`);
+  .Ok(CValue.Code(code : try(_index_of_tag(n, &base, &tag))))
+});
+/// The length of an array, a slice or a `str`.
+len_of :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, at : PlaceId, requires(usize(at) < body.places.len()), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  held := match(try(place(p, n, body, at)), .Some(found) => found, .None => return(.Err(_form(String.from("the length of a value without bytes")))));
+  match(
+    &step_base(&held.ty),
+    Rc(.Array(_, count, _)) => .Ok(CValue.Code(code : `((size_t)${count})`)),
+    Rc(.SliceT(_)) => .Ok(CValue.Code(code : `${held.code}.len`)),
+    Rc(.Str) => .Ok(CValue.Code(code : `${held.code}.len`)),
+    _ => .Err(_form(`${type_to_string_for_message(&held.ty)} has no length`))
+  )
+});
+// ---------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------
+/// The file, the line and the column a failure prints: those of `location`,
+/// a `SourceLocation`, or of the token `at`.
+site_arguments :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, location : Option(Operand), at : &Token, written : bool, ensures(match(&r, .Ok(text) => (text.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  given := match(
+    location,
+    .Some(o) => o,
+    .None => {
+      path := n.site_path(at, written);
+      return(.Ok(`(const uint8_t*)${c_string_literal(&path)}, ${path.len()}, ${at.*.*.row + u32(1)}, ${at.*.*.column + u32(1)}`));
+    }
+  );
+  base := step_base(&try(type_of_operand(body, given)));
+  if(!is_source_location_type(&base), {
+    return(.Err(_form(String.from("a check's location is no SourceLocation"))));
+  });
+  code := try(operand_code(p, n, body, given));
+  field := (fn(owner : &TypeValue, names : &mut Dyn(CNames), label : &str) -> String)(names.member(owner, &MemberName.Yo(label : label.to_owned())));
+  file := `${code}.${field(&base, n, "file")}`;
+  .Ok(`${file}.ptr, ${file}.len, (uint32_t)${code}.${field(&base, n, "line")}, (uint32_t)${code}.${field(&base, n, "column")}`)
+});
+/// The tested value and its limit as `CNames.check_failed` takes them.
+_shown :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, shown : Option(CheckShown), ensures(match(&r, .Ok(text) => (text.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  pair := match(shown, .Some(both) => both, .None => return(.Ok(String.from("0, 0, 0"))));
+  layout := match(integer_layout(&step_base(&try(type_of_operand(body, pair.found)))), .Some(l) => l, .None => return(.Err(_form(String.from("a check shows a value that is no integer")))));
+  .Ok(`${if(layout.signed, "2", "1")}, (uint64_t)${try(operand_code(p, n, body, pair.found))}, (uint64_t)${try(operand_code(p, n, body, pair.limit))}`)
+});
+/// The bytes of the string constant `id` and their number.
+_message :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, ensures(match(&r, .Ok(text) => text.contains(", "), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  if(usize(id) >= body.consts.len(), {
+    return(.Err(_form(String.from("a check without a message"))));
+  });
+  row := body.consts.index(usize(id));
+  match(
+    &row.kind,
+    .Made => .Ok(`(const uint8_t*)${c_string_literal(&row.text)}, ${row.text.len()}`),
+    _ => match(try(constant(n, body, id)), .Code(code) => .Ok(`${code}.ptr, ${code}.len`), _ => .Err(_form(String.from("a check's message is no string"))))
+  )
+});
+/// Whether `kind` is a clause the program wrote; the others are the
+/// lowering's guards.
+_is_written :: (fn(kind : CheckKind, ensures(!r || ((kind != CheckKind.Overflow) && (kind != CheckKind.Bounds)))) -> (r : bool))(
+  match(kind, .Requires => true, .Ensures => true, .Invariant => true, .Assert => true, .Bounds => false, .Overflow => false, .DivZero => false, .Shift => false, .Narrow => false)
+);
+/// Write a `check` whose own position is `at`. What the report reads is read
+/// when the check has failed, and only then.
+check :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CheckKind, tested : Operand, fail : &CheckFail, at : &Token, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  holds := try(operand_code(p, n, body, tested));
+  message := try(_message(n, body, fail.message));
+  site := try(site_arguments(p, n, body, fail.location, at, _is_written(kind)));
+  detail := match(
+    fail.detail,
+    .Some(said) => {
+      code := try(operand_code(p, n, body, said));
+      `${code}.ptr, ${code}.len`
+    },
+    .None => String.from("NULL, 0")
+  );
+  shown := try(_shown(p, n, body, fail.shown));
+  failed := n.check_failed();
+  p.line(`if (!${holds}) ${failed}(${message}, ${detail}, ${site}, ${shown});`.as_str());
+  .Ok(())
+});
+/// Write a `drop`: a call of the type's glue on the place
+/// (`CNames.drop_glue`). The place is whole: the lowering drops what a move
+/// left of a value part by part.
+drop_place :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  at := match(try(place(p, n, body, id)), .Some(found) => found, .None => return(.Err(_form(String.from("a drop of a value without bytes")))));
+  if(!has_drop_glue(&at.ty), {
+    return(.Err(_form(String.from("a drop of a value without glue"))));
+  });
+  glue := n.drop_glue(&at.ty);
+  if(at.fat, {
+    fat := p.temp(&try(pointer_c_type(n, &at.ty)));
+    p.line(`${fat} = ${at.code};`.as_str());
+    p.line(`${glue}(&${fat});`.as_str());
+    return(.Ok(()));
+  });
+  p.line(`${glue}(${try(address_of(n, &at))});`.as_str());
+  .Ok(())
+});
+export(operand, operand_code, type_of_operand, fill, array_of, aggregate, discriminant, len_of, site_arguments, check, drop_place);

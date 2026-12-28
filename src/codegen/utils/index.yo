@@ -536,6 +536,10 @@ CodeGenContext :: struct(
   /// Their definitions, in first-use order. They need the enum's complete
   /// type, so `compile_module` appends them to the END of `declarations`.
   value_enum_rc_defs : String,
+  /// The drop glue the YIR printer calls, by type key: the C name of the
+  /// function (`CNames.drop_glue`, src/codegen/yir/context.yo). The
+  /// functions are defined in the two strings above.
+  drop_glue_names : HashMap(String, String),
   /// The future VALUE of each `io.async` instance, by its C name
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
@@ -633,6 +637,7 @@ impl(
       chunk_globals : String.new(),
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
+      drop_glue_names : HashMap(String, String).new(),
       value_enum_rc_defs : String.new(),
       future_values : OrderedMap(String, FutureValueInfo).new(),
       frame_infos : HashMap(String, FrameInfo).new(),
@@ -680,9 +685,12 @@ impl(
   /// `object` names the constant: two constants with one type and value are
   /// two statics, since a program may write through the address of one. A
   /// constant has one type and one value wherever it is addressed, except an
-  /// untyped number, which has a static for each type it is lent at.
+  /// untyped number, which has a static for each type it is lent at. So the
+  /// two emitters of a program (`YO_EMIT_VIA=auto`) name one object, however
+  /// each spells the value. `object` is empty for a value that no constant
+  /// names; that one is known by its content.
   comptime_pointer_static : (fn(self : &mut Self, object : &String, c_type : &String, init : &String) -> String)({
-    key := `${object}\n${c_type}=${init}`;
+    key := if(object.is_empty(), `${c_type}=${init}`, `${object}\n${c_type}`);
     match(
       self.comptime_pointer_statics.get(key.clone()).cloned(),
       .Some(name) => name,
@@ -2775,22 +2783,27 @@ _parse_decimal :: (fn(s : &String) -> usize)({
   });
   v
 });
-/// C string literal for the source location. A module path is a URI, except
-/// the `auto-generated://` pseudo-path of code the compiler parsed from a
-/// string (a derived impl's body), which carries that whole code, newlines
-/// included. That code is no location a reader can open, and embedding it
-/// copied the body into the C once per checked site and into every panic
-/// message, so the literal keeps only the `auto-generated://` scheme for it.
-/// `"`, `\` and `?` are backslash-escaped (`?` so no trigraph forms, as in
-/// `_c_string_literal`) and every control byte is a three-digit octal escape,
-/// so the literal stays on one line
-/// (issues/fixed/2026-10-23-checked-arithmetic-in-a-derive-generated-body-emits-c-that-does-not-compile.md).
-_idx_c_string_literal :: (fn(path : &String) -> String)({
-  s := cond(
+/// The file of a compiler's guard (an index, an overflow) as a failure prints
+/// it. A module path is a URI, except the `auto-generated://` pseudo-path of
+/// code the compiler parsed from a string (a derived impl's body), which
+/// carries that whole code, newlines included. That code is no location a
+/// reader can open, and embedding it copied the body into the C once per
+/// checked site and into every panic message, so only the `auto-generated://`
+/// scheme is kept of it. A module's name (`root:/src/main.yo`) is a path here.
+guard_path_text :: (fn(path : &String, ensures(!names_no_directory(&text))) -> (text : String))(
+  cond(
     (path.starts_with(String.from("auto-generated://")) && path.contains(String.from("\n"))) => String.from("auto-generated://"),
     names_no_directory(path) => module_key_display(path),
     true => path.clone()
-  );
+  )
+);
+/// C string literal for the source location (`guard_path_text`).
+/// `"`, `\` and `?` are backslash-escaped (`?` so no trigraph forms, as in
+/// `c_string_literal`) and every control byte is a three-digit octal escape,
+/// so the literal stays on one line
+/// (issues/fixed/2026-10-23-checked-arithmetic-in-a-derive-generated-body-emits-c-that-does-not-compile.md).
+_idx_c_string_literal :: (fn(path : &String) -> String)({
+  s := guard_path_text(path);
   bytes := ArrayList(u8).new();
   bytes.push(u8(34));
   (i : usize) = usize(0);
@@ -3056,6 +3069,7 @@ note_line_position :: (fn(em : &mut Emitter, expr : &AstExpr) -> unit)({
 export(
   is_self_named_atom,
   _checked_index_expr,
+  guard_path_text,
   _idx_c_string_literal,
   _fixed_array_len_literal,
   _checked_fixed_array_subscript,

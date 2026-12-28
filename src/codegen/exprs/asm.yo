@@ -1,13 +1,11 @@
 //! `asm(...)` / `global_asm(...)` emitters.
 //!
 //! Implementation notes:
-//!   - register maps are match chains (`asm_register_constraint` in
-//!     evaluator/builtins/asm.yo, `_register_class_to_gcc`,
-//!     `_template_modifier`).
+//!   - the register maps are `src/asm-registers.yo`.
 //!   - `{N}` counts the operands as written, and GNU C numbers the outputs
 //!     before the inputs and knows no `const_val`: every operand is emitted
 //!     with a symbolic name, `__yo_opN`, and the template names that.
-//!   - `JSON.stringify(template)` → `_c_string_literal` (comptime-value.yo).
+//!   - `JSON.stringify(template)` → `c_string_literal` (comptime-value.yo).
 //!   - a `StrLit` holds the decoded text between quote delimiters: a read takes
 //!     the delimiters off and decodes nothing.
 //!   - `_asmTempCounter` → module global bumped per temp.
@@ -16,8 +14,10 @@
 { AstExpr, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, make_err_expr } :: import("../../expr.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
-{ _c_string_literal, _strip_str_delims } :: import("./comptime-value.yo");
-{ asm_register_constraint, asm_is_part } :: import("../../evaluator/builtins/asm.yo");
+{ _strip_str_delims } :: import("./comptime-value.yo");
+{ c_string_literal } :: import("../shared/c-text.yo");
+{ asm_is_part } :: import("../../evaluator/builtins/asm.yo");
+{ asm_register_constraint, is_register_class, register_class_constraint, template_modifier, is_x86, c_abi_clobbers } :: import("../../asm-registers.yo");
 { record_global_asm } :: import("../../expr-info.yo");
 { parse_raw_int } :: import("../../utils.yo");
 { codegen_fatal } :: import("../constants.yo");
@@ -33,40 +33,6 @@
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(usize)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(usize)) -> usize)(xs.len());
-// ---------------------------------------------------------------------------
-// Constraint tables
-// ---------------------------------------------------------------------------
-_is_register_class :: (fn(name : &String) -> bool)(
-  (name.* == "reg") || (name.* == "reg_byte") || (name.* == "reg_abcd") || (name.* == "xmm_reg") ||
-    (name.* == "ymm_reg") || (name.* == "imm")
-    || (name.* == "mem")
-);
-_register_class_to_gcc :: (fn(class_name : &String, arch : Arch) -> String)(
-  cond(
-    (class_name.* == "reg") => String.from("r"),
-    (class_name.* == "reg_byte") => String.from("q"),
-    (class_name.* == "reg_abcd") => String.from("Q"),
-    (class_name.* == "xmm_reg") => match(arch, .Aarch64 => String.from("w"), _ => String.from("x")),
-    (class_name.* == "ymm_reg") => String.from("x"),
-    (class_name.* == "imm") => String.from("i"),
-    (class_name.* == "mem") => String.from("m"),
-    true => String.from("r")
-  )
-);
-/// The GNU C operand modifier for a template's `:m`. The letters of the x86
-/// widths are renamed; an aarch64 template's `w` and `x` are GNU C's own.
-_template_modifier :: (fn(m : &String, arch : Arch) -> String)(
-  cond(
-    !_is_x86(arch) => m.clone(),
-    (m.* == "e") => String.from("k"),
-    (m.* == "x") => String.from("w"),
-    (m.* == "l") => String.from("b"),
-    true => m.clone()
-  )
-);
-_is_x86 :: (fn(arch : Arch, ensures(r == ((arch == Arch.X86_64) || (arch == Arch.X86)))) -> (r : bool))(
-  (arch == Arch.X86_64) || (arch == Arch.X86)
-);
 /// Resolve a constraint to a GCC constraint letter.
 _resolve_constraint :: (fn(constraint : &Option(String), arch : Arch) -> String)({
   c := match(
@@ -99,8 +65,8 @@ _resolve_constraint :: (fn(constraint : &Option(String), arch : Arch) -> String)
     },
     .None => ()
   );
-  if(_is_register_class(c.clone()), {
-    return(_register_class_to_gcc(&c, arch));
+  if(is_register_class(c.clone()), {
+    return(register_class_constraint(&c, arch));
   });
   c
 });
@@ -129,8 +95,8 @@ _byte_at :: (fn(s : &String, i : usize, ensures((i < s.len()) || (r == u8(0)))) 
 /// template a bare brace would open a list of assembler dialects.
 _transform_template :: (fn(template : &String, operands : &ArrayList(ParsedOperand), arch : Arch) -> String)({
   mut(result) := String.new();
-  open_brace := if(_is_x86(arch), "%{", "{");
-  close_brace := if(_is_x86(arch), "%}", "}");
+  open_brace := if(is_x86(arch), "%{", "{");
+  close_brace := if(is_x86(arch), "%}", "}");
   n := template.len();
   (mut(i) : usize) = usize(0);
   while(i < n, {
@@ -190,8 +156,8 @@ _operand_reference :: (
       // A symbol is an operand of any kind to the C compiler: `P` prints its
       // name, which x86 would print as an immediate (`$name`) without it.
       gcc_mod := cond(
-        (modifier.len() > usize(0)) => _template_modifier(modifier, arch),
-        ((op.kind == "sym") && _is_x86(arch)) => String.from("P"),
+        (modifier.len() > usize(0)) => template_modifier(modifier, arch),
+        ((op.kind == "sym") && is_x86(arch)) => String.from("P"),
         true => String.new()
       );
       return(`%${gcc_mod}[__yo_op${i}]`);
@@ -273,7 +239,7 @@ _declare_asm_temp :: (
 });
 /// Constraint string from a constraint expr.
 _extract_constraint_string :: (fn(e : &AstExpr, context : &FunctionGenerationContext) -> String)({
-  if(ast_expr_is_atom(e) && _is_register_class(_atom_value_cg(e)), {
+  if(ast_expr_is_atom(e) && is_register_class(_atom_value_cg(e)), {
     return(_atom_value_cg(e));
   });
   if(ast_expr_is_fn_call_of(e, "raw", Option(usize).Some(usize(1))), {
@@ -339,7 +305,7 @@ _parse_operand_for_codegen :: (
   (mut(constraint_idx) : usize) = usize(0);
   if(args.len() >= usize(2), {
     first := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
-    is_reg_class_atom := (ast_expr_is_atom(&first) && _is_register_class(_atom_value_cg(&first)));
+    is_reg_class_atom := (ast_expr_is_atom(&first) && is_register_class(_atom_value_cg(&first)));
     if(!is_reg_class_atom, {
       match(
         _cg_comptime_str(&first, context),
@@ -411,45 +377,7 @@ _parse_clobbers :: (fn(clobber_expr : &AstExpr, context : &FunctionGenerationCon
   clobbers := ArrayList(String).new();
   kind := match(clobber_expr, Rc(.FnCall(_, f, _, _, _)) => _atom_value_cg(&f.*), _ => String.from("clobber"));
   if(kind == String.from("clobber_abi"), {
-    arch := context.base.target_info.arch;
-    match(
-      arch,
-      .X86_64 => {
-        clobbers.push(String.from("rax"));
-        clobbers.push(String.from("rcx"));
-        clobbers.push(String.from("rdx"));
-        clobbers.push(String.from("rsi"));
-        clobbers.push(String.from("rdi"));
-        clobbers.push(String.from("r8"));
-        clobbers.push(String.from("r9"));
-        clobbers.push(String.from("r10"));
-        clobbers.push(String.from("r11"));
-        (xi : usize) = usize(0);
-        while(xi <= usize(15), {
-          clobbers.push(`xmm${xi.to_string()}`);
-          xi = (xi + usize(1));
-        });
-        clobbers.push(String.from("cc"));
-        clobbers.push(String.from("memory"));
-      },
-      .Aarch64 => {
-        (ri : usize) = usize(0);
-        while(ri <= usize(18), {
-          clobbers.push(`x${ri.to_string()}`);
-          ri = (ri + usize(1));
-        });
-        clobbers.push(String.from("x30"));
-        (vi : usize) = usize(0);
-        while(vi <= usize(31), {
-          clobbers.push(`v${vi.to_string()}`);
-          vi = (vi + usize(1));
-        });
-        clobbers.push(String.from("cc"));
-        clobbers.push(String.from("memory"));
-      },
-      _ => ()
-    );
-    return(clobbers);
+    return(c_abi_clobbers(context.base.target_info.arch));
   });
   args := _fn_call_args_cg(clobber_expr);
   (i : usize) = usize(0);
@@ -629,7 +557,7 @@ generate_asm :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGe
     context.base.needs_intel_asm_syntax = true;
     mark_needs_intel_asm_syntax();
   });
-  escaped_template := _c_string_literal(&gcc_template);
+  escaped_template := c_string_literal(&gcc_template);
   // --- Operand lists ---
   // An `out` and an `inout` have a register of their own (`&`, early clobber):
   // the block may write them before it has read every input. A `lateout` and an

@@ -13,6 +13,7 @@
 { is_function_type } :: import("../../types/guards.yo");
 { record_global_asm } :: import("../../expr-info.yo");
 { Arch, TargetInfo, get_current_target, is_target_wasm } :: import("../../target.yo");
+{ asm_register_constraint } :: import("../../asm-registers.yo");
 { EvalContext } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
@@ -69,26 +70,6 @@ _asm_option_flags :: (fn() -> ArrayList(String))({
   l.push(String.from("noreturn"));
   l
 });
-// ---------------------------------------------------------------------------
-// Registers that a place can name
-// ---------------------------------------------------------------------------
-/// The GNU C constraint letter of the register `name` on `arch`, `.None` for a
-/// register that no constraint letter names. Every name of one register has one
-/// letter: `rax`, `eax`, `ax` and `al` are `a`.
-asm_register_constraint :: (
-  fn(name : &String, arch : Arch, ensures(match(&r, .Some(c) => (c.len() == usize(1)), .None => true))) -> (r : Option(String))
-)(
-  cond(
-    ((arch != Arch.X86_64) && (arch != Arch.X86)) => .None,
-    ((name.* == "rax") || (name.* == "eax") || (name.* == "ax") || (name.* == "al")) => .Some(String.from("a")),
-    ((name.* == "rbx") || (name.* == "ebx") || (name.* == "bx") || (name.* == "bl")) => .Some(String.from("b")),
-    ((name.* == "rcx") || (name.* == "ecx") || (name.* == "cx") || (name.* == "cl")) => .Some(String.from("c")),
-    ((name.* == "rdx") || (name.* == "edx") || (name.* == "dx") || (name.* == "dl")) => .Some(String.from("d")),
-    ((name.* == "rsi") || (name.* == "esi") || (name.* == "si")) => .Some(String.from("S")),
-    ((name.* == "rdi") || (name.* == "edi") || (name.* == "di")) => .Some(String.from("D")),
-    true => .None
-  )
-);
 /// `raw("...")`: a constraint handed to the C compiler as written.
 _is_raw_constraint :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))(
   ast_expr_is_fn_call_of(e, "raw", Option(usize).Some(usize(1)))
@@ -1365,4 +1346,4 @@ evaluate_global_asm :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   .Ok(Rc.clone(expr.*))
 });
-export(evaluate_asm, evaluate_global_asm, asm_register_constraint, asm_is_part);
+export(evaluate_asm, evaluate_global_asm, asm_is_part);

@@ -67,7 +67,7 @@
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ CaptureMode, capture_mode, is_gen_struct_type, pointee_is_function, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ CaptureMode, capture_mode, lend_capture, is_gen_struct_type, pointee_is_function, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
 { is_io_async_body_literal } :: import("../../expr-traversal.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -891,6 +891,7 @@ _capture_record :: (
       held(f) = Option(Operand).Some(got.operand);
       types(f) = Rc.clone(got.ty);
       is_borrowed(f) = lent;
+      if(lent, lend_capture(&id, &labels(f)));
     });
   });
   mut(operands) := ArrayList(Operand).with_capacity(fields.len());
@@ -963,6 +964,7 @@ _note_body :: (fn(lx : &mut Lower, made : &AstExpr, node : &AstExpr, kind : Body
         borrowed_captures : record.borrowed.clone(),
         std_path : lx.spec.std_path.clone(),
         func_value : function,
+        instance_fn : .Some(data.*.func_id.clone()),
         def_fn_ty : written_slot,
         made_at : .Some(ast_expr_id(made)),
         item_ty : match(&steps, .Some(g) => .Some(Rc.clone(g.item)), .None => .None),

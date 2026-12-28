@@ -516,6 +516,7 @@ stmt_text :: (fn(body : &Body, stmt : &Stmt, ensures(text.len() >= usize(4))) ->
         .None => `check(${check_kind_name(kind.*)}, ${operand_text(body, operand.*)}, `
       );
       match(body.consts.get(usize(fail.message)), .Some(c) => text.push_str(c.text.as_str()), .None => text.push_str(`?${fail.message}`.as_str()));
+      match(fail.detail, .Some(said) => text.push_str(`, says ${operand_text(body, said)}`.as_str()), .None => ());
       match(fail.location, .Some(site) => text.push_str(`, at ${operand_text(body, site)}`.as_str()), .None => ());
       match(fail.shown, .Some(shown) => text.push_str(`, shows ${operand_text(body, shown.found)} < ${operand_text(body, shown.limit)}`.as_str()), .None => ());
       text.push_str(")");
@@ -766,6 +767,9 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
     block := body.asms.index(ai);
     text.push_str(match(body.consts.get(usize(block.template)), .Some(c) => `  asm ${c.text}\n`, .None => `  asm ?${block.template}\n`).as_str());
     text.push_str(_asm_text(block).as_str());
+  });
+  for(&body.file_asms, file => {
+    text.push_str(`  file asm ${file.text.replace("\n", "\\n")}  ${token_position(&file.at)}\n`.as_str());
   });
   // The known values, and the statics that hold one.
   (mut(di) : usize) = usize(0);

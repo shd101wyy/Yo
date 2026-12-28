@@ -10,7 +10,8 @@
 //!
 //! - each `::` that defines a constant makes an object, `B :: A;` too. An
 //!   import, a rename, a re-export and `m.C` only name one;
-//! - a `::` in a generic function is one object for each instance;
+//! - a `::` in a generic function is one object for each instance, and a
+//!   `comptime` parameter one for each value;
 //! - `C.f`, `C.0` and `C(i)` are places inside `C`'s object.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -20,7 +21,7 @@
 { is_array_type, is_module_type, is_comptime_int_type, is_comptime_float_type } :: import("./types/guards.yo");
 { t_i32, t_f64 } :: import("./types/creators.yo");
 { type_key } :: import("./types/type-key.yo");
-{ EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep, value_cell_new, is_unknown_val, is_func_val, is_type_val, is_module_val } :: import("./value.yo");
+{ EvalValue, EvalValueNode, ValueCell, ConstantPlace, ConstantStep, value_cell_new, is_unknown_val, is_func_val, is_type_val, is_module_val, value_to_string } :: import("./value.yo");
 { Variable, variable_constant_object, variable_value_type } :: import("./env.yo");
 { TokenKind } :: import("./token.yo");
 { AstExpr, ast_expr_id, ast_expr_text, ast_expr_is_fn_call_of, ast_rewritten_node, ast_expr_strip_unsafe, ast_expr_strip_borrow_marker, BF_DOT, BF_YO_ARRAY_INDEX } :: import("./expr.yo");
@@ -162,6 +163,14 @@ _lent_by :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r, .Some(pl
   );
   match(&slot, .Some(Rc(.LentVal(_, place))) => .Some(Rc.clone(place)), _ => .None)
 });
+/// The object that the name of `v` stands for. A `comptime` parameter is
+/// declared once and has a value of its own in each instance, so the value is
+/// a part of its key.
+_object_named :: (fn(v : &Variable, ensures(!key.is_empty())) -> (key : String))({
+  declared := constant_object_key(v);
+  value := v.*.*.value().get(usize(0));
+  match(value, .Some(held) => if(v.*.*.is_parameter() && variable_constant_object(v).is_none(), `${declared} = ${value_to_string(&held)}`, declared), .None => declared)
+});
 /// Which place of which constant `e` names, or `.None` when it names none:
 /// `C`, `C.f`, `C.0`, `C(i)`, `m.C`, `T.C`, `P.*` of a constant pointer, and
 /// a field or a name that lends a constant.
@@ -173,7 +182,7 @@ constant_place_of :: (fn(e : &AstExpr, infos : &ExprInfoTable, ensures(match(&r,
     &node,
     Rc(.Atom(..)) => match(
       _constant_named(&place, infos),
-      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), Option(Rc(ConstantPlace)).Some(_whole_object(constant_object_key(&v), &variable_value_type(&v), v.*.value())), .None),
+      .Some(v) => if(match(v.*.value().get(usize(0)), .Some(value) => !is_unknown_val(&value), .None => false), Option(Rc(ConstantPlace)).Some(_whole_object(_object_named(&v), &variable_value_type(&v), v.*.value())), .None),
       .None => .None
     ),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {

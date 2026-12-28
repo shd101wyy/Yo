@@ -24,6 +24,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |
 | `error.yo`, `diagnostics.yo`, `diagnostics-registry.yo` | Structured errors, their renderers, and the `yo explain` texts (en, zh-CN) |
 | `utils.yo`, `logger.yo`, `naming-checker.yo` | Shared helpers |
+| `asm-registers.yo` | The registers an `asm` operand may name, per architecture: read by the evaluator's checks and by both C printers |
 
 ## Evaluator, verifier, codegen
 
@@ -49,7 +50,8 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `codegen/parallelism/` | The thread runtime |
 | `codegen/c/allocator-debug.yo` | The heap behind `yo test --allocator debug` |
 | `codegen/chunk-assembly.yo` | Chunked C output |
-| `codegen/shared/` | What the two printers of lowered bodies both read, as data and no text: `unprinted.yo` (the reasons a body is left to another printer), `const-text.yo` (what a constant's text says) |
+| `codegen/yir/` | The C printer of a lowered body, one function at a time, behind `YO_EMIT_VIA=auto\|yir` ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md) §14.4 step 2): `core.yo` (the rules of the directory and what a printed value, place and local are), `names.yo` (`CNames`, all it asks of the C program; `context.yo` answers from the codegen context), `printer.yo` (locals, regions, statements), `places.yo`, `constants.yo`, `values.yo`, `ops.yo`, `casts.yo`, `calls.yo`, `asm.yo`, `collect.yo` (what a body reaches), `switch.yo` (which printer writes a function, and the counts) |
+| `codegen/shared/` | What the two printers of lowered bodies both read, as data and no text: `prototype.yo` (a function's C parameters), `unprinted.yo` (the reasons a body is left to another printer), `const-text.yo` (what a constant's text says) |
 | `codegen/llvm/` | The LLVM backend ([`LLVM_BACKEND.md`](../plans/backlog/LLVM_BACKEND.md)), reached by `tests/internal/llvm-*.test.yo`, and its `abi*.yo` by the knob `YO_ABI_CHECK`: `writer.yo` (the interface a printer builds a module through; it refuses a misuse), `text.yo` (the module as IR text, and the spellings by clang version), `places.yo` (where a body's values are, by the numbers of `layout/`), `data.yo` (the bytes of a static), `ops.yo` (constants, operators, conversions, aggregates, checks), `control.yo` (one body as one function), `abi.yo` (the C signature of a function, with the rules of a family in `abi-x86-64.yo`, `abi-aarch64.yo`, `abi-windows.yo` and `abi-wasm.yo`; `scripts/abi-oracle.sh` checks them) |
 
 ## Subcommands and tools
