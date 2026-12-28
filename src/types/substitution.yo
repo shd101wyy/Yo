@@ -12,14 +12,18 @@
 // cycle guard (now fixed + guarded, issues/fixed/patch-self-shell-exponential-walk.md);
 // interning was exonerated. Measured win: −1.45 M TypeValues / −0.28 GB.
 { intern_type } :: import("./intern.yo");
-{ t_dyn, struct_final_type_arguments, enum_final_recorded_args, shell_base_final, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_with_list, resolve_enum_shell, resolve_struct_shell } :: import("./creators.yo");
+{ t_dyn, struct_final_type_arguments, enum_final_recorded_args, shell_base_final, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_with_list, resolve_enum_shell, resolve_struct_shell, type_value_tag } :: import("./creators.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
-{ resolve_cell_chain, get_all_some_types } :: import("./utils.yo");
+{ resolve_cell_chain, get_all_some_types, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
+{ TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable } :: import("./type-key.yo");
 { are_types_compatible_exact } :: import("./compatibility.yo");
 /// Registry keys of substituted shells whose final is being computed.
 (g_shell_subst_in_progress : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Canonical instances (`intern_type`'s), sorted by address, whose key cannot
+/// change (`type_identity_cacheable`).
+(g_canonical : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 /// A constructor shell's list by shell id, with the recorded-argument count it
 /// was built from: the final is fixed once registered, and only the stamp of
 /// its type arguments changes what it records.
@@ -619,9 +623,13 @@ _subst_func_with :: (fn(s : &mut Substitution, ty : &TypeValue) -> TypeValue)(
       new_its := _subst_list(s, &its.*);
       new_wts := _subst_list(s, &wts.*);
       new_vts := _subst_list(s, &vts.*);
+      new_ret := _subst_slot_at(s, &ret.*);
+      unchanged := unsafe(
+        __yo_ptr_eq(&new_fts, &fts.*) && __yo_ptr_eq(&new_pts, &pts.*) && __yo_ptr_eq(&new_its, &its.*) && __yo_ptr_eq(&new_wts, &wts.*) && __yo_ptr_eq(&new_vts, &vts.*) && __yo_ptr_eq(&new_ret, &ret.*)
+      );
       // Preserve result_is_comptime_only + ref-tracking + variadic flag +
       // FFI metadata across substitution.
-      Rc.new(TypeValueNode.Func(new_fts, new_pts, new_its, new_wts, _subst_slot_at(s, &ret.*), Rc.clone(__fm1), new_vts))
+      if(unchanged, Rc.clone(ty), Rc.new(TypeValueNode.Func(new_fts, new_pts, new_its, new_wts, new_ret, Rc.clone(__fm1), new_vts)))
     },
     _ => Rc.clone(ty)
   )
@@ -653,7 +661,11 @@ _subst_struct_with :: (fn(s : &mut Substitution, ty : &TypeValue) -> TypeValue)(
         new_tyargs := _subst_list(s, &tyargs.*);
         // Preserve constructor_func_id across substitution so the
         // type-constructor identity travels with specialized instantiations.
-        Rc.new(TypeValueNode.Struct(id.clone(), name.clone(), Rc.clone(labels), new_types, is_ref.*, is_atomic.*, is_nt.*, cfid.clone(), new_tyargs, is_sns.*))
+        if(
+          unsafe(__yo_ptr_eq(&new_types, &types.*)) && unsafe(__yo_ptr_eq(&new_tyargs, &tyargs.*)),
+          Rc.clone(ty),
+          Rc.new(TypeValueNode.Struct(id.clone(), name.clone(), Rc.clone(labels), new_types, is_ref.*, is_atomic.*, is_nt.*, cfid.clone(), new_tyargs, is_sns.*))
+        )
       },
       _ => Rc.clone(ty)
     )
@@ -698,6 +710,9 @@ _subst_enum_with :: (fn(s : &mut Substitution, ty : &TypeValue) -> TypeValue)(
             match(_subst_list_changed(s, &pf_args, false), .Some(pf_new) => shared_list(pf_new), .None => Rc.clone(etas))
           }
         );
+        if(!vf_changed && unsafe(__yo_ptr_eq(&new_etas, &etas.*)), {
+          return(Rc.clone(ty));
+        });
         // A list no element of which changed is kept, not rebuilt.
         Rc.new(TypeValueNode.EnumT(id.clone(), name.clone(), Rc.clone(variant_names), if(vf_changed, shared_list(new_variant_fields), Rc.clone(variant_fields)), svn.clone(), Rc.clone(vfl), Rc.clone(discs), eirs.*, eiar.*, new_etas))
       },
@@ -854,6 +869,24 @@ _shell_free_vars_list :: (fn(xs : &SharedList(TypeValue), acc : &mut ArrayList(T
     i = (i + usize(1));
   });
 });
+/// `intern_type`, which renders no key for an instance that it made canonical
+/// before. A substitution keeps every type that it does not change, so most of
+/// its results are such instances, and the key of a struct spells all that its
+/// fields hold.
+_canonical_of :: (fn(t : &TypeValue, ensures(type_value_tag(&r) == type_value_tag(t))) -> (r : TypeValue))({
+  if(g_canonical.with({ t : &t.* }(xs) => type_identity_slot_holds(xs, type_identity_slot(xs, t), t)), {
+    return(Rc.clone(t));
+  });
+  canon := intern_type(t);
+  if(type_identity_cacheable(&canon), {
+    g_canonical.with_mut({ canon : Rc.clone(canon) }(xs) => {
+      if(xs.len() >= TYPE_IDENTITY_CACHE_CAP, xs.clear());
+      slot := type_identity_slot(xs, &canon);
+      if(!type_identity_slot_holds(xs, slot, &canon), xs.insert(slot, Rc.clone(canon)));
+    });
+  });
+  canon
+});
 _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) -> TypeValue)(
   // P2 hash-consing: intern each substitution result. `substitute` recurses via
   // `_substitute_at`, so wrapping the body interns EVERY level bottom-up → shared subtrees
@@ -865,13 +898,21 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
     // Interned like
     // every other arm; the hash-consing invariant is load-bearing for codegen
     // identity.
-    intern_type(match(s.self_to.get(usize(0)).cloned(), .Some(st) => st, .None => Rc.clone(ty))),
-    intern_type(
+    _canonical_of(match(s.self_to.get(usize(0)).cloned(), .Some(st) => st, .None => Rc.clone(ty))),
+    _canonical_of(
       match(
         ty,
         // Recurse into pointer / slice / array.
-        Rc(.Pointer(inner)) => Rc.new(TypeValueNode.Pointer(_substitute_at(s, &inner.*, false))),
-        Rc(.SliceT(sl_inner)) => Rc.new(TypeValueNode.SliceT(_substitute_at(s, &sl_inner.*, false))),
+        // A node no part of which changed is kept: its canonical instance is
+        // found without rendering its key (`intern_type`).
+        Rc(.Pointer(inner)) => {
+          p_new := _substitute_at(s, &inner.*, false);
+          if(unsafe(__yo_ptr_eq(&p_new, &inner.*)), Rc.clone(ty), Rc.new(TypeValueNode.Pointer(p_new)))
+        },
+        Rc(.SliceT(sl_inner)) => {
+          sl_new := _substitute_at(s, &sl_inner.*, false);
+          if(unsafe(__yo_ptr_eq(&sl_new, &sl_inner.*)), Rc.clone(ty), Rc.new(TypeValueNode.SliceT(sl_new)))
+        },
         // A reference (a parameter slot) substitutes its pointee; the mode and
         // the origin are carried (step 2 substitutes origin parameters).
         // An unchanged pointee keeps the slot node, as an unchanged leaf
@@ -899,6 +940,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         Rc(.Array(inner, len, lvar)) => {
           new_inner := _substitute_at(s, &inner.*, false);
           cond(
+            ((lvar.len() == usize(0)) && unsafe(__yo_ptr_eq(&new_inner, &inner.*))) => Rc.clone(ty),
             (lvar.len() == usize(0)) => Rc.new(TypeValueNode.Array(new_inner, len.*, lvar.clone())),
             true => match(
               subst_lookup_len_var(s, lvar.clone()),
@@ -919,7 +961,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         // Recurse into tuple.
         Rc(.Tuple(labels, types)) => {
           new_types := _subst_list(s, &types.*);
-          Rc.new(TypeValueNode.Tuple(Rc.clone(labels), new_types))
+          if(unsafe(__yo_ptr_eq(&new_types, &types.*)), Rc.clone(ty), Rc.new(TypeValueNode.Tuple(Rc.clone(labels), new_types)))
         },
         // Recurse into Func (all type-bearing fields). A NESTED Func's OWN
         // forall binders shadow same-named substitution entries — see
@@ -1053,7 +1095,7 @@ _substitute_node :: (fn(s : &mut Substitution, ty : &TypeValue, is_root : bool) 
         ),
         Rc(.Union(name, labels, types)) => {
           new_types := _subst_list(s, &types.*);
-          Rc.new(TypeValueNode.Union(name.clone(), Rc.clone(labels), new_types))
+          if(unsafe(__yo_ptr_eq(&new_types, &types.*)), Rc.clone(ty), Rc.new(TypeValueNode.Union(name.clone(), Rc.clone(labels), new_types)))
         },
         // Phase 2f variants — recurse into child types
         Rc(.ComptimeListT(child)) => Rc.new(TypeValueNode.ComptimeListT(_substitute_at(s, &child.*, false))),
