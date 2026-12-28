@@ -1,0 +1,95 @@
+//! The LLVM printer in front of the C printers (plans/backlog/LLVM_BACKEND.md
+//! §3.1, §3.5; LOWERED_IR §16.3 R4): `YO_BACKEND=c|auto|llvm`, read once.
+//!
+//! - `c`, the default: nothing here runs.
+//! - `auto`: a function whose lowered body this printer has is written to one
+//!   IR module; every other one stays C, counted with its reason.
+//! - `llvm`: a function this printer leaves is an error.
+//!
+//! A program built so has the chunked layout: the header and the chunks of C,
+//! and `<output>_ir.ll` beside them, compiled by the same clang. The targets of
+//! WebAssembly stay on C.
+//!
+//! **What the C unit adds** (`c_half`): the functions a failed `check` and a
+//! `panic` call, a function of external linkage for each one the header keeps
+//! `static` that IR calls, and one for each use of a header's or the run time's
+//! name (`boundary.yo`).
+//!
+//! **One constant is one object.** The module has an object for each static a
+//! body names, and so have the C chunks. When both have one for a constant, the
+//! module's becomes a declaration of C's (`c_half`), which is asked once all C
+//! is written.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ panic } :: import("std/assert");
+{ debug_knob } :: import("../../utils.yo");
+{ TargetInfo, is_target_wasm } :: import("../../target.yo");
+{ Body } :: import("../../yir/body.yo");
+{ CNames, CSymbol } :: import("../yir/names.yo");
+{ Unprinted } :: import("../shared/unprinted.yo");
+{ abi_family } :: import("./abi.yo");
+{ Printer } :: import("./places.yo");
+{ print_body } :: import("./control.yo");
+{ write_text, CLANG_FLOOR } :: import("./text.yo");
+{ CHECK_FAILED, PANICKED } :: import("./ops.yo");
+/// The three answers of `YO_BACKEND`.
+Backend :: enum(C, Auto, Llvm);
+derive(Backend, Copy, Clone, Eq(Backend));
+backend_of :: (fn(value : &Option(String), ensures(value.is_some() || (backend == .Some(Backend.C)))) -> (backend : Option(Backend)))(
+  match(
+    value,
+    .None => .Some(Backend.C),
+    .Some(v) => cond(
+      (v.* == "c") => .Some(Backend.C),
+      (v.* == "auto") => .Some(Backend.Auto),
+      (v.* == "llvm") => .Some(Backend.Llvm),
+      true => .None
+    )
+  )
+);
+(g_backend : Backend) = match(backend_of(&debug_knob(`YO_BACKEND`)), .Some(b) => b, .None => panic("YO_BACKEND is c, auto or llvm"));
+/// The backend of a program for `target`.
+backend_for :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || !is_target_wasm(target))) -> (backend : Backend))(
+  cond((is_target_wasm(target) || abi_family(target).is_none()) => Backend.C, true => g_backend)
+);
+/// The module of the program being compiled, `.None` while nothing is in it.
+(g_module : RefCell(Option(Printer))) = RefCell(Option(Printer)).new(Option(Printer).None);
+/// Print `body` as the function `symbol` of the module. `site_path` spells the
+/// path of a module as a failure prints it (`report_site`).
+print_as_ir :: (fn(n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, site_path : (fn(module_path : &String, written : bool) -> String), ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => Printer.new(site_path));
+  p.mixed = true;
+  r := print_body(&mut p, n, body, symbol).map(_f => ());
+  g_module.with_mut({ p }(m) => {
+    m.* = .Some(p);
+  });
+  r
+});
+/// The definition of `CHECK_FAILED` (its contract is the comment of
+/// `check_failed` in `ops.yo`).
+_CHECK_FAILED_IN_C :: "(const uint8_t* message, size_t message_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) {\n  fflush(stdout);\n  fprintf(stderr, \"%.*s\", (int)message_len, (const char*)message);\n  if (shown == 1) fprintf(stderr, \": %llu not in [0, %llu)\", (unsigned long long)found, (unsigned long long)limit);\n  if (shown == 2) fprintf(stderr, \": %lld not in [0, %lld)\", (long long)found, (long long)limit);\n  fprintf(stderr, \" (at %.*s:%u:%u)\\n\", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);\n  __yo_abort();\n}\n";
+/// The definition of `PANICKED` (the comment of `panicked` in `ops.yo`).
+_PANICKED_IN_C :: "(const uint8_t* message, size_t message_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, const uint8_t* detail, size_t detail_len) {\n  if (shown != 0) {\n    fflush(stdout);\n    fprintf(stderr, \"%.*s\", (int)message_len, (const char*)message);\n    if (shown == 2) fprintf(stderr, \": %.*s\", (int)detail_len, (const char*)detail);\n    fprintf(stderr, \" (at %.*s:%u:%u)\\n\", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);\n  }\n  __yo_abort();\n}\n";
+/// Settle whose each static is, with the ones C defines by the constant they
+/// hold (`CodeGenContext.constant_statics`).
+_settle_statics :: (fn(p : &mut Printer, in_c : &HashMap(String, String), ensures(p.w.data.len() == old(p.w.data.len()))) -> unit)({
+  ids := p.objects.keys().cloned().collect(ArrayList(String));
+  for(&ids, id => {
+    at := p.objects.get(id).unwrap().at;
+    match(in_c.get(id), .Some(name) => p.w.is_extern_data(at, name.as_str()), .None => ());
+  });
+});
+/// What the C unit defines for the module, empty when there is none. All other
+/// C is written, and `in_c` are the statics it defines.
+c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.starts_with("_Noreturn"))) -> (text : String))({
+  g_module.with_mut({ in_c }(m) => match(m, .None => (), .Some(p) => _settle_statics(p, in_c)));
+  g_module.with(m => match(m, .None => String.new(), .Some(p) => `_Noreturn void ${CHECK_FAILED}${_CHECK_FAILED_IN_C}_Noreturn void ${PANICKED}${_PANICKED_IN_C}${p.c_half}`))
+});
+/// The module as text. `.None` when nothing was printed.
+ir_module_text :: (fn() -> Option(String))(g_module.with(m => match(m, .Some(p) => Option(String).Some(write_text(&p.w, CLANG_FLOOR)), .None => .None)));
+/// The module as text, and a new one is begun. `.None` when nothing was
+/// printed.
+take_ir_module :: (fn() -> Option(String))(match(g_module.with_mut(m => m.take()), .Some(p) => .Some(write_text(&p.w, CLANG_FLOOR)), .None => .None));
+export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_text, take_ir_module);

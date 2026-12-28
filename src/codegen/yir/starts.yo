@@ -45,7 +45,13 @@ _word_label :: (fn(ty : &TypeValue, word : &str, ensures(match(&label, .Some(fou
 /// The allocator `o`, an `Option(Allocator)`, as a cell's constructor takes
 /// it: `.None` is the global one.
 alloc_scope :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(match(&r, .Ok(answer) => answer.contains("__yo_alloc_scope_t"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
-  ty := step_base(&try(type_of_operand(body, o)));
+  code := try(operand_code(p, n, body, o));
+  alloc_scope_text(n, &step_base(&try(type_of_operand(body, o))), &code)
+});
+/// The C value `code`, an `Option(Allocator)` of type `ty`, as a cell's
+/// constructor takes it.
+alloc_scope_text :: (fn(n : &mut Dyn(CNames), option : &TypeValue, code : &String, ensures(match(&r, .Ok(answer) => answer.contains("__yo_alloc_scope_t"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  ty := Rc.clone(option.*);
   refused := _form(`${type_to_string_for_message(&ty)} is no allocator`);
   some := match(
     &ty,
@@ -63,7 +69,6 @@ alloc_scope :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand
   allocator := match(some, .Some(found) => found, .None => return(.Err(refused)));
   ctx := match(_word_label(&allocator, "ctx"), .Some(label) => label, .None => return(.Err(refused)));
   vtable := match(_word_label(&allocator, "vtable"), .Some(label) => label, .None => return(.Err(refused)));
-  code := try(operand_code(p, n, body, o));
   variant := String.from("Some");
   held := `${code}.data.${n.member(&ty, &MemberName.Yo(label : variant.clone()))}.${n.member(&ty, &MemberName.Yo(label : String.from("value")))}`;
   ctx_c := n.member(&allocator, &MemberName.Yo(label : ctx));
@@ -281,4 +286,4 @@ async_literal :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &CPlace, rec
   );
   .Ok(())
 });
-export(starts_or_waits, start_or_wait, future_start, async_literal, alloc_scope);
+export(starts_or_waits, start_or_wait, future_start, async_literal, alloc_scope, alloc_scope_text);

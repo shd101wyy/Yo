@@ -30,6 +30,18 @@ other `{ … }` is a block.**
 5. **`Point(x : 1, y : 2)` stays the constructor of a named struct** and the form the docs teach for one. `.{ … }`
    is for anonymous records and for slots whose type the context supplies (options records, effect records, a
    typed element slot).
+6. **`;` is required between two statements, in a block and at the top level** (maintainer, 2026-12-29, GitHub issue
+   #2882). A line break or a comment never ends a statement; the `;` after the last one is optional in the grammar and
+   decides the block's value (rule 2). Optional terminators, as in Swift, are not adopted:
+   - The last `;` carries meaning: `{ x := i32(1); x }` is an `i32`, `{ x := i32(1); x; }` is unit. Without it the
+     answer would depend on the type that the use site expects.
+   - Layout would decide meaning again: `a` with `-b` on the next line is a subtraction today and could be two
+     statements. `plans/archive/OPERATOR_ASSOCIATIVITY.md` removed the last rule of that kind.
+   - Every program with required terminators stays valid if they become optional one day; the way back would break
+     programs.
+
+   What would reopen it: counts that show models omitting `;` in Yo often. The one measurement so far found none: 80
+   programs by two strong models with the language pack passed at the first attempt (#2861's eval, 2026-12-28).
 
 ## Every curly position
 

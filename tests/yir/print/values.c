@@ -105,7 +105,7 @@ bool fits_u8(uint8_t p0, uint8_t p1) {
   uint8_t __yo_l2;
   __yo_l1 = p0;
   __yo_l2 = p1;
-  __yo_l0 = (!__builtin_sub_overflow(__yo_l1, __yo_l2, &((uint8_t){0}))); // 2
+  __yo_l0 = (__yo_l1 >= __yo_l2); // 2
   return __yo_l0; // 3
 }
 int32_t rem_i32(int32_t p0, int32_t p1) {

@@ -14,8 +14,9 @@
 ```abnf
 ;; 顶层程序结构
 ;; 解析器扫描 token 流，跳过空白、注释和分号，逐个解析表达式。
+;; 两个表达式之间必须有 `;`：换行或注释不会结束一个表达式（E0008）。
 ;; 最后一个表达式之后的 `;` 会向程序追加一个结尾的 unit `()` 表达式。
-Program ::= (WsOrComment | ';')* [Expression ((WsOrComment | ';')+ Expression)*] (WsOrComment | ';')*
+Program ::= (WsOrComment | ';')* [Expression (WsOrComment* ';' (WsOrComment | ';')* Expression)*] (WsOrComment | ';')*
 
 ;; 表达式 — 最基本的构造
 ;; Yo 中一切皆为表达式

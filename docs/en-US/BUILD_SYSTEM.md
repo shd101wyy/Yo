@@ -757,15 +757,20 @@ clean` empties it, and `--no-cache` neither reads nor writes it.
 ### Watch mode
 
 `yo build --watch` keeps one compiler process alive. It runs the requested
-steps once, then polls the files those compiles read (`--poll-ms`, default
-200 ms) and re-runs the steps on every change. Two things make a watch round
-cheaper than a fresh `yo build`:
+steps once, then polls the project's `.yo` files (`--poll-ms`, default 200 ms)
+and re-runs the steps on every change. A round that fails prints its errors, and
+the watch goes on. It looks at the `.yo` files it finds below the current
+directory after the first round, `build.yo` among them, but not in `vendor/`,
+`node_modules/` or `.git/`. Start it again after you add a file, or after you
+change `yo.toml`, a C header, the standard library, or a dependency outside the
+directory. Two things make a watch round cheaper than a fresh `yo build`:
 
 - **Artifacts recompile in-process.** A plain build spawns one `yo compile`
   child per artifact, and every child evaluates the standard library and the
   project's modules from scratch. A watch round compiles the artifact inside
   the resident process, against the modules it already evaluated; only the
-  definitions the edit touched (and whatever depends on them) are re-evaluated.
+  edited modules and the modules that import them, directly or not, are
+  evaluated again.
   The C compiler still runs as a child process.
 - **The input stamp still applies.** An artifact whose recorded inputs are
   unchanged is skipped exactly as in the previous section, so a round only

@@ -2,7 +2,19 @@
 
 **Severity:** S3 — a lost proof, sound: a contracted function whose `try` converts its operand's error through a user `From` impl is a `subset-error` (the run-time assert stays in the default mode, and the function fails a `pragma(Pragma.Verify)` module). The same function with the conversion written as a constructor in a `match` arm proves.
 
-**Found:** 2026-12-18, probing [`plans/backlog/COMPOSABLE_EFFECTS.md`](../plans/backlog/COMPOSABLE_EFFECTS.md) §5.2 with the released v0.2.90 (bundled std, Z3 5.1.0). Not re-run on develop.
+**Found:** 2026-12-18, probing [`plans/backlog/COMPOSABLE_EFFECTS.md`](../../plans/backlog/COMPOSABLE_EFFECTS.md) §5.2 with the released v0.2.90 (bundled std, Z3 5.1.0). Not re-run on develop.
+
+**Status:** FIXED in v0.2.95, by the step that gave the prover the compiler's IR (PROOF_KERNEL KY, #2784; `yo check --report`
+shows it since KR, #2797). Closed 2026-12-28 with a test. In a lowered body the conversion is a call of the `From` that the
+`impl` lists, resolved like any other, and the walk enters a small callee it knows (`_walk_callee`, `src/verifier/yir/gen.yo`). So
+there is no witness and no rule for `From`: the reproducer's `run` is proved, through a constructor application and through a
+`match` from variant to variant. The older walk over the source, which `yo verify` was and which CI still runs under Z3, refuses it
+as before; it goes with Z3 (PROOF_KERNEL K6).
+
+**Test:** `tests/prove-yir/errors.yo`: combining, widening, narrowing, a recovery, a payload that crosses, a source that owns
+memory, and a `From` whose variants do not have the names of its sources. Seven false twins must stay unproved, judged by Z3
+(`tests/internal/prove-yir.test.yo`) and by Yo's own prover (`tests/spec/report-fixtures.golden`). v0.2.91's `yo verify` refuses
+every function of the file that converts.
 
 ## Reproducer
 

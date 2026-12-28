@@ -257,6 +257,21 @@ x := identity(12); // Type inferred: x: i32
 y := identity(true); // Type inferred: y: bool
 ```
 
+A type is an ordinary compile-time argument. `comptime` and `generic` differ in who supplies it:
+
+| In the signature     | Who supplies `T`                                                        | A call         | In Lean 4    |
+| -------------------- | ----------------------------------------------------------------------- | -------------- | ------------ |
+| `comptime(T) : Type` | the caller writes it                                                    | `none_of(i32)` | `(α : Type)` |
+| `generic(T : Type)`  | the compiler works it out from the other arguments or the expected type | `identity(12)` | `{α : Type}` |
+
+```yo
+none_of :: (fn(comptime(T) : Type) -> Option(T))(.None);
+
+n := none_of(i32); // T = i32, written by the caller
+```
+
+A caller can still write a `generic` argument out, as `mk(generic(bool))` does below.
+
 A generic body is type-checked when it is specialized: its result must match the declared
 result type at every instantiation (`(fn(generic(T : Type), x : T) -> i32)(true)` is an E0604 at
 the first call).
