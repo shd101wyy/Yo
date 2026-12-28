@@ -1,6 +1,6 @@
 # SICP in Yo: feasibility, the gap list, and the language work it would need
 
-> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as an audit; its own §8 says not to schedule it as language work.** Both prerequisites are fixed (`recur` in a capturing closure; E0408 for a local `fn` that reads a shadowed name), GENERATORS and COROUTINES landed, and G3 (tail calls) is decided against for 0.3 (VERDICTS-108). Still open: `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`, `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`, and G2, G7, G8 and G10, carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9.
+> **Archived 2026-12-22 (backlog cleanup, checked against `origin/develop` `3a4b8df9ab`): closed as an audit; its own §8 says not to schedule it as language work.** Both prerequisites are fixed (`recur` in a capturing closure; E0408 for a local `fn` that reads a shadowed name), GENERATORS and COROUTINES landed, and G3 (tail calls) is decided against for 0.3 (VERDICTS-108). Fixed 2026-12-28: `issues/fixed/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. Still open: `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`, and G2, G7, G8 and G10, carried in [`LANGUAGE_FEATURE_CANDIDATES`](../backlog/LANGUAGE_FEATURE_CANDIDATES.md) §9.
 
 **Status: BACKLOG — audit, written 2026-12-03 at the maintainer's request. Nothing
 here is adopted, and no language change is scheduled.** The brief: estimate the
@@ -85,7 +85,7 @@ list with a recommendation each:
    **no forward reference** to a later sibling (`even` calling `odd` defined
    below it is E0401), and **no self-reference by name** (`fact` calling `fact`
    is E0401; the spelling is `recur`, and a follow-up bug is filed:
-   `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`, S2).
+   `issues/fixed/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`, S2).
    Mutually recursive local helpers are declared first and assigned after
    (`comptime(f) : (fn(…) -> R);` … `f = _(body);`, the form
    `tests/fn.test.yo:641` tests), or go to module level. Section 4 G1.
@@ -392,7 +392,7 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
   `issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`,
   `issues/fixed/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
   (the G1 issue; its design ruling is E0408) and
-  `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. S3:
+  `issues/fixed/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. S3:
   `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`.
 - This doc, and its line in [`../ROADMAP.md`](../ROADMAP.md)'s backlog table.
 

@@ -65,6 +65,10 @@ Widened 2026-12-25 (v0.2.95). One rule decides which impl a member comes from: a
 - **Inherent impls** conflict over a member name both define, and only then. Two impls over one receiver whose bounds
   differ, neither entailing the other, may both define `m` (`std`'s `Iterator` and `Stream` combinators do). The call on
   a receiver that meets both is E0616, at the instance; a generic body is judged when it is instantiated.
+- **Two bounds, one member** (2026-12-28, v0.2.96). A generic body whose parameter is bounded by two traits that both
+  declare the member calls neither: `x.m()` and `T.m()` are E0616 at the body, and `(T <: A).m(x)` names one. The order
+  of the bounds, like the order of the impls, is no meaning. A specialization keeps the trait the body's check found for
+  each call site (`g_bound_method_sites`), so bounds of two parameters do not meet at one concrete type.
 - **A bound over the impl's own parameter** (`where(T <: Eq(T))`) is judged with the parameter substituted, wherever a
   trait predicate asks whether the impl covers a type.
 

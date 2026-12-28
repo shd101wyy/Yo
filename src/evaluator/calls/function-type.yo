@@ -110,6 +110,8 @@
   hard_swallow_diagnostic_in_generic_trial,
   forward_ref_diagnostic,
   publish_pending_phase_a,
+  bind_local_fn_def,
+  publish_local_fn_def,
   forcing_depths,
   truncate_forcing_depths,
   in_ghost_context
@@ -1579,6 +1581,10 @@ try_to_implement_function_by_function_type :: (
         param_type_names.push(pt_name);
         pti = (pti + usize(1));
       });
+      // A definition of a block: its name is a capture of the body like any
+      // compile-time name of the block (a `fn` definition has no environment
+      // of its own frame), so the body can call the function by name.
+      local_self := bind_local_fn_def(ast_expr_id(expr), function_type, caller_env);
       // Build the captures (`cap_vars` handles + `cap_vals`) from `caller_env` so the FuncVal's body
       // can resolve other top-level identifiers (other functions, types,
       // constants) at call time. The body is evaluated in a `fresh_env`
@@ -1651,7 +1657,7 @@ try_to_implement_function_by_function_type :: (
                       Rc(.Func({ meta : __fcxm })) => __fcxm.*.*.is_extern.is_some(),
                       _ => false
                     );
-                    if(cv.*.is_compile_time_only() && cv_unfilled && is_function_type(&variable_value_type(&cv)) && !cv.*.name.starts_with("__yo_") && !cv_is_extern_fn, {
+                    if(cv.*.is_compile_time_only() && cv_unfilled && is_function_type(&variable_value_type(&cv)) && !cv.*.name.starts_with("__yo_") && !cv_is_extern_fn && !match(&local_self, .Some(ls) => (ls.*.*.id() == cv.*.id()), .None => false), {
                       if(!has_fwd_comptime_fn_cap && debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
                         eprintln(`[fwd-cap] name=${cv.*.name} frame=${cap_fi.to_string()}`);
                       });
@@ -1777,6 +1783,7 @@ try_to_implement_function_by_function_type :: (
       // reference to the definition's own name from inside its body (or from
       // a sibling the body forces) binds this value instead of erroring.
       publish_pending_phase_a(ast_expr_id(expr), &func_val, function_type);
+      match(&local_self, .Some(ls) => publish_local_fn_def(ls, &func_val), .None => ());
       // Record this function's own resolved Func type by its FuncVal id so
       // codegen can emit its C prototype (Gap 10). This path (a `fn(...)` type
       // applied to a body, e.g. `f :: (fn(x:i32)->i32)(x+x)`) uses a bare

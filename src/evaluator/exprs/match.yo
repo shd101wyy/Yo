@@ -57,7 +57,7 @@
   note_lent_temporary
 } :: import("../../expr-info.yo");
 { expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
-{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut } :: import("../../env.yo");
+{ Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_desugar_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
@@ -908,6 +908,52 @@ _bind_ty_of :: (fn(own : &mut _ArmOwnership, name : &String) -> Option(TypeValue
   });
   Option(TypeValue).None
 });
+/// The pattern `p` of a consuming arm looks inside a value of type `ty`, whose
+/// `Drop` impl is its own: the value ends whole, its destructor first, and its
+/// parts are never owned one by one. An arm that binds none of them drops it
+/// when the arm is entered, as `_` does. One that binds copies of them (or
+/// borrows below a cell) keeps it to the arm's end. One that would move a part
+/// out is E0901, as the destructuring is (`decide_destructuring_consumes`;
+/// Rust's E0509)
+/// (issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md).
+_augment_drop_type_pattern :: (
+  fn(p : &Pattern, ty : &TypeValue, own : &mut _ArmOwnership, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Ok(whole) => match(whole, .At(..) => true, _ => false), .Err(_) => true))) -> (r : Result(Pattern, AnyError))
+)({
+  // Nothing inside it is hidden: the walk finds the bindings below a cell.
+  own.add_hidden = false;
+  sub := try(_augment_arm_pattern(p, ty, false, own, env, ctx));
+  own.add_hidden = true;
+  names := pattern_bindings(p);
+  binds := own.bind_tys.clone();
+  for(&binds, moved => {
+    if(_names_contain(&names, &moved.name) && !_names_contain(&own.borrowed, &moved.name) && !type_is_bitwise_copy(Rc.clone(moved.ty)), {
+      try(
+        raise_flow_violation(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(&moved.atom),
+              `Cannot move \`${moved.name}\` out of a value matched by value: \`${type_to_string(ty)}\` implements \`Drop\`: moving its fields out would skip its destructor.`,
+              Option(String).Some(String.from("match through a borrow (`match(&x, …)`, or `match(&mut x, …)` with `std/mem`'s `take` or `replace` to take the part out), or bind the whole value"))
+            ),
+            E_USE_OF_MOVED_VALUE
+          ),
+          ctx
+        )
+      );
+    });
+  });
+  if(!names.is_empty(), {
+    return(.Ok(_ownership_keep(own, ty, sub, env)));
+  });
+  b := _ownership_hidden_bind(own, ty, env);
+  whole := Pattern.At(name : b.name.clone(), token : ast_expr_token(&b.atom), atom : Rc.clone(b.atom), sub : Box.new(sub));
+  own.unbound.push(b);
+  .Ok(whole)
+});
+/// `p` looks inside the value at its position: it does not take it whole.
+_looks_inside :: (fn(p : &Pattern, ensures(!inside || match(p, .Wildcard => false, .Bind(..) => false, .At(..) => false, _ => true))) -> (inside : bool))(
+  match(p, .Variant({ through_ptr }) => !through_ptr.*, .Struct(..) => true, .Or(_) => true, _ => false)
+);
 /// Walk a consuming (or `mut`) arm's compiled pattern `p` at a position of
 /// type `ty`. For a consuming match whose type has drops, every part the
 /// pattern leaves unbound gets a hidden binding (dropped when the arm is
@@ -915,7 +961,10 @@ _bind_ty_of :: (fn(own : &mut _ArmOwnership, name : &String) -> Option(TypeValue
 /// one that keeps it to the arm's end; the user's bindings below a cell are
 /// recorded as borrows. Coverage is unchanged: a hidden binding sits where a
 /// `_` or an unlisted field was.
-_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment) -> Result(Pattern, AnyError))(
+_augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own : &mut _ArmOwnership, env : &Environment, ctx : &EvalContext) -> Result(Pattern, AnyError))({
+  if(own.add_hidden && !in_cell && _looks_inside(p) && !pattern_position_is_cell(ty) && type_implements_dispose(ty, env), {
+    return(_augment_drop_type_pattern(p, ty, own, env, ctx));
+  });
   match(
     p,
     .Wildcard => cond(
@@ -948,7 +997,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -982,7 +1031,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       while(ai < alts.len(), {
         before_u := own.unbound.len();
         before_k := own.keeps.len();
-        na := try(recur(&alts(ai), ty, in_cell, own, env));
+        na := try(recur(&alts(ai), ty, in_cell, own, env, ctx));
         if((own.unbound.len() > before_u) || (own.keeps.len() > before_k), {
           return(
             .Err(
@@ -1011,7 +1060,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       // the walk only finds the sub-bindings below a cell (borrows).
       saved_hidden := own.add_hidden;
       own.add_hidden = false;
-      new_sub := try(recur(&sub.*, ty, in_cell, own, env));
+      new_sub := try(recur(&sub.*, ty, in_cell, own, env, ctx));
       own.add_hidden = saved_hidden;
       // A binding inside it is a copy, so it must be `Copy` (Rust's bindings
       // after `@` in a by-move pattern); in a `mut` match two places would
@@ -1058,7 +1107,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       .Ok(Pattern.At(name : name.clone(), token : Rc.clone(atok.*), atom : Rc.clone(aatom.*), sub : Box.new(new_sub)))
     },
     .ThroughBox(box_ty, inner_ty, Box(sub)) => {
-      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(try(recur(&sub.*, &inner_ty.*, true, own, env))));
+      tb := Pattern.ThroughBox(box_ty : Rc.clone(box_ty), inner_ty : Rc.clone(inner_ty), sub : Box.new(try(recur(&sub.*, &inner_ty.*, true, own, env, ctx))));
       cond(
         (own.add_hidden && !in_cell && _part_has_drop(ty)) => .Ok(_ownership_keep(own, ty, tb, env)),
         true => .Ok(tb)
@@ -1070,7 +1119,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       (i : usize) = usize(0);
       while(i < subs.len(), {
         ety := match(elem_tys.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        new_subs.push(try(recur(&subs(i), &ety, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &ety, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       .Ok(Pattern.Tuple(subs : new_subs, elem_tys : elem_tys.clone()))
@@ -1085,7 +1134,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         fi := match(field_idx.get(i).copied(), .Some(k) => k, .None => usize(0));
         fty := match(ftys.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         new_idx.push(fi);
-        new_subs.push(try(recur(&subs(i), &fty, cell, own, env)));
+        new_subs.push(try(recur(&subs(i), &fty, cell, own, env, ctx)));
         i = (i + usize(1));
       });
       if(own.add_hidden && !cell, {
@@ -1114,7 +1163,7 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
       )
     }
   )
-);
+});
 _names_contain :: (fn(xs : &ArrayList(String), x : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < xs.len(), {
@@ -1558,6 +1607,11 @@ _evaluate_match_impl :: (
   // ... and that guard is known only at run time (no value, or a run-time-only
   // placeholder), so the arm is picked when the program runs.
   (undecidable_at_runtime : bool) = false;
+  // The arm a known scrutinee picks ends a value that has a drop, in code that
+  // runs: the `match` runs too, since the value of the arm alone would skip the
+  // drop
+  // (issues/fixed/2026-11-26-a-consuming-match-of-a-type-with-a-user-drop-never-runs-its-destructor.md).
+  (picked_arm_drops : bool) = false;
   (all_classic : bool) = true;
   // Sibling arms' initializations are invisible to each other (the
   // Impl(...) reassignment rule and the definite-initialization merge read
@@ -1683,7 +1737,7 @@ _evaluate_match_impl :: (
     // forced onto the general lowering, which needs a consuming or `mut` match.
     (arm_pat : Option(Pattern)) = Option(Pattern).None;
     if(consuming || mut_places, {
-      arm_pat = Option(Pattern).Some(try(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env)));
+      arm_pat = Option(Pattern).Some(try(_augment_arm_pattern(&pat, &position_type, false, &mut own, &env, ctx)));
     });
     owned_vars := ArrayList(Variable).new();
     place_vars := ArrayList(Variable).new();
@@ -2221,6 +2275,12 @@ _evaluate_match_impl :: (
         });
         if(entry_drops.len() > usize(0), {
           register_arm_entry_drops(ast_expr_id(&arm_expr), &entry_drops);
+        });
+        if(is_arm_executing && !_payload_stays_compile_time(&scrutinee_type, true, &env, ctx), {
+          picked_arm_drops = (
+            (entry_drops.len() > usize(0))
+            || (owned_vars.iter().any(v => _part_has_drop(&variable_value_type(v))) || keep_vars.iter().any(v => _part_has_drop(&variable_value_type(v))))
+          );
         });
       });
       if(mut_places, {
@@ -2831,12 +2891,12 @@ _evaluate_match_impl :: (
     // Judged just past the `match`'s last token, as an arm's end is.
     scr_end_tok := _last_token_of(expr, ast_expr_token(expr));
     match(&scr_temp_place, .Some(tp) => try(local_borrow_access_at(tp, &LocalBorrowAccess.Move, &scr_end_tok, &scr_end_tok, &ArrayList(AstExpr).new(), ctx)), .None => ());
-    picked_val_em := (matched_body_val.is_some() && !ct_undecidable);
+    picked_val_em := (matched_body_val.is_some() && !ct_undecidable && !picked_arm_drops);
     // Is the arm picked only when the program runs? A RUNTIME-ONLY scrutinee,
     // or a known one whose arm hangs on a guard known only at run time.
     picked_at_runtime_em := (
       !picked_val_em
-      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || undecidable_at_runtime)
+      && (match(scrutinee_val_opt.clone(), .Some(sv_ro2) => is_runtime_only_unknown_val(&sv_ro2), .None => false) || (undecidable_at_runtime || picked_arm_drops))
     );
     // A run-time value has a run-time type (the cond twin in exprs/cond.yo):
     // a match decided at run time whose arms are all literals takes their

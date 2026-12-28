@@ -627,6 +627,40 @@ test("Test generic function callback", {
   assert(generic_fn(2, x -> (x.* + 16)) == 18); // anonymous function
   assert(generic_fn(2, (fn(y : &i32) -> i32)(y.* + 18)) == 20); // regular function
 });
+// A local `fn` definition names itself in its body, as a module-level one does
+// (issues/fixed/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md).
+// The module's `fn_self_count` stands below `_shadowing`, which defines a local of
+// its name: the local's body means the local.
+_local_fact :: (fn(k : i32) -> i32)({
+  fact :: (fn(n : i32) -> i32)(cond((n <= i32(1)) => i32(1), true => (n * fact(n - i32(1)))));
+  fact(k)
+});
+_shadowing :: (fn() -> i32)({
+  fn_self_count :: (fn(n : i32) -> i32)(cond((n <= i32(0)) => i32(0), true => fn_self_count(n - i32(1))));
+  fn_self_count(i32(3))
+});
+_local_in_generic :: (fn(generic(T : Type), x : &T, n : usize) -> usize)({
+  count :: (fn(generic(U : Type), v : &U, left : usize) -> usize)(cond((left == usize(0)) => usize(0), true => (usize(1) + count(v, left - usize(1)))));
+  count(x, n)
+});
+test("a local fn definition calls itself by name", {
+  assert(_local_fact(i32(4)) == i32(24), "concrete");
+  comptime_fact :: comptime_fn(_local_fact);
+  known_result :: comptime_fact(5);
+  comptime_assert(known_result == 120);
+  assert(_local_in_generic(&true, usize(3)) == usize(3), "generic, in a generic function");
+  assert(_shadowing() == i32(0), "its own name, not the module's below");
+  in_closure :: (fn(n : i32) -> i32)({
+    step := Impl(Fn(k : i32) -> i32)(cond((k <= i32(0)) => i32(0), true => (k + in_closure(k - i32(1)))));
+    step(n)
+  });
+  assert(in_closure(i32(4)) == i32(10), "from a closure of its body");
+  comptime_expect_error({
+    known :: i32(1);
+    known :: (fn(n : i32) -> i32)(n);
+  }, "variable shadowing is not allowed");
+});
+fn_self_count :: (fn(n : i32) -> i32)(n + i32(1000));
 test("Test 'recur'", {
   {
     factorial :: (fn(x : i32) -> i32)(

@@ -267,6 +267,12 @@ The rules of a consuming `match`:
 - The parts an arm does not bind (`_`, a field it does not list) are dropped
   when the arm is entered. A binding the arm still owns at its end is dropped
   there; one it moves is gone.
+- A value of a type with a `Drop` impl of its own ends whole: its destructor
+  runs once, then its fields are dropped. An arm that binds none of its parts
+  (`_ => …`, `.Closed => …`) drops it when the arm is entered, and one that
+  binds copies of them (`{ n } => n`) at the arm's end. An arm that would move
+  a part out of it is E0901, since the destructor would be skipped: match
+  through a borrow, `match(&x, …)`.
 - Below a reference cell (an `Rc`/`Arc` payload the pattern looks through)
   the bindings borrow, and the handle lives until the arm ends.
 - A use of the scrutinee after a consuming `match` is E0901, whose help names

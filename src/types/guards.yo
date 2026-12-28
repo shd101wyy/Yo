@@ -685,6 +685,28 @@ is_unsafe_cell_type :: (
     )
   ) -> (r : bool)
 )(unsafe_cell_payload_type(t).is_some());
+/// The payload type of the prelude's `MaybeUninit(T)`, or `.None` for any
+/// other type, identified as `UnsafeCell(T)` is (`unsafe_cell_payload_type`).
+/// Its slot may hold no value, so it has no drop glue whatever `T` has
+/// (`_type_needs_drop_inner`): `assume_init` is what gives the value an owner.
+maybe_uninit_payload_type :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t_refine_inner(t), Rc(.Struct({ is_newtype : is_nt })) => (is_nt || payload.is_none()), _ => payload.is_none()))
+  ) -> (payload : Option(TypeValue))
+)(
+  match(
+    t_refine_inner(t),
+    Rc(.Struct({ name, field_labels, field_types, is_reference_semantics : is_ref, is_newtype : is_nt })) => cond(
+      (is_ref || !is_nt) => .None,
+      (field_labels.len() != usize(1)) => .None,
+      !name.starts_with("MaybeUninit(") => .None,
+      !match(field_labels.get(usize(0)), .Some(l) => (l == "_value"), .None => false) => .None,
+      true => field_types.get(usize(0))
+    ),
+    _ => .None
+  )
+);
 /// A pointer to `p` is fat: `p` is a `Dyn(...)` or a slice `[T]` (decision
 /// 49). A tail struct is fat too; no handle stores one yet.
 _is_fat_pointee :: (fn(p : &TypeValue) -> bool)(
@@ -1431,6 +1453,7 @@ export(
   is_unique_box_type,
   unsafe_cell_payload_type,
   is_unsafe_cell_type,
+  maybe_uninit_payload_type,
   SharedCellNames,
   shared_cell_names_at,
   is_shared_cell_type_name,

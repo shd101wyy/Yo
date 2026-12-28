@@ -1,6 +1,7 @@
 # An `ensures` of a body that is one expression is checked before the expression's temporary is dropped
 
 **Severity:** S2
+**Status:** FIXED 2026-12-28 on `v0296/drop-and-names`
 
 On v0.2.94 and on the branch that joins v0.2.95.
 
@@ -33,5 +34,16 @@ With a statement before the same tail (`{ b := a.*; println(b); by_of(&Plus(..))
 
 ## Cause
 
-Not traced. The body is a single expression, so there is no block whose statement end drops the temporary before the check.
+The body's value is bound before the clauses are checked (`_checked_exit`, `src/evaluator/builtins/contracts.yo`). A
+body that is a block drops its temporaries at the block's end, inside that binding. A body that is one expression is
+no block: its temporary belonged to the statements around it, and lived past the checks.
+
 Related: `issues/fixed/2026-12-24-an-ensures-at-a-return-is-checked-before-the-bodys-drops-run.md`.
+
+## Fix
+
+A body that is one call with a call among its arguments is bound as a block of its own (`_as_checked_tail`). Only such
+a body can make a temporary the exit's value does not own.
+
+Regression test: "a body of one expression drops its temporary before the clause" in
+`tests/contracts-exit-after-drops.test.yo`.

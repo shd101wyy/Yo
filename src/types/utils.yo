@@ -73,6 +73,7 @@
   unique_box_payload_type,
   unsafe_cell_payload_type,
   is_unsafe_cell_type,
+  maybe_uninit_payload_type,
   cell_handle_view,
   is_weak_handle_type,
   is_prelude_allocator_struct,
@@ -3641,11 +3642,17 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
   // `{"k": "v"}` value-loss). `_TypeWalk`'s path guards the
   // recursive descent the resolution re-opens.
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  maybe_uninit := maybe_uninit_payload_type(&ty);
   cond(
     (depth > TYPE_WALK_MAX_DEPTH) => {
       w.cut = true;
       false
     },
+    // `MaybeUninit(T)` runs nothing at its end, as Rust's: the slot may never
+    // have been written, and one written and not taken by `assume_init` keeps
+    // its value undropped. Under the flip it is as `Copy` as `T` is
+    // (issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md).
+    maybe_uninit.is_some() => (flip && match(&maybe_uninit, .Some(payload) => recur(payload, w, depth + u32(1), flip), .None => false)),
     // Direct RC type
     is_rc_type(&ty) => true,
     // `BoxFuture(T)` owns its task block, released when the box drops

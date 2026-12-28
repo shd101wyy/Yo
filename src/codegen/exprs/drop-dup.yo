@@ -33,7 +33,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { note_left_out_drop } :: import("../utils/record-check.yo");
 { Emitter } :: import("../../emitter.yo");
-{ get_type_string, fresh_local_name, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, deferred_drop_target_variable, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
+{ get_type_string, fresh_local_name, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, deferred_drop_target_variable, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
 { trace_carrier_drop, trace_drop_at } :: import("../utils/drop-trace.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
@@ -436,13 +436,16 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
         });
         String.from("")
       }),
-      // Tagged representation: one per-type drop function switches on the
-      // discriminant and drops each RC field of the active arm; every site
-      // calls it (issues/fixed/value-enum-drops-are-emitted-inline-at-every-drop-site.md).
-      .None => {
+      // An enum without payloads is a C `enum`: it holds nothing after its own
+      // `Drop` ran, above
+      // (issues/fixed/2026-12-28-an-enum-without-payloads-that-implements-drop-emits-invalid-c.md).
+      .None => if(can_optimize_as_simple_enum(&concrete_type), String.new(), {
+        // Tagged representation: one per-type drop function switches on the
+        // discriminant and drops each RC field of the active arm; every site
+        // calls it (issues/fixed/value-enum-drops-are-emitted-inline-at-every-drop-site.md).
         vd_name := _value_enum_rc_fn(&concrete_type, context);
         `${vd_name}((void*)&(${value_code.clone()}))`
-      }
+      })
     ),
     // Newtype (`newtype(_f : Inner)`): a TRANSPARENT typedef to `Inner` at
     // the C ABI (no struct wrapper, no `._f` member) — drop the inner value

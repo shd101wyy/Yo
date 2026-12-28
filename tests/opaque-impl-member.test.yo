@@ -81,7 +81,6 @@ eq_value :: (fn(n : i32) -> Impl(Eq(E)))(E(n : n));
 wrap :: (fn(generic(T : Type), v : T) -> Option(T))(Option(T).Some(v));
 rd :: (fn(x : &Impl(Num)) -> i32)(x.get());
 rg :: (fn(generic(T : Type), x : &T, where(T <: Num)) -> i32)(x.get());
-rg_both :: (fn(generic(T : Type), x : &T, where(T <: (Num, Alt))) -> i32)(x.get());
 supers_generic :: (fn(generic(T : Type), x : &T, where(T <: Der)) -> i32)((x.root() * i32(100)) + (x.base() * i32(10)) + x.der());
 supers_impl :: (fn(x : &Impl(Der)) -> i32)((x.root() * i32(100)) + (x.base() * i32(10)) + x.der());
 test("the type's own member of the same name is not the trait's", {
@@ -96,9 +95,10 @@ test("another trait's member of the same name is not the bound's", {
   a := alt_first(i32(1));
   b := alt_last(i32(2));
   assert((a.get() == i32(1)) && (b.get() == i32(2)), "in either order");
-  // issues/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md
+  // issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md
   c := alt_first_both(i32(1));
-  assert(c.get() == rg_both(&AltFirst(n : i32(1))), "two bounds with the member choose as a generic body does");
+  comptime_expect_error(c.get(), "is ambiguous");
+  assert(rg(&c) == i32(1), "a body bounded by one of the two selects it");
 });
 test("a supertrait's member, and a trait default", {
   s := derived();

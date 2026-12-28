@@ -37,6 +37,7 @@
   BK_BORROW_MUT,
   BK_DYN_LOWER,
   BK_TUPLE,
+  BK_IMPL_UPPER,
   BK_PTR,
   BK_BEGIN,
   BK_COND,
@@ -72,6 +73,7 @@
   make_err_variable,
   get_receiver_methods_by_name_from_env,
   get_receiver_methods_of_bounds_from_env,
+  members_of_type_parameter_bounds,
   methods_of_traits,
   clause_trait_of,
   get_type_trait_methods_by_name_from_env,
@@ -102,7 +104,7 @@
 { reject_await_in_gen_body, enter_anonymous_body, leave_anonymous_body, recursive_gen_result, recursive_instance_result } :: import("../builtins/gen.yo");
 { gen_type_info_of } :: import("../shared/gen-types.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
-{ t_unit, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
+{ t_unit, t_bool, t_type, t_usize, t_comptime_int, t_comptime_float, t_type_app, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions, some_binder_kind_name, resolve_some_binder_kind } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, private_field_blocked, debug_knob, parse_raw_int, is_temp_variable_name, module_text } :: import("../../utils.yo");
@@ -659,10 +661,12 @@ _received_as_bounded :: (fn(sig : &TypeValue, receiver : &Option(TypeValue), ens
     _ => Rc.clone(sig.*)
   )
 });
-/// Record the traits of `hits` at `site`.
-_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry), env : &Environment) -> unit)({
+/// Record the traits of `hits` at `site`. A static member's call (`T.make(…)`)
+/// has no receiver whose slot the member's signature could be read over
+/// (`bound_member_sig`), so it records its traits alone.
+_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry), is_static : bool, env : &Environment) -> unit)({
   tids := _traits_of_hits(hits);
-  if(tids.len() > usize(0), {
+  if((tids.len() > usize(0)) && !is_static, {
     of_site := site.clone();
     sig := if(hits.len() == usize(1), hits.get(usize(0)).map(h => _received_as_bounded(&h.ty, &h.self_type)), Option(TypeValue).None);
     note_bound_member_sig(of_site, sig);
@@ -2671,10 +2675,13 @@ _find_receiver_method_of :: (
   // (issues/fixed/2026-12-27-a-generic-call-with-an-opaque-value-changes-the-impl-later-calls-run.md).
   bound_site := bound_method_site(&method_tok);
   recv_is_type_param := (!is_static && _is_type_variable_receiver(&receiver_type));
+  // `T.make(…)` on a type parameter records the same, so `T.make(…)` and
+  // `U.make(…)` at one concrete type keep the bound each was written under.
+  static_is_type_param := (is_static && _is_type_variable_receiver(&lookup_ty));
   clause_traits := if(recv_is_type_param, ArrayList(String).new(), _clause_traits_of_self(&method_name, &lookup_ty, env, ctx));
   (bound_traits : ArrayList(String)) = cond(
-    (is_static || recv_is_type_param) => ArrayList(String).new(),
-    !clause_traits.is_empty() => clause_traits.clone(),
+    (static_is_type_param || recv_is_type_param) => ArrayList(String).new(),
+    (!is_static && !clause_traits.is_empty()) => clause_traits.clone(),
     true => {
       site_traits := ArrayList(String).new();
       by_name := g_bound_sites_by_name.with({ bound_site : &bound_site }(m) => m.get(bound_site).copied()).unwrap_or(false);
@@ -2692,14 +2699,23 @@ _find_receiver_method_of :: (
       &bound_traits
     )
   );
-  if(is_static && !clause_traits.is_empty(), {
-    of_clause := _hits_of_bound_traits(&hits, &clause_traits);
+  if(is_static && (!clause_traits.is_empty() || !bound_traits.is_empty()), {
+    of_clause := _hits_of_bound_traits(&hits, &cond(clause_traits.is_empty() => bound_traits.clone(), true => clause_traits.clone()));
     if(!of_clause.is_empty(), {
       hits = of_clause;
     });
   });
   if(recv_is_type_param, {
-    _record_bound_method_site(&bound_site, &hits, env);
+    _record_bound_method_site(&bound_site, &hits, is_static, env);
+  });
+  if(static_is_type_param, {
+    of_bounds := members_of_type_parameter_bounds(env, &method_name, &lookup_ty);
+    _record_bound_method_site(&bound_site, &of_bounds, is_static, env);
+    // The lookup of a static member reads no bounds, and the property access
+    // it is left to takes the first one that has it: two are E0616.
+    if(!_bounds_that_share_a_member(&of_bounds).is_empty(), {
+      hits = of_bounds;
+    });
   });
   // GCM-4: one trait member answers the call through a bound or a trait
   // object, so the verifier proves the call against the member's contract.
@@ -4476,6 +4492,31 @@ _receiver_type_display :: (fn(recv : &AstExpr, ctx : &EvalContext) -> String)(
 /// receiver parameter (`impl(&C, A) (m : fn(self : Self))`), the receiver
 /// slot they share (`both take the receiver as &C`), and the repair naming
 /// each impl's trait.
+/// The entries of `hits`, two or more, that different traits supply with one
+/// signature and no value: a bound's members, of a type parameter or of an
+/// opaque value (`Impl(A, B)`). Empty when the first such entry stands alone. A
+/// parameterized trait is named by its constructor, because two evaluations of
+/// one application (`Get(i32)`) have two ids.
+_bounds_that_share_a_member :: (
+  fn(hits : &ArrayList(MethodEntry), ensures(shared.is_empty() || ((shared.len() > usize(1)) && (shared.len() <= hits.len())))) -> (shared : ArrayList(usize))
+)({
+  shared := ArrayList(usize).new();
+  traits := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), i = (i + usize(1)), {
+    h := hits(i).clone();
+    named := lookup_trait_ctor_fid(&h.source_trait_id).unwrap_or(h.source_trait_id.clone());
+    same := (shared.is_empty() || (type_key(&hits(shared(usize(0))).ty) == type_key(&h.ty)));
+    if(h.value.is_none() && !named.is_empty() && is_function_type(&h.ty) && same && !traits.contains(&named), {
+      shared.push(i);
+      traits.push(named);
+    });
+  });
+  if(shared.len() < usize(2), {
+    shared.clear();
+  });
+  shared
+});
 _ambiguous_method_message :: (
   fn(base : &ReceiverMethodResult, amb_name : &String, amb_traits : &ArrayList(String), amb_entries : &ArrayList(usize), env : &Environment, ctx : &EvalContext) -> String
 )({
@@ -4483,6 +4524,8 @@ _ambiguous_method_message :: (
   repair_list := String.new();
   (first_slot : String) = String.new();
   (slots_agree : bool) = true;
+  // The bounds of an `Impl(A, B)`, a type without a name to qualify a call with.
+  (of_unnamed : bool) = false;
   recv_text := cond(
     base.probe_explicit => cond(match(base.probe_ref, .Some(pm) => pm, .None => false) => `&mut ${ast_expr_to_string(&base.receiver_expr)}`, true => `&${ast_expr_to_string(&base.receiver_expr)}`),
     true => ast_expr_to_string(&base.receiver_expr)
@@ -4499,7 +4542,14 @@ _ambiguous_method_message :: (
           .Some(pr) => Option(TypeValue).Some(pr),
           .None => ae.self_type.clone()
         );
-        ae_recv := match(&ae_self, .Some(st) => type_to_string(&st.*), .None => String.from("T"));
+        // A type parameter by its name alone: its bounds are what the text lists.
+        ae_recv := match(
+          &ae_self,
+          .Some(st) => match(st, Rc(.SomeT({ name })) => if(is_type_variable(st), name.*.clone(), type_to_string(st)), _ => type_to_string(st)),
+          .None => String.from("T")
+        );
+        unnamed := (ae.value.is_none() && (ae_recv == BK_IMPL_UPPER));
+        of_unnamed = (of_unnamed || unnamed);
         ae_slot := match(fn_param_slots(&ae.ty).get(usize(0)), .Some(sl) => sl, .None => Rc.new(TypeValueNode.Unit));
         ae_label := match(&ae.ty, Rc(.Func({ meta : ae_meta })) => match(ae_meta.*.*.param_labels.get(usize(0)), .Some(l) => l, .None => String.from("self")), _ => String.from("self"));
         ae_mode := match(
@@ -4512,7 +4562,8 @@ _ambiguous_method_message :: (
           ),
           .None => type_to_string(&ae_slot)
         );
-        (`impl(${ae_recv}, ${tn}) (${amb_name} : fn(${ae_label} : ${ae_mode}))`, ae_recv, type_to_string(&ae_slot))
+        ae_from := cond(unnamed => `the bound ${tn}`, ae.value.is_none() => `the bound ${ae_recv} <: ${tn}`, true => `impl(${ae_recv}, ${tn})`);
+        (`${ae_from} (${amb_name} : fn(${ae_label} : ${ae_mode}))`, cond(unnamed => String.from("T"), true => ae_recv), type_to_string(&ae_slot))
       },
       .None => (tn.clone(), String.from("T"), String.new())
     );
@@ -4526,16 +4577,18 @@ _ambiguous_method_message :: (
       true => ()
     );
     amb_list = cond((an == usize(0)) => impl_text.clone(), true => `${amb_list} and ${impl_text}`);
-    repair := `(${impl_recv_text} <: ${tn}).${amb_name}(${recv_text}, ...)`;
+    repair := cond(base.is_static => `(${impl_recv_text} <: ${tn}).${amb_name}(...)`, true => `(${impl_recv_text} <: ${tn}).${amb_name}(${recv_text}, ...)`);
     repair_list = cond((an == usize(0)) => repair, true => `${repair_list} or ${repair}`);
     an = (an + usize(1));
   });
   verb := cond((amb_traits.len() == usize(2)) => String.from("both"), true => String.from("all"));
   how := cond(
+    base.is_static => `${verb} declare it`,
     (slots_agree && (first_slot.len() > usize(0))) => `${verb} take the receiver as ${first_slot}`,
     true => `${verb} supply a "${amb_name}" for ${match(base.receiver_value.clone(), .Some(_) => _receiver_type_display(&base.receiver_expr, ctx), .None => String.from("the receiver"))}`
   );
-  `The call to "${amb_name}" is ambiguous: ${amb_list} ${how}, and nothing says which one is meant.\nName the trait: ${repair_list}, or call it where a where(T <: Trait) bound selects one.`
+  other_way := cond(of_unnamed => "where a type parameter `T` takes the place of the `Impl(...)`", true => "or call it where a where(T <: Trait) bound selects one");
+  `The call to "${amb_name}" is ambiguous: ${amb_list} ${how}, and nothing says which one is meant.\nName the trait: ${repair_list}, ${other_way}.`
 });
 _select_matching_overload :: (
   fn(base : &ReceiverMethodResult, args : &ArrayList(AstExpr), func_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(ReceiverMethodResult, AnyError)
@@ -4596,6 +4649,17 @@ _select_matching_overload :: (
     matching = matching_unmet;
   });
   if(matching.len() == usize(0), {
+    // Members that bounds supply have no value to try. Two of one signature
+    // are ambiguous whatever the arguments are, so no instantiation is needed
+    // to say so.
+    shared := _bounds_that_share_a_member(&base.all_hits);
+    if(!shared.is_empty(), {
+      sh_name := base.all_hits(shared(usize(0))).label.clone();
+      sh_traits := ArrayList(String).new();
+      for(&shared, sh_i => sh_traits.push(base.all_hits(sh_i.*).source_trait_id.clone()));
+      sh_err := with_code(format_error_message(ast_expr_token(func_expr), _ambiguous_method_message(base, &sh_name, &sh_traits, &shared, env, ctx)), E_AMBIGUOUS_METHOD);
+      return(.Err(dyn(Box.new(mark_generic_independent(&sh_err, &t_bool(), &t_bool())))));
+    });
     return(.Ok(base.clone()));
   });
   // R-PROBE: only the earliest probe step with an applicable method is
@@ -4629,31 +4693,36 @@ _select_matching_overload :: (
   // WHERE-CONSTRAINT preference: when the enclosing SPECIALIZATION carries
   // where-clause traits (expr-info.yo g_active_where_trait_ids) and several
   // matches have IDENTICAL signatures from DIFFERENT traits (DisambigPoint's
-  // two get_number impls), the constraint is the only discriminator — pick
-  // the first match whose source_trait_id is in the active set. The def-time
+  // two get_number impls), the constraint is the only discriminator: a match
+  // whose source_trait_id is in the active set wins. The def-time
   // constrained method identity must be kept through specialization; this
   // compiler's spec binds the receiver concrete so the SomeT walk's trait
   // filter no longer applies (impl.test.yo use_trait_a/use_trait_b).
+  //
+  // Where bounds of two traits supply the call, they select none: the order
+  // of the impls is no meaning, so the matches of the bounds alone go on to
+  // the E0616 rule below
+  // (issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md).
   aw_ids := active_where_trait_ids();
   (aw_chosen : bool) = false;
   if((aw_ids.len() > usize(0)) && (matching.len() > usize(1)), {
-    (aw_mi : usize) = usize(0);
-    (aw_done : bool) = false;
-    while((aw_mi < matching.len()) && !aw_done, {
-      aw_idx := match(matching.get(aw_mi).copied(), .Some(i) => i, .None => usize(0));
-      aw_src := match(base.all_hits.get(aw_idx).cloned(), .Some(c) => c.source_trait_id.clone(), .None => String.from(""));
-      if(aw_src != "", {
-        (aw_wi : usize) = usize(0);
-        while((aw_wi < aw_ids.len()) && !aw_done, {
-          if(match(aw_ids.get(aw_wi).cloned(), .Some(w) => (w == aw_src), .None => false), {
-            winner_hi = aw_idx;
-            aw_done = true;
-            aw_chosen = true;
-          });
-          aw_wi = (aw_wi + usize(1));
+    aw_matching := ArrayList(usize).new();
+    aw_traits := ArrayList(String).new();
+    for(&matching, aw_idx => {
+      aw_src := match(base.all_hits.get(aw_idx.*), .Some(c) => c.source_trait_id.clone(), .None => String.new());
+      if((aw_src != "") && aw_ids.contains(&aw_src), {
+        aw_matching.push(aw_idx.*);
+        if(!aw_traits.contains(&aw_src), {
+          aw_traits.push(aw_src);
         });
       });
-      aw_mi = (aw_mi + usize(1));
+    });
+    if(aw_matching.len() > usize(0), {
+      winner_hi = aw_matching(usize(0));
+      aw_chosen = (aw_traits.len() == usize(1));
+      if(!aw_chosen, {
+        matching = aw_matching;
+      });
     });
   });
   // Comptime priority: exactly ONE comptime-returning match wins outright —
@@ -4804,6 +4873,35 @@ _select_matching_overload :: (
     ),
     .None => .Ok(base.clone())
   )
+});
+/// `T.make(…)` on a type parameter: the property access answered the member of
+/// the first bound that has it. Record the bounds that supply it, for the
+/// specializations, and refuse two that do (E0616)
+/// (issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md).
+_note_static_bound_member :: (
+  fn(callee : &AstExpr, member : &Option(EvalValue), args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, ensures(match(member, .Some(Rc(.UnknownVal(..))) => true, _ => r.is_ok()))) -> (r : Result(unit, AnyError))
+)({
+  match(member, .Some(Rc(.UnknownVal(..))) => (), _ => return(.Ok(())));
+  receiver := match(
+    callee,
+    Rc(.FnCall(_, _, Rc(parts), _, _)) => if(ast_expr_is_fn_call_of(callee, BF_DOT, Option(usize).Some(usize(2))), Rc.clone(parts(usize(0))), return(.Ok(()))),
+    _ => return(.Ok(()))
+  );
+  on_parameter := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&receiver)),
+    .Some(ri) => match(ri.value(), .Some(Rc(.TypeVal(of_ty))) => _is_type_variable_receiver(&of_ty), _ => false),
+    .None => false
+  );
+  if(on_parameter, {
+    match(
+      _try_find_receiver_method(callee, env, ctx),
+      .Some(found) => if(!_bounds_that_share_a_member(&found.all_hits).is_empty(), {
+        _one := try(_select_matching_overload(&found, args, callee, env, ctx));
+      }),
+      .None => ()
+    );
+  });
+  .Ok(())
 });
 /// Trial-call each overload candidate; the indices of those that type-check.
 /// The trials run under is_in_function_call_checking_phase so NESTED
@@ -16417,6 +16515,7 @@ _evaluate_function_call_unanchored :: (
       )
     );
   });
+  try(_note_static_bound_member(&evaluated_callee, &callee_value, &args, &callee_env, ctx));
   match(
     callee_value.clone(),
     // ------------------------------------------------------------------

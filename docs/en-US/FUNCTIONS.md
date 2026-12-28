@@ -625,9 +625,12 @@ outer :: (fn(k : i32) -> i32)({
 ```
 
 A block's statements are ordered, so a local definition is visible from its own
-line on. A local function calls itself with `recur` (below): its own name is not
-in scope in its body. Local functions that call each other are declared first
-and assigned after:
+line on. Its body is the exception: a function defined with `::` calls itself by
+name, as a module-level one does, and the name means the local function even
+when the module defines one of the same name further down. A name bound with
+`:=` is not in scope in its own initializer; such a function uses `recur`
+(below). Local functions that call each other are declared first and assigned
+after:
 
 ```yo
 parity :: (fn(k : i32) -> bool)({
@@ -641,7 +644,8 @@ parity :: (fn(k : i32) -> bool)({
 
 ## recur
 
-A `::` function calls itself, or another function of its module, by name;
+A `::` function, at module level or in a block, calls itself by name, and a
+module-level one calls another function of its module by name;
 this is ordinary recursion and needs no special form:
 
 ```yo

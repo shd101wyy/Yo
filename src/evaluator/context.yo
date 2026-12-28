@@ -19,7 +19,7 @@
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
 { is_function_type, type_decl_module } :: import("../types/guards.yo");
 { type_key } :: import("../types/type-key.yo");
-{ EvalValue, lookup_enum_cfid } :: import("../value.yo");
+{ EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
   AstExpr,
@@ -3481,6 +3481,21 @@ cyclic_definition_message :: (fn(def : &PendingDef) -> String)({
   out.push_str(" — a definition's value depends on itself. Function definitions may reference each other (their signatures bind before their bodies evaluate); a constant or type definition may not name itself. Anonymous `->`/`=>` function literals have no separately evaluated signature: write the recursive function as `(fn(...) -> R)(body)`.");
   out
 });
+/// The node of the function literal that the right-hand side `rhs` of a `::`
+/// defines. `f :: logic((fn(...) -> R)(body))` and `f :: lemma(...)` define a
+/// function too: the wrapper evaluates the SAME literal node and returns its
+/// FuncVal, so the literal inside it may publish, and a recursive one (it
+/// carries `decreases`) can name itself.
+_defined_fn_literal_id :: (fn(rhs : &AstExpr, ensures(_is_erased_fn_form(rhs, Option(usize).Some(usize(1))) || (r == ast_expr_id(rhs)))) -> (r : usize))(
+  match(
+    rhs,
+    Rc(.FnCall(_, _, Rc(gargs), _, _)) => cond(
+      _is_erased_fn_form(rhs, Option(usize).Some(usize(1))) => match(gargs.get(usize(0)), .Some(gl) => ast_expr_id(gl), .None => usize(0)),
+      true => ast_expr_id(rhs)
+    ),
+    Rc(.Atom(..)) => ast_expr_id(rhs)
+  )
+);
 /// Phase A (§4.3): called by `try_to_implement_function_by_function_type`
 /// right after the FuncVal is minted and BEFORE the def-time body trial. When
 /// `rhs_id` is the RHS node of the definition being forced, its FuncVal becomes
@@ -3489,24 +3504,9 @@ publish_pending_phase_a :: (fn(rhs_id : usize, value : &EvalValue, ty : &TypeVal
   match(
     current_forcing_def(),
     .Some(def) => if(!def.*.is_impl && def.*.phase_a_value().is_none(), {
-      // `f :: logic((fn(...) -> R)(body))` and `f :: lemma(...)` define a
-      // function too: the wrapper evaluates the SAME literal node and returns
-      // its FuncVal, so the literal inside it may publish, and a recursive
-      // one (it carries `decreases`) can name itself.
       def_rhs_id := match(
         def.*.expr(),
-        Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(
-          cargs.get(usize(1)).cloned(),
-          .Some(r) => cond(
-            _is_erased_fn_form(&r, Option(usize).Some(usize(1))) => match(
-              r,
-              Rc(.FnCall(_, _, Rc(gargs), _, _)) => match(gargs.get(usize(0)).cloned(), .Some(gl) => ast_expr_id(&gl), .None => usize(0)),
-              Rc(.Atom(..)) => usize(0)
-            ),
-            true => ast_expr_id(&r)
-          ),
-          .None => usize(0)
-        ),
+        Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(cargs.get(usize(1)), .Some(r) => _defined_fn_literal_id(r), .None => usize(0)),
         Rc(.Atom(..)) => usize(0)
       );
       if(def_rhs_id == rhs_id, {
@@ -3575,6 +3575,57 @@ record_pending_def_variable :: (fn(name : &String, lhs_tok : &Token, var : &Vari
     }),
     .None => ()
   )
+);
+/// A `name :: (fn(...) -> R)(body)` of a block whose right-hand side is being
+/// evaluated. A block's definitions are ordered, so no pending definition
+/// stands for it; its body names it all the same, as a module-level one's does
+/// through phase A
+/// (issues/fixed/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md).
+_LocalFnDef :: struct(
+  /// The function literal's node (`_defined_fn_literal_id`).
+  literal_id : usize,
+  name : String,
+  name_token : Token,
+  /// The binding, once the literal's own evaluation made it.
+  variable : Option(Variable)
+);
+derive(_LocalFnDef, Clone);
+(g_local_fn_defs : RefCell(ArrayList(_LocalFnDef))) = RefCell(ArrayList(_LocalFnDef)).new(ArrayList(_LocalFnDef).new());
+/// Begin the evaluation of `rhs`, the right-hand side of the block-level
+/// definition of `name_token`. Each call is paired with a `end_local_fn_def`.
+begin_local_fn_def :: (fn(name_token : &Token, rhs : &AstExpr, ensures(!g_local_fn_defs.with(xs => xs.is_empty()))) -> unit)({
+  def := _LocalFnDef(literal_id : _defined_fn_literal_id(rhs), name : name_token.*.*.value.*.clone(), name_token : Rc.clone(name_token.*), variable : Option(Variable).None);
+  g_local_fn_defs.with_mut({ def }(xs) => xs.push(def.clone()));
+});
+/// End it: the binding its evaluation made, `.None` when the right-hand side is
+/// no function literal.
+end_local_fn_def :: (fn(ensures(v.is_none() || match(&v, .Some(bound) => bound.*.*.is_compile_time_only(), .None => true))) -> (v : Option(Variable)))(
+  g_local_fn_defs.with_mut(xs => match(xs.pop(), .Some(def) => def.variable.clone(), .None => Option(Variable).None))
+);
+/// Bind the name the function literal `literal_id` is defined under in its
+/// block's frame, the innermost of `env`, before the body's environment is
+/// built from `env`. Its value follows (`publish_local_fn_def`). A name that is
+/// visible already is left alone: the definition is a shadowing error, which
+/// `evaluate_initialization_assignment` reports.
+bind_local_fn_def :: (
+  fn(literal_id : usize, ty : &TypeValue, env : &Environment, ensures(match(&v, .Some(bound) => bound.*.*.is_compile_time_only(), .None => true))) -> (v : Option(Variable))
+)({
+  def := match(g_local_fn_defs.with(xs => xs.last().cloned()), .Some(d) => d, .None => return(Option(Variable).None));
+  if((def.literal_id != literal_id) || (def.variable.is_some() || find_variable_in_env(env, &def.name).is_some()), {
+    return(Option(Variable).None);
+  });
+  bound := add_variable_to_env(env, def.name.clone(), ty, Option(EvalValue).Some(create_unknown_val(ty)), true, true, false, false, &def.name_token);
+  recorded := bound.clone();
+  g_local_fn_defs.with_mut({ recorded }(xs) => {
+    n := xs.len();
+    xs(n - usize(1)).variable = recorded.clone();
+  });
+  bound
+});
+/// Give the name `bind_local_fn_def` bound its function value, so the body
+/// evaluated next calls it.
+publish_local_fn_def :: (fn(bound : &Variable, value : &EvalValue, ensures(match(bound.*.*.value().get(usize(0)), .Some(v) => !is_unknown_val(&v), .None => false) || is_unknown_val(value))) -> unit)(
+  bound.*.*.set_value(value_cell_of(Option(EvalValue).Some(Rc.clone(value.*))))
 );
 /// The module env a forced statement evaluates in: the walker's live frames
 /// truncated at (and including) the module frame — a FRESH list sharing the
@@ -5108,6 +5159,10 @@ export(
   publish_pending_member_phase_a,
   pending_prebound_variable,
   record_pending_def_variable,
+  begin_local_fn_def,
+  end_local_fn_def,
+  bind_local_fn_def,
+  publish_local_fn_def,
   module_walk_force_env,
   module_frame_variable,
   truncate_module_walks,

@@ -2,6 +2,7 @@
 
 **Severity:** S2 — an ambiguous call is accepted in a generic body and runs one impl chosen by impl registration order, not by the order the bounds are written; the same call on the concrete type is E0616.
 
+**Status:** FIXED 2026-12-28 on `v0296/drop-and-names`
 **Found:** 2026-11-25, VERDICTS-85 (the `<:` bound-spelling consult), probes `d1b`–`d1f`.
 **Measured:** `yo 0.2.79` built from develop (`~/Workspace/Yo-wt/v0280-p12/yo-out/x86_64-unknown-linux-gnu/bin/yo`), `--std-path` of develop `fc89e3195`.
 
@@ -63,10 +64,17 @@ The E0616 hint says a `where(T <: Trait)` bound selects one. That holds for a bo
 
 `issues/fixed/a-method-call-two-trait-impls-supply-silently-picks-one.md` fixed the concrete case and documents the where preference as a tie-breaker, with no case for two bound traits supplying the same name. `issues/retired/the-wrapper-payload-clash-is-not-reported-inside-a-generic-body.md` is a different clash.
 
-## Fix direction
+## Fix
 
-In the where-preference block, count the distinct active traits among the matching candidates. When more than one supplies the call, do not set `aw_chosen`; let the E0616 block report it, naming the bound's traits and the qualified repair `(T <: G1).get(x, ...)`. A bound naming one of the traits keeps selecting it.
+In the where-preference block, the matches whose trait is bound are counted by trait. One trait: it is selected, as
+before. More: none is, and the E0616 rule reports the call, naming the bound's traits. The generic body itself is
+refused, before any instantiation: the bounds' members have no value to try, so two of one signature are refused as
+they stand (`_bounds_that_share_a_member`). The same holds of an opaque value, `Impl(A, B)`.
 
-## Test to add with the fix
+A static member had a second fault, found with this one: under `where(T <: M1), where(U <: M2)` at one concrete type,
+`U.make(1)` ran `M1`'s member, because only a call with a receiver recorded which trait the body's check found it in.
+A static call records it too (`_record_bound_method_site`, `src/evaluator/calls/function.yo`), so the bounds of two
+parameters do not meet.
 
-`tests/dyn.test.yo` (beside "an unqualified call two trait impls supply is ambiguous (E0616)"): a `comptime_expect_error` for a generic body `x.get()` under `where(T <: (G1, G2))` and for the static form `T.make(...)` under `where(T <: (Make, Make2))`, each expecting E0616; plus a positive case that `where(T <: G2)` alone, and the qualified `(T <: G2).get(x)` under the two-trait bound, still select G2's impl.
+Decision: `TRAIT_COHERENCE.two-bounds`. Regression tests: "two bounds that declare one method are ambiguous (E0616)"
+in `tests/impl.test.yo`.

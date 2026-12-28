@@ -13,7 +13,7 @@ Related, and neither covers this route:
 - `issues/fixed/safe-code-reads-uninitialized-memory-through-maybeuninit-assume-init.md` closed the
   `new().assume_init()` read by making `assume_init` take the `as_ptr()` result as a witness, a raw pointer only
   unsafe-capable code can hold. The payload is still reachable without `assume_init`: the field itself is public.
-- `issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md` (open, S2) is the DROP route: the field-drop
+- `issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md` (S2, fixed 2026-12-28) is the DROP route: the field-drop
   glue runs `T`'s `Drop` on the zeroed payload. Its fix direction (no drop glue for `MaybeUninit`) leaves a field
   read and the derived `Clone` untouched.
 
@@ -98,4 +98,4 @@ E0901 for a move-only payload. The derived `where(T <: Copy)` `Copy` holds (a se
 
 The G-B rows are `tests/origins/unsound/maybe-uninit-field-read.yo`, `maybe-uninit-field-read-box.yo` (E0405) and
 `maybe-uninit-clone.yo` (E0901, see above), with the positive control `maybe-uninit-field-read-pos.yo`. The drop route stays
-the open `issues/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`.
+`issues/fixed/2026-10-23-an-unwritten-maybeuninit-drops-its-payload.md`.

@@ -3,7 +3,9 @@
 **Severity:** S2 — a valid program is rejected: a `::` function written in a block body that calls itself by name is E0401 "Variable … not found", while `docs/en-US/FUNCTIONS.md` says a named function recurses by name and reserves `recur` for a literal with no name. The workaround is `recur`, or declare-then-assign (`comptime(fact) : (fn(n : i32) -> i32); fact = _(… fact(n - i32(1)) …);`, which runs inside a function body), so the program can be written, but not in the spelling the documentation promises. The fix carries a hazard (below) that a program of the second shape changes meaning.
 
 - Filed: 2026-12-03, from the design ruling on the SICP audit's local-definition finding (`2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`). SICP's internal definitions are almost all self-recursive.
-- Status: open. Follow-up of the E0408 PR, not part of it: neither depends on the capture mechanism.
+**Status:** FIXED 2026-12-28 on `v0296/drop-and-names`
+
+- A follow-up of the E0408 PR, not part of it: neither depends on the capture mechanism.
 - No duplicate: `issues/` holds no doc about self-reference of a block-level definition.
 
 ## Reproducer
@@ -68,6 +70,14 @@ Compiled and run on v0.2.82 it prints `1002` (the module's `f`); after the fix i
 
 Forward references between sibling block definitions stay ordered (`is_even` calling an `is_odd` below it is E0401); the spelling is declare, then assign (`tests/fn.test.yo:641`). Not in this issue.
 
-## Test
+## Fix
 
-A case in `tests/fn.test.yo` (the "function scope" arm): the reproducer, `fact(4) == 24`, plus the shadowing shape pinning the new meaning. It fails at `yo check` before the fix.
+A `::` whose right-hand side is a function literal, in a block, names the function before its body's environment is
+built (`begin_local_fn_def`, `bind_local_fn_def` and `publish_local_fn_def`, `src/evaluator/context.yo`): the name is
+bound in the block's frame with the function's type, gets its value as soon as the value exists, and the statement
+then fills that binding in place, as phase A does for a module-level definition. The self-call is a call of the local
+function, whatever the module defines under the name. A name bound with `:=` stays out of scope in its own initializer,
+as in Rust's `let`.
+
+Regression test: "a local fn definition calls itself by name" in `tests/fn.test.yo`: concrete, evaluated at compile
+time, generic, from a closure of the body, and with a module function of the same name below.
