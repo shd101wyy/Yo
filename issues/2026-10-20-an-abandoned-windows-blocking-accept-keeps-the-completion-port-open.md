@@ -4,6 +4,8 @@
 
 **Status:** OPEN. Found 2026-10-20 by the adversarial review of the fix in `issues/fixed/2026-10-14-windows-af-unix-accept-blocks-the-event-loop.md` (#1484).
 
+> 2026-12-28: `__yo_io_cleanup` now dequeues packets before it decides about the port (`__yo_win_finish_pending_ops`), and an abandoned accept whose packet arrives then is recycled. It dequeues only while another operation is pending, so the case below is still open. The second constraint below no longer holds: a woken task is released by the drain after the cleanup.
+
 ## Mechanism (traced in `src/codegen/async/runtime_io_windows.yo`)
 
 1. The task is aborted. `__yo_win_blocking_accept_cancel` marks the op abandoned, sets `ov->future = NULL`, and does `__yo_pending_io_count--`.

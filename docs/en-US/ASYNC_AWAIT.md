@@ -1306,6 +1306,11 @@ everything it captured — the task's `Drop` impls run there. No task body
 resumes after `main` returned: an aborted task's resume runs only its release
 guard.
 
+On Windows the system may still use the buffer of a socket, pipe or file
+operation, so the thread first cancels these operations and waits until each has
+ended; a file operation is not cancelled, only waited for. A task whose operation
+has not ended after a second without any progress is not released.
+
 **Implementation Details:**
 
 The state machine struct includes a `__yo_ref_header_t` as its first field:
