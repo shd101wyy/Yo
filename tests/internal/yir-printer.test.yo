@@ -99,7 +99,7 @@ impl(
     fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> `int32_t (*)(int32_t)`),
     use_intel_syntax : ((self : &mut Self) -> true),
     check_failed : ((self : &mut Self) -> `check_failed`),
-    future_value : ((self : &mut Self, ty : &TypeValue) -> if(_c_type(ty) == "work", Option(CFuture).Some(CFuture(cell : `task`, constructor : `task_new`, lent : ArrayList(String).new())), Option(CFuture).None)),
+    future_value : ((self : &mut Self, ty : &TypeValue) -> if(_c_type(ty) == "work", Option(CFuture).Some(CFuture(cell : `task`, constructor : `task_new`, lent : ArrayList(String).new(), returns : true)), Option(CFuture).None)),
     future_literal : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
     io_call : ((self : &Self, _io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> Option(String).Some(`${entry}(${io_code}, ${future})`)),
     task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`))
@@ -257,7 +257,8 @@ _same :: (fn() -> Body)({
   _e := b.push(Stmt.Return, _at(u32(1)));
   _finish(b)
 });
-_sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
+/// The signature of the run time's function `symbol`, or of one of the program's.
+_sig_of :: (fn(params : &ArrayList(TypeValue), result : &TypeValue, symbol : Option(String)) -> TypeValue)({
   mut(labels) := ArrayList(String).new();
   for(params.indices(), i => labels.push(`p${i}`));
   Rc.new(
@@ -274,8 +275,8 @@ _sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
           implicit_labels : no_labels(),
           result_is_comptime_only : false,
           has_variadic : false,
-          is_extern : .None,
-          extern_name : .None,
+          is_extern : if(symbol.is_some(), Option(String).Some(`yo`), Option(String).None),
+          extern_name : symbol,
           variadic_label : .None,
           variadic_comptime : false
         )
@@ -284,6 +285,7 @@ _sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)({
     )
   )
 });
+_sig :: (fn(params : &ArrayList(TypeValue), result : &TypeValue) -> TypeValue)(_sig_of(params, result, .None));
 _symbol :: (fn(name : &str, params : ArrayList(TypeValue), result : TypeValue) -> CSymbol)(
   CSymbol(name : name.to_owned(), sig : _sig(&params, &result), result : _proto_type(&result), takes_captures : false)
 );
@@ -532,7 +534,7 @@ _run_time :: (fn(name : &str, symbol : &str, params : &ArrayList(TypeValue), res
     types.push(_option());
     operands.push(_number(&mut b, &_option(), ".None"));
   });
-  sig := _sig(&types, result);
+  sig := _sig_of(&types, result, if(symbol == "", Option(String).None, Option(String).Some(symbol.to_owned())));
   args := b.operand_list(&operands);
   callee := if(symbol == "", Callee.Runtime(f : RuntimeFn.FutureStart, sig : Rc.clone(&sig)), {
     f := b.add_fn(symbol.to_owned(), FuncId.new(symbol.to_owned()), &sig, &sig, &ArrayList(TypeArg).new(), .None);
@@ -729,7 +731,7 @@ void spawn(io from, void* t) { ((task*)t)->state = 1; }
   handle aborted = spawned((work){ 5 }, from);
   ((task*)aborted.__future)->state = -2;
   option some = joined(left), none = joined(aborted);
-  printf(" %d %d %d ended %d\n", some.tag == TAG_Some, some.data.Some.value, none.tag == TAG_None, ended);
+  printf(" %d %d %d ended %d\\n", some.tag == TAG_Some, some.data.Some.value, none.tag == TAG_None, ended);
   return 0;
 }
 `.as_str()
