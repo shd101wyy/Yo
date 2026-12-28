@@ -213,23 +213,9 @@ comptime_expect_error(
   }),
   "Cannot write `a.val` here: `r` borrows `a.*` with `&` and is still live"
 );
-// R14: a handle declared before a loop, written at the top of the body and stored at the bottom.
-// The view of the turn before is overwritten before anything reads it, so the write at the top meets no live borrow.
-_bump_p_loop :: (fn() -> i64)({
-  arena := Arena.new(Allocator.global());
-  a := arena.alloc(_Link(val : i64(1), next : .None));
-  mut(last) := Option(&_Link).None;
-  mut(i) := i32(0);
-  while(i < i32(2), {
-    a.val = (a.val + i64(1));
-    last = .Some(&a.*);
-    i = (i + i32(1));
-  });
-  match(last, .Some(l) => l.val, .None => i64(0))
-});
-test("a handle written at the top of a loop that stores a view of it at the bottom", {
-  assert(_bump_p_loop() == i64(3), "the last store is read after two writes");
-});
+// R14: a handle written at the top of a loop that stores a view of it at the bottom is
+// tests/origins/unsound/repoint-stored-at-the-bottom-of-a-loop-pos.yo: refused until the loan-facts
+// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
 // Its twin reads the view of the turn before after the write.
 comptime_expect_error(
   _bump_p_loop_read_after :: (fn() -> i64)({
