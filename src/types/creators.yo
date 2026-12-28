@@ -1176,6 +1176,37 @@ nominal_values_differ :: (fn(a_id : &String, b_id : &String, ensures(!r || (a_id
   });
   differ
 });
+/// Forget the finals of the types that `gone` accepts: their module is evaluated
+/// again. A type has the same id then and the first registration wins, so while
+/// the new `Node` was made, its self-shell resolved to the old one.
+forget_type_finals :: (fn(gone : Impl(Fn(ty : &TypeValue) -> bool)) -> unit)({
+  // Copies are walked: `gone` resolves shells, which reads the maps.
+  enums := g_enum_finals.with(m => m.clone());
+  for(
+    enums.iter(),
+    e => if(gone(e.1), {
+      _f := g_enum_finals.with_mut({ id : &e.0.* }(m) => m.remove(id));
+      _a := g_enum_final_args.with_mut({ id : &e.0.* }(m) => m.remove(id));
+    })
+  );
+  structs := g_struct_finals.with(m => m.clone());
+  for(
+    structs.iter(),
+    e => if(gone(e.1), {
+      _f := g_struct_finals.with_mut({ id : &e.0.* }(m) => m.remove(id));
+      _a := g_struct_final_args.with_mut({ id : &e.0.* }(m) => m.remove(id));
+    })
+  );
+  substituted := g_shell_subst_finals.with(m => m.clone());
+  for(
+    substituted.iter(),
+    e => if(gone(e.1), {
+      _f := g_shell_subst_finals.with_mut({ key : &e.0.* }(m) => m.remove(key));
+    })
+  );
+  bump_type_key_epoch();
+  bump_type_shape_epoch();
+});
 /// The type arguments stamped for struct id `struct_id`, or none.
 struct_final_type_arguments :: (fn(struct_id : &String) -> SharedList(TypeValue))(
   match(g_struct_final_args.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()), .Some(a) => a, .None => no_types())
@@ -1572,7 +1603,7 @@ is_env_first_c_type_name :: (fn(name : &String) -> bool)({
 export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, mark_enum_recursive, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
 export(UNFRAMED_BINDER_LEVEL);
 export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
-export(register_struct_final, resolve_struct_shell, register_struct_ctor_fid, lookup_struct_ctor_fid);
+export(register_struct_final, resolve_struct_shell, forget_type_finals, register_struct_ctor_fid, lookup_struct_ctor_fid);
 export(note_scoped_handle_ctor, is_scoped_handle_instance);
 export(OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);
 export(stamp_struct_final_type_arguments, struct_final_type_arguments, enum_final_recorded_args, enum_is_recursive, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_base_final, is_substituted_shell, shell_with_list);
