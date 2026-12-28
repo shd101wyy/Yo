@@ -47,6 +47,13 @@ CFrame :: struct(
   takes_captures : bool
 );
 derive(CFrame, Clone);
+/// Some statement of `body` is a `suspend`.
+_suspends :: (fn(body : &Body, ensures(!found || (body.stmts.len() > usize(0)))) -> (found : bool))({
+  for(&body.stmts, stmt => {
+    if(match(stmt, .Suspend(..) => true, _ => false), return(true));
+  });
+  false
+});
 /// Why `body` is not one this printer starts, `.None` when it is.
 _refused :: (fn(body : &Body, frame : &CFrame, g : &Graph, ensures(r.is_some() || (body.closed && body.complete))) -> (r : Option(Unprinted)))(
   cond(
@@ -60,7 +67,12 @@ _refused :: (fn(body : &Body, frame : &CFrame, g : &Graph, ensures(r.is_some() |
       .Init => .None,
       .Test => .None,
       .Closure => if(frame.takes_captures, .None, .Some(unprinted(Why.Closure, String.from("a closure's body in a function that is none")))),
-      .Async => .Some(unprinted(Why.Suspend, String.from("an async body"))),
+      // One without an await is the C function that its future's step calls.
+      .Async => cond(
+        _suspends(body) => .Some(unprinted(Why.Suspend, String.from("an async body with an await"))),
+        frame.takes_captures => .None,
+        true => .Some(unprinted(Why.Closure, String.from("an async body in a function that is no closure")))
+      ),
       .Generator => .Some(unprinted(Why.Suspend, String.from("a gen body"))),
       .Coroutine => .Some(unprinted(Why.Suspend, String.from("a coro body")))
     )
@@ -423,10 +435,10 @@ _step_printer :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(p
   p.step = .Some(body.kind);
   frame := CFrame(sig : t_unit(), param_names : ArrayList(String).new(), result : String.from("int"), takes_captures : false);
   for(body.locals.indices(), l => {
-    ty := &body.locals.index(l).ty;
+    ty := Rc.clone(body.locals.index(l).ty);
     where_ := cond(
       (local_role(body, u32(l)) == LocalRole.Global) => try(_outside(n, body, u32(l), &frame)),
-      try(c_type_of(n, ty)).is_none() => CLocal.Nothing,
+      try(c_type_of(n, &ty)).is_none() => CLocal.Nothing,
       true => step_local(body, u32(l))
     );
     p.locals.push(where_);
