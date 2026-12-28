@@ -3,6 +3,7 @@
 { String } :: import("std/string");
 { Thread } :: import("std/thread");
 { args } :: import("std/env");
+{ size_would_overflow } :: import("std/allocator");
 Rank :: struct(n : i32);
 derive(Rank, Clone);
 impl(Rank, Eq(Rank)((==) : ((lhs, rhs) -> (lhs.n == rhs.n))));
@@ -30,6 +31,11 @@ impl(Named, Shape(area : (self -> i32(self.name.len()))));
 // that widens it.
 Wide :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
 through :: (fn(f : (fn(c : i32) -> i64), c : i32) -> i64)(f(c));
+/// Only the C compiler knows the size: the `::` is a local.
+fits :: (fn(comptime(T) : Type, bytes : usize) -> bool)({
+  size :: size_of(T);
+  size <= bytes
+});
 main :: (fn() -> unit)({
   // `__yo_argc` and `__yo_argv` are objects of the run time.
   println(`args ${args().len()}`);
@@ -46,5 +52,7 @@ main :: (fn() -> unit)({
   (word : Box(Dyn(Shape))) = dyn(Box.new(Named(name : `four`)));
   println(`dyn ${square.*.area()} ${word.*.area()}`);
   println(`wide ${through(unsafe(Wide.toupper), b.n - i32(3))}`);
+  room :: size_of(int);
+  println(`sized ${fits(int, room)} ${fits(int, room - usize(1))} ${size_would_overflow(int, usize(4))}`);
 });
 export(main);
