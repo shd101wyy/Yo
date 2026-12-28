@@ -28,7 +28,7 @@ Both of these print `120`: the same function with `fact(n - i32(1))` for the `re
 
 ## Fix direction
 
-Let a compile-time function that runs with known arguments take the path of its own name, as a type constructor does for a call of its own type. A recursion with no end then hangs as it does by name (`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`).
+Let a compile-time function that runs with known arguments take the path of its own name, as a type constructor does for a call of its own type. A recursion with no end then hangs as it does by name (`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`).
 
 ## Test
 

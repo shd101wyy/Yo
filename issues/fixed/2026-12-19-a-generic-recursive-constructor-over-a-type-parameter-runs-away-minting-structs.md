@@ -2,7 +2,13 @@
 
 **Severity:** S2 — a valid generic recursive type constructor over a type parameter (`L :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, next : Option(&L(T))))`) sends the evaluator into unbounded struct minting and crashes with SIGSEGV (rc 139) instead of a diagnostic or a type. Found while probing RN (`issues/fixed/2026-12-19-a-recursive-origin-parameterized-constructor-leaves-a-recursion-placeholder-in-its-field-types.md`); reproduces on develop without the arena code.
 
-**Found:** 2026-12-18, probe `tmp/rn-g4.yo`. **Status:** OPEN.
+**Found:** 2026-12-18, probe `tmp/rn-g4.yo`. **Status:** fixed in v0.2.96.
+
+The memo keeps no call whose argument is a type variable, and it was not ASKED for one either, so `L(T)` in the body of
+`L` at a type variable missed the entry of the call in progress and evaluated the body again. The calls in progress are
+now asked for such a call (`_calls_in_progress`, `src/evaluator/calls/comptime-fn.yo`). A constructor that names itself at
+a type that grows (`L(Option(T))`) has no finite type and is E1106. Tests: `tests/generic-instantiation-compat.test.yo`,
+"a generic constructor that names itself by its call".
 
 ## Reproducer
 
@@ -39,10 +45,3 @@ at `T` being the open parameter (`SomeT`) the recursive call does not hit the en
 a fresh `struct_tmp__<module>_L_r0c48_n<k>` and the argument `T` never becomes concrete, so the mint loop never
 terminates. A plain recursive struct (`Self`) and an origin-parameterized constructor that recurses on the
 same origin bind fine; the generic-`Type` recursion is the missing case.
-
-## Fix
-
-Not yet designed; likely the same placeholder machinery as
-`issues/fixed/2026-12-19-a-recursive-origin-parameterized-constructor-leaves-a-recursion-placeholder-in-its-field-types.md`
-(the recursive `L(T)` call must hit the in-progress entry for `T` as an open `SomeT`, not mint a new struct).
-Test: none yet.

@@ -879,21 +879,10 @@ patch_self_shell_reporting :: (
 /// `TypeValue :: Rc(TypeValueNode)` tree (plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 21's "As built" note), as the struct registry below was before it.
 (g_enum_finals : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
-/// The ids of the enums whose declaration names `Self` (one of whose
-/// payloads holds the self-shell). Every enum registers a final; only these
-/// can occur inside themselves, so only they need the `type_key` cycle guard.
 /// The type arguments stamped on enum `id`'s final, keyed by the final's
 /// own id (first stamp wins, as in `g_enum_finals`): `type_key` reads them
 /// for every enum node, so the lookup builds no key string.
 (g_enum_final_args : RefCell(HashMap(String, SharedList(TypeValue)))) = RefCell(HashMap(String, SharedList(TypeValue))).new(HashMap(String, SharedList(TypeValue)).new());
-(g_recursive_enum_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-mark_enum_recursive :: (fn(enum_id : &String) -> unit)({
-  rk := enum_id.clone();
-  _ := g_recursive_enum_ids.with_mut({ rk }(m) => m.insert(rk));
-});
-enum_is_recursive :: (fn(eid : &String) -> bool)(
-  g_recursive_enum_ids.with({ eid : &eid.* }(m) => m.contains(eid))
-);
 register_enum_final :: (fn(enum_id : &String, ty : &TypeValue) -> unit)({
   if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()).is_none(), {
     // Owned captures (`with_mut`'s callback is a by-value parameter).
@@ -1600,13 +1589,13 @@ is_env_first_c_type_name :: (fn(name : &String) -> bool)({
     true => false
   )
 });
-export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, mark_enum_recursive, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
+export(register_enum_final, resolve_enum_shell, _patch_self_shell, patch_self_shell_reporting, update_enum_final_variant_fields, update_struct_final_fields, _shell_walk_visited);
 export(UNFRAMED_BINDER_LEVEL);
 export(stamp_enum_final_type_arguments, enum_phantom_positions, register_ctor_phantom_positions, ctor_phantom_flags);
 export(register_struct_final, resolve_struct_shell, forget_type_finals, register_struct_ctor_fid, lookup_struct_ctor_fid);
 export(note_scoped_handle_ctor, is_scoped_handle_instance);
 export(OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_value_args, nominal_values_same, nominal_values_differ);
-export(stamp_struct_final_type_arguments, struct_final_type_arguments, enum_final_recorded_args, enum_is_recursive, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_base_final, is_substituted_shell, shell_with_list);
+export(stamp_struct_final_type_arguments, struct_final_type_arguments, enum_final_recorded_args, shell_subst_key, shell_subst_final, register_shell_subst_final, shell_base_final, is_substituted_shell, shell_with_list);
 export(register_type_binding_name, type_binding_name, clear_type_binding_names);
 export(builtin_type_keyword, is_env_first_c_type_name);
 export(

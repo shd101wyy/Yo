@@ -1353,18 +1353,20 @@ _walk_skip_some :: (fn(type : &TypeValue) -> bool)(
 );
 /// The newtype that spells pointee `p` in C: `p` itself if it is a newtype,
 /// or the payload of an enum optimized as a nullable pointer whose payload is
-/// one (`Option(NT)` is emitted as `NT`'s typedef).
+/// one (`Option(NT)` is emitted as `NT`'s typedef). A pointee that is a pointer or
+/// a reference itself (`ArrayList(&String)`'s buffer, a `String const**`) is
+/// spelled by what it leads to.
 _pointee_spelling_newtype :: (fn(p : &TypeValue, ensures(match(&r, .Some(nt) => is_newtype_type(nt), .None => true))) -> (r : Option(TypeValue)))({
   // An opaque value type is spelled as its hidden type.
   t := if(is_opaque_value_type(p), resolution_chain_end(p), Rc.clone(p.*));
-  cond(
-    (is_struct_type(&t) && is_newtype_type(&t)) => Option(TypeValue).Some(t),
-    is_enum_type(&t) => match(
-      can_optimize_as_nullable_pointer(&t),
-      .Some(payload) => if(is_struct_type(&payload) && is_newtype_type(&payload), Option(TypeValue).Some(payload), Option(TypeValue).None),
-      .None => Option(TypeValue).None
-    ),
-    true => Option(TypeValue).None
+  if(is_struct_type(&t) && is_newtype_type(&t), {
+    return(.Some(t));
+  });
+  match(
+    &t,
+    Rc(.Pointer(to)) => recur(to),
+    Rc(.Reference(to, _, _)) => recur(to),
+    _ => if(is_enum_type(&t), match(can_optimize_as_nullable_pointer(&t), .Some(payload) => recur(&payload), .None => .None), .None)
   )
 });
 /// The newtype a pointer field's pointee is spelled by: the field is a pointer

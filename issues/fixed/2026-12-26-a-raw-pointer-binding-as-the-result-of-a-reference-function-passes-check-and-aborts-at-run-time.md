@@ -1,6 +1,14 @@
 # A raw pointer binding as the result of a `-> &T` function passes check and aborts at run time
 
-**Severity:** S2 — a wrong program passes `yo check` and `yo compile`, and the call aborts. The program should be refused: `p : *(W)` is no reference, and nothing on the result line is `unsafe`.
+**Severity:** S1 — a wrong program passes `yo check`. With a binding the call aborts; with a CALL that returns
+the raw pointer (`mk()` for a `mk : (fn() -> *(W))`) it runs, and safe code reads freed memory (AddressSanitizer:
+heap-use-after-free). Filed as S2, for the binding form alone.
+
+**Status:** fixed in v0.2.96. `_reject_raw_pointer_result` (`src/evaluator/builtins/ptr-fns.yo`) refuses a raw pointer
+at a `-> &T` result with E0601 and names the form that lends its pointee, `unsafe(&p.*)`. A call or a field that gives
+the pointer stays accepted inside `unsafe(...)`, where it was the program's own claim before. Rows:
+`tests/origins/unsound/raw-pointer-binding-reference-result`, `raw-pointer-call-reference-result` and
+`raw-pointer-reference-result-pos`.
 
 Found 2026-12-26 beside `2026-12-26-a-coroutine-cannot-return-a-reference-it-captured.md`. The seed `yo 0.2.93` and the v0.2.95 tree do the same.
 

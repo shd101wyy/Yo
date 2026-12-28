@@ -36,7 +36,7 @@ Parallel and incremental compilation would assume the same.
 | Read a file | `comptime_read_file` only, inside the package root, recorded as a build input |
 | Print | `comptime_print` |
 | Clock, random numbers, `extern` calls, `async`, an `Io` value | not available |
-| Recurse without bound | allowed, and hangs (`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`) |
+| Recurse without bound | allowed, and hangs (`issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`) |
 
 The manual lists "The function accesses mutable global state" among what CTFE cannot do
 (`docs/en-US/CTFE.md:296`). The evaluator does not enforce it. A module-level `mut(x) ::` occurs nowhere in `std/`

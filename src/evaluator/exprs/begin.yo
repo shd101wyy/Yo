@@ -80,7 +80,7 @@
   take_loan_assignments
 } :: import("../../expr-info.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
-{ scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
+{ scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, mark_node_preevaluated, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
 { Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
 {
   EvalContext,
@@ -89,7 +89,7 @@
   in_suspendable_body
 } :: import("../context.yo");
 { enclosing_instance, in_def_time_trial } :: import("../context.yo");
-{ EvalValue, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
+{ EvalValue, create_unknown_val, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
@@ -2254,6 +2254,14 @@ _evaluate_begin_expression_impl :: (
     info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
     return(.Ok(Rc.clone(expr.*)));
+  });
+  // `{ ... }` is a block whose body is left out: its `...` is `unit` here, and
+  // no value anywhere else.
+  if(is_begin_call && (n_args == usize(1)) && ast_expr_is_atom_of(&begin_args(usize(0)), "..."), {
+    left_out := new_expr_info(&env, Rc.new(TypeValueNode.Unit));
+    left_out.set_value(Option(EvalValue).Some(create_unknown_val(Rc.new(TypeValueNode.Unit))));
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&begin_args(usize(0))), &left_out);
+    mark_node_preevaluated(ast_expr_id(&begin_args(usize(0))));
   });
   // Push a new begin-block frame so temp variables are scoped correctly.
   _fr := env.push_frame(true);
