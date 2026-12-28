@@ -2602,7 +2602,8 @@ _register_pending_answers :: (
 /// The type that pending impls are looked for: the name that a receiver of it
 /// starts with, and the module that declares it, where that is recorded. Two
 /// modules can each declare a `P`. A built-in type has no `name`: `builtin` is
-/// what it is written as (`str`, `i32`), for a member missed on it.
+/// what it is written as (`str`, `i32`), for a member missed on it, which
+/// forces only the impls of that name that declare the member.
 TypeHead :: struct(name : String, module : Option(String), builtin : String);
 type_head_of :: (fn(ty : &TypeValue, ensures(h.name == type_head_name_for_impl_forcing(ty))) -> (h : TypeHead))(
   TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty), builtin : _builtin_head_name(ty))
@@ -3996,7 +3997,7 @@ force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(Stri
     // written with, or `impl(str, …)` further down is never found
     // (issues/fixed/2026-12-29-a-method-of-a-primitive-declared-further-down-is-not-found-from-code-forced-early.md).
     if(missed.is_some() && !head.builtin.is_empty(), {
-      return(recur(&TypeHead(name : head.builtin.clone(), module : .None, builtin : String.new()), missed));
+      return(recur(&TypeHead(name : head.builtin.clone(), module : .None, builtin : head.builtin.clone()), missed));
     });
     // Any other unnamed receiver (SomeT, tuple, …) cannot select an impl.
     return(PendingImplOutcome.NoneForced);
@@ -4059,7 +4060,10 @@ force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(Stri
     missed,
     .Some(m) => {
       declaring := _force_pending_impls_pass(head, Option(String).Some(m.clone()), false, Option(String).None);
-      match(&declaring, .NoneForced => _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), _ => declaring)
+      // A built-in type has no derive and its impls are spread over `std`:
+      // forcing them all for a name none declares evaluates `impl(i32, …)`
+      // before what it needs is registered.
+      match(&declaring, .NoneForced => if(head.builtin.is_empty(), _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), declaring), _ => declaring)
     },
     .None => _force_pending_impls_pass(head, Option(String).None, false, Option(String).None)
   )
@@ -4201,7 +4205,7 @@ _force_pending_impls_pass :: (fn(head : &TypeHead, declaring : &Option(String), 
           match(
             walk.*.defs.get(di).cloned(),
             .Some(def) => {
-              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (def.*.name.len() == usize(0))) && !(another && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
+              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (head.builtin.is_empty() && (def.*.name.len() == usize(0)))) && !(another && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
               if(is_target, {
                 match(
                   force_pending_def(&walk, &def),

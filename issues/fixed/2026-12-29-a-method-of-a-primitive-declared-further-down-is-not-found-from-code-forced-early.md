@@ -48,7 +48,7 @@ In the second program the reference impl changes which members of `String` are l
 
 ## Fix
 
-`type_head_of` (`src/evaluator/context.yo`) records what a built-in type is written as beside the head name, and a lookup of a NAMED member that misses on a type with no name forces the pending impls under that written name. A trait-bound question (`missed` is `.None`) still forces nothing for a built-in type. A tuple still has no written name.
+`type_head_of` (`src/evaluator/context.yo`) records what a built-in type is written as beside the head name, and a lookup of a NAMED member that misses on a type with no name forces the pending impls under that written name that declare the member, and no other: forcing every impl of a built-in type on a miss evaluated `std/fmt`'s `impl(i32, …)` before `Formatter`'s was registered. So a trait default that no block declares is still not found further down. A trait-bound question (`missed` is `.None`) still forces nothing for a built-in type. A tuple still has no written name.
 
 Tests: the last two cases of `tests/lazy-toplevel-bindings.test.yo`; before the fix the file does not compile (the E0610 above).
 
