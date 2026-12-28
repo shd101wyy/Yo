@@ -51,8 +51,10 @@ accepts one and refuses the other, and both are right.
 Four right programs of 2026-12-25 are entry conditions of rule O2-d (a type definition names every origin it
 holds), which waits for B4 because the tree checker refuses them and the pass accepts them:
 `static-field-beside-named-origin` and `static-field-beside-generic-field` (P1), `member-self-result-assigned-twice`
-(P5) and `holder-copy-through-reference-returned` (P6). They cannot stand in `tests/origins/unsound/`, whose accept
-programs the tree checker must accept; here each has a `precision` row, so the gate fails if the pass refuses one.
+(P5) and `holder-copy-through-reference-returned` (P6). Each has a `precision` row, so the gate fails if the pass refuses one. An
+accepted program of `tests/origins/unsound/` that the tree checker refuses has a row in
+`tests/origins/BOTH-REFUSE.tsv` as well: a user gets the tree checker's error for it until the pass decides alone
+(LOAN_FACTS_PASS §8.5, item 2a).
 
 `typevar-result-lends-parameter` (with its accepted twin `-pos`) and `typevar-result-lends-receiver` are the
 generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the

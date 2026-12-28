@@ -616,7 +616,10 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list (CI runs four).
+  one stripe of the byte-sorted program list (CI runs four). A header speaks of the loan-facts pass alone
+  (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and an
+  accepted one that the tree checker refuses has a row with its code in `tests/origins/BOTH-REFUSE.tsv`
+  (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a program.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73

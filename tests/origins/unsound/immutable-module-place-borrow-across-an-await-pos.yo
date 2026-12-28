@@ -1,0 +1,17 @@
+// expect: accept
+// A borrow of an immutable module-level place lives across an await: nothing can write what the borrow reaches.
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+Limits :: struct(low : i32, high : i32);
+g_limits := Limits(low : i32(3), high : i32(9));
+main :: (fn(io : Io) -> unit)({
+  got := io.await(
+    io.async((io : Io) => {
+      high := &g_limits.high;
+      io.await(yield_now(io));
+      high.*
+    })
+  );
+  assert(got == i32(9), "nothing can write it");
+});
+export(main);
