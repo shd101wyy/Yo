@@ -201,7 +201,7 @@ reason to look again.
 | Integer overflow wraps: "Mojo has no plans on changing this behavior"; division by zero is undefined "as implemented now" | Both trap at every `-O` | `SAFE_MODE.traps` | No, and MJ29 follows from it |
 | The compile-time interpreter allocates; `materialize` copies the value out | Compile-time values are plain data; allocation is outside CTFE | `COMPTIME_METAPROGRAMMING_AUDIT.md:291` | No (MJ21) |
 | A `where` clause on values is proved symbolically at the definition | Run-time facts go to Z3; compile-time facts to CTFE | `plans/reference/DEPENDENT_TYPES_POSITION.md` | No; MJ20 takes the half that fits |
-| Conformance only where the type is defined | An `impl` anywhere; "There is no orphan rule" | `plans/reference/TRAIT_COHERENCE.md:24` | In part: N2 (MJ32) |
+| Conformance only where the type is defined | An `impl` in the module of the type, the trait or a type argument (E0642, v0.2.97) | `plans/reference/TRAIT_COHERENCE.md` rule 5 | Yes, a wider form of it |
 
 ## 4. The ideas, one row each
 
@@ -268,7 +268,7 @@ operators, or builtins" open. The rows below are riders on it.
 
 | Id | What it is | Yo today | Fit | Cost and risk | Recommendation | Slot |
 | --- | --- | --- | --- | --- | --- | --- |
-| MJ32 | **Conformance only at the type's definition.** A draft (`struct-extensions`) would let library B add a method to library A's type | No orphan rule; N2 proposes one for libraries | High as evidence | — | **Rider on N2**: Mojo chose the strictest rule first and is drafting how to loosen it. A rule can be loosened after packages exist and cannot be tightened | before the registry |
+| MJ32 | **Conformance only at the type's definition.** A draft (`struct-extensions`) would let library B add a method to library A's type | The trait's module and that of a type argument count too (`TRAIT_COHERENCE.impl-module`, 2026-12-28) | High as evidence | — | **Used as evidence**: Mojo chose the strictest rule first and is drafting how to loosen it. A rule can be loosened after packages exist and cannot be tightened | before the registry |
 | MJ33 | **A custom message on a constraint**: `where cond else "message"` | E0602 for an unmet method bound points at the bound and prints the trait's members (**measured**, `m14b`) | Low | A message per bound in every signature | **Reject** the clause; fix the diagnostic (F5). The one place a message pays is MJ15 | — |
 | MJ34 | **`Some[Trait]`** in an argument position for an anonymous type parameter | `Impl(Trait)` | — | — | **Have** | — |
 | MJ35 | **Two provided methods of one name are an error**: "Mojo won't choose between them" | A `where` bound selects; `(T <: T2).m(self)` names one (`docs/en-US/TRAITS.md:206`) | — | — | **Have** | — |

@@ -29,20 +29,20 @@ one (type, trait) pair has no meaning to give it.
    depend on the order of the imports. An instance of a type constructor belongs to the
    constructor's module. A type that no module declares (`i32`, a tuple, a bare `T`) has these two
    impls in the prelude alone.
-3. **An impl stands beside its trait or its type** ("Where an impl stands" below, v0.2.97; until then
-   any module could hold any other impl). Every impl of a trait that rule 2 does not name stands in a
-   module that declares the trait, the type, or a type argument of either; anywhere else it is E0642.
-4. **Overlap.** Two impls of one trait whose headers share an instance are an error, in either
+3. **Overlap.** Two impls of one trait whose headers share an instance are an error, in either
    order, one of them generic or both ("Overlap" below; until v0.2.95 this covered a blanket impl
    beside a concrete one, and two generic impls only when they were the same text). There is no
    specialization: a later design that wants one must replace this rule, not work around it.
-5. **Identity.** Rules 1–4 key on the trait's and the type's ids, so an id must name exactly one
+4. **Identity.** Rules 1–3 key on the trait's and the type's ids, so an id must name exactly one
    declaration. Type ids (`stable_type_id`: structs, enums, unions, traits, anonymous structs)
    carry the defining module's stem, and two modules whose stems coincide are told apart by a
    mint-owner registry (`_x2`, …). Before this they were position-only, and std had live
    collisions: `std/collections/deque.yo`'s and `array_list.yo`'s structs (both at 38:5) shared an
    id, so `Deque(T)`'s `Dispose` impl read as a second `Dispose` for `ArrayList(T)`
    (`issues/fixed/trait-ids-omit-the-module-so-two-traits-can-share-one-id.md`).
+5. **An impl stands beside its trait or its type** ("Where an impl stands" below, v0.2.97; until then
+   any module could hold any other impl). Every impl of a trait that rule 2 does not name stands in a
+   module that declares the trait, the type, or a type argument of either; anywhere else it is E0642.
 
 ## Where an impl stands
 
@@ -63,7 +63,7 @@ them; an impl that stands in one of these is seen by everyone who can ask.
 - **`derive(P, …)`** writes impls, and falls under the same rule.
 - **Two modules can each hold an impl with one instance in common**, `impl(generic(T : Type), Pair(A, T), Tr(…))` beside `A` and
   `impl(generic(T : Type), Pair(T, B), Tr(…))` beside `B`. Only a module that names both `A` and `B` can ask about `Pair(A, B)`; it imports
-  both impls, and they are E0612 there (rule 4).
+  both impls, and they are E0612 there (rule 3).
 - **An `extern` type** is the C type it names, so each module that declares it counts. One hole stays: of two modules that declare
   the same C type, one may hold an impl that the other does not import.
 - **Methods without a trait** may stand in any module, as `f64.sqrt` does in `std/math`.
