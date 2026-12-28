@@ -46,5 +46,8 @@ of the trait's members, its associated types and the traits it requires. The pro
 made a `&Dyn` of a trait that writes `static` or an origin's name in a member's signature, even where the impl gives just
 that. v0.2.95 accepts it.
 
+A struct whose field names the origin of the `&Dyn` still refuses such a value:
+`issues/2026-12-29-a-borrowed-dyn-in-a-field-that-names-its-origin-is-refused.md`.
+
 What a method keeps that is called through a `&Dyn` is another matter, and open:
 `issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 1.

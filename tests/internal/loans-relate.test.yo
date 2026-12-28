@@ -592,24 +592,44 @@ test("§3 a field's positions: a mark that came with what replaced a type variab
   _same(_part_of(&pair, TypeStep.Field(at : usize(0))), "[0 ]", "a is A's");
   _same(_part_of(&pair, TypeStep.Field(at : usize(1))), "[1 ][0 2 ]", "b's own is B's; what S holds is not told from A by its shape alone");
 });
-test("§3 a field's positions: what a `Dyn` in a field erases is `static`, whatever its trait names", {
+test("§3 a field's positions: what a `Dyn` in a field erases is `static`, and what stands under a `&Dyn` is held", {
   // `G(T) :: struct(f : Box(Dyn(Fn() -> T)))`: the payload was erased as one
   // that holds nothing that ends, so it has no `T` that ends to return.
   r := _ref(&t_i32(), "p");
   g := _struct("g_t", "G", "ctor_g", "f", _one(&_box(&t_dyn_simple(_one(&t_trait_simple(&String.from("Fn")))))), _one(&r), false);
   _same(_positions_of(&g), "R H ", "T's, and the static");
   _same(_part_of(&g, TypeStep.Field(at : usize(0))), "[1 ]", "f is the static");
-  // `Hd(p) :: struct(d : &(Dyn(Tr), p))`: the lend is `p`'s, the payload is not.
+  // `Hd(p) :: struct(d : &(Dyn(Tr), p))`: the lend is `p`'s. `dyn(&k)` erases no
+  // payload, so what `k` holds is held here too, at a position of its own that
+  // names nothing: as `d : &(K, p)` over `K :: struct(c : &str)` has it.
   d := t_reference_with_origin(&t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))), false, &_origin("p"));
   h := _struct("hd_t", "Hd", "ctor_hd", "d", _one(&d), _one(&_origin("p")), false);
-  _same(_positions_of(&h), "A H ", "p's, and the static");
-  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ][1 ]", "the lend and the payload");
+  _same(_positions_of(&h), "A H ", "p's, and what stands under it");
+  _same(_part_of(&h, TypeStep.Field(at : usize(0))), "[0 ][1 ]", "the lend and what it reaches");
   mut(w) := _new_walk();
   match(
     positions(&mut w, &type_view(&h)),
-    .Ok(ps) => assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "the payload's origin is `static`"),
+    .Ok(ps) => assert(_places_of(&ps.positions(usize(1))).is_none(), "its origin is elided"),
     .Err(e) => panic(&shape_error_text(&e))
   );
+});
+/// How the payload under a `&Dyn` of a trait with one member that returns
+/// `result` is held: `Some(0)` is `static`, `None` an elided origin.
+_under_a_dyn :: (fn(result : &TypeValue) -> Option(usize))({
+  member := _func("self", "p", _one(&t_reference(&t_i32(), false)), result);
+  tr := t_trait(&String.from("Give"), ArrayList(String).new(), _strs("give"), _one(&member));
+  mut(w) := _new_walk();
+  match(positions(&mut w, &type_view(&t_reference(&t_dyn_simple(_one(&tr)), false))), .Ok(ps) => _places_of(&ps.positions(usize(1))), .Err(e) => panic(&shape_error_text(&e)))
+});
+test("§3 a `&Dyn` whose trait writes an origin holds nothing that ends", {
+  // `Dyn(Give(&(i32, static)))` promises a `static`, and nothing compares that
+  // with what the impl of the hidden type gives.
+  assert(_under_a_dyn(&_ref(&t_i32(), "")) == Option(usize).Some(usize(0)), "`static` in the member's result");
+  assert(_under_a_dyn(&_opt(&_ref(&t_i32(), ""))) == Option(usize).Some(usize(0)), "inside a type argument");
+  assert(_under_a_dyn(&_ref(&t_i32(), "q")) == Option(usize).Some(usize(0)), "a name from outside the member");
+  assert(_under_a_dyn(&_ref(&t_i32(), "p")).is_none(), "the member's own origin parameter");
+  assert(_under_a_dyn(&_ref(&t_i32(), "self")).is_none(), "the member's own parameter");
+  assert(_under_a_dyn(&t_reference(&t_i32(), false)).is_none(), "an elided origin");
 });
 test("§3 no silent hole: an instance of one id inside another is not skipped", {
   // A combinator applied twice nests under one id (`src/types/type-key.yo`).

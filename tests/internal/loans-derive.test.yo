@@ -905,13 +905,15 @@ test("§4.1 a call of the run time: a cell holds its payload and not its allocat
   _same(_facts_of(b), "s0 _1.0 -> _3.0\ns1 _4.1 -> _5.0\n", "both");
 });
 test("§4.1 a call of the run time: an item goes to no `static` position, which its `yield` was checked for", {
-  item_ty := _opt(&_ref_ty(&_dyn()));
+  // A box erases its payload as one that holds nothing that ends. What stands
+  // under a `&Dyn` is not erased, and the item holds it.
+  item_ty := _opt(&Rc.new(TypeValueNode.Tuple(no_labels(), shared_list(_two(&_ref_ty(&_box(&_dyn())), &_ref_ty(&_dyn()))))));
   next_sig := _func("", "", "", _one(&_mut_ty(&_closure_ty())), &item_ty);
   mut(b) := _new(&t_unit());
   g := _local(&mut b, &_mut_ty(&_closure_ty()));
   item := _local(&mut b, &item_ty);
   _call(&mut b, item, Callee.Runtime(f : RuntimeFn.GenNext, sig : next_sig), &_l1(g));
-  _same(_facts_of(b), "s0 _1.1 -> _2.0\n", "Option(&Dyn(Tr))");
+  _same(_facts_of(b), "s0 _1.1 -> _2.0\ns0 _1.1 -> _2.2\ns0 _1.1 -> _2.3\n", "Option((&Box(Dyn(Tr)), &Dyn(Tr)))");
 });
 test("§4.1 a call of the run time: the counted cell itself holds its payload, before a handle wraps it", {
   payload := _ref_ty(&t_i32());
