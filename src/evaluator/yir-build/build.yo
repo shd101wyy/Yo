@@ -1213,13 +1213,12 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
 });
 /// Whether `t` names such a variable.
 _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
-/// Why codegen has no closed body of a function that holds a function value
-/// with a future as its result (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`):
-/// nothing says which future a call of it gives, so the run time holds a handle
-/// of an erased type. The body is no trial; it waits for the bodies that suspend.
-ERASED_FUTURE :: "the future of a function value";
-/// Whether such futures are all that keeps `body` open. An `Impl(Future(T))`
-/// that is a parameter's own type is the caller's: that body is a trial.
+/// Whether all that keeps `body` open is the futures that function values give
+/// (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`), or a call of a function
+/// whose own future is not known yet. Nothing says here which future it is.
+/// Codegen knows its type: that of the instance, or of the handle that a call
+/// through a function value returns. An `Impl(Future(T))` that is a parameter's
+/// own type is the caller's: that body is a trial.
 _open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> (only : bool))({
   if(body.closed, {
     return(false);
@@ -1239,10 +1238,27 @@ _open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> 
   });
   true
 });
+/// A copy of `body`, which such futures alone keep open, that is closed: each
+/// of them is a type of its own from here on (`Body.future_instances`).
+_closed_over_futures :: (fn(body : &Body, ensures(own.closed == body_is_closed(&own))) -> (own : Body))({
+  mut(own) := body.clone();
+  for(body.locals.indices(), l => {
+    ty := Rc.clone(body.locals(l).ty);
+    for(&_open_ends(&ty), end => {
+      match(end, Rc(.SomeT({ id })) => if(!own.future_instances.contains(id), own.future_instances.push(id.clone())), _ => ());
+    });
+  });
+  own.closed = body_is_closed(&own);
+  own.key.instance = _kept_instance(replace(&mut own.key.instance, String.new()));
+  own
+});
 /// Count the open `body` under `why` (`_open_reason`), and keep what codegen
 /// says of it.
-_count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted == (old(g_counted) + usize(1)))) -> unit)({
-  _keep_none(spec, if(g_emits && _open_by_erased_futures(body), String.from(ERASED_FUTURE), why.clone()));
+_count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted >= (old(g_counted) + usize(1)))) -> unit)({
+  if(g_emits && _open_by_erased_futures(body), {
+    own := _closed_over_futures(body);
+    match(_validated(&own, &spec.root), .Some(leaks) => _keep(Kept.Lowered(body : own, leaks : leaks)), .None => _keep_none(spec, why.clone()));
+  }, _keep_none(spec, why.clone()));
   _count(why);
 });
 /// Hand the pass's half `half` of the line of the body rooted at `root` to
@@ -1458,7 +1474,8 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
       mut(literals) := ArrayList(LiteralStores).new();
       (mut(i) : usize) = usize(0);
-      while(!trial && (i < built.literals.len()), i = (i + usize(1)), {
+      waits := (trial && !(g_emits && _open_by_erased_futures(&built.body)));
+      while(!waits && (i < built.literals.len()), i = (i + usize(1)), {
         asked := _lower_and_count(&built.literals(i), infos, loans);
         match(built.literals(i).made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
@@ -1819,5 +1836,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
-export(YirMode, CountRow, ERASED_FUTURE, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);
