@@ -25,6 +25,7 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
 { c_params } :: import("../shared/prototype.yo");
+{ STATE_FIELD, held_places } :: import("../shared/step.yo");
 { CValue, CLocal, CLine, Printer, local_c_name, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, address } :: import("./places.yo");
 { operand, type_of_operand, aggregate, fill, array_of, discriminant, len_of, check, drop_place } :: import("./values.yo");
@@ -33,7 +34,7 @@
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
 { async_literal } :: import("./starts.yo");
-{ step_local, dispatch, suspend_yield, finish, held_places } :: import("./steps.yo");
+{ step_local, dispatch, suspend_yield, finish, in_states } :: import("./steps.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -475,11 +476,11 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
 print_release :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || body.frame.is_some())) -> (r : Result(ArrayList(CLine), Unprinted)))({
   mut(p) := try(_step_printer(n, body));
   held := held_places(body);
-  if(held.len() > usize(0), p.line("int s = sm->__yo_fs;"));
+  if(held.len() > usize(0), p.line(`int s = sm->${STATE_FIELD};`.as_str()));
   for(&held, row => {
-    p.line(`if (${row.1}) {`.as_str());
+    p.line(`if (${in_states(&row.states)}) {`.as_str());
     p.depth = (p.depth + usize(1));
-    try(drop_place(&mut p, n, body, row.0));
+    try(drop_place(&mut p, n, body, row.place));
     p.depth = (p.depth - usize(1));
     p.line("}");
   });
