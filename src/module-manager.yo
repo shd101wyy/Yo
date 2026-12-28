@@ -40,7 +40,7 @@ env_mod :: import("std/env");
   BK_IMPORT
 } :: import("./expr.yo");
 { fnv1a64, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
-{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
+{ ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry, expr_info_table_drop_tree } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
 { source_text } :: import("./lexer.yo");
@@ -95,7 +95,7 @@ env_mod :: import("std/env");
 { set_flip_prelude_env } :: import("./evaluator/trait-checking.yo");
 { purge_function_side_tables } :: import("./evaluator/types/function.yo");
 { purge_function_value_tables } :: import("./function-value.yo");
-{ purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by } :: import("./evaluator/values/impl.yo");
+{ generic_impl_values_owned_by, purge_generic_impls_owned_by, purge_concrete_trait_impls_owned_by, purge_ifc_memo_owned_by } :: import("./evaluator/values/impl.yo");
 { purge_gen_types_owned_by } :: import("./evaluator/builtins/gen.yo");
 { purge_type_intern_owned_by } :: import("./types/intern.yo");
 { purge_comptime_calls_with_types_of } :: import("./evaluator/calls/comptime-fn.yo");
@@ -2584,6 +2584,8 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
     if(out_vals.len() > usize(0), {
       _summarize_module_bodies(abs.clone(), module_walk_key(&mod_exprs, &env), &minted, &env, &ctx.expr_info_table);
     });
+  }, {
+    _drop_generic_bodies(abs, module_walk_key(&mod_exprs, &env), &ctx.expr_info_table);
   });
   // ALWAYS unregister — a leaked currently-loading entry poisons every
   // LATER check that imports this module: `demand_load_module` then
@@ -2654,6 +2656,17 @@ _walk_def_values :: (fn(defs : &ArrayList(PendingDef)) -> ArrayList(EvalValue))(
     di = (di + usize(1));
   });
   out
+});
+/// `compile` keeps one table for the whole run, and nothing reads the entries of
+/// a generic definition's body once its module is evaluated: codegen emits the
+/// specializations, which are evaluated on clones of their own. They are half of
+/// what std's evaluation records.
+_drop_generic_bodies :: (fn(owner : &String, walk_key : &String, table : &ExprInfoTable) -> unit)({
+  drop_body := (fn(v : &EvalValue, table : &ExprInfoTable) -> unit)(match(v, Rc(.FuncVal(fvd, _)) => expr_info_table_drop_tree(table, &fvd.*.*.body), _ => ()));
+  for(&generic_impl_values_owned_by(owner), v => drop_body(v, table));
+  mut(values) := type_trait_method_values_owned_by(owner.clone());
+  match(finished_walk_for(walk_key), .Some(walk) => values.extend(_walk_def_values(&walk.*.defs)), .None => ());
+  for(&values, v => if(match(v, Rc(.FuncVal(fvd, _)) => (fvd.*.*.forall_names.len() > usize(0)), _ => false), drop_body(v, table)));
 });
 _push_non_generic_fn_values :: (fn(src : &ArrayList(EvalValue), dst : &mut ArrayList(EvalValue)) -> unit)({
   (i : usize) = usize(0);
@@ -2804,6 +2817,8 @@ mm_load_prelude_file :: (
       pmi = (pmi + usize(1));
     });
     summarize_function_bodies(&prelude_values, &prelude_ctx.expr_info_table, &prelude_env);
+  }, {
+    _drop_generic_bodies(&prelude_owner, module_walk_key(exprs, &prelude_env), &prelude_ctx.expr_info_table);
   });
   profile_record_module(
     module_fs_path(&mm_resolve_entry_abs(input_path.clone(), std_path.clone())),

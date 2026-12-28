@@ -2184,14 +2184,16 @@ evaluate_begin_expression :: (
     if(lf_body, {
       loan_bodies_report();
     });
-    sr_r := try(sr_res);
-    try(sr_used);
-    try(raise_pass_errors(ctx));
-    match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
+    // Before an error leaves: a definition-time trial swallows it, and a depth
+    // that stayed up would keep the scopes of every later body to the end.
     scope_release_set_depth(sr_saved_depth);
     if(sr_saved_depth == usize(0), {
       scope_release_body(sr_mark, &sr_entry);
     });
+    sr_r := try(sr_res);
+    try(sr_used);
+    try(raise_pass_errors(ctx));
+    match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     local_borrows_truncate(lb_mark);
     // The flow sets (O-2 §7) die with the function body, not the block.
     local_borrow_joins_truncate(lb_mark);
