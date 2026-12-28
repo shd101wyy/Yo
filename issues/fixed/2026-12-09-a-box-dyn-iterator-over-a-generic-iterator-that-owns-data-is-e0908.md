@@ -4,8 +4,8 @@
 list (`ArrayList(T).into_iter()`) cannot be erased behind `Dyn(Iterator)`,
 and the error points at line 1 and a compiler-made name.
 
-**Status:** fixed for v0.2.96: the receiver is an owned local, as the other arguments are. Found again on 2026-12-28 with a view struct
-(`struct(at : &(i32, p), n : i32)`) behind `dyn(&mut view)`. Test: `tests/dyn.test.yo`, "a dyn over a generic impl whose receiver holds data
+**Status:** fixed for v0.2.96: the receiver is an owned local, as the other arguments are.
+A struct that borrows a local is still refused behind a `Dyn` that names no origin, with E0912 at its construction. Test: `tests/dyn.test.yo`, "a dyn over a generic impl whose receiver holds data
 writes the value itself".
 
 Found 2026-12-09 while writing the `yo effects` fixtures of LH-5a
