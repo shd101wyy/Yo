@@ -1041,6 +1041,41 @@ do for C. *Amended 2026-12-25 (§16.2, A3): the frames pass writes the frame int
 frame locals in field order and the shape of each slot; no printer orders, pads or sizes a frame.* Exit: `yir` with no fallback on the language suite, std, the `tests/internal` files in CI, the CLI
 cases and the example projects; O5; O4 under `yir` on every native leg; the sanitizer and thread batteries.
 
+**The cut of step 3** (2026-12-28, one lane, one PR a piece; each keeps the knob at `tree`).
+
+| Piece | What it prints | What turns from fallback to printed | Depends on |
+| --- | --- | --- | --- |
+| F1 `gen` | `src/yir/frames.yo` (the pass) and a `gen` body: its step, its literal, `next` and `drop` | the step of every `gen`; "a step of a generator" and the literals of the 22 language test files with a `gen` (`generators`, `generic-suspendable-instances`, `contracts-inherited-steps`, `generic-recursive-suspendables`, `trait-default-instances`, `ref-payload-binding`, …), and std's iterators written with `gen` | |
+| F2 `coro` | the parameter, the argument of a resume, the result, `resume` | the 13 files with a `coro` (`coroutines`, `contracts-exit-after-drops`, `operand-order`, `opaque-impl-member`, …) | F1 |
+| F3 starts and waits | in an ordinary body: the literal of an `io.async`, `future-start`, and `__yo_io_await`, `__yo_io_spawn`, `__yo_join_handle_await`, `__yo_box_future_new`. The futures' own code is still the tree emitter's | 1,778 literals and 191 calls of the 509 files' run: the functions of the 132 files with an `io.async` that do not themselves suspend | |
+| F4 `async`, no await | an `io.async` body that never waits: frame, step, release | "an async body" (318) and those steps | F1, F3 |
+| F5 `async`, awaits | `suspend(await)`: a child in the frame, a cell in the await slot, an operation of the loop; the abort of each state and the walk | the steps of the 197 files that await; the 41 files of `tests/async` | F4 |
+| F6 the rest | `spawn_scoped` and the operation's slot, `future-of`, the future of a function value, the `recur` of a future or a generator | the last 16 rows with the reason `suspend` | F5 |
+| F7 no fallback | nothing new: `yir` on the language suite, std, the CLI cases, `src/main.yo`; the frames' sizes and the generator and await benchmarks beside the tree emitter's | step 3's exit | F2, F6, the other fallback kinds |
+
+The gate of a piece: its dump and frame goldens (`tests/yir/dump/suspend/`), a CLI case that runs a program under
+`YO_EMIT_VIA=yir` and refuses a fallback, the files of its row under `auto` with the address sanitizer, one full
+list of the language suite under `auto`, and with the knob off the C of `src/main.yo` byte for byte.
+
+Decided with the cut:
+
+- **What is outside a step stays one text for both emitters**: the frame's C type, the cell, its vtable, the
+  constructors, `next`, `resume`, the task's resume function. A new frame is zeroed and gets its captures, whichever
+  emitter prints the literal. What changes hands is the list of frame fields, the step, what a state holds, and
+  what a state waits for.
+- **The frame is chosen before the step is printed**, since the C type of a `gen` stands before every function. The
+  pass says at that point whether the body can be printed. A body it accepted and the printer refuses is an error of
+  the compiler, under `auto` too.
+- **No move flag.** What a suspended frame holds is known for each state (rule V8: no drop stands under a run-time
+  flag), so the pass writes, for each `suspend`, the places that hold a value with drop glue, and the release of a
+  frame drops those of its state, newest first. Before the first step a frame holds its captures, and after a
+  `return` nothing: the body has dropped them (`captures_owned`).
+- **A local is in the frame** when its value is live across a `suspend`, or when its address was taken and its
+  storage has not ended there. It is a field from its first store to its last read: no local moves between the
+  frame and the stack.
+- **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
+  generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
+
 **Step 4, the flip.** 4a: one PR makes `yir` the default (gate G-b). 4b: one PR deletes what §8.1's L7 row lists
 and moves the shared leaf functions (gate G-c). Each is one commit, so each can be reverted as one.
 
