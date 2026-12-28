@@ -26,7 +26,7 @@
 { start_gen_frame, gen_member_name } :: import("../exprs/gen.yo");
 { emit_io_op_place } :: import("../async/state-machine.yo");
 { sig_is_variadic } :: import("../../yir/place-type.yo");
-{ CNames, CSymbol, CAwait } :: import("./names.yo");
+{ CNames, CSymbol, CAwait, CHECK_REPORT } :: import("./names.yo");
 { value_c_type, future_value_of, future_literal_of, runs_at_once_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of } :: import("./future-names.yo");
 /// The function a call of `instance` names, when a definition of it is
 /// printed.
@@ -143,6 +143,7 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
   if(sig_is_variadic(sig), `${pointer.substring(usize(0), pointer.len() - usize(1))}, ...)`, pointer)
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
+_CHECK_FAILED_WITH :: "__yo_ir_check_failed_with";
 /// The function a failed check calls, defined on its first use, so that a
 /// program printed by the tree emitter alone does not have it.
 _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED)) -> (name : String))({
@@ -160,6 +161,28 @@ _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _
   if (shown == 2) fprintf(stderr, ": %lld not in [0, %lld)", (long long)found, (long long)limit);
   fprintf(stderr, " (at %.*s:%u:%u)\\n", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);
   __yo_abort();
+}
+`.as_str()
+    );
+  });
+  key
+});
+/// The function of a check whose report is a static record, and the record's
+/// type, defined on the first use.
+_check_failed_with :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED_WITH)) -> (name : String))({
+  key := String.from(_CHECK_FAILED_WITH);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    failed := _check_failed(context);
+    params := `(const ${CHECK_REPORT}* r, uint64_t found, uint64_t limit)`;
+    context.base.value_enum_rc_protos.push_str(
+      `typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } ${CHECK_REPORT};
+static _Noreturn void ${key}${params};
+`.as_str()
+    );
+    context.base.value_enum_rc_defs.push_str(
+      `static _Noreturn void ${key}${params} {
+  ${failed}(r->message, r->message_len, r->detail, r->detail_len, r->file, r->file_len, r->line, r->column, r->shown, found, limit);
 }
 `.as_str()
     );
@@ -201,6 +224,7 @@ impl(
     start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> start_gen_frame(ty, at, record, self)),
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self)),
     check_failed : ((self : &mut Self) -> _check_failed(self)),
+    check_failed_with : ((self : &mut Self) -> _check_failed_with(self)),
     future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self, ty)),
     future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self, ty)),
     io_call : ((self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> io_call_of(io_ty, io_code, entry, future)),
