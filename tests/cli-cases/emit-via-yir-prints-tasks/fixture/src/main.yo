@@ -1,0 +1,155 @@
+//! Tasks that wait: for a future in their own frame, for one that never
+//! suspends, for a cell, for an operation of the loop and for a scoped child.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ yield_now } :: import("std/async/waker");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+Noisy :: struct(name : String);
+impl(
+  Noisy,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      println(`drop ${self.name}`);
+    })
+  )
+);
+noisy :: (fn(name : &str) -> Noisy)({
+  println(`open ${name}`);
+  Noisy(name : name.to_owned())
+});
+/// It never suspends.
+at_once :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(_e : Io) => (n * i32(2))));
+later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(e : Io) => {
+    e.await(yield_now(e));
+    n + i32(1)
+  })
+);
+named :: (fn(name : String, io : Io) -> Impl(Future(Noisy)))(
+  io.async({ name }(e : Io) => {
+    e.await(yield_now(e));
+    Noisy(name : name)
+  })
+);
+/// Values on both sides of an await, and a capture that the body moves out.
+values :: (fn(held : Noisy, io : Io) -> Impl(Future(i32)))(
+  io.async({ held }(e : Io) => {
+    first := noisy("first");
+    a := e.await(at_once(i32(4), e));
+    b := e.await(later(a, e));
+    taken := held;
+    made := e.await(named(`made`, e));
+    println(`value ${a} ${b} ${taken.name} ${made.name} ${first.name}`);
+    a + b
+  })
+);
+/// It leaves from within a loop, and drops what it still holds.
+early :: (fn(io : Io) -> Impl(Future(usize)))(
+  io.async((e : Io) => {
+    mut(list) := ArrayList(Noisy).new();
+    (mut(i) : i32) = i32(0);
+    while(i < i32(5), {
+      list.push(e.await(named(`item ${i}`, e)));
+      if(i == i32(1), {
+        println(`early ${list.len()}`);
+        return(list.len());
+      });
+      i = (i + i32(1));
+    });
+    usize(0)
+  })
+);
+arms :: (fn(which : Option(i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ which }(e : Io) =>
+    match(
+      which,
+      .Some(n) => if(e.await(later(n, e)) > i32(5), e.await(later(i32(50), e)), e.await(at_once(n, e))),
+      .None => {
+        e.await(yield_now(e));
+        i32(-1)
+      }
+    )
+  )
+);
+lent :: (fn(s : &String, io : Io) -> Impl(Future(usize)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    s.len()
+  })
+);
+/// Aborted while its child waits: the child drops first, then its parent.
+waits_for_ever :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((e : Io) => {
+    _outer := noisy("outer");
+    e.await(
+      e.async((f : Io) => {
+        _inner := noisy("inner");
+        f.await(sleep(Duration.from_secs(i64(60)), f));
+      })
+    );
+    println(`value never`);
+  })
+);
+scoped :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    h := e.spawn_scoped(later(i32(6), e));
+    other := e.await(later(i32(1), e));
+    joined := e.await(h.join(e));
+    other + joined.unwrap_or(i32(100))
+  })
+);
+Slot :: Rc(RefCell(Option(JoinHandle(unit))));
+/// A task that aborts itself keeps running to its next wait, and what it holds
+/// is dropped once.
+aborts_itself :: (fn(slot : Slot, io : Io) -> Impl(Future(unit)))(
+  io.async({ slot }(e : Io) => {
+    before := noisy("before");
+    e.await(yield_now(e));
+    _moved := before;
+    slot.*.with(h => match(h, .Some(handle) => handle.abort(), .None => ()));
+    println(`self aborted`);
+    e.await(yield_now(e));
+    println(`value never`);
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  println(`done ${io.await(values(noisy("given"), io))}`);
+  println(`done ${io.await(early(io))}`);
+  println(`arm ${io.await(arms(.Some(i32(9)), io))} ${io.await(arms(.Some(i32(2)), io))} ${io.await(arms(.None, io))}`);
+  s := `seven..`;
+  println(`lent ${io.await(lent(&s, io))}`);
+  println(`scoped ${io.await(scoped(io))}`);
+  t := io.spawn(waits_for_ever(io));
+  io.await(yield_now(io));
+  t.abort();
+  println(`abort ${t.await().is_none()}`);
+  // Never started: its capture is dropped.
+  unstarted := io.spawn(values(noisy("unstarted"), io));
+  unstarted.abort();
+  println(`abort ${unstarted.await().is_none()}`);
+  boxed := BoxFuture.new(later(i32(40), io));
+  println(`value ${io.await(io.async({ boxed }(e : Io) => (e.await(boxed) + i32(1))))}`);
+  io.await(
+    io.async((e : Io) => {
+      e.await(sleep(Duration.from_millis(i64(1)), e));
+      println(`slept ${i32(1)}`);
+    })
+  );
+  slot := Slot.new(RefCell(Option(JoinHandle(unit))).new(.None));
+  h := io.spawn(aborts_itself(slot.clone(), io));
+  slot.*.with_mut({ h }(at) => {
+    at.* = .Some(h);
+  });
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  println(`self ${i32(2)}`);
+  // The handle and the task hold each other.
+  slot.*.with_mut(at => {
+    at.* = .None;
+  });
+});
+export(main);
