@@ -758,6 +758,12 @@ caller freezes all of them. A signature names a narrower origin by writing a
 parameter's name: `-> &(i32, s)` borrows from `s` only, and the call leaves the
 other arguments free.
 
+A function value that stands where a function type is expected may name a
+narrower result origin than that type, never a wider one (E0923). The arms of a
+`cond` or a `match` and the elements of an array literal take the type of the
+first one, so the others must fit it: to join functions that borrow from
+different parameters, write a type that covers both.
+
 ```yo
 { assert } :: import("std/assert");
 

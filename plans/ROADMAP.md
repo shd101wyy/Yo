@@ -77,7 +77,7 @@ holds a release.
 
 Open:
 
-- The borrow checker (B4): the loan-facts pass decides, and it has a verdict on every body of `src/` and `std/`. The tree checker is deleted in v0.2.97 ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
+- The borrow checker (B4): the loan-facts pass decides, and it has a verdict on every body of `src/` and `std/`. In v0.2.96 the tree checker must accept too; the pass decides alone and the tree checker is deleted once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5 (2a) hold, planned for v0.2.97.
 - The C printer that reads YIR, and the calling convention its LLVM twin needs ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
 - The bundled C toolchain on Linux is published and opt-in. Before it is the default, G-T runs on every develop push and is green ten times ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
 - The names in the emitted C no longer depend on the order in which things are compiled, which the stored std needs first ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).

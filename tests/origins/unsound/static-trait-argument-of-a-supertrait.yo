@@ -1,0 +1,20 @@
+// expect: E0923
+// A trait whose `where` says `static` in the argument of a supertrait, implemented for
+// every `K(T)`: `get2` is given a `K` that holds a borrow of a local, and its result
+// says `static`
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
+Tr2 :: trait(nop : (fn(self : &Self) -> unit), where(Self <: Give(Option(&(str, static)))));
+impl(generic(T : Type), where(T <: Copy), K(T), Tr2(nop : (fn(self : &Self) -> unit)(())));
+get2 :: (fn(generic(S : Type), s : &S, where(S <: Tr2)) -> Option(&(str, static)))(s.give());
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello heap string");
+  k := K(Option(&str))(c : .Some(x.as_str()));
+  r := get2(&k);
+  x = String.from("o");
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);

@@ -447,6 +447,76 @@ comptime_expect_error({
   });
   _d1_send_dyn_reaches_global();
 });
+// D1: a `Dyn` with no marker, made on the thread, is called there through its
+// vtable, and that call has no body: every method is walked where it is built
+// (issues/fixed/2026-12-29-the-thread-reach-walk-does-not-see-a-call-through-a-dyn-made-on-the-thread.md).
+comptime_expect_error({
+  _d1_thread_lends_a_dyn :: (fn() -> unit)({
+    t := Thread(unit).spawn((io : Io) => {
+      p := _PushesToGlobal(unused : i32(0));
+      (d : &Dyn(_GlobalPusher)) = dyn(&p);
+      d.push_one();
+    });
+    t.join();
+  });
+  _d1_thread_lends_a_dyn();
+}, "makes a trait object whose method 'push_one'");
+// ...and one a function it calls returns.
+_d1_make_pusher :: (fn() -> Box(Dyn(_GlobalPusher)))(dyn(Box.new(_PushesToGlobal(unused : i32(0)))));
+comptime_expect_error({
+  _d1_thread_calls_a_dyn_maker :: (fn() -> unit)({
+    t := Thread(unit).spawn((io : Io) => {
+      d := _d1_make_pusher();
+      d.*.push_one();
+    });
+    t.join();
+  });
+  _d1_thread_calls_a_dyn_maker();
+}, "makes a trait object whose method 'push_one'");
+// ...and one built by a generic function, for each instance it is built at.
+_d1_push_through_dyn :: (
+  fn(generic(T : Type), x : &T, where(T <: _GlobalPusher)) -> unit
+)({
+  (d : &Dyn(_GlobalPusher)) = dyn(&x.*);
+  d.push_one();
+});
+comptime_expect_error({
+  _d1_thread_calls_a_generic_dyn :: (fn() -> unit)({
+    t := Thread(unit).spawn((io : Io) => {
+      p := _PushesToGlobal(unused : i32(0));
+      _d1_push_through_dyn(&p);
+    });
+    t.join();
+  });
+  _d1_thread_calls_a_generic_dyn();
+}, "makes a trait object whose method 'push_one'");
+// Canaries: a thread builds a `Dyn` whose methods reach only an atomic, and
+// the main thread builds one that reaches the non-Sync global.
+g_dyn_hits := AtomicI32.new(i32(0));
+_CountsHits :: struct(unused : i32);
+impl(
+  _CountsHits,
+  _GlobalPusher(
+    push_one : (
+      self -> {
+        _n := g_dyn_hits.fetch_add(i32(1), MemoryOrder.AcqRel);
+      }
+    )
+  )
+);
+test("D1 canary: a thread calls through a Dyn whose methods reach only Sync globals", {
+  t := Thread(unit).spawn((io : Io) => {
+    p := _CountsHits(unused : i32(0));
+    (d : &Dyn(_GlobalPusher)) = dyn(&p);
+    d.push_one();
+  });
+  t.join();
+  assert(g_dyn_hits.load(MemoryOrder.Acquire) == i32(1), "the thread called the method");
+  (m : Box(Dyn(_GlobalPusher))) = dyn(Box.new(_PushesToGlobal(unused : i32(0))));
+  before := g_items.with(l => l.len());
+  m.*.push_one();
+  assert(g_items.with(l => l.len()) == (before + usize(1)), "the main thread calls through its own");
+});
 // Canary: a spawn closure may call a function that reads a `Send` constant
 // and an atomic global; the non-Send global above is untouched by it.
 g_hits := AtomicI32.new(i32(0));
