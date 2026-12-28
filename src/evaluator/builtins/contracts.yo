@@ -122,8 +122,6 @@
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `ArrayList(String)` (1 use)
-_c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// `HashSet(String)` (1 use)
 _c_len_2 :: (fn(s : &HashSet(String)) -> usize)(s.len());
 /// Evaluate any of the no-op contract markers (`requires` / `ensures` /
@@ -189,7 +187,14 @@ _evaluate_contract_marker :: (
 /// so registry effects are inert. Declared EARLY: the contract-marker
 /// handlers (evaluate_ghost and friends) read `_is_verify_target`, and
 /// importers can force those lazily before line 900 evaluates.
-(g_verify_target_paths : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+(g_verify_target_paths : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Whether the verifier walks the bodies that register. No command of `yo`
+/// does since PROOF_KERNEL K0 (`cli_main` turns this off): only the tests that
+/// call `verify_and_strip_tasks` do.
+(mut(g_verifier_walks) : bool) = true;
+set_verifier_walks :: (fn(on : bool, ensures(g_verifier_walks == on)) -> unit)({
+  g_verifier_walks = on;
+});
 /// The package `yo build` proves (DEFAULT_ON_VERIFICATION D10): every module
 /// under `root` is a target, except one under an `excluded` root (the std
 /// root, the dependency store: a dependency's contracts are its consumer's
@@ -272,7 +277,9 @@ set_verify_target_paths :: (fn(paths : &ArrayList(String)) -> unit)({
   g_verify_package.replace(Option(VerifyPackage).None);
   g_verify_target_memo.with_mut(m => m.clear());
   paths_owned := paths.clone();
-  g_verify_target_paths.with_mut({ paths_owned }(xs) => xs.extend_from_slice(&paths_owned.*));
+  g_verify_target_paths.with_mut({ paths_owned }(xs) => for(&paths_owned, p => {
+    _ := xs.insert(p.clone());
+  }));
   // A new verification recording starts: forget the previous compile's
   // container twins (watch rounds). Unlike the proved-site table, which
   // `_run_contract_verification` clears AFTER evaluation, twins are recorded
@@ -288,18 +295,7 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
     },
     .None => ()
   );
-  (found : bool) = false;
-  (i : usize) = usize(0);
-  while((i < g_verify_target_paths.with(_c_len_1)) && !found, {
-    match(
-      g_verify_target_paths.with(xs => xs.get(i).cloned()),
-      .Some(p) => if(p == module_path.*, {
-        found = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
+  (found : bool) = g_verify_target_paths.with({ mp : &module_path.* }(xs) => xs.contains(mp));
   if(!found, {
     found = g_verify_package.with({ mp : &module_path.* }(pk) => match(pk, .Some(p) => _package_has_module(p, mp), .None => false));
   });
@@ -4650,6 +4646,15 @@ _callee_param_slot :: (fn(fty : &TypeValue, label : &String) -> Option(TypeValue
     _ => Option(TypeValue).None
   )
 );
+/// Whether the function `fid` checks each of its `requires` clauses `reqs` at
+/// its entry (`requires_enforced_flags`).
+_entry_asserts_all :: (fn(fid : &FuncId, reqs : &ArrayList(AstExpr), ctx : &EvalContext, ensures(r || (reqs.len() > usize(0)))) -> (r : bool))({
+  if(reqs.is_empty(), {
+    return(true);
+  });
+  erased := (is_erased_fn(fid.clone()) || match(specialized_base_of(fid.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+  !erased && reqs.iter().all({ ctx }(p) => requires_is_runtime_checkable(p, &ctx.expr_info_table))
+});
 _stash_callsite_contracts :: (
   fn(
     e : &AstExpr,
@@ -4692,6 +4697,13 @@ _stash_callsite_contracts :: (
     }
   );
   raw_reqs := hook_func_requires(fid.clone());
+  // Nothing reads the instance when nothing walks this body. What evaluating
+  // it can still find is a `requires` that does not evaluate at this call's
+  // types: the callee's own entry assert finds that too, where every one of
+  // its `requires` has an assert.
+  if(!g_verifier_walks && _entry_asserts_all(&fid, &raw_reqs, ctx), {
+    return(.Ok(()));
+  });
   raw_enss := hook_func_ensures(fid.clone());
   if((raw_reqs.len() == usize(0)) && (raw_enss.len() == usize(0)), {
     return(.Ok(()));
@@ -6927,6 +6939,7 @@ export(
   VerifyTask,
   set_verify_package,
   set_verify_prove_test_files,
+  set_verifier_walks,
   verify_proves_bodies_in,
   set_verify_target_paths,
   _is_verify_target,
