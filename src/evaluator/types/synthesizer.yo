@@ -41,6 +41,7 @@
 {
   is_some_type,
   is_function_type,
+  is_never_type,
   is_pointer_type,
   is_comptime_int_type,
   is_comptime_float_type,
@@ -1859,7 +1860,10 @@ _synthesize_types_impl :: (
       (is_comptime_int_type(given_ty) || is_comptime_float_type(given_ty))
       && _is_runtime_numeric(expected_ty)
     );
-    if(ct_rt_pair || rt_ct_pair, {
+    // `never` has no value and names no variable: a call of that result at a
+    // slot of any type has nothing to unify.
+    no_value := (is_never_type(expected_ty) || is_never_type(given_ty));
+    if(ct_rt_pair || rt_ct_pair || no_value, {
       return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
     });
     if(_flow_coercion_without_binders(expected_ty, given_ty, opts), {

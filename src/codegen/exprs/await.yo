@@ -15,7 +15,8 @@
 {
   is_enum_type,
   is_some_type,
-  is_unit_type
+  is_unit_type,
+  is_valueless_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -224,8 +225,8 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       .None => ()
     );
   });
-  // Unit-result detection (output unit, or unresolved-SomeType + unit call type).
-  is_result_unit := (is_unit_type(&result_type) || (is_some_type(&result_type) && is_unit_type(&expr_type)));
+  // Unit-result detection (output unit or never, or unresolved-SomeType + unit call type).
+  is_result_unit := (is_valueless_type(&result_type) || (is_some_type(&result_type) && is_unit_type(&expr_type)));
   // Unique names per io.await call site. When the await result has no bound temp
   // variable name, fall back to a fresh number in this function so multiple `io.await`
   // calls in one function don't collide on the fixed `__sync_future` /
@@ -352,10 +353,10 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   option_type_name := get_type_string(&option_type, &mut context.base);
   // Extract T from Option(T): the .Some variant's first field type.
   result_type_opt := _option_some_field_type(&option_type);
-  is_result_unit := match(&result_type_opt, .Some(t) => is_unit_type(&t.*), .None => true);
+  is_result_unit := match(&result_type_opt, .Some(t) => is_valueless_type(&t.*), .None => true);
   result_type_name := match(
     &result_type_opt,
-    .Some(t) => if(is_unit_type(&t.*), String.from("uint8_t"), get_type_string(&t.*, &mut context.base)),
+    .Some(t) => if(is_valueless_type(&t.*), String.from("uint8_t"), get_type_string(&t.*, &mut context.base)),
     .None => String.from("uint8_t")
   );
   some_tag := get_enum_variant_c_name(&option_type, String.from("Some"), &context.base);

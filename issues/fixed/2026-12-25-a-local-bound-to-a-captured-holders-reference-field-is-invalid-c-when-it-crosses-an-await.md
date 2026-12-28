@@ -46,5 +46,9 @@ Read through the holder after the `await` (`h.r.*`), or capture the reference it
 ## Fix
 
 A `:=` whose value is read as the reference a field holds folds `(*p)` back to `p` (`_reference_read_init_code`,
-`src/codegen/exprs/init-assignment.yo`). The branch that stores into a slot of the frame did not do it. Test:
+`src/codegen/exprs/init-assignment.yo`). The branch that stores into a slot of the frame did not do it.
+
+A destructuring (`{ r } := h`) failed at the same place for another cause: the field of the frame was declared from the
+type of the pattern's atom, `&T`, with one more pointer over it. It has that type now
+(`_capture_env_variable`, `src/evaluator/shared/suspension-analysis.yo`). Test:
 `tests/async/borrowed-local-across-await.test.yo`.

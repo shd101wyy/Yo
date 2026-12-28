@@ -2742,6 +2742,9 @@ register_verify_task :: (fn(t : VerifyTask) -> unit)({
 /// call it makes of a function with a contract is E0928
 /// (`reject_calls_of_unrun_clause`). One of a `logic` function, a lemma or a
 /// law never runs, and its calls are judged one by one.
+/// The type the function itself is expected to have (the operand of
+/// `io.async`, a trait's member) is no expectation of its clause
+/// (issues/fixed/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md).
 evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
@@ -2749,7 +2752,10 @@ evaluated_for_verify :: (
   may_run := (!ctx.is_law_clause && match(prev_ghost_flag, .Exec => true, _ => false));
   ctx.spec_context = cond(may_run => SpecContext.Clause, true => SpecContext.Spec);
   calls_before := pending_clause_calls();
+  prev_expected := ctx.expected_type.clone();
+  ctx.expected_type = .None;
   out := evaluate_expression_raw(p, env, ctx);
+  ctx.expected_type = prev_expected;
   ctx.spec_context = prev_ghost_flag;
   calls := take_clause_calls(calls_before);
   evaluated := try(out);

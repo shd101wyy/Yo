@@ -1,5 +1,7 @@
 # A coroutine whose tail is a branch with `return`s is rejected under a `completes` clause
 
+**Status:** fixed (v0.2.96)
+
 **Severity:** S2 (a valid program is rejected, with a message about a name that the program does not hold)
 **Found:** 2026-12-24, writing the tests of the double free under a run-time `ensures`
 
@@ -32,3 +34,8 @@ Without the `ensures` the program compiles.
 `_CORO_RET`. The body's tail is a completion too, so the tail's binding `__yo_cv_ret := match(...)` holds the `return`s of the
 arms, whose own bindings then shadow it. The splice skips the tail only when it is a `return` itself (`ends_in_return`). A
 function's `ensures` gives each exit a name of its own (`_checked_exit`).
+
+## Fix
+
+Each checked completion binds the result to a name of its own (`_completion_stmts`), and its checks read that name. Test:
+`tests/contracts-exit-after-drops.test.yo`.

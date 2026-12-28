@@ -26,7 +26,7 @@
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, TypeValueNode, SharedList, t_refine_inner, get_struct_field_comptime_flags, no_types, no_labels } :: import("../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
-{ can_optimize_as_nullable_pointer, get_adopted_extern_c_type, is_box_future_type, is_dyn_cell_type, is_future_trait_type, is_some_type, is_unit_type } :: import("../types/guards.yo");
+{ can_optimize_as_nullable_pointer, get_adopted_extern_c_type, is_box_future_type, is_dyn_cell_type, is_future_trait_type, is_some_type, is_unit_type, is_valueless_type } :: import("../types/guards.yo");
 { enum_tag_is_wide, is_gen_struct_type, resolution_chain_end, type_is_sized } :: import("../types/utils.yo");
 { type_key } :: import("../types/type-key.yo");
 { type_to_string } :: import("../types/string.yo");
@@ -367,7 +367,7 @@ enum_record :: (fn(ty : &TypeValue, ensures(match(&r, .Record(names, members) =>
 // ---------------------------------------------------------------------------
 /// The prefix every future starts with (`__YO_FUTURE_PREFIX`), then its
 /// `result`: the interface a slot that erases its future reads it through. A
-/// `unit` result keeps a byte.
+/// `unit` or a `never` result keeps a byte.
 future_interface_shape :: (fn(output : &TypeValue, ensures(match(&r, .Record(names, members) => ((names.len() == usize(6)) && (members.len() == usize(6))), _ => false))) -> (r : TypeShape))({
   mut(m) := _Members.new();
   m.fixed("header", rc_header_shape());
@@ -375,7 +375,7 @@ future_interface_shape :: (fn(output : &TypeValue, ensures(match(&r, .Record(nam
   m.fixed("vt", _scalar(.Pointer));
   m.fixed("continuation_fn", _scalar(.Pointer));
   m.fixed("continuation_sm", _scalar(.Pointer));
-  m.fixed("result", cond(is_unit_type(output) => _scalar(.Int(bytes : u8(1))), true => TypeShape.Same(ty : Rc.clone(output))));
+  m.fixed("result", cond(is_valueless_type(output) => _scalar(.Int(bytes : u8(1))), true => TypeShape.Same(ty : Rc.clone(output))));
   m.record()
 });
 /// The block `dyn(...)` allocates for a payload of type `payload`: the count

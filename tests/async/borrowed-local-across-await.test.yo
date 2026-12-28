@@ -100,6 +100,7 @@ test("a local a future captures by `&mut` and that is awaited later", {
 /// reference across the await: a field of the frame as a C local does.
 /// issues/fixed/2026-12-25-a-local-bound-to-a-captured-holders-reference-field-is-invalid-c-when-it-crosses-an-await.md
 Holds :: struct(s : &String, n : &i32, p : &Pair);
+derive(Holds, Copy, Clone);
 test("a reference read out of a record and kept across an await", {
   text := String.from("kept");
   num := i32(3);
@@ -116,4 +117,22 @@ test("a reference read out of a record and kept across an await", {
     })
   );
   assert(got == i32(432), "through a captured record and through one of the body");
+  split := io.await(
+    io.async({ h }(io : Io) => {
+      { s, n : m, p } := h;
+      io.await(yield_now(io));
+      (i32(s.len()) * i32(100)) + (m.* * i32(10)) + p.y
+    })
+  );
+  assert(split == i32(432), "by a destructuring");
+  pairs := io.await(
+    io.async((io : Io) => {
+      a := i32(4);
+      b := i32(5);
+      (x, y) := (&a, &b);
+      io.await(yield_now(io));
+      (x.* * i32(10)) + y.*
+    })
+  );
+  assert(pairs == i32(45), "and by one of a tuple of lends");
 });

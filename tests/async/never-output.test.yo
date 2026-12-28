@@ -1,0 +1,52 @@
+//! A future whose body never returns has the output `never`: it has no result,
+//! and an await of it reads none.
+//! issues/fixed/2026-12-27-a-future-whose-body-never-returns-is-invalid-c.md
+{ assert, panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+(g_go : bool) = false;
+test("a body that never returns", {
+  f := io.async((_io : Io) => panic("not run"));
+  later := io.async((io : Io) => {
+    io.await(yield_now(io));
+    panic("not run")
+  });
+  got := if(g_go, {
+    io.await(f);
+    io.await(later);
+    i32(0)
+  }, i32(3));
+  assert(got == i32(3), "the futures are dropped");
+});
+test("awaited in a body that suspends", {
+  got := io.await(
+    io.async((io : Io) => {
+      stop := io.async((_io : Io) => panic("not run"));
+      late := io.async((io : Io) => {
+        io.await(yield_now(io));
+        panic("not run")
+      });
+      io.await(yield_now(io));
+      if(g_go, {
+        io.await(stop);
+      });
+      if(g_go, {
+        io.await(late);
+      });
+      i32(5)
+    })
+  );
+  assert(got == i32(5), "the futures are dropped");
+});
+_hold :: (fn(_f : Impl(Future(i32))) -> i32)(i32(1));
+_run :: (fn(f : Impl(Future(i32)), go : bool, io : Io) -> i32)(if(go, io.await(f), i32(2)));
+_text :: (fn(f : Impl(Future(String)), go : bool, io : Io) -> String)(if(go, io.await(f), String.from("none")));
+test("at a slot of another output", {
+  (f : Impl(Future(i32))) = io.async((_io : Io) => panic("not run"));
+  (g : Impl(Future(String))) = io.async((_io : Io) => panic("not run"));
+  assert(if(g_go, io.await(f), i32(4)) == i32(4), "the output of the annotation");
+  assert(if(g_go, io.await(g), String.from("x")) == String.from("x"), "one with a drop");
+  assert(_hold(io.async((_io : Io) => panic("not run"))) == i32(1), "held");
+  assert(_run(io.async((_io : Io) => panic("not run")), g_go, io) == i32(2), "awaited as an `i32`");
+  assert(_text(io.async((_io : Io) => panic("not run")), g_go, io) == String.from("none"), "awaited as a `String`");
+});

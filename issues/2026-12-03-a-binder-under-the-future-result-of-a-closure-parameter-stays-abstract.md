@@ -113,6 +113,48 @@ The occurrence here is under both: inside the `Fn` bound's result, as the output
 
 E-6 (`ERRORS_AS_VALUES`) removes the row argument from these types and does not change the shape.
 
+## A first attempt (2026-12-28), not merged
+
+Branch `v0296/closure-future-binder`. It found two causes for shapes 1 to 3:
+
+- **At the call.** `src/evaluator/values/anonymous-function.yo` records the type of a closure's body
+  (`register_closure_body_type`) only when no type variable is in it. A future is an `Impl(...)`, a variable in form, so
+  nothing was recorded and `T` stayed unsolved. With a future of a closed output recorded, `T = i32` is solved.
+- **In the instance.** The closure parameter's rebuild (`_capbind_` in `src/evaluator/calls/helper.yo`) copies the declared
+  bound with its `T`. `_resolve_wrapper_carriers_from_env` does not resolve that occurrence: the environment holds
+  `T := i32`, and the occurrence, inside a second wrapper, has a frame level that is not connected to it.
+
+The first half alone is worse than none: at ada9422c47 this program goes from E0610 to invalid C, because the call is typed
+and the instance is not.
+
+```yo
+{ println } :: import("std/fmt");
+twice :: (fn(generic(T : Type), f : Impl(Fn() -> Impl(Future(T))), io : Io) -> Impl(Future(T)))(
+  io.async({ f }(io : Io) => {
+    _a := io.await(f());
+    io.await(f())
+  })
+);
+one :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => i32(1))
+);
+main :: (fn(io : Io) -> unit)({
+  v := io.await(twice({ io }() => one(io), io));
+  println(`${v}`);
+});
+export(main);
+```
+
+```text
+error: expected expression
+  sm->var__a_11854302538263373569 = ;
+```
+
+The branch's tip (eb4a006af6) reads the binder by its name in the instance. It is not built or tested.
+
+Shape 4 is another bug, which needs no closure:
+[`a-comptime-type-parameter-under-a-future-result-is-e0604`](2026-12-28-a-comptime-type-parameter-under-a-future-result-is-e0604.md).
+
 ## Test
 
-Once fixed, shapes 1 to 4 as cases in `tests/async-generic-future-return.test.yo`, each failing before the fix. Shape 5 passes today and can land first as a guard.
+Once fixed, shapes 1 to 3 as cases in `tests/async-generic-future-return.test.yo`, each failing before the fix. Shape 5 passes today and can land first as a guard.

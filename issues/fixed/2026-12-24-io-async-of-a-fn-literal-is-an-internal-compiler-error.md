@@ -28,7 +28,7 @@ A body with an `await` in it ends the same way. The arrow form `io.async((e : Io
 The emitter reads the operand's capture struct from its `ExprInfo` (`expr_info_capture_type`, `src/codegen/exprs/async.yo`). A
 `fn` literal captures nothing and has no such record, and the emitter has no path for that. A contract on such a literal does
 not get this far
-(`issues/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md`).
+(`issues/fixed/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md`).
 
 ## The other operands
 
