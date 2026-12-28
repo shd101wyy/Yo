@@ -16,7 +16,8 @@
 # group's output only when that says plainly how the program ended (`evaluator
 # OK` and no error, or an error and no `evaluator OK`) and the process checked
 # all of its programs. Every other program is checked on its own.
-# The totals that a process prints at its end belong to no program.
+# The totals that a process prints at its end (`[yir]` counts) go into the log
+# of its last program, so that a sum over all logs still has them.
 #
 # The callers check a program again on its own before they report a failure:
 # only a pass may rest on a shared process.
@@ -59,11 +60,11 @@ check_group() { # <part of runs.tsv>
         }
         NR == FNR { logs[$1] = $2; next }
         /^check: parsing / && (substr($0, 16) in logs) { finish(); prog = substr($0, 16); ok = bad = 0; text = $0 "\n"; next }
-        /^check: [0-9]+\/[0-9]+ file\(s\) passed/ { finish(); next }
-        prog == "" { next }
+        prog == "" || /^check: [0-9]+\/[0-9]+ file\(s\) passed/ { next }
         $0 == "check: " prog " — evaluator OK" { ok = 1 }
         /^error/ { bad = 1 }
-        { text = text $0 "\n" }' "$part" "$part.log" > "$part.done"
+        { text = text $0 "\n" }
+        END { finish() }' "$part" "$part.log" > "$part.done"
     fi
   fi
   touch "$part.done"

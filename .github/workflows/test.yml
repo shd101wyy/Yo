@@ -1547,24 +1547,20 @@ jobs:
     # run clean under ASan) and G-E (the sink grep gate, and the totality
     # audit `YO_AUDIT_ORIGIN_TOTALITY`, whose count is 0). The corpus `target`
     # set is printed for the record: its open rows are the parity items.
-    name: Origins corpus, unsound programs, origin totality (G-A, G-B, G-E)${{ matrix.shards && format(' G-B {0}/{1}', matrix.shard, matrix.shards) || '' }}
+    name: Origins corpus, unsound programs, origin totality (G-A, G-B, G-E)${{ matrix.part == 'unsound' && ' G-B' || '' }}
     needs: [changes, tree-hygiene, stage1]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # Five legs (plans/CI_ONE_HOUR.md phase 1): `gates` runs G-E, G-A and the
-    # informational target set; G-B, 77 of the job's 107 min on battery
-    # 45674049929 and growing with every corpus program, is striped four ways
-    # (scripts/origins-unsound.sh SHARD=i/n keeps every program whose sorted
-    # index is i mod n, so the four legs cover the directory exactly once).
+    # Two legs: `gates` runs G-E, G-A and the informational target set, and
+    # `unsound` runs G-B. G-B had four legs of 30 to 48 min while each of its
+    # 1,799 programs was a process of its own (battery 52153370142); they share
+    # processes since scripts/check-programs.sh.
     strategy:
       fail-fast: false
       matrix:
         include:
           - part: gates
-          - { part: unsound, shard: 0, shards: 4 }
-          - { part: unsound, shard: 1, shards: 4 }
-          - { part: unsound, shard: 2, shards: 4 }
-          - { part: unsound, shard: 3, shards: 4 }
+          - part: unsound
     # G-A today ~9 min, G-B ~28 min, G-E totality ~15 min since it checks
     # ./src (#1918): 52 min of gates before the informational target set, so
     # the old 60-minute cap cancelled the job in that last step (battery
@@ -1600,10 +1596,10 @@ jobs:
         run: bash scripts/check-origin-sinks.sh
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
-        run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
-      - name: G-B unsound programs (ASan, stripe ${{ matrix.shard }}/${{ matrix.shards }})
+        run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
+      - name: G-B unsound programs (ASan)
         if: matrix.part == 'unsound'
-        run: SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 YO_CC=clang bash scripts/origins-unsound.sh
+        run: JOBS=4 YO=/tmp/yo-stage1 YO_CC=clang bash scripts/origins-unsound.sh
       - name: G-E origin totality (count 0)
         if: matrix.part == 'gates'
         run: YO=/tmp/yo-stage1 bash scripts/check-origin-sinks.sh --totality
@@ -1661,6 +1657,7 @@ jobs:
           python3 -I scripts/yir-facts-compare.py --self-test
           python3 -I scripts/yir-drop-compare.py --self-test
           bash -n scripts/yir-facts-gate.sh
+          bash -n scripts/check-programs.sh
           bash -n scripts/yir-drop-compare.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1
