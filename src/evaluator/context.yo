@@ -14,7 +14,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, SharedList, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
+{ TypeValue, SharedList, shared_list, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
 { is_function_type, type_decl_module, declares_extern_type } :: import("../types/guards.yo");
@@ -2625,13 +2625,21 @@ declaring_module :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .Enu
 /// imports what they name.
 type_has_a_part_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(match(&ty, Rc(.ExternOpaqueT(..)) => true, _ => false), {
+    for(modules, m => {
+      if(declares_extern_type(&ty, m), {
+        return(true);
+      });
+    });
+    return(false);
+  });
   is_in := (fn(module : &Option(String), modules : &HashSet(String)) -> bool)(match(module, .Some(m) => (modules.contains(m) || modules.contains(&canonical_module_path(m))), .None => false));
   match(
     ty,
     Rc(.Struct({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
     Rc(.EnumT({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
     Rc(.Union({ name })) => is_in(&type_decl_module(&name), modules),
-    Rc(.TraitT({ id })) => (is_in(&stable_type_id_owner(&id), modules) || match(lookup_trait_type_args(&id), .Some(args) => args.iter().any(a => type_has_a_part_in(a, modules)), .None => false)),
+    Rc(.TraitT({ id })) => (is_in(&stable_type_id_owner(&id), modules) || match(lookup_trait_type_args(&id), .Some(args) => _any_has_a_part_in(&shared_list(args), modules), .None => false)),
     Rc(.DynT({ required_trait_types : traits })) => _any_has_a_part_in(&traits, modules),
     Rc(.Tuple({ field_types : fields })) => _any_has_a_part_in(&fields, modules),
     Rc(.TypeAppT({ args })) => _any_has_a_part_in(&args, modules),
@@ -2641,7 +2649,6 @@ type_has_a_part_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensure
     Rc(.SliceT(inner)) => recur(&inner, modules),
     Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
     Rc(.Func({ param_types : params, result })) => (_any_has_a_part_in(&params, modules) || recur(&result, modules)),
-    Rc(.ExternOpaqueT(..)) => modules.iter().any(m => declares_extern_type(&ty, m)),
     _ => false
   )
 });
