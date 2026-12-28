@@ -144,7 +144,7 @@
   FuncCapturedVarInfo,
   record_closure_capture_verdicts
 } :: import("../utils/closure.yo");
-{ extract_fn_trait_from_type, type_implements_fn, type_contains_some_type_for_codegen_param } :: import("../trait-checking.yo");
+{ extract_fn_trait_from_type, type_implements_fn, type_contains_some_type_for_codegen_param, is_future_of_closed_output } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { generic_bounds_check_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
 { evaluate_begin_expression, audit_judge_arm_copies } :: import("../exprs/begin.yo");
@@ -3094,6 +3094,12 @@ evaluate_anonymous_function_implementation :: (
                 );
               });
               has_some := get_all_some_types(body_ty.clone()).len();
+              // A future is an `Impl(...)`, a type variable in form: its output
+              // is what fixes the binder of `Impl(Fn() -> Impl(Future(T)))`
+              // (issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
+              if(is_future_of_closed_output(&body_ty), {
+                register_closure_body_type(func_id.clone(), &body_ty);
+              });
               if(has_some == usize(0), {
                 // SOURCE labels (actual_param_labels), NOT the expected type's
                 // labels — same L3 rule as corrected_func_type above. This

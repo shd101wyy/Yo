@@ -55,6 +55,7 @@
   has_free_type_variable,
   fn_is_instantiated_by_calls,
   is_opaque_value_type,
+  is_type_variable,
   type_mentions_some_type,
   enum_phantom_type_arg_somes,
   is_bound_closure_identity,
@@ -3522,8 +3523,14 @@ future_slot_output_mismatch :: (fn(expected : &TypeValue, given : &TypeValue) ->
     .None => .None
   )
 );
+/// The output of the future `ty` is, resolved as far as it is known.
 _future_output_of :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   match(extract_future_trait_from_type(ty), .Some(Rc(.FutureTraitT({ output : o }))) => Option(TypeValue).Some(resolution_chain_end(&o)), _ => Option(TypeValue).None)
+);
+/// Whether `ty` is a future whose output mentions no type variable. Its own type
+/// is an `Impl(...)`, a variable only in form.
+is_future_of_closed_output :: (fn(ty : &TypeValue) -> bool)(
+  match(_future_output_of(ty), .Some(out) => (!is_type_variable(&out) && (get_all_some_types(&out).len() == usize(0))), .None => false)
 );
 /// Is `e` a function or closure literal (`x => …`, `x -> …`), whose parameters
 /// take their types from the slot it is written in?
@@ -4355,7 +4362,7 @@ export(is_coroutine_trait, coroutine_bound_text);
 export(type_implements_fn);
 export(resolve_assoc_type_for_target, bound_item_origin_violation);
 export(extract_fn_trait_from_type);
-export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, future_slot_output_mismatch, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
+export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, future_slot_output_mismatch, is_future_of_closed_output, is_slot_typed_literal, function_value_origin_mismatch, raise_function_value_origin_mismatch);
 export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);
