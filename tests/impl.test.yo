@@ -208,6 +208,37 @@ test("Test trait method disambiguation with where-clause constraints", {
   assert(use_trait_b(&p) == 20, "use_trait_b should dispatch to TraitDisambigB.get_number (returns y)");
   assert(use_trait_b_explicit(&p) == 20, "use_trait_b_explicit should dispatch to TraitDisambigB.get_number (returns y)");
 });
+// Two bounds of one body that both declare the method select none: E0616, at the
+// body, as on the concrete type. Bounds of two parameters do not meet, even at
+// one concrete type, for a static member too
+// (issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md).
+_StaticA :: trait(make : (fn(n : i32) -> i32));
+_StaticB :: trait(make : (fn(n : i32) -> i32));
+impl(DisambigPoint, _StaticA(make : (n -> n)));
+impl(DisambigPoint, _StaticB(make : (n -> (n + i32(100)))));
+_both_qualified :: (fn(generic(T : Type), x : &T, where(T <: (TraitDisambigA, TraitDisambigB))) -> i32)(
+  ((T <: TraitDisambigA).get_number(x) * i32(100)) + (T <: TraitDisambigB).get_number(x)
+);
+_of_each :: (fn(generic(T : Type, U : Type), x : &T, y : &U, where(T <: TraitDisambigA), where(U <: TraitDisambigB)) -> i32)(
+  (x.get_number() * i32(100)) + y.get_number()
+);
+_static_of_each :: (fn(generic(T : Type, U : Type), _x : &T, _y : &U, where(T <: _StaticA), where(U <: _StaticB)) -> i32)(
+  (T.make(i32(1)) * i32(1000)) + U.make(i32(2))
+);
+test("two bounds that declare one method are ambiguous (E0616)", {
+  p := DisambigPoint(10, 20);
+  comptime_expect_error({
+    both :: (fn(generic(T : Type), x : &T, where(T <: (TraitDisambigB, TraitDisambigA))) -> i32)(x.get_number());
+    _ := both(&p);
+  }, "is ambiguous");
+  comptime_expect_error({
+    both :: (fn(generic(T : Type), _x : &T, where(T <: _StaticA), where(T <: _StaticB)) -> i32)(T.make(i32(1)));
+    _ := both(&p);
+  }, "is ambiguous");
+  assert(_both_qualified(&p) == i32(1020), "the qualified form names the trait");
+  assert(_of_each(&p, &p) == i32(1020), "each parameter's own bound");
+  assert(_static_of_each(&p, &p) == i32(1102), "a static member, each parameter's own bound");
+});
 // A method called on a type-parameter receiver is the bound trait's, even when
 // the type a specialization binds has an inherent method of the same name
 // (issues/fixed/2026-12-03-a-generic-impl-body-calls-the-specializations-inherent-method-instead-of-the-bound-traits.md).

@@ -99,7 +99,9 @@
   ExpectedTypeCtx,
   in_def_time_trial,
   pending_prebound_variable,
-  record_pending_def_variable
+  record_pending_def_variable,
+  begin_local_fn_def,
+  end_local_fn_def
 } :: import("../context.yo");
 { EvalValue, EvalValueNode, ValueCell, create_unknown_val, is_runtime_only_unknown_val, is_type_value, is_module_val, create_runtime_unknown_val_with_name } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, fn_result_origin_names, t_origin_named, t_origin_static, t_reference_with_origin, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_origin_names, fn_result_slot, fn_param_slots, fn_param_in_result_origin } :: import("../../types/definitions.yo");
@@ -3167,7 +3169,11 @@ evaluate_initialization_assignment :: (
   if(field_leaf, chain_ref_leaf_register_node(field_leaf_id));
   // `name :: C.f` is another name of the C function, no value made from it.
   if(is_compile_time_only, mark_function_name(&rhs));
+  // A function defined in a block names itself in its body.
+  is_local_def := (is_compile_time_only && ast_expr_is_atom(&actual_lhs) && ast_expr_is_fn_call(&rhs) && (ctx.is_evaluating_function_body_or_async_block.is_some() || env.in_block()));
+  if(is_local_def, begin_local_fn_def(&ast_expr_token(&actual_lhs), &rhs));
   rhs_ev_res := evaluate_expression_raw(&rhs, &env, ctx);
+  local_fn_var := if(is_local_def, end_local_fn_def(), Option(Variable).None);
   if(is_compile_time_only, unmark_function_name());
   if(field_leaf, chain_ref_leaf_forget_node(field_leaf_id));
   rhs = try(rhs_ev_res);
@@ -3746,7 +3752,7 @@ Use \`::\` for compile-time definitions inside impl.`
     // frame by a re-entrant reference (self- or mutual recursion), that
     // Variable is filled in place below instead of being added a second
     // time — and it is not a shadowing conflict.
-    prebound_opt := pending_prebound_variable(var_name.clone(), &actual_lhs_tok);
+    prebound_opt := if(local_fn_var.is_some(), local_fn_var, pending_prebound_variable(var_name.clone(), &actual_lhs_tok));
     if(var_name != String.from("__yo_self"), {
       shadow_existing := get_variables_from_env(&env, &var_name);
       if(shadow_existing.len() > usize(0), {

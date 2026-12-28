@@ -2,9 +2,10 @@
 
 **Severity:** S2 — a user `Drop` runs on zeroed bytes no constructor produced (a `File` would close fd 0); and because a written but un-`assume_init`ed `MaybeUninit` drops too, it cannot serve as Rust's `ManuallyDrop`/`forget`.
 
-**Status:** OPEN — found 2026-10-23 while looking for a way to forget a value
+**Status:** FIXED 2026-12-28 on `v0296/drop-and-names`;
+found 2026-10-23 while looking for a way to forget a value
 in std (for `RefCell.into_inner`,
-`issues/fixed/2026-10-23-a-move-only-payload-cannot-move-out-of-a-box.md`). Not fixed.
+`issues/fixed/2026-10-23-a-move-only-payload-cannot-move-out-of-a-box.md`).
 
 ## Reproducer
 
@@ -40,13 +41,6 @@ why the bogus drop sees `n == 0` rather than garbage. `assume_init`
 (`Array.default`, `Array.clone`, `std/process/command.yo`) never double-drops.
 Only an unwritten or un-assumed wrapper is wrong.
 
-## Fix direction
-
-Give `MaybeUninit` no drop glue: the compiler treats it like a `Copy`-less
-type with an empty destructor, whatever `BaseType` holds. Codegen's drop and
-dup emission skip it. A test asserts that no `drop` runs for an unwritten
-wrapper or for a written wrapper that is never assumed.
-
 ## Looked at again, 2026-12-28: `std` cannot fix this
 
 `std` has no spelling for storage that holds a `T` and drops nothing:
@@ -60,7 +54,13 @@ wrapper or for a written wrapper that is never assumed.
   `src/evaluator/yir-build/builtins.yo`), and `size_of(MaybeUninit(T)) == size_of(T)` would
   no longer hold.
 
-So the fix is in the compiler: either the drop walk (`_type_needs_drop_inner`,
-`src/types/utils.yo`) and the drop and dup emission treat the prelude's `MaybeUninit` as
-owning nothing, or the union issue above is fixed first and `MaybeUninit(T)` becomes a
-`union`, as Rust's is.
+## Fix
+
+`MaybeUninit(T)` has no drop glue whatever `T` has: the walk that says whether a value has one
+(`_type_needs_drop_inner`, `src/types/utils.yo`) stops at it (`maybe_uninit_payload_type`, `src/types/guards.yo`), and
+the emitter, the YIR builder and its validator all ask that walk. Moves are tracked as before: it is `Copy` only for a
+`Copy` payload.
+
+A value written and never taken by `assume_init` therefore leaks what it owns, as in Rust.
+
+Regression test: `tests/maybe-uninit-drop.test.yo`.

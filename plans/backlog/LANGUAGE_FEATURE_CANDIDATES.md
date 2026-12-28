@@ -450,6 +450,5 @@ Zig's Z1 (`defer`, `errdefer`) and Z2 (error return traces) are open questions, 
 [`an error return trace`](../../issues/questions/2026-12-11-should-an-error-carry-a-return-trace.md). Zig's Z3
 (`comptime_int` of any size) landed in v0.2.92
 ([`COMPTIME_METAPROGRAMMING_AUDIT`](COMPTIME_METAPROGRAMMING_AUDIT.md) C5). SICP's
-two open bugs stay in `issues/`:
-[`a local fn cannot call itself by name`](../../issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md),
+one open bug stays in `issues/`:
 [`the E0401 help suggests operator names`](../../issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md).

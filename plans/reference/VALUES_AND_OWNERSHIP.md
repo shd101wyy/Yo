@@ -71,8 +71,13 @@ There are three kinds of type:
   branch that did not move it. A moved-out value is not dropped by its old owner.
 - **Drop glue** is derived from a type's fields: `Drop.drop(&mut self)` runs first, if the type implements `Drop`, and
   then each field's glue. A value with no drop glue costs nothing at its drop point.
+  `MaybeUninit(T)` has none, whatever `T` holds: its slot may never have been written, and `assume_init` alone gives
+  the value an owner.
 - **`Drop`** (decision 45) is Rust's `Drop`. Its method takes `self : &mut Self`, so a destructor may take a field out
   or reset it, and the field drops that follow read what it left. A `Drop` value type is move-only.
+  - A value of a type with a `Drop` impl is never taken apart: a destructuring or a consuming `match` that would move a
+    part out is E0901 (Rust's E0509), at any depth of the pattern. An arm that binds no part drops the value when it is
+    entered; one that copies parts out drops it at the arm's end.
   - A destructor runs automatically, exactly once. An explicit call (`x.drop()`, `T.drop(&x)`, `(T <: Drop).drop(&x)`)
     is E0915.
   - `drop(x)` (the prelude's, Rust's `mem::drop`) moves `x` in and ends it early. A later use of `x` is E0901.

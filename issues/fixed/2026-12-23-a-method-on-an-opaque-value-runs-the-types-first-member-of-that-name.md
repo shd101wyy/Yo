@@ -58,7 +58,7 @@ The operator: the second lookup existed for `.` calls only.
 
 With supertraits visible, a generic body's check goes further than it did: `self.* != T(0)` under `where(T <: Integer)` is E0634 for its `T(0)`, as `T(0)` is anywhere else in such a body. The check never reached the operand, because `!=` is `Eq`'s and was not found.
 
-Two bounds that both declare the member choose one without a message, as in a generic body: `issues/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md`.
+Two bounds that both declare the member chose one without a message, as in a generic body, until v0.2.96 made both E0616: `issues/fixed/2026-11-25-two-bounds-declaring-the-same-method-pick-one-silently.md`.
 
 ## Test
 

@@ -262,6 +262,13 @@ use_t1(point); // 10
 use_t2(point); // 20
 ```
 
+A body whose bounds are both traits selects neither: `x.get_number()` under
+`where(T <: (T1, T2))` is E0616, whatever the order of the bounds or of the
+impls, as it is on a `Point`. So is a static member, `T.make()`. The qualified
+form names the trait. Bounds of two parameters do not meet: with
+`where(T <: T1), where(U <: T2)`, `t.get_number()` is `T1`'s and `u.get_number()`
+is `T2`'s, also when `T` and `U` are one type.
+
 ## A trait as an interface: handlers and contracts
 
 A trait is also how a function takes a capability it has no type for: the

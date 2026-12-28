@@ -23,6 +23,7 @@
   ast_expr_id,
   ast_expr_to_string,
   ast_call_args_unmarked,
+  ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_is_atom,
   BF_YO_CLAUSE_SCOPE,
@@ -6357,6 +6358,34 @@ inherit_contracted_site :: (fn(from : &AstExpr, to : &AstExpr) -> unit)(
     .None => ()
   )
 );
+/// The body `body` of a contracted function as the value its tail exit binds.
+/// A body that is one expression is not a block, so a temporary it makes
+/// (`by_of(&Plus(…))`) would live to the end of the statements around it, past
+/// the checks that read what its `Drop` writes: it becomes a block of its own.
+/// Only a call that has a call among its arguments can make one: the value of
+/// the call itself is the exit's, and a closure literal (`io.async((…) => …)`)
+/// is moved into it
+/// (issues/fixed/2026-12-26-an-ensures-of-a-single-expression-body-is-checked-before-its-temporary-is-dropped.md).
+_as_checked_tail :: (fn(body : AstExpr, ensures(ast_expr_is_fn_call_of(&tail, BK_BEGIN, Option(usize).None) || (ast_expr_id(&tail) == old(ast_expr_id(&body))))) -> (tail : AstExpr))({
+  makes_temporary := match(
+    &body,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      (nested : bool) = false;
+      for(args, a => {
+        nested = (nested || (ast_expr_is_fn_call(a) && !ast_expr_is_fn_call_of(a, "=>", Option(usize).Some(usize(2)))));
+      });
+      nested && !ast_expr_is_fn_call_of(&body, BK_BEGIN, Option(usize).None)
+    },
+    Rc(.Atom(..)) => false
+  );
+  if(!makes_temporary, {
+    return(body);
+  });
+  tok := ast_expr_token(&body);
+  stmts := ArrayList(AstExpr).new();
+  stmts.push(body);
+  Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BK_BEGIN), TokenKind.Identifier, tok.clone()), Rc.new(stmts), false, tok))
+});
 wrap_function_body_with_contracts :: (
   fn(
     body : &AstExpr,
@@ -6606,7 +6635,7 @@ wrap_function_body_with_contracts :: (
   checked_body := match(_check_returns_in(body, &return_checks, false), .Some(cb) => cb, .None => Rc.clone(body.*));
   // The tail is an exit like a `return`: its value is bound at the declared
   // result type, and the clauses are checked after it.
-  tail_stmts := _checked_exit(Option(AstExpr).Some(checked_body), body_tok.clone(), &return_checks);
+  tail_stmts := _checked_exit(Option(AstExpr).Some(_as_checked_tail(checked_body)), body_tok.clone(), &return_checks);
   (ti : usize) = usize(0);
   while(ti < tail_stmts.len(), {
     out_args.push(Rc.clone(tail_stmts(ti)));
