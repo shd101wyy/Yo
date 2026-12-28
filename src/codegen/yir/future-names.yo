@@ -1,0 +1,38 @@
+//! What the C printer of lowered bodies asks of the C program about futures
+//! (`CNames`, "Futures (F3)"): `context.yo` answers with these.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ get_type_string, io_vtable_struct_of, io_vtable_future_call, FutureValueInfo } :: import("../utils/index.yo");
+{ FunctionGenerationContext } :: import("../functions/context.yo");
+{ define_async_future } :: import("../exprs/async.yo");
+{ CFuture } :: import("./names.yo");
+/// What the program knows of the future value of type `ty`. A local may keep
+/// the slot of the signature it was typed by.
+_info_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&info, .Some(found) => (found.cell_struct.len() > usize(0)), .None => true))) -> (info : Option(FutureValueInfo)))({
+  c_type := match(ty, Rc(.ValueSlot(held)) => get_type_string(held, &mut context.base), _ => get_type_string(ty, &mut context.base));
+  context.base.future_values.get(&c_type).cloned()
+});
+_names_of :: (fn(info : &FutureValueInfo, ensures(names.lent.len() == info.lent_labels.len())) -> (names : CFuture))(
+  CFuture(cell : info.cell_struct.clone(), constructor : info.constructor.clone(), lent : info.lent_labels.clone())
+);
+future_value_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&found, .Some(names) => (names.cell.len() > usize(0)), .None => true))) -> (found : Option(CFuture)))(
+  _info_of(context, ty).map(info => _names_of(&info))
+);
+future_literal_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(match(&found, .Some(names) => (names.cell.len() > usize(0)), .None => true))) -> (found : Option(CFuture)))({
+  info := match(_info_of(context, ty), .Some(found) => found, .None => return(.None));
+  define_async_future(&info.literal, context);
+  .Some(_names_of(&info))
+});
+io_call_of :: (fn(io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String, ensures(match(&call, .Some(text) => text.contains(entry), .None => true))) -> (call : Option(String)))(
+  if(io_vtable_struct_of(io_ty).is_some(), .Some(io_vtable_future_call(io_code, io_ty, entry, future)), .None)
+);
+/// The task's `Io` is in its root frame (`__yo_task_io`). An operation's cell
+/// has none, and the thread's own loop drives it.
+task_wait_of :: (fn(context : &mut FunctionGenerationContext, future : &String, ensures(match(&wait, .Some(text) => text.contains(future.as_str()), .None => true))) -> (wait : Option(String)))({
+  io_ty := match(&context.base.io_type, .Some(ty) => Rc.clone(ty), .None => return(.None));
+  io := String.from("__yo_io");
+  run := match(io_call_of(&io_ty, &io, "run_until", future), .Some(call) => call, .None => return(.None));
+  context.uses_task_io = true;
+  .Some(`{ ${get_type_string(&io_ty, &mut context.base)} ${io}; if (__yo_task_io(${future.*}, &${io}, sizeof(${io}))) ${run}; else __yo_io_run_until(${future.*}); }`)
+});
+export(future_value_of, future_literal_of, io_call_of, task_wait_of);

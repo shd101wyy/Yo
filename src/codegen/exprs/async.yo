@@ -3106,8 +3106,25 @@ kind_frame_captures :: (fn(analysis : AwaitAnalysisResult, capture_type : &Optio
   );
   analysis_kinded
 });
-generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), analysis_in : &Option(AwaitAnalysisResult), indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("async block missing ExprInfo"))));
+/// The future of an awaiting `io.async`, whose code is written: what a caller
+/// needs to make its value.
+_DefinedBlock :: struct(
+  future_type : TypeValue,
+  /// `.None` for a block whose value is its cell.
+  value : Option(FutureValueInfo),
+  capture_type : Option(TypeValue),
+  field_inits : Option(ArrayList(CaptureFieldInit)),
+  constructor : String
+);
+/// The internal error `message` in the definition of a future's code.
+_no_definition :: (fn(message : &str, ensures(none.is_none())) -> (none : Option(_DefinedBlock)))({
+  codegen_fatal(message.to_owned());
+  .None
+});
+/// Write the code of the future of `expr`, an `io.async` whose body awaits: its
+/// state machine, declared here and written after all regular functions.
+_define_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), analysis_in : &Option(AwaitAnalysisResult), context : &mut FunctionGenerationContext, ensures(defined.is_none() || context.base.get_expr_info(expr).is_some())) -> (defined : Option(_DefinedBlock)))({
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(_no_definition("async block missing ExprInfo")));
   // The io.async closure body is extracted ONCE by the dispatcher (via
   // io_async_closure_body) and passed in — reading `cei.value` is a DESTRUCTIVE
   // move (Option(EvalValue) field reads move; see the dyn.yo use-after-move
@@ -3119,7 +3136,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
     io_async_body.*.clone(),
     match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get(usize(0)).cloned(), .Some(x) => Option(AstExpr).Some(x), .None => Option(AstExpr).None), _ => Option(AstExpr).None)
   );
-  body_expr := match(body_expr_opt, .Some(b) => Rc.clone(b), .None => return(codegen_fatal_expr(String.from("async requires exactly 1 argument"))));
+  body_expr := match(body_expr_opt, .Some(b) => Rc.clone(b), .None => return(_no_definition("async requires exactly 1 argument")));
   // POISON GATE (partially-hollow body, FSM path): the io.async closure's
   // body block must carry ExprInfo — a deferred trial that swallowed an
   // error leaves the block unevaluated even when earlier statements (e.g.
@@ -3134,9 +3151,9 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   });
   future_type := Rc.clone(ei.ty());
   if(!type_implements_future(&future_type), {
-    return(codegen_fatal_expr(String.from("async block must have Future type")));
+    return(_no_definition("async block must have Future type"));
   });
-  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(codegen_fatal_expr(String.from("Could not extract Future trait type"))));
+  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(_no_definition("Could not extract Future trait type")));
   // State-machine struct name (this struct IS the Future implementation).
   async_block_id := match(
     &ei.variable_name(),
@@ -3214,6 +3231,19 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
       ),
       .None => ()
     );
+  });
+  block := _DefinedBlock(
+    future_type : Rc.clone(future_type),
+    value : future_value.clone(),
+    capture_type : fsm_capture_type.clone(),
+    field_inits : fsm_field_inits.clone(),
+    constructor : constructor_name.clone()
+  );
+  // A program has the code of one future once, whoever makes the value: a
+  // body printed from its lowered form (`define_async_future`) may have been
+  // here before.
+  if(match(&future_value, .Some(fv) => context.base.frame_infos.contains_key(&fv.c_name), .None => false), {
+    return(.Some(block));
   });
   // Captures are read through the capture struct (`kind_frame_captures`).
   analysis_kinded := kind_frame_captures(analysis, &fsm_capture_type);
@@ -3377,23 +3407,28 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   mut(blocks) := match(context.deferred_async_blocks.take(), .Some(lst) => lst, .None => ArrayList(DeferredAsyncBlock).new());
   blocks.push(dab);
   context.deferred_async_blocks = Option(ArrayList(DeferredAsyncBlock)).Some(blocks);
+  .Some(block)
+});
+generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), analysis_in : &Option(AwaitAnalysisResult), indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  block := match(_define_async_block(expr, io_async_body, analysis_in, context), .Some(defined) => defined, .None => return(String.new()));
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.new()));
   // The future's value: its captures (AFA-2). The constructor runs when it
   // starts (`future_start_code`), so a future dropped cold costs no cell.
   result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => String.from("async_result")), false);
   capture_literal := match(
-    &fsm_capture_type,
+    &block.capture_type,
     .Some(cap_ty) => {
       capture_struct_name := _find_capture_type_c_name(&cap_ty.*, context);
-      Option(String).Some(_build_async_capture_struct_literal(expr, &cap_ty.*, &capture_struct_name, indent.clone(), context, &fsm_field_inits))
+      Option(String).Some(_build_async_capture_struct_literal(expr, &cap_ty.*, &capture_struct_name, indent.clone(), context, &block.field_inits))
     },
     .None => Option(String).None
   );
-  var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
+  var_type_and_name := get_variable_type_string(&block.future_type, result_var.clone(), &mut context.base);
   match(
-    &future_value,
+    &block.value,
     .Some(fv) => _emit_future_value_init(&var_type_and_name, &result_var, &fv.*, &capture_literal, indent, context),
     .None => {
-      constructor_call := match(capture_literal, .Some(lit) => `${constructor_name.clone()}(${lit})`, .None => `${constructor_name.clone()}()`);
+      constructor_call := match(capture_literal, .Some(lit) => `${block.constructor}(${lit})`, .None => `${block.constructor}()`);
       context.base.emitter.emit_string_line(`${indent.clone()}${var_type_and_name} = ${constructor_call};`);
     }
   );
@@ -3886,7 +3921,8 @@ _register_io_async_future_value :: (fn(expr : &AstExpr, ei : &ExprInfo, async_bl
       capture_type : capture,
       lent_labels : lent_labels,
       lent_types : lent_types,
-      body_emitted : false
+      body_emitted : false,
+      literal : Rc.clone(expr)
     ),
     &mut context.base
   );
@@ -4269,28 +4305,46 @@ _define_sync_future :: (
   context.base.emitter.emit_declaration_line("");
   _emit_sync_frame(struct_name, fv, site, result_type, stores_result, result_type_c_name, ccn, eff_capture_type, sync_param_slots, cfn, &call_args, &capture_inline_lines, context);
 });
-/// Generate C for `io.async(closure)` as a LAZY synchronous future (no await
-/// points). The closure is NOT called at io.async time; its function pointer +
-/// capture live in the future struct, and io.await's resume call executes it.
+/// The future of an `io.async` whose body never awaits, whose code is written.
+_DefinedSync :: struct(
+  future_type : TypeValue,
+  value : FutureValueInfo,
+  /// What the future holds of its operand (`_operand_record`), and its C type.
+  held : Option(TypeValue),
+  held_c_type : String,
+  /// It holds a function value.
+  is_function : bool,
+  /// It holds a closure's value, not a literal's captures.
+  is_closure_value : bool,
+  /// The operand's own C, when the caller asked for it.
+  operand : String
+);
+_no_sync_definition :: (fn(message : &str, ensures(none.is_none())) -> (none : Option(_DefinedSync)))({
+  codegen_fatal(message.to_owned());
+  .None
+});
+/// Write the code of the future of `expr`, an `io.async` whose body never
+/// awaits. With `operand_indent` the operand is generated on the way, at that
+/// indentation (`_DefinedSync.operand`).
 ///
 /// The closure's C function name comes from the closure-arg's
 /// `closure_function_value` FuncVal func_id (via get_function_entry); the
 /// closure's runtime params + evidence come from the closure-arg's Func type
 /// directly.
-generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("io.async missing ExprInfo"))));
+_define_sync_async :: (fn(expr : &AstExpr, operand_indent : &Option(String), context : &mut FunctionGenerationContext, ensures(defined.is_none() || context.base.get_expr_info(expr).is_some())) -> (defined : Option(_DefinedSync)))({
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(_no_sync_definition("io.async missing ExprInfo")));
   future_type := Rc.clone(ei.ty());
   if(!type_implements_future(&future_type), {
-    return(codegen_fatal_expr(String.from("io.async must return a Future type")));
+    return(_no_sync_definition("io.async must return a Future type"));
   });
-  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(codegen_fatal_expr(String.from("Could not extract Future trait type"))));
+  future_trait_type := match(extract_future_trait_from_type(&future_type), .Some(ft) => ft, .None => return(_no_sync_definition("Could not extract Future trait type")));
   // Closure argument expression + its info.
   closure_arg := match(
     &ei.runtime_arg_exprs_in_order(),
-    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async")))),
-    .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async")))
+    .Some(rargs) => match(rargs.get(usize(0)).cloned(), .Some(c) => c, .None => return(_no_sync_definition("Missing closure argument for io.async"))),
+    .None => return(_no_sync_definition("Missing closure argument for io.async"))
   );
-  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(codegen_fatal_expr(String.from("Missing closure argument for io.async"))));
+  cei := match(context.base.get_expr_info(&closure_arg), .Some(c) => c, .None => return(_no_sync_definition("Missing closure argument for io.async")));
   // The closure-typing metadata (closure_function_value / capture_type) is set by
   // closure-type.yo on the ORIGINAL closure expr (the FnCall's args[0]); the
   // runtime-arg expr may be a distinct node carrying only the plain value. Consult
@@ -4393,12 +4447,12 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     g_async_block_result_types.with_mut({ per_clone_key, result_type : Rc.clone(result_type) }(m) => m.insert(per_clone_key.clone(), result_type.clone()));
   });
   result_type_c_name := get_type_string(&result_type, &mut context.base);
-  struct_name := match(expr_info_async_state_machine_struct_name(&ei), .Some(s) => s, .None => return(codegen_fatal_expr(String.from("Missing sync future struct name"))));
+  struct_name := match(expr_info_async_state_machine_struct_name(&ei), .Some(s) => s, .None => return(_no_sync_definition("Missing sync future struct name")));
   dispose_function_name := `${struct_name.clone()}_dispose`;
   resume_function_name := `${struct_name.clone()}_resume`;
   // Generate the closure argument value (registers the closure fn + emits capture
   // struct declarations as a side effect), then resolve its C function name.
-  closure_code := _call_generate_expr(&closure_arg, indent.clone(), context);
+  operand := match(operand_indent, .Some(indent) => _call_generate_expr(&closure_arg, indent.clone(), context), .None => String.new());
   // The closure's FuncVal: prefer closure_function_value; the closure may
   // instead be carried as an ordinary anon-fn `value` (set by
   // anonymous-function.yo), so fall back to cei.value when
@@ -4452,9 +4506,8 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     )
   );
   capture_c_name := match(&eff_capture_type, .Some(cap_ty) => Option(String).Some(if(held_function.is_some(), get_type_string(cap_ty, &mut context.base), _find_capture_type_c_name(&cap_ty.*, context))), .None => Option(String).None);
-  capture_field_count := match(&eff_capture_type, .Some(cap_ty) => match(cap_ty, Rc(.Struct({ field_labels : fl })) => fl.len(), _ => usize(0)), .None => usize(0));
-  cfn := match(closure_function_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no closure FUNCTION for io.async sync path"))));
-  ccn := match(capture_c_name, .Some(n) => n, .None => return(codegen_fatal_expr(String.from("no CAPTURE type for io.async sync path"))));
+  cfn := match(closure_function_c_name, .Some(n) => n, .None => return(_no_sync_definition("no closure FUNCTION for io.async sync path")));
+  ccn := match(capture_c_name, .Some(n) => n, .None => return(_no_sync_definition("no CAPTURE type for io.async sync path")));
   // Discover the closure's runtime parameters (non-comptime; its `io`).
   // Func.param_types already excludes comptime params.
   sync_param_slots := ArrayList(SyncParamSlot).new();
@@ -4478,8 +4531,8 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // the cell when the future starts (`future_start_code`).
   fv := match(
     context.base.get_type_c_name(type_key(&future_type)),
-    .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
-    .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))
+    .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(_no_sync_definition("io.async sync future without a registered future value"))),
+    .None => return(_no_sync_definition("io.async sync future without a registered future value"))
   );
   // The slot of the future can state an output that its body never gives
   // (`(f : Impl(Future(i32))) = io.async(_io => panic("x"))`): the body's C
@@ -4494,25 +4547,49 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   if(!context.base.frame_infos.contains_key(&fv.c_name), {
     _define_sync_future(&struct_name, &fv, &_block_site(expr), &result_type, &result_type_c_name, &ccn, &cfn, &eff_capture_type, held_function.is_some(), stores_result, &sync_param_slots, context);
   });
+  .Some(
+    _DefinedSync(
+      future_type : future_type,
+      value : fv,
+      held : eff_capture_type,
+      held_c_type : ccn,
+      is_function : held_function.is_some(),
+      is_closure_value : closure_value.is_some(),
+      operand : operand
+    )
+  )
+});
+/// Generate C for `io.async(closure)` as a LAZY synchronous future (no await
+/// points). The closure is NOT called at io.async time; its function pointer +
+/// capture live in the future struct, and io.await's resume call executes it.
+///
+/// The closure's C function name comes from the closure-arg's
+/// `closure_function_value` FuncVal func_id (via get_function_entry); the
+/// closure's runtime params + evidence come from the closure-arg's Func type
+/// directly.
+generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  made := match(_define_sync_async(expr, &Option(String).Some(indent.clone()), context), .Some(defined) => defined, .None => return(String.new()));
+  ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(String.new()));
+  capture_field_count := match(&made.held, .Some(cap_ty) => match(cap_ty, Rc(.Struct({ field_labels : fl })) => fl.len(), _ => usize(0)), .None => usize(0));
   result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => fresh_local_name(String.from("__io_async_result_"), &context.base.current_function_name)), false);
-  var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
+  var_type_and_name := get_variable_type_string(&made.future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so
   // the closure value (an anon-fn function reference) is NOT a capture
   // struct — initialize the empty capture directly. With captures,
-  // `closure_code` is the capture-struct value.
+  // `made.operand` is the capture-struct value.
   capture_value := cond(
-    held_function.is_some() => `(${ccn.clone()})(${closure_code})`,
-    closure_value.is_some() => closure_code.clone(),
-    (capture_field_count == usize(0)) => `(${ccn.clone()}){0}`,
+    made.is_function => `(${made.held_c_type})(${made.operand})`,
+    made.is_closure_value => made.operand.clone(),
+    (capture_field_count == usize(0)) => `(${made.held_c_type}){0}`,
     true => {
       // Build the capture-struct literal `(<cap>){ .field = field, ... }` from the
       // capture struct's field labels — each captured field is the same-named
       // variable in scope at the io.async call site. (The closure `value` is a
       // function reference, not a capture struct, so it cannot be used here.)
-      cap_labels := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
-      cap_types := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
+      cap_labels := match(&made.held, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
+      cap_types := match(&made.held, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
       lit := String.from("(");
-      lit.push_str(ccn.as_str());
+      lit.push_str(made.held_c_type.as_str());
       lit.push_str("){ ");
       (cli : usize) = usize(0);
       (lit_first : bool) = true;
@@ -4567,7 +4644,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
         cli = (cli + usize(1));
       });
       lit.push_str(" }");
-      // `closure_code` — when the closure arg has captures — is the stack temp
+      // `made.operand` — when the closure arg has captures — is the stack temp
       // the closure emitter built for its capture struct (`__capture_<fid>_N`,
       // exprs/closures.yo), which owns every captured value. Install THAT: the
       // future owns it and the dispose releases it. Re-copying the fields from
@@ -4575,11 +4652,24 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       // reference per captured value per io.async call
       // (issues/fixed/io-async-closure-captures-never-released.md). The literal
       // stays as the fallback for a closure value that is not a capture temp.
-      if(closure_code.starts_with(String.from("__capture_")), closure_code.clone(), lit)
+      if(made.operand.starts_with(String.from("__capture_")), made.operand.clone(), lit)
     }
   );
-  _emit_future_value_init(&var_type_and_name, &result_var, &fv, &Option(String).Some(capture_value), indent, context);
+  _emit_future_value_init(&var_type_and_name, &result_var, &made.value, &Option(String).Some(capture_value), indent, context);
   result_var
+});
+/// Write the code of the future of the `io.async` call `expr`, and nothing of
+/// the call: for a body printed from its lowered form, which makes the value
+/// itself (`src/codegen/yir/starts.yo`). Once a program, for both emitters.
+define_async_future :: (fn(expr : &AstExpr, context : &mut FunctionGenerationContext, ensures(context.base.functions.len() >= old(context.base.functions.len()))) -> unit)({
+  // The two kinds as `_generate_call` tells them apart.
+  analysis := io_async_await_analysis(expr, context);
+  body := if(analysis.is_some(), io_async_closure_body(expr, context), Option(AstExpr).None);
+  if(body.is_some(), {
+    _block := _define_async_block(expr, &body, &analysis, context);
+  }, {
+    _future := _define_sync_async(expr, &Option(String).None, context);
+  });
 });
 export(
   is_async_runtime_extern_name,
@@ -4596,6 +4686,7 @@ export(
   preregister_async_blocks_in_expr,
   preregister_async_block_types,
   generate_io_async_sync_call,
+  define_async_future,
   io_async_await_analysis,
   FusedAwaitSite,
   fused_await_site,
