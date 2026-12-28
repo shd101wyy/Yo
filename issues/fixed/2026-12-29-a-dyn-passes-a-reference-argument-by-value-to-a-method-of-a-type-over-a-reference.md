@@ -2,7 +2,7 @@
 
 **Severity:** S1 — safe code that compiles and reads a wild pointer; with another argument type the C does not compile.
 
-**Found:** 2026-12-29, by an independent test of the borrow checker (the C error); the crash while reducing it. v0.2.95 does both. **Status:** OPEN.
+**Found:** 2026-12-29, by an independent test of the borrow checker (the C error); the crash while reducing it. v0.2.95 does both. **Status:** fixed (v0.2.97).
 
 ## Reproducer
 
@@ -35,13 +35,14 @@ A generic impl reaches it too: `impl(generic(T : Type), K(T), Sink(T)(put : (fn(
 
 Whether a `&T` parameter is passed as a pointer is read off the whole signature (`fn_param_is_ptr_borrow`, `src/types/utils.yo:6842`): it is when another parameter could keep a reference. A method whose `Self` holds a reference answers yes. The vtable slot's signature has no `Self` to read, so it passes the value. The wrapper then casts the value to the method's pointer type (`arg_casts`, `src/codegen/functions/dyn.yo:887`), where C accepts it whenever the value is itself pointer-sized.
 
-## Plan
+## Fix
 
-1. A `Dyn` method slot takes every `&T` parameter as a pointer (a `&Dyn` and a `&` of a function stay as they are). `Self` is erased there, a hidden type may hold a reference, and such a type's method takes every `&T` by pointer. One function says so, `dyn_method_slot_is_ptr` (`src/types/utils.yo`), beside `fn_abi_param_is_ptr`. A `Dyn(Fn(...))` slot has no `Self` in its signature and does not change.
-2. Every side of a slot asks that function: the vtable typedef (`src/codegen/types/generation.yo`), the wrapper's signature (`src/codegen/functions/dyn.yo`), the call through the tree emitter (`dyn_vtable_slot_param_is_ref`), the call through the lowered body's C printer (`src/codegen/yir/calls.yo`) and through the LLVM printer (`src/codegen/llvm/boundary.yo`), and the argument flags of a suspendable function (`src/codegen/async/state-machine.yo`).
-3. The wrapper converts: where the method takes the value, it passes `*argN`; where it takes the pointer, `argN`. It never takes the address of its own copy, which a method that keeps the reference would outlive, and it casts no function pointer.
-4. Tests: the two programs above, a method that keeps the reference, a `Box(Dyn)` and an `Rc(Dyn)` receiver, a generic trait at `T := &String`; run under ASan and UBSan with `-fsanitize=function` under clang, and through the lowered body's C printer and the LLVM printer.
+A `Dyn` method slot takes every `&T` parameter by pointer, except a `&Dyn`, a `&` of a function and a `&unit`, which stay as they were (`dyn_method_slot_is_ptr`, `src/types/utils.yo`). The vtable typedef, the wrapper, the call through the tree emitter, both printers of the lowered body and the argument flags of a suspendable function ask that function. The wrapper converts: it passes `*argN` to a method that takes the value and `argN` to one that takes the pointer (`_wrapper_arg_prefixes`, `src/codegen/functions/dyn.yo`). It casts no function pointer, and a value or a pointer is never cast to the other. A `Dyn(Fn(...))` slot has no `Self` in its signature and did not change.
 
-## What to write instead
+A method cannot keep a reference in the `Self` behind a `Dyn`, because a `Dyn` is made only of an `Escapable` type (E0909), so no program that keeps one is among the tests.
+
+Test: `tests/dyn-reference-params.test.yo`. Before the fix clang refuses its C. The same programs are clean under clang's AddressSanitizer and UndefinedBehaviorSanitizer with `-fsanitize=function`, and through the lowered body's C printer. The LLVM printer prints the calls through a borrowed `Dyn` and leaves a counted `Dyn` and an argument without bytes to the tree emitter, as before.
+
+## What to write instead on v0.2.96 and earlier
 
 Make the `Dyn` from a type that holds no reference, or take the argument by value.
