@@ -41,7 +41,7 @@
   generate_variable_id,
   mint_funcval_env_key,
   register_funcval_cap_slices,
-  CaptureSlice,
+  capture_slices_of,
   bind_parameter,
   find_variable_in_env,
   make_frame,
@@ -1595,7 +1595,7 @@ try_to_implement_function_by_function_type :: (
       // Campaign 2: parallel snapshot of the ORIGINAL Variable handles, as
       // slices of the frames' own lists (`CaptureSlice`, memory plan §0.14;
       // see the twin in evaluator/values/anonymous-function.yo).
-      cap_slices := ArrayList(CaptureSlice).new();
+      cap_slices := capture_slices_of(caller_env);
       (has_fwd_comptime_fn_cap : bool) = false;
       // The forward declarations themselves: the re-run judges its failure
       // only once every one of them is filled.
@@ -1607,18 +1607,17 @@ try_to_implement_function_by_function_type :: (
           caller_env.frame_at(cap_fi),
           .Some(cap_frame) => {
             n_cap_v := cap_frame.variables_len();
+            cap_list := cap_frame.binding_list();
             (cap_vi : usize) = usize(0);
-            (cap_run_start : usize) = usize(0);
             while(cap_vi < n_cap_v, {
+              // Read in place: most bindings are filled.
+              if(!cap_list.*.items.with({ cap_vi }(xs) => (xs(cap_vi).*.is_compile_time_only() && match(xs(cap_vi).*.value().get(usize(0)), .Some(v) => is_unknown_val(&v), .None => true))), {
+                cap_vi = (cap_vi + usize(1));
+                continue;
+              });
               match(
                 cap_frame.variable_at(cap_vi),
                 .Some(cv) => {
-                  if(cv.*.name == "__recur_fn", {
-                    if(cap_vi > cap_run_start, {
-                      cap_slices.push(CaptureSlice(vars : cap_frame.variables(), start : cap_run_start, end : cap_vi));
-                    });
-                    cap_run_start = (cap_vi + usize(1));
-                  });
                   if(!(cv.*.name == "__recur_fn"), {
                     // A VALUELESS comptime fn-typed capture is a FORWARD
                     // DECLARATION (`comptime(is_odd) : (fn ...)` before its
@@ -1664,9 +1663,6 @@ try_to_implement_function_by_function_type :: (
                 .None => ()
               );
               cap_vi = (cap_vi + usize(1));
-            });
-            if(n_cap_v > cap_run_start, {
-              cap_slices.push(CaptureSlice(vars : cap_frame.variables(), start : cap_run_start, end : n_cap_v));
             });
           },
           .None => ()

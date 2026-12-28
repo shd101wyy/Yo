@@ -89,6 +89,7 @@
   first_flow_records_in,
   is_mut_lend_value,
   first_flow_record_in,
+  FlowRecordIds,
   last_flow_record_in,
   record_flow_event,
   FlowEventKind,
@@ -7291,6 +7292,36 @@ reject_mixed_closure_arms :: (
   });
   .Ok(())
 });
+/// Every arm's environment holds `frame` itself at `frame_i`: no arm added a
+/// binding to it or re-bound one, and `Variable`s are shared objects.
+_arms_share_frame :: (fn(case_envs : &ArrayList(Environment), frame_i : usize, frame : &Frame, ensures(r || !case_envs.is_empty())) -> (r : bool))({
+  for(case_envs, case_env => {
+    if(!match(case_env.frame_at(frame_i), .Some(f) => unsafe(__yo_ptr_eq(&f, frame)), .None => false), {
+      return(false);
+    });
+  });
+  true
+});
+/// Every arm's environment holds `base_var` itself at column `at` of `frame_i`.
+/// An arm that is short of it retains the base's.
+_arms_share_variable :: (fn(case_envs : &ArrayList(Environment), frame_i : usize, at : usize, base_var : &Variable, ensures(r || !case_envs.is_empty())) -> (r : bool))({
+  for(case_envs, case_env => {
+    case_var := match(case_env.frame_at(frame_i), .Some(f) => f.variable_at(at), .None => Option(Variable).None);
+    if(!match(case_var, .Some(v) => unsafe(__yo_ptr_eq(&v, base_var)), .None => true), {
+      return(false);
+    });
+  });
+  true
+});
+/// The first column of `frame` from `at` on whose binding `touched` names, or
+/// the frame's length.
+_next_touched_column :: (fn(frame : &Frame, at : usize, touched : &FlowRecordIds, ensures(r >= at)) -> (r : usize))(
+  frame.binding_list().*.items.with({ at, touched }(xs) => {
+    (j : usize) = at;
+    while((j < xs.len()) && !touched.contains(xs(j).*.id()), j = (j + usize(1)), ());
+    j
+  })
+);
 /// Join the arms of a `cond`/`match` into `env`. `bodies` are the arms that
 /// reach the join; `group_log_start` is the flow log's length when the
 /// branch began (its arms' records follow it); `arm_ranges` holds each
@@ -7418,6 +7449,8 @@ merge_and_check_envs :: (
     });
     ci = (ci + usize(1));
   });
+  // The arms' windows start at `group_log_start` or after it.
+  touched := FlowRecordIds.since(group_log_start);
   // Process each frame level from 0 to max_frame_level (inclusive).
   (frame_i : usize) = usize(0);
   while(frame_i <= max_frame_level, {
@@ -7426,11 +7459,21 @@ merge_and_check_envs :: (
       frame_opt,
       .None => (),
       .Some(frame) => {
+        // A binding that is one object in every arm and that no arm's flow
+        // record names is in one state in all of them: joining it changes
+        // nothing. The frames outside the innermost ones are such, and they
+        // hold every name the enclosing function can see.
+        shared := _arms_share_frame(&case_envs, frame_i, &frame);
+        touched.catch_up();
+        if(shared && touched.ids.is_empty(), {
+          frame_i = (frame_i + usize(1));
+          continue;
+        });
         // ---------------------------------------------------------------
         // For each case env, possibly adopt extra temp variables into the
         // base env frame (only for non-innermost frames).
         // ---------------------------------------------------------------
-        (cj : usize) = usize(0);
+        (cj : usize) = if(shared, case_envs.len(), usize(0));
         while(cj < case_envs.len(), {
           case_env := match(case_envs.get(cj).cloned(), .Some(e) => e, .None => Rc.clone(env));
           case_frame := match(case_env.frame_at(frame_i), .Some(f) => f, .None => new_frame(false));
@@ -7520,7 +7563,19 @@ merge_and_check_envs :: (
         // ---------------------------------------------------------------
         (var_j : usize) = usize(0);
         while(var_j < frame.variables_len(), {
+          // A join adds records of its own.
+          touched.catch_up();
+          if(shared, {
+            var_j = _next_touched_column(&frame, var_j, &touched);
+            if(var_j >= frame.variables_len(), {
+              break;
+            });
+          });
           base_var := match(frame.variable_at(var_j), .Some(v) => v, .None => make_err_variable(env));
+          if(!touched.contains(base_var.*.id()) && _arms_share_variable(&case_envs, frame_i, var_j, &base_var), {
+            var_j = (var_j + usize(1));
+            continue;
+          });
           // Collect per-case values for this variable.
           initialized_at_tokens.clear();
           consumed_at_tokens.clear();
