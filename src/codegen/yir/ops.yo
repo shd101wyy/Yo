@@ -137,12 +137,15 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
   });
   fits := match(op, .AddFits => "add", .SubFits => "sub", .MulFits => "mul", _ => "");
   if(fits.len() > usize(0), {
-    if(num != Num.Int, {
-      return(.Err(no_meaning));
-    });
+    layout := match(integer_layout(&step_base(&a_ty)), .Some(l) => l, .None => return(.Err(no_meaning)));
     exact := try(c_type_with_bytes(n, &a_ty));
     name := p.temp(&exact);
     p.sum = .Some(CSum(code : `((${exact})(${a} ${match(op, .AddFits => "+", .SubFits => "-", _ => "*")} ${b}))`, name : name.clone()));
+    // gcc must not see `__builtin_sub_overflow` on unsigned operands
+    // (`CNames.unsigned_difference`).
+    if((op == PrimOp.SubFits) && !layout.signed, {
+      return(value(`${n.unsigned_difference()}(${a}, ${b}, &${name})`));
+    });
     return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &${name}))`));
   });
   if((op == PrimOp.Rem) && (num == Num.Float), {

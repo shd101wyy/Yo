@@ -144,6 +144,7 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 _CHECK_FAILED_WITH :: "__yo_ir_check_failed_with";
+_UNSIGNED_DIFFERENCE :: "__yo_ir_unsigned_difference";
 /// The function a failed check calls, defined on its first use, so that a
 /// program printed by the tree emitter alone does not have it.
 _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED)) -> (name : String))({
@@ -189,6 +190,26 @@ __attribute__((cold, noinline)) static _Noreturn void ${key}${params};
   });
   key
 });
+/// `a - b` and whether it is less than zero, for unsigned operands, defined
+/// on the first use. gcc's second CSE pass drops the subtraction that
+/// `__builtin_sub_overflow` made while another `a - b` still reads its result
+/// (issues/fixed/2026-12-29-gcc-drops-the-difference-of-builtin-sub-overflow.md),
+/// so only clang, which makes better code of the builtin, is given it.
+_unsigned_difference :: (fn(context : &mut FunctionGenerationContext, ensures(name == _UNSIGNED_DIFFERENCE)) -> (name : String))({
+  key := String.from(_UNSIGNED_DIFFERENCE);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    context.base.value_enum_rc_protos.push_str(
+      `#if defined(__clang__)
+#define ${key}(a, b, to) (!__builtin_sub_overflow((a), (b), (to)))
+#else
+#define ${key}(a, b, to) (*(to) = (a) - (b), (a) >= (b))
+#endif
+`.as_str()
+    );
+  });
+  key
+});
 impl(
   FunctionGenerationContext,
   CNames(
@@ -225,6 +246,7 @@ impl(
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self)),
     check_failed : ((self : &mut Self) -> _check_failed(self)),
     check_failed_with : ((self : &mut Self) -> _check_failed_with(self)),
+    unsigned_difference : ((self : &mut Self) -> _unsigned_difference(self)),
     future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self, ty)),
     future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self, ty)),
     io_call : ((self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> io_call_of(io_ty, io_code, entry, future)),
