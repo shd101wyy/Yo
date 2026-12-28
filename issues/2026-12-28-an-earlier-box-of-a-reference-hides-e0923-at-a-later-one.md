@@ -28,18 +28,20 @@ export(main);
 `yo check` accepts it. Without `_first`, or with `_first` after `main`, it says
 
 ```
-error[E0923]: `&y` carries origin `y`, outside `x`: the origin `r` is fixed to `x` by `&mut slot`, …
+error[E0923]: Cannot let `_store` keep a value that holds a reference to `y`: its type is declared over `x`, …
 ```
 
 `_first` with `Box(&i64)` or `Box(i32)` does not hide the error; a body with `Box.new(x)` of an
-`x : &i32` does. v0.2.92, v0.2.93 and develop 7fdc7f376c behave the same.
+`x : &i32` does. v0.2.92, v0.2.93, develop 7fdc7f376c and develop 35e1eb920e, where the
+loans pass gives the verdict (#2857), behave the same.
 
 The same happens over two files: `yo check a.yo b.yo` with `tests/origins/unsound/b1-box-in-rc-stays-walled.yo`
-before `b1-box-store-widen.yo` reports E0911 for the second, alone it is E0923 first.
+before `b1-box-store-widen.yo` loses the E0923 of the second (develop 7fdc7f376c; since #2857 that program's
+first error is E0911 in both cases).
 
 ## How far it goes
 
-No use after free was found. Three programs that try to use the lost check (a write to `y` while `slot`
+No use after free was found, with either checker. Three programs that try to use the lost check (a write to `y` while `slot`
 is read later; a function that returns the widened box with only the first origin declared, with and
 without an earlier `Box(&Rc(i32))`) are still refused, by E0911 or by E0923 at the `return`.
 
@@ -47,7 +49,8 @@ without an earlier `Box(&Rc(i32))`) are still refused, by E0911 or by E0923 at t
 
 Not found yet. The trigger is the type `Box(&T)` without a spelled origin, seen first; it looks as if the
 later `Box(&(T, x))` takes over something kept for the first instance. That is a guess: nothing in the
-evaluator was traced.
+evaluator was traced. The old checker and the loans pass lose the error alike, so the cause is likely in
+what both read, the types.
 
 ## Found by
 
