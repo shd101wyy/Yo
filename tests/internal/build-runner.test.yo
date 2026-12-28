@@ -21,6 +21,7 @@ import("std/fmt");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { BuildRegistry, BuildArtifact, ArtifactKind, ResolvedDep } :: import("../../src/evaluator/builtins/build.yo");
+{ BUNDLED_CC, find_toolchain, toolchain_pin } :: import("../../src/toolchain.yo");
 _mk_artifact :: (fn(kind : ArtifactKind, name : &String, root : &String) -> BuildArtifact)(
   BuildArtifact(
     kind : kind,
@@ -402,10 +403,12 @@ test("the build's default C compiler is probed, not the literal clang", {
       return(());
     }
   );
-  // No compiler anywhere: the same named error `yo compile` raises, not a
-  // bare ENOENT from the first child spawn.
+  // No compiler anywhere: the bundled toolchain where this machine has one or
+  // can fetch one, else the same named error `yo compile` raises, never a bare
+  // ENOENT from the first child spawn.
   _sp2 := env.set_var("PATH", empty.as_str());
   no_cc := _resolve_default_or_error(io);
+  has_bundled := (find_toolchain().is_some() || toolchain_pin().is_some());
   _sp3 := env.set_var("PATH", cur_path.as_str());
   _remove_tolerant(&scratch, io);
   _remove_tolerant(&empty, io);
@@ -414,7 +417,10 @@ test("the build's default C compiler is probed, not the literal clang", {
   assert(explicit == `gcc`, `an explicit --cc wins without probing, got "${explicit}"`);
   match(
     no_cc,
-    .Err(msg) => assert(msg.contains(`No C compiler found`), `the error names the missing toolchain, got "${msg}"`),
-    .Ok(found) => assert(false, `an empty toolchain must fail, resolved "${found}"`)
+    .Err(msg) => {
+      assert(!has_bundled, `a machine with a bundled toolchain takes it, got "${msg}"`);
+      assert(msg.contains(`No C compiler found`), `the error names the missing toolchain, got "${msg}"`);
+    },
+    .Ok(found) => assert(has_bundled && (found == BUNDLED_CC), `no compiler and no toolchain must fail, resolved "${found}"`)
   );
 });
