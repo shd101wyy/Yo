@@ -1,8 +1,9 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: B0 to B3 are built and the pass decides since v0.2.96 (§8.5, items 1 and 2), on every body of
-`src/` and `std/` (both rows of `tests/origins/facts/NO-VERDICT.tsv` are 0). Open: the deletion of the tree checker
-(§8.5, items 3 to 7).** The text below is the design of 2026-12-23, step B0 of
+**Status: B0 to B3 are built. In v0.2.96 the pass and the tree checker both decide: a body must pass both (§8.5,
+item 2a, with the conditions for going back to the pass alone). The pass has a verdict on every body of `src/` and
+`std/` (both rows of `tests/origins/facts/NO-VERDICT.tsv` are 0). Open: those conditions, then the deletion of the tree
+checker (§8.5, items 3 to 7).** The text below is the design of 2026-12-23, step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
 builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
 battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
@@ -1189,10 +1190,23 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    (`loan_bodies_unsettled`, asked when the outermost body ends). The trial of a generic body is not one of them: its
    specializations are judged (§2). The argument of a `comptime_expect_error` inside a body is checked while that
    body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`).
-   `YO_BORROW_FACTS=off` gives the checker alone; it is the user's way back in v0.2.96, and v0.2.97 removes it.
+   `YO_BORROW_FACTS=off` gives the checker alone, and v0.2.97 removes it.
    So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
+   **2a. Both must accept (2026-12-29).** After the switch, programs were found that the tree checker refuses, the
+   pass accepts, and the address sanitizer reports. So the checker's first rejection of a body that the pass accepts
+   is the body's error as well (`checker_decides_too`, `loans/rejections.yo`; `_judge_loans`, `yir-build/build.yo`).
+   No release refuses less than v0.2.95 did, and what the pass found beyond it stays refused. The price is that what
+   only the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
+   are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The accepted programs that the
+   tree checker refuses are listed in `tests/origins/BOTH-REFUSE.tsv`. The pass decides alone again, and the list is
+   deleted, when
+   - a full round of the tester who only tries to break the pass ends without a program that the checker refuses and
+     the pass accepts;
+   - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
+   - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
+   - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict.
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
