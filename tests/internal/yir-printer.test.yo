@@ -25,7 +25,7 @@ fs_file :: import("std/fs/file");
 { Phase } :: import("../../src/yir/body.yo");
 { Why, why_name, Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
 { Carries, c_params } :: import("../../src/codegen/shared/prototype.yo");
-{ CNames, CSymbol, CFuture } :: import("../../src/codegen/yir/names.yo");
+{ CNames, CSymbol, CFuture, CAwait } :: import("../../src/codegen/yir/names.yo");
 { CLine } :: import("../../src/codegen/yir/core.yo");
 { CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
 { reached_functions } :: import("../../src/codegen/yir/collect.yo");
@@ -98,11 +98,18 @@ impl(
     global_name : ((self : &Self, at : &Token, name : &String) -> .None),
     fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> `int32_t (*)(int32_t)`),
     use_intel_syntax : ((self : &mut Self) -> true),
+    // No body here has a generator or a coroutine.
+    start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> .None),
+    frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> .None),
     check_failed : ((self : &mut Self) -> `check_failed`),
     future_value : ((self : &mut Self, ty : &TypeValue) -> if(_c_type(ty) == "work", Option(CFuture).Some(CFuture(cell : `task`, constructor : `task_new`, lent : ArrayList(String).new(), returns : true)), Option(CFuture).None)),
     future_literal : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
     io_call : ((self : &Self, _io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> Option(String).Some(`${entry}(${io_code}, ${future})`)),
-    task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`))
+    task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`)),
+    // Nor is any the step of a task.
+    await_lines : ((self : &mut Self, _wait : &CAwait) -> .None),
+    operation_place : ((self : &mut Self) -> .None),
+    scoped_cell : ((self : &mut Self, _member : &String, _ty : &TypeValue, _future : &String, _cell : &String) -> .None)
   )
 );
 // ---------------------------------------------------------------------------
