@@ -288,6 +288,32 @@ test("a local a coroutine returns", {
     assert(at.*.get() == if(k == i32(2), i32(2), i32(1)), "each is dropped once");
   });
 });
+/// The end of the body is an exit that holds others.
+/// issues/fixed/2026-12-24-a-coroutine-whose-tail-branch-returns-is-rejected-under-a-completes-clause.md
+_branches :: (fn(ensures(completes(g, (a, r) => (r >= i32(0))))) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+  coro((first : i32) => {
+    next := yield(first);
+    match(next, 0 => return(i32(1)), 1 => i32(5), _ => return(i32(2)))
+  })
+);
+_returns :: (fn(ensures(completes(g, (a, r) => (r >= i32(0))))) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := i32))))(
+  coro((first : i32) => {
+    next := yield(first);
+    if(next == i32(0), return(i32(1)), return(i32(2)))
+  })
+);
+test("a coroutine whose last branch returns", {
+  want := [i32(1), i32(5), i32(2)];
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    mut(c) := _branches();
+    _ := c.resume(i32(9));
+    match(c.resume(k), .Yielded(..) => assert(false, "completes"), .Complete(v) => assert(v == want(usize(k)), "in one arm or by the value of another"));
+  });
+  mut(d) := _returns();
+  _ := d.resume(i32(9));
+  match(d.resume(i32(7)), .Yielded(..) => assert(false, "completes"), .Complete(v) => assert(v == i32(2), "in every arm"));
+});
 /// The end of the body gives a local away in one arm, with no `return`.
 _gives_at_end :: (fn(at : Rc(Cell(i32)), ensures(completes(g, (a, r) => (r.name.len() > usize(0))))) -> (g : Impl(Coroutine(i32)(Yield := i32, Return := TellDrop))))(
   coro({ at }(first : i32) => {

@@ -8,7 +8,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, fn_param_mut_ref_flags, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ is_some_type, is_unit_type } :: import("../../types/guards.yo");
+{ is_some_type, is_unit_type, is_valueless_type } :: import("../../types/guards.yo");
 { extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { lookup_lowering, lookup_method_callee_value, some_resolution, scope_variables, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements, expr_info_runtime_destructurings } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -1598,9 +1598,9 @@ _inline_await_result_type :: (fn(expr : &AstExpr, analysis : &Option(AwaitAnalys
   match(context.base.get_expr_info(expr), .Some(ei) => Rc.clone(ei.ty()), .None => Rc.new(TypeValueNode.Unit))
 });
 
-/// Whether `t` is a unit result (or an unresolved Future SomeType): no field.
+/// Whether `t` is the result of a unit (or never) output (or an unresolved Future SomeType): no field.
 _inline_result_is_unit :: (fn(t : &TypeValue) -> bool)(
-  is_unit_type(t) || (
+  is_valueless_type(t) || (
     is_some_type(t) && some_resolution(t).is_none()
   )
 );
@@ -2121,7 +2121,7 @@ generate_async_block_resume_function_inline :: (
 )({
   is_unit_result := match(
     extract_future_trait_from_type(future_type),
-    .Some(ft) => match(ft, Rc(.FutureTraitT({ output : o })) => is_unit_type(&o), _ => false),
+    .Some(ft) => match(ft, Rc(.FutureTraitT({ output : o })) => is_valueless_type(&o), _ => false),
     .None => false
   );
   frame_t := `${struct_name.*}_frame`;

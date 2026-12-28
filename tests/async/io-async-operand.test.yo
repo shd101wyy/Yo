@@ -106,3 +106,17 @@ test("a parameter of a bounded type variable", {
   assert(_await_bounded({ s }(_e : Io) => s.len(), io) == usize(5), "awaited in the function");
   assert(io.await(_any_bounded((_e : Io) => String.from("own"), io)) == String.from("own"), "any result");
 });
+/// The type `io.async` expects of its operand is none of the clause's.
+/// issues/fixed/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md
+test("a `fn` literal with a contract", {
+  assert(io.await(io.async((fn(_e : Io, ensures(r > i32(0))) -> (r : i32))(i32(4)))) == i32(4), "a comparison");
+  got := io.await(
+    io.async(
+      (fn(e : Io, ensures(match(&r, .Ok(n) => (n.* > i32(0)), .Err(_) => true))) -> (r : Result(i32, String)))({
+        e.await(yield_now(e));
+        .Ok(i32(5))
+      })
+    )
+  );
+  assert(got.unwrap_or(i32(0)) == i32(5), "a `match`, of a body that awaits");
+});

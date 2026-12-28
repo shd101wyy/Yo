@@ -41,6 +41,7 @@
   ast_expr_token,
   ast_expr_first_token,
   ast_expr_id,
+  ast_expr_is_fn_call,
   ast_expr_is_fn_call_of,
   ast_expr_is_capture_list_params,
   ast_expr_is_capture_mode_entry,
@@ -4890,26 +4891,66 @@ _last_stmt_of :: (fn(e : &AstExpr) -> Option(AstExpr))(if(ast_expr_is_fn_call_of
 _unit_expr :: (fn(at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_TUPLE), at), Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(at.*)))
 );
-/// The name a coroutine's checked result is bound to.
+/// The name a `completes` check reads the coroutine's checked result under,
+/// until it is placed at an exit (`_completion_stmts`).
 _CORO_RET :: "__yo_cv_ret";
+/// Whether control never gets past `e`: a `return`, a block that ends in such an
+/// expression, or a branch whose every arm does.
+_always_returns :: (fn(e : &AstExpr, ensures(!r || ast_expr_is_fn_call(e))) -> (r : bool))({
+  if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None), {
+    return(true);
+  });
+  match(_last_stmt_of(e), .Some(last) => return(recur(&last)), .None => ());
+  if(!ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None) && !ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None), {
+    return(false);
+  });
+  (arms : usize) = usize(0);
+  for(ast_call_args_unmarked(e), a => {
+    match(
+      &a,
+      Rc(.FnCall(_, _, Rc(arm), _, _)) => if(ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+        if(!recur(&arm(usize(1))), {
+          return(false);
+        });
+        arms = (arms + usize(1));
+      }),
+      Rc(.Atom(..)) => ()
+    );
+  });
+  arms > usize(0)
+});
 /// The statements that check the result `x` and complete with it:
-/// `__yo_cv_ret := x; return({ <checks>; __yo_cv_ret })`. The checks stand in
-/// the `return`'s value, as an `ensures`'s do, so they run after its drops of
-/// the body's locals (`emit_drops_before_exit_check` in
+/// `__yo_cv_ret_<n>_end := x; return({ <checks>; __yo_cv_ret_<n>_end })`. The checks
+/// stand in the `return`'s value, as an `ensures`'s do, so they run after its
+/// drops of the body's locals (`emit_drops_before_exit_check` in
 /// src/codegen/exprs/return.yo). `x` stands outside it: it can suspend.
 /// The `return` stands just past `x`, as `try`'s does: a value `x` moves is gone
 /// there and a temporary of `x` is live, so the exit leaves the one alone and
-/// drops the other.
+/// drops the other. Each exit has a name of its own, as an `ensures`'s has: the
+/// `x` of the body's end can hold the other exits. The number stands where
+/// `emitted_minted_name` replaces it, and `_end` tells it from a `try`'s
+/// `__yo_cv_ret_<n>`, which has another counter
+/// (issues/fixed/2026-12-24-a-coroutine-whose-tail-branch-returns-is-rejected-under-a-completes-clause.md).
+///
+/// An `x` that always returns has no value to check: its exits check theirs.
 _completion_stmts :: (fn(x : &AstExpr, checks : &ArrayList(AstExpr), ret_ty : &Option(AstExpr), at : &Token) -> ArrayList(AstExpr))({
+  if(_always_returns(x), {
+    leaves := ArrayList(AstExpr).new();
+    leaves.push(Rc.clone(x.*));
+    return(leaves);
+  });
+  g_yields_copy_counter = (g_yields_copy_counter + usize(1));
+  exit := g_yields_copy_counter;
+  name := `${_CORO_RET}_${exit}_end`;
   stmts := ArrayList(AstExpr).new();
-  stmts.push(contract_typed_binding(&String.from(_CORO_RET), ret_ty, x, at));
+  stmts.push(contract_typed_binding(&name, ret_ty, x, at));
   past := token_after(&_last_token_of(x, at), &at.*.*.value.*);
   checked := ArrayList(AstExpr).new();
   (ki : usize) = usize(0);
   while(ki < checks.len(), ki = (ki + usize(1)), {
-    checked.push(_fresh_check(&checks(ki)));
+    checked.push(_fresh_check_of(&checks(ki), &String.from(_CORO_RET), &name));
   });
-  checked.push(contract_synth_atom(&String.from(_CORO_RET), &past));
+  checked.push(contract_synth_atom(&name, &past));
   r_args := ArrayList(AstExpr).new();
   r_args.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_BEGIN), &past), Rc.new(checked), false, Rc.clone(past))));
   stmts.push(Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), contract_synth_atom(&String.from(BK_RETURN), &past), Rc.new(r_args), false, Rc.clone(past))));

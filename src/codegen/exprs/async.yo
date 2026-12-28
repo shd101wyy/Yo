@@ -32,6 +32,7 @@
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
 {
   is_unit_type,
+  is_valueless_type,
   is_function_type,
   is_some_type,
   is_dyn_type,
@@ -93,7 +94,7 @@
   node_number
 } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
-{ generate_function_prototype } :: import("../functions/declarations.yo");
+{ generate_function_prototype, emitted_return_type_string } :: import("../functions/declarations.yo");
 { Environment } :: import("../../env.yo");
 {
   FunctionGenerationContext,
@@ -520,7 +521,7 @@ emit_async_block_struct_definition :: (
   comment := `// State machine for async block ${info.async_block_id.clone()} - implements Future(${get_type_string(&info.result_type, &mut context.base)})`;
   // Always include a result field, at the offset the erased interface reads
   // it from. For unit, a uint8_t dummy (cannot use void).
-  result_line := if(is_unit_type(&info.result_type), String.from("  uint8_t result;  // Dummy result for unit type"), `  ${info.result_type_c_name.clone()} result;  // The result value of type ${get_type_string(&info.result_type, &mut context.base)}`);
+  result_line := if(is_valueless_type(&info.result_type), String.from("  uint8_t result;  // Dummy: the output has no value"), `  ${info.result_type_c_name.clone()} result;  // The result value of type ${get_type_string(&info.result_type, &mut context.base)}`);
   // Capture struct field.
   match(
     &info.capture_type,
@@ -862,10 +863,10 @@ emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value 
 /// parent's await runs it in a C local of its own step instead of starting a
 /// cell (`_emit_sync_child_start`, state-machine.yo).
 _emit_sync_frame :: (
-  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, call_args : &String, capture_inline_lines : &ArrayList(String), context : &mut FunctionGenerationContext) -> unit
+  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, stores_result : bool, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, call_args : &String, capture_inline_lines : &ArrayList(String), context : &mut FunctionGenerationContext) -> unit
 )({
   frame_t := frame_c_type(struct_name);
-  result_c := if(is_unit_type(result_type), String.from("uint8_t"), result_type_c_name.clone());
+  result_c := if(is_valueless_type(result_type), String.from("uint8_t"), result_type_c_name.clone());
   context.base.emitter.emit_declaration_string_line(`typedef struct ${frame_t.clone()}_struct {  // the frame of ${struct_name.*}`);
   context.base.emitter.emit_declaration_string_line(`  ${ccn.*} __capture;`);
   match(eff_capture_type, .Some(fct) => _emit_lent_param_slots(&fct.*, context), .None => ());
@@ -901,7 +902,7 @@ _emit_sync_frame :: (
   // Run it: the closure.
   context.base.emitter.emit_declaration_string_line(`static inline int ${struct_name.*}_step(${frame_t.clone()}* sm, ${result_c.clone()}* __yo_res, __yo_future_header_t* __yo_task) {`);
   context.base.emitter.emit_declaration_line("  (void)__yo_task; (void)__yo_res;");
-  if(!is_unit_type(result_type), {
+  if(stores_result, {
     context.base.emitter.emit_declaration_string_line(`  *__yo_res = ${cfn.*}(${call_args.*});`);
   }, {
     context.base.emitter.emit_declaration_string_line(`  ${cfn.*}(${call_args.*});`);
@@ -1596,7 +1597,7 @@ generate_async_block_state_dispose_function :: (
   context.base.emitter.emit_string_line(`  ASYNC_DEBUG("%s: Disposing state machine\\n", __func__);`);
   context.base.emitter.emit_string_line(`  ${struct_name.clone()}_frame_release(&sm->__yo_root, sm->state == -2);`);
   // Drop the result field if it contains GC-managed data (state == -1 = completed).
-  if(!is_unit_type(result_type) && type_contains_rc_cell_or_move_only(result_type), {
+  if(!is_valueless_type(result_type) && type_contains_rc_cell_or_move_only(result_type), {
     context.base.emitter.emit_line("  // Drop result field if it was set (state == -1 means completed)");
     context.base.emitter.emit_line("  if (sm->state == -1) {");
     // INLINE drop, not a warning comment: the old warning meant every state
@@ -1847,7 +1848,7 @@ generate_async_block_constructor :: (
   );
   // Zero-initialize the result.
   context.base.emitter.emit_line("  // Initialize result (will be set when async block completes)");
-  if(is_unit_type(result_type), {
+  if(is_valueless_type(result_type), {
     context.base.emitter.emit_line("  // Result is unit type, no initialization needed");
   }, {
     context.base.emitter.emit_string_line(`  memset(&sm->result, 0, sizeof(${result_type_c_name.clone()}));`);
@@ -3336,7 +3337,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   // The block's frame (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3):
   // its type and the functions that run it in place, which its cell's
   // resume and every parent that embeds it call.
-  frame_result_c := if(is_unit_type(&result_type), String.from("uint8_t"), result_type_c_name.clone());
+  frame_result_c := if(is_valueless_type(&result_type), String.from("uint8_t"), result_type_c_name.clone());
   emit_frame_prototypes(&struct_name, &frame_result_c, &future_value, context);
   match(
     &future_value,
@@ -3698,7 +3699,7 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
   // their own `.yo` positions inside. Restore honest C numbering before and
   // after so the setter/dispose/ctor scaffolding that follows reports real C.
   context.base.emitter.clear_yo_line_position();
-  step_result_c := if(is_unit_type(&block.*.*.result_type), String.from("uint8_t"), block.*.*.result_type_c_name.clone());
+  step_result_c := if(is_valueless_type(&block.*.*.result_type), String.from("uint8_t"), block.*.*.result_type_c_name.clone());
   local_var_drops := generate_async_block_resume_function_inline(&block.*.*.body_expr, block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), &filtered_analysis, &block.*.*.future_type, &block.*.*.capture_type, &step_result_c, context);
   context.base.emitter.clear_yo_line_position();
   context.base.emitter.declared_ref = prev_declared_ref;
@@ -4043,6 +4044,231 @@ preregister_async_block_types :: (fn(context : &mut FunctionGenerationContext) -
   });
   for(&bodies, body => preregister_async_blocks_in_expr(body, context));
 });
+/// The C of a sync future: its struct, its operations and its frame. Defined
+/// once a program: a wrapper that awaits it is emitted again where an await of
+/// the wrapper runs it in its own frame (`emit_fused_await`), and the call in
+/// it makes the same future
+/// (issues/fixed/2026-12-09-a-fused-wrapper-that-awaits-a-no-await-io-async-defines-its-sync-future-twice.md).
+_define_sync_future :: (
+  fn(
+    struct_name : &String,
+    fv : &FutureValueInfo,
+    site : &String,
+    result_type : &TypeValue,
+    result_type_c_name : &String,
+    ccn : &String,
+    cfn : &String,
+    eff_capture_type : &Option(TypeValue),
+    holds_function : bool,
+    stores_result : bool,
+    sync_param_slots : &ArrayList(SyncParamSlot),
+    context : &mut FunctionGenerationContext,
+    ensures(context.base.frame_infos.contains_key(&fv.c_name))
+  ) -> unit
+)({
+  dispose_function_name := `${struct_name.*}_dispose`;
+  resume_function_name := `${struct_name.*}_resume`;
+  // Struct definition (embeds __capture so it outlives the call).
+  context.base.emitter.emit_declaration_string_line(`struct ${struct_name.clone()}_struct {`);
+  context.base.emitter.emit_declaration_line("  __YO_FUTURE_PREFIX");
+  if(is_valueless_type(result_type), {
+    context.base.emitter.emit_declaration_line("  uint8_t result;");
+  }, {
+    context.base.emitter.emit_declaration_string_line(`  ${result_type_c_name.clone()} result;`);
+  });
+  context.base.emitter.emit_declaration_string_line(`  ${ccn.clone()} __capture;`);
+  match(eff_capture_type, .Some(slot_cap_ty) => _emit_lent_param_slots(&slot_cap_ty.*, context), .None => ());
+  (si : usize) = usize(0);
+  while(si < sync_param_slots.len(), {
+    match(sync_param_slots.get(si).cloned(), .Some(slot) => context.base.emitter.emit_declaration_string_line(`  ${slot.c_type.clone()} ${slot.field_name.clone()};`), .None => ());
+    si = (si + usize(1));
+  });
+  context.base.emitter.emit_declaration_line("};");
+  context.base.emitter.emit_declaration_line("");
+  // Build resume call args: the runtime params from their slots.
+  call_args := if(holds_function, String.new(), String.from("&sm->__capture"));
+  shim_args := ArrayList(String).new();
+  (si2 : usize) = usize(0);
+  while(si2 < sync_param_slots.len(), {
+    match(
+      sync_param_slots.get(si2).cloned(),
+      .Some(slot) => {
+        shim_args.push(`sm->${slot.field_name.clone()}`);
+      },
+      .None => ()
+    );
+    si2 = (si2 + usize(1));
+  });
+  if(shim_args.len() > usize(0), {
+    if(call_args.len() > usize(0), {
+      call_args.push_str(", ");
+    });
+    call_args.push_str(_join_names(&shim_args).as_str());
+  });
+  sync_vt_io_offset := future_vt_io_offset(struct_name, &match(sync_param_slots.get(usize(0)).cloned(), .Some(s0) => Option(String).Some(s0.field_name.clone()), .None => Option(String).None));
+  context.base.emitter.emit_declaration_line("");
+  // Resume function — calls the closure with the embedded capture data.
+  context.base.emitter.emit_declaration_string_line(`void ${resume_function_name.clone()}(void* ptr) {`);
+  context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
+  if(stores_result, {
+    context.base.emitter.emit_declaration_string_line(`  sm->result = ${cfn.clone()}(${call_args.clone()});`);
+  }, {
+    context.base.emitter.emit_declaration_string_line(`  ${cfn.clone()}(${call_args.clone()});`);
+  });
+  context.base.emitter.emit_declaration_line("  sm->state = -1;");
+  context.base.emitter.emit_declaration_line("  void (*continuation)(void*) = sm->continuation_fn;");
+  context.base.emitter.emit_declaration_line("  if (continuation) {");
+  context.base.emitter.emit_declaration_line("    void* cont_sm = sm->continuation_sm;");
+  context.base.emitter.emit_declaration_line("    continuation(cont_sm);");
+  context.base.emitter.emit_declaration_line("  }");
+  context.base.emitter.emit_declaration_line("  __yo_decr_rc(ptr);");
+  context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_line("");
+  // Dispose function.
+  // INLINE result drop: the dispose used to come out EMPTY and the future's
+  // owned result reference leaked (awaiters only ever DUP it out): Dispose of an object
+  // produced inside io.async never ran
+  // (issues/fixed/async-future-result-never-dropped.md). The inline generator
+  // side-emits multi-line code (enum switches, array loops) into
+  // `context.base.emitter`, but this dispose goes into the DECLARATIONS
+  // buffer — capture the side lines through a temp emitter and re-emit them.
+  (result_inline_side : String) = String.from("");
+  (result_inline_stmt : String) = String.from("");
+  if(!is_valueless_type(result_type) && type_contains_rc_cell_or_move_only(result_type), {
+    saved_em := replace(&mut context.base.emitter, Emitter.scratch());
+    result_inline_stmt = generate_drop_code_for_value(String.from("sm->result"), result_type, context);
+    mut(temp_em) := replace(&mut context.base.emitter, saved_em);
+    result_inline_side = temp_em.print();
+  });
+  has_result_inline := ((result_inline_stmt.len() > usize(0)) || (result_inline_side.trim().to_string().len() > usize(0)));
+  // Inline capture drops: one statement per RC-bearing field, through the same inline
+  // generator, side lines captured the same way. The future OWNS its capture
+  // (the closure's capture temp is installed below), so this runs in
+  // every state (issues/fixed/io-async-closure-captures-never-released.md).
+  (capture_inline_lines : ArrayList(String)) = ArrayList(String).new();
+  match(
+    eff_capture_type,
+    .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
+      cap_struct_id := match(cap_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
+      cap_fields := match(get_struct_fields(&cap_struct_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
+      (cfi : usize) = usize(0);
+      while(cfi < cap_fields.len(), {
+        match(
+          cap_fields.get(cfi).cloned(),
+          .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
+            cap_saved := replace(&mut context.base.emitter, Emitter.scratch());
+            cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
+            mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
+            cap_side := cap_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
+            (csi : usize) = usize(0);
+            while(csi < cap_side.len(), {
+              cs_line := match(cap_side.get(csi).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
+              if(cs_line.len() > usize(0), {
+                capture_inline_lines.push(cs_line);
+              });
+              csi = (csi + usize(1));
+            });
+            if(cap_stmt.len() > usize(0), {
+              capture_inline_lines.push(`${cap_stmt};`);
+            });
+          }),
+          .None => ()
+        );
+        cfi = (cfi + usize(1));
+      });
+    }),
+    .None => ()
+  );
+  has_capture_inline := (capture_inline_lines.len() > usize(0));
+  context.base.emitter.emit_declaration_string_line(`void ${dispose_function_name.clone()}(void* ptr) {`);
+  has_drop := (has_result_inline || has_capture_inline);
+  if(has_drop, {
+    context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
+    // A capture list the closure owns (decision 37): once the body has run it
+    // dropped or moved every capture itself (a sync future's body runs to its
+    // end in one resume), so the future drops them only while still cold.
+    owns_caps := match(eff_capture_type, .Some(oct) => (_owned_capture_fields(&oct.*).len() > usize(0)), .None => false);
+    if(owns_caps && has_capture_inline, {
+      context.base.emitter.emit_declaration_line("  if (sm->state == 0) {  // never ran: its body did not take the capture list");
+    });
+    if(has_capture_inline, {
+      context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
+      (cli2 : usize) = usize(0);
+      while(cli2 < capture_inline_lines.len(), {
+        match(capture_inline_lines.get(cli2).cloned(), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
+        cli2 = (cli2 + usize(1));
+      });
+    });
+    if(owns_caps && has_capture_inline, {
+      context.base.emitter.emit_declaration_line("  }");
+    });
+    if(has_result_inline, {
+      context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
+      side_lines := result_inline_side.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
+      (sli : usize) = usize(0);
+      while(sli < side_lines.len(), {
+        sline := match(side_lines.get(sli).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
+        if(sline.len() > usize(0), {
+          context.base.emitter.emit_declaration_string_line(`    ${sline}`);
+        });
+        sli = (sli + usize(1));
+      });
+      if(result_inline_stmt.len() > usize(0), {
+        context.base.emitter.emit_declaration_string_line(`    ${result_inline_stmt};`);
+      });
+      context.base.emitter.emit_declaration_line("  }");
+    });
+  });
+  context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_line("");
+  constructor_name := fv.constructor.clone();
+  // Built in place by `<struct>_init` (AFA-3): the constructor allocates and
+  // calls it; a sync-context await calls it on a cell in its own C frame.
+  context.base.emitter.emit_declaration_string_line(`void ${struct_name.clone()}_init(${struct_name.clone()}* sm, ${fv.c_name.clone()} __value) {`);
+  context.base.emitter.emit_declaration_string_line(`  memset(sm, 0, sizeof(${struct_name.clone()}));`);
+  context.base.emitter.emit_declaration_line("  sm->header.ref_count = 1u;");
+  tid := context.base.dispose_type_id_for(dispose_function_name.clone());
+  context.base.emitter.emit_declaration_string_line(`  sm->header.type_id = ${tid.to_string()};`);
+  context.base.emitter.emit_declaration_line("  sm->__capture = __value.__capture;");
+  match(
+    eff_capture_type,
+    .Some(inst_cap_ty) => {
+      saved_ctor_em := replace(&mut context.base.emitter, Emitter.scratch());
+      ctor_sm := String.from("sm");
+      ctor_value := Option(String).Some(String.from("__value"));
+      ctor_indent := String.from("  ");
+      _emit_lent_param_installs(&inst_cap_ty.*, &ctor_sm, &ctor_value, &ctor_indent, context);
+      mut(ctor_em) := replace(&mut context.base.emitter, saved_ctor_em);
+      ctor_lines := ctor_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
+      (mut(cli) : usize) = usize(0);
+      while(cli < ctor_lines.len(), cli = (cli + usize(1)), {
+        if(ctor_lines(cli).trim().to_string().len() > usize(0), {
+          context.base.emitter.emit_declaration_string_line(&ctor_lines(cli));
+        });
+      });
+    },
+    .None => ()
+  );
+  // State 0 = not started (lazy); resume executes the closure.
+  context.base.emitter.emit_declaration_line("  sm->state = 0;");
+  // Per-type operations (no await slot, so no abort hook).
+  context.base.emitter.emit_declaration_string_line(`  static const __yo_future_vtable_t vt = { ${resume_function_name.clone()}, NULL, ${sync_vt_io_offset} };`);
+  context.base.emitter.emit_declaration_line("  sm->vt = &vt;");
+  context.base.emitter.emit_declaration_line("  sm->continuation_fn = NULL;");
+  context.base.emitter.emit_declaration_line("  sm->continuation_sm = NULL;");
+  context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_string_line(`void ${struct_name.clone()}_dispose_in_place(void* sm) { ${dispose_function_name.clone()}(sm); }`);
+  context.base.emitter.emit_declaration_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value) {`);
+  emit_text11 := `  ${struct_name.clone()}* sm = (${struct_name.clone()}*)${_sm_alloc_call(struct_name.clone(), dispose_function_name.clone(), context)};`;
+  context.base.emitter.emit_declaration_string_line(&emit_text11);
+  context.base.emitter.emit_declaration_line("  __YO_ASYNC_STAT(__YO_AS_SYNC_CELLS);");
+  context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}_init(sm, __value);`);
+  context.base.emitter.emit_declaration_line("  return sm;");
+  context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_string_line(_placed_future_constructor(struct_name, fv, &String.from("__YO_AS_SYNC_CELLS")));
+  context.base.emitter.emit_declaration_line("");
+  _emit_sync_frame(struct_name, fv, site, result_type, stores_result, result_type_c_name, ccn, eff_capture_type, sync_param_slots, cfn, &call_args, &capture_inline_lines, context);
+});
 /// Generate C for `io.async(closure)` as a LAZY synchronous future (no await
 /// points). The closure is NOT called at io.async time; its function pointer +
 /// capture live in the future struct, and io.await's resume call executes it.
@@ -4248,159 +4474,6 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     },
     _ => ()
   );
-  // Struct definition (embeds __capture so it outlives the call).
-  context.base.emitter.emit_declaration_string_line(`struct ${struct_name.clone()}_struct {`);
-  context.base.emitter.emit_declaration_line("  __YO_FUTURE_PREFIX");
-  if(is_unit_type(&result_type), {
-    context.base.emitter.emit_declaration_line("  uint8_t result;");
-  }, {
-    context.base.emitter.emit_declaration_string_line(`  ${result_type_c_name.clone()} result;`);
-  });
-  context.base.emitter.emit_declaration_string_line(`  ${ccn.clone()} __capture;`);
-  match(&eff_capture_type, .Some(slot_cap_ty) => _emit_lent_param_slots(&slot_cap_ty.*, context), .None => ());
-  (si : usize) = usize(0);
-  while(si < sync_param_slots.len(), {
-    match(sync_param_slots.get(si).cloned(), .Some(slot) => context.base.emitter.emit_declaration_string_line(`  ${slot.c_type.clone()} ${slot.field_name.clone()};`), .None => ());
-    si = (si + usize(1));
-  });
-  context.base.emitter.emit_declaration_line("};");
-  context.base.emitter.emit_declaration_line("");
-  // Build resume call args: the runtime params from their slots.
-  call_args := if(held_function.is_some(), String.new(), String.from("&sm->__capture"));
-  shim_args := ArrayList(String).new();
-  (si2 : usize) = usize(0);
-  while(si2 < sync_param_slots.len(), {
-    match(
-      sync_param_slots.get(si2).cloned(),
-      .Some(slot) => {
-        shim_args.push(`sm->${slot.field_name.clone()}`);
-      },
-      .None => ()
-    );
-    si2 = (si2 + usize(1));
-  });
-  if(shim_args.len() > usize(0), {
-    if(call_args.len() > usize(0), {
-      call_args.push_str(", ");
-    });
-    call_args.push_str(_join_names(&shim_args).as_str());
-  });
-  sync_vt_io_offset := future_vt_io_offset(&struct_name, &match(sync_param_slots.get(usize(0)).cloned(), .Some(s0) => Option(String).Some(s0.field_name.clone()), .None => Option(String).None));
-  context.base.emitter.emit_declaration_line("");
-  // Resume function — calls the closure with the embedded capture data.
-  context.base.emitter.emit_declaration_string_line(`void ${resume_function_name.clone()}(void* ptr) {`);
-  context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
-  if(!is_unit_type(&result_type), {
-    context.base.emitter.emit_declaration_string_line(`  sm->result = ${cfn.clone()}(${call_args.clone()});`);
-  }, {
-    context.base.emitter.emit_declaration_string_line(`  ${cfn.clone()}(${call_args.clone()});`);
-  });
-  context.base.emitter.emit_declaration_line("  sm->state = -1;");
-  context.base.emitter.emit_declaration_line("  void (*continuation)(void*) = sm->continuation_fn;");
-  context.base.emitter.emit_declaration_line("  if (continuation) {");
-  context.base.emitter.emit_declaration_line("    void* cont_sm = sm->continuation_sm;");
-  context.base.emitter.emit_declaration_line("    continuation(cont_sm);");
-  context.base.emitter.emit_declaration_line("  }");
-  context.base.emitter.emit_declaration_line("  __yo_decr_rc(ptr);");
-  context.base.emitter.emit_declaration_line("}");
-  context.base.emitter.emit_declaration_line("");
-  // Dispose function.
-  // INLINE result drop: the dispose used to come out EMPTY and the future's
-  // owned result reference leaked (awaiters only ever DUP it out): Dispose of an object
-  // produced inside io.async never ran
-  // (issues/fixed/async-future-result-never-dropped.md). The inline generator
-  // side-emits multi-line code (enum switches, array loops) into
-  // `context.base.emitter`, but this dispose goes into the DECLARATIONS
-  // buffer — capture the side lines through a temp emitter and re-emit them.
-  (result_inline_side : String) = String.from("");
-  (result_inline_stmt : String) = String.from("");
-  if(!is_unit_type(&result_type) && type_contains_rc_cell_or_move_only(&result_type), {
-    saved_em := replace(&mut context.base.emitter, Emitter.scratch());
-    result_inline_stmt = generate_drop_code_for_value(String.from("sm->result"), &result_type, context);
-    mut(temp_em) := replace(&mut context.base.emitter, saved_em);
-    result_inline_side = temp_em.print();
-  });
-  has_result_inline := ((result_inline_stmt.len() > usize(0)) || (result_inline_side.trim().to_string().len() > usize(0)));
-  // Inline capture drops: one statement per RC-bearing field, through the same inline
-  // generator, side lines captured the same way. The future OWNS its capture
-  // (the closure's capture temp is installed below), so this runs in
-  // every state (issues/fixed/io-async-closure-captures-never-released.md).
-  (capture_inline_lines : ArrayList(String)) = ArrayList(String).new();
-  match(
-    &eff_capture_type,
-    .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
-      cap_struct_id := match(cap_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-      cap_fields := match(get_struct_fields(&cap_struct_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
-      (cfi : usize) = usize(0);
-      while(cfi < cap_fields.len(), {
-        match(
-          cap_fields.get(cfi).cloned(),
-          .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
-            cap_saved := replace(&mut context.base.emitter, Emitter.scratch());
-            cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
-            mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
-            cap_side := cap_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
-            (csi : usize) = usize(0);
-            while(csi < cap_side.len(), {
-              cs_line := match(cap_side.get(csi).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
-              if(cs_line.len() > usize(0), {
-                capture_inline_lines.push(cs_line);
-              });
-              csi = (csi + usize(1));
-            });
-            if(cap_stmt.len() > usize(0), {
-              capture_inline_lines.push(`${cap_stmt};`);
-            });
-          }),
-          .None => ()
-        );
-        cfi = (cfi + usize(1));
-      });
-    }),
-    .None => ()
-  );
-  has_capture_inline := (capture_inline_lines.len() > usize(0));
-  context.base.emitter.emit_declaration_string_line(`void ${dispose_function_name.clone()}(void* ptr) {`);
-  has_drop := (has_result_inline || has_capture_inline);
-  if(has_drop, {
-    context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
-    // A capture list the closure owns (decision 37): once the body has run it
-    // dropped or moved every capture itself (a sync future's body runs to its
-    // end in one resume), so the future drops them only while still cold.
-    owns_caps := match(&eff_capture_type, .Some(oct) => (_owned_capture_fields(&oct.*).len() > usize(0)), .None => false);
-    if(owns_caps && has_capture_inline, {
-      context.base.emitter.emit_declaration_line("  if (sm->state == 0) {  // never ran: its body did not take the capture list");
-    });
-    if(has_capture_inline, {
-      context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
-      (cli2 : usize) = usize(0);
-      while(cli2 < capture_inline_lines.len(), {
-        match(capture_inline_lines.get(cli2).cloned(), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
-        cli2 = (cli2 + usize(1));
-      });
-    });
-    if(owns_caps && has_capture_inline, {
-      context.base.emitter.emit_declaration_line("  }");
-    });
-    if(has_result_inline, {
-      context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
-      side_lines := result_inline_side.split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
-      (sli : usize) = usize(0);
-      while(sli < side_lines.len(), {
-        sline := match(side_lines.get(sli).cloned(), .Some(l) => l.trim().to_string(), .None => String.from(""));
-        if(sline.len() > usize(0), {
-          context.base.emitter.emit_declaration_string_line(`    ${sline}`);
-        });
-        sli = (sli + usize(1));
-      });
-      if(result_inline_stmt.len() > usize(0), {
-        context.base.emitter.emit_declaration_string_line(`    ${result_inline_stmt};`);
-      });
-      context.base.emitter.emit_declaration_line("  }");
-    });
-  });
-  context.base.emitter.emit_declaration_line("}");
-  context.base.emitter.emit_declaration_line("");
   // The future's value is its captures (AFA-2); the constructor below makes
   // the cell when the future starts (`future_start_code`).
   fv := match(
@@ -4408,54 +4481,19 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     .Some(fcn) => match(context.base.future_values.get(&fcn).cloned(), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
     .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))
   );
-  constructor_name := fv.constructor.clone();
-  // Built in place by `<struct>_init` (AFA-3): the constructor allocates and
-  // calls it; a sync-context await calls it on a cell in its own C frame.
-  context.base.emitter.emit_declaration_string_line(`void ${struct_name.clone()}_init(${struct_name.clone()}* sm, ${fv.c_name.clone()} __value) {`);
-  context.base.emitter.emit_declaration_string_line(`  memset(sm, 0, sizeof(${struct_name.clone()}));`);
-  context.base.emitter.emit_declaration_line("  sm->header.ref_count = 1u;");
-  tid := context.base.dispose_type_id_for(dispose_function_name.clone());
-  context.base.emitter.emit_declaration_string_line(`  sm->header.type_id = ${tid.to_string()};`);
-  context.base.emitter.emit_declaration_line("  sm->__capture = __value.__capture;");
-  match(
-    &eff_capture_type,
-    .Some(inst_cap_ty) => {
-      saved_ctor_em := replace(&mut context.base.emitter, Emitter.scratch());
-      ctor_sm := String.from("sm");
-      ctor_value := Option(String).Some(String.from("__value"));
-      ctor_indent := String.from("  ");
-      _emit_lent_param_installs(&inst_cap_ty.*, &ctor_sm, &ctor_value, &ctor_indent, context);
-      mut(ctor_em) := replace(&mut context.base.emitter, saved_ctor_em);
-      ctor_lines := ctor_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
-      (mut(cli) : usize) = usize(0);
-      while(cli < ctor_lines.len(), cli = (cli + usize(1)), {
-        if(ctor_lines(cli).trim().to_string().len() > usize(0), {
-          context.base.emitter.emit_declaration_string_line(&ctor_lines(cli));
-        });
-      });
-    },
-    .None => ()
+  // The slot of the future can state an output that its body never gives
+  // (`(f : Impl(Future(i32))) = io.async(_io => panic("x"))`): the body's C
+  // function returns `void` then, and no result is stored.
+  run_fid := match(&closure_fn_val, .Some(Rc(.FuncVal(rf_fvd, _))) => Option(FuncId).Some(rf_fvd.*.*.func_id.clone()), _ => match(&closure_value, .Some(cv) => Option(FuncId).Some(cv.closure_fid.clone()), .None => Option(FuncId).None));
+  returns_void := match(
+    &run_fid,
+    .Some(rf) => (emitted_return_type_string(rf, &mut context.base) == Option(String).Some(String.from("void"))),
+    .None => match(&closure_call_type, Rc(.Func({ result : cct_r })) => is_valueless_type(&t_slot_pointee(&cct_r.*)), _ => false)
   );
-  // State 0 = not started (lazy); resume executes the closure.
-  context.base.emitter.emit_declaration_line("  sm->state = 0;");
-  // Per-type operations (no await slot, so no abort hook).
-  context.base.emitter.emit_declaration_string_line(`  static const __yo_future_vtable_t vt = { ${resume_function_name.clone()}, NULL, ${sync_vt_io_offset} };`);
-  context.base.emitter.emit_declaration_line("  sm->vt = &vt;");
-  context.base.emitter.emit_declaration_line("  sm->continuation_fn = NULL;");
-  context.base.emitter.emit_declaration_line("  sm->continuation_sm = NULL;");
-  context.base.emitter.emit_declaration_line("}");
-  context.base.emitter.emit_declaration_string_line(`void ${struct_name.clone()}_dispose_in_place(void* sm) { ${dispose_function_name.clone()}(sm); }`);
-  context.base.emitter.emit_declaration_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value) {`);
-  emit_text11 := `  ${struct_name.clone()}* sm = (${struct_name.clone()}*)${_sm_alloc_call(struct_name.clone(), dispose_function_name.clone(), context)};`;
-  context.base.emitter.emit_declaration_string_line(&emit_text11);
-  context.base.emitter.emit_declaration_line("  __YO_ASYNC_STAT(__YO_AS_SYNC_CELLS);");
-  context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}_init(sm, __value);`);
-  context.base.emitter.emit_declaration_line("  return sm;");
-  context.base.emitter.emit_declaration_line("}");
-  context.base.emitter.emit_declaration_string_line(_placed_future_constructor(&struct_name, &fv, &String.from("__YO_AS_SYNC_CELLS")));
-  context.base.emitter.emit_declaration_line("");
-  sync_site := _block_site(expr);
-  _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &call_args, &capture_inline_lines, context);
+  stores_result := (!is_valueless_type(&result_type) && !returns_void);
+  if(!context.base.frame_infos.contains_key(&fv.c_name), {
+    _define_sync_future(&struct_name, &fv, &_block_site(expr), &result_type, &result_type_c_name, &ccn, &cfn, &eff_capture_type, held_function.is_some(), stores_result, &sync_param_slots, context);
+  });
   result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => fresh_local_name(String.from("__io_async_result_"), &context.base.current_function_name)), false);
   var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so

@@ -1,5 +1,7 @@
 # A function literal with a contract is rejected as the argument of `io.async`
 
+**Status:** fixed (v0.2.96)
+
 **Severity:** S2 (a valid program is rejected)
 **Found:** 2026-12-24, writing the tests of the double free under a run-time `ensures`
 
@@ -24,7 +26,7 @@ or passed to a parameter `f : Impl(Fn(a : i32) -> i32)`. No other form gives an 
 
 ## Cause
 
-Read from the source, not proved by a fix: `evaluated_for_verify` (`src/evaluator/builtins/contracts.yo`) evaluates a
+`evaluated_for_verify` (`src/evaluator/builtins/contracts.yo`) evaluates a
 literal's clause with the `ctx.expected_type` of the literal itself, which `io.async` sets to its operand's function type, so
 the clause's `bool` is unified with it.
 
@@ -59,3 +61,10 @@ error[E0601]: Incompatible type with expected type:
 2 |   m : (fn(self : &Self, k : i32, ensures(match(&r, .Ok(n) => (n.* < i32(1000)), .Err(n) => (n.* < i32(1000))))) -> (r : Result(i32, i32)))
   |                                                                   ^
 ```
+
+## Fix
+
+`evaluated_for_verify` evaluates a clause without an expected type. That happens only in a module the
+verifier targets, which a `.test.yo` file is not, so the test is a CLI case:
+`tests/cli-cases/a-clause-is-not-judged-at-its-functions-expected-type`. What the programs do is in
+`tests/async/io-async-operand.test.yo` and `tests/contracts-inherited.test.yo`, whose cases passed before as well.

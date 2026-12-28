@@ -565,3 +565,17 @@ test("a closure's return in a fused block leaves the closure, not the block", {
   assert(io.await(_closure_caller(i32(-4), io)) == i32(10), "the closure returns 0, then (0 + 1) * 10");
   assert(io.await(_closure_caller(i32(200), io)) == i32(30), "the block returns .Err(big)");
 });
+// A wrapper whose one await is of a block that never suspends: the block's
+// future is defined once, though the wrapper is emitted as itself and in its caller.
+// issues/fixed/2026-12-09-a-fused-wrapper-that-awaits-a-no-await-io-async-defines-its-sync-future-twice.md
+_wraps_sync :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(io.async((_f : Io) => n)))
+);
+_wraps_owner :: (fn(s : String, io : Io) -> Impl(Future(String)))(
+  io.async({ s }(e : Io) => e.await(e.async({ s : s.clone() }(_f : Io) => s)))
+);
+test("a fused wrapper that awaits a block with no await", {
+  assert(io.await(io.async((e : Io) => e.await(_wraps_sync(i32(3), e)))) == i32(3), "fused");
+  assert(io.await(_wraps_sync(i32(4), io)) == i32(4), "and awaited alone");
+  assert(io.await(io.async((e : Io) => e.await(_wraps_owner(String.from("own"), e)))) == String.from("own"), "with a capture that has a drop");
+});

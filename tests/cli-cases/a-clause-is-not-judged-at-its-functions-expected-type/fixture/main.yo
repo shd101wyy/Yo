@@ -1,0 +1,28 @@
+{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+/// A clause that is a `match`, inherited by a method whose result is a `Result`.
+BoundedStep :: trait(
+  step_to : (fn(self : &Self, k : i32, ensures(match(&r, .Ok(n) => (n.* < i32(1000)), .Err(n) => (n.* < i32(1000))))) -> (r : Result(i32, i32)))
+);
+StepsBy :: struct(by : i32);
+impl(
+  StepsBy,
+  BoundedStep(
+    step_to : (fn(self : &Self, k : i32) -> (r : Result(i32, i32)))(.Ok(k + self.by))
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  println(StepsBy(by : i32(2)).step_to(i32(1)).unwrap_or(i32(0)));
+  println(io.await(io.async((fn(_e : Io, ensures(r > i32(0))) -> (r : i32))(i32(4)))));
+  got := io.await(
+    io.async(
+      (fn(e : Io, ensures(match(&r, .Ok(n) => (n.* > i32(0)), .Err(_) => true))) -> (r : Result(i32, String)))({
+        e.await(yield_now(e));
+        .Ok(i32(5))
+      })
+    )
+  );
+  println(got.unwrap_or(i32(0)));
+});
+export(main);
