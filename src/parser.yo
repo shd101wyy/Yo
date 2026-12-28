@@ -1962,7 +1962,7 @@ impl(
     )
   }),
   /// The index of the `(`, `[` or `{` open at `idx`, the innermost one.
-  _opener_at : (fn(self : &Self, idx : usize) -> Option(usize))({
+  _opener_at : (fn(self : &Self, idx : usize, ensures(match(r, .Some(o) => (o < idx), .None => true))) -> (r : Option(usize)))({
     (i : usize) = idx;
     (depth : usize) = usize(0);
     (found : Option(usize)) = .None;
@@ -1992,7 +1992,7 @@ impl(
   /// So at top level and in a block. Inside `(…)` or `[…]`, in a record and
   /// in a field list it is `,` or the closer. A brace with no separator yet
   /// whose first item is a lone name or `name : …` may still be a field list.
-  _at_statement_position : (fn(self : &mut Self, idx : usize) -> bool)({
+  _at_statement_position : (fn(self : &mut Self, idx : usize, ensures(!(r && self.in_interpolation))) -> (r : bool))({
     if(self.in_interpolation, {
       return(false);
     });
@@ -2045,14 +2045,14 @@ impl(
   }),
   /// Does a line break stand between the token at `idx` and the code before
   /// it?
-  _begins_a_line : (fn(self : &mut Self, idx : usize) -> bool)(
+  _begins_a_line : (fn(self : &mut Self, idx : usize, ensures(!(r && (idx == usize(0))))) -> (r : bool))(
     (idx > usize(0)) && {
       before := self.skip_ws_bwd(idx - usize(1));
       self.range_has_newline(before + usize(1), idx)
     }
   ),
   /// Is there a comment in [start, end), a range of whitespace and comments?
-  _range_has_comment : (fn(self : &Self, start : usize, end : usize) -> bool)({
+  _range_has_comment : (fn(self : &Self, start : usize, end : usize, ensures(!(r && (start >= end)))) -> (r : bool))({
     (i : usize) = start;
     (found : bool) = false;
     while((i < end) && !found, i = (i + usize(1)), {
@@ -2063,7 +2063,7 @@ impl(
   /// Is the group opened by the `(` at `open`, with its tight `.name` and
   /// call suffixes, the left side of a binding or an assignment? Then it
   /// begins a statement: nobody assigns to a call split across two lines.
-  _paren_group_is_assigned : (fn(self : &mut Self, open : usize) -> bool)({
+  _paren_group_is_assigned : (fn(self : &mut Self, open : usize, ensures(!(r && (open >= self.tokens.len())))) -> (r : bool))({
     (i : usize) = open;
     (depth : usize) = usize(0);
     while(i < self.tokens.len(), {
@@ -2099,7 +2099,7 @@ impl(
   /// Does the statement that ends at the token `last` hold a `->`? Then a
   /// `{` after it may be another language's function body
   /// (`(x : A) -> B {`), which no `;` repairs.
-  _statement_has_arrow : (fn(self : &Self, last : usize) -> bool)({
+  _statement_has_arrow : (fn(self : &Self, last : usize, ensures(!(r && (self.tokens.len() == usize(0))))) -> (r : bool))({
     (i : usize) = (last + usize(1));
     (depth : usize) = usize(0);
     (found : bool) = false;
@@ -2135,28 +2135,28 @@ impl(
   /// the mistake is the missing `;` of the statement before: it is named, and
   /// repaired where inserting it is the only edit
   /// (issues/fixed/2026-12-29-a-missing-semicolon-is-reported-as-another-mistake.md).
-  _uncontinued_expression_error : (fn(self : &mut Self, tok : &Token, idx : usize) -> AnyError)({
+  _uncontinued_expression_error : (fn(self : &mut Self, tok : &Token, idx : usize, ensures(r.diagnostics.len() == usize(1))) -> (r : YoError))({
     is_paren := (tok.*.*.kind == TokenKind.LParen);
     (call_msg : String) = cond(
       is_paren => `whitespace before '(' is not allowed in function calls`,
       true => `paren-less function and operator calls are not supported; use parentheses`
     );
     if(!(self._begins_a_line(idx) && self._at_statement_position(idx)), {
-      return(dyn(Box.new(make_parse_error(tok, &call_msg))));
+      return(make_parse_error(tok, &call_msg));
     });
     before := self.skip_ws_bwd(idx - usize(1));
     // A `{` or a `(` on a new line may belong to the expression before it,
     // so there the `;` is one of two edits.
     if(tok.*.*.kind == TokenKind.LCurlyBracket, {
       if(self._statement_has_arrow(before), {
-        return(dyn(Box.new(make_parse_error(tok, &call_msg))));
+        return(make_parse_error(tok, &call_msg));
       });
       (block_msg : String) = `\`{\` cannot follow an expression: if it begins a block of its own, the statement before it must end with \`;\`; a body of that statement goes inside its parentheses.`;
-      return(dyn(Box.new(with_code(&make_parse_error(tok, &block_msg), E_CALL_SYNTAX))));
+      return(with_code(&make_parse_error(tok, &block_msg), E_CALL_SYNTAX));
     });
     if(is_paren && !self._paren_group_is_assigned(idx), {
       (group_msg : String) = `${call_msg}: if this \`(\` begins a statement of its own, the statement before it must end with \`;\`.`;
-      return(dyn(Box.new(make_parse_error(tok, &group_msg))));
+      return(make_parse_error(tok, &group_msg));
     });
     // The first whitespace or comment after the statement is where its `;`
     // goes, and where the diagnostic points.
@@ -2175,7 +2175,7 @@ impl(
     );
     if(self._range_has_comment(before + usize(1), idx), {
       (comment_msg : String) = `missing \`;\`: the statement before the next line must end with \`;\`, written before the comment.`;
-      return(dyn(Box.new(with_code(&make_parse_error(&end_tok, &comment_msg), E_CALL_SYNTAX))));
+      return(with_code(&make_parse_error(&end_tok, &comment_msg), E_CALL_SYNTAX));
     });
     (msg : String) = `missing \`;\`: the statement before the next line must end with \`;\`.`;
     repaired := format_error_message_with_repair_at(
@@ -2186,13 +2186,13 @@ impl(
       String.from(";"),
       String.from("insert `;` at the end of the statement")
     );
-    dyn(Box.new(with_code(&repaired, E_CALL_SYNTAX)))
+    with_code(&repaired, E_CALL_SYNTAX)
   }),
   /// E0003's second hint: when one of the two operators is a prefix operator
   /// that begins a line, the author may have meant a statement of its own
   /// (`-i32(2)`) and left out the `;` before it. `tok` at `op_idx` is the
   /// left operator, `rhs` (from `rhs_start`) the chain the right one heads.
-  _own_statement_hint : (fn(self : &mut Self, tok : &Token, op_idx : usize, rhs : &AstExpr, rhs_start : usize) -> String)({
+  _own_statement_hint : (fn(self : &mut Self, tok : &Token, op_idx : usize, rhs : &AstExpr, rhs_start : usize, ensures((r.len() == usize(0)) || r.starts_with("If "))) -> (r : String))({
     second := match(
       rhs,
       Rc(.FnCall(_, Rc(.Atom(_, ft)), _, _, _)) => Rc.clone(ft),
@@ -2214,7 +2214,7 @@ impl(
   }),
   /// "If `-x` is its own statement, …" when the token at `idx` is a prefix
   /// operator that begins a line where statements are separated, else "".
-  _line_as_statement_hint : (fn(self : &mut Self, idx : usize) -> String)({
+  _line_as_statement_hint : (fn(self : &mut Self, idx : usize, ensures((r.len() == usize(0)) || r.starts_with("If "))) -> (r : String))({
     op := match(self.tokens.get(idx).cloned(), .Some(t) => t, .None => return(String.new()));
     operand_at := self.skip_ws_fwd(idx + usize(1));
     if(!(_is_prefix_op_token(&op) && (self.token_starts_prefix_operand(operand_at) && (self._begins_a_line(idx) && self._at_statement_position(idx)))), {
@@ -2443,7 +2443,7 @@ impl(
       },
       // A space before `(`, or a token that no expression continues with.
       true => {
-        return(.Err(self._uncontinued_expression_error(&tok, idx)))
+        return(.Err(dyn(Box.new(self._uncontinued_expression_error(&tok, idx)))))
       }
     )
   }),
