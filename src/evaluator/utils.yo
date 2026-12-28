@@ -134,6 +134,7 @@
   is_capture_list_value_binding,
   is_fnmut_capture_value_binding,
   is_reference_capture_binding,
+  captured_reference_source,
   is_desugar_pattern_binding,
   is_fnonce_capture_frame,
   is_closure_param_frame,
@@ -177,7 +178,7 @@
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
+{ pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop, self_lend_operand_mode } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -17743,6 +17744,36 @@ note_borrow_capture_outer :: (fn(cap_id : usize, entry : BorrowCaptureOuter) -> 
 borrow_capture_outer :: (fn(cap_id : usize) -> Option(BorrowCaptureOuter))(
   g_borrow_capture_outer.with({ &cap_id }(m) => m.get(cap_id).cloned())
 );
+/// The binding of the enclosing scope whose place the capture `v` points at or
+/// into; `.None` for a binding that is no capture, and for a capture of a place
+/// behind a handle of that binding (a `*` step).
+capture_source :: (fn(v : &Variable) -> Option(Variable))(
+  match(
+    captured_reference_source(v.*.*.id()),
+    .Some(source) => Option(Variable).Some(source),
+    .None => match(
+      borrow_capture_outer(v.*.*.id()),
+      .Some(entry) => if(entry.place.steps.iter().any(step => (step.* == "*")), Option(Variable).None, Option(Variable).Some(Rc.clone(entry.outer))),
+      .None => Option(Variable).None
+    )
+  )
+);
+/// The reference binding `v` is the function pointer itself in C, not a pointer
+/// to one: a `&Impl(Fn(...))` or `&mut Impl(FnMut(...))` parameter that a named
+/// fn or a `->` literal filled (`pointee_is_function`), whose prototype takes the
+/// function pointer whatever the slot's mode, or a capture of such a parameter.
+/// A capture stores the function pointer, for the parameter's own address is a
+/// place in the callee's frame, which a closure, a future or a generator
+/// outlives; and a read of the binding is no dereference
+/// (issues/fixed/2026-12-28-a-returned-closure-over-a-named-function-parameter-calls-its-code-as-data.md).
+reference_is_function_pointer :: (fn(v : &Variable, ensures(!r || pointee_is_function(&variable_value_type(v)))) -> (r : bool))(
+  pointee_is_function(&variable_value_type(v)) && match(
+    capture_source(v),
+    .Some(source) => reference_is_function_pointer(&source),
+    .None => (v.*.*.is_parameter() && variable_is_reference_binding(v))
+  )
+);
+export(capture_source, reference_is_function_pointer);
 /// A local bound to a known fn value (`f := _Slot(a).put`) remembers the value's definition type.
 note_fn_value_definition :: (fn(var_id : usize, rhs : &AstExpr, ctx : &EvalContext) -> unit)(
   match(

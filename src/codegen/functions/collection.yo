@@ -22,7 +22,8 @@
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type, is_box_future_type, is_type_parameter_type } :: import("../../types/guards.yo");
 { get_func_type, fn_has_specializations } :: import("../../function-value.yo");
-{ is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ get_all_some_types, is_opaque_value_type, resolution_chain_end, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
+{ extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { CodeGenContext, DynImplEntry, FfiCheck, FfiCheckForm, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
 { is_target_wasm } :: import("../../target.yo");
 { canonical_module_path, debug_knob } :: import("../../utils.yo");
@@ -1649,6 +1650,14 @@ _synthesize_and_register_value_dispose :: (
   try(_eval_and_register_rc_method(base, ctx, module_env, info, ct, `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${_destructor_call_code()}() })`, String.from(DROP_GLUE_METHOD_LABEL)));
   .Ok(())
 });
+/// `ty` holds an `Impl(Fn(...))` that no closure fills. `type_contains_some_type`
+/// calls such a type concrete, but no value has it: `Box(Impl(Fn() -> i32))` is
+/// what a call rejected inside `comptime_expect_error` leaves registered. The
+/// calls in its drop glue were bound to another payload's specializations
+/// (issues/fixed/2026-12-28-a-rejected-box-of-a-closure-in-comptime-expect-error-leaves-drop-glue-the-c-compiler-refuses.md).
+_holds_open_closure_type :: (fn(ty : &TypeValue) -> bool)(
+  get_all_some_types(ty).iter().any(st => (extract_fn_trait_from_type(st).is_some() && is_some_type(&resolution_chain_end(st))))
+);
 /// Codegen pass: auto-derive + register the `__yo_drop_glue` method for every concrete RC
 /// struct and ref-enum type that lacks one (and the user destructor of every move-only
 /// value type, `_synthesize_and_register_value_dispose`), so freeing such a value recursively drops its RC fields
@@ -1679,7 +1688,7 @@ collect_dispose_methods :: (
     // never be emitted.
     // A cell handle (`Rc`, `Arc`) is not move-only, yet its `Drop` impl is
     // its release: its dispose is registered like a move-only value's.
-    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && (type_is_move_only(&entry.ty) || cell_handle_view(&entry.ty).is_some())))) && !type_contains_some_type_deep(&entry.ty), {
+    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && (type_is_move_only(&entry.ty) || cell_handle_view(&entry.ty).is_some())))) && !type_contains_some_type_deep(&entry.ty) && !_holds_open_closure_type(&entry.ty), {
       // An interim `__yo_cell(Dyn)` (VERDICTS-61 decision 1) is released by
       // its handle's `Drop` (`Rc`'s, `Arc`'s), whose decrement frees the
       // counted block the vtable's payload lives in, never through a

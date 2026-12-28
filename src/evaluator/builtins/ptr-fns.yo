@@ -27,7 +27,7 @@
   is_contract_exit_name
 } :: import("../../expr-info.yo");
 { note_rewritten_node, ast_expr_is_atom } :: import("../../expr.yo");
-{ Variable, Environment, captured_reference_source, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ Variable, Environment, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 {
   EvalValue,
@@ -42,7 +42,7 @@
 { t_ptr } :: import("../../types/creators.yo");
 { raise_rejection } :: import("../../types/flowability.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
-{ attach_temp_variable_to_expr, borrow_capture_outer, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, capture_source, projection_call_mode_of, projection_call_root_args, cell_lend_argument, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, slot_lend_roots, root_arg_is_temporary, reference_field_read_type, reference_crossed_at, place_is_behind_reference, ref_payload_source, borrow_match_source, origin_of, OriginRootPlace, variable_is_reference_binding, local_borrow_info_of_variable, lend_place_reference_type, deref_is_owning_handle_step, is_yield_origin_root } :: import("../utils.yo");
 { _field_own_type } :: import("../calls/function.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { unsafe_gate, raw_operation_error } :: import("../memory-safety.yo");
@@ -701,20 +701,6 @@ _is_by_value_borrow_param :: (fn(v : &Variable, ctx : &EvalContext) -> bool)({
     .None => true
   )
 });
-/// The binding of the enclosing scope whose place the capture `v` points at or
-/// into; `.None` for a binding that is no capture, and for a capture of a place
-/// behind a handle of that binding (a `*` step).
-_capture_source :: (fn(v : &Variable) -> Option(Variable))(
-  match(
-    captured_reference_source(v.*.*.id()),
-    .Some(source) => Option(Variable).Some(source),
-    .None => match(
-      borrow_capture_outer(v.*.*.id()),
-      .Some(entry) => if(entry.place.steps.iter().any(step => (step.* == "*")), Option(Variable).None, Option(Variable).Some(Rc.clone(entry.outer))),
-      .None => Option(Variable).None
-    )
-  )
-);
 /// The by-value `&T` parameter whose storage the binding `v` names: `v` itself
 /// (`_is_by_value_borrow_param`), or the parameter that a capture `v` refers to.
 /// A capture has a binding of its own in the body (`{ x }`, `{ y : x }`,
@@ -723,7 +709,7 @@ _capture_source :: (fn(v : &Variable) -> Option(Variable))(
 /// (issues/fixed/2026-12-28-addr-of-a-captured-reference-parameter-is-accepted.md).
 _by_value_borrow_param_of :: (fn(v : &Variable, ctx : &EvalContext) -> Option(Variable))(
   match(
-    _capture_source(v),
+    capture_source(v),
     .Some(source) => _enclosing_by_value_param(&source),
     .None => if(_is_by_value_borrow_param(v, ctx), Option(Variable).Some(Rc.clone(v)), Option(Variable).None)
   )
@@ -732,7 +718,7 @@ _by_value_borrow_param_of :: (fn(v : &Variable, ctx : &EvalContext) -> Option(Va
 /// flags decide, not the declared modes of the function being evaluated.
 _enclosing_by_value_param :: (fn(v : &Variable, ensures(match(&r, .Some(p) => (p.*.*.is_parameter() && p.*.*.is_imm_borrow()), .None => true))) -> (r : Option(Variable)))(
   match(
-    _capture_source(v),
+    capture_source(v),
     .Some(source) => _enclosing_by_value_param(&source),
     .None => if(v.*.*.is_parameter() && v.*.*.is_imm_borrow() && !v.*.*.is_ref() && variable_is_reference_binding(v), Option(Variable).Some(Rc.clone(v)), Option(Variable).None)
   )

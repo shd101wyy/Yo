@@ -41,6 +41,7 @@
 { expr_info_converted_runtime_type, scope_variables, scope_release_mode, scope_release_note_mismatch, is_arm_keep_drop, is_reference_self_place } :: import("../../expr-info.yo");
 { TypeValue, t_slot_is_borrow, t_slot_pointee, slot_pointee_at } :: import("../../types/definitions.yo");
 { type_key } :: import("../../types/type-key.yo");
+{ reference_is_function_pointer } :: import("../../evaluator/utils.yo");
 { generate_early_return_only_deferred_drop_expressions } :: import("./drop-dup.yo");
 { EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { trace_drop_at } :: import("../utils/drop-trace.yo");
@@ -509,6 +510,10 @@ _is_captured_here :: (fn(key : ExprId, name : &String, env_opt : &Option(Environ
     .None => false
   )
 );
+/// The by-ref binding `v` is a pointer in C, so that a read dereferences it. A
+/// reference to a function is the function pointer
+/// (`reference_is_function_pointer`).
+_is_c_pointer :: (fn(v : &Variable, ensures(!r || v.*.*.is_ref())) -> (r : bool))(v.*.*.is_ref() && !reference_is_function_pointer(v));
 /// The binding `name` resolves to at node `key` is a by-ref borrow (an
 /// `inout`/`mut` parameter or local, or a capture-list borrow).
 _scope_var_is_ref :: (fn(key : ExprId, name : &String, env_opt : &Option(Environment)) -> bool)(
@@ -518,7 +523,7 @@ _scope_var_is_ref :: (fn(key : ExprId, name : &String, env_opt : &Option(Environ
       vs := scope_variables(key, &e.*, name);
       cond(
         (vs.len() == usize(0)) => false,
-        true => match(vs.last().cloned(), .Some(v) => v.*.is_ref(), .None => false)
+        true => match(vs.last().cloned(), .Some(v) => _is_c_pointer(&v), .None => false)
       )
     },
     .None => false
@@ -581,7 +586,7 @@ _var_read_code :: (fn(key : ExprId, tv : &String, env_opt : &Option(Environment)
               .Some(vrc_rt) => (t_slot_is_borrow(&vrc_slot) && t_slot_is_borrow(vrc_rt) && (type_key(vrc_rt) == type_key(&t_slot_pointee(&vrc_slot)))),
               .None => false
             );
-            if(_reads_own_fat_reference(&v, &read_ty), false, vrc_thin && (v.*.is_ref() || vrc_pointee_ref || (read_unsized && t_slot_is_borrow(&vrc_slot))))
+            if(_reads_own_fat_reference(&v, &read_ty), false, vrc_thin && (_is_c_pointer(&v) || vrc_pointee_ref || (read_unsized && t_slot_is_borrow(&vrc_slot))))
           },
           .None => false
         )
@@ -1001,7 +1006,7 @@ _is_ref_binding :: (fn(expr : &AstExpr, name : &String, context : &FunctionGener
       vs := scope_variables(ast_expr_id(expr), &ei.env(), name);
       cond(
         (vs.len() == usize(0)) => false,
-        true => match(vs.get(vs.len() - usize(1)).cloned(), .Some(v) => v.*.is_ref(), .None => false)
+        true => match(vs.get(vs.len() - usize(1)).cloned(), .Some(v) => _is_c_pointer(&v), .None => false)
       )
     },
     .None => false
