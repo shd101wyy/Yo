@@ -1,0 +1,158 @@
+//! The C that drops what a future holds is written through an emitter of its
+//! own and then emitted again. The names of the temporaries in it are those of
+//! the rest of the program's C: with numbers of its own, an aborted task
+//! dropped another local than the one whose flag it had read.
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ sleep } :: import("std/sys/timer");
+{ String } :: import("std/string");
+{ Path } :: import("std/path");
+{ exists, write_string } :: import("std/fs/file");
+{ create_dir_all } :: import("std/fs/dir");
+{ AnyError } :: import("std/error");
+
+(mut(g_dropped) : i32) = i32(0);
+_Thing :: struct(n : i32, name : String);
+impl(
+  _Thing,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_dropped = (g_dropped + self.n);
+    })
+  )
+);
+/// A thing whose drop adds `n`.
+_thing :: (fn(n : i32) -> _Thing)(_Thing(n : n, name : `thing ${n}`));
+_Held :: enum(None, One(t : _Thing), Two(ts : Array(_Thing, 2)), Named(name : String, t : _Thing));
+
+_late :: (fn(t : _Thing, u : _Thing, io : Io) -> Impl(Future(Result(i32, AnyError))))(
+  io.async({ t, u }(e : Io) => {
+    e.await(sleep(u64(20000), e));
+    .Ok(t.n + u.n)
+  })
+);
+_soon :: (fn(t : &_Thing, io : Io) -> Impl(Future(Result(i32, AnyError))))({
+  n := t.n;
+  io.async({ n }(e : Io) => {
+    e.await(yield_now(e));
+    .Ok(n)
+  })
+});
+/// Several awaits of one source position's calls, in arms: each arm's operands
+/// are slots of the task with one name and different numbers.
+_in_arms :: (fn(dir : String, io : Io) -> Impl(Future(Result(i32, AnyError))))(
+  io.async({ dir }(e : Io) => {
+    base := Path.new(dir.as_str());
+    try(e.await(create_dir_all(Path.new(dir.as_str()), e)));
+    first := base.join(Path.new("first"));
+    first_exists := e.await(exists(&first, e));
+    cond(
+      !first_exists => {
+        try(e.await(write_string(&first, `text of ${dir}`.as_str(), e)));
+      },
+      true => ()
+    );
+    (mut(sum) : i32) = i32(0);
+    kept := _thing(i32(1000));
+    cond(
+      (sum == i32(0)) => {
+        sum = (sum + try(e.await(_soon(&_thing(i32(1)), e))));
+        g_dropped = i32(0);
+        sum = (sum + try(e.await(_late(_thing(i32(10)), _thing(i32(20)), e))));
+      },
+      true => ()
+    );
+    if(!e.await(exists(&first, e)), {
+      try(e.await(write_string(&first, "again", e)));
+      sum = (sum + try(e.await(_late(_thing(i32(3)), _thing(i32(4)), e))));
+    });
+    .Ok(sum + kept.n)
+  })
+);
+
+test("an aborted task drops the locals that its flags say it holds", {
+  g_dropped = i32(-1);
+  h := io.spawn(_in_arms(`/tmp/yo-async-drop-names`, io));
+  // Until it waits in `_late`: only then is the sum 0.
+  (mut(turns) : i32) = i32(0);
+  while((g_dropped != i32(0)) && (turns < i32(2000)), {
+    io.await(sleep(u64(1), io));
+    turns = (turns + i32(1));
+  });
+  io.await(sleep(u64(5), io));
+  assert(g_dropped == i32(0), "the task waits in _late");
+  h.abort();
+  _r := h.await();
+  assert(g_dropped == i32(1030), "both things of _late and the one that was kept");
+});
+
+/// No await: the future runs in one step. It holds its captures while it is
+/// cold and its result until that is read.
+_at_once :: (fn(t : _Thing, fail : bool, io : Io) -> Impl(Future(_Held)))(
+  io.async({ t, fail }(e : Io) => {
+    n := t.n;
+    cond(
+      fail => _Held.Named(`from ${n}`, _thing(n + i32(1))),
+      true => _Held.Two([_thing(n + i32(1)), _thing(n + i32(2))])
+    )
+  })
+);
+test("a future with no await drops its captures when it never ran", {
+  g_dropped = i32(0);
+  {
+    _f := _at_once(_thing(i32(5)), false, io);
+  };
+  assert(g_dropped == i32(5), "the captured thing");
+});
+test("a future with no await drops its result when nobody reads it", {
+  g_dropped = i32(0);
+  {
+    h := io.spawn(_at_once(_thing(i32(5)), false, io));
+    io.await(yield_now(io));
+    io.await(yield_now(io));
+    h.abort();
+  };
+  io.await(yield_now(io));
+  assert(g_dropped == i32(18), "the captured thing and the two of the result");
+});
+
+/// The captures of this future hold a reference that the frame lends on.
+_reads :: (fn(t : &_Thing, more : _Thing, io : Io) -> Impl(Future(i32)))(
+  io.async({ t : &t.*, more }(e : Io) => (t.n + more.n))
+);
+_reads_later :: (fn(t : &_Thing, more : _Thing, io : Io) -> Impl(Future(i32)))(
+  io.async({ t : &t.*, more }(e : Io) => {
+    e.await(yield_now(e));
+    t.n + more.n
+  })
+);
+test("a future that borrows and owns gives back what it owns, once", {
+  g_dropped = i32(0);
+  {
+    mine := _thing(i32(100));
+    a := io.await(_reads(&mine, _thing(i32(1)), io));
+    b := io.await(_reads_later(&mine, _thing(i32(2)), io));
+    assert((a + b) == i32(203), "both read the borrowed thing");
+    assert(g_dropped == i32(3), "the owned captures");
+  };
+  assert(g_dropped == i32(103), "and the borrowed thing with its owner");
+});
+
+/// The drop of an enum with payloads is a C function of its own.
+_hold :: (fn(which : i32) -> _Held)(
+  cond(
+    (which == i32(0)) => _Held.None,
+    (which == i32(1)) => _Held.One(_thing(i32(1))),
+    (which == i32(2)) => _Held.Two([_thing(i32(10)), _thing(i32(20))]),
+    true => _Held.Named(`named ${which}`, _thing(i32(100)))
+  )
+);
+test("each variant of an enum drops its own payload", {
+  g_dropped = i32(0);
+  (mut(i) : i32) = i32(0);
+  while(i < i32(4), {
+    held := _hold(i);
+    i = (i + i32(1));
+  });
+  assert(g_dropped == i32(131), "one, two and the named one");
+});
