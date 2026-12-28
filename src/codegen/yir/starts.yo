@@ -86,7 +86,7 @@ _Cell :: struct(c_type : String, code : String);
 _cell_of :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, future : Operand, alloc : Option(Operand), ensures(match(&r, .Ok(cell) => (cell.code.len() > usize(0)), .Err(_) => true))) -> (r : Result(_Cell, Unprinted)))({
   ty := try(type_of_operand(body, future));
   code := try(operand_code(p, n, body, future));
-  placed := match(alloc, .Some(o) => if(_is_left_out(body, o), Option(Operand).None, .Some(o)), .None => .None);
+  placed := match(alloc, .Some(o) => if(_is_left_out(body, o), Option(Operand).None, Option(Operand).Some(o)), .None => Option(Operand).None);
   match(
     (n.future_value(&ty), placed),
     (.Some(named), .None) => .Ok(_Cell(c_type : `${named.cell}*`, code : `${named.constructor}(${code})`)),
@@ -146,7 +146,7 @@ _spawn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeV
     _ => .None
   );
   to := match(held, .Some(ty) => try(c_type_with_bytes(n, &ty)), .None => return(.Err(_form(`${type_to_string_for_message(&handle)} is no handle of a task`))));
-  init := try(aggregate_init(n, AggregateKind.Struct, &handle, &ArrayList(Option(String)).from([.Some(`(${to})${task}`),])));
+  init := try(aggregate_init(n, AggregateKind.Struct, &handle, &ArrayList(Option(String)).from([Option(String).Some(`(${to})${task}`),])));
   .Ok(CValue.Code(code : expression_of(&try(c_type_with_bytes(n, &handle)), &init)))
 });
 // ---------------------------------------------------------------------------
