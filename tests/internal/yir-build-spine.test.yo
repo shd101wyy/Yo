@@ -337,14 +337,19 @@ test("yir build, spine: a literal's body knows what one capture may put into ano
   assert(run.ok, "the program has a diagnostic");
   assert(_no_fault(&run), "a body was refused");
   assert(run.bodies == usize(2), "the bodies are not `whole` and its closure");
-  // LOAN_FACTS_PASS §5.6: a store goes to an invariant position, and the
-  // own position of a `&mut` is no source.
-  if(!run.dumps.contains("  known 'captures.2 <= 'captures.1\n") || run.dumps.contains("'captures.0 <=") || run.dumps.contains("<= 'captures.0") || run.dumps.contains("<= 'captures.2"), {
+  // LOAN_FACTS_PASS §5.6: `known` is what the body may do, not what it does.
+  // The literal makes the flows its body asks for, and this body asks for one
+  // (`x` into `slot`). A store may go to what is inside `slot`, an invariant
+  // position, and to the field `x`, which is the closure's own: a body with
+  // `x = …` would be right. The own position of the `&mut` is no source, and
+  // nothing goes there.
+  known := run.dumps.contains("  known 'captures.1 <= 'captures.2, 'captures.2 <= 'captures.1\n");
+  if(!known || run.dumps.contains("'captures.0 <=") || run.dumps.contains("<= 'captures.0"), {
     println(&run.dumps);
   });
-  assert(run.dumps.contains("  known 'captures.2 <= 'captures.1\n"), "what `x`'s capture holds is not known to be held inside `slot`, alone");
+  assert(known, "what `slot` holds and what `x` holds may not go into each other");
   assert(!run.dumps.contains("'captures.0 <="), "the `&mut` of `slot` is a source");
-  assert(!run.dumps.contains("<= 'captures.0") && !run.dumps.contains("<= 'captures.2"), "a position nothing is stored to holds another capture");
+  assert(!run.dumps.contains("<= 'captures.0"), "a store may go to the `&mut` of `slot` itself");
 });
 test("yir build, spine: a body whose parameter is open through a type argument alone is a trial", {
   run := _lower("phantom", _PHANTOM, YirMode.All, io);
