@@ -25,9 +25,9 @@
 { ExprInfo, expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
 { Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, mark_enum_recursive, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_identical } :: import("../../types/compatibility.yo");
-{ is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type } :: import("../../types/guards.yo");
+{ type_decl_module, is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
 { type_contains_some_type, get_all_some_types, is_bound_closure_identity, is_type_variable, type_carries_origin, type_is_sized, unsized_by_value_error, static_origin_marks_differ, static_origin_marks_text, value_parameter_names } :: import("../../types/utils.yo");
 {
@@ -152,6 +152,65 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
     });
   })
 );
+/// Is a type that one of `modules` declares part of `ty`? No field is walked: a
+/// module that is not in `modules` does not import one that is, so it reaches
+/// such a type only as an argument of a generic type of its own.
+_declared_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  here := (fn(id : &String, modules : &HashSet(String)) -> bool)(match(type_decl_module(id), .Some(m) => modules.contains(&m), .None => false));
+  match(
+    ty,
+    Rc(.Struct({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
+    Rc(.EnumT({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
+    Rc(.Tuple({ field_types : fields })) => _any_declared_in(&fields, modules),
+    Rc(.Pointer(inner)) => recur(&inner, modules),
+    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
+    Rc(.SliceT(inner)) => recur(&inner, modules),
+    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
+    Rc(.Func({ param_types : params, result })) => (_any_declared_in(&params, modules) || recur(&result, modules)),
+    _ => false
+  )
+});
+_any_declared_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    if(match(tys.get(i), .Some(t) => _declared_in(&t, modules), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// Is one of a call's arguments a type with such a part?
+_any_argument_declared_in :: (fn(args : &ArrayList(EvalValue), modules : &HashSet(String), ensures(!r || (args.len() > usize(0)))) -> (r : bool))({
+  for(args, a => {
+    if(match(a, Rc(.TypeVal(t)) => _declared_in(t, modules), _ => false), {
+      return(true);
+    });
+  });
+  false
+});
+/// Drop every cached call that has an argument with a type that one of `modules`
+/// declares (`mm_invalidate_document`: they are evaluated again). A type id is
+/// stable, so the new `Node` finds the entry `Items(Rc(Node))` of the old one,
+/// whose fields still hold the old `Node`; the old `Node` itself is forgotten too
+/// (issues/fixed/2026-12-28-check-watch-reports-e0601-for-one-type-after-an-edit-in-a-dependency.md).
+purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
+  g_comptime_fn_caches.with_mut({ gone : &modules.* }(xs) => {
+    (mut(ei) : usize) = usize(0);
+    while(ei < xs.len(), ei = (ei + usize(1)), {
+      entry := xs.index_mut(ei);
+      (mut(ci) : usize) = entry.caches.len();
+      while(ci > usize(0), {
+        ci = (ci - usize(1));
+        stale := match(entry.caches.get(ci), .Some(c) => _any_argument_declared_in(&c.arg_values, gone), .None => false);
+        if(stale, {
+          entry.caches.drain(ci .. (ci + usize(1)));
+        });
+      });
+    });
+  });
+  forget_type_finals({ modules }(ty) => _declared_in(ty, modules));
+});
 // Internal helper: compare two EvalValues for CTFE cache lookup.
 //
 // For TypeVal arguments:
@@ -2637,4 +2696,4 @@ evaluate_comptime_fn_call :: (
 export(evaluate_comptime_fn_call, is_running_constructor);
 export(ComptimeFnCallResult);
 export(RecursiveTypeRef, lookup_recursive_type_ref, resolve_recursive_type_ref);
-export(canonicalize_instantiation_via_ctfe_memo, _ctfe_args_equal);
+export(canonicalize_instantiation_via_ctfe_memo, purge_comptime_calls_with_types_of, _ctfe_args_equal);

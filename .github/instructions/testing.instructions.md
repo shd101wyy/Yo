@@ -398,6 +398,8 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   before calling a slow round a bug.
 - **A stale verdict IS a bug**: the oracle is `scripts/bootstrap/watch_verify.sh` (live session vs cold
   check). File it with the edit sequence and add the shape to `tests/internal/check-watch.test.yo`.
+  `scripts/check-watch-rounds.py` makes random edits in a copy of any project and compares each round
+  with a whole check.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
   `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so only a
