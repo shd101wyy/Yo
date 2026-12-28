@@ -46,7 +46,9 @@
 { debug_knob } :: import("../../utils.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { record_global_asm } :: import("../../expr-info.yo");
-{ Body, BodyKind, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKind, PlaceId, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ sig_result } :: import("../../yir/place-type.yo");
+{ type_key } :: import("../../types/type-key.yo");
 { Kept, kept_key, same_body, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
 { record_id } :: import("../../evaluator/yir-build/walk.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
@@ -54,9 +56,10 @@
 { is_closure_fn } :: import("../../function-value.yo");
 { codegen_user_error } :: import("../constants.yo");
 { Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ RuntimeStructField } :: import("../../layout/shape.yo");
+{ RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
+{ CNames, CSymbol } :: import("./names.yo");
 { STATE_FIELD, frame_local_field, frame_drops_captures } :: import("../shared/step.yo");
 { LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
@@ -353,13 +356,57 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
     .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine), Why.Suspend, Why.Unlowered), why))
   )
 });
+/// The type of a value of type `ty`, which may be the slot of a signature.
+_value_type :: (fn(ty : &TypeValue, ensures(match(held, Rc(.ValueSlot(_)) => match(ty, Rc(.ValueSlot(_)) => true, _ => false), _ => true))) -> (held : TypeValue))(
+  match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty))
+);
+/// Give the locals of `body` that hold the future of a function of the program
+/// the type that function returns. The lowering met a call in a recursion
+/// before the function's own future was known, and its type says no more than
+/// `Impl(Future(T))` there.
+_settle_futures :: (fn(n : &mut Dyn(CNames), body : &mut Body, ensures(body.locals.len() == old(body.locals.len()))) -> unit)({
+  for(body.stmts.indices(), s => {
+    met := match(
+      &body.stmts(s),
+      .Assign(.Some(at), rv) => match(
+        rv,
+        .Call(callee, _) => match(callee, .Direct(f) => Option(Tuple(PlaceId, usize)).Some((at.*, usize(f.*))), _ => .None),
+        _ => .None
+      ),
+      _ => .None
+    );
+    match(
+      met,
+      .Some((at, f)) => {
+        l := usize(body.places(usize(at)).local);
+        old_ty := _value_type(&body.locals(l).ty);
+        instance := match(&body.fns(f).instance, .Some(id) => id.clone(), .None => body.fns(f).def.clone());
+        symbol := if(some_t_requires_future(&old_ty), n.fn_symbol(&instance), Option(CSymbol).None);
+        match(
+          symbol.and_then(found => sig_result(&found.sig).map(slot => (_value_type(&slot), found.result))),
+          .Some((returned, c_type)) => if((n.type_c_name(&old_ty) != c_type) && (n.type_c_name(&returned) == c_type), {
+            key := type_key(&old_ty);
+            for(body.locals.indices(), i => {
+              if(type_key(&_value_type(&body.locals(i).ty)) == key, {
+                body.locals.index_mut(i).ty = Rc.clone(returned);
+              });
+            });
+          }),
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
+});
 // ---------------------------------------------------------------------------
 // One function
 // ---------------------------------------------------------------------------
 /// The lines of the function, or why it is left.
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
-  body := match(_body_of(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
+  mut(body) := match(_body_of(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   _note_named(&body);
+  _settle_futures(dyn(&mut context.*), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {
@@ -556,6 +603,7 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
     }
   );
   _note_named(&body);
+  _settle_futures(dyn(&mut context.*), &mut body);
   at_once := awaits_at_once(dyn(&mut context.*), &body);
   match(
     lay_out_frame(&mut body, &at_once),

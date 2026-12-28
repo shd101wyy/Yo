@@ -10,7 +10,7 @@
 { is_function_type, is_dyn_type, is_source_location_type, unique_box_payload_type, can_optimize_as_nullable_pointer } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized, dyn_type_lists_clone, closure_fn_trait_of } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ MemberName } :: import("../../layout/shape.yo");
+{ MemberName, some_t_requires_future } :: import("../../layout/shape.yo");
 { Body, FnRef, Callee, Operand, OperandList, DynMember, Linkage, RuntimeFn } :: import("../../yir/body.yo");
 { step_base, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
@@ -128,7 +128,9 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
-  _result(n, &f.sig, code, &Option(String).Some(symbol.result.clone()), &f.name)
+  // Which future it is the definition knows, where the call was lowered first.
+  returns_future := match(sig_result(&f.sig), .Some(slot) => some_t_requires_future(&match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot))), .None => false);
+  _result(n, if(returns_future, &symbol.sig, &f.sig), code, &Option(String).Some(symbol.result.clone()), &f.name)
 });
 /// The functions that hand a closure, their last argument, to another thread.
 _starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
