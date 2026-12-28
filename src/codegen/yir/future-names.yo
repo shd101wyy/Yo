@@ -77,10 +77,11 @@ await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, 
   c_type := value_c_type(context, &wait.future_ty);
   returns := match(_info_of(context, &wait.future_ty), .Some(info) => _returns(context, &info.literal), .None => true);
   (result_ty, to) := match(&wait.into, .Some(into) => (Rc.clone(into.0), Option(String).Some(into.1.clone())), .None => (t_unit(), Option(String).None));
+  // The body of a future that never returns gives nothing to take.
+  taken := if(returns, to, Option(String).None);
   before := replace(&mut context.base.emitter, Emitter.scratch());
-  emit_lowered_await(usize(wait.state), &wait.future_ty, &c_type, &wait.future, &wait.io_ty, &wait.io, &result_ty, &if(returns, to, Option(String).None), context);
+  emit_lowered_await(usize(wait.state), &wait.future_ty, &c_type, &wait.future, &wait.io_ty, &wait.io, &result_ty, &taken, context);
   mut(lines) := _written(context, before);
-  // The body never returns, so nor does the wait.
   if(!returns, lines.push(String.from("  __yo_abort();")));
   .Some(lines)
 });
