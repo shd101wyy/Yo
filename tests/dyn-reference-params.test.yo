@@ -5,6 +5,7 @@
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
 G :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
 Wide :: struct(a : i64, b : i64, c : i64);
 Sink :: trait(
@@ -19,7 +20,7 @@ impl(
   Sink(
     put : (fn(self : &Self, v : &Rc(i32)) -> i32)(v.*.* + self.n),
     text : (fn(self : &Self, s : &String) -> usize)(s.len()),
-    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)((w.a + w.c) + i64(k)),
+    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)(w.a + w.c + i64(k)),
     nothing : (fn(self : &Self, u : &unit) -> i32)(self.n)
   )
 );
@@ -29,20 +30,20 @@ impl(
   Sink(
     put : (fn(self : &Self, v : &Rc(i32)) -> i32)(v.*.* - self.n),
     text : (fn(self : &Self, s : &String) -> usize)(s.len() + usize(1)),
-    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)((w.b + w.c) + i64(k)),
+    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)(w.b + w.c + i64(k)),
     nothing : (fn(self : &Self, u : &unit) -> i32)(self.n + i32(1))
   )
 );
 _feed :: (fn(d : &Dyn(Sink), v : &Rc(i32), s : &String, w : &Wide) -> i64)({
   u := ();
-  (i64(d.put(v)) + i64(d.text(s))) + (d.wide(w, i32(1)) + i64(d.nothing(&u)))
+  i64(d.put(v)) + i64(d.text(s)) + (d.wide(w, i32(1)) + i64(d.nothing(&u)))
 });
 test("a Dyn over a type that holds a reference passes each reference parameter", {
   g := G(&i32)(n : i32(1));
   v := Rc.new(i32(41));
   s := String.from("abc");
   w := Wide(a : i64(10), b : i64(20), c : i64(30));
-  assert(_feed(dyn(&g), &v, &s, &w) == i64((42 + 3) + (41 + 1)), "through a borrowed Dyn");
+  assert(_feed(dyn(&g), &v, &s, &w) == i64(42 + 3 + (41 + 1)), "through a borrowed Dyn");
   assert(v.* == i32(41), "the arguments are lent");
 });
 test("a Dyn over a type that holds none still reads the value", {
@@ -50,7 +51,7 @@ test("a Dyn over a type that holds none still reads the value", {
   v := Rc.new(i32(41));
   s := String.from("abc");
   w := Wide(a : i64(10), b : i64(20), c : i64(30));
-  assert(_feed(dyn(&g), &v, &s, &w) == i64((40 + 4) + (51 + 2)), "through the wrapper's copy");
+  assert(_feed(dyn(&g), &v, &s, &w) == i64(40 + 4 + (51 + 2)), "through the wrapper's copy");
 });
 test("Box(Dyn) and Rc(Dyn) receivers pass the same slots", {
   v := Rc.new(i32(41));
@@ -83,4 +84,16 @@ test("a generic impl at a reference argument", {
   s := String.from("one");
   k := K(&String)(n : i32(7));
   assert(_see(dyn(&k), &s) == i32(7), "through the Dyn");
+});
+_put_twice_later :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    (d : Box(Dyn(Sink))) = dyn(Box.new(G(i32)(n : i32(1))));
+    v := Rc.new(i32(41));
+    a := d.*.put(&v);
+    io.await(yield_now(io));
+    a + d.*.put(&v)
+  })
+);
+test("a Dyn call in a suspendable function", {
+  assert(io.await(_put_twice_later(io)) == i32(80), "before and after the await");
 });
