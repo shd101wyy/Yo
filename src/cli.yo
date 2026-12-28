@@ -4420,6 +4420,21 @@ _chunk_lto_arg :: (
   });
   String.from("")
 });
+/// What the link of a chunked build adds for `lto_arg`, `_chunk_lto_arg`'s
+/// answer; "" when nothing. Under ThinLTO a function that a chunk imports is
+/// no longer the only copy, so LLVM's bonus for the last call of a private
+/// function is gone; `-inline-threshold=325` (225 is `-O2`'s) makes up for part
+/// of it. On the compiler itself: 6% fewer instructions, and a link that costs
+/// 3% more (plans/backlog/COMPILE_TIME.md §7.3). An ELF linker takes an LLVM
+/// option as `-plugin-opt=-…`, macOS's as `-mllvm …`.
+_chunk_lto_link_arg :: (fn(lto_arg : &String, target : &TargetInfo, ensures((lto_arg.* == "-flto=thin") || r.is_empty())) -> (r : String))(
+  cond(
+    (lto_arg.* != "-flto=thin") => String.new(),
+    is_target_macos(target) => String.from("-Wl,-mllvm,-inline-threshold=325"),
+    is_target_windows(target) => String.new(),
+    true => String.from("-Wl,-plugin-opt=-inline-threshold=325")
+  )
+);
 /// A C compiler's LTO family, parsed from its `--version` output. "clang"
 /// anywhere in the output names a clang (Apple's first line included); gcc
 /// names the Free Software Foundation on its copyright line even where the
@@ -4474,7 +4489,7 @@ _cc_probe_lto_family :: (
 });
 // Exported for tests/internal/chunk-lto-arg.test.yo, which pins the pure
 // argument and version-output tables.
-export(_chunk_lto_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
+export(_chunk_lto_arg, _chunk_lto_link_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
 /// `YO_BUILD_NO_CACHE=1`: no object file is taken from a cache.
 _object_cache_off :: (fn() -> bool)(
   match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
@@ -7492,7 +7507,9 @@ run_compile :: (
   // an N=4 self-build at -O2, the binary went 9 MB / 3.5k symbols -> 24 MB /
   // 7.2k symbols and ran 14.2% SLOWER on `check ./src` (102.8s vs 90.0s).
   // `-flto=thin` gives the linker back the cross-module inlining and the same
-  // build runs 87.4s — slightly FASTER than single-file.
+  // build runs 87.4s — slightly FASTER than single-file. (At 32 units a
+  // chunked compiler needs two more things to keep up: the functions of one
+  // chunk stay `static`, and `_chunk_lto_link_arg`.)
   //
   // At -O0 the opposite is true: clang neither inlines nor dead-strips there,
   // so externalization costs nothing (MEASURED: +12% symbols, and `check ./std`
@@ -7505,6 +7522,7 @@ run_compile :: (
   // `cc --version` probe for `--cc cc` runs only inside this branch — an
   // unoptimized or unchunked build never pays for it).
   chunk_lto_wanted := ((optimize != "") && (optimize != "0"));
+  chunk_lto_link := String.new();
   if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(&target)), {
     probed_family := cond(
       (cc == "cc") => _cc_probe_lto_family(&cc, io),
@@ -7513,6 +7531,7 @@ run_compile :: (
     lto_arg := _chunk_lto_arg(&cc, probed_family, &optimize, emit_chunks, chunk_no_lto, &target);
     if(lto_arg.len() > usize(0), {
       cmd.arg(lto_arg.as_str());
+      chunk_lto_link = _chunk_lto_link_arg(&lto_arg, &target);
     });
   });
   if(debug_symbols, {
@@ -7859,6 +7878,11 @@ run_compile :: (
           .None => ()
         );
         cci = (cci + usize(1));
+      });
+      // After the snapshot of the compile flags: only the link reads it.
+      if(!chunk_lto_link.is_empty(), {
+        cmd.arg(chunk_lto_link.as_str());
+        ()
       });
     },
     true => {

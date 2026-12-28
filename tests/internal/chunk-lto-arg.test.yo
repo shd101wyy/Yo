@@ -21,7 +21,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { parse_target } :: import("../../src/target.yo");
-{ _chunk_lto_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG } :: import("../../src/cli.yo");
+{ _chunk_lto_arg, _chunk_lto_link_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG } :: import("../../src/cli.yo");
 /// One row of the argument-builder table: the `--cc` name, the family a
 /// `cc --version` probe delivered (meaningful only for `cc`), and the gate
 /// inputs, with the argument the chunk compile must carry.
@@ -98,6 +98,17 @@ test("the chunked LTO argument follows the selected C compiler's family", {
     i = (i + usize(1));
   });
   assert(rows.len() == usize(27), `expected 27 rows, got ${rows.len().to_string()}`);
+});
+test("the ThinLTO link of a chunked build raises the inline threshold, as its linker spells it", {
+  linux := parse_target(&String.from(_LINUX)).unwrap();
+  macos := parse_target(&String.from("aarch64-apple-darwin")).unwrap();
+  windows := parse_target(&String.from(_WINDOWS)).unwrap();
+  thin := String.from("-flto=thin");
+  assert(_chunk_lto_link_arg(&thin, &linux) == "-Wl,-plugin-opt=-inline-threshold=325", "an ELF linker takes -plugin-opt");
+  assert(_chunk_lto_link_arg(&thin, &macos) == "-Wl,-mllvm,-inline-threshold=325", "macOS's linker takes -mllvm");
+  assert(_chunk_lto_link_arg(&thin, &windows).is_empty(), "nothing for Windows");
+  assert(_chunk_lto_link_arg(&String.from("-flto"), &linux).is_empty(), "gcc's own LTO takes no LLVM option");
+  assert(_chunk_lto_link_arg(&String.new(), &linux).is_empty(), "no LTO, no option");
 });
 test("the --version parser names the family from real version outputs", {
   // The strings are the FIRST LINE that matters plus gcc's copyright line:
