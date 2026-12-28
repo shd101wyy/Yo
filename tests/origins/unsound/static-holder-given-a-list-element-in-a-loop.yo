@@ -1,0 +1,32 @@
+// expect: E0911
+// The list form of static-holder-assigned-in-a-loop.
+{ ArrayList } :: import("std/collections/array-list");
+T :: struct(n : i32, m : i32);
+g0 := T(n : i32(7), m : i32(4));
+_see :: (fn(t : &T) -> unit)(
+  if(t.n != i32(7), {
+    __yo_panic("x");
+  })
+);
+keepv :: (fn(s : Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s;
+});
+_set :: (fn(generic(p : Origin), a : &mut&(T, p), x : &(T, p)) -> unit)({
+  a.* = x;
+});
+_run :: (fn(g : &(T, static)) -> unit)({
+  (mut(h) : Option(&(T, static))) = .None;
+  {
+    xs := T(n : i32(7), m : i32(0));
+    (mut(i) : i32) = i32(0);
+    mut(z) := ArrayList(&T).new();
+    z.push(g);
+    while(i < i32(2), i = (i + i32(1)), {
+      h = .Some(z(usize(0)));
+      z.push(&xs);
+    });
+  };
+  match(h, .Some(v) => _see(v), .None => __yo_panic("none"));
+});
+main :: (fn() -> unit)(_run(&g0));
+export(main);

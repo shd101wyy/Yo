@@ -517,7 +517,7 @@ per loop is the slow way to run it. Nothing stops a package.
 
 **Verdict: LP5a adopt, after the defect below is fixed; LP5b not taken
 now.** LP5a must wait for
-`issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`:
+`issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`:
 a pattern whose check can pass without being decided is not one to teach.
 LP5b fails on three counts today: promotion does not reach loops; the
 domains where it would apply are few (the top reason a std function is
@@ -635,7 +635,7 @@ Each recommendation is the author's, for the maintainer's verdict.
 | --- | --- | --- |
 | `issues/questions/2026-11-21-a-contract-whose-body-is-a-panic-stub-passes-yo-verify-strict.md` | design question | LP3's recommendation |
 | `issues/fixed/2026-11-22-a-quantified-contract-clause-compiles-only-under-pragma-verify.md` | S2 | blocks quantified contracts in the default's mode; S0's sweep will meet it |
-| `issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md` | S2 | a false compile-time assertion passes in a `test` body; gates LP5a |
+| `issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md` | S2 | a false compile-time assertion passes in a `test` body; gates LP5a |
 | `issues/fixed/2026-11-22-the-ctfe-manual-examples-assign-to-compile-time-bindings-declared-without-mut.md` | S3, fixed | four manual examples per language were rejected with E0917 |
 
 ## 9. References

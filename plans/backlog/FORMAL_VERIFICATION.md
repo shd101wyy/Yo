@@ -2193,4 +2193,4 @@ Five verification studies were archived on 2026-12-22, each with a banner that s
 | K L3 | A conformance corpus for std's trusted contracts | Not built | generated inputs (ROADMAP, v0.3.2) run every std contract |
 | LP3 | `owed()`: an unwritten body is a stated state, not a `panic` stub | Not built; question open: [`a contract whose body is a panic stub`](../../issues/questions/2026-11-21-a-contract-whose-body-is-a-panic-stub-passes-yo-verify-strict.md) | none |
 | LP4 | One goal table for trait obligations | Not built; parked by the study with a trigger | none |
-| LP5a | A manual section on the compile-time search pattern | Not written; the bug that gates it is open: [`a comptime assert over a promoted call`](../../issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md) | none |
+| LP5a | A manual section on the compile-time search pattern | Not written; the bug that gated it is fixed: [`a comptime assert over a promoted call`](../../issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md) | none |

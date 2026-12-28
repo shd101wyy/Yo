@@ -667,8 +667,25 @@ comptime_expect_error(t_opt(.Some("x")), "Incompatible types for field");
 comptime_expect_error(g_num(BIG, i32(1)), "does not fit in i32");
 comptime_expect_error(c_num(i32, BIG), "does not fit in i32");
 comptime_expect_error(Host.s_num(BIG, i32(1)), "does not fit in i32");
-comptime_expect_error(host().m_num(BIG, i32(1)), "Type mismatch for parameter");
+comptime_expect_error(host().m_num(BIG, i32(1)), "does not fit in i32");
 comptime_expect_error(t_num(BIG), "does not fit in i32");
+// A binder solved from the array itself takes `i32`, and every number in it
+// must fit, however deep it lies.
+NEST :: [[1, 3000000000],];
+any_x :: (fn(generic(T : Type), x : T) -> usize)(usize(1));
+impl(Host, m_alone : (fn(generic(A : Type), self : &Self, x : Array(A, usize(2))) -> usize)(usize(1)));
+impl(Host, m_any : (fn(generic(T : Type), self : &Self, x : T) -> usize)(usize(1)));
+_Kept :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(generic(T : Type), _Kept(T), kept : (fn(generic(U : Type), self : &Self, x : U) -> usize)(usize(1)));
+comptime_expect_error(host().m_alone(BIG), "does not fit in i32");
+comptime_expect_error(any_x(BIG), "does not fit in i32");
+comptime_expect_error(host().m_any(BIG), "does not fit in i32");
+comptime_expect_error(_Kept(i32)(v : i32(1)).kept(BIG), "does not fit in i32");
+comptime_expect_error(any_x(NEST), "does not fit in i32");
+comptime_expect_error(host().m_any(NEST), "does not fit in i32");
+comptime_expect_error(any_x((i32(1), BIG)), "does not fit in i32");
+comptime_expect_error(any_x([-3000000000, 1]), "does not fit in i32");
+comptime_expect_error(any_x([1, 100000000000000000000]), "does not fit in i32");
 // `Array(i32, usize(3))(i32(1), i32(2), i32(3))` at `Array(A, usize(2))`
 comptime_expect_error(g_num(Array(i32, usize(3))(i32(1), i32(2), i32(3)), i32(1)), "Cannot unify incompatible types");
 comptime_expect_error(u_num(Array(i32, usize(3))(i32(1), i32(2), i32(3))), "Cannot unify incompatible types");
@@ -1000,6 +1017,9 @@ test("an argument of the parameter's type is accepted", {
     assert(c_num(i32, SMALL) == usize(1), "num");
     assert(Host.s_num(SMALL, i32(1)) == usize(1), "num");
     assert(t_num(SMALL) == usize(1), "num");
+    assert((u_num(SMALL) == usize(1)) && (host().m_alone(SMALL) == usize(1)), "num alone");
+    assert((any_x(SMALL) == usize(1)) && (host().m_any(SMALL) == usize(1)), "any");
+    assert(any_x([[-2147483648, 2147483647],]) == usize(1), "the ends of i32");
   };
 });
 test("the other call routes accept their own types", {

@@ -5,9 +5,9 @@ it, with no diagnostic. The value is folded into the program, so a moved line ch
 module-level `mut(x) ::` binding, which nothing in `std/` or `src/` has.
 
 Filed 2026-12-19 by the second audit of Rattle
-([`RATTLE_ADOPTION_CANDIDATES.md`](../plans/backlog/RATTLE_ADOPTION_CANDIDATES.md) §13, Q3), which asked whether
+([`RATTLE_ADOPTION_CANDIDATES.md`](../../plans/backlog/RATTLE_ADOPTION_CANDIDATES.md) §13, Q3), which asked whether
 compile-time evaluation is pure. The rule that would close it is a design decision:
-[`should a compile-time function be pure`](questions/2026-12-19-should-a-compile-time-function-be-pure.md).
+[`should a compile-time function be pure`](../questions/2026-12-19-should-a-compile-time-function-be-pure.md).
 
 ## Reproducers
 
@@ -88,7 +88,7 @@ error.
 Two rules meet and neither covers the case.
 
 - `::` definitions are lazy and order-independent, and statements keep source order
-  ([`LAZY_TOPLEVEL_BINDINGS.md`](../plans/reference/LAZY_TOPLEVEL_BINDINGS.md) `:73-78`). Its rule 7 (`:125-129`)
+  ([`LAZY_TOPLEVEL_BINDINGS.md`](../../plans/reference/LAZY_TOPLEVEL_BINDINGS.md) `:73-78`). Its rule 7 (`:125-129`)
   keeps the two apart: "A deferred binding's RHS must not READ a module-level mutable global's value at comptime
   … The evaluator rejects it explicitly … instead of producing an order-dependent result." The rule was written
   for a runtime global, `(g : T) = v`, whose value is not known while compiling.
@@ -108,3 +108,14 @@ declares, and reads a module-level binding only if it is immutable; a violation 
 the write. The narrower repair, if the rule is declined, is rule 7's own: reject a definition whose forcing reads
 a module-level `mut ::` binding. A test lands with the fix: `comptime_expect_error` over the three reproducers in
 `tests/comptime.test.yo`, which pass `yo check` before it and are rejected after.
+
+## Fix (2026-12-28)
+
+The narrow repair, which the reference plan already rules (`LAZY_TOPLEVEL_BINDINGS.md` rule 7): while a `::`
+definition is being evaluated, a read of a module-level `mut(x) ::` binding is an error (E0906), from the
+definition's right side or from a compile-time function it calls
+(`src/evaluator/exprs/identifer-and-operator.yo`). Statements still read and reassign such a binding. Whether a
+compile-time function may assign one at all, and whether the binding should exist, stays
+[an open question](../questions/2026-12-19-should-a-compile-time-function-be-pure.md).
+
+Test: `tests/cli-cases/check-a-definition-reading-a-reassigned-binding-is-e0906`.

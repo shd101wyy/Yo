@@ -3,7 +3,7 @@
 **Severity:** S2 — a wrong value with no diagnostic, from a declaration that is correct for a direct call.
 
 - Filed: 2026-12-24 by the E0638 lane (VERDICTS-121 Q4).
-- Status: open. Reproduced on `yo 0.2.92` (a stage 1 of develop near `da69739ee6`), clang 21, x86_64 Linux, at `-O0` and `--optimize 2`.
+- Status: fixed (v0.2.96). Reproduced on `yo 0.2.92` (a stage 1 of develop near `da69739ee6`), clang 21, x86_64 Linux, at `-O0` and `--optimize 2`.
 
 ## Reproducer
 
@@ -49,3 +49,14 @@ The value of a `c_include` function is a `static inline` thunk with the declared
 ## Test
 
 Lands with the fix: the reproducer, in `tests/`, printing `-5` twice.
+
+## Fix (2026-12-28)
+
+The value of a `c_include` or `extern("c")` function is
+`_Generic((name), <declared pointer type>: (name), default: __yo_fnval_thunk_name)`: the name itself where the
+header's type is the declared one, else a thunk with the declared types that calls it as a direct call does
+(`_c_function_value`, `src/codegen/functions/declarations.yo`). The `_Generic` also keeps a C macro that is a pointer
+value (`SIG_IGN`, declared as a function) as it was. A variadic function keeps its name: a thunk cannot pass its
+arguments on.
+
+Test: `tests/c-function-value.test.yo`, "a C function with a widened result is converted through its value".

@@ -317,6 +317,10 @@ CTFE cannot be used when:
 - The function calls external C functions
 - The function accesses mutable global state
 
+A module-level `mut(x) ::` binding is read and reassigned by statements, in source order. A `::` definition is
+evaluated at its first use, so it may not read such a binding, itself or through a function it calls (E0906):
+its value would depend on where that use stands.
+
 ## Best Practices
 
 1. **Pure Functions**: Write pure functions (no side effects) for best CTFE results.
@@ -446,6 +450,10 @@ test("Compile-time assertions", {
   comptime_assert(Type.to_comptime_string(T) == "i32");
 });
 ```
+
+A condition that depends on a run-time value is not checked, neither in a function body nor in a `test` block:
+`comptime_assert` passes there also when the condition is false. Assert on compile-time values only, and use `assert`
+for the others.
 
 ### Compile-Time Expected Errors
 

@@ -31,6 +31,7 @@
 { is_float_type, is_numeric_type, is_some_type, is_unit_type, is_bool_type, is_unsigned_integer_type } :: import("../../types/guards.yo");
 { get_integer_type_bits, converted_integer_type_range } :: import("../../types/utils.yo");
 { parse_raw_int, comptime_int_text } :: import("../../utils.yo");
+{ apply_bounds } :: import("../builtins/comptime-numeric-fns.yo");
 { BigNat } :: import("std/big-nat");
 {
   is_comptime_int_type,
@@ -466,7 +467,10 @@ try_to_convert_to_numeric_type :: (
               .None => int_raw
             )
           ),
-          true => match(parse_raw_int(&int_raw), .Some(n) => n.to_string(), .None => int_raw)
+          // A fixed-width integer holds the source's pattern at its own width,
+          // as the run-time cast does: `u8(i32(300))` is 44
+          // (issues/fixed/2026-12-21-a-typed-integer-conversion-does-not-truncate-at-compile-time.md).
+          true => match(parse_raw_int(&int_raw), .Some(n) => apply_bounds(n, target_type).to_string(), .None => int_raw)
         );
         out_info := _make_comptime_info(&out_raw, src_is_float, target_type, &env, ast_expr_token(expr));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);

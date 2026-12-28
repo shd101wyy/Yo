@@ -102,7 +102,7 @@
   BF_SLICE_PTR,
   BF_SLICE_FROM_RAW_PARTS
 } :: import("../../expr.yo");
-{ CaptureFieldInit, expr_info_capture_field_inits, has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables } :: import("../../expr-info.yo");
+{ CaptureFieldInit, expr_info_capture_field_inits, has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables, is_c_function_value_site } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
 { t_slot_is_borrow, t_slot_pointee, TypeValue } :: import("../../types/definitions.yo");
@@ -165,7 +165,7 @@
   is_box_future_new_call
 } :: import("../../evaluator/async/await-analysis.yo");
 { emit_scoped_child_place, emit_io_injection } :: import("../async/state-machine.yo");
-{ awaited_future_c_type_override } :: import("../functions/declarations.yo");
+{ awaited_future_c_type_override, c_function_value_code } :: import("../functions/declarations.yo");
 /// The callee name of a FnCall (empty for an Atom).
 _func_name :: (fn(expr : &AstExpr) -> String)(
   match(expr, Rc(.FnCall(_, func, _, _, _)) => ast_expr_text(&func.*).*.clone(), Rc(.Atom(..)) => String.from(""))
@@ -1310,7 +1310,18 @@ _calls_a_never_function :: (fn(expr : &AstExpr, context : &FunctionGenerationCon
     _ => false
   )
 );
-_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
+_generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  code := _generate_expr_code(expr, indent, context);
+  if((code.len() == usize(0)) || !is_c_function_value_site(ast_expr_id(expr)), {
+    return(code);
+  });
+  match(
+    context.base.get_expr_info(expr),
+    .Some(site) => c_function_value_code(&site.ty(), code, &mut context.base),
+    .None => code
+  )
+});
+_generate_expr_code :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, ensures(context.base.types.len() >= old(context.base.types.len()))) -> String)(
   match(
     expr,
     Rc(.FnCall(..)) => {

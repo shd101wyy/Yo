@@ -11,8 +11,8 @@
 //!   equality.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, TypeValueNode, t_static_str_ref, t_refine_inner } :: import("./definitions.yo");
-{ t_i32, t_f64 } :: import("./creators.yo");
+{ TypeValue, TypeValueNode, t_static_str_ref, t_refine_inner, shared_list } :: import("./definitions.yo");
+{ t_i32, t_f64, t_array } :: import("./creators.yo");
 {
   is_some_type,
   is_trait_type,
@@ -23,7 +23,7 @@
   is_u8_type,
   is_char_type
 } :: import("./guards.yo");
-{ is_opaque_value_type, is_type_variable } :: import("./utils.yo");
+{ is_opaque_value_type, is_type_variable, type_requires_comptime_modifier } :: import("./utils.yo");
 { type_to_string } :: import("./string.yo");
 { EvalValue } :: import("../value.yo");
 { Environment, Variable, find_variable_in_env, get_variables_from_env, get_variables_from_frame, variable_bound_some_id } :: import("../env.yo");
@@ -605,7 +605,35 @@ convert_comptime_type_to_runtime_type_with_expected :: (
 convert_comptime_type_to_runtime_type :: (fn(ty : &TypeValue, env : &Environment) -> TypeValue)(
   convert_comptime_type_to_runtime_type_with_expected(ty, Option(TypeValue).None, env)
 );
+/// `ty` with every compile-time number and string in its array elements and
+/// tuple fields replaced by the run-time type it takes on its own (`i32`,
+/// `f64`, `str`): the type a run-time parameter binds for an array or a tuple
+/// of compile-time values
+/// (issues/fixed/2026-12-25-size-of-a-compile-time-array-is-0-in-the-function-that-receives-one.md).
+run_time_aggregate_type :: (fn(ty : &TypeValue, env : &Environment, ensures(match(ty, Rc(.Array(..)) => match(&r, Rc(.Array(..)) => true, _ => false), _ => true))) -> (r : TypeValue))({
+  if(!type_requires_comptime_modifier(ty), {
+    return(Rc.clone(ty));
+  });
+  match(
+    ty,
+    Rc(.Array(element, length, length_var)) => if(length_var.len() == usize(0), t_array(&run_time_aggregate_type(&element.*, env), length.*), Rc.clone(ty)),
+    Rc(.Tuple(labels, field_types)) => {
+      converted := ArrayList(TypeValue).new();
+      (i : usize) = usize(0);
+      while(i < field_types.len(), i = (i + usize(1)), {
+        match(
+          field_types.get(i),
+          .Some(ft) => converted.push(run_time_aggregate_type(&ft, env)),
+          .None => ()
+        );
+      });
+      Rc.new(TypeValueNode.Tuple(Rc.clone(labels), shared_list(converted)))
+    },
+    _ => convert_comptime_type_to_runtime_type(ty, env)
+  )
+});
 export(
+  run_time_aggregate_type,
   get_trait_type_from_env,
   get_value_of_some_type_from_env,
   create_str_type,
