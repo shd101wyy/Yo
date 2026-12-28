@@ -50,7 +50,7 @@ json :: import("std/encoding/json");
 { canonical_module_file } :: import("../utils.yo");
 { is_test_harness_module } :: import("../evaluator/memory-safety.yo");
 { get_func_refined_params, get_func_decreases_expr } :: import("../evaluator/types/function.yo");
-{ is_fn_unemittable } :: import("../function-value.yo");
+{ is_fn_rejected } :: import("../function-value.yo");
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
 { is_unit_type, is_never_type } :: import("../types/guards.yo");
 { is_future_value_type } :: import("../types/utils.yo");
@@ -1294,7 +1294,7 @@ walk_registered_functions :: (fn(cfg : &VerifyRunConfig, ensures(r.is_empty() ||
   register_recursion_cliques(&tasks);
   mut(out) := ArrayList(WalkedFn).new();
   for(&tasks, t => {
-    if(!is_fn_unemittable(t.func_id.clone()) && _task_needs_walk(t), {
+    if(!is_fn_rejected(t.func_id.clone()) && _task_needs_walk(t), {
       out.push(WalkedFn(fn_id : t.fn_id.clone(), func_id : t.func_id.clone(), body : verify_function_body(&_task_input(t, cfg))));
     });
   });
@@ -1569,7 +1569,7 @@ verify_and_strip_tasks :: (
         // verification task either. Its recorded def-time failure would
         // otherwise report `load-error` and fail the run over an expected
         // rejection (issues/fixed/2026-12-18-a-rejected-comptime-expect-error-definition-is-a-verification-task.md).
-        if(is_fn_unemittable(t.func_id.clone()), {
+        if(is_fn_rejected(t.func_id.clone()), {
           ti = (ti + usize(1));
           continue;
         });
@@ -2372,7 +2372,7 @@ _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg :
   fns := take_spec_only_fns();
   for(
     &fns,
-    f => if(!is_erased_fn(f.func_id.clone()) && !is_lemma_fn(f.func_id.clone()) && !is_fn_unemittable(f.func_id.clone()), {
+    f => if(!is_erased_fn(f.func_id.clone()) && !is_lemma_fn(f.func_id.clone()) && !is_fn_rejected(f.func_id.clone()), {
       entry := _name_at(&f.module_path, &f.fn_id, &mut st);
       cls := match(
         _spec_class_by_place(&f.module_path, &f.func_id, &entry),
@@ -2825,7 +2825,7 @@ _judge_module :: (
   });
   for(&mine.generics, gi => {
     f := generics.index(gi.*);
-    if(!is_erased_fn(f.func_id.clone()) && !is_fn_unemittable(f.func_id.clone()), {
+    if(!is_erased_fn(f.func_id.clone()) && !is_fn_rejected(f.func_id.clone()), {
       match(
         _name_at(&f.module_path, &f.fn_id, st),
         .Some(en) => {

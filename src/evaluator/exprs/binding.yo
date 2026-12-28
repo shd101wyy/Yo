@@ -26,10 +26,11 @@ import("std/fmt");
 { TokenKind, is_reserved_operator_name } :: import("../../token.yo");
 { reject_reserved_definition } :: import("../memory-safety.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, path_collection_of_name, register_module_level_global } :: import("../../expr-info.yo");
-{ Environment, add_variable_to_env, get_variables_from_env, env_adopt, variable_value_type } :: import("../../env.yo");
+{ Environment, add_variable_to_env, get_variables_from_env, env_adopt, variable_value_type, variable_set_has_written_origins } :: import("../../env.yo");
 { EvalContext, in_def_time_trial } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_type_value, create_unknown_val } :: import("../../value.yo");
 { t_unit } :: import("../../types/creators.yo");
+{ type_has_origin_position } :: import("../../types/definitions.yo");
 {
   is_function_type,
   is_function_type_generic,
@@ -505,6 +506,9 @@ evaluate_binding :: (
     _var_opt,
     .Some(new_binding_var) => {
       new_binding_var.*.set_initialized_at_token(.None);
+      if(type_has_origin_position(&user_defined_type), {
+        variable_set_has_written_origins(&new_binding_var);
+      });
       // Stamp module-level-ness — computed above but previously never
       // patched onto the variable for the `(name : T) = ...` binding form
       // (add_variable_to_env has no is_module_level parameter). Also record

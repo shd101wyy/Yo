@@ -90,7 +90,7 @@
 { parse, tokenize_with_interpolations, Parser, generate_expr_from_code } :: import("./parser.yo");
 { set_test_harness_module, is_std_module_path, UnsafeWrapSite, set_unsafe_wrap_fix_mode, take_unsafe_wrap_sites } :: import("./evaluator/memory-safety.yo");
 { TestPart, set_test_parts, test_harness_program } :: import("./test-harness.yo");
-{ is_fn_unemittable } :: import("./function-value.yo");
+{ is_fn_rejected } :: import("./function-value.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
 {
@@ -893,7 +893,7 @@ _run_contract_verification :: (fn(printed : &String) -> bool)({
   for(&tasks, t => {
     match(
       verify_task_def_eval_failure(t.fn_id.clone()),
-      .Some(msg) => if(!is_fn_unemittable(t.func_id.clone()) && !printed.contains(msg.as_str()), {
+      .Some(msg) => if(!is_fn_rejected(t.func_id.clone()) && !printed.contains(msg.as_str()), {
         load_error_lines.push(`  load     ${t.fn_id} [${t.mode}] — the body did not load, so nothing runs it: body's definition-time evaluation failed (swallowed at load): ${msg}`);
       }),
       .None => ()
@@ -999,8 +999,10 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
   for(yir_take_bodies(), body => {
     file := body.key.at.*.module_path.*.clone();
     own := ((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"));
-    erased := match(&body.key.function, .Some(id) => _is_erased_fn_or_base(id), .None => false);
-    if((every || own) && !erased, which.push(bodies.all.len()));
+    // A definition whose body a `comptime_expect_error` rejects is no part of
+    // the program: its error may come after its body was lowered.
+    gone := match(&body.key.function, .Some(id) => (_is_erased_fn_or_base(id) || is_fn_rejected(id)), .None => false);
+    if((every || own) && !gone, which.push(bodies.all.len()));
     bodies.add(body);
   });
   prove_checks(&bodies, &which, std_path, record, known, io)
@@ -1744,7 +1746,7 @@ _run_fix_spec_baseline :: (fn(paths : &ArrayList(String), excludes : &ArrayList(
   loaded := (failed == usize(0));
   tasks := take_verify_tasks();
   for(&tasks, t => {
-    if(loaded && verify_task_def_eval_failure(t.fn_id.clone()).is_some() && !is_fn_unemittable(t.func_id.clone()), {
+    if(loaded && verify_task_def_eval_failure(t.fn_id.clone()).is_some() && !is_fn_rejected(t.func_id.clone()), {
       failed = (failed + usize(1));
       println(`fix: spec-baseline: the body of ${t.fn_id} does not evaluate; run \`yo check\` on its file first`);
     });

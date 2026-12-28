@@ -119,6 +119,17 @@ other sites and their programs are in the text of the PR that made the pass deci
 `coro-slot-that-a-callee-*`, `operand-*`, `closure-returned-over-*` and `generator-over-a-function-parameter-*` are
 programs of `tests/*.test.yo` on which the two sides differed when the pass took over, each with its twin.
 
+`claims-static-*` (2026-12-28) are programs in which a type says `static` of a value that may hold a local, one for
+each place that takes a type from a value: an assignment, a join, a capture, a type argument. A generic callee and a
+literal rely on it, so the value has to be `static` there
+(`issues/fixed/2026-12-28-a-variable-takes-the-origins-of-the-value-stored-in-it.md`).
+
+`narrower-static-result-*` (2026-12-28) are calls of a trait's method that lends from its receiver, by an impl that
+returns `static`.
+
+`bound-gives-*` (2026-12-28) are generic functions that return what a member of a bound gives them, and their callers
+(`issues/fixed/2026-12-28-a-result-of-a-bounds-method-is-refused-as-another-type-variables.md`).
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:

@@ -1,0 +1,24 @@
+// expect: E0912
+// One impl of a trait returns `static`, this one lends from the receiver.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Named :: trait(name : (fn(self : &Self) -> Option(&(str, self))));
+Fixed :: struct(n : i32);
+impl(Fixed, Named(name : (fn(self : &Self) -> Option(&(str, static)))(.Some("fixed"))));
+Own :: struct(s : String);
+impl(Own, Named(name : (self -> Option(&str).Some(self.s.as_str()))));
+Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T)));
+impl(
+  generic(T : Type),
+  Wrap(T),
+  is_set : (fn(self : &Self) -> bool)(match(self.v, .Some(_) => true, .None => false))
+);
+main :: (fn() -> unit)({
+  (mut(out) : &(str, static)) = Fixed(n : i32(1)).name().unwrap();
+  {
+    o := Own(s : String.from("a string long enough to be on the heap"));
+    out = o.name().unwrap();
+  };
+  println(out);
+});
+export(main);

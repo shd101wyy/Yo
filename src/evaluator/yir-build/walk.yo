@@ -69,7 +69,7 @@
 { is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
 { Token } :: import("../../token.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_ADDR_OF, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val } :: import("../../value.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
@@ -902,10 +902,12 @@ impl(
     Stop.Fault(rule : String.from(rule), what : what, at : ast_expr_token(node))
   ),
   /// The token of a statement that lowers `node`. The wrapper the evaluator puts
-  /// around a body that is one expression has none in the file, and the
-  /// expression stands for it (`site_token`).
-  _token_of : (fn(self : &Self, node : &AstExpr, ensures((ast_expr_id(node) == ast_expr_id(&self.spec.root)) || (at.*.row == ast_expr_token(node).*.row))) -> (at : Token))(
-    if(ast_expr_id(node) == ast_expr_id(&self.spec.root), site_token(node), ast_expr_token(node))
+  /// around a body that is one expression has none in the file, nor has the
+  /// `addr_of` of a returned place, and what each was made for stands for it
+  /// (`site_token`). Other generated code keeps its own: `_mark_expansion`
+  /// (`lowered.yo`) tells a clone's template by it.
+  _token_of : (fn(self : &Self, node : &AstExpr, ensures((ast_expr_id(node) == ast_expr_id(&self.spec.root)) || ast_expr_is_fn_call_of(node, BF_ADDR_OF, Option(usize).None) || (at.*.row == ast_expr_token(node).*.row))) -> (at : Token))(
+    if((ast_expr_id(node) == ast_expr_id(&self.spec.root)) || ast_expr_is_fn_call_of(node, BF_ADDR_OF, Option(usize).None), site_token(node), ast_expr_token(node))
   ),
   /// The provenance of a statement that lowers `node`.
   node_prov : (fn(self : &Self, node : &AstExpr, ensures(p.reason.is_none())) -> (p : Provenance))(
@@ -1382,6 +1384,8 @@ impl(
       slots.push(Rc.clone(&params.*.items(k)));
     });
     slots.push(fn_result_slot(&self.spec.fn_ty));
+    mut(results) := ArrayList(TypeValue).new();
+    results.push(fn_result_slot(&self.spec.fn_ty));
     // The definition's slots hold the variables an instance's own type has
     // replaced.
     match(
@@ -1392,7 +1396,14 @@ impl(
         while(d < declared.*.items.len(), d = (d + usize(1)), {
           slots.push(Rc.clone(&declared.*.items(d)));
         });
-        match(sig_result(&definition), .Some(found) => slots.push(found), .None => ());
+        match(
+          sig_result(&definition),
+          .Some(found) => {
+            results.push(Rc.clone(found));
+            slots.push(found);
+          },
+          .None => ()
+        );
       },
       .None => ()
     );
@@ -1407,7 +1418,7 @@ impl(
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
     self.bound_flows = match(
-      bound_flows(&slots, &self.bindings),
+      bound_flows(&slots, &results, &self.bindings),
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
