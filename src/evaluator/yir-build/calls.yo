@@ -89,7 +89,7 @@
 { closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
 { EvalValue, EvalValueNode, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, fn_result_spells_static, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_function_type, is_module_type, is_never_type, is_type_hierarchy_type, is_unit_type, is_unsized_str_type, unique_box_payload_type } :: import("../../types/guards.yo");
 {
@@ -102,6 +102,9 @@
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
+  type_spells_checked_static,
+  static_origin_marks_differ,
+  static_origin_marks_text,
   spelled_origin_names,
   capture_struct_is_fnmut,
   is_gen_struct_type
@@ -905,8 +908,9 @@ _type_args_of :: (
       continue;
     });
     read := match(at_call, .Some(sig) => _read_at(declared, sig, &name), .None => Option(TypeValue).None);
+    is_read := read.is_some();
     bound := cond(
-      read.is_some() => read.map(t => Rc.new(EvalValueNode.TypeVal(t))),
+      is_read => read.map(t => Rc.new(EvalValueNode.TypeVal(t))),
       true => match(callee, .Some(value) => _captured(value, &name), .None => _in_scope(lx, node, &name))
     );
     // An associated type (`Output` of `_Self.Output`) that nothing binds is
@@ -920,7 +924,7 @@ _type_args_of :: (
     if(is_value, {
       entries.push(TypeArg(name : name, ty : t_unit()));
     }, {
-      known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(Rc.clone(t)), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
+      known := match(&bound, .Some(v) => match(v, Rc(.TypeVal(t)) => Option(TypeValue).Some(if(resolved && !is_read, _as_the_instance_has(declared, callee, &name, t), Rc.clone(t))), _ => Option(TypeValue).None), .None => Option(TypeValue).None);
       open := cond(
         known.is_some() => Option(TypeValue).None,
         // The default of a trait's member, in an impl generic over an origin
@@ -956,6 +960,21 @@ _type_args_of :: (
     });
   });
   .Ok(entries)
+});
+/// `bound`, what the callee's captures bind `name` to, with `static` where the
+/// instance's own type has it. An impl's method is found by types compared
+/// without their origins, so the binding it captured may be another receiver's
+/// (`V(static)` for `V(n)`); the instance is one per `static`
+/// (`_static_instance_key`, `calls/helper.yo`).
+_as_the_instance_has :: (fn(declared : &TypeValue, callee : &Option(EvalValue), name : &String, bound : &TypeValue, ensures(is_function_type(declared) || Rc.ptr_eq(&ty, bound))) -> (ty : TypeValue))({
+  if(static_origin_marks_text(bound).is_empty(), {
+    return(Rc.clone(bound));
+  });
+  match(
+    _read_off_instance(declared, callee, name),
+    .Some(own) => if(static_origin_marks_differ(&own, bound), own, Rc.clone(bound)),
+    .None => Rc.clone(bound)
+  )
 });
 /// The type the variable `name` of the definition's type `declared` has in the
 /// instance `callee`, read off the instance's own type.
@@ -1313,6 +1332,13 @@ _trait_signature :: (
       return(.None);
     });
   });
+  // An impl may return less than the trait's member may: `-> &(str, static)`
+  // for `-> &(str, self)`. What it returns has the type its own signature says,
+  // so that signature is read, through a bound too: a body is judged per instance,
+  // and the evaluator typed the call by the impl.
+  if(kept_some_types(&fn_result_slot(&written)).is_empty() && _writes_static_result(&get_func_type(def)) && !_writes_static_result(&written), {
+    return(.None);
+  });
   self_ty := step_base(&t_slot_pointee(&insts(usize(0))));
   labels := match(&written, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
   impl_own := match(&get_func_type(def), Rc(.Func({ meta : m })) => Rc.clone(m.*.*.forall_labels), _ => no_labels());
@@ -1360,6 +1386,10 @@ _trait_signature :: (
   });
   .Some(_Written(sig : written, type_args : entries))
 });
+/// The declared result of the definition's type `ty` spells `static`.
+_writes_static_result :: (fn(ty : &TypeValue, ensures(!writes || is_function_type(ty))) -> (writes : bool))(
+  is_function_type(ty) && (fn_result_spells_static(ty) || type_spells_checked_static(&fn_result_slot(ty)))
+);
 /// Enter the function `value`, used at `node` with the instantiated
 /// signature `sig`, in the body's table: its definition and the
 /// definition's signature, what its binders are bound to, its instance.

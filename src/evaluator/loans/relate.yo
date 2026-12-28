@@ -51,6 +51,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { ExprId } :: import("../../expr.yo");
+{ step_base, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, origin_argument_mark, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { is_scoped_handle_instance, lookup_struct_ctor_fid, resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unit_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
@@ -2305,8 +2306,9 @@ _join :: (fn(bindings : &mut ArrayList(TypeBinding), a : &String, b : &String, w
 /// What a value of the type variable `from` holds may be in one of `into` after
 /// the call, each named as its positions name it (`TypeBinding.as_`). `by_said`:
 /// for no other reason than that an associated type of `from` is said to be `into`,
-/// so `associated_origins` tells which of its positions.
-BoundFlow :: struct(from : String, into : String, by_said : bool);
+/// so `associated_origins` tells which of its positions. `is_handed`: a member of
+/// the bound's trait hands out an `into`, and the signature's result has one.
+BoundFlow :: struct(from : String, into : String, by_said : bool, is_handed : bool);
 derive(BoundFlow, Clone, Eq(BoundFlow));
 /// What the `where` bounds of a signature say of its type variables. The types of
 /// the slots relate `S` and `R` of `fn(s : &mut S, r : R, where(S <: Sink(R)))` by
@@ -2318,17 +2320,28 @@ derive(BoundFlow, Clone, Eq(BoundFlow));
 ///   out what the value has through it.
 /// - One in a function trait's result, or that an associated type is said to be,
 ///   takes what the bounded one has.
+/// - A variable that a member of the trait hands out takes what the member was
+///   given also where the signature gives it back by value: `fn(s : &S, t : &T) ->
+///   T` with `S <: Pull(T)` may return `s.pull()`, which holds what `s` does, and
+///   `fn(v : S, d : &D) -> D` with `D <: From(S)` what it makes of `v`. `results`
+///   are the results of the signature.
 ///
 /// `slots` are the slots of the signature and `bindings` its variables
 /// (`bind_by_name`); one that is not bound is not the signature's.
 bound_flows :: (
-  fn(slots : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(flows) => (!bindings.is_empty() || flows.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(BoundFlow), ShapeError))
+  fn(slots : &ArrayList(TypeValue), results : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(flows) => (!bindings.is_empty() || flows.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(BoundFlow), ShapeError))
 )({
   flows := ArrayList(BoundFlow).new();
   if(bindings.is_empty(), {
     return(.Ok(flows));
   });
   met := try(_variables_in(slots));
+  returned := ArrayList(String).new();
+  given := try(_variables_in(results));
+  (g : usize) = usize(0);
+  while(g < given.len(), g = (g + usize(1)), {
+    match(_one_with(&given(g), &met, bindings), .Some(as_) => returned.push(as_), .None => ());
+  });
   (i : usize) = usize(0);
   while(i < met.len(), i = (i + usize(1)), {
     of_ := match(_one_with(&met(i), &met, bindings), .Some(as_) => as_, .None => continue);
@@ -2349,6 +2362,19 @@ bound_flows :: (
           });
           try(_bound_by(&of_, &body.field_types(), true, false, &met, bindings, &mut flows));
           try(_bound_by(&of_, &assoc_constraint_types.*.*.items, false, true, &met, bindings, &mut flows));
+          members := body.field_types();
+          (m : usize) = usize(0);
+          while(!returned.is_empty() && (m < members.len()), m = (m + usize(1)), {
+            gives := try(_named_among(&_handed_out(&members(m)), &of_, &met, bindings));
+            if(gives.iter().any({ r : &returned }(g) => r.*.contains(g)), {
+              takes := try(_named_among(&sig_params(&members(m)), &of_, &met, bindings));
+              _handed_by(&takes, &gives, false, &returned, &mut flows);
+            });
+          });
+          said := try(_named_among(&assoc_constraint_types.*.*.items, &of_, &met, bindings));
+          mut(only) := ArrayList(String).new();
+          only.push(of_.clone());
+          _handed_by(&only, &said, true, &returned, &mut flows);
         },
         Rc(.FnTraitT({ call_param_types, call_result })) => {
           result := ArrayList(TypeValue).new();
@@ -2548,13 +2574,54 @@ _bound_by :: (
   while(i < named.len(), i = (i + usize(1)), {
     other := match(_one_with(&named(i), met, bindings), .Some(as_) => as_, .None => continue);
     if(other != of_.*, {
-      out_of := BoundFlow(from : of_.clone(), into : other.clone(), by_said : by_said);
+      out_of := BoundFlow(from : of_.clone(), into : other.clone(), by_said : by_said, is_handed : false);
       if(!flows.contains(&out_of), flows.push(out_of));
-      back := BoundFlow(from : other, into : of_.clone(), by_said : by_said);
+      back := BoundFlow(from : other, into : of_.clone(), by_said : by_said, is_handed : false);
       if(both && !flows.contains(&back), flows.push(back));
     });
   });
   .Ok(())
+});
+/// What the member `member` of a trait gives its caller: its result, and what it
+/// is lent `&mut`.
+_handed_out :: (fn(member : &TypeValue, ensures(out.is_empty() || sig_result(member).is_some())) -> (out : ArrayList(TypeValue)))({
+  out := ArrayList(TypeValue).new();
+  result := match(sig_result(member), .Some(r) => r, .None => return(out));
+  out.push(result);
+  params := sig_params(member);
+  (k : usize) = usize(0);
+  while(k < params.len(), k = (k + usize(1)), {
+    if(match(step_base(&params(k)), Rc(.Reference(_, mutable, _)) => mutable, _ => false), out.push(Rc.clone(params(k))));
+  });
+  out
+});
+/// The variables of the signature that `types` have, `Self` as the bounded
+/// variable `of_`, whose bound's member they are of.
+_named_among :: (
+  fn(types : &ArrayList(TypeValue), of_ : &String, met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(names) => (!types.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError))
+)({
+  names := ArrayList(String).new();
+  named := try(_variables_in(types));
+  (i : usize) = usize(0);
+  while(i < named.len(), i = (i + usize(1)), {
+    is_self := match(&named(i), Rc(.SomeT({ name : n })) => (n.* == "Self"), _ => false);
+    as_ := if(is_self, of_.clone(), match(_one_with(&named(i), met, bindings), .Some(a) => a, .None => continue));
+    if(!names.contains(&as_), names.push(as_));
+  });
+  .Ok(names)
+});
+/// Enter the flow from each of `takes` to each of `gives` that is in `returned`.
+_handed_by :: (
+  fn(takes : &ArrayList(String), gives : &ArrayList(String), by_said : bool, returned : &ArrayList(String), flows : &mut ArrayList(BoundFlow), ensures(flows.len() >= old(flows.len()))) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < gives.len(), i = (i + usize(1)), {
+    (k : usize) = usize(0);
+    while(returned.contains(&gives(i)) && (k < takes.len()), k = (k + usize(1)), {
+      handed := BoundFlow(from : takes(k).clone(), into : gives(i).clone(), by_said : by_said, is_handed : true);
+      if((takes(k) != gives(i)) && !flows.contains(&handed), flows.push(handed));
+    });
+  });
 });
 /// The origin of one position of a type variable goes to that of another.
 VariableFlow :: struct(from : VariableSlot, into : VariableSlot);
@@ -2562,8 +2629,9 @@ derive(VariableFlow, Clone);
 /// `flows` over the positions that the parameters of the signature have
 /// (`params`, their tables): each position of the one variable to each invariant
 /// position of the other. A position that is not invariant is of a value the
-/// callee was given, and nothing put there is seen after the call. `said`: as in
-/// `result_unions`.
+/// callee was given, and nothing put there is seen after the call; but for a
+/// variable that the result has too (`BoundFlow.is_handed`), whose positions there
+/// are the same. `said`: as in `result_unions`.
 bound_stores :: (
   fn(params : &ArrayList(TypePositions), flows : &ArrayList(BoundFlow), said : &ArrayList(AssociatedOrigin), ensures(!flows.is_empty() || pairs.is_empty())) -> (pairs : ArrayList(VariableFlow))
 )({
@@ -2592,11 +2660,12 @@ bound_stores :: (
   while(f < flows.len(), f = (f + usize(1)), {
     (a : usize) = usize(0);
     while(a < held.len(), a = (a + usize(1)), {
+      into := if(flows(f).is_handed, held.clone(), stored.clone());
       (b : usize) = usize(0);
-      while((held(a).id == flows(f).from) && (b < stored.len()), b = (b + usize(1)), {
-        named := if(flows(f).by_said, _said_of(said, &stored(b)), Option(ArrayList(VariableSlot)).None);
-        if((stored(b).id == flows(f).into) && match(&named, .Some(from) => from.contains(&held(a)), .None => true), {
-          pairs.push(VariableFlow(from : held(a).clone(), into : stored(b).clone()));
+      while((held(a).id == flows(f).from) && (b < into.len()), b = (b + usize(1)), {
+        named := if(flows(f).by_said, _said_of(said, &into(b)), Option(ArrayList(VariableSlot)).None);
+        if((into(b).id == flows(f).into) && match(&named, .Some(from) => from.contains(&held(a)), .None => true), {
+          pairs.push(VariableFlow(from : held(a).clone(), into : into(b).clone()));
         });
       });
     });
@@ -3422,7 +3491,7 @@ _field_node :: (
   fn(made : &Rc(_Node), field : &Rc(_Node), n : &Rc(_Node), variant : usize, at : usize, ensures(match(&r, .Ok(node) => !node.*.*.key.is_empty(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError))
 )({
   alone := (made.*.*.within.bindings.is_empty() && n.*.*.within.bindings.is_empty());
-  if(alone && unsafe(__yo_ptr_eq(&made.*.*.ty, &n.*.*.ty)), {
+  if(alone && Rc.ptr_eq(&made.*.*.ty, &n.*.*.ty), {
     return(.Ok(Rc.clone(field.*)));
   });
   written := match(

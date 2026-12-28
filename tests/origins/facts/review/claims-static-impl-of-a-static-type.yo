@@ -1,0 +1,24 @@
+// expect: E0912
+// The impl is of the type over `static`, and its method returns what `self` holds as `static`.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+none :: (fn() -> Option(&(String, static)))(.None);
+Say :: trait(say : (fn(self : &Self) -> unit));
+impl(Option(&(String, static)), Say(say : (fn(self : &Self) -> unit)(match(self.*, .Some(v) => println(v), .None => ()))));
+Keep :: trait(kept : (fn(self : &Self) -> Option(&(String, static))));
+impl(Option(&(String, static)), Keep(kept : (fn(self : &Self) -> Option(&(String, static)))(self.*)));
+mk :: (fn(c : bool) -> Option(&(String, static)))({
+  x := String.from("a string long enough for the heap, quite long");
+  mut(t) := none();
+  if(c, {
+    t = .Some(&x);
+  });
+  t.kept()
+});
+main :: (fn() -> unit)({
+  b := mk(true);
+  q := String.from("another string that takes the freed bytes, long");
+  b.say();
+  println(&q);
+});
+export(main);

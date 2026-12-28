@@ -1,0 +1,25 @@
+// expect: E0912
+// The method is an impl's with the type variable.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+none :: (fn() -> Option(&(String, static)))(.None);
+Say :: trait(say : (fn(self : &Self) -> unit));
+impl(Option(&(String, static)), Say(say : (fn(self : &Self) -> unit)(match(self.*, .Some(v) => println(v), .None => ()))));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+empty :: (fn() -> H(Option(&(String, static))))(H(Option(&(String, static)))(v : none()));
+impl(generic(T : Type), where(T <: (Say, Copy)), H(T), out : (fn(self : &Self) -> Box(Dyn(Say)))(dyn(Box.new(self.v))));
+mk :: (fn(c : bool) -> Box(Dyn(Say)))({
+  x := String.from("a string long enough for the heap, quite long");
+  mut(h) := empty();
+  if(c, {
+    h.v = .Some(&x);
+  });
+  h.out()
+});
+main :: (fn() -> unit)({
+  b := mk(true);
+  q := String.from("another string that takes the freed bytes, long");
+  b.*.say();
+  println(&q);
+});
+export(main);
