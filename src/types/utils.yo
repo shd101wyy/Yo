@@ -5455,7 +5455,13 @@ get_size_of_type :: (fn(ty_in : &TypeValue) -> Option(usize))({
           s_sz_id_owned := s_sz_id.clone();
           g_size_walk_stack.with_mut({ s_sz_id_owned }(xs) => xs.push(s_sz_id_owned.clone()));
           out := cond(
-            (s_nt.* && (sfts.len() > usize(0))) => match(sfts.get(usize(0)), .Some(f0) => recur(&f0), .None => Option(usize).None),
+            (s_nt.* && (sfts.len() > usize(0))) => match(
+              sfts.get(usize(0)),
+              // A newtype of `unit` is declared as `Array(T, 0)` is, a struct
+              // whose one member takes no room: 4 bytes on the MSVC ABI.
+              .Some(f0) => cond((is_unit_type(&f0) && _target_is_msvc()) => Option(usize).Some(usize(32)), true => recur(&f0)),
+              .None => Option(usize).None
+            ),
             true => match(_stored_field_types(&s_sz_id.*, &sfts.*.*.items), .Some(kept) => _c_aggregate_size(&kept), .None => _c_aggregate_size(&sfts.*.*.items))
           );
           g_size_walk_stack.with_mut(xs => xs.pop());

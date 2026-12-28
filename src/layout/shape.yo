@@ -462,7 +462,13 @@ _newtype_field :: (fn(ty : &TypeValue) -> Option(TypeValue))(
 declared_shape :: (fn(ty : &TypeValue) -> TypeShape)(
   match(
     ty,
-    Rc(.Struct({ id : _ })) => match(_newtype_field(ty), .Some(inner) => TypeShape.Same(ty : inner), .None => struct_record(ty)),
+    // A newtype of `unit` has values and C declares no `void` variable: it is a
+    // struct of one member that takes no room, the record with no member.
+    Rc(.Struct({ id : _ })) => match(
+      _newtype_field(ty),
+      .Some(inner) => cond(is_unit_type(&inner) => _Members.new().record(), true => TypeShape.Same(ty : inner)),
+      .None => struct_record(ty)
+    ),
     Rc(.EnumT({ variant_discriminants })) => match(
       can_optimize_as_nullable_pointer(ty),
       .Some(payload) => TypeShape.Same(ty : payload),

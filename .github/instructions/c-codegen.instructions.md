@@ -59,7 +59,7 @@ Runtime C is emitted from backtick string literals in `src/codegen/`.
 - **A new target, or a scalar type**, needs its row in `scalar_table` (`src/layout/layout.yo`): `scripts/check-layout.sh <yo>` puts every type of `tests/layout/corpus.yo` to `clang --target` for each supported triple.
 - **How a value crosses a call** is `lower_signature` (`src/codegen/llvm/abi.yo`), the C ABI for the LLVM backend; the C backend leaves it to the C compiler. `scripts/abi-oracle.sh <yo> [program.yo …]` compares it with clang on random shapes and on every prototype of the programs. A failure prints both signatures. `YO_ABI_CHECK=dump yo compile …` is the dump it reads, noted where a prototype is declared (`generate_function_declaration`).
 - An `io.async` state machine and its frame are still printed as text (`src/codegen/exprs/async.yo`); they have no shape.
-- **A newtype is a typedef of its field's C type, except a newtype of `unit`**: C's `void` declares no variable, so it is `typedef struct { uint8_t _zst[0]; }` (no byte, as `Array(T, 0)`; `size_of` is 0) and a construction is `((T){})`.
+- **A newtype is a typedef of its field's C type, except a newtype of `unit`**: C's `void` declares no variable, so it is `typedef struct { uint8_t _zst[0]; }` (no byte, as `Array(T, 0)`: `size_of` is 0, and 4 on the MSVC ABI, where C has no struct of 0 bytes; `size_of` (`src/types/utils.yo`) and the layout (`declared_shape`, a record with no member) say the same) and a construction is `((T){})`.
 
 ## Spelling a Yo name in C: `__yo_v_` (src/codegen/utils/index.yo)
 

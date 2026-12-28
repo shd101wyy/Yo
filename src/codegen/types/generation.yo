@@ -281,15 +281,17 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
       shape := declared_shape(struct_type);
       match(
         &shape,
-        // Newtype: zero-cost typedef over the single underlying type.
-        // A newtype of `unit` has values, and C's `void` declares none: it is a
-        // struct with no byte, as an `Array(T, 0)` is, so `size_of` stays 0
+        // A newtype of `unit`, the only record with no member: a struct whose
+        // one member takes no room, as an `Array(T, 0)` is, so its size is the
+        // C compiler's on every target, 0 and 4 on the MSVC ABI
         // (issues/fixed/2026-12-26-a-value-of-a-newtype-over-unit-emits-a-void-c-variable.md).
-        .Same(underlying) => if(is_unit_type(underlying), {
+        (.Record(_, members) && (members.len() == usize(0))) => {
           context.emitter.emit_declaration_string_line(`typedef struct { uint8_t _zst[0]; } ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype of unit)`);
           note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
           context.emitter.emit_declaration_line("");
-        }, {
+        },
+        // Newtype: zero-cost typedef over the single underlying type.
+        .Same(underlying) => {
           uts := get_type_string(underlying, context);
           // `get_type_string` renders a type that has no C form as the LINE
           // COMMENT `// Unknown type: …` (utils/index.yo). Interpolated into
@@ -314,7 +316,7 @@ generate_struct_declaration :: (fn(struct_type : &TypeValue, c_name : &String, c
           context.emitter.emit_declaration_string_line(`typedef ${uts} ${c_name}; // ${name} : ${type_to_string(struct_type)} (newtype - zero-cost abstraction)`);
           note_declared_type(c_name, &shape, .Some(Rc.clone(struct_type)));
           context.emitter.emit_declaration_line("");
-        }),
+        },
         .Record(names, members) => {
           // Before ANY line of this struct is emitted — see the helper's header.
           _prewarm_member_types(&shape, context);
