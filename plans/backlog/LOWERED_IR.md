@@ -1085,6 +1085,11 @@ Decided with the cut:
 - **The future of a function value** (F6) is a handle whose instance the body cannot name. The lowering calls it
   open for the loans pass, as before; the copy codegen takes is closed, each such future a type of its own, and
   codegen spells it as the handle a call through the function value returns.
+- **The functions that run a frame are `static`, and a small body with one suspension is `always_inline` in its
+  parents** (F7). It takes the place of the tree emitter's fusion of an await with its wrapper: the C compiler puts
+  the wrapper's step, its frame's making and its release in the parent's step. Without it `yield_now` awaited in a
+  loop cost 11 % more instructions than the fused form with clang and 20 % more with gcc. `static` alone is in the
+  tree emitter's C too, where it saves up to 20 % (gcc) on `scripts/bench/async-chain.yo` and 5 % of its code.
 - **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
   the failing path alone kept clang from inlining a small function with four checks.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a

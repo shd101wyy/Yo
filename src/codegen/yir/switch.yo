@@ -664,6 +664,9 @@ _frame_fields :: (fn(body : &Body, ensures(body.frame.is_some() || fields.is_emp
   );
   fields
 });
+/// A step of more lines than this is not copied into each body that waits for
+/// it. The `timeout` and `select` of std have about 75.
+_INLINED_LINES :: usize(100);
 /// Print the step of the task's body `root`, the literal `closure`, whose
 /// frame is `frame`. `.None` leaves it to the tree emitter, and an error of the
 /// compiler under `yir`.
@@ -695,11 +698,13 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
   match(
     (step, drops),
     (.Ok(lines), .Ok(entries)) => {
+      // State 0 is the one before the body begins.
+      wraps_a_wait := match(&body.frame, .Some(laid) => ((laid.states.len() <= usize(2)) && (lines.len() <= _INLINED_LINES)), .None => false);
       g_tasks.with_mut({ frame : frame.clone(), lines }(tasks) => {
         _before := tasks.insert(frame, lines);
       });
       _count_printed(&body);
-      .Some(LoweredTask(fields : _frame_fields(&body), drops : entries.iter().map(entry => _joined(entry)).collect(ArrayList(String)), drops_captures : frame_drops_captures(&body), has_await_slot : false))
+      .Some(LoweredTask(fields : _frame_fields(&body), drops : entries.iter().map(entry => _joined(entry)).collect(ArrayList(String)), drops_captures : frame_drops_captures(&body), has_await_slot : false, wraps_a_wait : wraps_a_wait))
     },
     (.Err(missing), _) => {
       _leave_step(root, closure, &missing);

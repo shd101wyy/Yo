@@ -883,18 +883,21 @@ emit_max_frame_size_assert :: (fn(frame_t : &String, site : &String, context : &
 ///   - `<prefix>_frame_walk(frame)`: the abort walk (runtime-core.yo
 ///     `__yo_sm_abort_walk`): the retired await slot, the embedded child, then
 ///     the frame's locals, newest first.
+///
+/// They are `static`, which their definitions inherit: a child in a frame is
+/// stepped from one place, and the C compiler then puts the step there.
 emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value : &Option(FutureValueInfo), context : &mut FunctionGenerationContext) -> unit)({
   frame_t := frame_c_type(prefix);
   context.base.emitter.emit_declaration_string_line(`typedef struct ${frame_t.clone()}_struct ${frame_t.clone()};  // the frame of ${prefix.*}`);
-  context.base.emitter.emit_declaration_string_line(`int ${prefix.*}_step(${frame_t.clone()}* sm, ${result_c.*}* __yo_res, __yo_future_header_t* __yo_task);`);
+  context.base.emitter.emit_declaration_string_line(`static int ${prefix.*}_step(${frame_t.clone()}* sm, ${result_c.*}* __yo_res, __yo_future_header_t* __yo_task);`);
   match(
     future_value,
-    .Some(fv) => context.base.emitter.emit_declaration_string_line(`void ${prefix.*}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value);`),
+    .Some(fv) => context.base.emitter.emit_declaration_string_line(`static void ${prefix.*}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value);`),
     .None => ()
   );
-  context.base.emitter.emit_declaration_string_line(`void ${prefix.*}_frame_release(${frame_t.clone()}* sm, int aborted);`);
-  context.base.emitter.emit_declaration_string_line(`int ${prefix.*}_frame_abort(${frame_t.clone()}* sm);`);
-  context.base.emitter.emit_declaration_string_line(`bool ${prefix.*}_frame_walk(void* sm_ptr);`);
+  context.base.emitter.emit_declaration_string_line(`static void ${prefix.*}_frame_release(${frame_t.clone()}* sm, int aborted);`);
+  context.base.emitter.emit_declaration_string_line(`static int ${prefix.*}_frame_abort(${frame_t.clone()}* sm);`);
+  context.base.emitter.emit_declaration_string_line(`static bool ${prefix.*}_frame_walk(void* sm_ptr);`);
 });
 /// The frame of a sync future (no await): its captures and its `Io`, run to
 /// its end by one step (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3). A
@@ -3759,7 +3762,9 @@ LoweredTask :: struct(
   /// (`frame_drops_captures`).
   drops_captures : bool,
   /// Some await waits for a cell, which the frame's slot owns meanwhile.
-  has_await_slot : bool
+  has_await_slot : bool,
+  /// The body is small and suspends in one place at most.
+  wraps_a_wait : bool
 );
 /// The step of `block` from its lowered body, `.None` when the tree emitter
 /// writes it. Nothing is written yet.
@@ -3805,6 +3810,20 @@ _emit_abort_hook_and_constructor :: (fn(block : &DeferredAsyncBlock, vt_io_offse
   generate_async_block_constructor(block.*.*.async_block_id.clone(), block.*.*.struct_name.clone(), block.*.*.resume_function_name.clone(), block.*.*.constructor_name.clone(), block.*.*.dispose_function_name.clone(), &cancel_pending_function_name, vt_io_offset, &block.*.*.future_type, &block.*.*.result_type, block.*.*.result_type_c_name.clone(), &block.*.*.capture_type, context);
   context.base.emitter.emit_string_line(String.from(""));
 });
+/// Declare again, as `always_inline`, the functions that a parent of `block`'s
+/// frame calls while it runs the frame to its end. For a small body that
+/// suspends in one place at most, a wrapper most often: its parent then has the wrapper's
+/// own code, as after the tree emitter's fusion of an await with its wrapper
+/// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md).
+_declare_inline :: (fn(block : &DeferredAsyncBlock, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  struct_name := block.*.*.struct_name.clone();
+  frame_t := frame_c_type(&struct_name);
+  linkage := "static inline __attribute__((always_inline))";
+  context.base.emitter.emit_string_line(`${linkage} int ${struct_name}_step(${frame_t}* sm, ${_step_result_c(block)}* __yo_res, __yo_future_header_t* __yo_task);`);
+  context.base.emitter.emit_string_line(`${linkage} void ${struct_name}_frame_release(${frame_t}* sm, int aborted);`);
+  value := match(context.base.get_type_c_name(type_key(&block.*.*.future_type)), .Some(name) => context.base.future_values.get(&name).cloned(), .None => Option(FutureValueInfo).None);
+  match(value, .Some(fv) => context.base.emitter.emit_string_line(`${linkage} void ${struct_name}_frame_init(${frame_t}* sm, ${fv.c_name.clone()} __value);`), .None => ());
+});
 /// The functions of `block`, whose step is `task`'s: the same as the tree
 /// emitter's around another step, another frame and other drops.
 _emit_lowered_block :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, printer : &TaskPrinter, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
@@ -3822,6 +3841,7 @@ _emit_lowered_block :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, pri
   );
   context.base.emitter.clear_yo_line_position();
   result_c := _step_result_c(block);
+  if(task.wraps_a_wait, _declare_inline(block, context));
   emit_task_resume_and_step_head(&block.*.*.async_block_id, &struct_name, &block.*.*.resume_function_name, &result_c, true, context);
   (printer.write)(&struct_name, context);
   context.base.emitter.clear_yo_line_position();
