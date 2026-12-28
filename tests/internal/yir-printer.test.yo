@@ -1,6 +1,6 @@
 //! The C printer of lowered bodies (`src/codegen/yir/`,
 //! plans/backlog/LOWERED_IR.md §14.4 step 2), on bodies built by hand: their
-//! text against `tests/yir/print/spine.c` and `tests/yir/print/values.c`, which are
+//! text against `spine.c`, `values.c` and `futures.c` of `tests/yir/print/`, which are
 //! C files of their own, and every reason a body is left to the tree emitter.
 //!
 //! Imports nothing of the evaluator and no codegen context: the names come
@@ -15,17 +15,17 @@
 { Path } :: import("std/path");
 fs_file :: import("std/fs/file");
 { Token, TokenData, TokenKind, empty_token_text } :: import("../../src/token.yo");
-{ TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, t_reference, t_value_slot } :: import("../../src/types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, t_reference, t_value_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_u8, t_u16, t_usize, t_isize, t_f32, t_f64, t_str, t_array, t_ptr } :: import("../../src/types/creators.yo");
 { MemberName } :: import("../../src/layout/shape.yo");
-{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, AggregateKind, CheckKind, CheckFail, CheckShown, DataKind, Callee, TypeArg, Provenance, prov } :: import("../../src/yir/body.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, AggregateKind, CheckKind, CheckFail, CheckShown, DataKind, Callee, RuntimeFn, Linkage, TypeArg, Provenance, prov } :: import("../../src/yir/body.yo");
 { type_is_sized } :: import("../../src/types/utils.yo");
 { step_base } :: import("../../src/yir/place-type.yo");
 { validate } :: import("../../src/yir/validate.yo");
 { Phase } :: import("../../src/yir/body.yo");
 { Why, why_name, Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
 { Carries, c_params } :: import("../../src/codegen/shared/prototype.yo");
-{ CNames, CSymbol } :: import("../../src/codegen/yir/names.yo");
+{ CNames, CSymbol, CFuture } :: import("../../src/codegen/yir/names.yo");
 { CLine } :: import("../../src/codegen/yir/core.yo");
 { CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
 { reached_functions } :: import("../../src/codegen/yir/collect.yo");
@@ -61,6 +61,8 @@ _c_type :: (fn(ty : &TypeValue) -> String)({
     },
     Rc(.Array(element, count, _)) => `arr${count}_${recur(element)}`,
     Rc(.Func(..)) => `void*`,
+    Rc(.Struct({ name })) => name.clone(),
+    Rc(.EnumT({ name })) => name.clone(),
     _ => `// Unknown type`
   )
 });
@@ -96,7 +98,11 @@ impl(
     global_name : ((self : &Self, at : &Token, name : &String) -> .None),
     fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> `int32_t (*)(int32_t)`),
     use_intel_syntax : ((self : &mut Self) -> true),
-    check_failed : ((self : &mut Self) -> `check_failed`)
+    check_failed : ((self : &mut Self) -> `check_failed`),
+    future_value : ((self : &mut Self, ty : &TypeValue) -> if(_c_type(ty) == "work", Option(CFuture).Some(CFuture(cell : `task`, constructor : `task_new`, lent : ArrayList(String).new())), Option(CFuture).None)),
+    future_literal : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
+    io_call : ((self : &Self, _io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> Option(String).Some(`${entry}(${io_code}, ${future})`)),
+    task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`))
   )
 );
 // ---------------------------------------------------------------------------
@@ -480,6 +486,83 @@ _guarded :: (fn() -> Body)({
   _finish(b)
 });
 // ---------------------------------------------------------------------------
+// Futures
+// ---------------------------------------------------------------------------
+_record :: (fn(name : &str, label : &str, held : &TypeValue) -> TypeValue)(
+  Rc.new(
+    TypeValueNode.Struct(
+      name.to_owned(),
+      name.to_owned(),
+      shared_list(ArrayList(String).from([label.to_owned(),])),
+      shared_list(ArrayList(TypeValue).from([Rc.clone(held),])),
+      false,
+      false,
+      false,
+      String.new(),
+      no_types(),
+      false
+    )
+  )
+);
+/// `Option(i32)`, and what stands for an `Option(Allocator)`.
+_option :: (fn() -> TypeValue)(
+  Rc.new(
+    TypeValueNode.EnumT(
+      `option`,
+      `option`,
+      shared_list(ArrayList(String).from([`None`, `Some`])),
+      shared_list(ArrayList(SharedList(TypeValue)).from([no_types(), shared_list(ArrayList(TypeValue).from([t_i32(),]))])),
+      .None,
+      shared_list(ArrayList(SharedList(String)).from([no_labels(), shared_list(ArrayList(String).from([`value`,]))])),
+      shared_list(ArrayList(i64).from([i64(0), i64(1)])),
+      false,
+      false,
+      no_types()
+    )
+  )
+);
+/// `fn(…) -> result`: the call of the run time's function `symbol` with the
+/// parameters, moved, and the `.None` of an allocator with `placed`.
+_run_time :: (fn(name : &str, symbol : &str, params : &ArrayList(TypeValue), result : &TypeValue, placed : bool) -> Body)({
+  mut(b) := _start(name, params, result);
+  mut(types) := params.clone();
+  mut(operands) := ArrayList(Operand).new();
+  for(params.indices(), i => operands.push(Operand.Move(place : b.place_of(u32(i + usize(1))))));
+  if(placed, {
+    types.push(_option());
+    operands.push(_number(&mut b, &_option(), ".None"));
+  });
+  sig := _sig(&types, result);
+  args := b.operand_list(&operands);
+  callee := if(symbol == "", Callee.Runtime(f : RuntimeFn.FutureStart, sig : Rc.clone(&sig)), {
+    f := b.add_fn(symbol.to_owned(), FuncId.new(symbol.to_owned()), &sig, &sig, &ArrayList(TypeArg).new(), .None);
+    b.set_fn_linkage(f, Linkage.Runtime(symbol : symbol.to_owned()));
+    Callee.Direct(f : f)
+  });
+  _set(&mut b, u32(0), Rvalue.Call(callee : callee, args : args), u32(1));
+  _e := b.push(Stmt.Return, _at(u32(2)));
+  _finish(b)
+});
+/// A future is a `work` before it starts and a pointer to a `task` after.
+_futures :: (fn() -> ArrayList(Body))({
+  work := _record("work", "n", &t_i32());
+  task := t_ptr(&_record("task", "n", &t_i32()));
+  io := _record("io", "ctx", &t_i32());
+  handle := _record("handle", "__future", &t_ptr(&t_i32()));
+  cold := ArrayList(TypeValue).from([Rc.clone(&work), Rc.clone(&io)]);
+  ArrayList(Body).from(
+    [
+      _run_time("started", "", &ArrayList(TypeValue).from([Rc.clone(&work),]), &task, false),
+      _run_time("boxed", "__yo_box_future_new", &ArrayList(TypeValue).from([Rc.clone(&task),]), &task, true),
+      _run_time("awaited", "__yo_io_await", &cold, &t_i32(), false),
+      _run_time("awaited_cell", "__yo_io_await", &ArrayList(TypeValue).from([Rc.clone(&task), Rc.clone(&io)]), &t_i32(), false),
+      _run_time("awaited_unit", "__yo_io_await", &cold, &t_unit(), false),
+      _run_time("spawned", "__yo_io_spawn", &cold, &handle, true),
+      _run_time("joined", "__yo_join_handle_await", &ArrayList(TypeValue).from([handle,]), &_option(), false)
+    ]
+  )
+});
+// ---------------------------------------------------------------------------
 // The text
 // ---------------------------------------------------------------------------
 /// The parameters of `body` as its prototype spells them.
@@ -604,6 +687,62 @@ int main(void) {
     println(&text);
   });
   assert(golden == text, "the text is not tests/yir/print/values.c");
+});
+test("yir printer: the C of starts and waits is its golden", {
+  mut(text) := `// Written by tests/internal/yir-printer.test.yo (YO_YIR_RECORD=1).
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef struct { void (*resume)(void*); } vtable;
+#define __YO_FUTURE_PREFIX int state; const vtable* vt; int32_t ctx;
+typedef struct { int32_t n; } work;
+typedef struct { int32_t ctx; } io;
+typedef struct { __YO_FUTURE_PREFIX int32_t result; int32_t n; } task;
+typedef struct { int32_t* __future; } handle;
+enum { TAG_None, TAG_Some };
+typedef struct { int tag; union { struct { int32_t value; } Some; } data; } option;
+int ended = 0;
+void resume(void* t) { ((task*)t)->result = ((task*)t)->n + ((task*)t)->ctx; ((task*)t)->state = -1; }
+const vtable steps = { resume };
+void task_init(task* t, work w) { *t = (task){ .state = 0, .vt = &steps, .n = w.n }; }
+task* task_new(work w) { task* t = malloc(sizeof(task)); task_init(t, w); return t; }
+void task_dispose_in_place(void* t) { ended++; }
+void __yo_sm_stack_release(void* t, void (*dispose)(void*), size_t size) { dispose(t); }
+void __yo_decr_rc(void* t) { task_dispose_in_place(t); free(t); }
+void __yo_join_handle_release_raw(void* t) { __yo_decr_rc(t); }
+void __yo_future_set_io(void* t, const void* from, size_t size) { ((task*)t)->ctx = ((const io*)from)->ctx; }
+void finish(void* t) { ((task*)t)->vt->resume(t); }
+void run_until(io from, void* t) { if (((task*)t)->state == 0) finish(t); }
+void spawn(io from, void* t) { ((task*)t)->state = 1; }
+`;
+  for(&_futures(), body => {
+    text.push_str(_definition(body).as_str());
+  });
+  text.push_str(
+    `int main(void) {
+  io from = { 100 };
+  awaited_unit((work){ 1 }, from);
+  printf("%d %d", awaited((work){ 2 }, from), awaited_cell(boxed(started((work){ 3 })), from));
+  handle left = spawned((work){ 4 }, from);
+  handle aborted = spawned((work){ 5 }, from);
+  ((task*)aborted.__future)->state = -2;
+  option some = joined(left), none = joined(aborted);
+  printf(" %d %d %d ended %d\n", some.tag == TAG_Some, some.data.Some.value, none.tag == TAG_None, ended);
+  return 0;
+}
+`.as_str()
+  );
+  file := Path.new("tests/yir/print/futures.c");
+  if(env.var("YO_YIR_RECORD").is_ok(), {
+    io.await(fs_file.write_string(&file, text.as_str(), io)).expect("the golden is not writable");
+  });
+  golden := io.await(fs_file.read_to_string(&file, io)).expect("the golden is not readable (the cwd must be the repo root)");
+  if(golden != text, {
+    println(&text);
+  });
+  assert(golden == text, "the text is not tests/yir/print/futures.c");
 });
 // ---------------------------------------------------------------------------
 // What is left to the tree emitter
