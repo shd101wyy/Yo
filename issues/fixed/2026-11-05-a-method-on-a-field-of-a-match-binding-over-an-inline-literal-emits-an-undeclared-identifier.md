@@ -50,7 +50,7 @@ field became the bare `__yo_v_name`.
 
 A known field of a runtime construction is a separate matter: the evaluator folds the whole read
 (`Point(x : f(), y : i32(1)).y` is the constant `1`), and the construction's call is never
-emitted (`issues/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md`).
+emitted (`issues/fixed/2026-11-05-a-folded-field-read-of-a-struct-literal-drops-its-calls.md`).
 
 ## Fix
 
