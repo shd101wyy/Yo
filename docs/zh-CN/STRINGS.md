@@ -211,7 +211,7 @@ std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、
 
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
-带类型标注的局部变量或集合元素都会拒绝它（E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
+带类型标注的局部变量或集合元素都会拒绝它（字符串是局部变量时为 E0912，是形参传入时为 E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
 或 `String.from(v)` 把它拷贝出来。
 
 ```yo
@@ -228,7 +228,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-```yo expect=E0923
+```yo expect=E0912
 { String } :: import("std/string");
 
 Named :: struct(name : &(str, static));

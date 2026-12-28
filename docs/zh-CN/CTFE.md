@@ -423,7 +423,7 @@ test("Compile-time assertions", {
   // 这些在编译时检查
   comptime_assert((2 + 2) == 4);
   comptime_assert(f32(100.5) > f32(50.0));
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
 
   // 编译时类型检查
   T :: i32;
