@@ -909,3 +909,47 @@ test("a compile-time assert over a compile-time call is decided in a test", {
   local :: comptime_fn(_rt_factorial_of);
   comptime_assert(local(i32(4)) == 24);
 });
+
+// A condition over a run-time value checks nothing at compile time: it is an
+// error, not dropped
+// (issues/fixed/2026-12-28-a-false-comptime-assert-over-a-run-time-value-passes-in-a-test.md).
+_RunTime :: struct(n : i32);
+_run_time_i32 :: (fn() -> i32)(runtime(i32(1)));
+comptime_expect_error(
+  _assert_over_a_parameter :: (fn(k : i32) -> unit)({
+    comptime_assert(k == i32(2));
+  }),
+  "is a run-time value"
+);
+comptime_expect_error(
+  _assert_over_a_local :: (fn() -> unit)({
+    x := runtime(i32(1));
+    comptime_assert((x + i32(1)) == i32(3));
+  }),
+  "is a run-time value"
+);
+comptime_expect_error(
+  _assert_over_a_field :: (fn(s : _RunTime) -> unit)({
+    comptime_assert(s.n == i32(2));
+  }),
+  "is a run-time value"
+);
+comptime_expect_error(
+  _assert_over_a_call :: (fn() -> unit)({
+    comptime_assert(_run_time_i32() == i32(2));
+  }),
+  "is a run-time value"
+);
+comptime_expect_error(
+  _assert_over_runtime :: (fn() -> unit)({
+    comptime_assert(runtime(i32(1)) == i32(2));
+  }),
+  "is a run-time value"
+);
+
+test("an assert over compile-time values beside run-time bindings is decided", {
+  x := runtime(i32(1));
+  comptime_assert(size_of(type_of(x)) == usize(4));
+  comptime_assert(_ct_factorial_of(i32(4)) == 24);
+  assert(x == i32(1), "the value itself");
+});
