@@ -392,6 +392,10 @@ With the flag on:
   position, and a failed compile re-renders them as regular structured
   diagnostics in the selected `--error-format` — `error: incompatible
   pointer types` shows a `--> app.yo:12:9` anchor like any Yo error;
+- a file of the standard library is named `std/<path>`, so the emitted C does not
+  depend on where std is installed. A debugger finds it when it is told the
+  directory that holds `std`: `directory <dir>` in gdb, `settings set
+  target.source-map std <dir>/std` in lldb;
 - `--emit-chunks` works: each translation unit's restore directives name that
   unit's own chunk file.
 

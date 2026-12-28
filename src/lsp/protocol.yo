@@ -17,6 +17,7 @@
 //! second (`j_range_in`). `String` itself is BYTE-indexed
 //! (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4), so a handler that SLICES a
 //! line converts a third time, with `rune_col_to_byte_offset`.
+{ is_std_module_key, module_fs_path } :: import("../utils.yo");
 { rune, String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { JsonValue } :: import("std/encoding/json");
@@ -343,6 +344,9 @@ _has_leading_drive :: (fn(p : &String) -> bool)({
 /// A malformed escape (`%zz`) makes the URI invalid; the bytes are then kept
 /// literally, so the caller still gets a stable key for that document.
 uri_to_fs_path :: (fn(uri : &String) -> String)({
+  if(is_std_module_key(uri), {
+    return(module_fs_path(uri));
+  });
   (s : String) = uri.clone();
   if(s.starts_with(String.from("file://")), {
     s = s.substring(usize(7), s.len());
@@ -386,15 +390,9 @@ fs_path_to_uri :: (fn(path : &String) -> String)({
     true => `file:///${joined}`
   )
 });
-/// A token's `module_path` as an LSP `file:` URI. Module paths arrive either
-/// as `file:///abs` (import-resolved) or plain `/abs`; both are treated as a
-/// filesystem path and encoded by `fs_path_to_uri`.
-module_path_to_uri :: (fn(mp : &String) -> String)(
-  cond(
-    mp.starts_with(String.from("file://")) => fs_path_to_uri(mp.substring(usize(7), mp.len())),
-    true => fs_path_to_uri(mp)
-  )
-);
+/// A token's `module_path` as an LSP `file:` URI: the path of the file it
+/// names, encoded by `fs_path_to_uri`.
+module_path_to_uri :: (fn(mp : &String) -> String)(fs_path_to_uri(&module_fs_path(mp)));
 
 export(
   rune_col_to_byte_offset,
