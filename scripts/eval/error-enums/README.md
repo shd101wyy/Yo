@@ -19,6 +19,8 @@ sample is a fresh `claude -p` session (Claude Code 2.1.354, effort `high`) in an
 memory, no earlier message and no tool. Its prompt is `intro.md`, the whole pack, `sources.yo` and the task; it answers with the text of its file. It has no
 compiler. When the answer does not pass, one more fresh session gets the same prompt, the answer, and the output of the step that failed: one repair
 round. `session.py` starts the sessions, at most three at a time, and `session.py smoke` asks a session of each model what it was given.
+A session has the environment of the process that starts it, without every `ANTHROPIC_*` and `*_BASE_URL` variable and without `CLAUDECODE` and every
+`CLAUDE_*` variable but `CLAUDE_CONFIG_DIR`: so no key and no other service, but the machine's own login and network settings.
 (Subagents of a working session were the first plan. Each is given a copy of what the user said to that session, and here that named the question.)
 
 **Passing.** `yo check` accepts the answer, the hidden test compiles with it, and the test prints the expected lines. For `narrow` the type has
