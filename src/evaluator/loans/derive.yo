@@ -570,7 +570,7 @@ _flows_into :: (fn(d : &mut _Derive, from : &_Vars, into : VarId, stmt : StmtId,
   _pair_all(d, from, &to, false, stmt);
 });
 /// What an elided position of a called closure's result may hold beside what the
-/// parameters hold: the closure's loan and what it holds, and nothing when a
+/// parameters hold: what it holds and an `FnMut`'s loan, and nothing when a
 /// parameter of the slot can lend (`slot_lends`, §6.3), which the body of the
 /// literal keeps to.
 _receiver_of_result :: (fn(c : &_Call, ensures(r.loan.is_empty() || !c.receiver.loan.is_empty())) -> (r : _Receiver))(
@@ -1330,12 +1330,16 @@ _function_held :: (fn(body : &Body, target : Operand, ensures(match(&f, .Some(id
   .None
 });
 /// The loan that the closure `recv` is lent by for its call, and what it holds.
+/// Only an `FnMut` call has the loan: two of its results may both be made from
+/// one `&mut` capture. An `Fn` call gives no reference to the closure itself:
+/// its literal was refused if it returns one to a by-value capture (E0912), and
+/// is an `FnMut` if it returns one made from a `&mut` capture (E0913).
 _closure_receiver :: (fn(recv : &Option(_Value), ensures(recv.is_some() || r.holds.is_empty())) -> (r : _Receiver))(
   match(
     recv,
     .Some(v) => match(
       step_base(&v.view.ty),
-      Rc(.Reference(..)) => _Receiver(loan : v.at(usize(0)).clone(), holds : _all_of(v, usize(1))),
+      Rc(.Reference(_, mutable, _)) => _Receiver(loan : if(mutable, v.at(usize(0)).clone(), _Vars.new()), holds : _all_of(v, usize(1))),
       _ => _Receiver(loan : _Vars.new(), holds : _all_of(v, usize(0)))
     ),
     .None => _no_receiver()

@@ -1,0 +1,24 @@
+// expect: E0911
+// Twin of closure-call-only-the-closure-ends-pos with an `FnMut`: its result may be made from a `&mut` that the closure holds, so it keeps the closure borrowed and does not outlive it.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+main :: (fn() -> unit)({
+  x := String.from("x, long enough to be on the heap");
+  y := String.from("y, long enough to be on the heap");
+  mut(k) := ArrayList(&str).new();
+  k.push(y.as_str());
+  mut(out) := x.as_str();
+  {
+    (mut(g) : Impl(FnMut() -> Option(&str))) = ({ &mut k }() => Option(&str).Some(k.*(usize(0))));
+    match(
+      g(),
+      .Some(r) => {
+        out = r;
+      },
+      .None => ()
+    );
+  };
+  println(out);
+});
+export(main);
