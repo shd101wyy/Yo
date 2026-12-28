@@ -420,7 +420,7 @@ The letters are this plan's own: the "B3" and "B4" of the roadmap are steps of t
 | --- | --- | --- | --- |
 | **B1** | The order of the type declarations in linear time | 30% less time and 56% fewer instructions for an emission (M) | done, v0.2.95 (#2794) |
 | **B2** | Scans and clauses that walk: the count of the impl registry (B2a), a visited set in `_collect_some_types_into`, a remembered answer in `_canonical`, the clauses §3 says to move | 10 to 15% of evaluation (E: the rows of §2.2 it touches add up to 17%) | v0.2.96 |
-| **B3** | The compiler's development build compiles its C in chunks, unoptimized on request (P2) | 112 s to 30 to 50 s on the M4 (E; R: 72 to 34 s in August, with a third of the C) | v0.2.96 |
+| **B3** | The development build: `scripts/dev-build.sh` builds with the newest compiler and keeps what it built for every worktree; `yo test --together` puts many test files in one binary. The C stays one file: chunks make a slower compiler (§7.3) | The same tree a second time: 2 s (M) | v0.2.96 |
 | **B4** | `merge_and_check_envs`, `_frame_index_for` (EP4) and generic-impl matching (EP3 (c), (d)) | 10% of evaluation (E) | v0.2.97, after the loan-facts pass |
 | **B5** | Types and names as ids (EP9, EP10); an instance is not evaluated again (EP11 (b)); literal tables read without evaluating each element (the two of markdown-yo are 94 s, 6% of evaluation) | Evaluation to about half (E); EP11 (b) alone up to 24% | v0.2.98 to v0.3.x |
 | **B6** | Threads: one session object, trees that no longer change, then bodies on workers (P5) | 3 to 4 times on 8 cores (E, from Blood's check: 177.6 CPU seconds in 30.3) | v0.3.x |
@@ -479,6 +479,32 @@ Gate: `check src/main.yo`, `check ./std` and the C of `src/main.yo` unchanged; t
 - **The Linux release is static musl.** It was 1.64 times slower than a glibc build of the same source on 2026-11-10 (R).
   §1's pair cannot decide it: the two binaries are different sources, and the musl one is faster on one program and
   slower on the other. It needs its own measurement, in one source and with instructions counted.
+
+### 7.3 Why a compiler built from chunks is slower
+
+`check src/token.yo` with compilers built from about the same source (v0.2.95), C by clang 21 at `-O2`, no hardening flags (M, 2026-12-28).
+A chunked build is 32 units, by module, linked with lld and ThinLTO:
+
+| The C of the compiler | Instructions |
+| --- | ---: |
+| One file | 37.1 G |
+| Chunks, ThinLTO as `yo compile` asks for it | 43.5 G |
+| `-import-instr-limit=1000` (default 100) | 43.5 G |
+| `-inline-threshold=325` (default 225) | 40.8 G |
+| Both limits | 38.7 G |
+| Functions that only one unit uses are `static` again (21,577 of 43,141) | 41.8 G |
+| `static` again, and both limits | 37.0 G |
+
+So two things are lost, and both can be had back. Chunked emission takes `static` off every function, and clang inlines
+a function with one caller far more readily when nothing else can call it. And ThinLTO imports only small functions.
+
+What follows from it:
+
+- **The self-build stays one file.** With both repairs the ThinLTO link takes 129 s on the M4 beside two other jobs, and one file takes 145 to 190 s.
+  That is no gain worth a second kind of compiler.
+- **For a user's `yo build`** (chunks, debug) nothing changes: it does not optimize.
+- **For an optimized `--emit-chunks` build** the repair is a small one in `src/codegen/chunk_assembly.yo`: a function named in one chunk only
+  keeps `static`, with its prototype in that chunk and not in the shared header; and the two limits go to the ThinLTO link. Not scheduled.
 
 ## 8. Targets
 

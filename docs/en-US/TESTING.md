@@ -61,6 +61,25 @@ root. The one empty run that stays green is a `--shard i/n` past the end of the
 file list (`--shard 5/9` over four files), which prints that the other shards
 run the files. `--list` over nothing is a listing and exits 0.
 
+## Several Files in One Binary
+
+```bash
+$ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
+```
+
+`yo test` takes one path, and compiles each test file on its own. With `--together` it takes several files or
+directories and compiles their tests into one binary: a module that the files share is evaluated and compiled once.
+Use it for files that import the same large program.
+
+- Each file keeps its own names; two files may both define `helper`.
+- Each test still runs in a process of its own, with its own time limit and leak check.
+- `--test-name-pattern`, `--exclude`, `--shard`, `--bail`, `--list` and `--json` work as without it.
+- A file that does not compile fails the whole run, because there is only one binary.
+
+`--optimize 0|1|2|3|s` sets the level at which the C of the test binary is compiled; the default is `0`. A higher
+level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
+value nothing uses can go unreported above `0`.
+
 ## Time Limit
 
 `yo test` stops a test that runs longer than 60 seconds, reports it as failed,
