@@ -929,8 +929,9 @@ _lower_as :: (
   );
   // An owning handle read as a pointer (`unsafe.cast(self, *T)` with
   // `self : &Rc(T)`): its bits, loaded through a raw pointer to the handle,
-  // so that the handle is neither copied nor moved.
-  if(_pointer_view(&to).is_some(), {
+  // so that the handle is neither copied nor moved. `unsafe.cast(b, usize)`
+  // asks for the same bits.
+  if(_pointer_view(&to).is_some() || is_integer_type(&to), {
     match(
       _handle_step(lx, &from),
       .Some(step) => {
@@ -1290,6 +1291,20 @@ _string_of :: (fn(lx : &Lower, node : &AstExpr, ensures(text.is_none() || lx.inf
     .None => .None
   )
 );
+/// `global_asm("…", …)` in a function: no step of the body. The C file gets
+/// its text with the function (`Body.file_asms`).
+note_file_asm :: (fn(lx : &mut Lower, node : &AstExpr, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(unit, Stop))({
+  pieces := match(node, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => return(.Ok(())));
+  mut(text) := String.new();
+  for(pieces.indices(), i => {
+    if(i > usize(0), {
+      text.push_str("\n");
+    });
+    match(_string_of(lx, pieces.index(i)), .Some(piece) => text.push_str(piece.as_str()), .None => return(.Err(lx.fault("asm-template", `an argument of \`global_asm\` has no known value`, pieces.index(i)))));
+  });
+  lx.b.add_file_asm(ast_expr_token(node), text);
+  .Ok(())
+});
 /// What an operand part of an `asm` does; `.None` for the name of a part
 /// that is no operand. `ref` is another spelling of `inout`.
 _asm_direction :: (fn(name : &String, ensures(direction.is_none() || (name.len() > usize(0)))) -> (direction : Option(AsmDirection)))(
@@ -1666,4 +1681,4 @@ lower_constant_address :: (
   place := try(constant_place(lx, &at.*, &pointee, node));
   .Ok(.Some(try(_deliver_address(lx, node, place, want))))
 });
-export(lower_builtin, lower_constant_address, apply_builtin, check_bounds);
+export(lower_builtin, lower_constant_address, note_file_asm, apply_builtin, check_bounds);

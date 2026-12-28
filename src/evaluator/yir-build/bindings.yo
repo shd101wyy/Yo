@@ -57,14 +57,14 @@
   scope_variables
 }
 :: import("../../expr-info.yo");
-{ is_unknown_val } :: import("../../value.yo");
+{ EvalValueNode, is_unknown_val } :: import("../../value.yo");
 { Variable, variable_slot_type, variable_value_type } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, no_labels, no_types, shared_list, t_origin_spelled_names, t_reference, t_slot_is_mut_ref, t_slot_pointee } :: import("../../types/definitions.yo");
 { positions, type_view } :: import("../loans/relate.yo");
 { t_ptr, t_unit, t_void } :: import("../../types/creators.yo");
-{ is_atomic_counted_handle_type, is_counted_handle_type, is_unit_type } :: import("../../types/guards.yo");
+{ is_atomic_counted_handle_type, is_counted_handle_type, is_pointer_type, is_primitive_type, is_unit_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ get_all_some_types, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
 { lookup_arm_entry_drops, lookup_destructure_lends } :: import("../../pattern.yo");
@@ -688,6 +688,46 @@ _lower_assignment :: (
   });
   .Ok(_bound(lx, node, want))
 });
+/// Whether `node` is `n :: e` with a value that the C compiler has and the
+/// evaluator has not (`n :: size_of(int)`): a number, a `bool` or a pointer
+/// whose reads name `n`, so it is a local. The trial of a generic body has no
+/// value for `size_of(T)` either; there `e` names an open type.
+_binds_what_c_knows :: (fn(lx : &Lower, node : &AstExpr, ensures(!r || !ast_expr_is_atom(node))) -> (r : bool))({
+  args := match(node, Rc(.FnCall(_, _, Rc(given), _, _)) => given.clone(), Rc(.Atom(..)) => return(false));
+  if((args.len() != usize(2)) || !ast_expr_is_atom(&args(usize(0))), {
+    return(false);
+  });
+  info := match(lx.info_opt(&args(usize(1))), .Some(found) => found, .None => return(false));
+  unknown := match(info.value(), .Some(v) => is_unknown_val(&v), .None => false);
+  ty := info.ty();
+  held := ((is_primitive_type(&ty) && !is_unit_type(&ty)) || is_pointer_type(&ty));
+  unknown && held && !_names_open_type(lx, &args(usize(1)))
+});
+/// Whether `e` names a type variable that nothing closes, or a compile-time
+/// binding with no value and no local.
+_names_open_type :: (fn(lx : &Lower, e : &AstExpr, ensures(!open || !ast_expr_is_atom(e) || lx.info_opt(e).is_some())) -> (open : bool))({
+  match(
+    e,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
+      for(&args, a => {
+        if(_names_open_type(lx, a), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.Atom(..)) => match(
+      lx.info_opt(e),
+      .Some(info) => match(
+        info.value(),
+        .Some(Rc(.TypeVal(t))) => !get_all_some_types(&t).is_empty(),
+        .Some(v) => (is_unknown_val(&v) && match(info.source_variable(), .Some(named) => !lx.has_local(&named), .None => false)),
+        .None => false
+      ),
+      .None => false
+    )
+  )
+});
 // ---------------------------------------------------------------------------
 // The entry
 // ---------------------------------------------------------------------------
@@ -706,6 +746,14 @@ lower_bind :: (
   info := try(lx.info(node));
   // A binding or a write of a compile-time value ran in the evaluator.
   if(match(expr_info_is_compile_time_only_assignment(&info), .Some(only) => only, .None => false), {
+    if(_binds_what_c_knows(lx, node), {
+      name := try(_arg(lx, node, usize(0)));
+      v := try(_bound_variable(lx, node, &name));
+      l := try(lx.declare(&v, LocalKind.Named));
+      dest := lx.b.place_of(l);
+      try(lower_into(lx, dest, &try(_arg(lx, node, usize(1)))));
+      return(.Ok(_bound(lx, node, want)));
+    });
     known := match(info.value(), .Some(v) => (!is_unknown_val(&v) && !is_unit_type(&info.ty())), .None => false);
     return(if(known && (want != Want.Effect), lower_const(lx, node), .Ok(lx.deliver_unit(node, want))));
   });

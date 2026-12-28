@@ -72,8 +72,9 @@
 { Token } :: import("../../token.yo");
 { is_contract_exit_name, is_exit_check_label, lookup_clause_check } :: import("../../expr-info.yo");
 { TypeValue, origin_parts, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ is_function_type } :: import("../../types/guards.yo");
+{ is_function_type, is_source_location_type } :: import("../../types/guards.yo");
 { BodyKind, CheckFail, CheckKind, ClauseId, LocalId, LocalKind, Operand, Provenance, Reason, RegionKind, Stmt } :: import("../../yir/body.yo");
+{ operand_type, step_base } :: import("../../yir/place-type.yo");
 { ensures_spliced_flags, is_lemma_fn, requires_enforced_flags } :: import("../builtins/contracts.yo");
 { get_func_decreases_expr, get_func_ensures_exprs, get_func_param_type_exprs, get_func_requires_exprs, has_func_assumed_body } :: import("../types/function.yo");
 { Lower, Lowered, Stop, Want, lower, lower_effect, lower_place, lower_value } :: import("./walk.yo");
@@ -496,7 +497,9 @@ _check_kind :: (fn(label : &String, ensures(kind.is_none() || (label.len() > usi
 /// What the check `guard` does when its clause is false: the arguments of
 /// its panic, which is the first statement of its second arm. The message is
 /// a constant. The location, for a guard that names the call's site, is a
-/// read of the parameter that holds it.
+/// read of the parameter that holds it, and the detail is what a `requires`
+/// says itself (`_build_staged_assert_call`). It is evaluated only when the
+/// check fails, so one that takes statements of its own has no lowered form.
 _check_fail :: (
   fn(lx : &mut Lower, guard : &AstExpr, clause : ExprId, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(fail) => (fail.clause == clause), .Err(_) => true))) -> (r : Result(CheckFail, Stop))
 )({
@@ -512,8 +515,21 @@ _check_fail :: (
     .Value(operand) => match(operand, .Const(id) => id, _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))),
     _ => return(.Err(lx.fault("clause-check", `the message of a check is no constant`, guard)))
   );
-  location := match(says.get(usize(1)).cloned(), .Some(site) => Option(Operand).Some(try(lower_value(lx, &site))), .None => Option(Operand).None);
-  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause, &ast_expr_token(guard))))
+  before := lx.b.body.stmts.len();
+  (mut(location) : Option(Operand)) = .None;
+  (mut(detail) : Option(Operand)) = .None;
+  for(usize(1) .. says.len(), i => {
+    said := try(lower_value(lx, &says(i)));
+    if(match(operand_type(&lx.b.body, said), .Ok(ty) => is_source_location_type(&step_base(&ty)), .Err(_) => false), {
+      location = .Some(said);
+    }, {
+      detail = .Some(said);
+    });
+  });
+  if(lx.b.body.stmts.len() != before, {
+    return(.Err(lx.fault("clause-check", `the message of a check is computed`, guard)));
+  });
+  .Ok(CheckFail(clause : clause, message : message, location : location, shown : .None, id : _clause_id(lx, clause, &ast_expr_token(guard)), detail : detail))
 });
 /// Forget the variables declared from the local `first` on. An `ensures` is
 /// checked at each exit, from copies whose tokens are one: a pattern in it

@@ -47,8 +47,8 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
-{ debug_knob } :: import("../../utils.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_GLOBAL_ASM, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
@@ -57,14 +57,14 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ type_carries_origin, kept_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
+{ type_carries_origin, is_future_value_type, kept_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
 { Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
-{ validate, report_v8, rule_name } :: import("../../yir/validate.yo");
+{ validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
@@ -82,7 +82,7 @@
 { lower_match } :: import("./match.yo");
 { lower_call, extern_ref } :: import("./calls.yo");
 { lower_aggregate } :: import("./aggregates.yo");
-{ lower_builtin, lower_constant_address } :: import("./builtins.yo");
+{ lower_builtin, lower_constant_address, note_file_asm } :: import("./builtins.yo");
 { lower_recorded, declare_clauses, declare_promise, note_citation, is_clause_check, lower_clause_check } :: import("./lowered.yo");
 { fill_constants, fill_statics } :: import("./static-data.yo");
 { module_statement_kind, lost_statement_text, initializer_name, lower_init, declare_test_io, is_static_address, lower_root_operand } :: import("./roots.yo");
@@ -157,6 +157,8 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 (g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
+/// Whether codegen prints functions from what is kept.
+(g_emits : bool) = _emit_via_yir();
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -166,14 +168,15 @@ derive(CountRow, Clone);
 /// What became of one evaluated body.
 ///
 /// - `Lowered`: the body, which broke no enforced rule. `leaks` says that rule
-///   V8 has a finding in it, a value that is not dropped exactly once: it is
-///   read, and no code is made of it.
+///   V8 found a value in it that is not dropped exactly once (`_validated`): it
+///   is read, and no code is made of it.
 /// - `Not`: the body has no lowered form (a trial, a mistyped body, a fault, a
 ///   head no family lowers, an `Impl(...)` that is still open). `why` is the
 ///   reason as the report counts it.
 ///
 /// A body that the hook does not judge has no entry: a compile-time execution,
-/// the argument of a `comptime_expect_error`, a literal no walk has reached.
+/// a body in the argument of a `comptime_expect_error` when codegen does not
+/// print from the entries, a literal no walk has reached.
 /// So a body with no entry has no lowered form either.
 Kept :: enum(Lowered(body : Body, leaks : bool), Not(key : BodyKey, name : String, kind : BodyKind, why : String));
 derive(Kept, Clone);
@@ -216,8 +219,8 @@ yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : Y
 yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
   g_keep = keep;
 });
-/// What became of each body since the last call, one entry for each root and
-/// instance: the evaluation that came last is the one codegen reads. The list
+/// What became of each body since the last call, one entry for each body
+/// (`same_body`): the evaluation that came last is the one codegen reads. The list
 /// is moved out.
 yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_kept_n)))) -> (entries : ArrayList(Kept)))({
   entries := g_kept.with_mut(kept => replace(kept, ArrayList(Kept).new()));
@@ -238,11 +241,18 @@ yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() <= old(g_
 kept_key :: (fn(entry : &Kept, ensures(match(entry, .Lowered(body, _) => (key.root == body.key.root), .Not(k, _, _, _) => (key.root == k.root)))) -> (key : BodyKey))(
   match(entry, .Lowered(body, _) => body.key.clone(), .Not(key, _, _, _) => key.clone())
 );
-/// Keep `entry`, in the place of an earlier one of the same root and
-/// instance.
+/// Whether the entries of `a` and `b` are of one body, evaluated twice: the
+/// same root, instance and, without an instance, function. A literal written
+/// with its type in a generic body has the same nodes in each instance of that
+/// body, no instance text, and a function id for each.
+same_body :: (fn(a : &BodyKey, b : &BodyKey, ensures(!same || (a.root == b.root))) -> (same : bool))(
+  (a.root == b.root) && (a.instance == b.instance) && ((a.instance.len() > usize(0)) || (a.function == b.function))
+);
+/// Keep `entry`, in the place of an earlier one of the same body (`same_body`).
 _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
   key := kept_key(&entry);
-  at := `${key.root}|${key.instance}`;
+  function := if(key.instance.len() == usize(0), match(&key.function, .Some(id) => id.text().clone(), .None => String.new()), String.new());
+  at := `${key.root}|${key.instance}|${function}`;
   end := g_kept_n;
   before := g_kept_index.with_mut({ at, end }(index) => {
     found := index.get(&at).copied();
@@ -262,10 +272,16 @@ _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
     }
   );
 });
+/// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
+/// asks of it only whether two are one, so a hash stands for it there. A test
+/// that takes the bodies prints it.
+_kept_instance :: (fn(instance : String, ensures(g_emits || (kept.len() == old(instance.len())))) -> (kept : String))(
+  if(g_emits && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
+);
 /// Keep that the body `spec` describes has no lowered form, and why.
 _keep_none :: (fn(spec : &BodySpec, why : String, ensures(g_kept_n >= old(g_kept_n))) -> unit)(
   if(g_keep, {
-    key := BodyKey(root : ast_expr_id(&spec.root), at : site_token(&spec.root), instance : spec.instance.clone(), function : spec.instance_fn.clone());
+    key := BodyKey(root : ast_expr_id(&spec.root), at : site_token(&spec.root), instance : _kept_instance(spec.instance.clone()), function : spec.instance_fn.clone());
     _keep(Kept.Not(key : key, name : spec.name.clone(), kind : spec.kind, why : why));
   })
 );
@@ -501,6 +517,9 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
     kind,
     .NoStep(_) => {
       note_citation(lx, node);
+      if(ast_expr_is_fn_call_of(node, BF_GLOBAL_ASM, Option(usize).None), {
+        try(note_file_asm(lx, node));
+      });
       .Ok(lx.deliver_unit(node, want))
     },
     .NotSeen(_) => .Err(lx.fault("not-seen", `the head \`${head_of(node)}\` is one the builder never lowers`, node)),
@@ -973,6 +992,7 @@ _build :: (
       // of a compile-time binding that has no value (`open-constant`, which
       // no local's type shows): the trial of a generic body.
       if((stop_is_fault(&stop) && !body_is_closed(&lx.b.body)) || match(&stop, .Fault(rule, _, _) => (rule.* == "open-constant"), .Unlowered(_) => false), {
+        match(&stop, .Fault(rule, what, at) => if(g_survey, eprintln(`[yir] open and ${rule.*}, ${what.*}, at ${token_position(at)}: body ${_key_text(&spec.root)}`)), .Unlowered(_) => ());
         return(.Ok(.None));
       });
       return(.Err(stop));
@@ -1108,10 +1128,13 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// each violation is a fault that names its rule and its statement. Then
 /// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet;
 /// under `survey` each finding is printed with its body and its place.
-/// Returns whether rule V8 has a finding, `.None` when the body broke an
-/// enforced rule.
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(leaks.is_some() || g_keep || g_past_faults)) -> (leaks : Option(bool)))({
-  violations := validate(body, Phase.Built);
+/// Returns whether rule V8 found a value that is not dropped, `.None` when the
+/// body broke an enforced rule. A finding of class `variant-not-stated` is
+/// none: the body does not say which variant an enum holds there, and an
+/// exhaustive `match` with nested patterns never does on the path its last
+/// arm rules out.
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults)) -> (found : Option(bool)))({
+  { violations, findings } := validate_and_report_v8(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
     at := match(violations(i).stmt, .Some(st) => `s${st}`, .None => match(violations(i).local, .Some(l) => `_${l}`, .None => String.from("the body")));
@@ -1120,16 +1143,19 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(leaks.is_some() || g_ke
   if(violations.len() > usize(0), {
     return(.None);
   });
-  findings := report_v8(body);
+  (mut(leaks) : bool) = false;
   (mut(k) : usize) = usize(0);
   while(k < findings.len(), k = (k + usize(1)), {
     _count(`V8 ${findings(k).class}`);
+    if(findings(k).class != "variant-not-stated", {
+      leaks = true;
+    });
     if(g_survey, {
       where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
       eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });
-  .Some(findings.len() > usize(0))
+  .Some(leaks)
 });
 /// Whether `body` has an `opaque` rvalue and no `suspend` statement: an
 /// operator left in the tree outside a body the frames pass still has to
@@ -1149,11 +1175,12 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
   });
   opaque
 });
-/// Whether `t` names a variable with nothing behind it that is not the
-/// future of an `io.async` instance: a type variable bound to nothing, or
-/// an `Impl(...)` with no hidden type. A hidden type is read for the
-/// variables it names in turn (a closure that captured the parameter).
-_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))({
+/// The variables `t` names with nothing behind them that are not the future of
+/// an `io.async` instance: a type variable bound to nothing, or an `Impl(...)`
+/// with no hidden type. A hidden type is read for the variables it names in
+/// turn (a closure that captured the parameter).
+_open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t).len() > usize(0)))) -> (ends : ArrayList(TypeValue)))({
+  mut(ends) := ArrayList(TypeValue).new();
   mut(work) := ArrayList(TypeValue).new();
   work.push(Rc.clone(t.*));
   // The variables whose hidden type is read already: it may name them.
@@ -1167,7 +1194,7 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_
         while(i < somes.len(), i = (i + usize(1)), {
           chain_end := resolution_chain_end(&somes(i));
           if(is_some_type(&chain_end) && await_graph_instance_of(&chain_end).is_none(), {
-            return(true);
+            ends.push(Rc.clone(chain_end));
           });
           match(
             &somes(i),
@@ -1182,7 +1209,41 @@ _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_
       .None => ()
     );
   });
-  false
+  ends
+});
+/// Whether `t` names such a variable.
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
+/// Why codegen has no closed body of a function that holds a function value
+/// with a future as its result (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`):
+/// nothing says which future a call of it gives, so the run time holds a handle
+/// of an erased type. The body is no trial; it waits for the bodies that suspend.
+ERASED_FUTURE :: "the future of a function value";
+/// Whether such futures are all that keeps `body` open. An `Impl(Future(T))`
+/// that is a parameter's own type is the caller's: that body is a trial.
+_open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> (only : bool))({
+  if(body.closed, {
+    return(false);
+  });
+  (mut(l) : usize) = usize(0);
+  while(l < body.locals.len(), l = (l + usize(1)), {
+    ty := Rc.clone(body.locals(l).ty);
+    ends := _open_ends(&ty);
+    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !is_function_type(&step_base(&ty)), {
+      return(false);
+    });
+    for(&ends, end => {
+      if(!is_future_value_type(end), {
+        return(false);
+      });
+    });
+  });
+  true
+});
+/// Count the open `body` under `why` (`_open_reason`), and keep what codegen
+/// says of it.
+_count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted == (old(g_counted) + usize(1)))) -> unit)({
+  _keep_none(spec, if(g_emits && _open_by_erased_futures(body), String.from(ERASED_FUTURE), why.clone()));
+  _count(why);
 });
 /// Hand the pass's half `half` of the line of the body rooted at `root` to
 /// the record of the checker's rejections (`loan_body_set_pass`), and count
@@ -1244,6 +1305,12 @@ _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensu
   );
   match(loans, .Some(instance) => loan_body_settled(ast_expr_id(root), instance), .None => ());
 });
+/// The line of the survey for the local `l` that keeps `body` open.
+_say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensures(body.locals.len() == old(body.locals.len()))) -> unit)(
+  if(g_survey, {
+    eprintln(`[yir] open by _${l}, ${type_to_string(&body.locals(l).ty)}: body ${token_position(&body.key.at)} ${body.name}`);
+  })
+);
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
 /// variable, a binder bound to nothing, or a parameter's type an
@@ -1255,21 +1322,26 @@ _no_verdict :: (fn(root : &AstExpr, loans : &Option(String), why : &String, ensu
 /// types the local before its own hidden type is known. The walk is
 /// `body_is_closed`'s: a hidden type is read for the variables it names.
 _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason : String))({
+  // The types to read, and the local each is found in.
   mut(work) := ArrayList(TypeValue).new();
+  mut(from) := ArrayList(usize).new();
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     // An `Impl(...)` in a parameter's type is the caller's: the function
     // is instantiated for each argument, and this body is its trial.
     if((body.locals(l).kind == LocalKind.Param) && _names_type_variable_or_impl(&body.locals(l).ty), {
+      _say_open(body, l);
       return(String.from("skipped: abstract trial"));
     });
     work.push(Rc.clone(body.locals(l).ty));
+    from.push(l);
   });
   mut(seen) := ArrayList(String).new();
   while(work.len() > usize(0), {
     match(
       work.pop(),
       .Some(part) => {
+        at := match(from.pop(), .Some(l) => l, .None => usize(0));
         somes := kept_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
@@ -1277,6 +1349,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
           match(
             &hidden,
             Rc(.SomeT({ id : end, name : name })) => if(!body.future_instances.contains(end) && (name.* != "Impl"), {
+              _say_open(body, at);
               return(String.from("skipped: abstract trial"));
             }),
             _ => ()
@@ -1286,6 +1359,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
             Rc(.SomeT({ id : id })) => if(!seen.contains(id), {
               seen.push(id.clone());
               work.push(hidden);
+              from.push(at);
             }),
             _ => ()
           );
@@ -1369,6 +1443,9 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
         found,
         .Some(b) => b,
         .None => {
+          if(g_survey, {
+            eprintln(`[yir] open by its signature or a fault: body ${_key_text(&spec.root)}`);
+          });
           _count_none(spec, String.from("skipped: abstract trial"));
           _leave_trial(spec, loans);
           return(.None);
@@ -1394,7 +1471,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       });
       cond(
         trial => {
-          _count_none(spec, String.from("skipped: abstract trial"));
+          _count_open(spec, &built.body, String.from("skipped: abstract trial"));
           _leave_trial(spec, loans);
         },
         !built.body.closed => {
@@ -1412,7 +1489,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             }),
             .None => ()
           );
-          _count_none(spec, open_by);
+          _count_open(spec, &built.body, open_by);
           // The body is complete: what is not known is the hidden type of an
           // `Impl(...)`, which the pass never looks into (an opaque position).
           if(borrow_facts_on(), {
@@ -1454,7 +1531,10 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             .None => ()
           );
           if(g_keep, {
-            match(built, { body : done, literals : _, events : _ } => _keep(Kept.Lowered(body : done, leaks : leaks)));
+            { body : done } := built;
+            mut(body) := done;
+            body.key.instance = _kept_instance(replace(&mut body.key.instance, String.new()));
+            _keep(Kept.Lowered(body : body, leaks : leaks));
           });
         }
       );
@@ -1607,21 +1687,27 @@ _body_name :: (fn(root : &AstExpr, ensures(name.len() > usize(0))) -> (name : St
 /// instance's slot can carry what the definition's gave (`_opened`; a `gen`
 /// with a function parameter leaves `unit` there). So only a body typed `unit`
 /// is compared with it.
-_mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, ensures(!mistyped || is_function_type(fn_ty))) -> (mistyped : bool))({
+_mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, ensures(!wrong || is_function_type(fn_ty))) -> (wrong : bool))({
   if(!is_function_type(fn_ty), {
     return(false);
   });
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(false));
   // The result's type, not its slot: a reference returned by value
   // (`-> &(str, static)`) has a slot no value's type is compatible with.
-  declared := fn_result_pointee(fn_ty);
-  given := info.ty();
-  hides_its_own := (is_opaque_impl_type(&declared) && !is_unit_type(&given));
+  written := fn_result_pointee(fn_ty);
+  // What an opaque `Impl(...)` hides, when that is known.
+  declared := resolution_chain_end(&written);
+  given := resolution_chain_end(&info.ty());
+  hides_its_own := (is_opaque_impl_type(&written) && !is_unit_type(&given));
   skip := (
     hides_its_own ||
       has_any_control_flow(info.control_flow()) || is_never_type(&given) || is_void_type(&declared) || is_type_hierarchy_type(&declared) || (kept_some_types(&declared).len() > usize(0)) || (kept_some_types(&given).len() > usize(0)) || fn_result_is_ref(fn_ty)
   );
-  !skip && !are_types_compatible(&given, &declared)
+  mistyped := (!skip && !are_types_compatible(&given, &declared));
+  if(mistyped && g_survey, {
+    eprintln(`[yir] mistyped, ${type_to_string(&given)} for ${type_to_string(&declared)}: body ${_key_text(root)}`);
+  });
+  mistyped
 });
 /// The hook (`evaluate_begin_expression`, and `evaluate_test` for a `test`
 /// body): the body rooted at `root` was evaluated without an error, and the
@@ -1631,7 +1717,10 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 /// - "skipped: compile-time execution" (`ctx.ctfe_depth > 0`, or the body
 ///   of a function whose declared result is `comptime(…)`);
 /// - "skipped: expected error" (a body inside the argument of a
-///   `comptime_expect_error`, whose error may come after the body ended);
+///   `comptime_expect_error`, whose error may come after the body ended).
+///   Neither of the two holds for an instance when codegen prints from the
+///   lowered bodies (`g_emits`): the program can call the instance that a
+///   compile-time call or such an argument was the first to ask for;
 /// - "skipped: mistyped body" (a body whose type is not its declared
 ///   result's, which the evaluator refuses after the body ended:
 ///   `_mistyped`);
@@ -1653,13 +1742,13 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   if(!yir_on(), {
     return(());
   });
-  if(ctx.ctfe_depth > usize(0), {
+  if((ctx.ctfe_depth > usize(0)) && !g_emits, {
     _count(String.from("skipped: compile-time execution"));
     return(());
   });
   // The argument of a `comptime_expect_error`: the error it expects may be
   // raised after this body ended (a body's type against its result).
-  if(propagate_def_time_errors() && !pass_decides(), {
+  if(propagate_def_time_errors() && !pass_decides() && !g_emits, {
     _count(String.from("skipped: expected error"));
     return(());
   });
@@ -1697,6 +1786,10 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(FuncId).Some(sf.specialized_func_id.clone()), Option(FuncId).None), .None => Option(FuncId).None),
     .None => Option(FuncId).None
   );
+  if((ctx.ctfe_depth > usize(0)) && specialized.is_none(), {
+    _count(String.from("skipped: compile-time execution"));
+    return(());
+  });
   // An instance is keyed as its callers name it (`FnRef.instance`), with
   // its type: the methods of a generic impl share one function id.
   instance := match(&specialized, .Some(id) => `${id} ${type_to_string(&fn_ty)}`, .None => String.new());
@@ -1726,5 +1819,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, ERASED_FUTURE, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);

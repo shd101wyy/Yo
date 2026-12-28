@@ -25,6 +25,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ replace } :: import("std/mem");
 { Token } :: import("../token.yo");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../expr.yo");
 { display_module_path } :: import("../utils.yo");
@@ -300,6 +301,11 @@ derive(CObject, Clone);
 /// the trait's member does not), when a name the member uses has no
 /// binding at the call, or when the impl takes a parameter another way
 /// than the trait writes it.
+///
+/// A member of a type whose impl is not finished where the body is evaluated
+/// (`cmp`, called by the `<=` above it in one `impl`) has no `instance`, and its
+/// `def` is `<type id>.<name>`: the type's table of members has the function
+/// when the program is evaluated.
 ///
 /// `linkage` says where the callee's code is (`Linkage`). An extern has no
 /// `instance`, its `def` is the name its declaration gives it and its two
@@ -717,6 +723,10 @@ derive(AsmOptions, Copy, Clone, Eq(AsmOptions));
 /// is not read again (LOWERED_IR §5.3).
 AsmBlock :: struct(template : ConstId, pieces : ArrayList(AsmPiece), operands : ArrayList(AsmOperand), clobbers : ArrayList(AsmClobber), options : AsmOptions);
 derive(AsmBlock, Clone);
+/// `global_asm(…)` written in the body at `at`: assembly of the whole file, of
+/// which one copy stands in the program however many bodies hold it.
+FileAsm :: struct(at : Token, text : String);
+derive(FileAsm, Clone);
 /// The pieces of the template `text` (the program's strings, joined with
 /// newlines) over operands named `names`, in written order. `{name}` and
 /// `{N}` are an operand, `{name:mod}` the same with a modifier, `{{` and
@@ -821,15 +831,16 @@ derive(CheckShown, Copy, Clone, Eq(CheckShown));
 /// which the function receives in a parameter (the operand is a read of
 /// it). `shown` is what a `bounds` or a `shift` check prints after its
 /// message, `<message>: <found> not in [0, <limit>)`; no other kind has it.
-/// The operands of `location` and `shown` are read only on the failing
-/// path, and they count as reads of their places all the same
-/// (`stmt_accesses`).
+/// `detail` is the `&str` a `requires` carries as its own message, which the
+/// panic prints after `message`: `<message>: <detail>`. The operands of
+/// `location`, `shown` and `detail` are read only on the failing path, and
+/// they count as reads of their places all the same (`stmt_accesses`).
 ///
 /// `id` is the written clause a contract's check tests
 /// (`Signature.clauses`): what names the check in two processes, where
 /// `clause` is one process's node. A guard has none and is named by its kind
 /// and its token (`check_id`).
-CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown), (id : Option(ClauseId)) ?= .None);
+CheckFail :: struct(clause : ExprId, message : ConstId, location : Option(Operand), shown : Option(CheckShown), (id : Option(ClauseId)) ?= .None, (detail : Option(Operand)) ?= .None);
 derive(CheckFail, Copy, Clone, Eq(CheckFail));
 /// Where a body gives control back and is entered again.
 /// What a `Suspend` waits for. An `await` starts the future under `io`, which
@@ -1072,6 +1083,7 @@ Body :: struct(
   headers : ArrayList(String),
   c_objects : ArrayList(CObject),
   asms : ArrayList(AsmBlock),
+  file_asms : ArrayList(FileAsm),
   slot_literals : ArrayList(LocalId),
   data : ArrayList(Data),
   data_items : ArrayList(DataId),
@@ -1296,6 +1308,7 @@ stmt_accesses :: (
     .Check(_, operand, fail) => {
       _push_operand_access(body, operand.*, out);
       match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+      match(fail.detail, .Some(said) => _push_operand_access(body, said, out), .None => ());
       match(
         fail.shown,
         .Some(shown) => {
@@ -1506,6 +1519,7 @@ impl(
         headers : ArrayList(String).new(),
         c_objects : ArrayList(CObject).new(),
         asms : ArrayList(AsmBlock).new(),
+        file_asms : ArrayList(FileAsm).new(),
         slot_literals : ArrayList(LocalId).new(),
         data : ArrayList(Data).new(),
         data_items : ArrayList(DataId).new()
@@ -1874,6 +1888,9 @@ impl(
   )({
     self.body.asms.push(AsmBlock(template : template, pieces : pieces, operands : operands, clobbers : clobbers, options : options));
   }),
+  add_file_asm : (fn(self : &mut Self, at : Token, text : String, ensures(self.body.file_asms.len() == (old(self.body.file_asms.len()) + usize(1)))) -> unit)({
+    self.body.file_asms.push(FileAsm(at : at, text : text));
+  }),
   /// Every extern callee of the body has its linkage and every C object
   /// its row (`Body.externs_named`): the builder says so once, when the
   /// body's last statement is lowered.
@@ -2181,9 +2198,41 @@ impl(
     b.body.complete = complete;
     b.body.closed = body_is_closed(&b.body);
     b.body.phase = Phase.Built;
+    // Codegen holds the bodies of the whole program at once.
+    _fit(&mut b.body.locals);
+    _fit(&mut b.body.places);
+    _fit(&mut b.body.steps);
+    _fit(&mut b.body.stmts);
+    _fit(&mut b.body.provenance);
+    _fit(&mut b.body.regions);
+    _fit(&mut b.body.operands);
+    _fit(&mut b.body.targets);
+    _fit(&mut b.body.place_lists);
+    _fit(&mut b.body.positions);
+    _fit(&mut b.body.consts);
+    _fit(&mut b.body.fns);
+    _fit(&mut b.body.type_args);
+    _fit(&mut b.body.statics);
+    _fit(&mut b.body.members);
+    _fit(&mut b.body.loops);
+    _fit(&mut b.body.headers);
+    _fit(&mut b.body.c_objects);
+    _fit(&mut b.body.data);
+    _fit(&mut b.body.data_items);
     match(b, { body : done, open : _, interned : _, labels : _ } => done)
   })
 );
+/// Move `list` into a buffer of its own length; the result is the room that is
+/// left in it. `T` has bytes. `shrink_to_fit` reallocates, and an allocator may
+/// answer that with the same block.
+_fit :: (fn(generic(T : Type), list : &mut ArrayList(T), ensures(spare == usize(0))) -> (spare : usize))({
+  if(list.len() < list.capacity(), {
+    mut(exact) := ArrayList(T).with_capacity(list.len());
+    for(replace(list, ArrayList(T).new()), item => exact.push(item));
+    list.* = exact;
+  });
+  list.capacity() - list.len()
+});
 /// `ty` names no open type variable. An opaque slot (`Impl(...)`) is read
 /// through its hidden type, as `relate` reads it: one whose hidden type is
 /// known in this instance is closed when that type is, and one whose hidden
@@ -2280,7 +2329,7 @@ export(BodyKind, Phase, LocalKind, Local, OwnKind, Step, Place);
 export(Operand, OperandList, TargetList, PlaceList, ConstKind, Const, TypeArg, FnRef, Static, DynMember, ClosureTrait, RuntimeFn, Callee);
 export(HeaderList, Linkage, linkage_is_extern, CObject, c_object_of, judged_by_slot);
 export(DataId, DataList, DataKind, Data);
-export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, asm_pieces, asm_of);
+export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, FileAsm, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);

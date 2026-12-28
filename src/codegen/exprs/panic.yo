@@ -2,9 +2,10 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_token } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
-{ _c_string_literal } :: import("./comptime-value.yo");
+{ c_string_literal } :: import("../shared/c-text.yo");
 { get_type_string, sanitize_for_c_identifier } :: import("../utils/index.yo");
 { source_display_path } :: import("../../evaluator/builtins/panic.yo");
 { names_no_directory, module_text } :: import("../../utils.yo");
@@ -31,12 +32,10 @@ set_panic_std_root :: (fn(std_path : &String) -> unit)({
     r.* = root.clone();
   });
 });
-/// ` (at file:line:column)` for the token of `expr`, the file spelled as a
-/// `SourceLocation` spells it.
-_baked_site :: (fn(expr : &AstExpr) -> String)({
-  tok := ast_expr_token(expr);
+/// The file of `at` as a panic prints it: as a `SourceLocation` spells it.
+panic_path_text :: (fn(at : &Token, ensures(text.len() <= (at.*.*.module_path.*.len() + usize(4)))) -> (text : String))({
   root := g_panic_std_root.with(r => r.clone());
-  ` (at ${source_display_path(&tok.*.module_path.*, &root)}:${(usize(tok.*.row) + usize(1))}:${(usize(tok.*.column) + usize(1))})`
+  source_display_path(&at.*.*.module_path.*, &root)
 });
 /// The site `<module>:<row>:<column>` of a table as the program prints it, the
 /// file spelled as in `_baked_site`.
@@ -47,6 +46,12 @@ baked_site_text :: (fn(site : &String, ensures(!names_no_directory(&r))) -> (r :
     .None => module_text(site)
   )
 );
+/// `file:line:column` of `at` as a panic prints it.
+panic_site_text :: (fn(at : &Token, ensures(r.len() >= usize(4))) -> (r : String))(
+  `${panic_path_text(at)}:${(usize(at.*.*.row) + usize(1))}:${(usize(at.*.*.column) + usize(1))}`
+);
+/// ` (at file:line:column)` for the token of `expr`.
+_baked_site :: (fn(expr : &AstExpr) -> String)(` (at ${panic_site_text(&ast_expr_token(expr))})`);
 /// `panic(...)`: emit a stderr message (if any) + abort(), then return an
 /// unreachable type-correct dummy value (`*(T*)NULL`) so the C compiles
 /// (panic never returns).
@@ -98,7 +103,7 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       }, {
         // P3.6 (D13): the panic message carries its Yo call site.
         loc_fmt = String.from("%s");
-        loc_args = `, ${_c_string_literal(&_baked_site(expr))}`;
+        loc_args = `, ${c_string_literal(&_baked_site(expr))}`;
       });
       match(
         args.get(if(has_loc, usize(2), usize(1))).cloned(),
@@ -108,7 +113,7 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
             detail_ei.value(),
             .Some(Rc(.StrLit(raw))) => {
               loc_fmt = `: %s${loc_fmt}`;
-              loc_args = `, ${_c_string_literal(&_strip_panic_quotes(&raw))}${loc_args}`;
+              loc_args = `, ${c_string_literal(&_strip_panic_quotes(&raw))}${loc_args}`;
             },
             _ => {
               detail_code := _call_generate_expr(&detail_arg, indent.clone(), context);
@@ -130,8 +135,8 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
           l.push_str(loc_open.as_str());
           // Flush stdout first, so a piped run keeps the terminal's order
           // (issues/fixed/panic-loses-buffered-stdout-when-piped.md).
-          l.push_str(`fflush(stdout); fprintf(stderr, ${_c_string_literal(`%s${loc_fmt}\n`)}, `.as_str());
-          l.push_str(_c_string_literal(&_strip_panic_quotes(&raw)).as_str());
+          l.push_str(`fflush(stdout); fprintf(stderr, ${c_string_literal(`%s${loc_fmt}\n`)}, `.as_str());
+          l.push_str(c_string_literal(&_strip_panic_quotes(&raw)).as_str());
           l.push_str(loc_args.as_str());
           l.push_str(");");
           l.push_str(loc_close.as_str());
@@ -158,7 +163,7 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
           line.push_str(loc_open.as_str());
           line.push_str("fflush(stdout); ");
           if(msg_is_str, {
-            str_fmt := _c_string_literal(`%.*s${loc_fmt}\n`);
+            str_fmt := c_string_literal(`%.*s${loc_fmt}\n`);
             line.push_str(`fprintf(stderr, ${str_fmt}, (int)`.as_str());
             line.push_str(msg_code.as_str());
             line.push_str(".len, (const char*)");
@@ -167,12 +172,12 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
           }, {
             cond(
               msg_is_ptr_u8 => {
-                ptr_fmt := _c_string_literal(`%s${loc_fmt}\n`);
+                ptr_fmt := c_string_literal(`%s${loc_fmt}\n`);
                 line.push_str(`fprintf(stderr, ${ptr_fmt}, (const char*)`.as_str());
                 line.push_str(msg_code.as_str());
               },
               true => {
-                gen_fmt := _c_string_literal(`%s${loc_fmt}\n`);
+                gen_fmt := c_string_literal(`%s${loc_fmt}\n`);
                 line.push_str(`fprintf(stderr, ${gen_fmt}, `.as_str());
                 line.push_str(msg_code.as_str());
               }
@@ -205,4 +210,4 @@ generate_panic :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   out.push_str("*)NULL))");
   out
 });
-export(generate_panic, set_panic_std_root, baked_site_text);
+export(generate_panic, set_panic_std_root, panic_path_text, baked_site_text);

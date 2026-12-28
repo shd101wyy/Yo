@@ -1,0 +1,203 @@
+//! A place as C, and the rvalues that take its address (lane `p-places`,
+//! plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! A step maps to a C member through the type's shape (`src/layout/shape.yo`,
+//! §16.3 R2), and `CNames.member` spells it. A step to a value without bytes
+//! writes nothing, whatever stands after it.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ cell_handle_view, is_dyn_cell_type, is_dyn_type, is_unit_type } :: import("../../types/guards.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName, type_shape } :: import("../../layout/shape.yo");
+{ Body, PlaceId, LocalId, Step, OwnKind } :: import("../../yir/body.yo");
+{ step_base, step_type } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CPlace, CLocal, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type } :: import("./core.yo");
+_step :: (fn(detail : String, ensures(u.why == Why.Place)) -> (u : Unprinted))(unprinted(Why.Place, detail));
+/// A value of `base` is in C the value of its one part: a newtype, and an enum
+/// kept as a nullable pointer.
+is_its_part :: (fn(base : &TypeValue, ensures(!r || !is_unit_type(base))) -> (r : bool))(match(&type_shape(base), .Same(_) => true, _ => false));
+/// The label of field `i` of `base` as its shape names the member.
+field_member :: (fn(base : &TypeValue, i : usize, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(MemberName, Unprinted)))({
+  label := match(
+    base,
+    Rc(.Struct({ field_labels })) => field_labels.get_cloned(i),
+    Rc(.Union({ field_labels })) => field_labels.get_cloned(i),
+    Rc(.Tuple(..)) => return(.Ok(MemberName.Fixed(name : `_${i}`))),
+    _ => Option(String).None
+  );
+  match(label, .Some(l) => .Ok(MemberName.Yo(label : l)), .None => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no field ${i}`)))
+});
+/// The labels of variant `v` of the enum `base` and of its field `i`.
+payload_members :: (
+  fn(base : &TypeValue, v : usize, i : usize, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(Tuple(MemberName, MemberName), Unprinted))
+)(
+  match(
+    base,
+    Rc(.EnumT({ variant_names, variant_field_labels })) => match(
+      (variant_names.get_cloned(v), variant_field_labels.get(v).and_then(labels => labels.get_cloned(i))),
+      (.Some(variant), .Some(label)) => .Ok((MemberName.Yo(label : variant), MemberName.Yo(label : label))),
+      _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no field ${i} in variant ${v}`))
+    ),
+    _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} is no enum`))
+  )
+);
+/// The fat pointer `code` to a value of type `from`, as the fat pointer to the
+/// same bytes at type `to`. Two of them may be two C types (`__yo_str` and
+/// `__yo_slice_t`).
+refat :: (fn(n : &mut Dyn(CNames), code : &String, from : &TypeValue, to : &TypeValue, ensures(match(&r, .Ok(text) => (text.len() >= code.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  wanted := try(pointer_c_type(n, to));
+  if(try(pointer_c_type(n, from)) == wanted, {
+    return(.Ok(code.clone()));
+  });
+  if(is_dyn_type(&step_base(from)) || is_dyn_type(&step_base(to)), {
+    return(.Err(_step(`${type_to_string_for_message(from)} read as ${type_to_string_for_message(to)}`)));
+  });
+  .Ok(`((${wanted}){ .ptr = (void*)${code}.ptr, .len = ${code}.len })`)
+});
+/// What the pointer `code` points at, a value of type `next`.
+_through :: (fn(code : String, next : &TypeValue, ensures(at.fat == !type_is_sized(next))) -> (at : CPlace))(
+  if(type_is_sized(next), CPlace(code : `(*${code})`, ty : Rc.clone(next), fat : false), CPlace(code : code, ty : Rc.clone(next), fat : true))
+);
+/// The payload of a `Box`: its word is the payload's address with the lowest
+/// bit set when an allocator placed it.
+_box_payload :: (fn(n : &mut Dyn(CNames), code : &String, next : &TypeValue, ensures(match(&r, .Ok(at) => (at.fat == !type_is_sized(next)), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  pointer := try(pointer_c_type(n, next));
+  .Ok(
+    cond(
+      type_is_sized(next) => _through(`((${pointer})((uintptr_t)${code} & ~(uintptr_t)1))`, next),
+      is_dyn_type(&step_base(next)) => _through(`((${pointer}){ .data = (void*)((uintptr_t)${code}.data & ~(uintptr_t)1), .vtable = ${code}.vtable })`, next),
+      true => _through(`((${pointer}){ .ptr = (void*)((uintptr_t)${code}.ptr & ~(uintptr_t)1), .len = ${code}.len })`, next)
+    )
+  )
+});
+/// The payload of a counted cell. The cell of a `Dyn` is the fat pointer to
+/// its block, which the vtable's functions read as they read a `&Dyn`'s.
+_cell_payload :: (fn(n : &mut Dyn(CNames), base : &TypeValue, code : &String, next : &TypeValue, ensures(match(&r, .Ok(at) => (at.fat == !type_is_sized(next)), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  cell := match(cell_handle_view(base), .Some(view) => step_base(&view.cell), .None => Rc.clone(base));
+  cond(
+    is_dyn_cell_type(&cell) => .Ok(_through(code.clone(), next)),
+    !type_is_sized(next) => .Err(_step(`the payload of a counted ${type_to_string_for_message(next)}`)),
+    true => {
+      member := n.member(&cell, &try(field_member(&cell, usize(0))));
+      .Ok(CPlace(code : `${code}->${member}`, ty : Rc.clone(next), fat : false))
+    }
+  )
+});
+/// Field `i` of `at`, of type `next`.
+_field :: (fn(n : &mut Dyn(CNames), at : &CPlace, base : &TypeValue, i : usize, next : &TypeValue, ensures(match(&r, .Ok(found) => (at.fat || !found.fat), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  if(is_its_part(base), {
+    code := if(at.fat, try(refat(n, &at.code, base, next)), at.code.clone());
+    return(.Ok(CPlace(code : code, ty : Rc.clone(next), fat : at.fat)));
+  });
+  named := try(field_member(base, i));
+  member := n.member(base, &named);
+  // The body reads through the reference to the bytes the record keeps.
+  if(!at.fat && n.holds_lent_value(base, &named), {
+    return(.Ok(CPlace(code : `(&${at.code}.${member})`, ty : Rc.clone(next), fat : false)));
+  });
+  if(!at.fat, {
+    return(.Ok(CPlace(code : `${at.code}.${member}`, ty : Rc.clone(next), fat : false)));
+  });
+  whole := try(c_type_with_bytes(n, base));
+  inside := `((${whole}*)${at.code}.ptr)->${member}`;
+  if(type_is_sized(next), {
+    return(.Ok(CPlace(code : inside, ty : Rc.clone(next), fat : false)));
+  });
+  pointer := try(pointer_c_type(n, next));
+  .Ok(CPlace(code : `((${pointer}){ .ptr = (void*)&${inside}, .len = ${at.code}.len })`, ty : Rc.clone(next), fat : true))
+});
+/// Field `i` of variant `v` of `at`, of type `next`.
+_payload :: (fn(n : &mut Dyn(CNames), at : &CPlace, base : &TypeValue, v : usize, i : usize, next : &TypeValue, ensures(match(&r, .Ok(found) => !found.fat, .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  if(is_its_part(base), {
+    return(.Ok(CPlace(code : at.code.clone(), ty : Rc.clone(next), fat : false)));
+  });
+  (variant, label) := try(payload_members(base, v, i));
+  data := if(match(base, Rc(.EnumT({ is_reference_semantics })) => is_reference_semantics.*, _ => false), "->data", ".data");
+  .Ok(CPlace(code : `${at.code}${data}.${n.member(base, &variant)}.${n.member(base, &label)}`, ty : Rc.clone(next), fat : false))
+});
+/// The element of `at` at the index the local `l` holds.
+_index :: (fn(p : &Printer, n : &mut Dyn(CNames), at : &CPlace, l : LocalId, next : &TypeValue, requires(usize(l) < p.locals.len()), ensures(match(&r, .Ok(found) => !found.fat, .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  index := match(
+    &p.locals(usize(l)),
+    .Var(name) => name.clone(),
+    .At(code) => code.clone(),
+    .Nothing => return(.Err(_step(String.from("an index without a value")))),
+    .Outside => return(.Err(_step(String.from("an index outside the function"))))
+  );
+  if(!at.fat, {
+    return(.Ok(CPlace(code : `${at.code}.data[(size_t)${index}]`, ty : Rc.clone(next), fat : false)));
+  });
+  element := try(c_type_with_bytes(n, next));
+  .Ok(CPlace(code : `((${element}*)${at.code}.ptr)[(size_t)${index}]`, ty : Rc.clone(next), fat : false))
+});
+/// One step from `at`, to a value of type `next` that has bytes.
+_stepped :: (fn(p : &Printer, n : &mut Dyn(CNames), at : &CPlace, step : Step, next : &TypeValue, ensures(match(&r, .Ok(answer) => (answer.code.len() > usize(0)), .Err(_) => true))) -> (r : Result(CPlace, Unprinted)))({
+  base := step_base(&at.ty);
+  match(
+    step,
+    .Field(i) => _field(n, at, &base, usize(i), next),
+    .Payload(v, i) => _payload(n, at, &base, usize(v), usize(i), next),
+    .Index(l) => if(usize(l) < p.locals.len(), _index(p, n, at, l, next), .Err(_step(String.from("an index the body does not have")))),
+    .DerefRef(_) => .Ok(_through(at.code.clone(), next)),
+    .DerefRaw => .Ok(_through(at.code.clone(), next)),
+    .DerefOwn(handle) => match(handle, .Box => _box_payload(n, &at.code, next), .Rc => _cell_payload(n, &base, &at.code, next), .Arc => _cell_payload(n, &base, &at.code, next))
+  )
+});
+/// The type of the place `id` when its value has no bytes, `.None` when it
+/// has: such a value has no field that has.
+_erased_type :: (fn(body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(.Some(answer)) => has_no_bytes(answer), _ => true))) -> (r : Result(Option(TypeValue), Unprinted)))({
+  row := body.places(usize(id));
+  (mut(ty) : TypeValue) = Rc.clone(body.locals.index(usize(row.local)).ty);
+  for(row.first_step .. (row.first_step + row.step_count), s => {
+    ty = match(step_type(body, &ty, body.steps(usize(s))), .Ok(next) => next, .Err(message) => return(.Err(unprinted(Why.Form, message))));
+  });
+  .Ok(if(has_no_bytes(&ty), .Some(ty), .None))
+});
+/// The place `id`, `.None` when its type has no bytes (then nothing is read or
+/// written there).
+place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(.Some(answer)) => (answer.code.len() > usize(0)), _ => true))) -> (r : Result(Option(CPlace), Unprinted)))({
+  if(try(_erased_type(body, id)).is_some(), {
+    return(.Ok(.None));
+  });
+  row := body.places(usize(id));
+  local := body.locals.index(usize(row.local));
+  code := match(
+    &p.locals(usize(row.local)),
+    .Var(name) => name.clone(),
+    .At(code) => code.clone(),
+    .Nothing => return(.Err(_step(String.from("a step on a value without bytes")))),
+    .Outside => return(.Err(unprinted(Why.Object, `${match(&local.name, .Some(name) => name.clone(), .None => String.from("a value"))} has no variable`)))
+  );
+  mut(at) := CPlace(code : code, ty : Rc.clone(local.ty), fat : !type_is_sized(&step_base(&local.ty)));
+  for(row.first_step .. (row.first_step + row.step_count), s => {
+    step := body.steps(usize(s));
+    next := match(step_type(body, &at.ty, step), .Ok(t) => t, .Err(message) => return(.Err(unprinted(Why.Form, message))));
+    at = try(_stepped(p, n, &at, step, &next));
+  });
+  .Ok(.Some(at))
+});
+/// The pointer to `at`. The cast drops the `const` a shared reference on the
+/// way gave the lvalue: a raw pointer and a `&mut` have none in C.
+address_of :: (fn(n : &mut Dyn(CNames), at : &CPlace, ensures(match(&r, .Ok(code) => (code.len() >= at.code.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  if(at.fat, .Ok(at.code.clone()), {
+    if(at.code.starts_with("(&"), {
+      return(.Err(_step(String.from("the address of a reference to a lent capture"))));
+    });
+    c_type := try(pointer_c_type(n, &at.ty));
+    .Ok(`((${c_type})&${at.code})`)
+  })
+);
+/// The address of the place `id`: `ref` and `addr_of`. Nothing reads through
+/// the address of a value without bytes; it is no null, which an
+/// `Option(&unit)` keeps for `.None`.
+address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  match(
+    try(place(p, n, body, id)),
+    .Some(at) => address_of(n, &at),
+    .None => .Ok(String.from("((void*)1)"))
+  )
+);
+export(is_its_part, field_member, payload_members, refat, place, address_of, address);

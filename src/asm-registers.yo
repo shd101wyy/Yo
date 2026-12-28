@@ -1,0 +1,93 @@
+//! What the registers and the register classes of an `asm(...)` are in GNU C.
+//! Read by the check of an `asm`, by the tree emitter and by the C printer of
+//! lowered bodies.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Arch } :: import("./target.yo");
+/// The GNU C constraint letter of the register `name` on `arch`, `.None` for a
+/// register that no constraint letter names. Every name of one register has one
+/// letter: `rax`, `eax`, `ax` and `al` are `a`.
+asm_register_constraint :: (
+  fn(name : &String, arch : Arch, ensures(match(&r, .Some(c) => (c.len() == usize(1)), .None => true))) -> (r : Option(String))
+)(
+  cond(
+    ((arch != Arch.X86_64) && (arch != Arch.X86)) => .None,
+    ((name.* == "rax") || (name.* == "eax") || (name.* == "ax") || (name.* == "al")) => .Some(String.from("a")),
+    ((name.* == "rbx") || (name.* == "ebx") || (name.* == "bx") || (name.* == "bl")) => .Some(String.from("b")),
+    ((name.* == "rcx") || (name.* == "ecx") || (name.* == "cx") || (name.* == "cl")) => .Some(String.from("c")),
+    ((name.* == "rdx") || (name.* == "edx") || (name.* == "dx") || (name.* == "dl")) => .Some(String.from("d")),
+    ((name.* == "rsi") || (name.* == "esi") || (name.* == "si")) => .Some(String.from("S")),
+    ((name.* == "rdi") || (name.* == "edi") || (name.* == "di")) => .Some(String.from("D")),
+    true => .None
+  )
+);
+/// The names a program gives a class of registers, an immediate and a memory
+/// operand.
+is_register_class :: (fn(name : &String, ensures(!r || (name.len() >= usize(3)))) -> (r : bool))(
+  (name.* == "reg") || (name.* == "reg_byte") || (name.* == "reg_abcd") || (name.* == "xmm_reg") ||
+    (name.* == "ymm_reg") || (name.* == "imm")
+    || (name.* == "mem")
+);
+/// The GNU C constraint of the class `class_name`.
+register_class_constraint :: (fn(class_name : &String, arch : Arch, ensures(letter.len() == usize(1))) -> (letter : String))(
+  cond(
+    (class_name.* == "reg") => String.from("r"),
+    (class_name.* == "reg_byte") => String.from("q"),
+    (class_name.* == "reg_abcd") => String.from("Q"),
+    (class_name.* == "xmm_reg") => match(arch, .Aarch64 => String.from("w"), _ => String.from("x")),
+    (class_name.* == "ymm_reg") => String.from("x"),
+    (class_name.* == "imm") => String.from("i"),
+    (class_name.* == "mem") => String.from("m"),
+    true => String.from("r")
+  )
+);
+/// The GNU C operand modifier for a template's `:m`. The letters of the x86
+/// widths are renamed; an aarch64 template's `w` and `x` are GNU C's own.
+template_modifier :: (fn(m : &String, arch : Arch, ensures(is_x86(arch) || (r == m.*))) -> (r : String))(
+  cond(
+    !is_x86(arch) => m.clone(),
+    (m.* == "e") => String.from("k"),
+    (m.* == "x") => String.from("w"),
+    (m.* == "l") => String.from("b"),
+    true => m.clone()
+  )
+);
+is_x86 :: (fn(arch : Arch, ensures(r == ((arch == Arch.X86_64) || (arch == Arch.X86)))) -> (r : bool))(
+  (arch == Arch.X86_64) || (arch == Arch.X86)
+);
+/// The registers a C function may change (`clobber_abi("C")`), with the flags
+/// and memory; empty where the table has no row.
+c_abi_clobbers :: (fn(arch : Arch, ensures((arch != Arch.X86_64) || !names.is_empty())) -> (names : ArrayList(String)))({
+  mut(names) := ArrayList(String).new();
+  match(
+    arch,
+    .X86_64 => {
+      names.push(String.from("rax"));
+      names.push(String.from("rcx"));
+      names.push(String.from("rdx"));
+      names.push(String.from("rsi"));
+      names.push(String.from("rdi"));
+      names.push(String.from("r8"));
+      names.push(String.from("r9"));
+      names.push(String.from("r10"));
+      names.push(String.from("r11"));
+      for(u32(0) .. u32(16), i => {
+        names.push(`xmm${i}`);
+      });
+    },
+    .Aarch64 => {
+      for(u32(0) .. u32(19), i => {
+        names.push(`x${i}`);
+      });
+      names.push(String.from("x30"));
+      for(u32(0) .. u32(32), i => {
+        names.push(`v${i}`);
+      });
+    },
+    _ => return(names)
+  );
+  names.push(String.from("cc"));
+  names.push(String.from("memory"));
+  names
+});
+export(asm_register_constraint, is_register_class, register_class_constraint, template_modifier, is_x86, c_abi_clobbers);

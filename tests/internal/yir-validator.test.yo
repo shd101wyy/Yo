@@ -203,6 +203,8 @@ Break :: enum(
   DropOfPlain,
   /// V4: a `check` whose message is a `usize` constant.
   CheckSaysNumber,
+  /// V4: a `check` that adds a `usize` to its message.
+  CheckAddsNumber,
   /// V4: an `ensures` check that shows a value and a limit.
   CheckShowsOnEnsures,
   /// V4: a `bounds` check that shows a `bool`.
@@ -354,7 +356,8 @@ _walk :: (fn(how : Break) -> Body)({
         message : cond((how == Break.CheckSaysNumber) => one, true => says),
         location : .Some(Operand.Copy(place : n_place)),
         shown : cond((how == Break.CheckShowsOnEnsures) => .Some(CheckShown(found : Operand.Copy(place : i_place), limit : Operand.Copy(place : n_place))), true => .None),
-        id : .Some(kept)
+        id : .Some(kept),
+        detail : cond((how == Break.CheckAddsNumber) => .Some(Operand.Copy(place : n_place)), true => .None)
       )
     ),
     prov_synth(&_tok(u32(14), u32(3)), Reason.Contract)
@@ -1083,6 +1086,7 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V4", "a bool stored in a usize local", _walk(Break.BadType));
   _case(&mut cases, "V4", "a drop of a place with no drop glue", _walk(Break.DropOfPlain));
   _case(&mut cases, "V4", "a check whose message is not a string", _walk(Break.CheckSaysNumber));
+  _case(&mut cases, "V4", "a check whose detail is not a string", _walk(Break.CheckAddsNumber));
   _case(&mut cases, "V4", "an ensures check that shows a value and a limit", _walk(Break.CheckShowsOnEnsures));
   _case(&mut cases, "V4", "a bounds check that shows a bool", _walk(Break.CheckShowsBool));
   mut(two_arities) := _walk(Break.Nothing);

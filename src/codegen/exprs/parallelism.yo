@@ -454,6 +454,13 @@ _generate_spawn_wrapper :: (fn(closure_fn_c_name : &String, capture_struct_c_nam
   context.base.emitter.emit_declaration_string_line(String.from("}"));
   wrapper_name
 });
+/// The function a thread or a worker runs for the closure `closure_fid`, whose
+/// C function is `closure_fn`: it takes the heap copy of the capture record,
+/// calls the closure, drops the record and frees it.
+spawn_entry_function :: (fn(closure_fn : &String, closure_fid : &FuncId, capture_c_name : &String, capture_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(name.starts_with("__yo_spawn_wrapper_"))) -> (name : String))({
+  runtime_args := _closure_runtime_arg_zeroinits(closure_fid, context);
+  _generate_spawn_wrapper(closure_fn, capture_c_name, capture_type, &runtime_args, is_fnonce_closure_fn(closure_fid), context)
+});
 /// Shared body of generate_thread_spawn_call / generate_worker_pool_submit_call.
 /// Emits the heap-copy + wrapper, then the call `<primitive>(<leading args>,
 /// <wrapper>, <heap copy>)`. The closure is the call's LAST runtime argument;
@@ -509,8 +516,7 @@ _generate_spawn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
     closure_fid_direct,
     match(&mapped_opt, .Some(m) => m.closure_fid.clone(), .None => FuncId.empty())
   );
-  runtime_args := _closure_runtime_arg_zeroinits(&closure_fid, context);
-  wrapper := _generate_spawn_wrapper(&closure_fn, capture_c_name.clone(), &capture_type, &runtime_args, is_fnonce_closure_fn(&closure_fid), context);
+  wrapper := spawn_entry_function(&closure_fn, &closure_fid, &capture_c_name, &capture_type, context);
   // The capture-struct VALUE (the cb arg's variable, or its generated code).
   cb_code := _call_generate_expr(&cb, indent.clone(), context);
   cb_var := match(&cei.variable_name(), .Some(vn) => get_variable_name_for_codegen_at(ast_expr_id(&cb), &vn.*, Option(Environment).Some(cei.env())), .None => cb_code);
@@ -595,4 +601,4 @@ generate_worker_pool_submit_call :: (fn(expr : &AstExpr, indent : &String, conte
 is_worker_pool_submit_name :: (fn(name : &String) -> bool)(
   (name.* == "__yo_worker_pool_submit") || (name.* == "__yo_worker_pool_submit_to")
 );
-export(generate_thread_spawn_call, generate_worker_pool_submit_call, is_worker_pool_submit_name);
+export(spawn_entry_function, generate_thread_spawn_call, generate_worker_pool_submit_call, is_worker_pool_submit_name);

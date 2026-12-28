@@ -1,0 +1,44 @@
+//! C text that needs no type and no context, for the tree emitter and the
+//! printer of lowered bodies (`src/codegen/yir/`).
+//!
+//! Imports `std/` alone.
+{ String } :: import("std/string");
+/// Produce a C string literal `"..."` from raw bytes, escaping C-special
+/// characters. Control bytes have NO valid `\uXXXX` spelling in C ("universal character
+/// name refers to a control character"), so besides the named escapes they
+/// become unambiguous 3-digit octal. A NUL byte pushed verbatim (the old
+/// behavior) poisons the emitted C — see
+/// issues/fixed/c-string-literal-control-chars-emitted-as-unicode-escapes.md
+/// Every `?` is `\?`: the driver compiles with `-std=c11`, under which the C
+/// compiler replaces the nine trigraphs (`??=`, `??/`, …) inside a string
+/// literal, so `"??="` was `"#"` and `"??/"` escaped the closing quote
+/// (issues/fixed/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md).
+c_string_literal :: (fn(raw : &String, ensures(text.starts_with("\"") && text.ends_with("\""))) -> (text : String))({
+  mut(out) := String.from("\"");
+  n := raw.len();
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    b := raw.byte_at(i);
+    cond(
+      (b == u8(34)) => out.push_str("\\\""),
+      (b == u8(92)) => out.push_str("\\\\"),
+      (b == u8(63)) => out.push_str("\\?"),
+      (b == u8(10)) => out.push_str("\\n"),
+      (b == u8(9)) => out.push_str("\\t"),
+      (b == u8(13)) => out.push_str("\\r"),
+      (b == u8(8)) => out.push_str("\\b"),
+      (b == u8(12)) => out.push_str("\\f"),
+      (b < u8(32)) => {
+        out.push_byte(u8(92));
+        out.push_byte(u8(48) + (b / u8(64)));
+        out.push_byte(u8(48) + ((b / u8(8)) % u8(8)));
+        out.push_byte(u8(48) + (b % u8(8)));
+      },
+      true => out.push_byte(b)
+    );
+    i = (i + usize(1));
+  });
+  out.push_str("\"");
+  out
+});
+export(c_string_literal);

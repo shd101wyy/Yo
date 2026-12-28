@@ -1,0 +1,45 @@
+//! A program every function of which is printed from its lowered body.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Thread } :: import("std/thread");
+{ args } :: import("std/env");
+Rank :: struct(n : i32);
+derive(Rank, Clone);
+impl(Rank, Eq(Rank)((==) : ((lhs, rhs) -> (lhs.n == rhs.n))));
+/// Each operator calls `cmp`, which the impl defines after them.
+impl(
+  Rank,
+  Ord(Rank)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(Rank.cmp(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Rank.cmp(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(Rank.cmp(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(Rank.cmp(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(
+      cond((lhs.n < rhs.n) => .Less, (lhs.n > rhs.n) => .Greater, true => .Equal)
+    )
+  )
+);
+/// A closure that only reads its capture is lent it.
+twice :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f() + f());
+Shape :: trait(area : (fn(self : &Self) -> i32));
+Square :: struct(side : i32);
+Named :: struct(name : String);
+impl(Square, Shape(area : (self -> (self.side * self.side))));
+impl(Named, Shape(area : (self -> i32(self.name.len()))));
+main :: (fn() -> unit)({
+  // `__yo_argc` and `__yo_argv` are objects of the run time.
+  println(`args ${args().len()}`);
+  a := Rank(n : i32(1));
+  b := Rank(n : i32(2));
+  println(`rank ${a < b} ${a <= b} ${a > b} ${a >= b}`);
+  text := `text`;
+  println(`lent ${twice(&(() => i32(text.len())))} ${text}`);
+  (named : Tuple(x : i32, y : String)) = (i32(3), `y`);
+  println(`named ${named.x} ${named.y}`);
+  handle := Thread(i32).spawn(io => (a.n + i32(41)));
+  println(`threads ${handle.join()}`);
+  (square : Box(Dyn(Shape))) = dyn(Box.new(Square(side : i32(3))));
+  (word : Box(Dyn(Shape))) = dyn(Box.new(Named(name : `four`)));
+  println(`dyn ${square.*.area()} ${word.*.area()}`);
+});
+export(main);

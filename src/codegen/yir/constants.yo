@@ -1,0 +1,343 @@
+//! What a body knows before it runs, as C: its constants, its statics and the
+//! rows of `Body.data` (lane `p-values`, plans/backlog/LOWERED_IR.md §5.1,
+//! §14.4 step 2).
+//!
+//! An aggregate is written once as an INITIALIZER, `{ .a = 1, .b = { … } }`,
+//! and `expression_of` makes the compound literal of it where an expression
+//! stands. The same text starts a C variable of the static storage.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ str_lit_unquote_bytes } :: import("../../utils.yo");
+{ TypeValue, get_struct_field_comptime_flags } :: import("../../types/definitions.yo");
+{ is_f32_type, is_float_type, is_long_double_type, is_unit_type } :: import("../../types/guards.yo");
+{ integer_layout, type_is_sized } :: import("../../types/utils.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ parse_raw_int } :: import("../../utils.yo");
+{ TypeShape, MemberName, type_shape, can_optimize_as_simple_enum } :: import("../../layout/shape.yo");
+{ Body, ConstId, DataId, DataKind, StaticId, FnRefId, AggregateKind } :: import("../../yir/body.yo");
+{ step_base, part_type } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ int_text } :: import("../shared/const-text.yo");
+{ c_string_literal } :: import("../shared/c-text.yo");
+{ CNames } :: import("./names.yo");
+{ CValue, has_no_bytes, c_type_of, c_type_with_bytes, pointer_c_type } :: import("./core.yo");
+{ is_its_part, field_member, payload_members } :: import("./places.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+_no_text :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
+  unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
+);
+/// What a raw pointer or a reference points at.
+pointee_of :: (fn(ty : &TypeValue, ensures(r.is_some() == match(step_base(ty), Rc(.Pointer(_)) => true, Rc(.Reference(..)) => true, _ => false))) -> (r : Option(TypeValue)))(
+  match(step_base(ty), Rc(.Pointer(pointee)) => .Some(Rc.clone(pointee)), Rc(.Reference(pointee, _, _)) => .Some(Rc.clone(pointee)), _ => .None)
+);
+// ---------------------------------------------------------------------------
+// Aggregates
+// ---------------------------------------------------------------------------
+/// The initializer `init` as an expression of type `c_type`.
+expression_of :: (fn(c_type : &String, init : &String, ensures(code.len() >= init.len())) -> (code : String))(
+  if(init.starts_with("{"), `((${c_type})${init})`, init.clone())
+);
+/// The initializer that makes every byte of a value of `ty` 0. `{}` also
+/// starts an aggregate without a member C could write a 0 to (`data[0]`).
+zero_init :: (fn(ty : &TypeValue, ensures(init.starts_with("{"))) -> (init : String))(
+  match(&type_shape(&step_base(ty)), .Record(..) => String.from("{}"), .Overlay(..) => String.from("{}"), .Same(inner) => recur(inner), _ => String.from("{0}"))
+);
+/// `parts` without those of the compile-time fields of `base`
+/// (`tag :: "counter"`), for which C has no member.
+stored_parts :: (fn(base : &TypeValue, parts : &ArrayList(Option(String)), ensures(stored.len() == parts.len())) -> (stored : ArrayList(Option(String))))({
+  mut(stored) := parts.clone();
+  flags := match(base, Rc(.Struct({ id })) => match(get_struct_field_comptime_flags(id), .Some(found) => found, .None => return(stored)), _ => return(stored));
+  for(stored.indices(), i => {
+    if(flags.get(i).copied() == .Some(true), {
+      stored(i) = .None;
+    });
+  });
+  stored
+});
+/// `{ .a = x, .b = y }` over the members that have a value.
+_members :: (fn(n : &mut Dyn(CNames), owner : &TypeValue, names : &ArrayList(MemberName), parts : &ArrayList(Option(String)), requires(names.len() == parts.len()), ensures(init.starts_with("{"))) -> (init : String))({
+  mut(init) := String.from("{");
+  for(parts.indices(), i => {
+    match(
+      &parts(i),
+      .Some(code) => {
+        init.push_str(if(init.len() > usize(1), ", ", " "));
+        init.push_str(`.${n.member(owner, names.index(i))} = ${code}`.as_str());
+      },
+      .None => ()
+    );
+  });
+  // Every field is without bytes: the C struct has its one dead byte.
+  if(init.len() == usize(1), String.from("{0}"), {
+    init.push_str(" }");
+    init
+  })
+});
+/// The one part of a value that is its part (`is_its_part`).
+_only_part :: (fn(base : &TypeValue, parts : &ArrayList(Option(String)), ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Form)))) -> (r : Result(String, Unprinted)))(
+  match(
+    parts.get(usize(0)).cloned(),
+    .Some(.Some(code)) => .Ok(code),
+    _ => .Err(_form(`a ${type_to_string_for_message(base)} without its part`))
+  )
+);
+/// Variant `v` of the enum `base` with the payload `parts`.
+_variant_init :: (fn(n : &mut Dyn(CNames), base : &TypeValue, v : usize, parts : &ArrayList(Option(String)), ensures(match(&r, .Ok(init) => (init.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  if(is_its_part(base), {
+    return(if(parts.len() == usize(0), .Ok(String.from("NULL")), _only_part(base, parts)));
+  });
+  name := match(base, Rc(.EnumT({ variant_names })) => variant_names.get_cloned(v), _ => Option(String).None);
+  tag := match(&name, .Some(variant) => n.variant_tag(base, variant), .None => return(.Err(_form(`${type_to_string_for_message(base)} has no variant ${v}`))));
+  if(can_optimize_as_simple_enum(base), {
+    return(.Ok(tag));
+  });
+  mut(members) := ArrayList(MemberName).new();
+  mut(variant) := MemberName.Fixed(name : String.new());
+  (mut(any) : bool) = false;
+  for(parts.indices(), i => {
+    (of, member) := try(payload_members(base, v, i));
+    variant = of;
+    members.push(member);
+    any = (any || parts.index(i).is_some());
+  });
+  // A payload without bytes has no member.
+  .Ok(if(any, `{ .tag = ${tag}, .data = { .${n.member(base, &variant)} = ${_members(n, base, &members, parts)} } }`, `{ .tag = ${tag} }`))
+});
+/// The initializer of the value of `ty` that `kind` builds of `parts`, `.None`
+/// for a part without bytes. It is an expression when it does not begin with
+/// `{`.
+aggregate_init :: (fn(n : &mut Dyn(CNames), kind : AggregateKind, ty : &TypeValue, parts : &ArrayList(Option(String)), ensures(match(&r, .Ok(answer) => (answer.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  base := step_base(ty);
+  match(
+    kind,
+    .Struct => (),
+    .Tuple => (),
+    .Captures => (),
+    .Union(i) => {
+      mut(names) := ArrayList(MemberName).new();
+      names.push(try(field_member(&base, usize(i))));
+      return(if(parts.len() == usize(1), .Ok(_members(n, &base, &names, parts)), .Err(_form(String.from("a union has one value")))));
+    },
+    .Variant(v) => return(_variant_init(n, &base, usize(v), parts)),
+    .Array => {
+      if(parts.len() == usize(0), {
+        return(.Ok(String.from("{}")));
+      });
+      mut(init) := String.from("{ .data = {");
+      for(parts.indices(), i => {
+        // An element without bytes: so is every one, and `data` is not there.
+        code := match(&parts(i), .Some(code) => code.clone(), .None => return(.Ok(String.from("{0}"))));
+        init.push_str(if(i == usize(0), " ", ", "));
+        init.push_str(code.as_str());
+      });
+      init.push_str(" } }");
+      return(.Ok(init));
+    },
+    .ArrayFill => return(.Err(unprinted(Why.Aggregate, String.from("an array fill as an initializer")))),
+    .FutureOf => return(.Err(unprinted(Why.Suspend, String.from("a future of a function value"))))
+  );
+  if(is_its_part(&base), {
+    return(_only_part(&base, parts));
+  });
+  // A newtype over `unit`: the one C struct with no room for a value.
+  if(match(&type_shape(&base), .Record(_, members) => (members.len() == usize(0)), _ => false), {
+    return(.Ok(String.from("{}")));
+  });
+  mut(names) := ArrayList(MemberName).new();
+  mut(held) := stored_parts(&base, parts);
+  for(parts.indices(), i => {
+    name := try(field_member(&base, i));
+    if((kind == AggregateKind.Captures) && n.holds_lent_value(&base, &name), {
+      held(i) = parts(i).clone().map(code => `(*${code})`);
+    });
+    names.push(name);
+  });
+  .Ok(_members(n, &base, &names, &held))
+});
+// ---------------------------------------------------------------------------
+// Literals
+// ---------------------------------------------------------------------------
+/// The float constant `text`: it has a point, an exponent or a name of
+/// <math.h>, and an `f` at `f32` and an `L` at `long double`. The spelling of
+/// what is not finite is the host C library's (`nan`, `-nan(ind)`).
+_float_literal :: (fn(text : &String, ty : &TypeValue, ensures(code.len() > usize(0))) -> (code : String))({
+  is_f32 := is_f32_type(ty);
+  is_long := is_long_double_type(ty);
+  digits := text.replace(`_`, "").to_lowercase();
+  sign := if(digits.starts_with("-"), "-", "");
+  bare := if(digits.starts_with("-") || digits.starts_with("+"), digits.substring(usize(1), digits.len()), digits.clone());
+  cond(
+    bare.starts_with("inf") => `(${sign}${cond(is_f32 => "HUGE_VALF", is_long => "HUGE_VALL", true => "HUGE_VAL")})`,
+    bare.starts_with("nan") => String.from(cond(is_f32 => "NAN", is_long => "((long double)NAN)", true => "((double)NAN)")),
+    true => {
+      marked := (bare.contains(".") || bare.contains("e"));
+      number := `${sign}${bare}${if(marked, "", ".0")}${cond(is_f32 => "f", is_long => "L", true => "")}`;
+      if(digits.starts_with("-"), `(${number})`, number)
+    }
+  )
+});
+/// The variant without a payload that the text `.Red` names.
+_named_variant :: (fn(base : &TypeValue, text : &String, ensures(match(v, .Some(_) => text.starts_with("."), .None => true))) -> (v : Option(usize)))(
+  match(
+    base,
+    Rc(.EnumT({ variant_names, variant_fields })) => {
+      for(usize(0) .. variant_names.len(), i => {
+        named := match(variant_names.get_cloned(i), .Some(name) => (`.${name}` == text.*), .None => false);
+        if(named && match(variant_fields.get(i), .Some(fields) => (fields.len() == usize(0)), .None => false), {
+          return(.Some(i));
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// A fat pointer to the bytes of `bytes`, which stand in the program's
+/// read-only memory.
+_text :: (fn(bytes : &String, ensures(init.starts_with("{"))) -> (init : String))(`{ .ptr = (const uint8_t*)${c_string_literal(bytes)}, .len = ${bytes.len()} }`);
+/// The constant `text` of type `ty`, as an initializer. `made`: the lowering
+/// wrote the text, and a string's bytes stand in it without quotes.
+///
+/// An integer is written as an unsigned literal converted to its C type:
+/// `-9223372036854775808LL` is no C literal, and the conversion keeps the
+/// bits on every compiler Yo supports.
+_literal :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, text : &String, made : bool, ensures(match(&r, .Ok(init) => (init.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  base := step_base(ty);
+  c_type := try(c_type_with_bytes(n, &base));
+  is_bool := match(&base, Rc(.BoolT) => true, _ => false);
+  is_text := match(&base, Rc(.ComptimeString) => true, Rc(.Str) => true, _ => match(pointee_of(&base), .Some(to) => match(step_base(&to), Rc(.Str) => true, _ => false), .None => false));
+  points_at_bytes := match(&base, Rc(.Pointer(to)) => match(integer_layout(&step_base(to)), .Some(l) => (l.bits == u32(8)), .None => false), _ => false);
+  quoted := ((text.len() >= usize(2)) && text.starts_with("\"") && text.ends_with("\""));
+  cond(
+    (is_bool && ((text.* == "true") || (text.* == "false"))) => .Ok(text.clone()),
+    (is_float_type(&base) || is_long_double_type(&base)) => .Ok(_float_literal(text, &base)),
+    integer_layout(&base).is_some() => match(int_text(text, &base), .Some(v) => .Ok(`((${c_type})${if(v.negative, "-", "")}${v.magnitude}ULL)`), .None => .Err(_no_text(text, ty))),
+    // The bytes of a literal for C (`fmt.*` as a `*c_char`): a NUL ends them.
+    // A type of a C header (`atomic_size_t`): the number initializes it, and
+    // the C compiler knows its width.
+    match(&type_shape(&base), .Unknown(_) => parse_raw_int(text).is_some(), _ => false) => .Ok(if(text.starts_with("-"), `(${text})`, `${text}ULL`)),
+    (points_at_bytes && (made || quoted)) => .Ok(`((${c_type})${c_string_literal(&if(made, text.clone(), str_lit_unquote_bytes(text)))})`),
+    (is_text && (made || quoted)) => .Ok(_text(&if(made, text.clone(), str_lit_unquote_bytes(text)))),
+    true => match(_named_variant(&base, text), .Some(v) => _variant_init(n, &base, v, &ArrayList(Option(String)).new()), .None => .Err(_no_text(text, ty)))
+  )
+});
+// ---------------------------------------------------------------------------
+// Data
+// ---------------------------------------------------------------------------
+/// The C name of the function `f` of `body` as a value: its symbol or the thunk
+/// a function-typed slot calls it through.
+function_name :: (fn(n : &mut Dyn(CNames), body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(&found, .Some(name) => (name.len() > usize(0)), .None => true))) -> (found : Option(String)))({
+  row := body.fns.index(usize(f));
+  match(
+    &row.linkage,
+    .Yo => match(&row.instance, .Some(id) => n.fn_value(id), .None => Option(String).None),
+    .CSymbol(symbol) => .Some(symbol.clone()),
+    .CHeader(spelling, _) => .Some(spelling.clone()),
+    .Runtime(symbol) => .Some(symbol.clone())
+  )
+});
+/// The address of the function `f` of `body`, as the `void*` a value of a
+/// function type is.
+function_address :: (fn(n : &mut Dyn(CNames), body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(&r, .Ok(code) => code.starts_with("((void*)"), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+  match(function_name(n, body, f), .Some(text) => .Ok(`((void*)${text})`), .None => .Err(unprinted(Why.Reach, `the address of ${body.fns.index(usize(f)).name}`)))
+);
+/// How deep one known value may stand in another. A static that holds its own
+/// address has no end.
+_DEEPEST :: usize(64);
+/// The address of the static `s` of `body`, or of the part `path` leads to, as
+/// a value of `ty`: a reference or a raw pointer. A fat one carries the part's
+/// length.
+_static_address :: (fn(n : &mut Dyn(CNames), body : &Body, s : StaticId, path : &ArrayList(u32), ty : &TypeValue, deep : usize, ensures(match(&r, .Ok(answer) => (answer.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  if(usize(s) >= body.statics.len(), {
+    return(.Err(_form(`there is no static ${s}`)));
+  });
+  held := body.statics.index(usize(s));
+  data := match(held.value, .Some(id) => id, .None => return(.Err(unprinted(Why.Object, `the static ${held.id}, whose bytes the body does not say`))));
+  if(usize(data) >= body.data.len(), {
+    return(.Err(_form(`there is no known value ${data}`)));
+  });
+  row := body.data.index(usize(data));
+  pointee := match(pointee_of(ty), .Some(to) => to, .None => return(.Err(_form(`an address of type ${type_to_string_for_message(ty)}`))));
+  thin := type_is_sized(&pointee);
+  match(
+    &row.kind,
+    .Bytes(bytes) => return(.Ok(if(thin, `((${try(pointer_c_type(n, &pointee))})${c_string_literal(bytes)})`, _text(bytes)))),
+    _ => ()
+  );
+  if(has_no_bytes(&row.ty), {
+    return(.Ok(String.from("((void*)1)")));
+  });
+  init := try(_datum(n, body, data, deep + usize(1)));
+  c_type := try(c_type_with_bytes(n, &row.ty));
+  mut(at) := n.static_object(&held.id, &c_type, &init);
+  mut(part) := step_base(&row.ty);
+  for(path, i => {
+    next := match(part_type(&part, i.*), .Some(found) => step_base(&found), .None => return(.Err(_form(`${type_to_string_for_message(&part)} has no part ${i}`))));
+    cond(
+      match(&part, Rc(.Array(..)) => true, _ => false) => at.push_str(`.data[${i}]`.as_str()),
+      is_its_part(&part) => (),
+      true => {
+        member := try(field_member(&part, usize(i.*)));
+        at.push_str(`.${n.member(&part, &member)}`.as_str());
+      }
+    );
+    part = next;
+  });
+  pointer := try(pointer_c_type(n, &pointee));
+  if(thin, {
+    return(.Ok(`((${pointer})&${at})`));
+  });
+  match(
+    &part,
+    Rc(.Array(_, count, _)) => .Ok(`{ .ptr = (void*)&${at}, .len = ${count} }`),
+    _ => .Err(_form(`the part of ${held.id} has no length`))
+  )
+});
+/// The known value `id` of `body`, as an initializer.
+_datum :: (fn(n : &mut Dyn(CNames), body : &Body, id : DataId, deep : usize, ensures(match(&r, .Ok(init) => (init.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  if(deep > _DEEPEST, {
+    return(.Err(_form(String.from("a known value holds itself"))));
+  });
+  if(usize(id) >= body.data.len(), {
+    return(.Err(_form(`there is no known value ${id}`)));
+  });
+  row := body.data.index(usize(id));
+  match(
+    &row.kind,
+    .Scalar(text) => _literal(n, &row.ty, text, false),
+    .Bytes(bytes) => .Ok(_text(bytes)),
+    .Func(f) => function_address(n, body, f.*),
+    .Address(s, path) => _static_address(n, body, s.*, path, &row.ty, deep),
+    .Zeroed => .Ok(zero_init(&row.ty)),
+    .Parts(kind, list) => {
+      mut(parts) := ArrayList(Option(String)).new();
+      for(list.first .. (list.first + list.count), i => {
+        part := body.data_items(usize(i));
+        erased := match(body.data.get(usize(part)), .Some(held) => has_no_bytes(&held.ty), .None => false);
+        parts.push(if(erased, Option(String).None, Option(String).Some(try(recur(n, body, part, deep + usize(1))))));
+      });
+      aggregate_init(n, kind.*, &row.ty, &parts)
+    }
+  )
+});
+/// The address of the static `s`, an expression.
+static_operand :: (fn(n : &mut Dyn(CNames), body : &Body, s : StaticId, requires(usize(s) < body.statics.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  ty := Rc.clone(body.statics.index(usize(s)).ty);
+  init := try(_static_address(n, body, s, &ArrayList(u32).new(), &ty, usize(0)));
+  .Ok(expression_of(&try(c_type_with_bytes(n, &ty)), &init))
+});
+constant :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(match(&r, .Ok(answer) => match(answer, .Effect(_) => false, .Code(_) => true, .Nothing => true), .Err(_) => true))) -> (r : Result(CValue, Unprinted)))({
+  row := body.consts.index(usize(id));
+  c_type := match(try(c_type_of(n, &row.ty)), .Some(text) => text, .None => return(.Ok(CValue.Nothing)));
+  init := match(
+    &row.kind,
+    .Value => match(row.value, .Some(value) => try(_datum(n, body, value, usize(0))), .None => try(_literal(n, &row.ty, &row.text, false))),
+    .Made => try(_literal(n, &row.ty, &row.text, true)),
+    // C's `sizeof(void)` is 1 where it is anything.
+    .SizeOf(of) => if(has_no_bytes(of), `((${c_type})0)`, `((${c_type})sizeof(${try(c_type_with_bytes(n, of))}))`),
+    .AlignOf(of) => if(has_no_bytes(of), `((${c_type})1)`, `((${c_type})_Alignof(${try(c_type_with_bytes(n, of))}))`),
+    .TypeId(of) => `((${c_type})${n.type_id(of)})`
+  );
+  .Ok(CValue.Code(code : expression_of(&c_type, &init)))
+});
+export(pointee_of, expression_of, zero_init, aggregate_init, stored_parts, function_address, function_name, static_operand, constant);

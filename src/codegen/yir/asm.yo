@@ -1,0 +1,183 @@
+//! An `asm` statement as GNU C (plans/backlog/LOWERED_IR.md §14.4 step 2).
+//!
+//! Every operand has a symbolic name, `__yo_op<N>` with its place among the
+//! operands as written: GNU C numbers the outputs before the inputs. An
+//! operand is held in a C local of its own, since a constraint may want an
+//! object (`m`) and an output is written before its place is.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Arch, get_current_target, is_target_wasm } :: import("../../target.yo");
+{ parse_raw_int } :: import("../../utils.yo");
+{ is_comptime_int_type } :: import("../../types/guards.yo");
+{ asm_register_constraint, register_class_constraint, template_modifier, is_x86, c_abi_clobbers } :: import("../../asm-registers.yo");
+{ Body, ConstId, Operand, OperandList, PlaceList, AsmBlock, AsmDirection, AsmOperand, AsmWhere, asm_of } :: import("../../yir/body.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ int_text } :: import("../shared/const-text.yo");
+{ c_string_literal } :: import("../shared/c-text.yo");
+{ CNames } :: import("./names.yo");
+{ Printer, c_type_with_bytes } :: import("./core.yo");
+{ place } :: import("./places.yo");
+{ function_name } :: import("./constants.yo");
+{ operand_code, type_of_operand } :: import("./values.yo");
+_asm :: (fn(detail : String, ensures(u.why == Why.Asm)) -> (u : Unprinted))(unprinted(Why.Asm, detail));
+/// The constraint of an operand that lives at `at`, without the direction's
+/// prefix.
+_constraint :: (fn(at : &AsmWhere, arch : Arch, ensures(match(at, .Nowhere => (letters == "X"), _ => true))) -> (letters : String))(
+  match(
+    at,
+    .Class(name) => register_class_constraint(name, arch),
+    .Register(name) => asm_register_constraint(name, arch).unwrap_or(name.clone()),
+    .Raw(constraint) => constraint.clone(),
+    // The address of a function is no immediate (`i`) of a
+    // position-independent executable. `X`, any operand, is what every
+    // compiler and target takes for a symbol.
+    .Nowhere => String.from("X")
+  )
+);
+/// The integer a `const_val` writes into the template.
+_digits :: (fn(body : &Body, o : Operand, ensures(match(&r, .Ok(text) => (text.len() > usize(0)), .Err(u) => (u.why == Why.Asm)))) -> (r : Result(String, Unprinted)))({
+  at := match(o, .Const(id) => usize(id), _ => return(.Err(_asm(String.from("a const_val that is no constant")))));
+  row := body.consts.index(at);
+  ty := step_base(&row.ty);
+  // The text of a `comptime_int` is its digits: no width bounds it.
+  if(is_comptime_int_type(&ty) && parse_raw_int(&row.text).is_some(), {
+    return(.Ok(row.text.clone()));
+  });
+  match(
+    int_text(&row.text, &ty),
+    .Some(v) => .Ok(`${if(v.negative, "-", "")}${v.magnitude}`),
+    .None => .Err(_asm(`the const_val ${row.text}`))
+  )
+});
+/// The template of `block` for GNU C. `%` is written `%%`, and in an x86
+/// template a bare brace would open a list of assembler dialects.
+_template :: (fn(body : &Body, block : &AsmBlock, ins : OperandList, arch : Arch, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Asm)))) -> (r : Result(String, Unprinted)))({
+  mut(text) := String.new();
+  for(&block.pieces, piece => {
+    match(
+      piece,
+      .Text(written) => {
+        escaped := written.replace(`%`, "%%");
+        text.push_str(if(is_x86(arch), escaped.replace(`{`, "%{").replace(`}`, "%}"), escaped).as_str());
+      },
+      .Operand(index, modifier) => {
+        op := block.operands.index(usize(index.*));
+        if(op.direction == AsmDirection.Const, {
+          at := match(op.input, .Some(i) => i, .None => return(.Err(_asm(String.from("a const_val without a value")))));
+          text.push_str(try(_digits(body, body.operands(usize(ins.first + at)))).as_str());
+          continue;
+        });
+        // A symbol is an operand of any kind to the C compiler: `P` prints
+        // its name, which x86 would print as an immediate without it.
+        letter := match(
+          modifier,
+          .Some(m) => template_modifier(m, arch),
+          .None => if((op.direction == AsmDirection.Sym) && is_x86(arch), String.from("P"), String.new())
+        );
+        text.push_str(`%${letter}[__yo_op${index}]`.as_str());
+      }
+    );
+  });
+  .Ok(text)
+});
+/// An operand held in a C local: its name, and the place it is stored to
+/// after the block.
+_Held :: struct(name : String, into : Option(u32));
+/// Declare the local of `op`, with its input. The type is the input's or the
+/// output's; an output nothing takes (`_`) is an `int32_t`.
+_hold :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : &AsmOperand, ins : OperandList, outs : PlaceList, ensures(p.depth == old(p.depth))) -> Result(_Held, Unprinted))({
+  into := match(op.output, .Some(i) => Option(u32).Some(body.place_lists(usize(outs.first + i))), .None => .None);
+  given := match(op.input, .Some(i) => Option(Operand).Some(body.operands(usize(ins.first + i))), .None => .None);
+  c_type := match(
+    (given, into),
+    (.Some(o), _) => try(c_type_with_bytes(n, &try(type_of_operand(body, o)))),
+    (.None, .Some(at)) => match(try(place(p, n, body, at)), .Some(found) => try(c_type_with_bytes(n, &found.ty)), .None => return(.Err(_asm(String.from("an output without bytes"))))),
+    (.None, .None) => String.from("int32_t")
+  );
+  name := p.temp(&c_type);
+  match(given, .Some(o) => p.line(`${name} = ${try(operand_code(p, n, body, o))};`.as_str()), .None => ());
+  .Ok(_Held(name : name, into : into))
+});
+/// Whether the C compiler may want the value of `op` itself: a constant for
+/// an immediate, which no local holds.
+_is_immediate :: (fn(op : &AsmOperand, constraint : &String, given : Option(Operand), ensures(!r || (op.direction == AsmDirection.In))) -> (r : bool))(
+  (op.direction == AsmDirection.In) && match(given, .Some(.Const(_)) => true, _ => false) && ((constraint.* == "i") || match(&op.place, .Raw(_) => (constraint.* != "m"), _ => false))
+);
+/// Write the `asm` whose row `template` names.
+asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  target := get_current_target();
+  if(is_target_wasm(&target), {
+    p.line("__yo_abort(); // inline assembly is not supported on WebAssembly");
+    return(.Ok(()));
+  });
+  arch := target.arch;
+  row := match(asm_of(body, template), .Some(found) => found, .None => return(.Err(_asm(String.from("an asm without its row")))));
+  block := body.asms.index(row);
+  text := try(_template(body, block, ins, arch));
+  mut(held) := ArrayList(_Held).new();
+  mut(written) := String.new();
+  mut(read) := String.new();
+  for(block.operands.indices(), i => {
+    op := block.operands.index(i);
+    if(op.direction == AsmDirection.Const, {
+      continue;
+    });
+    constraint := _constraint(&op.place, arch);
+    given := match(op.input, .Some(at) => Option(Operand).Some(body.operands(usize(ins.first + at))), .None => .None);
+    code := cond(
+      (op.direction == AsmDirection.Sym) => match(
+        given,
+        .Some(.Func(f)) => match(function_name(n, body, f), .Some(name) => name, .None => return(.Err(_asm(String.from("a sym without a C definition"))))),
+        _ => return(.Err(_asm(String.from("a sym that is no function"))))
+      ),
+      _is_immediate(op, &constraint, given) => match(given, .Some(o) => try(operand_code(p, n, body, o)), .None => return(.Err(_asm(String.from("an input without a value"))))),
+      true => {
+        local := try(_hold(p, n, body, op, ins, outs));
+        name := local.name.clone();
+        held.push(local);
+        name
+      }
+    );
+    // An `out` and an `inout` have a register of their own (`&`): the block
+    // may write them before it has read every input. A memory operand has no
+    // register to share, and GNU C refuses `+&m`.
+    early := if(constraint == "m", "", "&");
+    prefix := match(
+      op.direction,
+      .Out => `=${early}`,
+      .LateOut => String.from("="),
+      .InOut => `+${early}`,
+      .InLateOut => String.from("+"),
+      .In => String.new(),
+      .Sym => String.new(),
+      .Const => String.new()
+    );
+    list := if(prefix.is_empty(), &mut read, &mut written);
+    list.push_str(`${if(list.is_empty(), "", ", ")}[__yo_op${i}] "${prefix}${constraint}" (${code})`.as_str());
+  });
+  mut(clobbers) := String.new();
+  for(&block.clobbers, clobber => {
+    names := match(clobber, .Name(name) => ArrayList(String).from([name.clone(),]), .Abi(_) => c_abi_clobbers(arch));
+    for(names, name => {
+      clobbers.push_str(`${if(clobbers.is_empty(), "", ", ")}"${name}"`.as_str());
+    });
+  });
+  if(block.options.intel_syntax, {
+    _told := n.use_intel_syntax();
+  });
+  p.line(`__asm__${if(block.options.pure, "", " __volatile__")} (${c_string_literal(&text)} : ${written} : ${read} : ${clobbers});`.as_str());
+  if(noreturn, {
+    p.line("__builtin_unreachable();");
+    return(.Ok(()));
+  });
+  for(&held, local => {
+    match(
+      local.into,
+      .Some(at) => match(try(place(p, n, body, at)), .Some(found) => p.line(`${found.code} = ${local.name};`.as_str()), .None => ()),
+      .None => ()
+    );
+  });
+  .Ok(())
+});
+export(asm_statement);
