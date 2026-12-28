@@ -68,6 +68,7 @@ No change to what parses.
 - E0003 adds "If `-i32(2)` is its own statement, end the line before it with `;`" when one of its two operators is a
   prefix operator that begins a line.
 
-Tests: `tests/internal/parser.test.yo`, the cli-cases `a-missing-semicolon-is-named`,
-`a-missing-semicolon-with-two-edits-has-no-repair`, `a-missing-semicolon-before-an-operator-line-is-hinted` and
+Tests: `tests/internal/parser.test.yo` and the cli-cases `a-missing-semicolon-is-named`,
+`a-missing-semicolon-before-a-comment-has-no-repair`, `a-missing-semicolon-before-a-block-is-named`,
+`a-missing-semicolon-before-a-paren-group-is-named`, `a-missing-semicolon-before-an-operator-line-is-hinted` and
 `fix-inserts-a-missing-semicolon`.
