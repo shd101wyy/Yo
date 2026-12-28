@@ -631,6 +631,18 @@ test("§3 a `&Dyn` whose trait writes an origin holds nothing that ends", {
   assert(_under_a_dyn(&_ref(&t_i32(), "self")).is_none(), "the member's own parameter");
   assert(_under_a_dyn(&t_reference(&t_i32(), false)).is_none(), "an elided origin");
 });
+test("§3 a `&mut Dyn` holds nothing that ends", {
+  // What stands under a `&mut` is invariant, so an origin of its own would keep the
+  // `&mut` of a box's payload, which is `static`, out of every slot that elides it
+  // (issues/2026-12-29-a-mut-dyn-of-a-value-that-borrows-is-refused.md).
+  mut(w) := _new_walk();
+  d := t_reference(&t_dyn_simple(_one(&t_trait_simple(&String.from("Tr")))), true);
+  match(
+    positions(&mut w, &type_view(&d)),
+    .Ok(ps) => assert(_places_of(&ps.positions(usize(1))) == Option(usize).Some(usize(0)), "the payload's origin is `static`"),
+    .Err(e) => panic(&shape_error_text(&e))
+  );
+});
 test("§3 no silent hole: an instance of one id inside another is not skipped", {
   // A combinator applied twice nests under one id (`src/types/type-key.yo`).
   map :=

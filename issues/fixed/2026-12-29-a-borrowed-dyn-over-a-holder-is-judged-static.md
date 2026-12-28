@@ -34,9 +34,11 @@ it is, and the reference reaches what `k` holds.
 
 ## Fix
 
-The hidden type under a `&Dyn` or `&mut Dyn` has an elided origin (`_node`, `src/evaluator/loans/relate.yo`), so what
+The hidden type under a `&Dyn` has an elided origin (`_node`, `src/evaluator/loans/relate.yo`), so what
 `k` holds is held at `d` too. `dyn-over-a-holder-changed` and `dyn-over-a-holder-outlives` are the refused twins
 (E0911).
+
+A `&mut Dyn` keeps the `static` rule: `issues/2026-12-29-a-mut-dyn-of-a-value-that-borrows-is-refused.md`.
 
 A trait that writes an origin keeps the `static` rule: `&Dyn(Give(Option(&(str, static))))` promises a `static` string,
 the impl of `k`'s type may give what `k` holds, and nothing compares the two
