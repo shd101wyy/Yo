@@ -317,6 +317,19 @@ test("windows runtime: the cleanup releases the overlapped pool and every parked
   assert(cleanup.contains(String.from("      __yo_decr_rc((void*)pr->future);\n      __yo_win_pipe_read_give(pr);")), String.from("a parked pipe read keeps its reference and its record"));
   assert(cleanup.contains(String.from("    __yo_free(__yo_win_ov_free_list);")), String.from("the overlapped pool is not freed"));
 });
+// A task in a socket operation or a pipe write is released only when the packet
+// of the operation is dequeued, so the cleanup ends these operations while the
+// port is open (issues/fixed/2026-12-28-on-windows-a-task-in-a-socket-operation-when-its-thread-ends-is-not-released.md;
+// tests/async/task-release-at-exit.test.yo runs it on Windows).
+test("windows runtime: the cleanup ends the pending operations before it closes the port", {
+  mut(wem) := Emitter.new();
+  generate_async_runtime_io_windows(&mut wem);
+  c := wem.print();
+  cleanup := _win_op_body(&c, &String.from("__yo_io_cleanup"));
+  finish := cleanup.find(String.from("__yo_win_finish_pending_ops();")).unwrap_or(usize(0));
+  close := cleanup.find(String.from("CloseHandle(__yo_io_iocp);")).unwrap_or(usize(0));
+  assert((finish != usize(0)) && (finish < close), String.from("the port is closed before the packets of the pending operations are dequeued"));
+});
 // `__declspec(thread)` is honoured only by MSVC-compatible front ends; clang
 // and GCC targeting MinGW (`x86_64-pc-windows-gnu`) ignore it with a warning,
 // which left every per-thread list, buffer and queue of the Windows runtime one

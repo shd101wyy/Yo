@@ -2468,6 +2468,10 @@ typedef struct {
   DWORD write_len;
   int32_t write_result;
   HANDLE write_port;
+  // The worker's thread id while it is inside WriteFile, 0 otherwise, under
+  // write_lock: what CancelSynchronousIo may be aimed at (__yo_win_pending_ops_cancel).
+  SRWLOCK write_lock;
+  DWORD write_thread;
   struct __yo_win_pipe_writer_s* writer;
   void* next_write;
   // Blocking-accept bookkeeping (is_blocking_accept). A listener AcceptEx
@@ -2492,7 +2496,8 @@ typedef struct {
   // ConnectEx). next_sock links the per-loop list of socket ops still
   // pending, which is what the cancel hook scans; submits and cancels both
   // run on the loop thread, so the list needs no lock. sock_cancelled marks
-  // an op whose cancellation was already requested.
+  // an op whose cancellation was already requested. A pipe write on a worker
+  // is on the list too, for the cleanup.
   bool sock_cancelled;
   void* next_sock;
 } __yo_win_overlapped_t;
@@ -2520,9 +2525,9 @@ static _Thread_local size_t __yo_win_pipe_writes_inflight = 0;
 // too: the worker posts to it when its accept() returns, which may be never.
 static _Thread_local void* __yo_win_blocking_accepts = NULL;
 static _Thread_local size_t __yo_win_blocking_accepts_inflight = 0;
-// Socket operations still pending on this loop, linked through next_sock.
-// Loop-thread state like the accept list above: submits and cancels both run
-// on the loop.
+// Socket operations still pending on this loop, and pipe writes on a worker,
+// linked through next_sock. Loop-thread state like the accept list above:
+// submits and cancels both run on the loop.
 static _Thread_local void* __yo_win_sock_ops = NULL;
 
 // AcceptEx / GetAcceptExSockaddrs are Microsoft extensions fetched through
@@ -2815,6 +2820,7 @@ static void __yo_io_notify(__yo_loop_t* loop) {
   __yo_mutex_unlock(&loop->lock);
 }
 
+static void __yo_win_finish_pending_ops(void);
 static void __yo_io_cleanup(void) {
   __yo_win_path_bufs_release();
   if (!__yo_io_initialized) return;
@@ -2827,16 +2833,6 @@ static void __yo_io_cleanup(void) {
     loop->notify_handle = NULL;
     __yo_mutex_unlock(&loop->lock);
   }
-  // A pipe write still on a worker (its reader never drained the pipe) will
-  // post to this port when its WriteFile returns. Closing the port would let
-  // that post land on whatever port later reuses the handle value, so the
-  // port is left open for the process: one handle, only while a write is
-  // stuck. A blocking accept still on a worker (no peer ever connected) posts
-  // to it the same way when its accept() returns, so it keeps the port too.
-  if (__yo_io_iocp && __yo_win_pipe_writes_inflight == 0 && __yo_win_blocking_accepts_inflight == 0) {
-    CloseHandle(__yo_io_iocp);
-  }
-  __yo_io_iocp = NULL;
   // The task still parked on each timer is released first, through its
   // ordinary abort path, while the future's cancel hook can still deregister
   // the timer (__yo_io_teardown_abort_waiters). The abort can cancel and free
@@ -2865,6 +2861,7 @@ static void __yo_io_cleanup(void) {
     // reference.
     node->future->cancel_fn = NULL;
     { if (atomic_load(&node->future->state) != -2) atomic_store(&node->future->state, -1); }
+    __yo_pending_io_count--;
     __yo_decr_rc((void*)node->future);
     __yo_free(node);
   }
@@ -2897,15 +2894,11 @@ static void __yo_io_cleanup(void) {
       ov->accept_abandoned = true;
       ov->future->cancel_fn = NULL;
       { if (atomic_load(&ov->future->state) != -2) atomic_store(&ov->future->state, -1); }
+      __yo_pending_io_count--;
       __yo_decr_rc((void*)ov->future);
       ov->future = NULL;
     }
     __yo_win_blocking_accepts = NULL;
-    // Socket ops still pending die with the port above (their packets were
-    // never delivered and never will be): drop the list so a re-initialized
-    // loop does not walk stale pointers.
-    __yo_win_sock_ops = NULL;
-    __yo_win_blocking_accepts_inflight = 0;
   }
   // The same for each task parked on a pipe read: abort it while it can still
   // be released, then mark each read done, release the reference it holds and
@@ -2937,13 +2930,33 @@ static void __yo_io_cleanup(void) {
       __yo_win_pipe_read_t* pr = __yo_win_pipe_reads;
       __yo_win_pipe_reads = pr->next;
       { if (atomic_load(&pr->future->state) != -2) atomic_store(&pr->future->state, -1); }
+      __yo_pending_io_count--;
       __yo_decr_rc((void*)pr->future);
       __yo_win_pipe_read_give(pr);
     }
   }
+  // Every other operation has a buffer the kernel or a pool worker may still
+  // use, so its task cannot be released before its packet is here: cancel
+  // them and wait for the packets, while the port is open. Last, because the
+  // aborts above can cancel some of them.
+  __yo_win_finish_pending_ops();
+  // A pipe write still on a worker (its reader never drained the pipe) will
+  // post to this port when its WriteFile returns. Closing the port would let
+  // that post land on whatever port later reuses the handle value, so the
+  // port is left open for the process: one handle, only while a write is
+  // stuck. A blocking accept still on a worker (no peer ever connected) posts
+  // to it the same way when its accept() returns, so it keeps the port too.
+  if (__yo_io_iocp && __yo_win_pipe_writes_inflight == 0 && __yo_win_blocking_accepts_inflight == 0) {
+    CloseHandle(__yo_io_iocp);
+  }
+  __yo_io_iocp = NULL;
+  // Operations that did not end in time are given up: drop the lists so a
+  // re-initialized loop does not walk stale pointers.
+  __yo_win_blocking_accepts_inflight = 0;
+  __yo_win_sock_ops = NULL;
   // The overlapped pool holds retired records only: an overlapped a pool
   // worker still writes into (a stuck pipe write, an abandoned blocking
-  // accept) or a socket operation that died with the port is not on it.
+  // accept) or an operation that was given up is not on it.
   while (__yo_win_ov_free_list) {
     __yo_win_overlapped_t* next = *(__yo_win_overlapped_t**)__yo_win_ov_free_list;
     __yo_free(__yo_win_ov_free_list);
@@ -2966,7 +2979,7 @@ static void __yo_io_cleanup(void) {
     __yo_win_assoc_count = 0;
   }
   __yo_win_close_hook = NULL;
-  // Operations still "pending" died with the port above (their completions
+  // Operations still "pending" were given up (their completions
   // were never delivered and never will be): a loop that re-initializes on
   // this thread must not inherit their counts, or __yo_has_pending_io reports
   // phantom work forever and a later wait parks on a port with nothing left.
@@ -3551,17 +3564,27 @@ static VOID CALLBACK __yo_win_pipe_write_work(PTP_CALLBACK_INSTANCE inst, PVOID 
   (void)inst;
   __yo_win_overlapped_t* ov = (__yo_win_overlapped_t*)ctx;
   DWORD written = 0;
+  AcquireSRWLockExclusive(&ov->write_lock);
+  ov->write_thread = GetCurrentThreadId();
+  ReleaseSRWLockExclusive(&ov->write_lock);
   if (WriteFile(ov->handle, ov->write_buf, ov->write_len, &written, NULL)) {
     ov->write_result = (int32_t)written;
   } else {
     // ERROR_BROKEN_PIPE / ERROR_NO_DATA (the reader is gone) map to EPIPE.
     ov->write_result = -__yo_win_error_to_errno(GetLastError());
   }
+  // The pool runs other callbacks on this thread next: a cancellation must
+  // not reach them.
+  AcquireSRWLockExclusive(&ov->write_lock);
+  ov->write_thread = 0;
+  ReleaseSRWLockExclusive(&ov->write_lock);
   PostQueuedCompletionStatus(ov->write_port, written, 0, &ov->overlapped);
 }
 
 static void __yo_win_pipe_write_submit(__yo_win_overlapped_t* ov) {
   __yo_win_pipe_writes_inflight++;
+  ov->next_sock = __yo_win_sock_ops;
+  __yo_win_sock_ops = ov;
   if (!TrySubmitThreadpoolCallback(__yo_win_pipe_write_work, ov, NULL)) {
     // No worker to run it: fail the write through the same completion path,
     // so the FIFO still advances on the loop thread.
@@ -3630,6 +3653,7 @@ static void __yo_win_pipe_writer_release(__yo_win_pipe_writer_t* w) {
 // the next write on the same pipe.
 static void __yo_win_pipe_write_done(__yo_win_overlapped_t* ov) {
   __yo_win_pipe_writes_inflight--;
+  __yo_win_sock_unlink(ov);
   __yo_win_pipe_writer_t* w = ov->writer;
   ov->future->result = ov->write_result;
   __yo_io_wake_continuation(ov->future);
@@ -3645,28 +3669,31 @@ static void __yo_win_pipe_write_done(__yo_win_overlapped_t* ov) {
   }
 }
 
-// The pipe is being closed. Queued writes that never started fail with EBADF:
-// running them later would write to whatever reuses the handle. The one on a
-// worker cannot be recalled (a blocking WriteFile has no cancel short of
-// CancelSynchronousIo on a pool thread), so it completes on its own, and
-// __yo_win_pipe_write_done sees the writer gone.
-static void __yo_win_pipe_writes_close(HANDLE h) {
-  __yo_win_pipe_writer_t* w = __yo_win_pipe_writers;
-  while (w && w->handle != h) w = w->next;
-  if (!w) return;
-  __yo_win_overlapped_t* running = w->head;
-  __yo_win_overlapped_t* q = running ? (__yo_win_overlapped_t*)running->next_write : NULL;
+// Fail the writes of a FIFO that are still behind the one on a worker.
+static void __yo_win_pipe_writer_fail_queued(__yo_win_pipe_writer_t* w, int32_t error) {
+  if (!w->head) return;
+  __yo_win_overlapped_t* q = (__yo_win_overlapped_t*)w->head->next_write;
+  w->head->next_write = NULL;
+  w->tail = w->head;
   while (q) {
     __yo_win_overlapped_t* next = (__yo_win_overlapped_t*)q->next_write;
-    q->future->result = -EBADF;
+    q->future->result = -error;
     __yo_io_wake_continuation(q->future);
     __yo_win_free_overlapped(q);
     q = next;
   }
-  if (running) {
-    running->next_write = NULL;
-    running->writer = NULL;
-  }
+}
+
+// The pipe is being closed. Queued writes that never started fail with EBADF:
+// running them later would write to whatever reuses the handle. The one on a
+// worker completes on its own, and __yo_win_pipe_write_done sees the writer
+// gone.
+static void __yo_win_pipe_writes_close(HANDLE h) {
+  __yo_win_pipe_writer_t* w = __yo_win_pipe_writers;
+  while (w && w->handle != h) w = w->next;
+  if (!w) return;
+  __yo_win_pipe_writer_fail_queued(w, EBADF);
+  if (w->head) w->head->writer = NULL;
   __yo_win_pipe_writer_release(w);
 }
 
@@ -5549,6 +5576,24 @@ static int32_t __yo_fs_event_start(void* h, const char* path, uint32_t flags, vo
   return 0;
 }
 
+// Take the armed ReadDirectoryChangesW of a watch back. While rdcw_ov is
+// non-NULL, exactly one RDCW is armed and exactly one completion packet is
+// destined for the port (the re-arm on a failed ReadDirectoryChangesW clears
+// rdcw_ov and queues nothing). Mark that packet's overlapped stopped and DO
+// NOT free it here: the kernel may still write the OVERLAPPED until the packet
+// is dequeued, and its dequeue — on this loop's next poll, or in its cleanup —
+// is what recycles the block. CancelIoEx failing with ERROR_NOT_FOUND is fine:
+// it means the op already completed, which is the same one-packet guarantee.
+static void __yo_win_fs_event_disarm(__yo_fs_event_t* handle) {
+  __yo_win_overlapped_t* ov = handle->rdcw_ov;
+  if (ov) {
+    ov->stop_pending = true;
+    ov->fse = NULL;
+    handle->rdcw_ov = NULL;
+    CancelIoEx(handle->dir_handle, &ov->overlapped);
+  }
+}
+
 static int32_t __yo_fs_event_stop(void* h) {
   __yo_fs_event_t* handle = (__yo_fs_event_t*)h;
   if (!handle) return -EINVAL;
@@ -5561,21 +5606,7 @@ static int32_t __yo_fs_event_stop(void* h) {
 
   if (handle->use_rdcw) {
     if (handle->dir_handle != INVALID_HANDLE_VALUE) {
-      // While rdcw_ov was non-NULL, exactly one RDCW was armed and exactly one
-      // completion packet is destined for the port (the re-arm on a failed
-      // ReadDirectoryChangesW clears rdcw_ov and queues nothing). Mark that
-      // packet's overlapped stopped and DO NOT free it here: the kernel may
-      // still write the OVERLAPPED until the packet is dequeued, and its
-      // dequeue — on this loop's next poll — is what recycles the block.
-      // CancelIoEx failing with ERROR_NOT_FOUND is fine: it means the op
-      // already completed, which is the same one-packet guarantee.
-      __yo_win_overlapped_t* ov = handle->rdcw_ov;
-      if (ov) {
-        ov->stop_pending = true;
-        ov->fse = NULL;
-        handle->rdcw_ov = NULL;
-        CancelIoEx(handle->dir_handle, &ov->overlapped);
-      }
+      __yo_win_fs_event_disarm(handle);
       CloseHandle(handle->dir_handle);
       handle->dir_handle = INVALID_HANDLE_VALUE;
     }
@@ -5608,6 +5639,67 @@ static void __yo_fs_event_close(void* h) {
   if (!handle) return;
   if (handle->active) __yo_fs_event_stop(h);
   __yo_free(handle);
+}
+
+// ============================================================================
+// The operations still pending when the loop ends
+// ============================================================================
+
+// Ask for the end of every socket operation and pipe write still pending.
+// Answers whether a pipe write is among them: its request is lost while its
+// worker is not inside WriteFile yet, so the caller asks again.
+static bool __yo_win_pending_ops_cancel(void) {
+  bool writing = false;
+  for (__yo_win_overlapped_t* ov = (__yo_win_overlapped_t*)__yo_win_sock_ops; ov;
+       ov = (__yo_win_overlapped_t*)ov->next_sock) {
+    if (ov->is_pipe_write) {
+      writing = true;
+      AcquireSRWLockExclusive(&ov->write_lock);
+      HANDLE worker = ov->write_thread ? OpenThread(THREAD_TERMINATE, FALSE, ov->write_thread) : NULL;
+      if (worker) {
+        CancelSynchronousIo(worker);
+        CloseHandle(worker);
+      }
+      ReleaseSRWLockExclusive(&ov->write_lock);
+    } else if (!ov->sock_cancelled) {
+      ov->sock_cancelled = true;
+      CancelIoEx((HANDLE)ov->sock, &ov->overlapped);
+    }
+  }
+  return writing;
+}
+
+// The loop is ending: end every operation still pending and dequeue its
+// packet, which completes its future like any packet does and so queues the
+// task parked on it for the drain in __yo_async_thread_exit_release. Without
+// the packets none of those tasks was released
+// (issues/fixed/2026-12-28-on-windows-a-task-in-a-socket-operation-when-its-thread-ends-is-not-released.md).
+// A file operation is only waited for: the disk ends it by itself. An
+// operation that a driver does not end is given up after a second in which no
+// packet arrives. Its task stays allocated, because its buffer is still in use.
+static void __yo_win_finish_pending_ops(void) {
+  if (!__yo_io_iocp) return;
+  for (__yo_win_pipe_writer_t* w = __yo_win_pipe_writers; w; w = w->next) {
+    __yo_win_pipe_writer_fail_queued(w, ECANCELED);
+  }
+  for (__yo_fs_event_t* fse = __yo_active_fs_events; fse; fse = fse->next) {
+    __yo_win_fs_event_disarm(fse);
+  }
+  uint64_t last = __yo_win_now_ms();
+  while (__yo_pending_io_count > 0 && __yo_win_now_ms() - last < 1000) {
+    bool writing = __yo_win_pending_ops_cancel();
+    OVERLAPPED_ENTRY entries[128];
+    ULONG count = 0;
+    if (!GetQueuedCompletionStatusEx(__yo_io_iocp, entries, 128, &count, writing ? 1 : 1000, FALSE)) {
+      continue;
+    }
+    for (ULONG i = 0; i < count; i++) {
+      if (!entries[i].lpOverlapped) continue;  // a stale wake
+      __yo_win_process_completion((__yo_win_overlapped_t*)entries[i].lpOverlapped,
+                                  entries[i].dwNumberOfBytesTransferred);
+      last = __yo_win_now_ms();
+    }
+  }
 }
 
 // ============================================================================
