@@ -622,13 +622,15 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       // payload holds nothing that ends. A trait that writes an origin
       // (`Dyn(Give(&(T, static)))`) promises it of a `K` whose impl may give
       // another, and nothing compares the two, so a `K` under it holds nothing
-      // that ends either. That refuses some right programs.
+      // that ends either. Nor does one under a `&mut Dyn`: what is below a `&mut` is
+      // invariant, and `&mut b.*` of a `b : Box(Dyn(Trait))`, whose payload is
+      // `static`, has to be a `&mut Dyn(Trait)`. Both refuse some right programs.
       children.push(
         match(
           pointee,
           Rc(.DynT(traits, _, _, _)) => {
             mut(seen) := ArrayList(String).new();
-            hidden := if(_any_writes_origin(traits, &ArrayList(String).new(), &mut seen), t_origin_static(), t_origin_elided());
+            hidden := if(mutable.* || _any_writes_origin(traits, &ArrayList(String).new(), &mut seen), t_origin_static(), t_origin_elided());
             _opaque(pointee, &hidden, &inside)
           },
           _ => try(_node(pointee, &inside))
