@@ -319,11 +319,21 @@ generate_closure_construction :: (fn(expr : &AstExpr, entry_codes : &ArrayList(S
     data.push_str(capture_c_name.as_str());
     data.push_str("){ ");
     (fi : usize) = usize(0);
+    (mut(first) : bool) = true;
     while(fi < field_labels.len(), {
+      // A unit field is erased from the capture struct, so it takes no
+      // initializer; an entry that computes a unit has run as a statement
+      // (`capture_list_entry_codes`)
+      // (issues/fixed/2026-12-28-a-unit-in-a-closures-capture-list-emits-an-initializer-for-an-erased-field.md).
+      if(is_unit_type(&_capture_field_type(&capture_ty, fi)), {
+        fi = (fi + usize(1));
+        continue;
+      });
       label := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-      if(fi > usize(0), {
+      if(!first, {
         data.push_str(", ");
       });
+      first = false;
       data.push_str(".");
       data.push_str(sanitize_for_c_identifier(label.clone(), false).as_str());
       data.push_str(" = ");

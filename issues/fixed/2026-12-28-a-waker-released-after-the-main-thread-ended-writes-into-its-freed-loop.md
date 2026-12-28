@@ -73,4 +73,4 @@ Read for other objects of the main thread that another thread can reach after `m
 - Windows' pool workers (a blocking accept, a pipe write) hold a heap record and the completion port, and the teardown leaves both alone while a worker is out.
 - A borrow of a `thread_local` cannot be sent to a thread (E0909), and one cannot hold a value that needs a drop.
 
-One leak remains when a task is still parked at that moment: `issues/2026-12-28-a-task-parked-on-a-park-when-its-thread-ends-is-not-released.md`.
+The leak of a task that is still parked at that moment is fixed too: `issues/fixed/2026-12-28-a-task-parked-on-a-park-when-its-thread-ends-is-not-released.md`.

@@ -174,6 +174,11 @@ typedef struct __yo_waker_token_t {
   // frame (guard rail 3).
   __yo_io_future_t* op;
   _Atomic int pstate;
+  // While 'op' is set, the token's place in its thread's list of waiting parks
+  // (__yo_parked): the next token, and the pointer that leads to this one.
+  // Owner only.
+  struct __yo_waker_token_t* park_next;
+  struct __yo_waker_token_t** park_link;
 } __yo_waker_token_t;
 
 // This thread's recycled park tokens (plans/backlog/ALLOCATION_FREE_ASYNC.md
@@ -185,6 +190,12 @@ typedef struct __yo_waker_token_t {
 // dropped after the park is gone, frees the token instead
 // (__yo_waker_token_unref).
 static ${thread_local} __yo_waker_token_t* __yo_waker_token_free = NULL;
+
+// The parks a task of this thread waits on, newest first. The thread-exit
+// release aborts those tasks, as each backend's teardown does for the
+// operations it has pending
+// (issues/fixed/2026-12-28-a-task-parked-on-a-park-when-its-thread-ends-is-not-released.md).
+static ${thread_local} __yo_waker_token_t* __yo_parked = NULL;
 
 typedef struct __yo_loop_t {
   __YO_THREAD_SYNC_TYPE lock;
@@ -832,6 +843,10 @@ static void __yo_park_unlink(__yo_waker_token_t* t) {
     return;
   }
   t->op = NULL;
+  *t->park_link = t->park_next;
+  if (t->park_next) {
+    t->park_next->park_link = t->park_link;
+  }
   op->backend_link = NULL;
   __yo_decr_rc((void*)op);
   __yo_waker_token_unref(t);
@@ -862,6 +877,12 @@ static void __yo_async_park_op(__yo_io_future_t* f, void* p) {
     return;
   }
   t->op = (__yo_io_future_t*)__yo_incr_rc((void*)f);
+  t->park_next = __yo_parked;
+  t->park_link = &__yo_parked;
+  if (t->park_next) {
+    t->park_next->park_link = &t->park_next;
+  }
+  __yo_parked = t;
   f->backend_link = (void*)t;
   atomic_fetch_add(&t->refs, 1);
 }
@@ -1819,38 +1840,112 @@ static void __yo_join_handle_release_raw(void* fut) {
 // Backend teardown aborts the tasks parked on pending operations (below); this
 // half releases what the ready queue still holds.
 
-// Abort the tasks still parked on a pending future, and leave the future
-// terminal with its waiters taken. Backend teardown only: the operation is
-// about to be stranded — its completion will never be delivered — so every
-// waiter is a task that can never resume. Aborting it (the ordinary abort
-// path) cancels what it is suspended on while the backend's cancel hooks are
-// still live and releases the task's own reference without running another
-// line of its body: the aborted-entry guard returns at once. A waiter parked
-// through a NAMED future has no await slot, so its abort left it registered
-// on this future and never enqueued — fail the operation and wake the slot,
-// which enqueues the already-aborted task for the ready-queue drain in
-// __yo_async_thread_exit_release.
-static void __yo_io_teardown_abort_waiters(__yo_io_future_t* f) {
-  if (atomic_load(&f->state) != 0) {
-    return;  // terminal: its completion path owns the wake
-  }
-  // The abort below can drop every other reference (the backend registration
-  // and the waiter task's await slot): hold one of our own across it.
-  __yo_incr_rc((void*)f);
-  void (*fn)(void*) = atomic_load(&f->continuation_fn);
-  if (fn == __yo_waiters_dispatch) {
-    __yo_waiter_list_t* l = (__yo_waiter_list_t*)atomic_load(&f->continuation_sm);
-    for (__yo_waiter_t* w = l->head; w; w = w->next) {
-      (void)__yo_future_abort(w->sm);
+// Keep the memory of operation 'f' valid while the task that waits on it is
+// aborted, and answer what holds it. A cell of its own is held by a reference.
+// An operation in a frame must not be: the abort releases the frames of the
+// task, and a frame whose operation is still referenced is a panic
+// (__yo_io_op_slot_release). Hold the task instead, whose block the frame is in
+// (issues/fixed/2026-12-28-a-program-whose-task-sleeps-in-a-helper-aborts-when-main-returns.md).
+static void* __yo_io_op_hold(__yo_io_future_t* f) {
+  void* held = (void*)f;
+  if (f->header.ref_count & __YO_RC_TAG) {
+    __yo_alloc_prefix_t* pre = (__yo_alloc_prefix_t*)((char*)f - __YO_ALLOC_PREFIX_SIZE);
+    if (pre->vtable == (const void*)&__yo_io_op_slot_vtable) {
+      held = pre->ctx;
     }
-  } else if (fn) {
-    (void)__yo_future_abort(atomic_load(&f->continuation_sm));
   }
-  if (atomic_load(&f->state) == 0) {
-    atomic_store(&f->state, -2);
-    __yo_future_wake_waiters((void*)f);
+  return __yo_incr_rc(held);
+}
+// Has an abort released the operation 'f' that 'held' was taken for? Its slot
+// then has a zero count (__yo_scoped_slot_empty) and is poisoned under ASan.
+static bool __yo_io_op_is_released(__yo_io_future_t* f, void* held) {
+  if (held == (void*)f) {
+    return false;
   }
-  __yo_decr_rc((void*)f);
+  __YO_FRAME_UNPOISON(&f->header, sizeof(f->header));
+  if (f->header.ref_count & __YO_RC_COUNT) {
+    return false;
+  }
+  __YO_FRAME_POISON(&f->header, sizeof(f->header));
+  return true;
+}
+
+// Abort the tasks still parked on the 'n' operations 'ops', and leave each
+// operation terminal with its waiters taken. Backend teardown only: the
+// operations are about to be stranded — their completions will never be
+// delivered — so every waiter is a task that can never resume. Aborting it
+// (the ordinary abort path) cancels what it is suspended on while the
+// backend's cancel hooks are still live and releases the task's own reference
+// without running another line of its body: the aborted-entry guard returns at
+// once. A waiter parked through a NAMED future has no await slot, so its abort
+// left it registered on this future and never enqueued — fail the operation
+// and wake the slot, which enqueues the already-aborted task for the
+// ready-queue drain in __yo_async_thread_exit_release. One abort can release
+// another operation of 'ops', so all of them are held before the first.
+static void __yo_io_teardown_abort_waiters(__yo_io_future_t** ops, size_t n) {
+  void* one;
+  void** held = n == 1 ? &one : (void**)__yo_malloc(n * sizeof(void*));
+  if (!held) {
+    return;
+  }
+  for (size_t i = 0; i < n; i++) {
+    held[i] = __yo_io_op_hold(ops[i]);
+  }
+  for (size_t i = 0; i < n; i++) {
+    __yo_io_future_t* f = ops[i];
+    if (__yo_io_op_is_released(f, held[i]) || atomic_load(&f->state) != 0) {
+      continue;  // terminal: its completion path owns the wake
+    }
+    void (*fn)(void*) = atomic_load(&f->continuation_fn);
+    if (fn == __yo_waiters_dispatch) {
+      __yo_waiter_list_t* l = (__yo_waiter_list_t*)atomic_load(&f->continuation_sm);
+      for (__yo_waiter_t* w = l->head; w; w = w->next) {
+        (void)__yo_future_abort(w->sm);
+      }
+    } else if (fn) {
+      (void)__yo_future_abort(atomic_load(&f->continuation_sm));
+    }
+    if (!__yo_io_op_is_released(f, held[i]) && atomic_load(&f->state) == 0) {
+      atomic_store(&f->state, -2);
+      __yo_future_wake_waiters((void*)f);
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    __yo_decr_rc(held[i]);
+  }
+  if (held != &one) {
+    __yo_free(held);
+  }
+}
+
+// The same for the tasks parked on a park, which no backend knows. An abort
+// can wake or cancel other parks (a dropped channel half, a parent's children),
+// so take the newest one until none is left.
+static void __yo_async_abort_parked(void) {
+  while (__yo_parked) {
+    __yo_waker_token_t* t = __yo_parked;
+    atomic_fetch_add(&t->refs, 1);
+    __yo_io_future_t* op = t->op;
+    __yo_io_teardown_abort_waiters(&op, 1);
+    if (t->op) {
+      // No waiter's abort took the operation back.
+      (void)__yo_park_op_cancel(t->op);
+    }
+    __yo_waker_token_unref(t);
+  }
+}
+
+// Complete the yields still pending, which queues the tasks parked on them. A
+// loop of its own, with no order to keep: one more call of
+// __yo_async_drain_yields made clang stop inlining it into the loop drivers.
+static void __yo_async_finish_yields(void) {
+  while (__yo_yield_pending) {
+    __yo_io_future_t* f = __yo_yield_pending;
+    __yo_yield_pending = (__yo_io_future_t*)f->backend_link;
+    f->backend_link = NULL;
+    __yo_waker_wake_local(f);
+    __yo_decr_rc((void*)f);
+  }
 }
 
 // The thread-exit release. The backend goes first: its teardown aborts every
@@ -1878,9 +1973,9 @@ static void __yo_io_teardown_abort_waiters(__yo_io_future_t* f) {
 //     it or finds the loop closed and links nothing: a detached worker may
 //     release its waker at any moment after the program body returned.
 //   * a join wait's waiter entry (__yo_join_wait_fire). Its payload is the
-//     wait, not a task, and the wait may already be Completed by the other
-//     task it watched, so the abort below cannot mark it Aborted; the entry
-//     owns a reference to the wait that only running it drops.
+//     wait, not a task, and the entry owns a reference to it that only running
+//     the entry drops. Running it also completes the wait, which queues the
+//     task that joined; aborting the wait instead left that task unreleased.
 static void __yo_join_wait_fire(void* p);
 static void __yo_async_thread_exit_release(void) {
   __yo_loop_t* loop = __yo_loop_self();
@@ -1889,6 +1984,8 @@ static void __yo_async_thread_exit_release(void) {
   __yo_mutex_unlock(&loop->lock);
   __yo_async_loop_quiesce();
   __yo_io_cleanup();
+  __yo_async_abort_parked();
+  __yo_async_finish_yields();
   while (__yo_thread_async_queue.head) {
     __yo_continuation_t* cont = __yo_thread_async_queue.head;
     __yo_thread_async_queue.head = cont->next;
@@ -1900,10 +1997,13 @@ static void __yo_async_thread_exit_release(void) {
       // A waiter list: re-queue every waiter, each of which the next
       // iteration aborts and releases through its own guard.
       __yo_waiters_dispatch(cont->state_machine);
+    } else if (cont->resume_fn == __yo_join_wait_fire) {
+      // A wait, not a task: completing it queues the task that waits on it.
+      cont->resume_fn(cont->state_machine);
     } else {
       __yo_future_header_t* sm = (__yo_future_header_t*)cont->state_machine;
       (void)__yo_future_abort(cont->state_machine);
-      if (sm->state == -2 || sm->state == -4 || cont->resume_fn == __yo_join_wait_fire) {
+      if (sm->state == -2 || sm->state == -4) {
         cont->resume_fn(cont->state_machine);
       }
     }

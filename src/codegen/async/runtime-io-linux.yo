@@ -1458,9 +1458,7 @@ static void __yo_io_cleanup(void) {
             snapshot[n++] = future;
           }
         }
-        for (n = 0; n < abortable; n++) {
-          __yo_io_teardown_abort_waiters(snapshot[n]);
-        }
+        __yo_io_teardown_abort_waiters(snapshot, abortable);
         __yo_free(snapshot);
       }
     }
@@ -1745,10 +1743,8 @@ static void __yo_ring_drop_fd(int32_t fd) {
 // be destroyed, so their completions will never be delivered and each is a
 // task that can never resume; the abort's cancel hook queues a cancellation
 // SQE into the deferred array, so __yo_io_cleanup calls this BEFORE its
-// deferred drain, which consumes it. Walk a snapshot of the futures: the
-// helper holds its own reference across each abort, and the snapshot keeps
-// the walk independent of whatever bookkeeping an abort's cancel hook
-// performs. The futures themselves keep the ring's reference — their CQEs
+// deferred drain, which consumes it. Hand it a snapshot of the futures, which
+// is independent of whatever bookkeeping an abort's cancel hook performs. The futures themselves keep the ring's reference — their CQEs
 // die with the ring — so this releases the TASKS; __yo_ring_fd_teardown
 // drops the ring's references once the ring is unmapped.
 static void __yo_ring_fd_abort_parked(void) {
@@ -1767,9 +1763,7 @@ static void __yo_ring_fd_abort_parked(void) {
       snapshot[n++] = node->future;
     }
   }
-  for (n = 0; n < abortable; n++) {
-    __yo_io_teardown_abort_waiters(snapshot[n]);
-  }
+  __yo_io_teardown_abort_waiters(snapshot, abortable);
   __yo_free(snapshot);
 }
 
@@ -2083,8 +2077,7 @@ static void __yo_timer_arm(__yo_io_future_t* future, uint64_t milliseconds) {
 // each timer is released first, through its ordinary abort path, while the
 // future's cancel hook can still deregister the timer
 // (__yo_io_teardown_abort_waiters); the abort cancels and REMOVES heap nodes,
-// so the pass walks a snapshot of the futures (each still holds the heap's
-// reference until its own abort, and the helper holds its own across it).
+// so the helper gets a snapshot of the futures.
 static void __yo_timer_teardown(void) {
   if (__yo_timer_count > 0) {
     __yo_io_future_t** snapshot = (__yo_io_future_t**)__yo_malloc(__yo_timer_count * sizeof(__yo_io_future_t*));
@@ -2092,9 +2085,7 @@ static void __yo_timer_teardown(void) {
       for (size_t i = 0; i < __yo_timer_count; i++) {
         snapshot[i] = __yo_timers[i]->future;
       }
-      for (size_t i = 0; i < __yo_timer_count; i++) {
-        __yo_io_teardown_abort_waiters(snapshot[i]);
-      }
+      __yo_io_teardown_abort_waiters(snapshot, __yo_timer_count);
       __yo_free(snapshot);
     }
   }
@@ -2982,9 +2973,7 @@ static void __yo_epoll_teardown(void) {
             }
           }
         }
-        for (n = 0; n < abortable; n++) {
-          __yo_io_teardown_abort_waiters(snapshot[n]);
-        }
+        __yo_io_teardown_abort_waiters(snapshot, abortable);
         __yo_free(snapshot);
       }
     }

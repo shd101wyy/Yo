@@ -1299,8 +1299,9 @@ keeps running, and it frees itself when it finishes, so a fire-and-forget
 
 **A task still pending when its thread's program body returns is aborted and
 released at thread exit.** Nothing will ever drive that thread's event loop
-again, so the runtime aborts every task still queued or parked on a timer or
-I/O operation, and releases the task, its pending await's future and
+again, so the runtime aborts every task still queued or waiting, whether for a
+timer, an I/O operation, a `Park`, a channel, a `Mutex`, a `yield_now` or another
+task, and releases the task, its pending await's future and
 everything it captured — the task's `Drop` impls run there. No task body
 resumes after `main` returned: an aborted task's resume runs only its release
 guard.
