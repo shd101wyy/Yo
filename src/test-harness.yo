@@ -1,0 +1,267 @@
+//! The program `yo test` compiles: one batch of a test file's bodies
+//! (`--test-harness`), or the batches of several files in ONE binary
+//! (`--test-harness` plus `--test-part`, `yo test --together`).
+{ String } :: import("std/string");
+{ AnyError } :: import("std/error");
+{ ArrayList } :: import("std/collections/array-list");
+{
+  AstExpr,
+  AstExprNode,
+  BK_CONST,
+  BK_EXPORT,
+  BK_TEST,
+  ast_expr_is_atom,
+  ast_expr_is_fn_call_of,
+  ast_expr_token,
+  make_err_expr
+} :: import("./expr.yo");
+{ RefCell } :: import("std/sync/refcell");
+{ generate_expr_from_code } :: import("./parser.yo");
+{ canonical_module_path } :: import("./utils.yo");
+/// Extract the test body expression from a `test("name", { body })` call.
+/// Returns the second argument (the body expression).
+extract_test_body :: (fn(expr : &AstExpr) -> Option(AstExpr))(
+  match(
+    expr,
+    Rc(.Atom(..)) => Option(AstExpr).None,
+    Rc(.FnCall(_, _, Rc(fn_args), _, _)) => cond(
+      (fn_args.len() < usize(2)) => Option(AstExpr).None,
+      true => fn_args.get(usize(1)).cloned()
+    )
+  )
+);
+/// A module's OWN `main :: …` — the batch supplies its `main`, so a program
+/// that carries in-file tests must not bring a second one along.
+_is_main_definition :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, BK_CONST, Option(usize).Some(usize(2))) &&
+    match(
+      e,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => match(
+        args.get(usize(0)).cloned(),
+        .Some(lhs) => (ast_expr_is_atom(&lhs) && (ast_expr_token(&lhs).*.value.* == "main")),
+        .None => false
+      ),
+      _ => false
+    )
+);
+/// `export(...)` with `main` removed — `None` when nothing else was exported
+/// (the statement is dropped). The harness exports its own `main`.
+_export_without_main :: (fn(e : &AstExpr, ensures(r.is_some() || ast_expr_is_fn_call_of(e, BK_EXPORT, .None))) -> (r : Option(AstExpr)))(
+  match(
+    e,
+    Rc(.FnCall(id, f, Rc(args), infix, tok)) => cond(
+      !ast_expr_is_fn_call_of(e, BK_EXPORT, .None) => Option(AstExpr).Some(Rc.clone(e.*)),
+      true => {
+        kept := ArrayList(AstExpr).new();
+        (ai : usize) = usize(0);
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          a := Rc.clone(args(ai));
+          if(!(ast_expr_is_atom(&a) && (ast_expr_token(&a).*.value.* == "main")), {
+            kept.push(a);
+          });
+        });
+        cond(
+          (kept.len() == usize(0)) => Option(AstExpr).None,
+          true => Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(id.*, Rc.clone(f.*), Rc.new(kept), infix.*, Rc.clone(tok.*))))
+        )
+      }
+    ),
+    _ => Option(AstExpr).Some(Rc.clone(e.*))
+  )
+);
+/// `e` with each atom `__yo_test_body_<j>` replaced by `bodies(j)`, the
+/// test's own nodes.
+_fill_test_arms :: (fn(e : &AstExpr, bodies : &ArrayList(AstExpr), ensures(ast_expr_is_atom(e) || !ast_expr_is_atom(&r))) -> (r : AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => {
+      (found : Option(AstExpr)) = Option(AstExpr).None;
+      if(tok.*.*.value.*.starts_with("__yo_test_body_"), {
+        (j : usize) = usize(0);
+        while(j < bodies.len(), j = (j + usize(1)), {
+          if(tok.*.*.value.* == `__yo_test_body_${j}`, {
+            found = .Some(Rc.clone(bodies(j)));
+          });
+        });
+      });
+      match(found, .Some(b) => b, .None => Rc.clone(e.*))
+    },
+    Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        a := Rc.clone(args(i));
+        new_args.push(recur(&a, bodies));
+      });
+      Rc.new(AstExprNode.FnCall(id.*, recur(&f.*, bodies), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// One batch of a test file: the file, and the batch's tests as ordinals among
+/// the file's top-level `test(...)` forms, in batch order.
+TestPart :: struct(file : String, ordinals : ArrayList(usize));
+derive(TestPart, Clone);
+/// The parts of the batch this process compiles, part 0 first. Empty in any
+/// other compile, and in a batch of one part.
+(g_test_parts : RefCell(ArrayList(TestPart))) = RefCell(ArrayList(TestPart)).new(ArrayList(TestPart).new());
+/// Record the parts of a batch of several (`--test-part`); an empty list for
+/// any other compile.
+set_test_parts :: (fn(parts : &ArrayList(TestPart)) -> unit)({
+  mut(own) := ArrayList(TestPart).new();
+  (i : usize) = usize(0);
+  while(i < parts.len(), i = (i + usize(1)), {
+    own.push(TestPart(file : canonical_module_path(&parts(i).file), ordinals : parts(i).ordinals.clone()));
+  });
+  g_test_parts.with_mut({ own }(p) => {
+    p.* = own.clone();
+  });
+});
+_PART_FN :: "__yo_test_part_";
+/// The bodies of the tests `selected` names, in that order.
+_selected_bodies :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(usize), ensures(r.len() == selected.len())) -> (r : ArrayList(AstExpr)))({
+  mut(bodies) := ArrayList(AstExpr).new();
+  (bi : usize) = usize(0);
+  while(bi < selected.len(), bi = (bi + usize(1)), {
+    bodies.push(make_err_expr());
+  });
+  (ordinal : usize) = usize(0);
+  (ei : usize) = usize(0);
+  while(ei < exprs.len(), ei = (ei + usize(1)), {
+    e := Rc.clone(exprs(ei));
+    if(ast_expr_is_fn_call_of(&e, BK_TEST, .None), {
+      (si : usize) = usize(0);
+      while(si < selected.len(), si = (si + usize(1)), {
+        if(selected(si) == ordinal, {
+          bodies(si) = match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
+        });
+      });
+      ordinal = (ordinal + usize(1));
+    });
+  });
+  bodies
+});
+/// The file's own top-level expressions, without its `test(...)` forms, its
+/// `main` and `main` in an `export`, and with the import the harness's
+/// functions read the environment through.
+_without_tests :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) => (out.len() <= (exprs.len() + usize(1))), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
+  mut(out) := ArrayList(AstExpr).new();
+  (ei : usize) = usize(0);
+  while(ei < exprs.len(), ei = (ei + usize(1)), {
+    e := Rc.clone(exprs(ei));
+    cond(
+      (ast_expr_is_fn_call_of(&e, BK_TEST, .None) || _is_main_definition(&e)) => (),
+      true => match(_export_without_main(&e), .Some(kept) => out.push(kept), .None => ())
+    );
+  });
+  out.push(try(generate_expr_from_code(&String.from("__yo_test_env :: import(\"std/env\")"))));
+  .Ok(out)
+});
+/// `name`, a function whose `YO_TEST_INDEX` arms hold `bodies`.
+///
+/// An index it has no arm for, or no index at all, means the runner and the
+/// batch disagree: fail, never pass with no test run. emcc 4.0.12's node glue
+/// forwards no environment, and every emcc batch "passed" having run nothing
+/// (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
+/// `__yo_test_io := io` keeps `io` used when no selected body names it.
+_test_runner_fn :: (fn(name : &String, bodies : &ArrayList(AstExpr), ensures(match(&r, .Ok(f) => ast_expr_is_fn_call_of(f, BK_CONST, .None), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
+  mut(arms) := String.new();
+  (j : usize) = usize(0);
+  while(j < bodies.len(), j = (j + usize(1)), {
+    arms.push_str(`(__yo_test_idx == \`${j}\`) => { __yo_test_body_${j}; }, `.as_str());
+  });
+  template := try(
+    generate_expr_from_code(
+      &`${name} :: (fn(io : Io) -> unit)({ __yo_test_io := io; match(__yo_test_env.env.var("YO_TEST_INDEX"), .Ok(__yo_test_idx) => cond(${arms}true => __yo_panic("yo test: YO_TEST_INDEX names no test in this batch")), .Err(_) => __yo_panic("yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran")); })`
+    )
+  );
+  .Ok(_fill_test_arms(&template, bodies))
+});
+/// Add the functions of the parts that belong to `file` (a canonical path) to
+/// its program `out`; the names it added.
+_push_part_functions :: (fn(file : &String, exprs : &ArrayList(AstExpr), out : &mut ArrayList(AstExpr), ensures(match(&r, .Ok(names) => (out.len() == (old(out.len()) + names.len())), .Err(_) => true))) -> (r : Result(ArrayList(String), AnyError)))({
+  parts := g_test_parts.with(p => p.clone());
+  mut(names) := ArrayList(String).new();
+  (k : usize) = usize(0);
+  while(k < parts.len(), k = (k + usize(1)), {
+    if(parts(k).file == file.*, {
+      name := `${_PART_FN}${k}`;
+      out.push(try(_test_runner_fn(&name, &_selected_bodies(exprs, &parts(k).ordinals))));
+      names.push(name);
+    });
+  });
+  .Ok(names)
+});
+/// The program `yo test` compiles for one batch of a test file: the file's
+/// own top-level expressions, with every `test("name", body)` declaration,
+/// the file's own `main` and `main` in an `export` dropped, and a `main` whose
+/// `YO_TEST_INDEX` arms hold the bodies of the selected tests (`selected`,
+/// ordinals among the file's top-level `test` forms, in batch order). The
+/// file's nodes are kept as parsed, so every token keeps the file's path,
+/// line and column: a diagnostic, a panic site and a `source_location()` in a
+/// test file name the file
+/// (issues/fixed/2026-12-11-a-location-in-a-yo-test-file-names-the-generated-batch-file.md).
+/// The bodies stay inside `main`, so the `__yo_user_main` hollow gate in
+/// `src/codegen/functions/generation.yo` covers every one of them.
+///
+/// With several parts (`set_test_parts`) the bodies are in one function for
+/// each part, in the module of the part's own file, which the loader rewrites
+/// as it reads it (`test_part_program`), and `main` calls the one that
+/// `YO_TEST_PART` names. The hollow gate covers those functions too
+/// (`is_test_part_body`).
+test_harness_program :: (fn(entry : &String, exprs : &ArrayList(AstExpr), selected : &ArrayList(usize), ensures(match(&r, .Ok(out) => (out.len() >= usize(3)), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
+  mut(out) := try(_without_tests(exprs));
+  parts := g_test_parts.with(p => p.clone());
+  if(parts.is_empty(), {
+    out.push(try(_test_runner_fn(&String.from("main"), &_selected_bodies(exprs, selected))));
+  }, {
+    entry_file := canonical_module_path(entry);
+    _own := try(_push_part_functions(&entry_file, exprs, &mut out));
+    mut(files) := ArrayList(String).new();
+    mut(arms) := String.new();
+    (k : usize) = usize(0);
+    while(k < parts.len(), k = (k + usize(1)), {
+      file := parts(k).file.clone();
+      callee := if(file == entry_file, `${_PART_FN}${k}`, {
+        (fi : usize) = usize(0);
+        while((fi < files.len()) && (files(fi) != file), {
+          fi = (fi + usize(1));
+        });
+        if(fi == files.len(), {
+          files.push(file.clone());
+          out.push(try(generate_expr_from_code(&`__yo_test_file_${fi} :: import("${file}")`)));
+        });
+        `__yo_test_file_${fi}.${_PART_FN}${k}`
+      });
+      arms.push_str(`(__yo_test_part == \`${k}\`) => ${callee}(io), `.as_str());
+    });
+    out.push(
+      try(
+        generate_expr_from_code(
+          &`main :: (fn(io : Io) -> unit)(match(__yo_test_env.env.var("YO_TEST_PART"), .Ok(__yo_test_part) => cond(${arms}true => __yo_panic("yo test: YO_TEST_PART names no part of this batch")), .Err(_) => __yo_panic("yo test: YO_TEST_PART is not set, so no test ran")))`
+        )
+      )
+    );
+  });
+  out.push(try(generate_expr_from_code(&String.from("export(main)"))));
+  .Ok(out)
+});
+/// The program of the module `path` (any spelling) when the batch has a part
+/// of it: `exprs` with the parts' functions in place of its tests, exported.
+/// `.None` for every other module.
+test_part_program :: (fn(path : &String, exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(.Some(out)) => (out.len() >= usize(3)), _ => true))) -> (r : Result(Option(ArrayList(AstExpr)), AnyError)))({
+  if(g_test_parts.with(p => p.is_empty()), return(.Ok(.None)));
+  file := canonical_module_path(path);
+  mut(out) := try(_without_tests(exprs));
+  names := try(_push_part_functions(&file, exprs, &mut out));
+  if(names.is_empty(), return(.Ok(.None)));
+  out.push(try(generate_expr_from_code(&`export(${names.join(", ")})`)));
+  .Ok(.Some(out))
+});
+/// Is `body` the body of a part's function? Such a function is one the runner
+/// runs tests through, so an untranspiled expression in it is fatal as it is
+/// in `main`.
+is_test_part_body :: (fn(body : &AstExpr, ensures(!r || ast_expr_token(body).*.module_path.*.starts_with("auto-generated://"))) -> (r : bool))({
+  path := Rc.clone(ast_expr_token(body).*.module_path);
+  path.*.starts_with("auto-generated://") && path.*.contains(`\n${_PART_FN}`)
+});
+export(TestPart, set_test_parts, test_harness_program, test_part_program, is_test_part_body);

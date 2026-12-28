@@ -1,7 +1,7 @@
 # `yo compile --sanitize address` at `-O1` and above misses a double free of a block that clang removes
 
 **Severity:** S3 (a diagnostic tool reports nothing; no program behaves differently)
-**Status:** open
+**Status:** fixed 2026-12-28 (v0.2.96): `_keep_heap_calls` in `src/cli.yo` passes `-fno-builtin-malloc`, `-calloc`, `-realloc` and `-free` with `--sanitize address` and `--sanitize leak`. Test: `tests/cli-cases/sanitize-address-keeps-the-heap-calls`
 **Found:** 2026-12-25, while reproducing `issues/fixed/2026-12-25-a-return-over-a-branch-that-ends-in-a-return-drops-a-moved-local-again.md`
 
 ## Reproducer

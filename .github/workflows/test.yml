@@ -2102,7 +2102,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [rss, work]
+        # `emit` (2026-12-28, plans/backlog/COMPILE_TIME.md §7) is the same
+        # count for `compile src/main.yo`: the build of the compiler itself,
+        # code generation included, which no other gate times.
+        part: [rss, work, emit]
 
     steps:
       - name: Checkout repository
@@ -2151,7 +2154,7 @@ jobs:
           bash scripts/bootstrap/eval_insn_report.sh /tmp/stage2/yo-stage2-bin
 
       - name: "Work ratchet: rebuild the stage-2 C on the C library's malloc"
-        if: matrix.part == 'work'
+        if: matrix.part != 'rss'
         run: |
           # The stage-2 C is mimalloc-flavored, and a missing <mimalloc.h> is an
           # #error: the stand-in header maps the mi_* calls onto malloc/free.
@@ -2175,6 +2178,14 @@ jobs:
       - name: Measure the allocation count of `check src/main.yo` against the ratchet
         if: matrix.part == 'work'
         run: REPEAT=2 bash scripts/bootstrap/eval_work_ratchet.sh /tmp/yo-stage2-libc /tmp/alloc_count.so
+
+      # One run: `work` proves on the same binary that the count is exact.
+      - name: Measure the allocation count of `compile src/main.yo` against the ratchet
+        if: matrix.part == 'emit'
+        env:
+          YO_MAIN_STACK_MB: "4096"
+          WORK: emit
+        run: bash scripts/bootstrap/eval_work_ratchet.sh /tmp/yo-stage2-libc /tmp/alloc_count.so
   # The 8 GB build claim (plans/archive/BUILD_ON_8GB_MACHINES.md Phase 4):
   # `compile src/main.yo`, C compiler included, by the STAGE-2 compiler inside
   # an 8 GB cgroup with swap forbidden. The cgroup's memory.peak is the whole
