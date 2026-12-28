@@ -535,7 +535,10 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       mut(inside) := _below(cx, mutable.*);
       inside.lent = true;
       children := ArrayList(Rc(_Node)).new();
-      children.push(try(_node(pointee, &inside)));
+      // `&Dyn(Trait)` made of a `&K` erases nothing: the `K` stays where it is, and
+      // what it holds is held at the reference too. Only a `Dyn` that owns its
+      // payload holds nothing that ends.
+      children.push(match(pointee, Rc(.DynT(..)) => _opaque(pointee, &t_origin_elided(), &inside), _ => try(_node(pointee, &inside))));
       .Ok(_inner(_Head.Reference, if(mutable.*, String.from("&mut"), String.from("&")), t, own, children, cx))
     },
     Rc(.Array(element, _, _)) => _one_child(_Head.Array, String.from("array"), t, element, cx),
@@ -581,7 +584,8 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
     Rc(.FnTraitT({ base_name : _ })) => .Ok(_opaque(t, &t_origin_elided(), cx)),
     Rc(.FutureTraitT(_, _, origin)) => .Ok(_opaque(t, origin, cx)),
     // `Dyn(Trait)` is `Dyn(Trait, static)` (REFERENCES_AND_ORIGINS O4, O10):
-    // a payload is erased only when it holds nothing that ends.
+    // a payload is erased only when it holds nothing that ends. What a reference
+    // points at is not erased (above).
     Rc(.DynT(..)) => .Ok(_opaque(t, &t_origin_static(), cx)),
     Rc(.SomeT({ id, name, parent_type, bounds, resolution })) => cond(
       is_origin_kind(parent_type) => .Ok(_origin_node(t, &_origin_variable(t, id, resolution, cx), cx)),
