@@ -3,7 +3,7 @@
 > **Archived 2026-12-28 (a finished results record).** The plan is [`COMPOSABLE_EFFECTS`](../backlog/COMPOSABLE_EFFECTS.md) §3.2 and its row CE-E; the
 > other arms of CE-E are not run.
 
-**Status:** result, 2026-12-28 (v0.2.97). **0 of 60 combining functions were bad; the threshold was 10. GitHub issue #2861 stays closed by its own rule.**
+**Status:** result, 2026-12-28 (v0.2.97). **0 of 60 combining functions were bad; the threshold was 10. GitHub issue #2861 stays deferred: its rule does not reopen it.**
 All 80 samples passed at the first attempt, so the eval shows that the task is no obstacle to these two models, and nothing finer.
 
 ## Method
