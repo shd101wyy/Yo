@@ -50,12 +50,14 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
   assert(musl.flags.contains(&`--sysroot=${dir}/sysroot/x86_64-unknown-linux-musl`), "its C library");
   assert(musl.link_flags.contains(&String.from("-static")), "musl is linked statically");
   assert(bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, true).is_err(), "no shared library of musl");
-  mac := bundled_cc(&_target("aarch64-apple-darwin"), &none, false, false);
-  assert(match(mac, .Err(why) => why.contains("aarch64-apple-darwin"), .Ok(_) => false), "a target with no C library in the toolchain");
+  host := host_target();
+  // Not the host, whose C library the test wrote above.
+  other := if(host.triple == "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-apple-darwin");
+  mac := bundled_cc(&_target(other), &none, false, false);
+  assert(match(mac, .Err(why) => why.contains(other), .Ok(_) => false), "a target with no C library in the toolchain");
   own := bundled_cc(&_target("x86_64-unknown-freebsd"), &String.from("/freebsd"), false, false).unwrap();
   assert(!own.flags.iter().any(f => f.starts_with("--sysroot")), "the user's sysroot is not the toolchain's");
   assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
-  host := host_target();
   if((host.os == Os.Linux) && !is_target_musl(&host), {
     native := bundled_cc(&host, &none, false, false).unwrap();
     assert(native.flags.contains(&String.from("-idirafter/usr/include")), "the machine's headers come after the sysroot's");
