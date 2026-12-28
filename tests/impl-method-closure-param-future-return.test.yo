@@ -98,3 +98,82 @@ test("two differently-shaped closures through the same method get their own resu
   y := io.await(c.apply_async(v -> (v * v), io));
   assert((x == i32(103)) && (y == i32(9)), `${x} ${y}`);
 });
+// A named fn or a `->` literal fills `f : &Impl(Fn(...))` with a function
+// pointer, which C passes by value, so a future that captures `f` keeps its own
+// copy. The binding said pointer, and the body called the function's code as a
+// function pointer
+// (issues/fixed/2026-12-28-a-future-that-captures-a-named-function-parameter-calls-its-code-as-data.md).
+_imp_implicit :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => f(i32(5)))
+);
+_imp_entry :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ f }(e : Io) => f(i32(5)))
+);
+_imp_renamed :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ g : f }(e : Io) => g(i32(5)))
+);
+_imp_borrow :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async({ g : &f.* }(e : Io) => g(i32(5)))
+);
+_imp_nested :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => {
+    (h : Impl(Fn() -> i32)) = (() => f(i32(5)));
+    h()
+  })
+);
+_imp_forward :: (fn(f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(_imp_implicit(f, io));
+_imp_generic :: (fn(generic(T : Type), t : &T, f : &Impl(Fn(x : &T) -> T), io : Io) -> Impl(Future(T)))(
+  io.async((e : Io) => f(t))
+);
+_twice :: (fn(x : &i32) -> i32)(x.* * i32(2));
+test("a future captures a function parameter: a named fn, a `->` literal, a closure, a local", {
+  one := i32(1);
+  assert(io.await(_imp_implicit(inc, io)) == i32(6), "implicit, a named fn");
+  assert(io.await(_imp_implicit(x -> (x + i32(1)), io)) == i32(6), "implicit, a literal");
+  assert(io.await(_imp_implicit(x => (x + one), io)) == i32(6), "implicit, a closure");
+  assert(io.await(_imp_entry(inc, io)) == i32(6), "`{ f }`");
+  assert(io.await(_imp_renamed(inc, io)) == i32(6), "`{ g : f }`");
+  assert(io.await(_imp_borrow(inc, io)) == i32(6), "`{ g : &f.* }`");
+  assert(io.await(_imp_nested(inc, io)) == i32(6), "a closure inside the body");
+  assert(io.await(_imp_forward(inc, io)) == i32(6), "forwarded to another function");
+  assert(io.await(_imp_generic(&i32(3), _twice, io)) == i32(6), "a generic function");
+  g := inc;
+  stored := _imp_implicit(&g, io);
+  assert(io.await(stored) == i32(6), "a local that holds a fn, the future stored first");
+});
+// A returned closure or generator over `f` stores the function pointer: the
+// parameter's own place is in the frame that returns
+// (issues/fixed/2026-12-28-a-returned-closure-over-a-named-function-parameter-calls-its-code-as-data.md).
+impl(
+  Counter,
+  later : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Fn() -> i32))({ f }() => f(i32(5))),
+  later_nested : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Fn() -> i32))({ g : &f.* }() => {
+    (h : Impl(Fn() -> i32)) = (() => g(i32(5)));
+    h()
+  }),
+  each : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32)) -> Impl(Iterator(Item := i32)))(
+    gen({ f }() => {
+      yield(f(i32(5)));
+      yield(f(i32(6)));
+    })
+  )
+);
+_imp_churn :: (fn(k : i32) -> i32)({
+  (a : [i32 ; 64]) = Array(i32, usize(64)).fill(&k);
+  a(usize(7))
+});
+test("a returned closure and a generator capture a function parameter", {
+  c := Counter(n : i32(3));
+  one := i32(1);
+  (by_closure : Impl(Fn(x : i32) -> i32)) = (x => (x + one));
+  h := c.later(inc);
+  n := c.later_nested(inc);
+  k := c.later(&by_closure);
+  mut(it) := c.each(inc);
+  assert(_imp_churn(i32(9)) == i32(9), "the frames of the calls are overwritten");
+  assert(h() == i32(6), "`{ f }`");
+  assert(n() == i32(6), "`{ g : &f.* }`, read by a closure inside");
+  assert(k() == i32(6), "a closure at the same slot");
+  assert(it.next().unwrap() == i32(6), "a generator");
+  assert(it.next().unwrap() == i32(7), "a generator, resumed");
+});
