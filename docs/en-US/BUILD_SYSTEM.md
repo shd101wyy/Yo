@@ -1223,6 +1223,8 @@ A package tree's name **is** its content hash, so `import("dep")` resolves from 
 3. `~/.cache/yo` (Linux/macOS default)
 4. `%LOCALAPPDATA%\yo\cache` (Windows default)
 
+A variable that is set to the empty string counts as one that is not set.
+
 ### Cache Integrity
 
 `yo.lock` (format version 3) records the resolved graph — one `[[package]]` per dependency, direct or transitive, with the tree's **integrity hash**:

@@ -17,7 +17,15 @@
 import("std/fmt");
 { assert } :: import("std/assert");
 { platform, Platform, arch, Arch } :: import("std/process");
+{ ArrayList } :: import("std/collections/array-list");
+{ env } :: import("std/env");
+{ Path } :: import("std/path");
+{ TempDir } :: import("std/fs/temp");
+{ exists } :: import("std/fs/file");
+{ TcpListener } :: import("std/net/tcp");
+{ SocketAddr } :: import("std/net/addr");
 {
+  download_file,
   host_bundle_name,
   host_bundle_triple_name,
   LatestRelease,
@@ -181,4 +189,29 @@ test("the notice compares against the pin when there is one", {
   assert(update_notice_text(String.from("0.2.80"), &latest, &pin_new).is_none(), "a pin at the newest release gets none");
   marker := LatestRelease(version : String.new(), url : String.new(), checked_at : i64(0));
   assert(update_notice_text(String.from("0.2.80"), &marker, &none).is_none(), "no answer yet, no notice");
+});
+/// Answer one request with ten bytes of a hundred.
+_serve_ten_of_a_hundred :: (fn(listener : TcpListener, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener }(io : Io) => {
+    s := io.await(listener.accept(io)).expect("a connection");
+    mut(buf) := ArrayList(u8).new();
+    buf.resize_with_byte(usize(4096), int(0));
+    _n := io.await(s.read(&mut buf.*, io)).expect("the request");
+    io.await(s.write_all("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789".as_bytes(), io)).expect("the answer");
+    io.await(s.close(io)).expect("the close");
+    return(());
+  })
+);
+test("a download that breaks off says so, with both numbers, and writes no file", {
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind the test listener");
+  port := listener.local_addr().port;
+  server := io.spawn(_serve_ten_of_a_hundred(listener, io));
+  tmp := io.await(TempDir.new(io)).expect("a directory");
+  dest := `${tmp.path()}/file`;
+  _set := env.set_var("no_proxy", "127.0.0.1");
+  got := io.await(download_file(`http://127.0.0.1:${port}/file`, &dest, io));
+  server.await();
+  text := match(got, .Ok(code) => `HTTP ${code}`, .Err(err) => err.*.to_string());
+  assert(text.ends_with("/file: the download broke off after 10 of 100 bytes"), `the error: ${text}`);
+  assert(!io.await(exists(Path.new(dest.as_str()), io)), "nothing was written");
 });

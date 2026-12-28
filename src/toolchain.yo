@@ -22,7 +22,7 @@
 { sha256_hex } :: import("std/crypto/sha256");
 { platform, Platform } :: import("std/process");
 { file_exists_sync } :: import("./manifest.yo");
-{ get_global_cache_dir, get_install_versions_dir } :: import("./cache.yo");
+{ get_global_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
 { yo_releases_download_url } :: import("./version.yo");
 { download_file } :: import("./version-cache.yo");
 { xz_decompress } :: import("./xz.yo");
@@ -119,7 +119,7 @@ install_toolchain_file :: (
   });
   tar := match(xz_decompress(&bytes), .Ok(t) => t, .Err(why) => return(.Err(dyn(Box.new(`toolchain: ${file}: ${why}`)))));
   parent := match(Path.new(dest.as_str()).parent(), .Some(p) => p, .None => return(.Err(dyn(Box.new(`toolchain: ${dest} has no parent directory`)))));
-  try(io.await(create_dir_all(&parent, io)));
+  try(io.await(make_dir(parent.to_string(), io)));
   // Beside `dest`: a rename does not cross file systems.
   staging := try(io.await(TempDir.new_in(&parent, io)));
   done := _unpack_toolchain(file, &tar, staging.path().to_string(), dest, io);

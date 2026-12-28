@@ -796,6 +796,10 @@ HttpError :: enum(
   /// body-less message, so it is raised instead of being read as "absent".
   /// `msg` names the defect.
   MalformedContentLength(msg : String),
+  /// The peer closed the connection after `received` of the `announced` bytes
+  /// of a body with a `Content-Length`. RFC 9112 §8: the message is
+  /// incomplete, and what arrived must not be taken for the whole.
+  IncompleteBody(received : usize, announced : usize),
   /// The proxy setting this request would use names no usable proxy. `msg`
   /// names the setting (the environment variable, say) and never shows its
   /// value, which can hold a password.
@@ -822,6 +826,7 @@ impl(
           .ResponseTooLarge => `Response too large`,
           .MalformedChunkedBody(msg) => `Malformed chunked body: ${msg}`,
           .MalformedContentLength(msg) => `Malformed Content-Length: ${msg}`,
+          .IncompleteBody(received, announced) => `Incomplete body: the connection closed after ${received} of ${announced} bytes`,
           .InvalidProxy(msg) => `Invalid proxy: ${msg}`,
           .ProxyRefused(proxy, target, status) => `The proxy ${proxy} refused the connection to ${target}: ${status} ${status.reason()}${cond((status.as_u16() == u16(407)) => ` (it needs credentials in its URL: http://user:password@${proxy})`, true => ``)}`,
           .Other(msg) => `HTTP error: ${msg}`

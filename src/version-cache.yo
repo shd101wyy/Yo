@@ -22,7 +22,7 @@
 { Path } :: import("std/path");
 { exists, write_string } :: import("std/fs/file");
 { FetchOptions, fetch_with } :: import("std/http/client");
-{ HttpMethod, HttpResponse } :: import("std/http/http");
+{ HttpError, HttpMethod, HttpResponse } :: import("std/http/http");
 { ProxyConfig } :: import("std/http/proxy");
 { env } :: import("std/env");
 { id : process_id } :: import("std/process");
@@ -30,7 +30,6 @@
 { Duration } :: import("std/time/duration");
 { tls_available } :: import("std/crypto/tls");
 {
-  create_dir_all,
   read_dir,
   rename
 } :: import("std/fs/dir");
@@ -46,6 +45,7 @@
 } :: import("./target.yo");
 {
   get_global_cache_dir,
+  make_dir,
   get_global_versions_cache_dir,
   get_version_cache_dir,
   get_install_versions_dir,
@@ -433,7 +433,18 @@ _fetch :: (fn(url : &String, opts : FetchOptions, io : Io) -> Impl(Future(Result
   io.async({ owned_url, owned_opts }(e : Io) => match(
     e.await(fetch_with(owned_url.as_str(), &owned_opts, e)),
     .Ok(resp) => .Ok(resp),
-    .Err(err) => .Err(dyn(Box.new(`${owned_url}: ${err.*.to_string()}`)))
+    .Err(err) => {
+      why := match(
+        downcast(&err.*, HttpError),
+        .Some(known) => match(
+          known,
+          .IncompleteBody(received, announced) => `the download broke off after ${received} of ${announced} bytes`,
+          _ => err.*.to_string()
+        ),
+        .None => err.*.to_string()
+      );
+      .Err(dyn(Box.new(`${owned_url}: ${why}`)))
+    }
   ))
 });
 /// Download a URL to `dest_path` via std/http (D6 PR-3). Follows redirects.
@@ -542,7 +553,7 @@ download_version_to :: (
     // `yo version install` after a completed download+extraction
     // (issues/fixed/version-install-cross-device-link.md). Same-filesystem staging
     // makes the rename structural, with no cross-device fallback needed.
-    try(e.await(create_dir_all(Path.new(staging_root.as_str()), e)));
+    try(e.await(make_dir(staging_root.clone(), e)));
     tmp_dir := try(e.await(TempDir.new_in(Path.new(staging_root.as_str()), e)));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
@@ -867,7 +878,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
 write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError))))({
   text := encode_latest_release(r);
   io.async({ text }(e : Io) => {
-    try(e.await(create_dir_all(Path.new(get_global_cache_dir().as_str()), e)));
+    try(e.await(make_dir(get_global_cache_dir(), e)));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
     try(e.await(write_string(Path.new(tmp_path.as_str()), text.as_str(), e)));
