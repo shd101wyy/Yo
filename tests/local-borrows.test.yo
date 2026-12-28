@@ -1601,3 +1601,151 @@ test("recur(&mut local) passes the local's address", {
   _recur_bump(&mut s, usize(2));
   assert(s.n == i32(1), "the write two calls down reached the caller's local");
 });
+// `&xs(i)` / `&mut xs(i)` as the value of a block or an arm lends the element,
+// not a copy of it
+// (issues/fixed/2026-12-28-a-local-borrow-of-an-element-through-a-block-or-an-if-lends-a-copy.md).
+_ArmRow :: struct(cells : ArrayList(u8), n : i32);
+_arm_rows :: (fn() -> ArrayList(_ArmRow))({
+  mut(rows) := ArrayList(_ArmRow).new();
+  rows.push(_ArmRow(cells : ArrayList(u8).new(), n : i32(1)));
+  rows.push(_ArmRow(cells : ArrayList(u8).new(), n : i32(2)));
+  rows
+});
+_arm_pick :: (fn(rows : &mut ArrayList(_ArmRow), first : bool) -> &mut _ArmRow)(
+  if(first, &mut rows(usize(0)), &mut rows(usize(1)))
+);
+test("a borrow of an element in an arm writes the element", {
+  mut(lists) := ArrayList(ArrayList(u8)).new();
+  lists.push(ArrayList(u8).new());
+  mut(rest) := ArrayList(u8).new();
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    into := if(i < usize(2), &mut lists(usize(0)), &mut rest);
+    into.push(u8(i));
+  });
+  assert((lists(usize(0)).len() == usize(2)) && (rest.len() == usize(2)), "`if`");
+  by_block := { &mut lists(usize(0)) };
+  by_block.push(u8(9));
+  assert(lists(usize(0)).len() == usize(3), "a block");
+  by_match := match(i, usize(4) => &mut lists(usize(0)), _ => &mut rest);
+  by_match.push(u8(9));
+  assert(lists(usize(0)).len() == usize(4), "`match`");
+  by_cond := cond(
+    (i == usize(0)) => &mut rest,
+    true => { cond(true => &mut lists(usize(0)), false => &mut rest) }
+  );
+  by_cond.push(u8(9));
+  assert(lists(usize(0)).len() == usize(5), "a nested `cond`");
+});
+test("a borrow of an element in an arm: a scalar, a field, an array, a shared borrow and a result", {
+  first := (_arm_rows().len() == usize(2));
+  mut(ns) := ArrayList(i32).new();
+  ns.push(i32(5));
+  ns.push(i32(6));
+  n := if(first, &mut ns(usize(1)), &mut ns(usize(0)));
+  n.* = i32(40);
+  assert((ns(usize(0)) == i32(5)) && (ns(usize(1)) == i32(40)), "a scalar element");
+  mut(rows) := _arm_rows();
+  mut(spare) := i32(0);
+  f := if(first, &mut rows(usize(1)).n, &mut spare);
+  f.* = i32(7);
+  assert(rows(usize(1)).n == i32(7), "a field of an element");
+  _arm_pick(&mut rows, true).cells.push(u8(1));
+  assert(rows(usize(0)).cells.len() == usize(1), "a function's result");
+  r := if(first, &rows(usize(0)), &rows(usize(1)));
+  assert((r.cells.len() == usize(1)) && (r.n == i32(1)), "a shared borrow");
+  mut(xs) := Array(i32, usize(2))(i32(1), i32(2));
+  x := if(first, &mut xs(usize(1)), &mut spare);
+  x.* = i32(9);
+  assert(xs(usize(1)) == i32(9), "an element of an array");
+});
+test("a borrow of an element in an arm holds the collection", {
+  mut(lists) := ArrayList(ArrayList(u8)).new();
+  lists.push(ArrayList(u8).new());
+  mut(rest) := ArrayList(u8).new();
+  into := if(lists.len() == usize(1), &mut lists(usize(0)), &mut rest);
+  comptime_expect_error(lists.push(ArrayList(u8).new()), "borrows `lists(usize(0))` with `&mut` and is still live");
+  comptime_expect_error(rest.push(u8(1)), "borrows `rest` with `&mut` and is still live");
+  into.push(u8(1));
+  lists.push(ArrayList(u8).new());
+  assert(lists.len() == usize(2), "the borrow has ended");
+});
+// A `&mut` lend that becomes a value writes its place later, so the place is
+// writable wherever the lend stands: an arm, a tuple, a constructor's field, a
+// payload.
+_ArmHolder :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(at : &mut(i32, o)));
+_arm_numbers :: (fn() -> ArrayList(i32))({
+  mut(ns) := ArrayList(i32).new();
+  ns.push(i32(1));
+  ns
+});
+test("a `&mut` lend in an arm, a tuple, a field or a payload needs a writable place", {
+  mut(spare) := i32(0);
+  fixed := i32(1);
+  comptime_expect_error({
+    p := if(spare == i32(0), &mut fixed, &mut spare);
+    p.* = i32(2);
+  }, "declared without `mut`");
+  comptime_expect_error({
+    t := (&mut fixed, i32(1));
+    t.0.* = i32(2);
+  }, "declared without `mut`");
+  shared := Rc.new(_arm_numbers());
+  comptime_expect_error({
+    p := { &mut shared.*(usize(0)) };
+    p.* = i32(2);
+  }, "in the payload of the `Rc` handle `shared`");
+  comptime_expect_error({
+    h := _ArmHolder(shared)(at : &mut shared.*(usize(0)));
+    h.at.* = i32(2);
+  }, "in the payload of the `Rc` handle `shared`");
+  assert(shared.*(usize(0)) == i32(1), "nothing wrote the shared payload");
+  mut(own) := _arm_numbers();
+  t := (&mut own(usize(0)), i32(1));
+  t.0.* = i32(8);
+  assert(own(usize(0)) == i32(8), "a writable element in a tuple");
+  h := _ArmHolder(own)(at : &mut own(usize(0)));
+  h.at.* = i32(9);
+  assert(own(usize(0)) == i32(9), "and in a field");
+});
+comptime_expect_error(
+  _arm_param_field :: (fn(row : &_ArmRow) -> unit)({
+    p := { &mut row.n };
+    p.* = i32(2);
+  }),
+  "read-only"
+);
+comptime_expect_error(
+  _arm_param_element :: (fn(ns : &ArrayList(i32)) -> unit)({
+    p := { &mut ns(usize(0)) };
+    p.* = i32(2);
+  }),
+  "`ns` is a read-only borrow"
+);
+comptime_expect_error(
+  _tuple_param_element :: (fn(ns : &ArrayList(i32)) -> unit)({
+    t := (&mut ns(usize(0)), i32(1));
+    t.0.* = i32(2);
+  }),
+  "`ns` is a read-only borrow"
+);
+comptime_expect_error(
+  _field_param_element :: (fn(ns : &ArrayList(i32)) -> unit)({
+    h := _ArmHolder(ns)(at : &mut ns(usize(0)));
+    h.at.* = i32(2);
+  }),
+  "`ns` is a read-only borrow"
+);
+comptime_expect_error(
+  _payload_param_element :: (fn(ns : &ArrayList(i32)) -> unit)({
+    o := Option(&mut(i32, ns)).Some(&mut ns(usize(0)));
+    match(
+      o,
+      .Some(p) => {
+        p.* = i32(2);
+      },
+      .None => ()
+    );
+  }),
+  "`ns` is a read-only borrow"
+);
