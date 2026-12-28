@@ -6202,17 +6202,14 @@ collect_wrapper_trait_somes :: (fn(wrapper : &TypeValue) -> ArrayList(TypeValue)
           );
           cj = (cj + usize(1));
         });
-        cr_inner := get_all_some_types(&cr);
-        (ci : usize) = usize(0);
-        while(ci < cr_inner.len(), {
-          match(
-            cr_inner.get(ci).cloned(),
-            .Some(s) => {
-              acc.push(s);
-            },
-            .None => ()
-          );
-          ci = (ci + usize(1));
+        // A result that is a wrapper itself, `Impl(Fn() -> Impl(Future(T)))`,
+        // names its binders in carriers of its own. An `Impl` names no
+        // binder, so its bounds do not lead back to it.
+        for(get_all_some_types(&cr), s => {
+          if(match(&s, Rc(.SomeT({ name : s_name })) => (s_name.* == "Impl"), _ => false), {
+            acc.extend(recur(&s));
+          });
+          acc.push(s);
         });
         (ij : usize) = usize(0);
         while(ij < its.len(), {
