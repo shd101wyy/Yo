@@ -158,13 +158,29 @@ _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _
   });
   key
 });
+/// The codegen context as the printer sees it. `CNames` may import nothing of
+/// codegen, and the context's module nothing of what answers here, so the impl
+/// stands with a type of this module (E0642).
+///
+/// SAFETY: made by `over` for one call of `print_body` and gone with it, while
+/// the caller holds the context exclusively. A field `&mut(FunctionGenerationContext, p)`
+/// says the same to the compiler; it waits for a seed that takes `dyn(&mut v)`
+/// of such a struct (plans/backlog/SEED_VERSION_AUTOMATION.md).
+ContextNames :: struct(_at : *FunctionGenerationContext);
 impl(
-  FunctionGenerationContext,
+  ContextNames,
+  over : (fn(context : &mut FunctionGenerationContext) -> Self)(Self(_at : unsafe(addr_of(context.*)))),
+  _context : (fn(self : &mut Self) -> &mut FunctionGenerationContext)(unsafe(&mut self._at.*)),
+  _read : (fn(self : &Self) -> &FunctionGenerationContext)(unsafe(&self._at.*))
+);
+export(ContextNames);
+impl(
+  ContextNames,
   CNames(
-    type_c_name : ((self : &mut Self, ty : &TypeValue) -> get_type_string(ty, &mut self.base)),
-    fn_symbol : ((self : &mut Self, instance : &FuncId) -> _fn_symbol(self, instance)),
-    fn_value : ((self : &mut Self, instance : &FuncId) -> fn_value_c_name(instance, &mut self.base)),
-    drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self, ty)),
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> get_type_string(ty, &mut self._context().base)),
+    fn_symbol : ((self : &mut Self, instance : &FuncId) -> _fn_symbol(self._context(), instance)),
+    fn_value : ((self : &mut Self, instance : &FuncId) -> fn_value_c_name(instance, &mut self._context().base)),
+    drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self._context(), ty)),
     site_path : ((self : &Self, at : &Token, written : bool) -> if(written, panic_path_text(at), guard_path_text(&at.*.*.module_path.*))),
     member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => c_field_name(owner, label), .Fixed(fixed) => fixed.clone())),
     holds_lent_value : (
@@ -174,21 +190,22 @@ impl(
         _ => false
       )
     ),
-    variant_tag : ((self : &Self, enum_ty : &TypeValue, variant : &String) -> get_enum_variant_c_name(enum_ty, variant, &self.base)),
-    type_id : ((self : &mut Self, ty : &TypeValue) -> _type_id(self, ty)),
-    vtable : ((self : &mut Self, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue)) -> _vtable(self, dyn_ty, payload, counted)),
-    closure_symbol : ((self : &mut Self, record : &TypeValue) -> _closure_symbol(self, record)),
-    thread_entry : ((self : &mut Self, record : &TypeValue) -> _thread_entry(self, record)),
-    static_object : ((self : &mut Self, id : &String, c_type : &String, init : &String) -> self.base.comptime_pointer_static(id, c_type, init)),
+    variant_tag : ((self : &Self, enum_ty : &TypeValue, variant : &String) -> get_enum_variant_c_name(enum_ty, variant, &self._read().base)),
+    type_id : ((self : &mut Self, ty : &TypeValue) -> _type_id(self._context(), ty)),
+    vtable : ((self : &mut Self, dyn_ty : &TypeValue, payload : &TypeValue, counted : &Option(TypeValue)) -> _vtable(self._context(), dyn_ty, payload, counted)),
+    closure_symbol : ((self : &mut Self, record : &TypeValue) -> _closure_symbol(self._context(), record)),
+    thread_entry : ((self : &mut Self, record : &TypeValue) -> _thread_entry(self._context(), record)),
+    static_object : ((self : &mut Self, id : &String, c_type : &String, init : &String) -> self._context().base.comptime_pointer_static(id, c_type, init)),
     global_name : ((self : &Self, at : &Token, name : &String) -> _global_name(at, name)),
-    fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> _fn_pointer_type(self, sig)),
+    fn_pointer_type : ((self : &mut Self, sig : &TypeValue) -> _fn_pointer_type(self._context(), sig)),
     use_intel_syntax : (
       (self : &mut Self) -> {
-        self.base.needs_intel_asm_syntax = true;
+        context := self._context();
+        context.base.needs_intel_asm_syntax = true;
         mark_needs_intel_asm_syntax();
-        self.base.needs_intel_asm_syntax
+        context.base.needs_intel_asm_syntax
       }
     ),
-    check_failed : ((self : &mut Self) -> _check_failed(self))
+    check_failed : ((self : &mut Self) -> _check_failed(self._context()))
   )
 );

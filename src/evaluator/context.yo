@@ -14,10 +14,10 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
-{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
+{ TypeValue, SharedList, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
+{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module } :: import("../types/guards.yo");
+{ is_function_type, type_decl_module, declares_extern_type } :: import("../types/guards.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
@@ -59,11 +59,11 @@
   BF_LEMMA,
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
-{ fnv1a64, debug_knob, canonical_module_path, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
+{ fnv1a64, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -2619,6 +2619,41 @@ declaring_module :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .Enu
     _ => Option(String).None
   )
 );
+/// Is a type that one of `modules` declares part of `ty`: the type itself, a type
+/// argument, the target of a pointer or a reference, an element, a parameter or
+/// result, or the trait of a `Dyn`? Fields are not walked: a type's module
+/// imports what they name.
+type_has_a_part_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  is_in := (fn(module : &Option(String), modules : &HashSet(String)) -> bool)(match(module, .Some(m) => (modules.contains(m) || modules.contains(&canonical_module_path(m))), .None => false));
+  match(
+    ty,
+    Rc(.Struct({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.EnumT({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.Union({ name })) => is_in(&type_decl_module(&name), modules),
+    Rc(.TraitT({ id })) => (is_in(&stable_type_id_owner(&id), modules) || match(lookup_trait_type_args(&id), .Some(args) => args.iter().any(a => type_has_a_part_in(a, modules)), .None => false)),
+    Rc(.DynT({ required_trait_types : traits })) => _any_has_a_part_in(&traits, modules),
+    Rc(.Tuple({ field_types : fields })) => _any_has_a_part_in(&fields, modules),
+    Rc(.TypeAppT({ args })) => _any_has_a_part_in(&args, modules),
+    Rc(.Pointer(inner)) => recur(&inner, modules),
+    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
+    Rc(.RefineT(inner : inner)) => recur(&inner, modules),
+    Rc(.SliceT(inner)) => recur(&inner, modules),
+    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
+    Rc(.Func({ param_types : params, result })) => (_any_has_a_part_in(&params, modules) || recur(&result, modules)),
+    Rc(.ExternOpaqueT(..)) => modules.iter().any(m => declares_extern_type(&ty, m)),
+    _ => false
+  )
+});
+_any_has_a_part_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    if(match(tys.get(i), .Some(t) => type_has_a_part_in(&t, modules), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// Whether the name `head.name` stands in `walk` for another type than `head`:
 /// the module declares a type of its own by it (`declared`), and `head` is
 /// declared elsewhere, or that declaration is not evaluated yet, while a type
@@ -5233,6 +5268,7 @@ export(
   TypeHead,
   type_head_of,
   declaring_module,
+  type_has_a_part_in,
   note_unlabeled_ensures_atom,
   is_unlabeled_ensures_atom,
   note_derived_impl,
