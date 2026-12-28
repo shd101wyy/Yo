@@ -10,6 +10,7 @@
 { exists, write_string } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
 { AnyError } :: import("std/error");
+{ platform, Platform } :: import("std/process");
 
 (mut(g_dropped) : i32) = i32(0);
 _Thing :: struct(n : i32, name : String);
@@ -71,6 +72,8 @@ _in_arms :: (fn(dir : String, io : Io) -> Impl(Future(Result(i32, AnyError))))(
 );
 
 test("an aborted task drops the locals that its flags say it holds", {
+  // No file access in standalone WASI: the task would end at its first `try`.
+  if(platform == Platform.Wasi, return(()));
   g_dropped = i32(-1);
   h := io.spawn(_in_arms(`/tmp/yo-async-drop-names`, io));
   // Until it waits in `_late`: only then is the sum 0.

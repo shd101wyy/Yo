@@ -35,6 +35,7 @@
   _take_load_error
 } :: import("../../src/module-manager.yo");
 { module_cache_keys } :: import("../../src/evaluator/module-loader.yo");
+{ is_std_module_key, module_fs_path } :: import("../../src/utils.yo");
 {
   set_verify_prove_test_files,
   set_verify_target_paths,
@@ -122,13 +123,11 @@ _totals :: (fn() -> Totals)({
   of.resize(usize(5), &Count(population : usize(0), folded : usize(0), encoded : usize(0), decided : usize(0), accepted : usize(0), accepted_folded : usize(0), ms : i64(0)));
   Totals(of : of, probes : usize(0), unreachable : usize(0), asked : usize(0))
 });
-_drop_state :: (fn(std_path : &String) -> unit)({
-  std_prefix := `${std_path.replace(String.from("file://"), "")}/`;
+_drop_state :: (fn() -> unit)({
   keys := module_cache_keys();
   for(&keys, key => {
-    file := key.replace(String.from("file://"), "");
-    if(!file.starts_with(std_prefix.clone()), {
-      _ := mm_invalidate_document(&file);
+    if(!is_std_module_key(key), {
+      _ := mm_invalidate_document(&module_fs_path(key));
     });
   });
   _ := take_verify_tasks();
@@ -140,7 +139,7 @@ _walk :: (fn(path : &String, io : Io) -> ArrayList(WalkedFn))({
   mut(targets) := ArrayList(String).new();
   targets.push(path.clone());
   targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
-  _drop_state(&std_path);
+  _drop_state();
   set_verify_target_paths(&targets);
   mm_preload_prelude(std_path.clone(), true, io).expect("the prelude must load");
   outcome := mm_load_file(path.clone(), std_path.clone(), true, io).expect("the loader must answer an outcome");

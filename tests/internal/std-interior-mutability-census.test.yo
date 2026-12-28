@@ -11,13 +11,13 @@
 //! - The loader walks `std_path` (std/fs/dir `read_dir`) and loads every
 //!   `*.yo` that is not `*.test.yo` with `mm_load_file` after
 //!   `mm_preload_prelude`.
-//! - CONCRETE nominals: each `type_trait_methods_snapshot` site under
-//!   `std_path` (the prelude's owner key included) whose first parameter is
+//! - CONCRETE nominals: each `type_trait_methods_snapshot` site of a module of
+//!   std (`is_std_module_key`, the prelude included) whose first parameter is
 //!   `self`, a shared borrow, of a pointee `N` with NO type arguments (a
 //!   pointee WITH type arguments is a specialization, judged by its pattern
 //!   below), and whose body is a `.FuncVal`.
-//! - GENERIC nominals: each member of a `generic_impls_snapshot` site under
-//!   `std_path` whose receiver pattern names a nominal, whose first
+//! - GENERIC nominals: each member of a `generic_impls_snapshot` site of a
+//!   module of std whose receiver pattern names a nominal, whose first
 //!   parameter is `self`, a shared borrow, with a `.FuncVal` value.
 //! Each judged site's OWN body is judged by the reader certificate.
 //!
@@ -156,6 +156,7 @@
 { read_dir, FileType } :: import("std/fs/dir");
 { TypeValue, TypeValueNode, shared_list, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, fn_param_slots } :: import("../../src/types/definitions.yo");
 { type_to_string, type_display_name } :: import("../../src/types/string.yo");
+{ is_std_module_key } :: import("../../src/utils.yo");
 { t_some_t, t_ptr, t_usize } :: import("../../src/types/creators.yo");
 { nominal_may_carry_origin, type_holds_unsafe_cell } :: import("../../src/types/utils.yo");
 { try_exists } :: import("std/fs/file");
@@ -1648,12 +1649,6 @@ _pattern_nominal :: (fn(pattern : &TypeValue) -> Option(String))(
   )
 );
 
-/// Is `owner` a registration key under `std_path` (the prelude's
-/// `${std_path}/prelude.yo` key included)?
-_owner_under_std :: (fn(owner : &String, std_path : &String) -> bool)(
-  match(owner.find(std_path.clone()), .Some(_) => true, .None => false)
-);
-
 // ===========================================================================
 // EXPECTED FINDINGS, shrink-only. An entry is a real `&Self` writer on a
 // nominal that may carry an origin and holds no `UnsafeCell`, left in the
@@ -1880,7 +1875,7 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
     match(
       gis_all.get(gi0).cloned(),
       .Some(gsite) => {
-        if(_owner_under_std(&gsite.owner, &std_path), {
+        if(is_std_module_key(&gsite.owner), {
           std_gis.push(gsite);
         });
       },
@@ -1895,7 +1890,7 @@ test("every std nominal whose &Self method writes itself holds the primitive or 
     match(
       cs_all.get(cs0).cloned(),
       .Some(csite) => {
-        if(_owner_under_std(&csite.entry.owner, &std_path), {
+        if(is_std_module_key(&csite.entry.owner), {
           std_cs.push(csite);
         });
       },
