@@ -1199,8 +1199,8 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    **2a. Both must accept (2026-12-29).** After the switch, programs were found that the tree checker refuses, the
    pass accepts, and the address sanitizer reports. So the checker's first rejection of a body that the pass accepts
    is the body's error as well (`checker_decides_too`, `loans/rejections.yo`; `_judge_loans`, `yir-build/build.yo`).
-   No release refuses less than v0.2.95 did, and what the pass found beyond it stays refused. The price is that what
-   only the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
+   What the tree checker refuses stays refused, and so does what the pass found beyond it. The price is that what only
+   the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
    are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The programs that the
    tree checker refuses and the pass accepts are listed in `tests/origins/BOTH-REFUSE.tsv`: the right ones, and the
    holes of the pass (`missed` rows of `DISAGREEMENTS.tsv`). A language test may hold no such program, so the cases that
