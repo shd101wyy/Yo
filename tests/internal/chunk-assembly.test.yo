@@ -194,6 +194,29 @@ test("chunked emission: a function keeps static exactly when only its own chunk 
   assert(hdr.contains("__attribute__((error(\"stub\")))\nint stub_fn(int x);\n"), "a prototype under an attribute line stays below it");
   assert(chunk.contains("__attribute__((error(\"stub\")))\nint stub_fn(int x) {"), "and its function loses static with it");
 });
+test("chunked emission: a function that the unit beside the chunks names is not static", {
+  text := "static int ir_fn(int x) {\n  return x;\n}\nstatic int c_fn(int x) {\n  return x;\n}\n";
+  mut(fn_ranges) := ArrayList(ChunkRange).new();
+  fn_ranges.push(ChunkRange(c_name : String.from("ir_fn"), start_b : usize(0), end_b : text.len(), module : String.new()));
+  none := ArrayList(ChunkRange).new();
+  no_base := Option(String).None;
+  ir := Option(String).Some(String.from("; it's c_fn's caller\ndeclare i32 @ir_fn(i32)\n"));
+  asm1 := assemble_chunks(
+    String.from(_HEADERS),
+    String.from("static int ir_fn(int x);\nstatic int c_fn(int x);\n"),
+    String.from(text),
+    &fn_ranges,
+    &none,
+    String.from(_GLOBALS),
+    usize(1),
+    false,
+    &no_base,
+    &ir
+  );
+  assert(asm1.header_text.contains("\nint ir_fn(int x);\n"), "the header should declare ir_fn without static");
+  assert(asm1.chunks(usize(0)).contains("int ir_fn(int x) {") && !asm1.chunks(usize(0)).contains("static int ir_fn(int x) {"), "ir_fn should lose static");
+  assert(asm1.chunks(usize(0)).contains("static int c_fn(int x) {"), "a name in a comment of the unit is no use");
+});
 test("chunked emission: N=1 is degenerate — one unit holding everything", {
   mut(code) := String.new();
   code.push_str(_RUNTIME);

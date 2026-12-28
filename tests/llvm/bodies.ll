@@ -1,6 +1,6 @@
 ; x86_64-unknown-linux-gnu
 @.d0 = private constant [25 x i8] c"integer addition overflow", align 1
-@.d1 = private constant [13 x i8] c"src/bodies.yo", align 1
+@.d1 = private constant [9 x i8] c"bodies.yo", align 1
 @.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
 @.d3 = private global [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
 @.d4 = private global [4 x i8] c"\07\00\00\00", align 4
@@ -27,7 +27,7 @@ b0:
   %v13 = trunc i8 %v12 to i1
   br i1 %v13, label %b1, label %b2
 b2:
-  call void @__yo_ir_check_failed(ptr @.d0, i64 25, ptr @.d1, i64 13, i32 41, i32 7, i32 0, i64 0, i64 0)
+  call void @__yo_ll_check_failed(ptr @.d0, i64 25, ptr @.d1, i64 9, i32 41, i32 7, i32 0, i64 0, i64 0)
   unreachable
 b1:
   %v14 = load i32, ptr %v2, align 4
@@ -37,7 +37,7 @@ b1:
   %v18 = load i32, ptr %v17, align 4
   ret i32 %v18
 }
-declare void @__yo_ir_check_failed(ptr, i64, ptr, i64, i32, i32, i32, i64, i64) nounwind noreturn cold
+declare void @__yo_ll_check_failed(ptr, i64, ptr, i64, i32, i32, i32, i64, i64) nounwind noreturn cold
 define i32 @color_number(i32 %v0) nounwind {
 b0:
   %v1 = alloca [4 x i8], align 4
@@ -140,12 +140,22 @@ b0:
   %v5 = load i8, ptr %v4, align 1
   ret i8 %v5
 }
+define void @whole(ptr sret([24 x i8]) align 8 %v0, ptr byval([24 x i8]) align 8 %v1, i8 zeroext %v2, ptr %v3, i64 %v4) nounwind {
+b0:
+  %v5 = alloca [0 x i8], align 1
+  %v6 = alloca [16 x i8], align 8
+  store ptr %v3, ptr %v6, align 8
+  %v7 = getelementptr i8, ptr %v6, i64 8
+  store i64 %v4, ptr %v7, align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %v0, ptr align 8 %v1, i64 24, i1 false)
+  ret void
+}
 declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare void @llvm.trap()
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; wasm32-wasip1
 @.d0 = private constant [25 x i8] c"integer addition overflow", align 1
-@.d1 = private constant [13 x i8] c"src/bodies.yo", align 1
+@.d1 = private constant [9 x i8] c"bodies.yo", align 1
 @.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
 @.d3 = private global [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
 @.d4 = private global [4 x i8] c"\07\00\00\00", align 4
@@ -172,7 +182,7 @@ b0:
   %v13 = trunc i8 %v12 to i1
   br i1 %v13, label %b1, label %b2
 b2:
-  call void @__yo_ir_check_failed(ptr @.d0, i32 25, ptr @.d1, i32 13, i32 41, i32 7, i32 0, i64 0, i64 0)
+  call void @__yo_ll_check_failed(ptr @.d0, i32 25, ptr @.d1, i32 9, i32 41, i32 7, i32 0, i64 0, i64 0)
   unreachable
 b1:
   %v14 = load i32, ptr %v2, align 4
@@ -182,7 +192,7 @@ b1:
   %v18 = load i32, ptr %v17, align 4
   ret i32 %v18
 }
-declare void @__yo_ir_check_failed(ptr, i32, ptr, i32, i32, i32, i32, i64, i64) nounwind noreturn cold
+declare void @__yo_ll_check_failed(ptr, i32, ptr, i32, i32, i32, i32, i64, i64) nounwind noreturn cold
 define i32 @color_number(i32 %v0) nounwind {
 b0:
   %v1 = alloca [4 x i8], align 4
@@ -284,6 +294,12 @@ b0:
   store i8 %v3, ptr %v4, align 1
   %v5 = load i8, ptr %v4, align 1
   ret i8 %v5
+}
+define void @whole(ptr sret([24 x i8]) align 8 %v0, ptr byval([24 x i8]) align 8 %v1, i8 zeroext %v2, ptr byval([8 x i8]) align 4 %v3) nounwind {
+b0:
+  %v4 = alloca [0 x i8], align 1
+  call void @llvm.memcpy.p0.p0.i32(ptr align 8 %v0, ptr align 8 %v1, i32 24, i1 false)
+  ret void
 }
 declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare void @llvm.trap()

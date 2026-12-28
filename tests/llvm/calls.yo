@@ -1,0 +1,175 @@
+//! A program of calls, which two printers answer as they do the one of
+//! `values.yo`. Every value here crosses a call in another way of the C ABI:
+//! as itself, in one register or two, as floats, on the stack, through a
+//! pointer. Each function of `cases` takes one number and gives one; the LLVM
+//! module has every function of this file they reach.
+{ ArrayList } :: import("std/collections/array-list");
+{ Case } :: import("./values.yo");
+extern("c", labs : (fn(x : i64) -> i64));
+// ---------------------------------------------------------------------------
+// What crosses
+// ---------------------------------------------------------------------------
+Bytes3 :: struct(a : u8, b : u8, c : u8);
+derive(Bytes3, Copy, Clone);
+Mixed8 :: struct(a : f32, b : i32);
+derive(Mixed8, Copy, Clone);
+Floats2 :: struct(x : f32, y : f32);
+derive(Floats2, Copy, Clone);
+Floats3 :: struct(x : f32, y : f32, z : f32);
+derive(Floats3, Copy, Clone);
+Doubles4 :: struct(a : f64, b : f64, c : f64, d : f64);
+derive(Doubles4, Copy, Clone);
+IntFloat :: struct(n : i64, r : f64);
+derive(IntFloat, Copy, Clone);
+Twelve :: struct(a : i32, b : i32, c : i32);
+derive(Twelve, Copy, Clone);
+Triple :: struct(a : i64, b : i64, c : i64);
+derive(Triple, Copy, Clone);
+Flag :: struct(flag : bool);
+derive(Flag, Copy, Clone);
+Shape :: enum(Empty, Dot(at : i32), Line(from : i64, to : i64));
+derive(Shape, Copy, Clone);
+// ---------------------------------------------------------------------------
+// As a parameter and as the result
+// ---------------------------------------------------------------------------
+_turn3 :: (fn(v : Bytes3) -> Bytes3)(Bytes3(a : v.c, b : v.a, c : v.b));
+bytes3 :: (fn(n : i64) -> i64)({
+  v := _turn3(_turn3(Bytes3(a : u8(n & i64(15)), b : u8(20), c : u8(30))));
+  (i64(v.a) * i64(10000)) + (i64(v.b) * i64(100)) + i64(v.c)
+});
+_mixed :: (fn(v : Mixed8, k : i32) -> Mixed8)(Mixed8(a : (v.a * f32(2.0)), b : (v.b + k)));
+mixed8 :: (fn(n : i64) -> i64)({
+  v := _mixed(Mixed8(a : f32(n), b : i32(n)), i32(7));
+  i64(v.a) + (i64(v.b) * i64(1000))
+});
+_scaled2 :: (fn(v : Floats2, by : f32) -> Floats2)(Floats2(x : (v.y * by), y : (v.x * by)));
+floats2 :: (fn(n : i64) -> i64)({
+  v := _scaled2(Floats2(x : f32(n), y : f32(3.0)), f32(4.0));
+  (i64(v.x) * i64(1000)) + i64(v.y)
+});
+_scaled3 :: (fn(by : f64, v : Floats3) -> Floats3)(Floats3(x : (v.z * f32(by)), y : v.x, z : v.y));
+floats3 :: (fn(n : i64) -> i64)({
+  v := _scaled3(f64(2.0), Floats3(x : f32(n), y : f32(5.0), z : f32(6.0)));
+  (i64(v.x) * i64(10000)) + (i64(v.y) * i64(100)) + i64(v.z)
+});
+_sum4 :: (fn(v : Doubles4, w : Doubles4) -> Doubles4)(Doubles4(a : (v.a + w.d), b : (v.b + w.c), c : (v.c + w.b), d : (v.d + w.a)));
+doubles4 :: (fn(n : i64) -> i64)({
+  one := Doubles4(a : f64(n), b : f64(2.0), c : f64(3.0), d : f64(4.0));
+  v := _sum4(one, one);
+  (i64(v.a) * i64(1000)) + (i64(v.b) * i64(100)) + (i64(v.c) * i64(10)) + i64(v.d)
+});
+_int_float :: (fn(v : IntFloat) -> IntFloat)(IntFloat(n : (i64(v.r) + i64(1)), r : (f64(v.n) * f64(0.5))));
+int_float :: (fn(n : i64) -> i64)({
+  v := _int_float(IntFloat(n : (n * i64(4)), r : f64(9.0)));
+  (v.n * i64(1000)) + i64(v.r)
+});
+_twelve :: (fn(v : Twelve) -> Twelve)(Twelve(a : v.b, b : v.c, c : (v.a + i32(1))));
+twelve :: (fn(n : i64) -> i64)({
+  v := _twelve(Twelve(a : i32(n), b : i32(2), c : i32(3)));
+  (i64(v.a) * i64(10000)) + (i64(v.b) * i64(100)) + i64(v.c)
+});
+_rotate :: (fn(v : Triple) -> Triple)(Triple(a : v.b, b : v.c, c : v.a));
+triple :: (fn(n : i64) -> i64)({
+  mut(v) := Triple(a : n, b : i64(2), c : i64(3));
+  // The result goes to the place the argument is read from.
+  v = _rotate(v);
+  v = _rotate(v);
+  (v.a * i64(10000)) + (v.b * i64(100)) + v.c
+});
+_flip :: (fn(v : Flag, really : bool) -> Flag)(Flag(flag : (v.flag != really)));
+one :: (fn(n : i64) -> i64)(if(_flip(Flag(flag : (n > i64(3))), n != i64(5)).flag, i64(1), i64(0)));
+_grown :: (fn(s : Shape) -> Shape)(
+  match(s, .Empty => Shape.Dot(at : i32(1)), .Dot(at) => Shape.Line(from : i64(at), to : i64(9)), .Line(from, to) => cond((from == to) => Shape.Empty, true => Shape.Line(from : (from + i64(1)), to : to)))
+);
+shape :: (fn(n : i64) -> i64)({
+  start := cond((n < i64(0)) => Shape.Empty, (n < i64(4)) => Shape.Dot(at : i32(n)), true => Shape.Line(from : n, to : i64(9)));
+  match(_grown(_grown(start)), .Empty => i64(-1), .Dot(at) => i64(at), .Line(from, to) => ((from * i64(100)) + to))
+});
+_longer :: (fn(a : &(str, static), b : &(str, static)) -> &(str, static))(if(a.len() > b.len(), a, b));
+text :: (fn(n : i64) -> i64)(i64(_longer("four", if(n > i64(2), "sixteen", "two")).len()));
+// ---------------------------------------------------------------------------
+// Small results, and arguments past the registers
+// ---------------------------------------------------------------------------
+_low8 :: (fn(n : i64) -> i8)(i8((n & i64(255)) - i64(128)));
+_low16 :: (fn(n : i64) -> u16)(u16((n * n) & i64(65535)));
+small_results :: (fn(n : i64) -> i64)((i64(_low8(n)) * i64(100000)) + i64(_low16(n)));
+_many :: (fn(a : i64, b : Triple, c : Twelve, d : IntFloat, e : Twelve, f : u8, g : Bytes3, h : Floats2, i : bool, j : i16) -> i64)(
+  a + b.c + i64(c.b) + (d.n + i64(d.r)) + (i64(e.c) + i64(f)) + (i64(g.b) + i64(h.y)) + (if(i, i64(1000000), i64(0)) + i64(j))
+);
+many :: (fn(n : i64) -> i64)({
+  t := Twelve(a : i32(1), b : i32(20), c : i32(n));
+  _many(n, Triple(a : i64(1), b : i64(2), c : i64(300)), t, IntFloat(n : i64(4000), r : f64(5.0)), t, u8(250), Bytes3(a : u8(1), b : u8(2), c : u8(3)), Floats2(x : f32(1.0), y : f32(n)), n > i64(0), i16(-7))
+});
+_floats :: (fn(a : f64, b : f64, c : f64, d : f64, e : f64, f : f64, g : f32, h : Floats3, i : Floats2, j : IntFloat, k : f32) -> f64)(
+  (a * f64(1.0)) + (b * f64(2.0)) + (c * f64(3.0)) + (d * f64(4.0)) + ((e * f64(5.0)) + (f * f64(6.0)) + (f64(g) * f64(7.0)) + (f64(h.z) * f64(8.0))) + ((f64(i.x) * f64(9.0)) + (j.r * f64(10.0)) + (f64(k) * f64(11.0)))
+);
+floats :: (fn(n : i64) -> i64)({
+  x := f64(n);
+  i64(_floats(x, f64(1.0), x, f64(2.0), x, f64(3.0), f32(4.0), Floats3(x : f32(1.0), y : f32(2.0), z : f32(n)), Floats2(x : f32(5.0), y : f32(6.0)), IntFloat(n : i64(1), r : x), f32(7.0)))
+});
+// ---------------------------------------------------------------------------
+// Lent, written through, without bytes, generic, recursive, C's
+// ---------------------------------------------------------------------------
+_sum_of :: (fn(v : &Triple, w : &Small) -> i64)(v.a + v.b + v.c + i64(w.x));
+Small :: struct(x : i16, y : i16);
+derive(Small, Copy, Clone);
+_bump :: (fn(v : &mut Triple, by : i64) -> unit)({
+  v.b = (v.b + by);
+});
+lent :: (fn(n : i64) -> i64)({
+  mut(v) := Triple(a : n, b : i64(10), c : i64(100));
+  _bump(&mut v, n);
+  _bump(&mut v, i64(1));
+  _sum_of(&v, &Small(x : i16(-3), y : i16(5)))
+});
+_largest :: (fn(v : &Triple) -> &i64)(if(v.a > v.c, &v.a, &v.c));
+projected :: (fn(n : i64) -> i64)({
+  v := Triple(a : n, b : i64(0), c : i64(4));
+  _largest(&v).*
+});
+_after :: (fn(gap : unit, n : i64, other : unit) -> i64)(n + i64(1));
+no_bytes :: (fn(n : i64) -> i64)(_after((), n, ()));
+_second :: (fn(generic(A : Type, B : Type), a : A, b : B, where(A <: Copy), where(B <: Copy)) -> B)(b);
+generic_call :: (fn(n : i64) -> i64)(_second(u8(3), n) + _second(n, Triple(a : i64(1), b : n, c : i64(1))).b + i64(_second(n, i8(-4))));
+_fib :: (fn(n : i64) -> i64)(if(n < i64(2), n, _fib(n - i64(1)) + _fib(n - i64(2))));
+recursive :: (fn(n : i64) -> i64)(_fib(n));
+of_c :: (fn(n : i64) -> i64)(unsafe(labs(n * i64(-5))));
+// ---------------------------------------------------------------------------
+// Functions as values
+// ---------------------------------------------------------------------------
+_twice :: (fn(f : (fn(v : Triple) -> Triple), v : Triple) -> Triple)(f(f(v)));
+_chosen :: (fn(n : i64) -> (fn(v : Triple) -> Triple))(if(n > i64(0), _rotate, _swap_ends));
+_swap_ends :: (fn(v : Triple) -> Triple)(Triple(a : v.c, b : v.b, c : v.a));
+function_values :: (fn(n : i64) -> i64)({
+  v := _twice(_chosen(n), Triple(a : n, b : i64(2), c : i64(3)));
+  narrow := _low8;
+  (v.a * i64(1000)) + (v.b * i64(10)) + (v.c + i64(narrow(n)))
+});
+cases :: (fn() -> ArrayList(Case))(
+  ArrayList(Case).from(
+    [
+      Case(name : "bytes3", run : bytes3),
+      Case(name : "mixed8", run : mixed8),
+      Case(name : "floats2", run : floats2),
+      Case(name : "floats3", run : floats3),
+      Case(name : "doubles4", run : doubles4),
+      Case(name : "int_float", run : int_float),
+      Case(name : "twelve", run : twelve),
+      Case(name : "triple", run : triple),
+      Case(name : "one", run : one),
+      Case(name : "shape", run : shape),
+      Case(name : "text", run : text),
+      Case(name : "small_results", run : small_results),
+      Case(name : "many", run : many),
+      Case(name : "floats", run : floats),
+      Case(name : "lent", run : lent),
+      Case(name : "projected", run : projected),
+      Case(name : "no_bytes", run : no_bytes),
+      Case(name : "generic_call", run : generic_call),
+      Case(name : "recursive", run : recursive),
+      Case(name : "of_c", run : of_c),
+      Case(name : "function_values", run : function_values)
+    ]
+  )
+);
+export(cases);

@@ -60,8 +60,11 @@
   Provenance,
   prov
 } :: import("../../src/yir/body.yo");
+{ Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
+{ IrFn } :: import("../../src/codegen/llvm/writer.yo");
 { Printer } :: import("../../src/codegen/llvm/places.yo");
 { print_body } :: import("../../src/codegen/llvm/control.yo");
+{ TestNames, symbol_for } :: import("./names.yo");
 // ---------------------------------------------------------------------------
 // Tokens, types
 // ---------------------------------------------------------------------------
@@ -194,11 +197,16 @@ give :: (fn(b : BodyBuilder, rv : Rvalue) -> Body)({
 });
 /// `p.<steps>` of parameter `l`.
 path :: (fn(b : &mut BodyBuilder, l : LocalId, steps : &ArrayList(Step)) -> PlaceId)(b.place(l, steps));
+/// Print `body` as the function `name`.
+print_as :: (fn(p : &mut Printer, body : &Body, name : &str) -> Result(IrFn, Unprinted))({
+  mut(names) := TestNames.new();
+  print_body(p, dyn(&mut names), body, &symbol_for(name, body))
+});
 /// Print `body` as the function of its name. A body of this file is one the
 /// printer prints.
 put :: (fn(p : &mut Printer, body : Body) -> unit)(
   match(
-    print_body(p, &body, body.name.as_str()),
+    print_as(p, &body, body.name.as_str()),
     .Ok(_) => (),
     .Err(why) => panic(`${body.name} is not printed: ${why.detail}`)
   )
@@ -651,6 +659,14 @@ _checks :: (fn(p : &mut Printer) -> unit)({
   _check(&mut b, CheckKind.Requires, u32(1), "requires failed", .Some(Operand.Copy(place : site)), .None);
   b.push(Stmt.Return, at());
   put(p, b.finish());
+  // A clause with a message of its own, reported where it is written.
+  mut(said) := start("checked_said", &_one(&t_bool()), &t_unit());
+  message := said.add_made_const(usize(1), &t_str(), `ensures failed`);
+  own := said.add_const(usize(1), &t_reference(&t_str(), false), String.from("\"must hold\""));
+  tested := copy_of(&said, u32(1));
+  said.push(Stmt.Check(kind : CheckKind.Ensures, operand : tested, fail : CheckFail(clause : usize(1), message : message, location : .None, shown : .None, detail : .Some(Operand.Const(id : own)))), prov(usize(1), &tok(u32(40), u32(6))));
+  said.push(Stmt.Return, at());
+  put(p, said.finish());
 });
 /// `sum_to(n)`: the sum of the numbers below `n`.
 _loops :: (fn(p : &mut Printer) -> unit)({
@@ -851,7 +867,7 @@ slice_at :: (fn() -> Body)({
   give(b, Rvalue.Use(operand : Operand.Copy(place : from)))
 });
 /// A printer whose sites are the module path behind `src/`.
-new_printer :: (fn() -> Printer)(Printer.new((fn(module_path : &String) -> String)(`src/${module_path.*}`)));
+new_printer :: (fn() -> Printer)(Printer.new((fn(module_path : &String, written : bool) -> String)(if(written, `src/${module_path.*}`, module_path.clone()))));
 /// The module of every body of this file.
 build_bodies :: (fn() -> Printer)({
   mut(p) := new_printer();
@@ -869,4 +885,4 @@ build_bodies :: (fn() -> Printer)({
   put(&mut p, known_inside());
   p
 });
-export(tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer, build_bodies);
+export(print_as, tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer, build_bodies);
