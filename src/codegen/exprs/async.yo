@@ -1732,9 +1732,10 @@ _emit_walk_entry :: (fn(n : usize, line : &String, context : &mut FunctionGenera
   context.base.emitter.emit_line("  }");
 });
 /// The release and the abort walk of a frame whose step is `task`'s, and the
-/// dispose of its cell. A finished body has dropped everything, its captures
-/// too; any other frame holds what its state holds, and what the walk has not
-/// dropped the release drops.
+/// dispose of its cell. A finished body has dropped everything it owned; any
+/// other frame holds what its state holds, and what the walk has not dropped
+/// the release drops. Captures that the body was lent are the frame's to drop
+/// in every state.
 _emit_lowered_dispose :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   struct_name := block.*.*.struct_name.clone();
   frame_t := frame_c_type(&struct_name);
@@ -1743,16 +1744,23 @@ _emit_lowered_dispose :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, c
   context.base.emitter.emit_string_line(`void ${struct_name}_frame_release(${frame_t}* sm, int aborted) {`);
   context.base.emitter.emit_line("  (void)sm; (void)aborted;");
   context.base.emitter.emit_string_line(`  if (sm->${STATE_FIELD} != ${STATE_FINISHED}) __yo_sm_drop_locals((void*)sm, ${struct_name}_frame_walk);`);
+  if(task.drops_captures, {
+    context.base.emitter.emit_line("  else {");
+    _emit_frame_capture_drops(&block.*.*.capture_type, context);
+    context.base.emitter.emit_line("  }");
+  });
   _emit_slot_releases(&struct_name, context);
   context.base.emitter.emit_line("}");
   _emit_task_dispose(&block.*.*.async_block_id, &struct_name, &block.*.*.dispose_function_name, &block.*.*.result_type, children.len() > usize(0), context);
-  _emit_lowered_walk(&struct_name, &children, task, context);
+  _emit_lowered_walk(block, &children, task, context);
 });
 /// The abort walk of a frame whose step is `task`'s: the await slot, the frame
-/// of the child that the state waits for, and the values that the state holds.
-_emit_lowered_walk :: (fn(struct_name : &String, children : &ArrayList(EmbeddedChild), task : &LoweredTask, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
-  frame_t := frame_c_type(struct_name);
-  context.base.emitter.emit_string_line(`bool ${struct_name.*}_frame_walk(void* sm_ptr) {`);
+/// of the child that the state waits for, the values that the state holds, and
+/// the captures that are the frame's to drop.
+_emit_lowered_walk :: (fn(block : &DeferredAsyncBlock, children : &ArrayList(EmbeddedChild), task : &LoweredTask, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+  struct_name := block.*.*.struct_name.clone();
+  frame_t := frame_c_type(&struct_name);
+  context.base.emitter.emit_string_line(`bool ${struct_name}_frame_walk(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${frame_t}* sm = (${frame_t}*)sm_ptr;`);
   // The body has aborted its own task: it drops what it owns, and what it
   // holds at its next await the release drops.
@@ -1780,6 +1788,13 @@ _emit_lowered_walk :: (fn(struct_name : &String, children : &ArrayList(EmbeddedC
   for(&task.drops, text => {
     n = (n + usize(1));
     _emit_walk_entry(n, text, context);
+  });
+  if(task.drops_captures, {
+    context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${n + usize(1)}) {`);
+    _emit_frame_capture_drops(&block.*.*.capture_type, context);
+    context.base.emitter.emit_string_line(`    sm->__yo_walk = ${n + usize(1)};`);
+    context.base.emitter.emit_line("    if (__yo_abort_walk_lingers()) return false;");
+    context.base.emitter.emit_line("  }");
   });
   context.base.emitter.emit_line("  return true;");
   context.base.emitter.emit_line("}");
@@ -3740,6 +3755,9 @@ LoweredTask :: struct(
   /// The statements that drop what a suspended frame holds, one entry a
   /// value, in order: each tests the state `s` first.
   drops : ArrayList(String),
+  /// The frame drops the capture record, after everything else
+  /// (`frame_drops_captures`).
+  drops_captures : bool,
   /// Some await waits for a cell, which the frame's slot owns meanwhile.
   has_await_slot : bool
 );
