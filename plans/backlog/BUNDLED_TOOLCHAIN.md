@@ -1,7 +1,8 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
-**Status: DECIDED 2026-12-25; stage S0 is done and S1 (Linux hosts) is being merged.** `.github/workflows/toolchain.yml`
-builds and proves the archives of the two Linux hosts. Nothing is published yet. The maintainer decided the goal and the shape; the
+**Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
+Linux hosts are published (release `toolchain-22.1.8-1`, 2026-12-28) and pinned in `yo`. G-T passed on them. What is left
+of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -397,7 +398,7 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1 | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.97 |
+| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the darwin set, the SDK rule for frameworks, signing, the unused include | 4 to 6 days | v0.2.98 |
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
@@ -432,8 +433,8 @@ with G-T green there.
 **What runs today (S1).** `scripts/toolchain/gate.sh`, started by hand through `toolchain.yml` with `gate=true`, on both
 architectures, in `debian:stable-slim` and Alpine, in six parts: `smoke` (steps 1, 2, 4 and 5), `self` (step 6, with the
 C of `src/main.yo` that `yo` emits there; `prove-yo-cc.sh` builds the released `yo.c`) and the test suites in four
-(step 3). Step 1 is the half with copied archives until they are published; `YO_TAG=<tag>` runs the half with the
-install script. A program for the other architecture is linked and not run. Before the default changes, the workflow
+(step 3). Step 1 is the half with copied archives; `YO_TAG=<tag>` runs the half with the install script, from the first
+release on that pins the archives. A program for the other architecture is linked and not run. Before the default changes, the workflow
 that runs on every develop push must run it.
 
 ## 11. Measurements, and how to repeat them
@@ -478,6 +479,13 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   of the five sanitizers finds its fault and names the line.
 - `yo.c` of v0.2.94 (153 MB) builds in 20 to 22 s at `-O0` and 200 to 228 s at `-O2`, and that yo emits the C that the
   released one emits.
+- G-T, run 52187793660: 24 of 24 jobs green, both architectures, `debian:stable-slim` and Alpine. The language suite and
+  std's tests are 8,385 tests on Debian and 8,383 on Alpine, where two that need a leak verdict are skipped. `yo` compiles
+  `src/main.yo` with the toolchain at `-O2` in 745 to 1,212 s, of which the C is 490 to 886 s.
+- The first runs of G-T were red on three faults outside the toolchain: `Command.current_dir` in a static program, a leak
+  of an aborted `UnixListener.accept`, and a test that expected an aligned buffer. All are fixed.
+- `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
+  refused and leaves nothing behind.
 
 **Not measured, not verified:**
 
@@ -489,7 +497,8 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - The sizes of the macOS and Windows sysroots are estimates from Zig's sources and Rust's packages.
 - The Windows programs were linked and not run. Nothing was tried on a Windows host.
 - lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
-- No test suite ran on any bundled target; one program did.
+- The test suites ran on the Linux targets alone, each on its own architecture (S1).
+- `yo toolchain install` over the network on arm64, and `install.sh` with a release that pins the archives.
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
 - Emscripten with `yo-cc` as its LLVM, and the x64 Emscripten package on Windows arm64, are untried.
