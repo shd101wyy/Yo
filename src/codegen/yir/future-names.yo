@@ -70,6 +70,10 @@ task_wait_of :: (fn(context : &mut FunctionGenerationContext, future : &String, 
   context.uses_task_io = true;
   .Some(`{ ${get_type_string(&io_ty, &mut context.base)} ${io}; if (__yo_task_io(${future.*}, &${io}, sizeof(${io}))) ${run}; else __yo_io_run_until(${future.*}); }`)
 });
+runs_at_once_of :: (fn(context : &mut FunctionGenerationContext, ty : &TypeValue, ensures(!at_once || !context.base.frame_infos.is_empty())) -> (at_once : bool))({
+  c_type := value_c_type(context, ty);
+  match(context.base.frame_infos.get(&c_type), .Some(info) => info.is_sync, .None => false)
+});
 await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, ensures(match(&awaited, .Some(written) => (written.lines.len() > usize(0)), .None => true))) -> (awaited : Option(CAwaited)))({
   if(context.sm_inline_lowering.is_none(), {
     return(.None);
@@ -102,4 +106,4 @@ scoped_cell_of :: (fn(context : &mut FunctionGenerationContext, member : &String
   lines := _written(context, before);
   if(placed, .Some(lines), .None)
 });
-export(value_c_type, future_value_of, future_literal_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of);
+export(value_c_type, future_value_of, future_literal_of, runs_at_once_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of);

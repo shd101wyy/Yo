@@ -9,7 +9,7 @@
 //! argument of the resume in progress.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, BodyKind, LocalId, Operand, PlaceId } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalId, Operand, PlaceId, StmtId, Stmt, SuspendKind } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { STATE_FIELD, CAPTURE_FIELD, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, frame_local_field } :: import("../shared/step.yo");
@@ -48,12 +48,13 @@ _run :: (fn(p : &mut Printer, ensures(p.lines.len() == (old(p.lines.len()) + usi
   p.line(`sm->${STATE_FIELD} = ${STATE_RUNNING};`.as_str())
 );
 /// `await` in state `state`: start the future `value` under `io`, suspend
-/// until it is done, and store its result in `dest`.
+/// until it is done, and store its result in `dest`. Without a state the future
+/// is done when it has started (`runs_at_once`).
 suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), io : Operand, value : Option(Operand), dest : Option(PlaceId), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
   if(match(p.step, .Some(.Async) => false, _ => true), {
     return(.Err(_form(String.from("an await outside a task's step"))));
   });
-  k := match(state, .Some(number) => number, .None => return(.Err(_form(String.from("a suspension without a number")))));
+  k := state.unwrap_or(u32(0));
   future := match(value, .Some(o) => o, .None => return(.Err(_form(String.from("an await of nothing")))));
   io_code := try(operand_code(p, n, body, io));
   code := try(operand_code(p, n, body, future));
@@ -66,12 +67,23 @@ suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state
     .Some(written) => written,
     .None => return(.Err(_form(String.from("an await in a function that is no task"))))
   );
-  for(&awaited.lines, l => p.line(l.as_str()));
-  if(awaited.suspends, {
-    p.resumes.push(k);
-    _run(p);
+  if(awaited.suspends != state.is_some(), {
+    return(.Err(_form(String.from("an await whose state does not say whether it suspends"))));
   });
+  for(&awaited.lines, l => p.line(l.as_str()));
+  if(awaited.suspends, p.resumes.push(k));
   .Ok(())
+});
+/// The awaits of `body` whose future is done when it has started: a value
+/// whose body never waits.
+awaits_at_once :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(found.len() <= body.stmts.len())) -> (found : ArrayList(StmtId)))({
+  mut(found) := ArrayList(StmtId).new();
+  for(body.stmts.indices(), s => {
+    future := match(&body.stmts(s), .Suspend(.Await(_), _, value, _) => value.*, _ => .None);
+    ty := match(future, .Some(o) => type_of_operand(body, o).ok(), .None => .None);
+    if(match(ty, .Some(t) => n.runs_at_once(&t), .None => false), found.push(u32(s)));
+  });
+  found
 });
 /// `yield` in state `state`: hand out `value`, return, and go on here with the
 /// argument of the resume in `dest`.
@@ -123,4 +135,4 @@ in_states :: (fn(states : &ArrayList(usize), requires(states.len() > usize(0)), 
   });
   text
 });
-export(step_local, dispatch, suspend_yield, suspend_await, finish, in_states);
+export(step_local, dispatch, suspend_yield, suspend_await, awaits_at_once, finish, in_states);

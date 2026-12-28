@@ -94,17 +94,17 @@ _place_of :: (fn(body : &mut Body, value : &HeldValue, ensures(usize(p) < body.p
   body.places.push(Place(local : value.local, first_step : first, step_count : u32(value.steps.len())));
   u32(body.places.len() - usize(1))
 });
-/// Give each `suspend` of `body` its number, from 1 on in statement order,
-/// and return the statements.
-_number :: (fn(body : &mut Body, ensures(body.stmts.len() == old(body.stmts.len()))) -> ArrayList(StmtId))({
+/// Give each `suspend` of `body` that is not in `at_once` its number, from 1 on
+/// in statement order, and return the statements.
+_number :: (fn(body : &mut Body, at_once : &ArrayList(StmtId), ensures(body.stmts.len() == old(body.stmts.len()))) -> ArrayList(StmtId))({
   mut(suspends) := ArrayList(StmtId).new();
   for(body.stmts.indices(), s => {
     numbered := match(
       &body.stmts(s),
-      .Suspend(kind, _, value, dest) => {
+      .Suspend(kind, _, value, dest) => if(at_once.contains(&u32(s)), Option(Stmt).None, {
         suspends.push(u32(s));
         Option(Stmt).Some(Stmt.Suspend(kind : kind.*, state : .Some(u32(suspends.len())), value : value.*, dest : dest.*))
-      },
+      }),
       _ => .None
     );
     match(
@@ -117,9 +117,11 @@ _number :: (fn(body : &mut Body, ensures(body.stmts.len() == old(body.stmts.len(
   });
   suspends
 });
-/// Lay out the frame of `body`, or say why it has none. A body it refuses is
+/// Lay out the frame of `body`, or say why it has none. The `suspend`s in
+/// `at_once` never give up control, for the future they wait for runs to its
+/// end when it starts: they get no number and no state. A body it refuses is
 /// not to be printed: some of its statements may have their numbers.
-lay_out_frame :: (fn(body : &mut Body, ensures(match(&r, .Ok(_) => body.frame.is_some(), .Err(why) => (why.len() > usize(0))))) -> (r : Result(unit, String)))({
+lay_out_frame :: (fn(body : &mut Body, at_once : &ArrayList(StmtId), ensures(match(&r, .Ok(_) => body.frame.is_some(), .Err(why) => (why.len() > usize(0))))) -> (r : Result(unit, String)))({
   cond(
     !kind_suspends(body.kind) => return(.Err(String.from("a body that does not suspend"))),
     !body.closed => return(.Err(String.from("the body is open"))),
@@ -139,7 +141,7 @@ lay_out_frame :: (fn(body : &mut Body, ensures(match(&r, .Ok(_) => body.frame.is
     .None => ()
   );
   held := match(held_at_suspensions(body), .Some(list) => list, .None => return(.Err(String.from("a suspended enum has lost a part and its variant is not known"))));
-  suspends := _number(body);
+  suspends := _number(body, at_once);
   live := liveness(body, &graph, LiveMode.Value);
   out := _addresses_out(body, &graph);
   mut(kept) := Bits.new(body.locals.len());
@@ -153,14 +155,17 @@ lay_out_frame :: (fn(body : &mut Body, ensures(match(&r, .Ok(_) => body.frame.is
   for(&held, at => {
     k := match(
       at.stmt,
-      .None => usize(0),
-      .Some(s) => match(&body.stmts(usize(s)), .Suspend(_, state, _, _) => usize(state.unwrap_or(u32(0))), _ => usize(0))
+      .None => Option(usize).Some(usize(0)),
+      .Some(s) => match(&body.stmts(usize(s)), .Suspend(_, state, _, _) => state.*.map(number => usize(number)), _ => .None)
     );
-    for(&at.values, value => {
-      kept.set(usize(value.local));
-      p := _place_of(body, value);
-      states.index_mut(k).holds.push(p);
-    });
+    if(
+      k.is_some(),
+      for(&at.values, value => {
+        kept.set(usize(value.local));
+        p := _place_of(body, value);
+        states.index_mut(k.unwrap_or(usize(0))).holds.push(p);
+      })
+    );
   });
   // The fields, the widest first, so that none needs padding before it.
   mut(locals) := ArrayList(LocalId).new();
