@@ -14,11 +14,12 @@ fixed before the first sample.
 | `widen` | `show_profile`, over a function whose error already combines two | 3 types, one of them a composite; 8 cases | yes |
 | `narrow` | `page_or_default`, which handles one failure; its type must say so | 1 composite, 3 cases left | no |
 
-**Subjects.** The models `opus` and `sonnet`, ten samples of each task: 80 samples, 60 of them combining. A sample is a new agent that
-reads one file, its prompt (`intro.md`, the whole pack, `sources.yo`, the task), and answers with the text of its file. It has no compiler.
-The agents are of Claude Code's type `Explore`, at the effort `high`: unlike the general type it is not given the project's `AGENTS.md`, nor the memory of earlier sessions.
-When the answer does not pass, one more new agent gets the same prompt, the answer, and the output of the step that failed:
-one repair round.
+**Subjects.** The models `opus` (`claude-opus-5-6`) and `sonnet` (`claude-sonnet-5-6`), ten samples of each task: 80 samples, 60 of them combining. A
+sample is a fresh `claude -p` session (Claude Code 2.1.354, effort `high`) in an empty directory outside the repository, with no settings, no project instructions, no
+memory, no earlier message and no tool. Its prompt is `intro.md`, the whole pack, `sources.yo` and the task; it answers with the text of its file. It has no
+compiler. When the answer does not pass, one more fresh session gets the same prompt, the answer, and the output of the step that failed: one repair
+round. `session.py` starts the sessions, at most three at a time, and `session.py smoke` asks a session of each model what it was given.
+(Subagents of a working session were the first plan. Each is given a copy of what the user said to that session, and here that named the question.)
 
 **Passing.** `yo check` accepts the answer, the hidden test compiles with it, and the test prints the expected lines. For `narrow` the type has
 to be narrowed too: a `match` on `.Err(.NotFound(_))` of the result is refused, and the error type is not made of a `PageError`.
@@ -28,6 +29,9 @@ to be narrowed too: a `match` on `.Err(.NotFound(_))` of the result is refused, 
 **The threshold** (fixed by the ruling). A combining function is *bad* when, after at most one repair round, it does not pass, or its error type is
 `AnyError`, or its error type is no enum or struct at all (`String`, a number). **More than 15% bad among the 60, so 10 or more, reopens the question of
 GitHub issue #2861.** The two models count together. `narrow` and the numbers of each model are reported beside it and do not decide.
+
+**A limit of the method.** Callers have to tell the failures apart, so `AnyError` is the harder way in these tasks. The result says little about functions whose
+callers only report a failure.
 
 **Also reported:** the pass rate of the first attempt, repair rounds, lines of the answer (not blank, not only a comment), `map_err` calls, and the class of
 each failure: the code of the first error, or `output`, or `not narrowed`.
