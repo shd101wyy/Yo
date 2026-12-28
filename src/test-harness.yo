@@ -18,6 +18,7 @@
 { RefCell } :: import("std/sync/refcell");
 { generate_expr_from_code } :: import("./parser.yo");
 { canonical_module_path } :: import("./utils.yo");
+{ reject_idle_tests, note_batch_test_bodies } :: import("./evaluator/test-body.yo");
 /// Extract the test body expression from a `test("name", { body })` call.
 /// Returns the second argument (the body expression).
 extract_test_body :: (fn(expr : &AstExpr) -> Option(AstExpr))(
@@ -144,6 +145,8 @@ _selected_bodies :: (fn(exprs : &ArrayList(AstExpr), selected : &ArrayList(usize
 /// `main` and `main` in an `export`, and with the import the harness's
 /// functions read the environment through.
 _without_tests :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) => (out.len() <= (exprs.len() + usize(1))), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))({
+  // Here, and not where the module is evaluated: the forms are gone by then.
+  try(reject_idle_tests(exprs));
   mut(out) := ArrayList(AstExpr).new();
   (ei : usize) = usize(0);
   while(ei < exprs.len(), ei = (ei + usize(1)), {
@@ -164,6 +167,7 @@ _without_tests :: (fn(exprs : &ArrayList(AstExpr), ensures(match(&r, .Ok(out) =>
 /// (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
 /// `__yo_test_io := io` keeps `io` used when no selected body names it.
 _test_runner_fn :: (fn(name : &String, bodies : &ArrayList(AstExpr), ensures(match(&r, .Ok(f) => ast_expr_is_fn_call_of(f, BK_CONST, .None), .Err(_) => true))) -> (r : Result(AstExpr, AnyError)))({
+  note_batch_test_bodies(bodies);
   mut(arms) := String.new();
   (j : usize) = usize(0);
   while(j < bodies.len(), j = (j + usize(1)), {
