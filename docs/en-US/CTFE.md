@@ -451,9 +451,9 @@ test("Compile-time assertions", {
 });
 ```
 
-A condition that depends on a run-time value is not checked, neither in a function body nor in a `test` block:
-`comptime_assert` passes there also when the condition is false. Assert on compile-time values only, and use `assert`
-for the others.
+A condition that reads a run-time value (a parameter, a local, a call of a function that runs, `runtime(..)`) and
+that nothing decides at compile time is an error: it would check nothing. Use `assert` for it. What a type says about a
+run-time value is known at compile time, so `comptime_assert(size_of(type_of(x)) == usize(4))` is checked.
 
 ### Compile-Time Expected Errors
 

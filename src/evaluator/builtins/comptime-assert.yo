@@ -9,21 +9,29 @@
   ast_expr_token,
   ast_expr_id,
   ast_expr_is_atom,
+  ast_expr_is_atom_of,
+  ast_expr_is_fn_call_of,
+  ast_expr_is_type_of_call,
   ast_expr_to_string,
-  clone_expr_fresh_ids
+  clone_expr_fresh_ids,
+  BF_DOT,
+  BK_COLON,
+  BF_RUNTIME
 } :: import("../../expr.yo");
 {
   new_expr_info,
   expr_info_table_set,
-  expr_info_table_get
+  expr_info_table_get,
+  lookup_method_callee_type
 } :: import("../../expr-info.yo");
-{ Environment } :: import("../../env.yo");
+{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   is_bool_val,
   is_unknown_val,
+  is_type_value,
   create_unknown_val,
   value_to_string
 } :: import("../../value.yo");
@@ -32,9 +40,9 @@
 { get_func_param_comptime } :: import("../../function-value.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ is_unit_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_function_type } :: import("../../types/guards.yo");
 { is_bool_type, is_str_type, is_comptime_string_type } :: import("../../types/guards.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
 { witness_as_bool_note } :: import("../utils.yo");
@@ -176,10 +184,105 @@ _has_no_open_param :: (fn(func_type : &Option(TypeValue), ensures(!r || match(fu
     _ => false
   )
 );
+/// The part of `e` that only the running program has: a binding that is not a
+/// compile-time one (`x`, `x.n`), `runtime(..)`, or a call of a function that
+/// is no compile-time function (by name, a method, a function value). `.None`
+/// for a condition over compile-time values alone, which may be unknown for
+/// another reason.
+_run_time_part :: (
+  fn(
+    e : &AstExpr,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures(!ast_expr_is_atom(e) || match(&r, .Some(p) => ast_expr_is_atom(p), .None => true))
+  ) -> (r : Option(AstExpr))
+)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => match(
+      get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+      .Some(v) => if(v.*.is_compile_time_only(), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(e.*))),
+      .None => Option(AstExpr).None
+    ),
+    Rc(.FnCall(_, func, Rc(args), is_infix, _)) => {
+      (found : Option(AstExpr)) = .None;
+      (first : usize) = usize(0);
+      (last : usize) = args.len();
+      cond(
+        // A field name and a label are no reads: `x.n` reads `x`, `n : x` reads `x`.
+        ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => {
+          last = usize(1);
+        },
+        ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2))) => {
+          first = usize(1);
+        },
+        ast_expr_is_atom_of(&func.*, BF_RUNTIME) => {
+          found = .Some(Rc.clone(e.*));
+        },
+        is_infix.* => (),
+        // `type_of(x)` reads the type of `x`, which is known.
+        ast_expr_is_type_of_call(e, Option(usize).None) => {
+          last = usize(0);
+        },
+        true => match(
+          &func.*,
+          Rc(.Atom(_, f_tok)) => match(
+            get_variables_from_env(env, &f_tok.*.*.value.*).last().cloned(),
+            .Some(f) => if(_is_run_time_fn_type(&variable_value_type(&f)), {
+              found = .Some(Rc.clone(e.*));
+            }),
+            .None => ()
+          ),
+          Rc(.FnCall(_, _, Rc(callee_args), _, _)) => {
+            callee_type := match(
+              expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&func.*)),
+              .Some(i) => Option(TypeValue).Some(i.ty()),
+              .None => Option(TypeValue).None
+            );
+            // A method or an associated function is recorded under the call;
+            // `E.V(x)` on a type is not, and constructs.
+            object_is_type := (
+              ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))) && match(
+                callee_args.get(usize(0)).cloned(),
+                .Some(o) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .Some(i) => is_type_value(&i.value()), .None => false),
+                .None => false
+              )
+            );
+            runs := match(
+              lookup_method_callee_type(ast_expr_id(e)),
+              .Some(t) => _is_run_time_fn_type(&t),
+              .None => (!object_is_type && match(&callee_type, .Some(t) => _is_run_time_fn_type(t), .None => false))
+            );
+            if(runs, {
+              found = .Some(Rc.clone(e.*));
+            }, {
+              found = _run_time_part(&func.*, env, ctx);
+            });
+          }
+        )
+      );
+      (i : usize) = first;
+      while(found.is_none() && (i < last) && (i < args.len()), i = (i + usize(1)), {
+        match(
+          args.get(i).cloned(),
+          .Some(a) => {
+            found = recur(&a, env, ctx);
+          },
+          .None => ()
+        );
+      });
+      found
+    }
+  )
+);
+/// The type of a function whose result is no compile-time value.
+_is_run_time_fn_type :: (fn(ty : &TypeValue, ensures(!r || is_function_type(ty))) -> (r : bool))(
+  match(ty, Rc(.Func({ meta })) => !meta.*.*.result_is_comptime_only, _ => false)
+);
 /// Run the condition of a `comptime_assert` that validating its body could not
 /// decide: validation calls no compile-time function, so a condition over one
-/// read as unknown and a false assertion passed. A `test` block is evaluated
-/// no other time, so there a condition that is still unknown is an error
+/// read as unknown and a false assertion passed. A condition that is still
+/// unknown because it reads a run-time value is an error: it would check nothing
 /// (issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md).
 _run_undecided_condition :: (
   fn(
@@ -206,6 +309,9 @@ _run_undecided_condition :: (
     .Some(info) => info.value(),
     .None => Option(EvalValue).None
   );
+  // What is still unknown and reads a run-time value no later evaluation
+  // decides either: the check would be dropped.
+  undecided := match(&value, .Some(v) => !is_bool_val(v), .None => true);
   match(
     value,
     .Some(v) => match(
@@ -213,15 +319,19 @@ _run_undecided_condition :: (
       Rc(.BoolVal(b)) => if(!b.*, {
         try(_throw_assert_failed(expr, arg_expr, msg_expr_opt, env, ctx));
       }),
-      _ => {
-        in_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(body) => match(body.kind, .TestBlock => true, _ => false), .None => false);
-        if(in_test, {
-          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(arg_expr), `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(arg_expr)}\n\nValue:\n${value_to_string(&v)}`)))));
-        });
-      }
+      _ => ()
     ),
     .None => ()
   );
+  if(undecided, {
+    match(
+      _run_time_part(arg_expr, env, ctx),
+      .Some(part) => {
+        return(.Err(dyn(Box.new(format_error_message_with_help(ast_expr_token(&part), &`\`comptime_assert\` cannot check this condition: \`${ast_expr_to_string(&part)}\` is a run-time value`, Option(String).Some(String.from("use `assert` from \"std/assert\", which checks it when the program runs")))))));
+      },
+      .None => ()
+    );
+  });
   .Ok(())
 });
 evaluate_comptime_assert :: (
