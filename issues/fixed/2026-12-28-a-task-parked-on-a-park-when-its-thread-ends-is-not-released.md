@@ -2,6 +2,8 @@
 
 **Severity:** S3 — a leak at the end of a thread: the task, what it captured and what its body holds. Drops that should run there do not run.
 
+**Status:** fixed (v0.2.96).
+
 ## Reproducer
 
 ```yo
@@ -35,6 +37,15 @@ A task that awaits a `spawn_blocking` whose call has not ended when `main` retur
 
 `docs/en-US/ASYNC_AWAIT.md` says that a task still pending when its thread's body returns is aborted and released. `__yo_async_thread_exit_release` (`src/codegen/async/runtime-core.yo`) does that for tasks on the ready queue, and each backend's teardown for tasks parked on a timer or an I/O operation. Nothing lists the operations that wait on a park: `__yo_async_park_op` links the operation to its token (`t->op`) and to nothing the thread can walk.
 
-## Direction
+## Fix
 
-Link the waiting tokens of a thread (two pointers in `__yo_waker_token_t`, set in `__yo_async_park_op`, cleared in `__yo_park_unlink`, both on the owner's thread), and let the exit release call `__yo_io_teardown_abort_waiters(t->op)` for each before it drains the ready queue. The drops of an aborted task can wake or cancel other parks, so walk until the list is empty. It costs 16 bytes per token and two writes per wait; check `plans/backlog/ALLOCATION_FREE_ASYNC.md`'s budgets.
+`src/codegen/async/runtime-core.yo`: a token whose operation waits is linked into its thread's list (`__yo_parked`), set in `__yo_async_park_op` and cleared in `__yo_park_unlink`, both on the owner's thread. The exit release aborts the tasks of that list before it drains the ready queue.
+
+The same test found two more tasks that were left:
+
+- A task suspended in `yield_now`. The exit release now completes the pending yields, which queues their tasks for the drain.
+- A task that joins a task aborted there (`io.await(child.join(io))`), whatever the child waited for. The drain aborted the join wait instead of completing it, and an aborted wait queues nobody.
+
+A token is 64 bytes now (48 before). `scripts/bench/async-chain.yo`, clang `-O2`, user instructions per iteration, before and after: a contended `Mutex` pair 3402 and 3488, a channel round trip 2778 and 2832, a spawn with one park and its wake 1049 and 1070, about 20 for each wait on a park. `chain`, `select`, `timeout`, `spawn` and `yield` are unchanged. The cycles of all of them differ by less than the noise between runs.
+
+Test: `tests/async/task-release-at-exit.test.yo`. An `atexit` handler compares the number of drops, so it needs no leak verdict. Ten of its eleven tests fail without the fix.

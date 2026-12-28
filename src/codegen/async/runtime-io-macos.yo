@@ -1123,9 +1123,7 @@ static void __yo_timer_arm(__yo_io_future_t* future, uint64_t milliseconds) {
 // heap's reference is released. The task still parked on each timer is
 // released first, through its ordinary abort path, while the future's cancel
 // hook can still deregister the timer (__yo_io_teardown_abort_waiters); the
-// abort cancels and REMOVES heap nodes, so the pass walks a snapshot of the
-// futures (each still holds the heap's reference until its own abort, and the
-// helper holds its own across it).
+// abort cancels and REMOVES heap nodes, so the helper gets a snapshot of the futures.
 static void __yo_timer_teardown(void) {
   if (__yo_timer_count > 0) {
     __yo_io_future_t** snapshot = (__yo_io_future_t**)__yo_malloc(__yo_timer_count * sizeof(__yo_io_future_t*));
@@ -1133,9 +1131,7 @@ static void __yo_timer_teardown(void) {
       for (size_t i = 0; i < __yo_timer_count; i++) {
         snapshot[i] = __yo_timers[i]->future;
       }
-      for (size_t i = 0; i < __yo_timer_count; i++) {
-        __yo_io_teardown_abort_waiters(snapshot[i]);
-      }
+      __yo_io_teardown_abort_waiters(snapshot, __yo_timer_count);
       __yo_free(snapshot);
     }
   }
@@ -1349,9 +1345,7 @@ static void __yo_io_cleanup(void) {
             }
           }
         }
-        for (i = 0; i < abortable; i++) {
-          __yo_io_teardown_abort_waiters(snapshot[i]);
-        }
+        __yo_io_teardown_abort_waiters(snapshot, abortable);
         __yo_free(snapshot);
       }
     }

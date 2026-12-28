@@ -57,15 +57,15 @@ emit_wasm :: (fn() -> String)({
 test("core: the teardown waiter-abort helper is emitted", {
   c := emit_core();
   assert(
-    c.contains(String.from("static void __yo_io_teardown_abort_waiters(__yo_io_future_t* f) {")),
+    c.contains(String.from("static void __yo_io_teardown_abort_waiters(__yo_io_future_t** ops, size_t n) {")),
     String.from("the teardown waiter-abort helper is missing")
   );
-  // It must hold its own reference across the abort (the abort can drop the
-  // backend's and the waiter's slot references) and leave a still-pending
-  // future terminal with its waiters taken.
+  // An abort can drop every reference to an operation of the list, so each is
+  // held before the first abort; one that lives in a frame is held by its task
+  // (a reference to it makes the frame's release panic).
   assert(
-    c.contains(String.from("__yo_incr_rc((void*)f);")),
-    String.from("the helper does not pin the future across the abort")
+    c.contains(String.from("held[i] = __yo_io_op_hold(ops[i]);")),
+    String.from("the helper does not hold the operations across the aborts")
   );
 });
 test("core: the thread-exit hook aborts and drains the ready queue", {
@@ -92,6 +92,11 @@ test("core: the thread-exit hook aborts and drains the ready queue", {
   assert(
     c.contains(String.from("__yo_waiters_dispatch(cont->state_machine);")),
     String.from("the ready-queue drain does not re-queue waiter lists")
+  );
+  // The tasks parked on a park or a yield, which no backend knows.
+  assert(
+    c.contains(String.from("  __yo_async_abort_parked();\n  __yo_async_finish_yields();\n")),
+    String.from("the release does not abort the tasks parked on a park or a yield")
   );
   // The backend goes first: its teardown aborts the tasks parked on pending
   // operations, which is what puts them on the queue this drain empties.
