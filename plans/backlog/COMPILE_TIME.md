@@ -388,6 +388,63 @@ that part packed in a file of its own, which `check` never opens, and unpack it 
 A second lane can start steps 1 and 2 now; neither touches `src/evaluator/calls`, origins or borrows, which are
 the loan-facts pass's until v0.2.96 is cut.
 
+### 5.5 A checkout costs the same wherever it is
+
+**The guarantee** (maintainer, 2026-12-27: *guarantee the compilation speed across git worktrees*; registry:
+`COMPILE_TIME.path-free`). The same content in two directories gives
+
+1. the same C, byte for byte, however the entry file is typed,
+2. the same instruction count and peak memory, within 1%,
+3. one build: what the first directory built, the second one copies.
+
+`scripts/bootstrap/worktree_gate.sh` checks all three, and that a build after an edit equals a clean one. CI runs it on
+a small project on every develop push (`memory-ratchet`, part `work`), and on `scripts/build-site.yo` once a day
+(`worktree-gate.yml`), which takes 19 minutes on this box. The daily run also checks that std, which lies in this
+repository, is checked as std (76 s). The CLI case `shared-build-in-another-checkout` checks point 3
+in every battery.
+
+**The keys.** A module's key holds no directory: `std:/…`, `root:/…` for the project (the directory of the nearest
+`yo.toml`, else of the nearest `build.yo`, else the target's own), `store:/<hash>/…` for a fetched package. `file://…` stays for any other file. A
+module beside the root, in its repository or in a package it depends on by path, is `root:/../…`. `module_fs_path` turns
+a key into a path, to open the file or to print a position; diagnostics print what they printed before
+(`module_text`, and `scripts/cli-diff-test.sh` fails a case whose output holds a key). A file of std or of a package has
+its key through a symlink too; two paths inside one project, one through a symlink, are two modules, since their relative
+imports name different files. The language
+server, `yo fix`, `yo doc` and `yo effects` name no root and work with paths.
+
+**The shared cache** (`src/shared-cache.yo`), in `<cache>/objects/`:
+
+- *Objects.* A C unit's object is named by the hash of the unit, the shared header, what the C headers give it (the
+  preprocessor's output over every preprocessor line of the program), the flags, the C compiler, and the variables it
+  reads. Debug information adds the unit's path.
+- *Finished builds.* What a build reads is known only after it, so it is found in two steps. The key is the hash of what
+  is known before: the bytes of the running compiler, the options, every `YO_*` variable but the ones listed as harmless,
+  the C compiler, the linker and the libraries in its search path. Each record under the key lists every input: modules,
+  manifests and lock files, C headers (by content, and by what they give), the files the linker names with `-t`, and the
+  files whose appearance would change what is read. All are compared before the artifact is used.
+- *The shell.* `nix develop` puts `<where it was entered>/outputs/out/lib` into the search path of every program. Nothing
+  makes that directory, and it would make each checkout's programs differ, so `compile` leaves it out.
+- An entry is written under a name of the process and renamed, so two builds may run at once.
+- `YO_CACHE_MAX` caps the directory (§6), oldest use first. `--no-cache` turns all of it off.
+
+What is not shared: Windows, wasm, `zig` and `emcc`; debug information on macOS; C options that name a file or this
+processor (`-march=native`). A build that comes from the cache prints its warnings again.
+
+**Not yet**: a checkout that differs in one file is evaluated again in full, and only the C units that did not change
+come from the cache. The project image does that (A5). What it can take from here:
+
+| Of the shared cache | For a project image |
+| --- | --- |
+| The names of modules (`root:/…`, `store:/…`, `std:/…`) | As they are. State that holds no directory can be mapped in any checkout |
+| The compiler's content hash and the `YO_*` variables (`compiler_content_id`, `yo_environment`) | As they are: the conditions "build id" and "knobs" of §5.3 |
+| The options (`shareable_options`) | Only those that evaluation reads. The C compiler, the linker, their environment, `--optimize` and `-o` are no part of an image's key, so a debug and a release build share one |
+| The records `yo`, `file` and `absent`: modules, manifests, files read at compile time, and files whose appearance would change what is read | The same lines, with another use. For a finished build one difference means a miss. For an image the lines that differ are the list of changed modules that `mm_revalidate_plan` starts from |
+| The records `headers`, `flag`, `say`, `err` | Not needed: they are about the C compile and the link |
+| A name under the process, then a rename; `YO_CACHE_MAX` and the oldest use first | As they are |
+
+So an image is found in two steps as well: the key without the module contents, then the record with the fewest
+differences instead of the one with none.
+
 ## 6. Disk
 
 | | Yo | Rust |
@@ -405,8 +462,8 @@ What to do (A4):
 
 1. **Clean up without being asked.** After a build, at most once a day: toolchains that no recorded project pins and
    that are not among the two newest; `yo_tmp_*` directories older than a day (39 here); `solvers/`; then the least
-   recently used of `objects/`, `verify-cache/` and images until the cache is under a cap. **Default 1 GB**, `YO_CACHE_MAX`
-   to change it. Packages are not counted: `yo cache gc` already knows which ones a project needs.
+   recently used of `objects/` (done with §5.5), `verify-cache/` and images until the cache is under a cap. **Default
+   1 GB**, `YO_CACHE_MAX` to change it. Packages are not counted: `yo cache gc` already knows which ones a project needs.
 2. **Do not leave the C behind.** 42 of markdown-yo's 43 MB are C text next to the program it became. Write it to a
    temporary file unless `--emit-c-to` or a build option asks for it. `scripts/make-portable-c.sh` and the gates that
    read `yo-out/**/yo.c` ask for it.

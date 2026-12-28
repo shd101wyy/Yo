@@ -411,9 +411,14 @@ artifacts in-process against the warm module cache (the `cc` leg stays a child; 
 decides what compiles). `--profile` prints `profile: watch round N <ms> rss=…MB` (round 1 is the cold
 baseline); `--max-rss-mb N` re-execs at a round boundary above N MB.
 
+**A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
+checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
+measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
+asks for the C with `--emit-c-to`.
+
 **Chunked C emission** (`yo compile src/main.yo --emit-chunks auto --jobs 8 --profile`; also
-`--chunk-by module`, `--no-chunk-lto`) splits the C into translation units behind a per-unit `.o` cache
-(`<obj>.inputs-sha256`: the unit's C, the flags, the C compiler and its version; `YO_BUILD_NO_CACHE=1` disables it) and reports
+`--chunk-by module`, `--no-chunk-lto`) splits the C into translation units, whose objects every checkout
+shares in `<cache>/objects/` (named by the unit's C, the C headers, the flags and the C compiler), and reports
 `chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)`. The C leg is the small part of a self-build;
 the evaluator dominates. Fids embed source positions, so an INSERTION above a definition dirties every
 caller's unit below it; a body-only edit dirties one unit. `--chunk-by module` keeps a module in one unit.

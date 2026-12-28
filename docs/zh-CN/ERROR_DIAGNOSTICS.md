@@ -204,7 +204,7 @@ Yo 经由 C 编译。若不加处理，C 编译器自己的诊断会指向生成
 运行时脚手架）保持真实的 C 行号：
 
 ```c
-#line 42 "app.yo"
+#line 42 "root:/app.yo"
   len := __yo_strlen(...);
 #line 2603630 "out.c"
 ```
@@ -217,9 +217,12 @@ Yo 经由 C 编译。若不加处理，C 编译器自己的诊断会指向生成
   重新渲染为所选 `--error-format` 下的常规结构化诊断 ——
   `error: incompatible pointer types` 会像任何 Yo 错误一样带
   `--> app.yo:12:9` 锚点；
-- 标准库的文件写作 `std/<路径>`，因此生成的 C 与 std 的安装位置无关。调试器需要知道
-  `std` 所在的目录才能找到它：gdb 用 `directory <目录>`，lldb 用
-  `settings set target.source-map std <目录>/std`；
+- 项目的文件写作 `root:/<路径>`，标准库的文件写作 `std:/<路径>`，包的文件写作
+  `store:/<哈希>/<路径>`，因此生成的 C 与它们所在的目录无关。`yo compile -g` 无需其他设置：它把真实
+  目录告诉 C 编译器，调试器便能找到这些文件。自行编译生成的 C 时，需要说明这些目录：
+  可以告诉 C 编译器（`-fdebug-prefix-map=root:/=<项目目录>/`、
+  `-fdebug-prefix-map=std:/=<std 目录>/`；`yo compile -g -v` 会打印它使用的选项），
+  也可以之后告诉 gdb（`set substitute-path root: <项目目录>`）；
 - `--emit-chunks` 同样支持：每个翻译单元的恢复指令指向该单元自己的
   chunk 文件。
 

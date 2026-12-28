@@ -1,0 +1,158 @@
+/// Tests for the names of a project's modules in `src/utils.yo`:
+/// `root:/<path from the project's root>` and `store:/<hash>/<path in the
+/// package>`, which hold no directory (plans/backlog/COMPILE_TIME.md §5.5).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+import("std/fmt");
+{ assert } :: import("std/assert");
+{
+  set_std_module_root,
+  set_project_module_root,
+  forget_project_module_root,
+  names_no_directory,
+  module_key_of_path,
+  module_fs_path,
+  canonical_module_path,
+  name_entry_module,
+  forget_entry_spelling,
+  module_shown_path,
+  module_text,
+  site_text,
+  module_names_state,
+  restore_module_names,
+  module_key_display,
+  stable_func_id,
+  generate_new_temp_variable_name
+} :: import("../../src/utils.yo");
+{ package_root } :: import("../../src/manifest.yo");
+{ create_dir_all, symlink } :: import("std/fs/dir");
+{ write_string } :: import("std/fs/file");
+{ TempDir } :: import("std/fs/temp");
+/// A project at `root` with nothing beside it, and the store at `/c/store`.
+_project :: (fn(root : &String) -> unit)({
+  forget_project_module_root();
+  set_std_module_root(`/opt/yo/std`);
+  assert(set_project_module_root(root, &ArrayList(String).new(), &`/c/store`), "the root is taken");
+});
+test("a module below the root is named from it, and its file is where it was", {
+  _project(&`/w/one`);
+  key := module_key_of_path(`/w/one/src/lexer.yo`);
+  assert(key == `root:/src/lexer.yo`, "the key");
+  assert(names_no_directory(&key), "holds no directory");
+  assert(module_fs_path(&key) == `/w/one/src/lexer.yo`, "the file");
+  assert(module_key_display(&key) == `src/lexer.yo`, "what the C prints");
+  assert(canonical_module_path(`file:///w/one/src/lexer.yo`) == key, "a file key");
+  assert(canonical_module_path(`/w/one/src/a/../lexer.yo`) == key, "a path with dots");
+  assert(canonical_module_path(&key) == key, "the key itself");
+});
+test("two checkouts give one key, one function id and one temporary", {
+  path := `src/a.yo`;
+  _project(&`/w/one`);
+  one := module_key_of_path(`/w/one/${path}`);
+  id_one := stable_func_id(``, &one, usize(4), usize(2));
+  temp_one := generate_new_temp_variable_name(&one, usize(4), usize(2));
+  _project(&`/home/me/a/much/longer/path`);
+  two := module_key_of_path(`/home/me/a/much/longer/path/${path}`);
+  assert(one == two, "one key");
+  assert(id_one.substring(usize(0), id_one.len() - usize(6)) == stable_func_id(``, &two, usize(4), usize(2)).substring(usize(0), id_one.len() - usize(6)), "one id, but for the count of its mints");
+  assert(temp_one.substring(usize(0), usize(30)) == generate_new_temp_variable_name(&two, usize(4), usize(2)).substring(usize(0), usize(30)), "one temporary, but for the count");
+});
+test("a fetched package is named by its hash, also when the store lies in the project", {
+  forget_project_module_root();
+  assert(set_project_module_root(&`/w/one`, &ArrayList(String).new(), &`/w/one/.cache/store`), "the root");
+  key := module_key_of_path(`/w/one/.cache/store/ab12/src/lib.yo`);
+  assert(key == `store:/ab12/src/lib.yo`, "the key");
+  assert(module_fs_path(&key) == `/w/one/.cache/store/ab12/src/lib.yo`, "the file");
+  assert(module_key_display(&key) == `src/lib.yo`, "what the C prints");
+});
+test("a package beside the project is named from its root, any other file by its path", {
+  forget_project_module_root();
+  mut(beside) := ArrayList(String).new();
+  beside.push(`/w/lib`);
+  assert(set_project_module_root(&`/w/one`, &beside, &`/c/store`), "the root");
+  key := module_key_of_path(`/w/lib/src/lib.yo`);
+  assert(key == `root:/../lib/src/lib.yo`, "climbs out of the root");
+  assert(module_fs_path(&key) == `/w/lib/src/lib.yo`, "the file, without dots");
+  assert(module_key_of_path(`/w/other/a.yo`) == `file:///w/other/a.yo`, "a directory nobody named");
+  assert(module_key_of_path(`/w/library/a.yo`) == `file:///w/library/a.yo`, "a name that starts like it");
+  assert(module_key_of_path(`/w/one`) == `file:///w/one`, "the root itself is no module");
+});
+test("std inside the project keeps its own names", {
+  forget_project_module_root();
+  set_std_module_root(`/w/yo/std`);
+  assert(set_project_module_root(&`/w/yo`, &ArrayList(String).new(), &`/c/store`), "the root");
+  assert(module_key_of_path(`/w/yo/std/fmt/index.yo`) == `std:/fmt/index.yo`, "std first");
+  assert(module_key_of_path(`/w/yo/src/main.yo`) == `root:/src/main.yo`, "then the project");
+});
+test("the first root holds, and none is taken after a module was named by its path", {
+  _project(&`/w/one`);
+  assert(!set_project_module_root(&`/w/two`, &ArrayList(String).new(), &`/c/store`), "a second root");
+  assert(module_key_of_path(`/w/one/a.yo`) == `root:/a.yo`, "the first one holds");
+  assert(module_key_of_path(`/w/two/a.yo`) == `file:///w/two/a.yo`, "a second project keeps its path");
+  forget_project_module_root();
+  early := module_key_of_path(`/w/one/a.yo`);
+  assert(early == `file:///w/one/a.yo`, "no root yet");
+  assert(!set_project_module_root(&`/w/one`, &ArrayList(String).new(), &`/c/store`), "too late: the module has a key");
+  assert(module_key_of_path(`/w/one/a.yo`) == early, "and keeps it");
+});
+test("an entry file has one name however it is typed, and its positions print it as typed", {
+  _project(&`/w/one`);
+  assert(name_entry_module(&`/w/one/src/main.yo`) == `root:/src/main.yo`, "absolute");
+  assert(module_shown_path(&`root:/src/main.yo`) == `/w/one/src/main.yo`, "shown as typed");
+  assert(name_entry_module(&`/w/one/src/../src/main.yo`) == `root:/src/main.yo`, "with dots");
+  assert(module_shown_path(&`root:/src/main.yo`) == `/w/one/src/../src/main.yo`, "the last spelling");
+  assert(module_shown_path(&`root:/src/a.yo`) == `/w/one/src/a.yo`, "an imported module prints its file");
+  forget_entry_spelling(&`root:/src/main.yo`);
+  assert(module_shown_path(&`root:/src/main.yo`) == `/w/one/src/main.yo`, "loaded as an import since");
+  assert(name_entry_module(&`/tmp/a.yo`) == `/tmp/a.yo`, "a file of no project");
+  assert(canonical_module_path(&`_`) == `_`, "a token of no file has no path");
+  forget_project_module_root();
+  assert(name_entry_module(&`src/main.yo`) == `src/main.yo`, "a run without a project");
+});
+test("the process that runs the C compiler prints positions as this one does", {
+  _project(&`/w/one`);
+  _named := name_entry_module(&`/w/one/./src/main.yo`);
+  state := module_names_state();
+  forget_project_module_root();
+  restore_module_names(&state);
+  assert(module_shown_path(&`root:/src/main.yo`) == `/w/one/./src/main.yo`, "the entry file");
+  assert(module_shown_path(&`root:/src/a.yo`) == `/w/one/src/a.yo`, "another module");
+});
+test("no text for a person holds a module's name", {
+  _project(&`/w/one`);
+  _named := name_entry_module(&`/w/one/src/main.yo`);
+  assert(module_text(&`root:/src/main.yo`) == `/w/one/src/main.yo`, "the entry file as typed");
+  assert(module_text(&`root:/src/a.yo`) == `file:///w/one/src/a.yo`, "another module of the project");
+  assert(module_text(&`store:/abc/src/lib.yo`) == `file:///c/store/abc/src/lib.yo`, "a package's");
+  assert(module_text(&`/tmp/a.yo`) == `/tmp/a.yo`, "a path is no name");
+  assert(site_text(&`root:/src/a.yo:3:14`) == `file:///w/one/src/a.yo:3:14`, "a table's key");
+  assert(site_text(&`root:/src/main.yo:3:14|Copy`) == `/w/one/src/main.yo:3:14|Copy`, "with what follows it");
+  assert(site_text(&`-`) == `-`, "no site");
+});
+test("std's directory in its own repository is no module of the project", {
+  _project(&`/w/one`);
+  set_std_module_root(&`/w/one/std`);
+  assert(module_key_of_path(&`/w/one/std/allocator.yo`) == `std:/allocator.yo`, "a file of it is std's");
+  assert(package_root(&`/w/one/std/allocator.yo`, &Option(String).Some(`/w/one/std`)).unwrap() == `/w/one/std`, "and std is its package");
+});
+test("a file of std and of a package has one name through a symlink", {
+  dir := io.await(TempDir.new(io)).unwrap();
+  at := dir.path().to_string();
+  io.await(create_dir_all(&`${at}/one/std/fmt`, io)).unwrap();
+  io.await(create_dir_all(&`${at}/store/ab12`, io)).unwrap();
+  io.await(write_string(&`${at}/one/std/fmt/index.yo`, "", io)).unwrap();
+  io.await(write_string(&`${at}/store/ab12/lib.yo`, "", io)).unwrap();
+  io.await(write_string(&`${at}/one/a.yo`, "", io)).unwrap();
+  io.await(symlink(&`${at}/one/std`, &`${at}/one/link`, io)).unwrap();
+  io.await(symlink(&`${at}/store`, &`${at}/one/packages`, io)).unwrap();
+  io.await(symlink(&`${at}/one`, &`${at}/two`, io)).unwrap();
+  forget_project_module_root();
+  set_std_module_root(&`${at}/one/std`);
+  assert(set_project_module_root(&`${at}/one`, &ArrayList(String).new(), &`${at}/store`), "the root");
+  assert(module_key_of_path(&`${at}/one/link/fmt/index.yo`) == `std:/fmt/index.yo`, "std by a link");
+  assert(module_key_of_path(&`${at}/one/link/fmt/new.yo`) == `std:/fmt/new.yo`, "a file that is not there yet");
+  assert(module_key_of_path(&`${at}/one/packages/ab12/lib.yo`) == `store:/ab12/lib.yo`, "a package by a link");
+  assert(module_key_of_path(&`${at}/two/a.yo`) == `root:/a.yo`, "the project from outside");
+  set_std_module_root(&`${at}/two/link`);
+  assert(module_key_of_path(&`${at}/one/std/fmt/index.yo`) == `std:/fmt/index.yo`, "std itself given by a link");
+});

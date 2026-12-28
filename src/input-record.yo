@@ -219,6 +219,18 @@ _replay_touch :: (fn(t : &String) -> unit)({
 });
 /// The files read so far, in first-open order.
 input_files :: (fn() -> ArrayList(String))(g_input_files.with(_c_clone_strings).iter().map(p => module_fs_path(p)).collect(ArrayList(String)));
+/// The inputs as hash and module key, in first-open order. The hash is empty
+/// when hashing was off.
+input_file_records :: (fn(ensures(r.len() == g_input_files.with(_c_len_1))) -> (r : ArrayList(Tuple(String, String))))({
+  mut(out) := ArrayList(Tuple(String, String)).new();
+  names := g_input_files.with(_c_clone_strings);
+  hashes := g_input_hashes.with(_c_clone_strings);
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    out.push((hashes(i).clone(), names(i).clone()));
+  });
+  out
+});
 /// The inputs as `<sha256> <absolute path>` lines, in first-open order — the
 /// depfile's format. The hash comes FIRST so a path containing spaces still
 /// parses by splitting at the first space.
@@ -280,6 +292,7 @@ export(
   module_cache_hit,
   input_files,
   input_file_entries,
+  input_file_records,
   set_input_hashing,
   input_hashing_enabled,
   record_env_read,

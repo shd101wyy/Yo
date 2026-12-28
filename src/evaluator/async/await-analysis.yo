@@ -40,7 +40,7 @@
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, BF_GEN, BF_CORO, BF_YIELD, BF_RECUR, BK_COND, BK_MATCH, ast_call_args_unmarked, ast_expr_to_string, is_function_literal } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_method_callee_type, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
-{ codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
+{ codegen_tables_enabled, debug_knob, site_text } :: import("../../utils.yo");
 {
   SuspensionKind,
   SuspendableBodyFacts,
@@ -1576,7 +1576,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
     sites := ArrayList(String).new();
     (si : usize) = usize(0);
     while(si < scc.len(), si = (si + usize(1)), {
-      sites.push(match(nodes.get(scc(si).clone()).cloned(), .Some(n) => n.site.clone(), .None => scc(si).clone()));
+      sites.push(match(nodes.get(scc(si).clone()).cloned(), .Some(n) => site_text(&n.site), .None => site_text(&scc(si))));
     });
     sites.sort();
     line := String.from("yo: await-graph cycle:");
@@ -1599,7 +1599,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
         where := if(task_kinds.contains_key(s), "task", "sync");
         what := if(k.* == u8(1), "io", "other");
         op := match(all_ops.get(s.clone()).cloned(), .Some(t) => type_to_string(&t), .None => String.from("?"));
-        site_lines.push(`yo: await-graph ${where} ${what} ${s.clone()}: ${op}`);
+        site_lines.push(`yo: await-graph ${where} ${what} ${site_text(s)}: ${op}`);
       });
     });
     site_lines.sort();

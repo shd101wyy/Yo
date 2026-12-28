@@ -17,7 +17,7 @@
 } :: import("./expr.yo");
 { RefCell } :: import("std/sync/refcell");
 { generate_expr_from_code } :: import("./parser.yo");
-{ canonical_module_path } :: import("./utils.yo");
+{ canonical_module_path, canonical_module_file } :: import("./utils.yo");
 { reject_idle_tests, note_batch_test_bodies } :: import("./evaluator/test-body.yo");
 /// Extract the test body expression from a `test("name", { body })` call.
 /// Returns the second argument (the body expression).
@@ -232,7 +232,8 @@ test_harness_program :: (fn(entry : &String, exprs : &ArrayList(AstExpr), select
         });
         if(fi == files.len(), {
           files.push(file.clone());
-          out.push(try(generate_expr_from_code(&`__yo_test_file_${fi} :: import("${file}")`)));
+          // By its file: an import refuses a module's canonical name (`root:/…`, `std:/…`), which no source may write.
+          out.push(try(generate_expr_from_code(&`__yo_test_file_${fi} :: import("${canonical_module_file(&file)}")`)));
         });
         `__yo_test_file_${fi}.${_PART_FN}${k}`
       });

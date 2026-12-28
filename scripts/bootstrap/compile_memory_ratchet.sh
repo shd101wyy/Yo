@@ -39,9 +39,10 @@ out=$(mktemp -d)
 chmod 777 "$out"
 start=$(date +%s)
 # The inner shell reads its OWN cgroup's counters before it exits, while the
-# scope still exists. HOME is forwarded for the dependency store.
+# scope still exists. HOME is forwarded for the dependency store. Nothing comes
+# from the shared cache: this is a measurement.
 sudo systemd-run --scope --quiet -p MemoryMax="$LIMIT" -p MemorySwapMax=0 \
-  env HOME="$HOME" YO_MAIN_STACK_MB=4096 sh -c '
+  env HOME="$HOME" YO_MAIN_STACK_MB=4096 YO_BUILD_NO_CACHE=1 sh -c '
     "$1" compile src/main.yo --std-path ./std --optimize 2 -o "$2/yo-built" > "$2/log" 2>&1
     rc=$?
     cg=$(cut -d: -f3 /proc/self/cgroup)

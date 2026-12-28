@@ -10,7 +10,7 @@
 //! 0-based internally (the `Token` basis) and RUNE columns, not bytes; the
 //! `+1` is display-only, and the caret padding counts runes so the underline
 //! lands under the right character on lines with multibyte text before it.
-{ is_std_module_key, module_fs_path } :: import("./utils.yo");
+{ module_shown_path, module_text } :: import("./utils.yo");
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -923,7 +923,8 @@ _severity_ansi :: (fn(sev : Severity) -> &(str, static))(
 /// scheme and any trailing separator, so the same resolver output spelled
 /// either way compares equal.
 _normalize_path_prefix :: (fn(p : &String) -> String)({
-  out := module_fs_path(p);
+  // An entry file as typed: `yo check ./std` shows std's own warnings.
+  out := module_shown_path(p);
   while((out.len() > usize(1)) && (out.substring(out.len() - usize(1), out.len()) == "/"), {
     out = out.substring(usize(0), out.len() - usize(1));
   });
@@ -973,19 +974,21 @@ take_user_warnings :: (fn(std_root : &String, cache_root : &String) -> ArrayList
   });
   kept
 });
-/// Take + render + print the user warnings in the process's current
-/// format; a no-op while the warnings gate is off or nothing survives the
-/// filter. Edges call this wherever warnings should surface: the end of
-/// main, after each watch round, and on the error-exit path (before the
-/// error renders — warnings were emitted first).
-flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
+/// Take the user warnings, rendered in the process's current format; empty
+/// while the warnings gate is off or when nothing survives the filter.
+rendered_user_warnings :: (fn(std_root : &String, cache_root : &String, ensures(g_warnings_enabled || r.is_empty())) -> (r : String))({
   if(!g_warnings_enabled, {
-    return;
+    return(String.new());
   });
   kept := take_user_warnings(std_root, cache_root);
-  if(kept.len() > usize(0), {
-    emit_rendered_text(render_diagnostics_for_mode(&kept));
-  });
+  if(kept.is_empty(), String.new(), render_diagnostics_for_mode(&kept))
+});
+/// Take + render + print the user warnings. Edges call this wherever warnings
+/// should surface: the end of main, after each watch round, and on the
+/// error-exit path (before the error renders — warnings were emitted first).
+flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
+  text := rendered_user_warnings(std_root, cache_root);
+  if(!text.is_empty(), emit_rendered_text(&text));
 });
 /// One diagnostic entry. `source_line` is the source text at `span.row`,
 /// extracted once at construction — the renderer never re-reads files.
@@ -994,10 +997,7 @@ flush_user_warnings :: (fn(std_root : &String, cache_root : &String) -> unit)({
 /// A span path as a person reads it: a demand-loaded module's key is a
 /// `file://` URI, which the human and short renderers print as the plain path
 /// (the JSON and SARIF renderers keep the path as recorded).
-_display_path :: (fn(p : &String) -> String)(module_fs_path(p));
-/// A span path as the JSON and SARIF reports write it: a module of std by the
-/// `file://` spelling of its file, any other path as recorded.
-_report_path :: (fn(p : &String, ensures(!is_std_module_key(&r))) -> (r : String))(if(is_std_module_key(p), `file://${module_fs_path(p)}`, p.clone()));
+_display_path :: (fn(p : &String) -> String)(module_shown_path(p));
 Diagnostic :: struct(
   code : Option(String),
   severity : Severity,
@@ -1397,7 +1397,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
         span_keys := ArrayList(String).new();
         span_vals := ArrayList(JsonValue).new();
         span_keys.push(String.from("file"));
-        span_vals.push(JsonValue.Str(value : _report_path(&d.span.path)));
+        span_vals.push(JsonValue.Str(value : module_text(&d.span.path)));
         span_keys.push(String.from("row"));
         span_vals.push(JsonValue.Number(value : f64(d.span.row)));
         span_keys.push(String.from("col"));
@@ -1432,7 +1432,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
               rk := ArrayList(String).new();
               rv := ArrayList(JsonValue).new();
               rk.push(String.from("file"));
-              rv.push(JsonValue.Str(value : _report_path(&r.span.path)));
+              rv.push(JsonValue.Str(value : module_text(&r.span.path)));
               rk.push(String.from("row"));
               rv.push(JsonValue.Number(value : f64(r.span.row)));
               rk.push(String.from("col"));
@@ -1591,7 +1591,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
           lkeys := ArrayList(String).new();
           lvals := ArrayList(JsonValue).new();
           lkeys.push(String.from("uri"));
-          lvals.push(JsonValue.Str(value : _report_path(&d.span.path)));
+          lvals.push(JsonValue.Str(value : module_text(&d.span.path)));
           pkeys := ArrayList(String).new();
           pvals := ArrayList(JsonValue).new();
           pkeys.push(String.from("artifactLocation"));
@@ -1621,7 +1621,7 @@ render_diagnostics_sarif :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
             alkeys := ArrayList(String).new();
             alvals := ArrayList(JsonValue).new();
             alkeys.push(String.from("uri"));
-            alvals.push(JsonValue.Str(value : _report_path(&r.span.path)));
+            alvals.push(JsonValue.Str(value : module_text(&r.span.path)));
             rkeys := ArrayList(String).new();
             rvals := ArrayList(JsonValue).new();
             rkeys.push(String.from("deletedRegion"));
@@ -1723,7 +1723,7 @@ export(render_diagnostics_sarif);
 export(render_diagnostics_for_mode, set_error_format, error_format, emit_rendered_text, emit_chatter, keep_stdout_for_data);
 export(set_color_enabled, color_enabled);
 export(set_warnings_enabled, warnings_enabled, emit_warning, emit_scoped_warning, take_warnings, emit_deferred_error, take_deferred_errors, deferred_error_count, truncate_deferred_errors);
-export(take_user_warnings, flush_user_warnings);
+export(take_user_warnings, flush_user_warnings, rendered_user_warnings);
 export(edit_distance, suggest_name);
 export(register_std_export, lookup_std_exporters, lookup_std_modules_under);
 export(rust_std_name_hint, float_method_import_hint, float_constant_import_hint);

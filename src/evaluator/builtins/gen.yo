@@ -110,7 +110,7 @@
   is_stripped_statement
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
-{ fnv1a64, without_type_variable_numbers, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name } :: import("../../utils.yo");
+{ fnv1a64, without_type_variable_numbers, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
 { EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
@@ -1230,7 +1230,7 @@ _check_frame_cycle :: (fn(struct_id : &String, ctx : &EvalContext) -> Result(uni
         site := match(gen_type_info(struct_id), .Some(gi) => gi.site.clone(), .None => String.new());
         is_coro := match(gen_type_info(struct_id), .Some(gi) => gi.is_coro, .None => false);
         word := if(is_coro, "coroutine", "generator");
-        msg := `The frame of the ${word} at ${site} contains itself: this local holds a ${word} whose frame holds this one, across a \`yield\`, so the frame's size would be infinite.`;
+        msg := `The frame of the ${word} at ${site_text(&site)} contains itself: this local holds a ${word} whose frame holds this one, across a \`yield\`, so the frame's size would be infinite.`;
         // The repair boxes the call the local is bound from (a `for`'s
         // source, a coroutine's `inner := depth(...)`), when it is a named
         // call written on one line. A box of a coroutine is resumed as the
@@ -1734,7 +1734,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   pos := `${tok.*.module_path.*}:${(tok.*.row + u32(1)).to_string()}:${(tok.*.column + u32(1)).to_string()}`;
   pending_depth := g_pending_gens.with(_c_pending_len);
   if(debug_knob(`YO_DEBUG_GEN`).is_some(), {
-    eprintln(`[gen-pending] pos=${pos} slot=${saved_slot_some_id.clone().unwrap_or(String.new())} fn=${_enclosing_fn_of_slot(ctx, &saved_slot_some_id).unwrap_or(String.new())} item=${slot_item.is_some().to_string()}`);
+    eprintln(`[gen-pending] pos=${site_text(&pos)} slot=${saved_slot_some_id.clone().unwrap_or(String.new())} fn=${_enclosing_fn_of_slot(ctx, &saved_slot_some_id).unwrap_or(String.new())} item=${slot_item.is_some().to_string()}`);
   });
   match(
     _enclosing_fn_of_slot(ctx, &saved_slot_some_id),

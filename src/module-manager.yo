@@ -26,7 +26,7 @@ env_mod :: import("std/env");
 { record_input_file, input_hashing_enabled, module_load_begin, module_load_end, module_cache_hit } :: import("./input-record.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
-{ profile_record_module } :: import("./utils.yo");
+{ profile_record_module, module_text } :: import("./utils.yo");
 {
   AstExpr,
   ast_expr_to_string,
@@ -39,7 +39,7 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64, canonical_module_path, is_std_module_key, module_fs_path, module_key_of_path, set_std_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ fnv1a64, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
@@ -81,12 +81,14 @@ env_mod :: import("std/env");
 } :: import("./evaluator/exprs/import.yo");
 {
   find_manifest,
+  find_upwards,
   load_manifest,
   resolve_import_roots,
   read_lock_text,
   read_file_sync,
   file_exists_sync
 } :: import("./manifest.yo");
+{ get_global_cache_dir, get_store_dir } :: import("./cache.yo");
 { clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible } :: import("./evaluator/module-loader.yo");
 { purge_type_trait_methods_owned_by, purge_trait_impl_sites_owned_by, purge_inherent_method_sites_owned_by, take_owned_func_ids, take_owned_expr_ids, purge_trait_defaults_owned_by, type_trait_method_values_owned_by, registration_owner, set_registration_owner } :: import("./evaluator/values/type-trait-methods.yo");
 { summarize_function_bodies, purge_mutation_summaries } :: import("./evaluator/effects/mutation-summary.yo");
@@ -1078,7 +1080,7 @@ _rev_add_module :: (fn(modules : &mut ArrayList(String), excluded : &HashSet(Str
       mi = (mi + usize(1));
     });
   });
-  if(!skip && (module.starts_with("file://") || is_std_module_key(module)) && !module_cache_has(module.clone()), {
+  if(!skip && (module.starts_with("file://") || names_no_directory(module)) && !module_cache_has(module.clone()), {
     skip = true;
   });
   if(!skip, {
@@ -2188,6 +2190,83 @@ _register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyErr
   );
   .Ok(())
 });
+/// The module roots of the packages the project depends on: what the
+/// `--imports` file lists, or the closure of `manifest_path`. Reads and
+/// registers nothing else; a file with an error gives none, and the
+/// registration that follows reports it.
+_dependency_root_files :: (fn(manifest_path : &Option(String), ensures(r.is_empty() || manifest_path.is_some() || get_imports_file_override().is_some())) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  match(
+    get_imports_file_override(),
+    .Some(p) => {
+      text := match(read_file_sync(&p), .Ok(bytes) => String.from_bytes(bytes), .Err(_) => String.new());
+      for(
+        text.split("\n").map(piece => piece.trim().to_string()).collect(ArrayList(String)),
+        line => match(
+          line.find("="),
+          .Some(k) => if(!line.starts_with("#"), out.push(line.substring(k + usize(1), line.len()).trim().to_string())),
+          .None => ()
+        )
+      );
+    },
+    .None => match(
+      manifest_path,
+      .Some(m) => match(
+        load_manifest(m),
+        .Ok(manifest) => match(
+          resolve_import_roots(&manifest, &read_lock_text(&manifest).unwrap_or(.None)),
+          .Ok(found) => for(&found.roots, r => out.push(r.root.clone())),
+          .Err(_) => ()
+        ),
+        .Err(_) => ()
+      ),
+      .None => ()
+    )
+  );
+  out
+});
+/// Name the project this process works on after its first target, the file or
+/// directory `target` as typed, before any of its modules is loaded: modules
+/// are keyed by their path from the project's root
+/// (plans/backlog/COMPILE_TIME.md §5.5). The root is the directory of the
+/// nearest `yo.toml`, else of the nearest `build.yo`; without either, the
+/// target's own directory, so that how the target was typed does not matter.
+/// Beside it, the repository around it, the packages it depends on by path and
+/// the working directory above it are named from it. The language
+/// server names none: it edits files of any project, and emits no C.
+mm_set_project_root :: (fn(target : &String) -> unit)({
+  if(has_project_module_root(), {
+    return;
+  });
+  // std's name comes before the project's, so it is known first.
+  set_std_module_root(&resolve_std_path());
+  file := canonical_module_file(target);
+  own_dir := if(file.ends_with(".yo"), Path.new(file.as_str()).parent().map(d => d.to_string()).unwrap_or(file.clone()), file.clone());
+  manifest := find_manifest(&own_dir);
+  project_file := match(&manifest, .Some(m) => Option(String).Some(m.clone()), .None => find_upwards(&own_dir, "build.yo"));
+  root := match(&project_file, .Some(m) => Path.new(m.as_str()).parent().map(d => d.to_string()).unwrap_or(own_dir.clone()), .None => own_dir.clone());
+  mut(beside) := ArrayList(String).new();
+  cwd := match(process_current_dir(), .Ok(c) => c.normalize().to_string(), .Err(_) => String.new());
+  if(root.starts_with(`${cwd}/`), beside.push(cwd));
+  (mut(up) : Option(Path)) = Path.new(root.as_str()).parent();
+  if(!file_exists_sync(&`${root}/.git`), {
+    while(up.is_some(), {
+      dir := up.unwrap();
+      if(file_exists_sync(&`${dir.to_string()}/.git`), {
+        beside.push(dir.to_string());
+        up = .None;
+      }, {
+        up = dir.parent();
+      });
+    });
+  });
+  for(_dependency_root_files(&manifest), lib => {
+    dir := match(Path.new(lib.as_str()).parent(), .Some(d) => d.to_string(), .None => String.new());
+    package := match(find_manifest(&dir), .Some(m) => Path.new(m.as_str()).parent().map(d => d.to_string()).unwrap_or(dir), .None => dir);
+    if(!package.is_empty(), beside.push(package));
+  });
+  _named := set_project_module_root(&root, &beside, &get_store_dir(&get_global_cache_dir()));
+});
 /// Register the import roots of the manifest above `fs_path`, re-reading it
 /// even when the same manifest was registered before: `yo fix
 /// --module-names` rewrites `[modules]` and then resolves through it again.
@@ -2403,9 +2482,10 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
     return(Option(String).None);
   });
   if(env_mod.env.var("YO_DEBUG_WARM").is_ok(), {
-    eprintln(`[warmload] MISS path=${abs.clone()}`);
+    eprintln(`[warmload] MISS path=${module_text(abs)}`);
   });
   touch_mark := module_load_begin();
+  forget_entry_spelling(abs);
   std_path := match(g_loader_std_path.clone(), .Some(s) => s, .None => String.from(""));
   fs_path := module_fs_path(abs);
   // Phase 0: this load's read+parse / evaluation walls. `prof_t0` spans the
@@ -2419,7 +2499,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   src_bytes := match(
     read_out.get(usize(0)).cloned(),
     .Some(b) => b,
-    .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to read module "${abs}"`)))
+    .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to read module "${module_text(abs)}"`)))
   );
   // Record the hash of the bytes just read, NOT a re-read later: the artifact
   // stamp is built from this, and a re-read after the compile would absorb any
@@ -2451,7 +2531,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   parsed_exprs := match(
     parse_out.get(usize(0)).cloned(),
     .Some(es) => es,
-    .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to parse module "${abs}"`)))
+    .None => return(Option(String).Some(match(_take_load_error(), .Some(m) => m, .None => `Failed to parse module "${module_text(abs)}"`)))
   );
   // A test file whose tests this batch runs (`yo test --together`).
   mod_exprs := match(
@@ -2518,7 +2598,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
       match(
         _take_load_error(),
         .Some(m) => m,
-        .None => `Failed to evaluate module "${abs}"`
+        .None => `Failed to evaluate module "${module_text(abs)}"`
       )
     )
   )
@@ -3082,9 +3162,10 @@ mm_load_file :: (
   // (the P1 single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md
   // D2): the owning edge prints it, and the caller logs the file from `ok`.
   note_std_root(std_path);
-  // The prelude's tokens carry its key, not the path a caller spelled.
-  input_path := if(mm_resolve_entry_abs(typed_path, std_path) == PRELUDE_MODULE_KEY, String.from(PRELUDE_MODULE_KEY), typed_path.clone());
-  shown_path := module_fs_path(&input_path);
+  // The prelude's tokens carry its key, not the path a caller spelled; so do
+  // those of an entry file in a run that has a project (`name_entry_module`).
+  input_path := if(mm_resolve_entry_abs(typed_path, std_path) == PRELUDE_MODULE_KEY, String.from(PRELUDE_MODULE_KEY), name_entry_module(typed_path));
+  shown_path := module_shown_path(&input_path);
   try(_load_imports_file());
   try(_register_manifest_import_roots(&module_fs_path(&mm_resolve_entry_abs(input_path.clone(), std_path.clone()))));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env
@@ -3286,6 +3367,7 @@ export(
   mm_resolve_entry_abs,
   mm_resolve_import_abs,
   mm_register_manifest_import_roots,
+  mm_set_project_root,
   mm_invalidate_document,
   mm_set_open_document,
   mm_forget_open_document,
