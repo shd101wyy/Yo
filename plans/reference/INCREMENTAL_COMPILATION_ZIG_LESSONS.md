@@ -817,6 +817,12 @@ Design:
    and non-watch builds keep the child-process spawn. The build-file
    evaluation now shares mm's ExprInfoTable so its specializations are
    emittable by the artifact compiles.**
+   **TAKEN OUT in v0.2.96: a round is a `yo build` process again
+   (`_run_watch_round`, `src/cli.yo`). A repaired error stayed, the stamp
+   lacked the modules behind a cached one, and the C could differ from a
+   clean build's
+   (`issues/fixed/2026-12-28-build-watch-fails-for-good-after-one-error-in-a-function-body.md`).
+   It comes back when every compared round equals a clean build.**
 3. **`yo test` batches compile in-process under one evaluator.** This is
    the largest wall-clock consumer in the repo (78 min for
    `tests/internal`, measured 2026-09-21; the older 22 min figure predates
@@ -892,7 +898,8 @@ Design:
    runner's fires at file boundaries past YO_TEST_MAX_RSS_MB (default
    4096, `--resume-from`/`--accum-*` forwarding, #765), and
    `yo build --watch --max-rss-mb N` arms the same at EDIT-round
-   boundaries (round 1 is the baseline, not accumulation — a check there
+   boundaries (until v0.2.96, which took the in-process rounds out;
+   round 1 is the baseline, not accumulation — a check there
    thrashes; measured 41 restarts in 120 s before the scoping). RSS per
    round is reported under `--profile` in BOTH loops (`profile: watch
    round N <wall> rss=…MB` / the test runner's per-file lines). The

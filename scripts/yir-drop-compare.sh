@@ -21,7 +21,7 @@
 #   SHARD=<i>/<n>         CI: the programs whose index is i modulo n
 #   OUT=<dir>             keep the logs and the manifest there
 #   KNOBS="A=1 B=2"       the environment of each compile (default
-#                         "YO_DROP_TRACE=1 YO_YIR=all")
+#                         "YO_DROP_TRACE=1 YO_YIR=all YO_BORROW_FACTS=pass")
 # The sets: `origins` is every program of tests/origins/unsound whose header
 # says `// expect: accept` (a rejected one emits nothing); `tests` is every
 # language test file (not tests/internal, tests/cli-cases, tests/origins or
@@ -34,7 +34,7 @@ set -uo pipefail
 YO=${YO:-yo}
 ROOT=$PWD
 JOBS=${JOBS:-4}
-KNOBS=${KNOBS:-"YO_DROP_TRACE=1 YO_YIR=all"}
+KNOBS=${KNOBS:-"YO_DROP_TRACE=1 YO_YIR=all YO_BORROW_FACTS=pass"}
 [ -d tests/origins/unsound ] && [ -d std ] || { echo "run from the repository root" >&2; exit 2; }
 
 sets=()
@@ -133,7 +133,7 @@ compile_one() { # <program> <log>
   rm -f "$c"
 }
 export -f compile_one
-tr '\t' '\n' <"$runs" | xargs -d '\n' -n 2 -P "$JOBS" bash -c 'compile_one "$0" "$1"'
+tr '\t\n' '\0\0' <"$runs" | xargs -0 -n 2 -P "$JOBS" bash -c 'compile_one "$0" "$1"'
 
 # A compile that failed says nothing of drops: it is its own failure.
 rc=0

@@ -51,8 +51,10 @@ accepts one and refuses the other, and both are right.
 Four right programs of 2026-12-25 are entry conditions of rule O2-d (a type definition names every origin it
 holds), which waits for B4 because the tree checker refuses them and the pass accepts them:
 `static-field-beside-named-origin` and `static-field-beside-generic-field` (P1), `member-self-result-assigned-twice`
-(P5) and `holder-copy-through-reference-returned` (P6). They cannot stand in `tests/origins/unsound/`, whose accept
-programs the tree checker must accept; here each has a `precision` row, so the gate fails if the pass refuses one.
+(P5) and `holder-copy-through-reference-returned` (P6). Each has a `precision` row, so the gate fails if the pass refuses one. An
+accepted program of `tests/origins/unsound/` that the tree checker refuses has a row in
+`tests/origins/BOTH-REFUSE.tsv` as well: a user gets the tree checker's error for it until the pass decides alone
+(LOAN_FACTS_PASS §8.5, item 2a).
 
 `typevar-result-lends-parameter` (with its accepted twin `-pos`) and `typevar-result-lends-receiver` are the
 generic-body half of the open S1 on a result written with a type variable: the tree checker accepts both and the
@@ -145,7 +147,8 @@ One row for each difference that the rules below do not excuse. Columns, separat
 
 The kinds, as §8.1 defines them: `hole` (the checker accepts what the pass rejects, and the program is unsound),
 `precision` (the checker rejects what the pass accepts; the row covers every left-over entry of the checker in
-that unit), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two codes, or the two sides' first
+that unit), `missed` (the checker rejects what the pass accepts, and the program is unsound: a user is safe while
+both must accept, and the pass may not decide alone while such a row stands; it names an issue), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two codes, or the two sides' first
 entries differ by code), `site` (one violation on two lines, or the firsts differ by line), `follow-on` (an entry
 that exists only because its side went on after an earlier rejection; its `evidence` is the unit of the twin
 `<name>.repaired.yo`, which that side accepts), `cut-short` (a rule the pass does not own ended the body after an
