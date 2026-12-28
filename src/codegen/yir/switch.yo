@@ -49,7 +49,7 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { record_global_asm } :: import("../../expr-info.yo");
 { Body, BodyKind, Callee, PlaceId, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
-{ sig_result, step_base, operand_type } :: import("../../yir/place-type.yo");
+{ step_base, operand_type } :: import("../../yir/place-type.yo");
 { clone_some_fresh } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Kept, kept_key, same_body, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
@@ -62,6 +62,7 @@
 { RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
+{ pointee_of } :: import("./constants.yo");
 { CNames, CSymbol } :: import("./names.yo");
 { STATE_FIELD, frame_local_field, frame_drops_captures } :: import("../shared/step.yo");
 { LoweredTask } :: import("../exprs/async.yo");
@@ -410,10 +411,17 @@ _returned_future :: (fn(n : &mut Dyn(CNames), body : &Body, callee : &Callee, ty
     callee,
     .Direct(f) => {
       row := body.fns.index(usize(f.*));
-      symbol := match(n.fn_symbol(&match(&row.instance, .Some(id) => id.clone(), .None => row.def.clone())), .Some(found) => found, .None => return(.None));
-      slot := match(sig_result(&symbol.sig), .Some(found) => _value_type(&found), .None => return(.None));
-      if((have != symbol.result) && (n.type_c_name(&slot) == symbol.result), .Some(slot), .None)
+      match(n.fn_symbol(&match(&row.instance, .Some(id) => id.clone(), .None => row.def.clone())), .Some(symbol) => if(have != symbol.result, symbol.future.clone(), .None), .None => .None)
     },
+    .Closure(_, recv, _, _) => match(
+      operand_type(body, recv.*),
+      .Ok(held) => {
+        value := step_base(&held);
+        record := match(pointee_of(&value), .Some(to) => step_base(&to), .None => value);
+        match(n.closure_symbol(&record), .Some(symbol) => if(have != symbol.result, symbol.future.clone(), .None), .None => .None)
+      },
+      .Err(_) => .None
+    ),
     .Indirect(target, _) => match(
       operand_type(body, target.*),
       .Ok(sig) => {

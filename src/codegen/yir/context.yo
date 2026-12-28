@@ -16,7 +16,7 @@
 { is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
 { FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
-{ should_skip_function_codegen, emitted_return_type_string, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
+{ should_skip_function_codegen, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
 { generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { emit_unsized_place_drop } :: import("../exprs/rc-fns.yo");
@@ -37,7 +37,8 @@ _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, 
   });
   result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
   note_step_call(instance);
-  .Some(CSymbol(name : entry.c_name.clone(), sig : get_func_type(instance), result : result, takes_captures : is_closure_fn(instance)))
+  future := match(emitted_future_type(instance, &mut context.base), .Some(ty) => if(get_type_string(&ty, &mut context.base) == result, Option(TypeValue).Some(ty), Option(TypeValue).None), .None => Option(TypeValue).None);
+  .Some(CSymbol(name : entry.c_name.clone(), sig : get_func_type(instance), result : result, takes_captures : is_closure_fn(instance), future : future))
 });
 /// The function that the member `def` is, `<type id>.<name>` (`FnRef`): the
 /// first of the type's members of that name that has a definition, as the tree

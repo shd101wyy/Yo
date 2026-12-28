@@ -14,7 +14,7 @@
 { Body, FnRef, Callee, Operand, OperandList, DynMember, Linkage, RuntimeFn } :: import("../../yir/body.yo");
 { step_base, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ CNames } :: import("./names.yo");
+{ CNames, CSymbol } :: import("./names.yo");
 { Carries, CParam, c_params } :: import("../shared/prototype.yo");
 { CValue, Printer, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, address_of } :: import("./places.yo");
@@ -117,6 +117,14 @@ _result :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : String, returned :
 _is_future_slot :: (fn(slot : &TypeValue, ensures(!is || !is_function_type(slot))) -> (is : bool))(
   some_t_requires_future(&match(slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot)))
 );
+/// The call `code` of the function `symbol`, as the value of the result slot of
+/// `sig`. The future that a call returns is the one the function's body says: a
+/// call lowered before that body was known has another type, and the local it
+/// goes to was given the function's (`_settle_futures`, switch.yo).
+_result_of :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : &String, symbol : &CSymbol, name : &String, ensures(r.is_ok() || symbol.future.is_none())) -> (r : Result(CValue, Unprinted)))({
+  called := _result(n, sig, code.clone(), &Option(String).Some(symbol.result.clone()), name);
+  if(called.is_err() && symbol.future.is_some(), .Ok(CValue.Code(code : code.clone())), called)
+});
 /// The call of the program's function `f`.
 _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(r.is_err() || (body.operands.len() >= usize(args.count)))) -> (r : Result(CValue, Unprinted)))({
   // A member called before the impl that defines it was finished has no
@@ -132,10 +140,7 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
-  returned := Option(String).Some(symbol.result.clone());
-  called := _result(n, &f.sig, code.clone(), &returned, &f.name);
-  // Which future it is the definition knows, where the call was lowered first.
-  if(called.is_err() && match(sig_result(&f.sig), .Some(slot) => _is_future_slot(&slot), .None => false), _result(n, &symbol.sig, code, &returned, &f.name), called)
+  _result_of(n, &f.sig, &code, &symbol, &f.name)
 });
 /// The functions that hand a closure, their last argument, to another thread.
 starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
@@ -268,7 +273,7 @@ _closure :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, recv : Operand
   );
   params := c_params(&symbol.sig, true);
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .Some(`(void*)${record}`), args, &name))}`;
-  _result(n, sig, code, &Option(String).Some(symbol.result.clone()), &name)
+  _result_of(n, sig, &code, &symbol, &name)
 });
 // ---------------------------------------------------------------------------
 // The run time
