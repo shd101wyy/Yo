@@ -42,7 +42,7 @@ Raw :: struct(p : ?*u8);
 
 原子对象的所有句柄共享同一个载荷，所以只有当该载荷是 `Sync` 时它才是 `Send`。`std/sync` 的类型不是原子对象：它们是带显式实现的值（见[共享 `std/sync` 值](#共享-stdsync-值)）。`Mutex(T)` 一次只把 `T` 交给一个线程，所以只要 `T` 是 `Send`，它就是 `Sync`，`Arc(Mutex(T))` 因此可以共享一个只是 `Send` 的 `T`。
 
-标准库类型遵循同样的划分。在线程之间共享载荷的类型要求 `Sync`：`Arc(T)` 和 `RwLock(T)`（并发的读守卫）要求 `T <: (Send, Sync)`。一次只把载荷交给一个线程的类型只要求 `Send`：`Mutex(T)` 和 `Channel(T)` 要求 `T <: Send`。因此，一个是 `Send` 但用 `impl(T, !(Sync()))` 退出 `Sync` 的类型可以放进 `Mutex` 或通过 `Channel` 传递，但不能放进 `Arc`。
+标准库类型遵循同样的划分。在线程之间共享载荷的类型要求 `Sync`：`Arc(T)`、`RwLock(T)`（并发的读守卫）和 `OnceLock(T)`（`get` 把 `&T` 借给共享该单元的每个线程）要求 `T <: (Send, Sync)`。一次只把载荷交给一个线程的类型只要求 `Send`：`Mutex(T)` 和 `Channel(T)` 要求 `T <: Send`。`OnceLock(T)` 在 `T <: Send` 时同样是 `Send` 的，只有共享它才要求 `Sync`。因此，一个是 `Send` 但用 `impl(T, !(Sync()))` 退出 `Sync` 的类型可以放进 `Mutex` 或通过 `Channel` 传递，但不能放进 `Arc`。
 
 `String`、`ArrayList(T)`、`HashMap(K, V)`、`HashSet(T)`、`Deque(T)` 和 `BTreeMap(K, V)` 唯一地拥有自己的缓冲区：它们是值，移动一个值就是交出它唯一的所有者。`String` 是 `Send` 与 `Sync` 的；集合的元素是 `Send`（`Sync`）时，集合也是。`String` 或 `ArrayList(String)` 可以移入 `Thread(...).spawn` 的闭包体、经由 `join()` 取回，也可以通过 `Channel(String)` 传递；移动之后在发送方再使用它是 E0901。`Rc` 对象图只属于它所在的线程（Rust 的规则）；`Rc.try_unwrap` 从唯一持有的 `Rc` 中取出值，该值是 `Send` 时就可以移动。
 

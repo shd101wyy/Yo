@@ -50,8 +50,10 @@ time, so it is `Sync` whenever `T` is `Send`, and `Arc(Mutex(T))` can share a `T
 `Send`.
 
 The std types follow the same split. A type that shares its payload between threads asks for
-`Sync`: `Arc(T)` and `RwLock(T)` (concurrent read guards) need `T <: (Send, Sync)`. A type that hands its payload to one thread at a time asks
-only for `Send`: `Mutex(T)` and `Channel(T)` need `T <: Send`. So a type that is `Send`
+`Sync`: `Arc(T)`, `RwLock(T)` (concurrent read guards) and `OnceLock(T)` (`get` lends `&T` to every
+thread that shares the cell) need `T <: (Send, Sync)`. A type that hands its payload to one thread at a time asks
+only for `Send`: `Mutex(T)` and `Channel(T)` need `T <: Send`. `OnceLock(T)` is `Send` with `T <: Send`
+too; only sharing one asks `Sync`. So a type that is `Send`
 but opts out of `Sync` with `impl(T, !(Sync()))` can go in a `Mutex` or through a `Channel`, but
 not in an `Arc`.
 
