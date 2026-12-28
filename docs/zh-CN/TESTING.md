@@ -129,7 +129,7 @@ test("Runtime assertions", {
 test("Compile-time assertions", {
   // 这些在编译期间检查
   comptime_assert((2 + 2) == 4);
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
   comptime_assert(f32(3.14) > f32(3.0));
 
   // 类型级断言

@@ -445,7 +445,7 @@ test("Compile-time assertions", {
   // These are checked at compile time
   comptime_assert((2 + 2) == 4);
   comptime_assert(f32(100.5) > f32(50.0));
-  comptime_assert(Array(i32, 5).fill(0).len() == 5);
+  comptime_assert(size_of(Array(i32, 5)) == usize(20));
 
   // Compile-time type checks
   T :: i32;

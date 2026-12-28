@@ -242,7 +242,7 @@ The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
 field, a result, a typed local or a collection element of that type rejects it
-(E0923). To keep the text after the string is gone, copy it out with
+(E0912 when the string is a local, E0923 when it came in as a parameter). To keep the text after the string is gone, copy it out with
 `s.substring(a, b)` or `String.from(v)`.
 
 ```yo
@@ -259,7 +259,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-```yo expect=E0923
+```yo expect=E0912
 { String } :: import("std/string");
 
 Named :: struct(name : &(str, static));
