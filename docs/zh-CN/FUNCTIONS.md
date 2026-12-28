@@ -228,6 +228,21 @@ x := identity(12); // 类型推断：x: i32
 y := identity(true); // 类型推断：y: bool
 ```
 
+类型是普通的编译期实参。`comptime` 与 `generic` 的区别在于由谁提供它：
+
+| 签名中的写法         | 由谁提供 `T`                         | 调用示例       | Lean 4 中的写法 |
+| -------------------- | ------------------------------------ | -------------- | --------------- |
+| `comptime(T) : Type` | 调用方写出                           | `none_of(i32)` | `(α : Type)`    |
+| `generic(T : Type)`  | 编译器根据其他实参或期望类型推断得出 | `identity(12)` | `{α : Type}`    |
+
+```yo
+none_of :: (fn(comptime(T) : Type) -> Option(T))(.None);
+
+n := none_of(i32); // T = i32，由调用方写出
+```
+
+调用方仍然可以显式写出 `generic` 实参，如下文的 `mk(generic(bool))`。
+
 泛型函数体在特化时做类型检查：每个实例化处，函数体的结果都必须与声明的返回类型一致
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
