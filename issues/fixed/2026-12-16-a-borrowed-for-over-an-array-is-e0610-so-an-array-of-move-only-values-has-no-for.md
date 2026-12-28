@@ -3,8 +3,8 @@
 **Severity:** S2 — a valid walk is rejected for the one container that the diagnostic sends to a value form which is itself a defect for move-only elements.
 
 - Filed: 2026-12-16 from the language-feature gap audit (G6, N16).
-- Status: open.
-- Related, not a duplicate: `issues/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md` (the value form `for(xs, x => …)` over `Array(T, N)` of move-only `T`). The E0610 text below is deliberate and points at that form, so the two defects close the loop: the borrowed form is absent, and the form it names is broken. Fixing either one restores a walk; the borrowed form is the one that matches `ArrayList`.
+- Status: fixed.
+- Related, not a duplicate: `issues/fixed/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md` (the value form `for(xs, x => …)` over `Array(T, N)` of move-only `T`). The E0610 text below is deliberate and points at that form, so the two defects close the loop: the borrowed form is absent, and the form it names is broken. Fixing either one restores a walk; the borrowed form is the one that matches `ArrayList`.
 
 ## Reproducer
 
@@ -43,3 +43,11 @@ help: run `yo explain E0610` for more information
 ## Test
 
 Lands with the fix: rows in `tests/array.test.yo`: `for(&arr, …)` reads each element, `for(&mut arr, …)` writes each in place, and the same over an array of a move-only `Drop` element with an exact drop count. The E0610 message is trimmed to name only the remaining unsupported shapes, with its `tests/cli-cases/` golden re-recorded.
+
+## Fixed, 2026-12-28
+
+`std/prelude` implements `IntoIterator` for `&Array(T, N)` and `&mut Array(T, N)`, over the
+array's `[T]` view, as Rust's `impl IntoIterator for &[T; N]` does. Tests:
+`tests/array.test.yo`, "Array iter - borrowed walks read and write in place" and "Array iter
+- borrowed walk over move-only elements drops nothing". E0610's text still names
+`Array(T, N)` among the sources of the value form only; that sentence is in the compiler.

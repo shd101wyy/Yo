@@ -67,4 +67,12 @@ exactly once.
 
 ## Note (2026-12-16, language-feature gap audit G6)
 
-The borrowed walk `for(&arr, …)` / `for(&mut arr, …)` over an `Array(T, N)` is E0610, and that error text sends the reader to this value form. So an array of non-`Copy` values has no `for` at all. Filed as `issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`; fixing either one restores a walk.
+The borrowed walk `for(&arr, …)` / `for(&mut arr, …)` over an `Array(T, N)` is E0610, and that error text sends the reader to this value form. So an array of non-`Copy` values has no `for` at all. Filed as `issues/fixed/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`; fixing either one restores a walk.
+
+## Fixed, 2026-12-28
+
+`_ArrayIter` owns the array and moves each element out of its slot (`std/prelude.yo`); its
+`Drop` drops the elements not yet yielded and forgets the array, as `ArrayList`'s consuming
+iterator does. It is therefore no longer `Copy` (Rust's `array::IntoIter` is `Clone` only).
+Tests: `tests/array.test.yo`, "Array iter - value form moves move-only elements out, each
+dropped once" and "Array iter - an abandoned walk drops the elements it did not yield".

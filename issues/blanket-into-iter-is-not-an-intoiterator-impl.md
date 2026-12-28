@@ -83,3 +83,29 @@ plans around a bound that does not hold.
 Every `where(T <: IntoIterator)` bound in the std is a COLLECTION bound, not a
 "sequence" bound. `HashMap.extend` documents this explicitly and tells the
 caller to `collect` a chain first.
+
+## Looked at again, 2026-12-28: a real impl is refused by the overlap check
+
+`Item` projects without trouble:
+
+```yo ignore
+impl(
+  generic(I : Type, T : Type),
+  where(I <: Iterator(Item := T)),
+  I,
+  IntoIterator(Item : T, IntoIter : I, into_iter : (fn(self : Self) -> I)(self))
+);
+```
+
+`std` then fails to check:
+
+```text
+error[E0612]: Trait "IntoIterator" is already implemented for type "Array($l0., N)" (first impl: std/prelude.yo:12036:3), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.
+```
+
+The overlap check does not use the `where` clause: no collection implements `Iterator`, but
+the blanket's bare `I` is taken to cover each of them. Rust accepts this pair because it can
+prove the bound unsatisfiable for a type of its own crate. That is a compiler change. The
+alternative, one `IntoIterator` impl per iterator type in `std`, would still leave every
+user's iterator refused, so it was not done. The prelude comment that claimed the impl
+exists now says it is a method.

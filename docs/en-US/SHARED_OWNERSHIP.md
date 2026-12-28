@@ -60,6 +60,8 @@ std's types show the method shapes. Each method has exactly one:
 
 ### Reading the count
 
+`Rc.ptr_eq(&a, &b)` and `Arc.ptr_eq(&a, &b)` are `true` when the two handles name one cell, as Rust's `Rc::ptr_eq`. `a == b` compares the payloads, so two cells with equal payloads are `==` and not `ptr_eq`.
+
 `Rc.strong_count(&h)` returns the number of `Rc` handles to the cell `h` holds, as a `usize`; `Arc.strong_count(&h)` is the same read for an `Arc`, an atomic load. `Rc.weak_count(&h)` and `Arc.weak_count(&h)` return the number of `Weak` handles to the cell. They are called through the type, as `Rc.downgrade(&h)` is, so a payload method of the same name stays reachable as `h.strong_count()`. Only `Rc` and `Arc` have a count: a value has none. The count is meant for uniqueness checks (copy-on-write) and tests, not for program logic.
 
 ```yo

@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid loop is refused, and the error is in the prelude's code.
 
-**Status:** OPEN, seen on develop 7c281c71f9.
+**Status:** fixed; seen on develop 7c281c71f9.
 
 **Found:** 2026-12-22, by lane `array-origins`, in a probe of every origin walk against every type constructor.
 
@@ -41,4 +41,11 @@ Over `ArrayList(&T)` the loop checks.
 
 ## Workaround
 
-Walk the indices: `x := xs(i)`. A borrowed `for(&xs, …)` over an array is E0610 (`issues/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`).
+Walk the indices: `x := xs(i)`. A borrowed `for(&xs, …)` over an array was E0610 (`issues/fixed/2026-12-16-a-borrowed-for-over-an-array-is-e0610-so-an-array-of-move-only-values-has-no-for.md`).
+
+## Fixed, 2026-12-28
+
+`_ArrayIter.next` no longer binds the element to a local: it moves it out through a raw
+pointer straight into the `Option`, as `ArrayListIntoIter` does
+(`issues/fixed/2026-10-25-the-value-form-over-an-array-of-move-only-elements-is-e0901.md`).
+Test: `tests/array.test.yo`, "Array iter - value form over an array of references".

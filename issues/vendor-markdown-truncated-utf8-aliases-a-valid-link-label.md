@@ -156,3 +156,11 @@ changes other fixtures is a different change.
 In this repo, the submodule bump is covered by the existing doc-pipeline legs;
 no new `tests/` case is needed, because the vendor is a submodule and its
 behaviour is not this repo's to pin.
+
+## Looked at again, 2026-12-28: the fix is a markdown-yo release
+
+The submodule is gone: the compiler depends on `markdown-yo` through `yo.toml` / `yo.lock`.
+The locked 0.0.40 still has the `cp = ch_byte` fallbacks in both `_normalize_label`s
+(`src/inline/link.yo:401`–`424`, `src/block/reference.yo:39`–`62`). Nothing in this
+repository's `std` or `src` can change them: the fix is a release of markdown-yo, then
+`yo update`.

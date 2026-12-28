@@ -3,7 +3,7 @@
 **Severity:** S2 — `lookup_host` returns each address 2–3× — connect-order callers retry dead addresses, counts platform-dependent
 
 **Found:** 2026-09-11, during the `std/` `///` doc sweep (agent A4, net/http/io group).
-**Status:** open. Filed, not fixed — the sweep is documentation-only.
+**Status:** fixed.
 
 ## Behaviour, verbatim
 
@@ -74,3 +74,9 @@ separate lookup that takes the socket type, not an unfiltered list.
 Test coverage to add: `lookup_host(`localhost`)` yields no repeated `IpAddr`
 (assert on distinctness, not on a fixed count — the address set is the
 machine's), and `lookup_host(`::1`)` yields exactly one.
+
+## Fixed, 2026-12-28
+
+`lookup_host` passes hints with `ai_socktype = SOCK_STREAM`, as Rust's `ToSocketAddrs`
+does (`std/net/dns.yo`); a datagram-only answer is not listed. Test:
+`tests/net/dns.test.yo`, "lookup_host lists each address once".

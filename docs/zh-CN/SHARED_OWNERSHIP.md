@@ -58,6 +58,8 @@ std 的类型展示了方法的形态，每个方法只有一种形态：
 
 ### 读取计数
 
+当两个句柄指向同一个单元时，`Rc.ptr_eq(&a, &b)` 与 `Arc.ptr_eq(&a, &b)` 为 `true`，与 Rust 的 `Rc::ptr_eq` 相同。`a == b` 比较的是载荷，因此载荷相等的两个单元 `==` 成立而 `ptr_eq` 不成立。
+
 `Rc.strong_count(&h)` 以 `usize` 返回 `h` 所持单元的 `Rc` 句柄数；`Arc.strong_count(&h)` 对 `Arc` 做同样的读取，是一次原子加载。`Rc.weak_count(&h)` 和 `Arc.weak_count(&h)` 返回单元的 `Weak` 句柄数。它们通过类型调用，与 `Rc.downgrade(&h)` 的写法一致，因此载荷自己的同名方法仍可写成 `h.strong_count()`。只有 `Rc` 和 `Arc` 有计数：值没有计数。计数用于唯一性检查（写时复制）和测试，不用于程序逻辑。
 
 ```yo
