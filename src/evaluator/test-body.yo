@@ -7,8 +7,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { format_error_message_with_help, with_code, YoError } :: import("../error.yo");
-{ E_INCOMPATIBLE_TYPES } :: import("../diagnostics.yo");
-{ AstExpr, ast_expr_token, ast_expr_to_string, ast_expr_id, ast_expr_is_atom, is_function_literal, ast_expr_is_fn_call_of, BF_DOT, BK_TEST, BK_BEGIN, BK_COND, BK_MATCH } :: import("../expr.yo");
+{ E_INCOMPATIBLE_TYPES, E_STATEMENT_NOTHING_RUNS } :: import("../diagnostics.yo");
+{ AstExpr, ast_expr_token, ast_expr_to_string, ast_expr_id, ast_expr_is_atom, is_function_literal, ast_expr_is_fn_call_of, BF_DOT, BK_TEST } :: import("../expr.yo");
 { expr_info_table_get, ExprInfoTable } :: import("../expr-info.yo");
 { type_to_string } :: import("../types/string.yo");
 { TypeValue } :: import("../types/definitions.yo");
@@ -51,19 +51,56 @@ reject_test_body_of_type :: (fn(body : &AstExpr, ty : &TypeValue) -> Result(unit
     true => .Err(_test_body_error(body, &`this one is a value of type \`${type_to_string(ty)}\` that nothing reads`))
   )
 );
-/// `reject_test_body_that_runs_nothing` for every `test(...)` among a module's
-/// forms, those in an arm of a `cond` or a `match` included: an arm that is not
-/// taken is not evaluated, and the test in it is as wrong.
+/// E0410 for a `test(...)` in `e` or anywhere under it. The runner takes a
+/// module's tests from its top-level forms, so one that is not such a form is
+/// neither run nor counted, taken arm or not
+/// (issues/fixed/2026-12-28-a-test-behind-a-condition-is-never-run-and-not-reported.md).
+_reject_buried_test :: (fn(e : &AstExpr) -> Result(unit, AnyError))(
+  match(
+    e,
+    Rc(.FnCall(_, Rc(callee), Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_TEST, .None), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  &format_error_message_with_help(
+                    &ast_expr_token(e),
+                    &String.from("`yo test` runs the `test` forms at the top level of a module, and this one is inside another expression, so it would never run."),
+                    &Option(String).Some(String.from("write the `test` at the top level and put the condition inside its body"))
+                  ),
+                  E_STATEMENT_NOTHING_RUNS
+                )
+              )
+            )
+          )
+        );
+      });
+      try(recur(callee));
+      for(args, a => try(recur(a)));
+      .Ok(())
+    },
+    _ => .Ok(())
+  )
+);
+/// `reject_test_body_that_runs_nothing` for every top-level `test(...)` among a
+/// module's forms, and `_reject_buried_test` for everything under them.
 reject_idle_tests :: (fn(forms : &ArrayList(AstExpr), ensures(r.is_ok() || !forms.is_empty())) -> (r : Result(unit, AnyError)))({
   for(
     forms,
     e => match(
       e,
-      Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
-        ast_expr_is_fn_call_of(e, BK_TEST, Option(usize).Some(usize(2))) => try(reject_test_body_that_runs_nothing(&args(usize(1)))),
-        (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None) || ast_expr_is_fn_call_of(e, BK_BEGIN, .None) || ast_expr_is_fn_call_of(e, "=>", .None)) => try(recur(args)),
-        true => ()
-      ),
+      Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(e, BK_TEST, Option(usize).Some(usize(2))), {
+        try(reject_test_body_that_runs_nothing(&args(usize(1))));
+        try(_reject_buried_test(&args(usize(1))));
+      }, {
+        if(ast_expr_is_fn_call_of(e, BK_TEST, .None), {
+          // A wrong argument count is the evaluator's error.
+          continue;
+        });
+        try(_reject_buried_test(e));
+      }),
       _ => ()
     )
   );
