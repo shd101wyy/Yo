@@ -52,6 +52,7 @@
   expr_info_index_method_value,
   expr_info_is_anonymous_function_definition,
   expr_info_lowered_to,
+  expr_info_dyn_call_trait_values,
   scope_variables,
   is_mut_lend_value,
   some_resolution,
@@ -4297,6 +4298,46 @@ _gr_gen_of :: (fn(a : &AstExpr, ctx : &_GrCtx) -> Option(GenStepBody))(
     .None => Option(GenStepBody).None
   )
 );
+/// A `dyn(...)` in walked code builds a vtable that a later call on the thread
+/// may go through, and that call has no body for the walk to follow. So every
+/// method of the vtable is walked where it is built
+/// (issues/fixed/2026-12-29-the-thread-reach-walk-does-not-see-a-call-through-a-dyn-made-on-the-thread.md).
+/// A `Dyn(..., Send)` or `Sync` is judged where it is built in any code
+/// (`_require_send_dyn_methods_reach_no_global`); this covers one without a
+/// marker, which cannot leave the thread that builds it.
+_gr_vtable_reach :: (fn(trait_vals : &ArrayList(EvalValue), ctx : &mut _GrCtx, ensures(r.is_none() || (trait_vals.len() > usize(0)))) -> (r : Option(String)))({
+  (ti : usize) = usize(0);
+  while(ti < trait_vals.len(), ti = (ti + usize(1)), {
+    match(
+      trait_vals.get(ti).cloned(),
+      .Some(Rc(.TraitVal(_, fnames, fvals))) => {
+        (fi : usize) = usize(0);
+        while(fi < fvals.len(), fi = (fi + usize(1)), {
+          match(
+            fvals.get(fi),
+            .Some(.Some(Rc(.FuncVal(fvd, _)))) => {
+              fid := fvd.*.func_id.clone();
+              if(!_gr_unseen_std_body(&fid, &fvd.*.body, &ctx.table), {
+                _gr_note_callee(ctx, fid.clone());
+                match(
+                  function_reaches_non_send_global(&fid, &fvd.*.body, &ctx.table, &ctx.env),
+                  .Some(m) => {
+                    mname := match(fnames.get_cloned(fi), .Some(n) => n, .None => String.new());
+                    return(Option(String).Some(`makes a trait object whose method '${mname}' ${m}`));
+                  },
+                  .None => ()
+                );
+              });
+            },
+            _ => ()
+          );
+        });
+      },
+      _ => ()
+    );
+  });
+  Option(String).None
+});
 _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
   // A lowered call: the lowering is what runs.
   match(
@@ -4320,6 +4361,21 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
       .None => ()
     );
   });
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(e)),
+    .Some(ei) => match(
+      expr_info_dyn_call_trait_values(&ei),
+      .Some(tvs) => match(
+        _gr_vtable_reach(&tvs, ctx),
+        .Some(m) => {
+          return(Option(String).Some(m));
+        },
+        .None => ()
+      ),
+      .None => ()
+    ),
+    .None => ()
+  );
   match(
     e,
     Rc(.Atom(..)) => match(
