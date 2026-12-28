@@ -121,7 +121,7 @@
 { Bodies } :: import("./verifier/yir/gen.yo");
 { BodyKind } :: import("./yir/body.yo");
 { Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed } :: import("./verifier/prove.yo");
-{ set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
+{ set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
 // ExprInfoTable and std-path resolution all live in `module-manager.yo` so that
@@ -1026,15 +1026,9 @@ check_single_file :: (
   fn(
     input_path : &String,
     std_path : &String,
-    targets : &ArrayList(String),
     io : Io
   ) -> Result(bool, AnyError)
 )({
-  // V3: `targets` (`check_verify_targets`) arms every file of the run, not
-  // only this one: a target that an earlier target imports is evaluated
-  // there, once, and its functions register then; its own turn finds it in
-  // the module cache.
-  set_verify_target_paths(targets);
   outcome := try(mm_load_file(input_path, std_path, true, io));
   if(!outcome.ok, {
     // The loader's handlers only stash the rendered diagnostic (the P1
@@ -3838,7 +3832,7 @@ run_check :: (
       files.get(fi).cloned(),
       .None => (),
       .Some(file_path) => {
-        if(!try(check_single_file(&file_path, std_path.clone(), &check_targets, io)), {
+        if(!try(check_single_file(&file_path, std_path.clone(), io)), {
           failed = (failed + usize(1));
         });
       }
@@ -14791,6 +14785,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
 /// declares no heap and exports no `main`, so it is never a root
 /// (plans/verdicts/VERDICTS-113-c0-genb-roots.md Q2).
 cli_main :: (fn(io : Io) -> unit)({
+  set_verifier_walks(false);
   ran := _run_main(io);
   // The YIR builder's counts of the run, when its knob is on.
   _print_yir_counts();
