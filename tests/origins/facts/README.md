@@ -147,7 +147,8 @@ One row for each difference that the rules below do not excuse. Columns, separat
 
 The kinds, as §8.1 defines them: `hole` (the checker accepts what the pass rejects, and the program is unsound),
 `precision` (the checker rejects what the pass accepts; the row covers every left-over entry of the checker in
-that unit), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two codes, or the two sides' first
+that unit), `missed` (the checker rejects what the pass accepts, and the program is unsound: a user is safe while
+both must accept, and the pass may not decide alone while such a row stands; it names an issue), `pass-bug`, `facts-wrong`, `design`, `code` (one line under two codes, or the two sides' first
 entries differ by code), `site` (one violation on two lines, or the firsts differ by line), `follow-on` (an entry
 that exists only because its side went on after an earlier rejection; its `evidence` is the unit of the twin
 `<name>.repaired.yo`, which that side accepts), `cut-short` (a rule the pass does not own ended the body after an

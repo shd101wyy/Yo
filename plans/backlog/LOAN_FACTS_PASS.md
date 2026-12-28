@@ -977,6 +977,8 @@ pass's verdict differs from the checker's. A verdict is ACCEPT or the first code
 - `precision`: the checker rejects, the pass accepts. Evidence: a rustc twin that accepts and a clean sanitizer
   run under the pass's verdict. `a2`, `a3`, `a7`, `e1` and the `parity` rows of `DIVERGENCES.tsv` that a kill or
   path liveness explains land here.
+- `missed` (2026-12-29): the checker rejects, the pass accepts, and the program is unsound. It names an issue. A user is
+  safe while both must accept (§8.5, item 2a); the pass does not decide alone while such a row stands.
 - `pass-bug`: the pass is wrong either way. A row is closed by a fix, never kept.
 - `facts-wrong`: the builder described a step the C does not make.
 - `design`: the two read a rule differently; an `issues/questions/` doc names it.
@@ -1197,11 +1199,14 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    **2a. Both must accept (2026-12-29).** After the switch, programs were found that the tree checker refuses, the
    pass accepts, and the address sanitizer reports. So the checker's first rejection of a body that the pass accepts
    is the body's error as well (`checker_decides_too`, `loans/rejections.yo`; `_judge_loans`, `yir-build/build.yo`).
-   No release refuses less than v0.2.95 did, and what the pass found beyond it stays refused. The price is that what
-   only the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
-   are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The accepted programs that the
-   tree checker refuses are listed in `tests/origins/BOTH-REFUSE.tsv`. The pass decides alone again, and the list is
-   deleted, when
+   What the tree checker refuses stays refused, and so does what the pass found beyond it. The price is that what only
+   the pass accepts waits. `YO_BORROW_FACTS=pass` is the pass alone: the corpora, the facts gate and the ledger
+   are read with it, and `scripts/origins-unsound.sh` checks each program both ways. The programs that the
+   tree checker refuses and the pass accepts are listed in `tests/origins/BOTH-REFUSE.tsv`: the right ones, and the
+   holes of the pass (`missed` rows of `DISAGREEMENTS.tsv`). A language test may hold no such program, so the cases that
+   some tests had are programs there now, and the list's last column names the test each one goes back to. The pass
+   decides alone again, and the list is deleted, when
+   - no `missed` row is left;
    - a full round of the tester who only tries to break the pass ends without a program that the checker refuses and
      the pass accepts;
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
