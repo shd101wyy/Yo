@@ -1870,16 +1870,17 @@ _emit_inline_await_result :: (fn(expr : &AstExpr, src : &String, from_cell : boo
 /// `future_ty` and C type `future_c_type` under `io`, suspend until it is done, and store its result in
 /// `dest`, an uninitialized place (`.None` for a result without bytes). It is
 /// what `emit_inline_await` writes; the frame's fields and its locals are the
-/// lowered body's.
+/// lowered body's. False when the step does not suspend here, for the future
+/// runs to its end at once.
 emit_lowered_await :: (
-  fn(k : usize, future_ty : &TypeValue, future_c_type : &String, future : &String, io_ty : &TypeValue, io : &String, result_ty : &TypeValue, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit
+  fn(k : usize, future_ty : &TypeValue, future_c_type : &String, future : &String, io_ty : &TypeValue, io : &String, result_ty : &TypeValue, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> bool
 )({
   parent := match(
     &context.sm_inline_lowering,
     .Some(l) => l.struct_name.clone(),
     .None => {
       codegen_fatal(String.from("an await is printed outside a task's step"));
-      return(());
+      return(false);
     }
   );
   indent := String.from("  ");
@@ -1887,14 +1888,10 @@ emit_lowered_await :: (
   match(
     _embeddable_child(future_c_type, true, &parent, context),
     .Some(child) => {
-      src := if(child.is_sync, {
-        // The dispatch on the state names every await's label.
-        context.base.emitter.emit_string_line(`${label}: ;`);
-        _emit_sync_child_start(&child, future, io, &indent, context)
-      }, _emit_embedded_child_start(&child, k, &label, future, io, &parent, &indent, context));
+      src := if(child.is_sync, _emit_sync_child_start(&child, future, io, &indent, context), _emit_embedded_child_start(&child, k, &label, future, io, &parent, &indent, context));
       match(dest, .Some(to) => context.base.emitter.emit_string_line(`${indent}${to.*} = ${src};`), .None => ());
       if(!child.is_sync, _emit_embedded_child_end(&child, k, &indent, context));
-      return(());
+      return(!child.is_sync);
     },
     .None => ()
   );
@@ -1909,6 +1906,7 @@ emit_lowered_await :: (
   match(dest, .Some(to) => _emit_await_result_store(to, &acc, result_ty, false, &indent, context), .None => ());
   context.base.emitter.emit_string_line(`${indent}__yo_decr_rc(sm->__yo_await_slot);`);
   context.base.emitter.emit_string_line(`${indent}sm->__yo_await_slot = NULL;`);
+  true
 });
 _child_member :: (fn(k : usize) -> String)(`c${k.to_string()}`);
 /// The frame of the awaited future, which the await starts in place

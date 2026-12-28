@@ -16,7 +16,7 @@
 { Emitter } :: import("../../emitter.yo");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
-{ CAwait, CFuture } :: import("./names.yo");
+{ CAwait, CAwaited, CFuture } :: import("./names.yo");
 /// The C type of a value of type `ty`. A local may keep the slot of the
 /// signature it was typed by. The future of a literal that borrows its captures
 /// says which record it hides, and it is the future all the same: the C type
@@ -70,7 +70,7 @@ task_wait_of :: (fn(context : &mut FunctionGenerationContext, future : &String, 
   context.uses_task_io = true;
   .Some(`{ ${get_type_string(&io_ty, &mut context.base)} ${io}; if (__yo_task_io(${future.*}, &${io}, sizeof(${io}))) ${run}; else __yo_io_run_until(${future.*}); }`)
 });
-await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, ensures(match(&lines, .Some(text) => (text.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String))))({
+await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, ensures(match(&awaited, .Some(written) => (written.lines.len() > usize(0)), .None => true))) -> (awaited : Option(CAwaited)))({
   if(context.sm_inline_lowering.is_none(), {
     return(.None);
   });
@@ -80,10 +80,10 @@ await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, 
   // The body of a future that never returns gives nothing to take.
   taken := if(returns, to, Option(String).None);
   before := replace(&mut context.base.emitter, Emitter.scratch());
-  emit_lowered_await(usize(wait.state), &wait.future_ty, &c_type, &wait.future, &wait.io_ty, &wait.io, &result_ty, &taken, context);
+  suspends := emit_lowered_await(usize(wait.state), &wait.future_ty, &c_type, &wait.future, &wait.io_ty, &wait.io, &result_ty, &taken, context);
   mut(lines) := _written(context, before);
   if(!returns, lines.push(String.from("  __yo_abort();")));
-  .Some(lines)
+  .Some(CAwaited(lines : lines, suspends : suspends))
 });
 /// The lines written to the scratch emitter of `context`, which gets the
 /// emitter `before` back. The statements around a future are the tree

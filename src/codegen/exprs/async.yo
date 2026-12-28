@@ -128,7 +128,7 @@
 { get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_sm_move_flag_field, sm_move_flag_of, sm_capture_move_flag_name } :: import("../async/state-machine-naming.yo");
 { c_string_literal } :: import("../shared/c-text.yo");
 { codegen_fatal, codegen_user_error, codegen_report_error } :: import("../constants.yo");
-{ STATE_FIELD, STATE_FINISHED } :: import("../shared/step.yo");
+{ STATE_FIELD, STATE_FINISHED, STATE_RUNNING } :: import("../shared/step.yo");
 { RuntimeStructField } :: import("../../layout/shape.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
 { replace } :: import("std/mem");
@@ -1613,7 +1613,7 @@ generate_async_block_state_dispose_function :: (
   _emit_slot_releases(struct_name, context);
   context.base.emitter.emit_line("}");
   _emit_task_dispose(async_block_id, struct_name, dispose_function_name, result_type, children.len() > usize(0), context);
-  _emit_frame_walk_head(struct_name, &children, context);
+  _emit_frame_walk_head(struct_name, &children, false, context);
   (mut(j) : usize) = usize(0);
   while(j < local_drop_lines.len(), {
     match(
@@ -1687,10 +1687,13 @@ _emit_task_dispose :: (fn(async_block_id : &String, struct_name : &String, dispo
 /// The abort walk, up to the frame's own drops: the await slot once it has
 /// retired, then the embedded child frame of the current state (its locals,
 /// then its captures).
-_emit_frame_walk_head :: (fn(struct_name : &String, children : &ArrayList(EmbeddedChild), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+_emit_frame_walk_head :: (fn(struct_name : &String, children : &ArrayList(EmbeddedChild), lowered : bool, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   frame_t := frame_c_type(struct_name);
   context.base.emitter.emit_string_line(`bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${frame_t.clone()}* sm = (${frame_t.clone()}*)sm_ptr;`);
+  // The body runs and has aborted its own task: it drops what it owns, and
+  // what it holds at its next await the release drops.
+  if(lowered, context.base.emitter.emit_string_line(`  if (sm->${STATE_FIELD} == ${STATE_RUNNING}) return true;`));
   context.base.emitter.emit_line("  if (sm->__yo_await_slot != NULL) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }");
   // A release that aborted what does not retire at once stops the walk
   // before the next drop (the AFA-4c ruling, §4).
@@ -1743,7 +1746,7 @@ _emit_lowered_dispose :: (fn(block : &DeferredAsyncBlock, task : &LoweredTask, c
   _emit_slot_releases(&struct_name, context);
   context.base.emitter.emit_line("}");
   _emit_task_dispose(&block.*.*.async_block_id, &struct_name, &block.*.*.dispose_function_name, &block.*.*.result_type, children.len() > usize(0), context);
-  _emit_frame_walk_head(&struct_name, &children, context);
+  _emit_frame_walk_head(&struct_name, &children, true, context);
   if(!task.drops.is_empty(), context.base.emitter.emit_string_line(`  int s = sm->${STATE_FIELD};`));
   for(task.drops.indices(), i => _emit_walk_entry(i + usize(1), task.drops.index(i), context));
   context.base.emitter.emit_line("  return true;");

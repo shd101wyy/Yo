@@ -438,7 +438,7 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _ } => .Ok(lines))
 });
 /// The state of the printer for the step of `body`, or for the release of its
 /// frame.
@@ -473,8 +473,6 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
     }
   );
   g := build_graph(body);
-  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
-  dispatch(&mut p, body, &g);
   // The first resume of a `coro` brings the parameter.
   if(
     body.kind == BodyKind.Coroutine,
@@ -483,10 +481,16 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
     })
   );
   _statements(&mut p, n, body, &g, &mut missing);
+  // The statements say which states the step comes back in.
+  statements := replace(&mut p.lines, ArrayList(CLine).new());
+  p.at = .None;
+  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  dispatch(&mut p, body);
+  p.lines.extend(statements);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _ } => .Ok(lines))
 });
 /// The lines that drop what the frame of `body` holds, one list for each value
 /// in the order of the drops. Each tests the state, which is in `s`. A body

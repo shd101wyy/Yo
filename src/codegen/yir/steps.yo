@@ -10,7 +10,6 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Body, BodyKind, LocalId, Operand, PlaceId } :: import("../../yir/body.yo");
-{ Graph } :: import("../../yir/graph.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { STATE_FIELD, CAPTURE_FIELD, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, frame_local_field } :: import("../shared/step.yo");
@@ -29,23 +28,15 @@ step_local :: (fn(body : &Body, l : LocalId, ensures(match(&where_, .At(code) =>
     true => CLocal.Var(name : local_c_name(l))
   )
 );
-/// The jump to where the step goes on, and the label of the body's start. A
+/// The jump to where the step goes on, which is one of the labels written
+/// (`Printer.resumes`), and the label of the body's start. A
 /// finished `gen` or `coro` answers that it is finished; nothing steps a
 /// finished task.
-dispatch :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+dispatch :: (fn(p : &mut Printer, body : &Body, ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
   p.line(`switch (sm->${STATE_FIELD}) {`.as_str());
   p.line("case 0: goto __yo_state_0;");
-  match(
-    &body.frame,
-    .Some(frame) => for(frame.states.indices(), k => {
-      match(
-        frame.states.index(k).stmt,
-        .Some(s) => if(g.reachable.get(usize(s)), p.line(`case ${k}: goto __yo_resume_${k};`.as_str())),
-        .None => ()
-      );
-    }),
-    .None => ()
-  );
+  resumes := p.resumes.clone();
+  for(&resumes, k => p.line(`case ${k.*}: goto __yo_resume_${k.*};`.as_str()));
   is_task := (body.kind == BodyKind.Async);
   p.line(if(is_task, "default: return __YO_STEP_PENDING;", "default: return __YO_STEP_READY;"));
   p.line("}");
@@ -70,13 +61,16 @@ suspend_await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state
   io_ty := step_base(&try(type_of_operand(body, io)));
   future_ty := try(type_of_operand(body, future));
   wait := CAwait(state : k, future_ty : future_ty, future : code, io_ty : io_ty, io : io_code, into : into.map(at => (Rc.clone(at.ty), at.code.clone())));
-  lines := match(
+  awaited := match(
     n.await_lines(&wait),
-    .Some(text) => text,
+    .Some(written) => written,
     .None => return(.Err(_form(String.from("an await in a function that is no task"))))
   );
-  for(&lines, l => p.line(l.as_str()));
-  _run(p);
+  for(&awaited.lines, l => p.line(l.as_str()));
+  if(awaited.suspends, {
+    p.resumes.push(k);
+    _run(p);
+  });
   .Ok(())
 });
 /// `yield` in state `state`: hand out `value`, return, and go on here with the
@@ -97,6 +91,7 @@ suspend_yield :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state
   p.line(`sm->${STATE_FIELD} = ${k};`.as_str());
   p.line("return __YO_STEP_PENDING;");
   p.line(`__yo_resume_${k}: ;`.as_str());
+  p.resumes.push(k);
   match(
     dest,
     .Some(at) => match(try(place(p, n, body, at)), .Some(into) => p.line(`${into.code} = __yo_arg;`.as_str()), .None => ()),
