@@ -137,10 +137,10 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   _result(n, &sig, code, &Option(String).Some(symbol.result.clone()), &f.name)
 });
 /// The functions that hand a closure, their last argument, to another thread.
-_starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
+starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
   (name.* == "__yo_thread_spawn") || (name.* == "__yo_worker_pool_submit") || (name.* == "__yo_worker_pool_submit_to")
 );
-/// The call of `f`, which `_starts_a_thread` named: the C function takes the
+/// The call of `f`, which `starts_a_thread` named: the C function takes the
 /// entry and a copy of the closure's record on the heap in the closure's
 /// place.
 _thread_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, symbol : &String, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
@@ -414,7 +414,7 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
         .CHeader(spelling, _) => _extern(p, n, body, f, spelling, true, args),
         .Runtime(symbol) => cond(
           starts_or_waits(symbol) => start_or_wait(p, n, body, symbol, &f.sig, args),
-          _starts_a_thread(symbol) => _thread_start(p, n, body, f, symbol, args),
+          starts_a_thread(symbol) => _thread_start(p, n, body, f, symbol, args),
           true => _extern(p, n, body, f, symbol, false, args)
         )
       )
@@ -429,4 +429,4 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
     .Runtime(f, sig) => _runtime(p, n, body, f.*, sig, args)
   )
 );
-export(call);
+export(call, starts_a_thread);

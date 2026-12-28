@@ -14,12 +14,13 @@
 { is_source_location_type } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckFail, CheckShown } :: import("../../yir/body.yo");
+{ Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
 { step_base, operand_type, prim_arity } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { int_text, float_text, as_f32 } :: import("../shared/const-text.yo");
-{ IrType, I1, I32, I64, IrValue, IrFn, AbiAttr, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
-{ Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, spot_of, store_variant, variant_index } :: import("./places.yo");
+{ IrType, I1, I32, I64, IrValue, IrFn, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
+{ plain } :: import("./abi-parts.yo");
+{ Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, lent_capture, spot_of, spot_to_read, store_variant, variant_index } :: import("./places.yo");
 { static_address, known_constant } :: import("./data.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// What a raw pointer or a reference points at.
@@ -31,6 +32,19 @@ _pointee :: (fn(base : &TypeValue) -> TypeValue)(
 // ---------------------------------------------------------------------------
 _no_text :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
   unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
+);
+/// `text` is a string literal as written.
+_is_quoted :: (fn(text : &String, ensures(!yes || (text.len() >= usize(2)))) -> (yes : bool))(
+  (text.len() >= usize(2)) && text.starts_with("\"") && text.ends_with("\"")
+);
+/// The digits `text` are surely `v` itself and not only next to it: 15 digits
+/// at most, and a multiple of a quarter; or `v` is not finite.
+_is_exact :: (fn(text : &String, v : f64, ensures(!yes || (text.len() <= usize(16)))) -> (yes : bool))(
+  cond(
+    ((text.len() > usize(16)) || text.contains("e") || text.contains("E")) => false,
+    ((v != v) || ((v == (v + v)) && (v != f64(0.0)))) => true,
+    true => ((v > f64(-1000000000000.0)) && (v < f64(1000000000000.0)) && (f64(i64(v * f64(4.0))) == (v * f64(4.0))))
+  )
 );
 /// The constant `text` of type `ty`: a value the evaluator printed
 /// (`value_to_string`), or for `made` one the lowering wrote.
@@ -75,15 +89,25 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
           .None => .Err(_no_text(text, ty))
         )
       ),
-      .Ptr => .Err(_no_text(text, ty)),
+      // The bytes of a literal for C (`"%d".*` as a `*c_char`): a NUL ends them.
+      .Ptr => {
+        at_bytes := match(&base, Rc(.Pointer(to)) => match(integer_layout(&step_base(to)), .Some(l) => (l.bits == u32(8)), .None => false), _ => false);
+        if(!at_bytes || (!made && !_is_quoted(text)), {
+          return(.Err(_no_text(text, ty)));
+        });
+        mut(bytes) := if(made, text.clone(), str_lit_unquote_bytes(text));
+        bytes.push_byte(u8(0));
+        .Ok(Held.Word(v : p.text(&bytes)))
+      },
       .Float => match(
         float_text(text).and_then(v => as_f32(v)),
         .Some(v) => .Ok(Held.Word(v : p.w.const_f32(v))),
         .None => .Err(_no_text(text, ty))
       ),
-      // `long double` too: C's constant is a `double` that is widened.
+      // `long double` too, when a `double` holds the value: C reads the digits as
+      // a `long double`.
       _ => match(
-        float_text(text),
+        match(float_text(text), .Some(v) => if((word == IrType.Double) || _is_exact(text, v), Option(f64).Some(v), Option(f64).None), .None => Option(f64).None),
         .Some(v) => {
           double := p.w.const_f64(v);
           .Ok(Held.Word(v : p.w.emit_float_cast(double, word)))
@@ -94,8 +118,7 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
     .Pair(..) => {
       pointee := _pointee(&base);
       is_text := match(&pointee, Rc(.Str) => true, Rc(.ComptimeString) => true, _ => false);
-      quoted := ((text.len() >= usize(2)) && text.starts_with("\"") && text.ends_with("\""));
-      if(!is_text || (!made && !quoted), {
+      if(!is_text || (!made && !_is_quoted(text)), {
         return(.Err(_no_text(text, ty)));
       });
       bytes := if(made, text.clone(), str_lit_unquote_bytes(text));
@@ -116,7 +139,14 @@ constant :: (fn(p : &mut Printer, body : &Body, id : ConstId, requires(usize(id)
     .Made => _literal(p, &row.ty, &row.text, true),
     .SizeOf(of) => _number(p, try(layout_at(p, of)).size, &row.ty),
     .AlignOf(of) => _number(p, try(layout_at(p, of)).align, &row.ty),
-    .TypeId(of) => .Err(unprinted(Why.Object, `the type id of ${type_to_string_for_message(of)}`))
+    .TypeId(of) => match(
+      p.type_ids.get(&id).copied(),
+      .Some(at) => {
+        word := p.word;
+        .Ok(Held.Word(v : p.w.emit_ptr_to_int(at, word)))
+      },
+      .None => .Err(unprinted(Why.Object, `the type id of ${type_to_string_for_message(of)}`))
+    )
   )
 });
 // ---------------------------------------------------------------------------
@@ -131,17 +161,21 @@ operand_value :: (fn(p : &mut Printer, body : &Body, operand : Operand, ensures(
   match(
     operand,
     .Copy(place) => {
-      spot := try(spot_of(p, body, place));
+      spot := try(spot_to_read(p, body, place));
       kept := try(kept_of(p, &spot.ty));
       .Ok(load(p, &kept, spot.at))
     },
     .Move(place) => {
-      spot := try(spot_of(p, body, place));
+      spot := try(spot_to_read(p, body, place));
       kept := try(kept_of(p, &spot.ty));
       .Ok(load(p, &kept, spot.at))
     },
     .Const(id) => constant(p, body, id),
-    .Func(f) => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f)).name}`)),
+    .Func(f) => match(
+      p.addresses.get(usize(f)).copied(),
+      .Some(.Some(at)) => .Ok(Held.Word(v : at)),
+      _ => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f)).name}`))
+    ),
     .Static(id) => match(body.statics.get(usize(id)), .Some(held) => static_address(p, body, id, &ArrayList(u32).new(), &held.ty), .None => .Err(_form(`there is no static ${id}`)))
   )
 );
@@ -485,17 +519,19 @@ cast :: (fn(p : &mut Printer, body : &Body, kind : CastKind, operand : Operand, 
 // Aggregates
 // ---------------------------------------------------------------------------
 /// Store the operands `list` as the fields of the value at `at`, field `i` of
-/// type `fields(i)` at the byte `starts(i)`.
+/// type `fields(i)` at the byte `starts(i)`. The operand of a field in `lent` is
+/// the address of the value.
 _store_fields :: (
-  fn(p : &mut Printer, body : &Body, list : OperandList, fields : &ArrayList(TypeValue), starts : &ArrayList(usize), at : IrValue, requires(fields.len() == starts.len()), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted)
+  fn(p : &mut Printer, body : &Body, list : OperandList, fields : &ArrayList(TypeValue), starts : &ArrayList(usize), lent : &ArrayList(usize), at : IrValue, requires(fields.len() == starts.len()), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted)
 )({
   if(usize(list.count) != fields.len(), {
     return(.Err(_form(`an aggregate of ${fields.len()} fields has ${list.count} operands`)));
   });
   (mut(i) : u32) = u32(0);
   while(i < list.count, i = (i + u32(1)), {
-    v := try(operand_value(p, body, _at(body, list, i)));
+    given := try(operand_value(p, body, _at(body, list, i)));
     kept := try(kept_of(p, &fields(usize(i))));
+    v := match(given, (.Word(from) && lent.contains(&usize(i))) => load(p, &kept, from), _ => given);
     beside := offset_from(p, at, starts(usize(i)));
     try(store(p, v, &kept, beside));
   });
@@ -536,6 +572,8 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
   refused := _form(`${type_to_string_for_message(ty)} is no aggregate of this kind`);
   mut(fields) := ArrayList(TypeValue).new();
   mut(starts) := ArrayList(usize).new();
+  // The fields whose operand is the address of the value.
+  mut(lent) := ArrayList(usize).new();
   kept := try(kept_of(p, &base));
   if(kept.hold == Hold.Nothing, {
     return(.Ok(Held.Nothing));
@@ -543,9 +581,9 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
   at := p.w.emit_alloca(kept.size, kept.align);
   match(
     kind,
-    .Captures => return(.Err(unprinted(Why.Closure, String.from("a capture record")))),
     .FutureOf => return(.Err(unprinted(Why.Suspend, String.from("the future of a function value")))),
-    .Struct => match(
+    // A capture record is a struct of what the literal names.
+    (.Struct | .Captures) => match(
       &base,
       Rc(.Struct({ field_types, is_reference_semantics })) => {
         if(is_reference_semantics.*, {
@@ -554,7 +592,14 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
         for(usize(0) .. field_types.len(), i => {
           field := field_types.get(i).unwrap();
           starts.push(try(field_offset(p, &base, i, &field)));
-          fields.push(field);
+          match(
+            lent_capture(&base, i),
+            .Some(value) => {
+              lent.push(i);
+              fields.push(value);
+            },
+            .None => fields.push(field)
+          );
         });
       },
       _ => return(.Err(refused))
@@ -622,7 +667,7 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
       _ => return(.Err(refused))
     )
   );
-  try(_store_fields(p, body, list, &fields, &starts, at));
+  try(_store_fields(p, body, list, &fields, &starts, &lent, at));
   .Ok(Held.Block(at : at))
 });
 // ---------------------------------------------------------------------------
@@ -649,7 +694,7 @@ rvalue :: (fn(p : &mut Printer, body : &Body, rv : &Rvalue, ensures(p.w.current 
     .Aggregate(kind, ty, list) => _aggregate(p, body, kind.*, ty, list.*),
     .Call(..) => .Err(unprinted(Why.Call, String.from("a call"))),
     .Discriminant(place) => {
-      spot := try(spot_of(p, body, place.*));
+      spot := try(spot_to_read(p, body, place.*));
       .Ok(Held.Word(v : try(variant_index(p, &spot))))
     },
     .Len(place) => {
@@ -671,12 +716,12 @@ rvalue :: (fn(p : &mut Printer, body : &Body, rv : &Rvalue, ensures(p.w.current 
 // The failing side of a check
 // ---------------------------------------------------------------------------
 /// The name of the function a failed `check` calls.
-CHECK_FAILED :: "__yo_ir_check_failed";
+CHECK_FAILED :: "__yo_ll_check_failed";
 /// A failed `check` calls one function of the C unit, which chunk 0 defines
 /// (lane `ll-driver`) and which does what the C backend writes at each check:
 ///
 /// ```c
-/// _Noreturn void __yo_ir_check_failed(const uint8_t* message, size_t message_len,
+/// _Noreturn void __yo_ll_check_failed(const uint8_t* message, size_t message_len,
 ///                                     const uint8_t* file, size_t file_len,
 ///                                     uint32_t line, uint32_t column,
 ///                                     uint32_t shown, uint64_t found, uint64_t limit);
@@ -687,7 +732,6 @@ CHECK_FAILED :: "__yo_ir_check_failed";
 /// message is followed by `: <found> not in [0, <limit>)`, the two numbers
 /// unsigned for 1 and signed for 2. No text ends in a NUL.
 check_failed :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contains(&FnAttr.NoReturn))) -> (f : IrFn))({
-  plain := (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
   word := p.word;
   sig := p.w.signature(
     &ArrayList(Slot).from([plain(IrType.Ptr), plain(word), plain(IrType.Ptr), plain(word), plain(I32), plain(I32), plain(I32), plain(I64), plain(I64)]),
@@ -696,13 +740,38 @@ check_failed :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contain
   );
   p.w.declare_fn(CHECK_FAILED, sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]))
 });
-/// The site a failed check reports: the four arguments of `check_failed` after
-/// the message.
-_site :: (fn(p : &mut Printer, body : &Body, location : Option(Operand), token : &Token, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+/// The name of the function a `panic` calls.
+PANICKED :: "__yo_ll_panicked";
+/// What `runtime(panic)` calls. The C unit defines it (`driver.yo`), and it does
+/// what the C backend writes at each panic:
+///
+/// ```c
+/// _Noreturn void __yo_ll_panicked(const uint8_t* message, size_t message_len,
+///                                 const uint8_t* file, size_t file_len,
+///                                 uint32_t line, uint32_t column, uint32_t shown,
+///                                 const uint8_t* detail, size_t detail_len);
+/// ```
+///
+/// It flushes `stdout`, prints `<message> (at <file>:<line>:<column>)` and a
+/// newline to `stderr`, and calls `__yo_abort`. For a `shown` of 2 the message
+/// is followed by `: <detail>`; for 0 it prints nothing.
+panicked :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contains(&FnAttr.NoReturn))) -> (f : IrFn))({
+  word := p.word;
+  sig := p.w.signature(
+    &ArrayList(Slot).from([plain(IrType.Ptr), plain(word), plain(IrType.Ptr), plain(word), plain(I32), plain(I32), plain(I32), plain(IrType.Ptr), plain(word)]),
+    plain(IrType.Void),
+    false
+  );
+  p.w.declare_fn(PANICKED, sig, &ArrayList(FnAttr).from([FnAttr.NoReturn, FnAttr.Cold]))
+});
+/// The site a failed check or a panic reports: the four arguments after the
+/// message. What the program `written` spells its module as a `SourceLocation`
+/// does, a guard of the compiler's as the C backend's guards do.
+report_site :: (fn(p : &mut Printer, body : &Body, location : Option(Operand), token : &Token, written : bool, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
   place := match(
     location,
     .None => {
-      path := (p.site_path)(&token.*.*.module_path.*);
+      path := (p.site_path)(&token.*.*.module_path.*, written);
       args.push(p.text(&path));
       args.push(p.size(path.len()));
       args.push(p.w.const_int(I32, i64(token.*.*.row) + i64(1)));
@@ -760,9 +829,14 @@ _shown :: (fn(p : &mut Printer, body : &Body, shown : Option(CheckShown), args :
   args.push(p.w.emit_int_cast(limit, I64, signed));
   .Ok(())
 });
-/// `check(operand)` at `token`: go on when it is true, and otherwise report
+/// Whether `kind` is a clause the program wrote; the others are the lowering's
+/// guards.
+_is_written :: (fn(kind : CheckKind) -> bool)(
+  match(kind, (.Requires | .Ensures | .Invariant | .Assert) => true, (.Bounds | .Overflow | .DivZero | .Shift | .Narrow) => false)
+);
+/// `check(operand)` of `kind` at `token`: go on when it is true, and otherwise report
 /// `fail` and end the process. What the report reads is read there alone.
-check :: (fn(p : &mut Printer, body : &Body, operand : Operand, fail : &CheckFail, token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+check :: (fn(p : &mut Printer, body : &Body, kind : CheckKind, operand : Operand, fail : &CheckFail, token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
   holds := try(operand_word(p, body, operand));
   if(p.w.type_of_value(holds) != I1, {
     return(.Err(_form(String.from("a check tests a value that is no bool"))));
@@ -780,15 +854,29 @@ check :: (fn(p : &mut Printer, body : &Body, operand : Operand, fail : &CheckFai
     },
     _ => return(.Err(_form(String.from("a check's message is no string"))))
   );
-  if(fail.detail.is_some(), {
-    return(.Err(unprinted(Why.Check, String.from("a requires with a message of its own"))));
-  });
-  try(_site(p, body, fail.location, token, &mut args));
-  try(_shown(p, body, fail.shown, &mut args));
-  f := check_failed(p);
-  p.w.emit_call(f, &args);
+  try(report_site(p, body, fail.location, token, _is_written(kind), &mut args));
+  match(
+    fail.detail,
+    .None => {
+      try(_shown(p, body, fail.shown, &mut args));
+      f := check_failed(p);
+      p.w.emit_call(f, &args);
+    },
+    // A clause's own message: the report is a panic's, with a detail.
+    .Some(said) => match(
+      try(operand_value(p, body, said)),
+      .Pair(text, len) => {
+        args.push(p.w.const_int(I32, i64(2)));
+        args.push(text);
+        args.push(len);
+        f := panicked(p);
+        p.w.emit_call(f, &args);
+      },
+      _ => return(.Err(_form(String.from("a clause's message is no string"))))
+    )
+  );
   p.w.emit_unreachable();
   p.w.start_block(passed);
   .Ok(())
 });
-export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, check_failed, check);
+export(constant, type_of_operand, operand_value, operand_word, prim, cast, rvalue, CHECK_FAILED, check_failed, PANICKED, panicked, report_site, check);

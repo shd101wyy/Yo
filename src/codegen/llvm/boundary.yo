@@ -1,0 +1,376 @@
+//! What only C can say (plans/backlog/LLVM_BACKEND.md §3.5): a function or an
+//! object that a header declares and that may be a macro, and what the run
+//! time keeps `static`. The C unit defines a function for each use, whose
+//! body is the use as C spells it, and IR calls that one. Under ThinLTO
+//! nothing of it is left.
+//!
+//! Only a module that is linked with C chunks (`Printer.mixed`) has a C unit.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, fn_param_slots, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ is_never_type, is_str_type, is_source_location_type, is_unit_type } :: import("../../types/guards.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ integer_layout } :: import("../../types/utils.yo");
+{ is_target_windows } :: import("../../target.yo");
+{ Body, ConstId, LocalKind, Operand, CastKind, RuntimeFn } :: import("../../yir/body.yo");
+{ runtime_fn_name, cast_kind_name } :: import("../../yir/dump.yo");
+{ step_base, sig_is_variadic } :: import("../../yir/place-type.yo");
+{ CNames } :: import("../yir/names.yo");
+{ starts_a_thread } :: import("../yir/calls.yo");
+{ starts_or_waits } :: import("../yir/starts.yo");
+{ _held_by } :: import("../yir/casts.yo");
+{ constant } :: import("../yir/constants.yo");
+{ CParam, Carries } :: import("../shared/prototype.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ is_erased_type } :: import("../../layout/shape.yo");
+{ Prototype, c_prototype, prototype_of } :: import("./abi.yo");
+{ Printer, COutside } :: import("./places.yo");
+{ type_of_operand } :: import("./ops.yo");
+/// A call IR makes for one that C spells: the function of the C unit, its
+/// prototype, and the operands that are left to pass, one per parameter.
+Bridge :: struct(name : String, proto : Prototype, args : ArrayList(Operand));
+_extern :: (fn(detail : String, ensures(u.why == Why.Extern)) -> (u : Unprinted))(unprinted(Why.Extern, detail));
+/// Learn what each local that stands for an object outside the body is, before
+/// the body is written: a C object (`Body.c_objects`) or a runtime binding of a
+/// module. And the static that is each type's id.
+name_objects :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(p.mixed || (p.outside.len() == old(p.outside.len())))) -> unit)(
+  if(p.mixed, {
+    for(&body.c_objects, row => {
+      spelling := match(&row.linkage, .Yo => return(), (.CSymbol(name) | .Runtime(name)) => name.clone(), .CHeader(name, _) => name.clone());
+      c_type := n.type_c_name(&body.locals.index(usize(row.local)).ty);
+      p.outside.insert(row.local, COutside(spelling : spelling, c_type : c_type));
+    });
+    for(body.locals.indices(), l => {
+      row := body.locals.index(l);
+      if(((row.kind == LocalKind.Global) || (row.kind == LocalKind.GlobalMut)) && !p.outside.contains_key(&u32(l)), {
+        found := match(&row.name, .Some(name) => n.global_name(&row.decl, name), .None => .None);
+        match(
+          found,
+          // A thread's own object is behind its accessor; any other has
+          // external linkage.
+          .Some(place) => if(place.starts_with("("), {
+            c_type := n.type_c_name(&row.ty);
+            p.outside.insert(u32(l), COutside(spelling : place, c_type : c_type));
+          }, {
+            p.slots(l) = .Some(p.w.extern_data(place.as_str()));
+          }),
+          .None => ()
+        );
+      });
+    });
+    for(body.consts.indices(), c => {
+      row := body.consts.index(c);
+      match(
+        &row.kind,
+        .TypeId(of) => {
+          // `((uintptr_t)&<its static>)`.
+          id := n.type_id(of);
+          name := id.as_str().trim_start_matches("((uintptr_t)&").trim_end_matches(")");
+          p.type_ids.insert(u32(c), p.w.extern_data(name));
+        },
+        _ => ()
+      );
+    });
+  })
+);
+/// The C object `operand` is the whole of, as C spells it: the function of the
+/// C unit names it itself. `memory_order_acquire` is then the constant an
+/// atomic operation wants, and no value of its type crosses, which only a
+/// header lays out.
+_named_object :: (fn(p : &Printer, body : &Body, operand : Operand, ensures(spelling.is_none() || !p.outside.is_empty())) -> (spelling : Option(String)))({
+  place := match(operand, .Copy(at) => at, .Move(at) => at, _ => return(.None));
+  row := body.places(usize(place));
+  if(row.step_count > u32(0), Option(String).None, p.outside.get(&row.local).map(object => object.spelling.clone()))
+});
+/// The constant `id` as a C string literal, when it is one that a pointer to
+/// bytes holds. C checks the format of a `printf` it can read, and refuses the
+/// call under `-Werror=format-security` when it cannot.
+_c_literal :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usize(id) < body.consts.len()), ensures(match(&literal, .Some(code) => code.contains("\""), .None => true))) -> (literal : Option(String)))({
+  row := body.consts.index(usize(id));
+  at_bytes := match(step_base(&row.ty), Rc(.Pointer(to)) => match(integer_layout(&step_base(&to)), .Some(l) => (l.bits == u32(8)), .None => false), _ => false);
+  known := match(
+    row.value,
+    .None => row.text.starts_with("\""),
+    .Some(value) => {
+      data := body.data.index(usize(value));
+      match(&data.kind, .Bytes(_) => true, _ => false)
+    }
+  );
+  if(!(at_bytes && known), {
+    return(.None);
+  });
+  match(constant(n, body, id), .Ok(.Code(code)) => .Some(code), _ => .None)
+});
+/// The function of the C unit that returns `code(<the arguments>)`, a value of
+/// `result`. `types` and `carries` are the arguments' and `operands` their
+/// values.
+_bridge :: (
+  fn(
+    p : &mut Printer,
+    n : &mut Dyn(CNames),
+    body : &Body,
+    carries : &ArrayList(CParam),
+    types : &ArrayList(TypeValue),
+    operands : &ArrayList(Operand),
+    result : &TypeValue,
+    code : Impl(Fn(args : &ArrayList(String)) -> String),
+    requires((carries.len() == types.len()) && (types.len() == operands.len())),
+    ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))
+  ) -> (r : Result(Bridge, Unprinted))
+)({
+  if(!p.mixed, {
+    return(.Err(_extern(String.from("a module alone has no C unit"))));
+  });
+  mut(texts) := ArrayList(String).new();
+  mut(c_types) := ArrayList(String).new();
+  mut(passed) := ArrayList(CParam).new();
+  mut(passed_types) := ArrayList(TypeValue).new();
+  mut(args) := ArrayList(Operand).new();
+  for(
+    operands.indices(),
+    i => match(
+      match(operands(i), .Const(id) => _c_literal(n, body, id), other => _named_object(p, body, other)),
+      .Some(spelling) => texts.push(spelling),
+      .None => {
+        if(is_erased_type(&types(i)), {
+          return(.Err(unprinted(Why.Abi, String.from("an argument without bytes"))));
+        });
+        texts.push(`a${args.len()}`);
+        c_types.push(n.type_c_name(&types(i)));
+        passed.push(carries(i));
+        passed_types.push(Rc.clone(types(i)));
+        args.push(operands(i));
+      }
+    )
+  );
+  c_result := n.type_c_name(result);
+  call := code(&texts);
+  statement := cond(
+    (c_result == "void") => `${call};`,
+    // The header's result may be a `const T*`.
+    match(&step_base(result), Rc(.Pointer(_)) => true, _ => false) => `return (${c_result})${call};`,
+    true => `return ${call};`
+  );
+  name := p.c_function(&c_result, &c_types, &statement);
+  target := p.target.clone();
+  .Ok(Bridge(name : name, proto : prototype_of(passed, passed_types, Rc.clone(result), &target), args : args))
+});
+_listed :: (fn(name : &String, args : &ArrayList(String), ensures(text.starts_with(name.as_str()))) -> (text : String))(`${name}(${args.join(", ")})`);
+/// The arguments of a call as C parameters: what each carries, and its type.
+_Passed :: struct(carries : ArrayList(CParam), types : ArrayList(TypeValue));
+/// `operands` as the parameters of `sig` from `first` on take them. One beyond
+/// the declared ones is passed as its own type.
+_passed :: (fn(p : &Printer, body : &Body, sig : &TypeValue, first : usize, operands : &ArrayList(Operand), ensures(match(&r, .Ok(passed) => ((passed.types.len() == operands.len()) && (passed.carries.len() == operands.len())), .Err(_) => true))) -> (r : Result(_Passed, Unprinted)))({
+  proto := match(c_prototype(sig, false, &p.target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a call of what is no function")))));
+  declared := proto.types.len();
+  given := (operands.len() + first);
+  if((given < declared) || ((given > declared) && !sig_is_variadic(sig)), {
+    return(.Err(unprinted(Why.Abi, `a function of ${declared} parameters is called with ${given}`)));
+  });
+  slots := fn_param_slots(sig);
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  for(operands.indices(), k => {
+    i := (k + first);
+    c := proto.carries.get(i).copied().unwrap_or(CParam(yo : .Some(i), carries : Carries.Value, by_ref : t_slot_is_borrow(&step_base(&try(type_of_operand(body, operands(k)))))));
+    carries.push(c);
+    types.push(
+      cond(
+        (i >= declared) => step_base(&try(type_of_operand(body, operands(k)))),
+        // The prototype has the address of a function without its type.
+        (c.carries == Carries.Function) => t_slot_pointee(&slots.get(i).unwrap()),
+        true => Rc.clone(proto.types(i))
+      )
+    );
+  });
+  .Ok(_Passed(carries : carries, types : types))
+});
+/// The type a function of type `sig` returns: a reference is a pointer.
+_returned :: (fn(p : &Printer, sig : &TypeValue) -> Result(TypeValue, Unprinted))(
+  match(c_prototype(sig, false, &p.target), .Some(proto) => .Ok(Rc.clone(proto.result)), .None => .Err(unprinted(Why.Form, String.from("a call of what is no function"))))
+);
+/// The call of `spelling`, a C function of the Yo type `sig`, with `operands`.
+c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &String, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  if(starts_or_waits(spelling), {
+    return(.Err(unprinted(Why.Suspend, `the call of ${spelling.*}`)));
+  });
+  mut(passed) := try(_passed(p, body, sig, usize(0), operands));
+  result := try(_returned(p, sig));
+  name := spelling.clone();
+  if(starts_a_thread(spelling) && !operands.is_empty(), {
+    // The C function takes the entry and a copy of the closure's record on the
+    // heap in the closure's place, which is the last argument.
+    last := (operands.len() - usize(1));
+    ty := step_base(&try(type_of_operand(body, operands(last))));
+    entry := match(n.thread_entry(&ty), .Some(found) => found, .None => return(.Err(unprinted(Why.Closure, `a thread's closure ${type_to_string_for_message(&ty)}, whose function is not known`))));
+    c_type := n.type_c_name(&ty);
+    passed.types(last) = ty;
+    return(
+      _bridge(p, n, body, &passed.carries, &passed.types, operands, &result, { name, entry, c_type }(args) => {
+        mut(own) := args.clone();
+        record := own.pop().unwrap_or(String.new());
+        own.push(entry.clone());
+        own.push(`({ ${c_type}* __yo_record = (${c_type}*)__yo_rc_alloc(sizeof(${c_type})); *__yo_record = ${record}; (void*)__yo_record; })`);
+        _listed(&name, &own)
+      })
+    );
+  });
+  _bridge(p, n, body, &passed.carries, &passed.types, operands, &result, { name }(args) => _listed(&name, args))
+});
+/// The call of the member `label` of the vtable of the `Dyn` that `recv` points
+/// at. `takes_self`: the receiver is the first parameter of `sig`.
+dyn_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, label : &String, recv : Operand, takes_self : bool, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  passed := try(_passed(p, body, sig, if(takes_self, usize(1), usize(0)), operands));
+  result := try(_returned(p, sig));
+  own := step_base(&try(type_of_operand(body, recv)));
+  mut(carries) := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&own)),]);
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(own);
+  mut(all) := ArrayList(Operand).from([recv,]);
+  for(operands.indices(), i => {
+    carries.push(passed.carries(i));
+    types.push(Rc.clone(passed.types(i)));
+    all.push(operands(i));
+  });
+  member := label.clone();
+  _bridge(p, n, body, &carries, &types, &all, &result, { member }(args) => {
+    mut(text) := `${args(usize(0))}.vtable->${member}(${args(usize(0))}.data`;
+    for(usize(1) .. args.len(), i => text.push_str(`, ${args(i)}`.as_str()));
+    text.push_str(")");
+    text
+  })
+});
+/// The member `label` of `Clone` on the `Dyn` that `recv` points at, which is
+/// two entries in the prefix every vtable starts with: a new handle over a copy
+/// of the payload, a value of `result`, and the copy written where the one
+/// operand points.
+dyn_clone :: (
+  fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, label : &String, recv : Operand, result : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted))
+)({
+  if((label.* == "clone") && operands.is_empty(), {
+    c_type := n.type_c_name(result);
+    return(_of_one(p, n, body, recv, result, `((${c_type}){ .data = __yo_dyn_clone((void*)@.data, (const void*)@.vtable), .vtable = @.vtable })`));
+  });
+  if((label.* != "clone_into") || (operands.len() != usize(1)), {
+    return(.Err(unprinted(Why.Dyn, `the member ${label.*} of Clone with ${operands.len()} operands`)));
+  });
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  mut(all) := ArrayList(Operand).from([recv,]);
+  all.push(operands(usize(0)));
+  for(&all, o => {
+    own := step_base(&try(type_of_operand(body, o.*)));
+    carries.push(CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&own)));
+    types.push(own);
+  });
+  _bridge(p, n, body, &carries, &types, &all, result, args => `${args(usize(0))}.vtable->__yo_clone_into(${args(usize(0))}.data, ${args(usize(1))}.data)`)
+});
+/// `source` converted to `ty` by one of the kinds only C can say.
+spelled_cast :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CastKind, source : Operand, ty : &TypeValue, ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  c_type := n.type_c_name(ty);
+  code := match(
+    (kind, _held_by(ty)),
+    (.Foreign, _) => `((${c_type})@)`,
+    (.DynUpcast, .Some(to)) => `((${c_type}){ .data = @.data, .vtable = @.vtable->__yo_up_${n.type_c_name(&to.payload)} })`,
+    (.DynDowncast, .Some(_)) => `((${c_type})@.vtable->__yo_payload_of((void*)@.data))`,
+    _ => return(.Err(unprinted(Why.Cast, `${cast_kind_name(kind)} to ${type_to_string_for_message(ty)}`)))
+  );
+  _of_one(p, n, body, source, ty, code)
+});
+/// The id in the vtable of the `Dyn` that `source` is, a value of `ty`.
+vtable_type_id :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, source : Operand, ty : &TypeValue, ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))(
+  _of_one(p, n, body, source, ty, String.from("@.vtable->__yo_type_id"))
+);
+/// The function of the C unit that returns `code`, a value of `ty` made of its
+/// one argument `source`, which `code` calls `@`.
+_of_one :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, source : Operand, ty : &TypeValue, code : String, requires(code.contains("@")), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  own := step_base(&try(type_of_operand(body, source)));
+  carries := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&own)),]);
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(own);
+  _bridge(p, n, body, &carries, &types, &ArrayList(Operand).from([source,]), ty, { code }(args) => code.replace("@", args(usize(0)).as_str()))
+});
+/// The call of the run time's function `f`, as the C backend writes it.
+runtime_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : RuntimeFn, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  target := p.target.clone();
+  proto := match(c_prototype(sig, false, &target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a run-time call whose type is no function")))));
+  if(operands.len() != proto.types.len(), {
+    return(.Err(unprinted(Why.Abi, `${runtime_fn_name(f)} takes ${proto.types.len()} operands and the call has ${operands.len()}`)));
+  });
+  code := match(
+    f,
+    .RcIncr => return(_count(p, n, body, &proto, operands, "__yo_incr_rc", "__yo_dyn_retain")),
+    .RcDecr => return(_count(p, n, body, &proto, operands, "__yo_decr_rc", "__yo_dyn_release")),
+    .RcIncrAtomic => return(_count(p, n, body, &proto, operands, "__yo_incr_rc_atomic", "__yo_dyn_retain")),
+    .RcDecrAtomic => return(_count(p, n, body, &proto, operands, "__yo_decr_rc_atomic", "__yo_dyn_release")),
+    .RcForgetPayload => return(_count(p, n, body, &proto, operands, "__yo_rc_forget_payload", "")),
+    .GetRandom => String.from("getrandom"),
+    .Arc4RandomBuf => String.from("arc4random_buf"),
+    .GetEntropy => String.from("getentropy"),
+    .Errno => return(_bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, _args => String.from("errno"))),
+    .MsSleep => {
+      windows := is_target_windows(&target);
+      return(_bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { windows }(args) => if(windows, `Sleep(${args(usize(0))})`, `usleep((${args(usize(0))}) * 1000)`)));
+    },
+    (.CellNew | .AtomicCellNew) => return(_new_cell(p, n, body, &proto, operands)),
+    _ => return(.Err(unprinted(Why.Call, `the run time's ${runtime_fn_name(f)}`)))
+  );
+  _bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { code }(args) => _listed(&code, args))
+});
+/// A change of the count of the handle that the one operand is, or is lent, by
+/// the run time's `name`; the handle of a `Dyn` counts through its vtable, by
+/// `through`.
+_count :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &Prototype, operands : &ArrayList(Operand), name : &str, through : &str, requires(operands.len() == proto.types.len()), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  if(operands.len() != usize(1), {
+    return(.Err(unprinted(Why.Form, String.from("a count is of one handle"))));
+  });
+  own := step_base(&try(type_of_operand(body, operands(usize(0)))));
+  (handle, ty) := match(&own, Rc(.Reference(to, _, _)) => (String.from("(*@)"), step_base(to)), _ => (String.from("@"), Rc.clone(own)));
+  is_pointer := n.type_c_name(&ty).ends_with("*");
+  if(!is_pointer && through.is_empty(), {
+    return(.Err(unprinted(Why.Dyn, `the count of ${type_to_string_for_message(&ty)}`)));
+  });
+  code := if(is_pointer, `${name}((void*)${handle})`, `${through}((void*)${handle}.data, (const void*)${handle}.vtable)`);
+  _of_one(p, n, body, operands(usize(0)), &proto.result, code)
+});
+/// The allocation of a counted cell from its payload and its allocator.
+_new_cell :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &Prototype, operands : &ArrayList(Operand), requires(operands.len() == proto.types.len()), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  if(operands.len() != usize(2), {
+    return(.Err(unprinted(Why.Form, String.from("a cell is made from a payload and an allocator"))));
+  });
+  // A payload without bytes is no argument.
+  first := if(is_erased_type(&proto.types(usize(0))), usize(1), usize(0));
+  scope := try(alloc_scope_text(n, &step_base(&proto.types(usize(1))), &`a${usize(1) - first}`));
+  c_type := n.type_c_name(&proto.result);
+  if(!c_type.ends_with("*"), {
+    return(.Err(unprinted(Why.Dyn, `the cell of ${type_to_string_for_message(&proto.result)}`)));
+  });
+  code := `__yo_new_${c_type.trim_end_matches("*")}(${scope}${if(first == usize(0), ", a0", "")})`;
+  _bridge(p, n, body, &proto.carries.iter().skip(first).copied().collect(ArrayList(CParam)), &proto.types.iter().skip(first).cloned().collect(ArrayList(TypeValue)), &operands.iter().skip(first).copied().collect(ArrayList(Operand)), &proto.result, { code }(_args) => code.clone())
+});
+/// The parts a panic prints: the message, the source location and the detail
+/// among the operands of `runtime(panic)`, by their types.
+PanicParts :: struct(message : Option(Operand), location : Option(Operand), detail : Option(Operand));
+derive(PanicParts, Copy, Clone);
+panic_parts :: (fn(body : &Body, operands : &ArrayList(Operand), ensures(match(&r, .Ok(parts) => (parts.message.is_some() || operands.is_empty()), .Err(_) => true))) -> (r : Result(PanicParts, Unprinted)))({
+  mut(parts) := PanicParts(message : .None, location : .None, detail : .None);
+  for(operands.indices(), i => {
+    ty := step_base(&try(type_of_operand(body, operands(i))));
+    given := Option(Operand).Some(operands(i));
+    cond(
+      ((i == usize(1)) && is_source_location_type(&ty)) => {
+        parts.location = given;
+      },
+      !is_str_type(&ty) => return(.Err(unprinted(Why.Call, `a panic with a ${type_to_string_for_message(&ty)}`))),
+      (i == usize(0)) => {
+        parts.message = given;
+      },
+      parts.detail.is_none() => {
+        parts.detail = given;
+      },
+      true => return(.Err(unprinted(Why.Form, String.from("a panic with two details"))))
+    );
+  });
+  .Ok(parts)
+});
+export(Bridge, name_objects, c_call, dyn_call, dyn_clone, runtime_call, spelled_cast, vtable_type_id, PanicParts, panic_parts);

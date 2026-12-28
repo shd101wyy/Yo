@@ -39,7 +39,7 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ fnv1a64, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
@@ -89,7 +89,7 @@ env_mod :: import("std/env");
   file_exists_sync
 } :: import("./manifest.yo");
 { get_global_cache_dir, get_store_dir } :: import("./cache.yo");
-{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible } :: import("./evaluator/module-loader.yo");
+{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, import_closure_of, invalidate_module, update_module_cache_slot, mark_owner_always_visible } :: import("./evaluator/module-loader.yo");
 { purge_type_trait_methods_owned_by, purge_trait_impl_sites_owned_by, purge_inherent_method_sites_owned_by, take_owned_func_ids, take_owned_expr_ids, purge_trait_defaults_owned_by, type_trait_method_values_owned_by, registration_owner, set_registration_owner } :: import("./evaluator/values/type-trait-methods.yo");
 { summarize_function_bodies, purge_mutation_summaries } :: import("./evaluator/effects/mutation-summary.yo");
 { set_flip_prelude_env } :: import("./evaluator/trait-checking.yo");
@@ -3352,8 +3352,27 @@ mm_load_yo_file :: (
   std_path := resolve_std_path();
   .Ok(try(mm_load_file(input_path, &std_path, false, io)))
 });
+/// Drop a build file's module, and the project's modules it imports, when an
+/// earlier round of `yo build --watch` left them in the cache: evaluating them
+/// is what fills the build registry, so each round evaluates them. Modules of
+/// std stay.
+mm_forget_build_file :: (fn(input_path : &String) -> unit)({
+  path := module_fs_path(&mm_resolve_entry_abs(input_path, &resolve_std_path()));
+  key := module_key_of_path(&path);
+  if(module_cache_has(&key), {
+    // Read before the drop, which takes the import edges with it.
+    closure := import_closure_of(&key);
+    _dropped := mm_invalidate_document(&path);
+    closure.*.iter().for_each(m => {
+      if(!is_std_module_key(m), {
+        _also := mm_invalidate_document(&module_fs_path(m));
+      });
+    });
+  });
+});
 export(
   ModuleLoadOutcome,
+  mm_forget_build_file,
   mm_definitions_changed,
   mm_changed_definitions,
   DefDiff,

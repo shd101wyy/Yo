@@ -411,7 +411,9 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
 **`yo build --watch`** invalidates the changed files (`invalidate_changed_files`) and recompiles
 artifacts in-process against the warm module cache (the `cc` leg stays a child; the artifact stamp still
 decides what compiles). `--profile` prints `profile: watch round N <ms> rss=…MB` (round 1 is the cold
-baseline); `--max-rss-mb N` re-execs at a round boundary above N MB.
+baseline); `--max-rss-mb N` re-execs at a round boundary above N MB. Each round evaluates `build.yo` and
+the project's modules it imports again (`mm_forget_build_file`): that is what fills the build registry.
+`tests/cli-cases/build-watch-rebuilds-after-an-edit` runs three rounds and the program after each.
 
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A

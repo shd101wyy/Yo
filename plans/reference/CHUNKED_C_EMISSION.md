@@ -117,7 +117,7 @@ emits **byte-identical** C to a single-file-built one
 | Symbol class | Chunked treatment |
 |---|---|
 | Preprocessor/`#include`s, `__yo_tN` typedefs, FSM/GC structs | shared header verbatim |
-| `yo_id_N` prototypes (declarations.yo:660) + definitions (generation.yo:435) | drop `static inline ` → external; prototypes in the header |
+| `yo_id_N` prototypes (declarations.yo:660) + definitions (generation.yo:435) | drop `static inline ` → external; prototypes in the header. Since 2026-12-28 a function that only its own chunk names keeps `static`, and its prototype is in that chunk (`_ca_function_homes`; [`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §7.3) |
 | RC helpers `___drop`/`___dispose`, `__yo_new_*` constructors | **stay `static inline` with BODIES in the shared header** (per-TU copies). They are the RC hot path (`__yo_decr_rc` history: 54% of a self-compile); their addresses are stored (`dispose_fn`) but never compared (verified: no fn-pointer `==` in the emit), so duplication is safe. `__yo_dispose_dispatch` must be externalized (header-inlined helpers call it from every TU). |
 | Runtime functions (GC/sys/async/parallelism string literals) | definitions in **chunk 0** with `static` dequalified on the externally-referenced subset (allowlist, seeded from declarations.yo:298-309 + clang undefined-symbol errors); extern prototypes in the header |
 | Runtime-private `static _Thread_local` globals inside the runtime literals | unchanged — private to chunk 0 (the key simplification) |

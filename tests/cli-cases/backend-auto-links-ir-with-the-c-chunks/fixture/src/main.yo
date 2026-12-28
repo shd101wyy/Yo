@@ -1,0 +1,107 @@
+//! Functions the LLVM printer has and functions left to C, calling each other
+//! with values that cross in registers, on the stack and through a pointer.
+{ println, Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Thread } :: import("std/thread");
+{ errno, ERANGE } :: import("std/libc/errno");
+{ abs } :: import("std/libc/stdlib");
+{ snprintf } :: import("std/libc/stdio");
+{ atomic_bool, atomic_store_explicit, atomic_load_explicit, memory_order_release, memory_order_acquire } :: import("std/libc/stdatomic");
+Point :: struct(x : f64, y : f64);
+derive(Point, Copy, Clone);
+Row :: struct(id : i64, name : String, at : Point);
+Noisy :: struct(n : i32);
+impl(Noisy, Drop(drop : (fn(self : &mut Self) -> unit)(println(`drop ${self.n}`))));
+/// Called with a `f64` pair and a `bool`.
+moved :: (fn(p : Point, back : bool) -> Point)(cond(back => Point(x : (p.x - f64(1.0)), y : p.y), true => Point(x : p.x, y : (p.y + f64(2.0)))));
+/// 48 bytes in and out.
+renamed :: (fn(r : Row, to : String) -> Row)(Row(id : (r.id + i64(1)), name : to, at : moved(r.at, true)));
+/// Owns two values and gives one back: the other is dropped here.
+later :: (fn(a : Noisy, b : Noisy) -> Noisy)({
+  _gone := a;
+  b
+});
+/// A slice, an index and its check.
+total :: (fn(xs : &[i64]) -> i64)({
+  (mut(sum) : i64) = i64(0);
+  (mut(i) : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    sum = (sum + xs(i));
+  });
+  sum
+});
+/// C calls it, and it calls a closure's caller back in C.
+half :: (fn(n : i32) -> i32)(n / i32(2));
+/// A C object that is a macro, and a constant of a header.
+errno_is_not :: (fn(more : i32) -> bool)(i32(errno) != (i32(ERANGE) + more));
+/// A function of a header, a variadic one, and one through its address.
+spelled :: (fn(n : i32) -> i32)({
+  mut(room) := Array(u8, usize(16)).fill(u8(0));
+  written := unsafe(snprintf((*char)(addr_of(room(usize(0)))), usize(16), "%d", int(n)));
+  // C refuses a format it cannot read under `-Werror=format-security`.
+  bare := unsafe(snprintf((*char)(addr_of(room(usize(0)))), usize(16), "a@b"));
+  i32(written) + i32(bare) + i32(unsafe(abs(int(n))))
+});
+/// Atomic operations of C11, whose memory order is an enumerator.
+flagged :: (fn(cell : *atomic_bool) -> bool)({
+  before := unsafe(atomic_load_explicit(cell, memory_order_acquire));
+  unsafe(atomic_store_explicit(cell, !before, memory_order_release));
+  before != unsafe(atomic_load_explicit(cell, memory_order_acquire))
+});
+/// A function as a value: chosen, passed and called.
+applied :: (fn(f : (fn(n : i32) -> i32), n : i32) -> i32)(f(f(n)));
+chosen :: (fn(first : bool) -> (fn(n : i32) -> i32))(if(first, half, spelled));
+/// The payload of a `Box`, whose word has a bit set when an allocator placed it.
+boxed :: (fn(b : &Box(i64)) -> i64)(b.*.* + i64(1));
+/// A closure's call: its record is passed by its address.
+captured :: (fn(n : i64, f : Impl(Fn(v : i64) -> i64)) -> i64)(f(n) + f(n + i64(1)));
+/// A function lent by a reference: C passes the function itself.
+lent :: (fn(f : &(fn(n : i32) -> i32), n : i32) -> i32)(f.*(n) + i32(1));
+lent_twice :: (fn(f : &(fn(n : i32) -> i32), n : i32) -> i32)(lent(f, lent(f, n)));
+/// A closure that is only lent: its record keeps the captured `String`, and its
+/// body reads it through a reference.
+said :: (fn(f : &Impl(Fn(n : usize) -> usize)) -> usize)(f.*(usize(1)) + f.*(usize(2)));
+borrows :: (fn(text : String) -> usize)({
+  n := said(&(i => (text.len() * i)));
+  n + text.len()
+});
+/// The clone of a trait object, by its vtable.
+Shown :: Box(Dyn(Display, Clone));
+twice :: (fn(v : &Shown) -> String)({
+  copy := v.clone();
+  `${copy} ${v.*}`
+});
+/// A closure on another thread: its record is copied to the heap.
+elsewhere :: (fn(n : i64) -> i64)({
+  t := Thread(i64).spawn({ n }(_io) => (n * i64(3)));
+  t.join()
+});
+/// A clause with a message of its own.
+small :: (fn(n : i32, requires(n < i32(10), "one digit")) -> i32)(n + i32(1));
+main :: (fn() -> unit)({
+  p := moved(moved(Point(x : f64(3.0), y : f64(4.0)), false), true);
+  println(`moved ${p.x} ${p.y}`);
+  r := renamed(Row(id : i64(41), name : `old`, at : p), `new`);
+  println(`renamed ${r.id} ${r.name} ${r.at.x}`);
+  n := later(Noisy(n : i32(1)), Noisy(n : i32(2)));
+  println(`later ${n.n}`);
+  xs := ArrayList(i64).from([i64(5), i64(6), i64(7)]);
+  println(`total ${total(xs.as_slice())}`);
+  println(`half ${half(i32(-9))}`);
+  println(`errno ${errno_is_not(i32(1))}`);
+  println(`spelled ${spelled(i32(-120))}`);
+  cell := atomic_bool(false);
+  println(`flagged ${unsafe(flagged(addr_of(cell)))}`);
+  println(`applied ${applied(chosen(true), i32(100))} ${applied(chosen(false), i32(7))}`);
+  println(`lent ${lent_twice(half, i32(100))}`);
+  println(`boxed ${boxed(Box.new(i64(7)))} ${boxed(Box.new(i64(7), alloc : .Some(Allocator.global())))}`);
+  more := total(xs.as_slice());
+  println(`captured ${captured(i64(1), v => (v * more))}`);
+  println(`borrows ${borrows(`four`)}`);
+  (shown : Shown) = dyn(Box.new(`text`));
+  println(`cloned ${twice(&shown)}`);
+  println(`elsewhere ${elsewhere(i64(14))}`);
+  println(`small ${small(i32(9))}`);
+});
+export(main);

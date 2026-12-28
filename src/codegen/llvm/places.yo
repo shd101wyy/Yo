@@ -18,18 +18,19 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TargetInfo, get_current_target } :: import("../../target.yo");
-{ TypeValue, SharedList } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, SharedList, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_unit_type, cell_handle_view } :: import("../../types/guards.yo");
-{ integer_layout, type_is_sized } :: import("../../types/utils.yo");
+{ CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type } :: import("../../layout/shape.yo");
 { TypeLayout, layout_of, shape_layout } :: import("../../layout/layout.yo");
-{ Body, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
+{ Body, ConstId, Place, PlaceId, LocalId, LocalKind, Step } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Writer } :: import("./writer.yo");
-{ scalar_ir_type } :: import("./abi-parts.yo");
+{ IrType, I1, I8, IrValue, IrBlock, BinaryOp, IntCompare, SwitchCase, Slot, FnAttr, Writer } :: import("./writer.yo");
+{ scalar_ir_type, plain } :: import("./abi-parts.yo");
 // ---------------------------------------------------------------------------
 // The printer
 // ---------------------------------------------------------------------------
@@ -39,6 +40,10 @@ derive(KnownObject, Copy, Clone);
 /// The module's object of a static: its address, and what it starts as, which
 /// every body that names the static says the same of.
 StaticObject :: struct(at : IrValue, starts_as : String);
+/// A C object the body names, in C: the expression that is the object
+/// (`errno`, `SIZE_MAX`) and the type a value of it has.
+COutside :: struct(spelling : String, c_type : String);
+derive(COutside, Clone);
 /// The printer of one module: the writer it fills and what holds for each
 /// body. The target is the compiler's current one, which `integer_layout`
 /// reads too.
@@ -47,25 +52,43 @@ Printer :: struct(
   target : TargetInfo,
   /// The integer as wide as a pointer: `usize`, a length, an index.
   word : IrType,
-  /// The path a panic prints for a module path. The driver's: the C backend
-  /// prints `source_display_path`, which the evaluator owns.
-  site_path : (fn(module_path : &String) -> String),
+  /// The path a failure prints for a module path: a panic and a clause as
+  /// `written`, and a guard of the compiler's. The driver's, as the evaluator
+  /// owns what the C backend asks.
+  site_path : (fn(module_path : &String, written : bool) -> String),
   /// The slot of each local of the body being printed, made when the local is
   /// first met.
   slots : ArrayList(Option(IrValue)),
   /// The object of each static of that body, made when it is first named.
   statics : ArrayList(KnownObject),
+  /// The address of each function that body takes one of (`Operand.Func`), by
+  /// its row of `Body.fns`; `calls.yo` fills it before the body is written.
+  addresses : ArrayList(Option(IrValue)),
+  /// The C object each local of that body stands for (`Body.c_objects`);
+  /// `boundary.yo` fills it before the body is written.
+  outside : HashMap(LocalId, COutside),
+  /// The address that is the id of each type one of that body's constants asks
+  /// the id of (`ConstKind.TypeId`), as `outside`.
+  type_ids : HashMap(ConstId, IrValue),
   /// The bytes of the module's texts, one object for equal ones.
   texts : HashMap(String, IrValue),
   /// The module's objects of statics, one for each `Static.id`.
   objects : HashMap(String, StaticObject),
   /// The module's objects of constants (`Const.value`), one for equal ones:
   /// the program has no address of a constant's value.
-  constants : HashMap(String, IrValue)
+  constants : HashMap(String, IrValue),
+  /// C chunks are linked with the module: an object of the program is theirs.
+  mixed : bool,
+  /// Functions of external linkage the C unit defines for the module, each a
+  /// call of one the shared header keeps `static`, and their names.
+  c_half : String,
+  helpers : HashSet(String),
+  /// The names of the functions `c_function` made, by their text.
+  bridges : HashMap(String, String)
 );
 impl(
   Printer,
-  new : (fn(site_path : (fn(module_path : &String) -> String), ensures(p.word == IrType.Int(p.target.pointer_size_bits))) -> (p : Self))({
+  new : (fn(site_path : (fn(module_path : &String, written : bool) -> String), ensures(p.word == IrType.Int(p.target.pointer_size_bits))) -> (p : Self))({
     target := get_current_target();
     word := IrType.Int(target.pointer_size_bits);
     Self(
@@ -75,9 +98,16 @@ impl(
       site_path : site_path,
       slots : ArrayList(Option(IrValue)).new(),
       statics : ArrayList(KnownObject).new(),
+      addresses : ArrayList(Option(IrValue)).new(),
+      outside : HashMap(LocalId, COutside).new(),
+      type_ids : HashMap(ConstId, IrValue).new(),
       texts : HashMap(String, IrValue).new(),
       objects : HashMap(String, StaticObject).new(),
-      constants : HashMap(String, IrValue).new()
+      constants : HashMap(String, IrValue).new(),
+      mixed : false,
+      c_half : String.new(),
+      helpers : HashSet(String).new(),
+      bridges : HashMap(String, String).new()
     )
   }),
   /// Forget the body before: `body` is printed next.
@@ -86,10 +116,44 @@ impl(
     for(body.locals.indices(), _i => {
       self.slots.push(Option(IrValue).None);
     });
+    self.addresses.clear();
+    self.outside.clear();
+    self.type_ids.clear();
     self.statics.clear();
     for(body.statics.indices(), _i => {
       self.statics.push(KnownObject.Unmade);
     });
+  }),
+  /// The function IR calls for the C function `name`, which takes a pointer and
+  /// returns nothing: itself in a module alone, else one of the C unit.
+  helper : (fn(self : &mut Self, name : &String, ensures(called.len() >= name.len())) -> (called : String))({
+    if(!self.mixed, {
+      return(name.clone());
+    });
+    called := `__yo_ir${name}`;
+    if(self.helpers.insert(called.clone()), {
+      self.c_half.push_str(`void ${called}(void* p) {\n  ${name}(p);\n}\n`.as_str());
+    });
+    called
+  }),
+  /// A function of the C unit with the statement `body`: its name. Its
+  /// parameters are `a0`, `a1`, … of the C types `params`. The one function
+  /// for equal texts.
+  c_function : (fn(self : &mut Self, result : &String, params : &ArrayList(String), body : &String, requires(self.mixed), ensures(name.starts_with("__yo_ir_c"))) -> (name : String))({
+    mut(listed) := if(params.is_empty(), String.from("void"), String.new());
+    for(params.indices(), i => {
+      if(i > usize(0), {
+        listed.push_str(", ");
+      });
+      listed.push_str(`${params(i)} a${i}`.as_str());
+    });
+    text := `(${listed}) {\n  ${body}\n}\n`;
+    key := `${result} ${text}`;
+    match(self.bridges.get(&key), .Some(known) => return(known.clone()), .None => ());
+    name := `__yo_ir_c${self.bridges.len()}`;
+    self.c_half.push_str(`${result} ${name}${text}`.as_str());
+    self.bridges.insert(key, name.clone());
+    name
   }),
   /// The `usize` constant `n`.
   size : (fn(self : &mut Self, n : usize, ensures(self.w.type_of_value(v) == self.word)) -> (v : IrValue))(self.w.const_decimal(self.word, `${n}`.as_str())),
@@ -139,9 +203,48 @@ _own_shape :: (fn(ty : &TypeValue, ensures(match(&r, .Same(_) => false, _ => tru
     _ => shape.clone()
   )
 });
+/// The type of the value that field `i` of the struct `base` has the bytes of,
+/// when the field is a lent capture (`CaptureMode.Lent`): a body reads it
+/// through a reference, which C does not store.
+lent_capture :: (
+  fn(
+    base : &TypeValue,
+    i : usize,
+    ensures(match(base, Rc(.Struct({ id : _ })) => true, _ => held.is_none()))
+  ) -> (held : Option(TypeValue))
+)(
+  match(
+    base,
+    (Rc(.Struct({ id, field_labels, field_types })) && has_lent_capture(id)) => match(
+      (field_labels.get_cloned(i), field_types.get(i)),
+      (.Some(label), .Some(field)) => if(capture_mode(id, &label) == .Some(CaptureMode.Lent), .Some(t_slot_pointee(&step_base(&field))), .None),
+      _ => .None
+    ),
+    _ => .None
+  )
+);
+/// `ty` as C stores it: a capture record has a lent capture's value in it, and
+/// a by-value slot of a binder is what the binder stands for.
+_as_stored :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => match(&stored, Rc(.Struct({ id : _ })) => true, _ => false), _ => true))
+  ) -> (stored : TypeValue)
+)({
+  base := step_base(ty);
+  match(
+    &base,
+    (Rc(.Struct(id, name, labels, field_types, is_ref, is_atomic, is_newtype, constructor, type_args, is_namespace)) && has_lent_capture(id)) => {
+      mut(types) := ArrayList(TypeValue).new();
+      for(usize(0) .. field_types.len(), i => types.push(lent_capture(&base, i).unwrap_or(field_types.get(i).unwrap())));
+      Rc.new(TypeValueNode.Struct(id.clone(), name.clone(), Rc.clone(labels), shared_list(types), is_ref.*, is_atomic.*, is_newtype.*, constructor.clone(), Rc.clone(type_args), is_namespace.*))
+    },
+    _ => match(ty, Rc(.ValueSlot(held)) => Rc.clone(held), _ => Rc.clone(ty))
+  )
+});
 /// The layout of `ty`, or why there is none.
 layout_at :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
-  layout_of(ty, &p.target).map_err(why => unprinted(Why.Layout, why))
+  layout_of(&_as_stored(ty), &p.target).map_err(why => unprinted(Why.Layout, why))
 );
 _shape_layout_at :: (fn(p : &Printer, shape : &TypeShape, ensures(match(&r, .Ok(l) => (l.align > usize(0)), .Err(u) => (u.why == Why.Layout)))) -> (r : Result(TypeLayout, Unprinted)))(
   shape_layout(shape, &p.target).map_err(why => unprinted(Why.Layout, why))
@@ -166,7 +269,7 @@ _fat_second :: (
 kept_of :: (fn(p : &Printer, ty : &TypeValue, ensures(match(&r, .Ok(k) => (k.align > usize(0)), .Err(_) => true))) -> (r : Result(Kept, Unprinted)))({
   l := try(layout_at(p, ty));
   hold := match(
-    &_own_shape(ty),
+    &_own_shape(&_as_stored(ty)),
     .Scalar(kind) => Hold.Word(scalar_ir_type(kind.*, &p.target)),
     .Record(names, members) => match(
       _fat_second(names, members),
@@ -289,7 +392,7 @@ _member_named :: (fn(names : &ArrayList(MemberName), label : &String, ensures(ma
 /// starts at, `field` being that field's type. A field with no storage
 /// (`unit`) is at byte 0.
 field_offset :: (fn(p : &Printer, base : &TypeValue, i : usize, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
-  shape := type_shape(base);
+  shape := type_shape(&_as_stored(base));
   match(
     &shape,
     // A newtype is its field.
@@ -362,8 +465,27 @@ payload_offset :: (fn(p : &Printer, base : &TypeValue, v : usize, i : usize, ens
 /// Where a place is: its address, for an unsized one (`[T]`, `str`, a `Dyn`)
 /// the length or the vtable the pointer to it carries, and its type.
 Spot :: struct(at : IrValue, more : Option(IrValue), ty : TypeValue);
-/// The slot of local `l`, made at its first use.
-slot_of :: (fn(p : &mut Printer, body : &Body, l : LocalId, requires(usize(l) < p.slots.len()), ensures(match(&r, .Ok(slot) => (p.slots(usize(l)) == Option(IrValue).Some(slot.*)), .Err(_) => true))) -> (r : Result(IrValue, Unprinted)))({
+/// The address of the C object `object`, asked of C now: `errno` is another
+/// object in another thread. C has none of a macro that is a value, and only a
+/// body that writes one or borrows it asks.
+_address_in_c :: (fn(p : &mut Printer, object : &COutside, requires(p.mixed), ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  name := p.c_function(&String.from("void*"), &ArrayList(String).new(), &`return (void*)&(${object.spelling});`);
+  sig := p.w.signature(&ArrayList(Slot).new(), plain(IrType.Ptr), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  p.w.emit_call(f, &ArrayList(IrValue).new()).unwrap()
+});
+/// A copy of the C object `object`, a value of `ty`, that C writes now.
+_copy_from_c :: (fn(p : &mut Printer, object : &COutside, ty : &TypeValue, requires(p.mixed), ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  l := try(layout_at(p, ty));
+  at := p.w.emit_alloca(l.size, l.align);
+  name := p.c_function(&String.from("void"), &ArrayList(String).from([String.from("void*"),]), &`*(${object.c_type}*)a0 = ${object.spelling};`);
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Void), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  p.w.emit_call(f, &ArrayList(IrValue).from([at,]));
+  .Ok(at)
+});
+/// The slot of local `l`, made at its first use; of a C object, its address.
+slot_of :: (fn(p : &mut Printer, body : &Body, l : LocalId, requires(usize(l) < p.slots.len()), ensures(match(&r, .Ok(slot) => (p.outside.contains_key(&l) || (p.slots(usize(l)) == Option(IrValue).Some(slot.*))), .Err(_) => true))) -> (r : Result(IrValue, Unprinted)))({
   match(
     p.slots(usize(l)),
     .Some(at) => {
@@ -371,6 +493,7 @@ slot_of :: (fn(p : &mut Printer, body : &Body, l : LocalId, requires(usize(l) < 
     },
     .None => ()
   );
+  match(p.outside.get(&l).cloned(), .Some(object) => return(.Ok(_address_in_c(p, &object))), .None => ());
   row := body.locals.index(usize(l));
   kind := row.kind;
   if((kind == LocalKind.Global) || (kind == LocalKind.GlobalMut), {
@@ -433,6 +556,15 @@ _through :: (fn(p : &mut Printer, ty : &TypeValue, at : IrValue, next : &TypeVal
     _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(ty)} is no pointer`))
   )
 });
+/// The payload's address in the word `held` of a `Box`, whose lowest bit is set
+/// when an allocator of its own placed the payload.
+_untagged :: (fn(p : &mut Printer, held : IrValue, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  word := p.word;
+  bits := p.w.emit_ptr_to_int(held, word);
+  mask := p.w.const_int(word, i64(-2));
+  kept := p.w.emit_binary(BinaryOp.And, bits, mask);
+  p.w.emit_int_to_ptr(kept)
+});
 /// One step from `spot`.
 _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
   next := try(step_type(body, &spot.ty, step).map_err(why => unprinted(Why.Form, why)));
@@ -443,7 +575,15 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(
     step,
     .Field(i) => {
       bytes := try(field_offset(p, &base, usize(i), &next));
-      .Ok(Spot(at : offset_from(p, spot.at, bytes), more : more, ty : next))
+      at := offset_from(p, spot.at, bytes);
+      if(lent_capture(&base, usize(i)).is_none(), {
+        return(.Ok(Spot(at : at, more : more, ty : next)));
+      });
+      // The reference to the value there, in a slot to read it from.
+      kept := try(kept_of(p, &next));
+      reference := p.w.emit_alloca(kept.size, kept.align);
+      try(store(p, Held.Word(v : at), &kept, reference));
+      .Ok(Spot(at : reference, more : .None, ty : next))
     },
     .Payload(v, i) => {
       bytes := try(payload_offset(p, &base, usize(v), usize(i)));
@@ -463,7 +603,10 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(
     .DerefRaw => _through(p, &base, spot.at, &next),
     .DerefOwn(handle) => match(
       handle,
-      .Box => _through(p, &base, spot.at, &next),
+      .Box => {
+        payload := try(_through(p, &base, spot.at, &next));
+        .Ok(Spot(at : _untagged(p, payload.at), more : payload.more, ty : next))
+      },
       _ => {
         cell := try(_through(p, &base, spot.at, &next));
         if(cell.more.is_some(), {
@@ -475,11 +618,19 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(
     )
   )
 });
-/// The address of `place`: each index and each pointer of its path is read
-/// now.
-spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
+/// Whether the steps of `row` start with one through a pointer.
+_starts_behind :: (fn(body : &Body, row : &Place, ensures(!yes || (row.step_count > u32(0)))) -> (yes : bool))(
+  (row.step_count > u32(0)) && match(body.steps(usize(row.first_step)), .DerefRef(_) => true, .DerefRaw => true, .DerefOwn(_) => true, _ => false)
+);
+/// The address of `place`, as `spot_of`. `to_read`: it is only read, so a
+/// copy of a C object will do, which is all C has of a macro.
+_spot :: (fn(p : &mut Printer, body : &Body, place : PlaceId, to_read : bool, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))({
   row := body.places(usize(place));
-  start := try(slot_of(p, body, row.local));
+  start := match(
+    p.outside.get(&row.local).cloned(),
+    (.Some(object) && (to_read || _starts_behind(body, &row))) => try(_copy_from_c(p, &object, &body.locals.index(usize(row.local)).ty)),
+    _ => try(slot_of(p, body, row.local))
+  );
   mut(spot) := Spot(at : start, more : .None, ty : Rc.clone(body.locals.index(usize(row.local)).ty));
   (mut(i) : u32) = u32(0);
   while(i < row.step_count, i = (i + u32(1)), {
@@ -487,6 +638,11 @@ spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(p
   });
   .Ok(spot)
 });
+/// The address of `place`: each index and each pointer of its path is read
+/// now.
+spot_of :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, false));
+/// The address of the value `place` holds now, which nothing is written to.
+spot_to_read :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Spot, Unprinted))(_spot(p, body, place, true));
 // ---------------------------------------------------------------------------
 // The tag of an enum
 // ---------------------------------------------------------------------------
@@ -648,4 +804,4 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
 });
 export(KnownObject, StaticObject, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(field_offset, payload_offset, Spot, slot_of, spot_of, TagBytes, tag_bytes, store_variant, variant_index);
+export(field_offset, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);

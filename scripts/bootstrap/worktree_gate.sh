@@ -18,9 +18,10 @@
 #   5. (not with --small) std, which lies in the project here, is checked as std
 #      and not as a part of the project.
 # The instructions are counted by insn_count.c. Where the machine has no counter
-# (GitHub's runners), alloc_count.so counts the allocation calls and bytes
-# instead; the binary must then call the C library's malloc
-# (eval_work_ratchet.sh says how it is built). --no-count compares the peak
+# (GitHub's runners), alloc_count.so counts the allocation calls instead, and
+# their bytes within BYTES_TOL_PCT (5%): a longer path is a longer text wherever
+# one is kept (+1.7% with 70 letters more, 2026-12-28). The binary must then call
+# the C library's malloc (eval_work_ratchet.sh says how it is built). --no-count compares the peak
 # memory only.
 #
 # The compiler's own cache directory is a new one, so nothing outside is read
@@ -32,6 +33,7 @@ SHIM=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 TOL_PCT=${TOL_PCT:-1}
+BYTES_TOL_PCT=${BYTES_TOL_PCT:-5}
 if [ -n "$SMALL" ]; then
   ENTRY=small/main.yo EDITED=small/lib.yo EDIT='s/i32(2)/i32(3)/' SAYS='10 3'
   OPTIONS=(-I small/include)
@@ -87,7 +89,10 @@ r=subprocess.call(sys.argv[2:]); open(sys.argv[1],"w").write(str(resource.getrus
   else
     YO_ALLOC_COUNT_OUT="$T/$2.raw" LD_PRELOAD="$SHIM" python3 -c "$peak" "$T/$2.rss" $FIXED "$BIN" check "$ENTRY" --std-path ./std > "$T/$2.log" 2>&1 || { tail -20 "$T/$2.log"; stop "check failed in $1"; }
     # The compiler is the process with the most calls.
-    tr ' ' '\n' < "$T/$2.raw" | awk -F= '$1 == "malloc" { n = $2 } $1 == "bytes" && n + $2 > m { m = n + $2 } END { print m + 0 }' > "$T/$2.count"
+    tr ' ' '\n' < "$T/$2.raw" | awk -F= -v calls="$T/$2.count" -v bytes="$T/$2.bytes" '
+      $1 == "malloc" || $1 == "calloc" || $1 == "realloc" || $1 == "aligned" { n += $2 }
+      $1 == "bytes" { if (n > m) { m = n; b = $2 } n = 0 }
+      END { printf "%.0f\n", m > calls; printf "%.0f\n", b > bytes }'
   fi
 }
 # within <what> <a> <b> <least> [<step>]: the two numbers are real and differ by at most TOL_PCT, or by <step>
@@ -100,6 +105,7 @@ within() {
 measure "$A" a
 measure "$B" b
 [ $COUNT = nothing ] || within "$COUNT of check" "$(cat "$T/a.count")" "$(cat "$T/b.count")" 100000
+[ $COUNT != allocations ] || TOL_PCT=$BYTES_TOL_PCT within "bytes allocated by check" "$(cat "$T/a.bytes")" "$(cat "$T/b.bytes")" 1000000
 # The peak has a step of about 2 MB, which is 1% of the small project's: a length of path can fall on either side of it
 # (measured 2026-12-28 with nine lengths: eight at 182.5 to 183.8 MB, one at 185.5 MB). Two are allowed.
 within "peak memory of check in KB" "$(cat "$T/a.rss")" "$(cat "$T/b.rss")" 10000 4096

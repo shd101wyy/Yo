@@ -17,8 +17,10 @@
 //! [emit] yir: no body names 3 functions without a lowered form
 //! ```
 //!
-//! The printers are a list, tried in order (`_printers`). The LLVM printer is
-//! one more entry, in front, when `YO_BACKEND` asks for it.
+//! The printers are a list, tried in order (`_printers`). The LLVM printer
+//! stands in front of it when `YO_BACKEND` asks for it
+//! (`src/codegen/llvm/driver.yo`): a function it prints has no C definition, so
+//! it is asked before one is begun (`print_function_via_llvm`).
 //!
 //! The counts are printed on stderr when the functions are written, for `auto`
 //! and `yir`:
@@ -31,7 +33,7 @@
 //! `left check: 201, alone 88`: 201 bodies hold a `check`, and 88 of them hold
 //! nothing else the printer has no text for. `YO_EMIT_REPORT=1` adds a line
 //! for each body that was printed, and for each different reason of each that
-//! was not.
+//! was not. The LLVM printer's lines say `llvm` where these say `yir`.
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -60,11 +62,14 @@
 { RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
-{ CNames } :: import("./names.yo");
+{ CNames, CSymbol } :: import("./names.yo");
 { STATE_FIELD, frame_local_field, frame_drops_captures } :: import("../shared/step.yo");
 { LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
+{ Backend, backend_for, print_as_ir } :: import("../llvm/driver.yo");
+{ panic_site_path } :: import("../exprs/panic.yo");
+{ guard_path_text } :: import("../utils/index.yo");
 import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
 EmitVia :: enum(Tree, Auto, Yir);
@@ -111,6 +116,7 @@ _Report :: struct(functions : usize, printed : usize, left : ArrayList(_Left));
 derive(_Report, Clone);
 _new_report :: (fn(ensures(r.functions == usize(0))) -> (r : _Report))(_Report(functions : usize(0), printed : usize(0), left : ArrayList(_Left).new()));
 (g_report : RefCell(_Report)) = RefCell(_Report).new(_new_report());
+(g_llvm_report : RefCell(_Report)) = RefCell(_Report).new(_new_report());
 /// The key `missing` is counted under. The bodies without a lowered form are
 /// told apart by the lowering's own reason.
 _left_key :: (fn(missing : &Unprinted, ensures(key.len() > usize(0))) -> (key : String))(
@@ -148,18 +154,20 @@ _count_left :: (fn(report : &mut _Report, keys : &ArrayList(String), ensures(rep
     );
   });
 });
-/// The body the printer left last, until it is known whether a call reaches
+/// A body one of the printers left, until it is known whether a call reaches
 /// its function (`settle_left`).
 _LeftBody :: struct(
+  by_llvm : bool,
   keys : ArrayList(String),
   lines : ArrayList(String),
   at : Token,
-  refused : String,
+  /// The error of a run that has no printer after that one.
+  refused : Option(String),
   function : FuncId,
   /// The lowering has no closed body of the function (`_never_closed`).
   never_closed : bool
 );
-(g_left : RefCell(Option(_LeftBody))) = RefCell(Option(_LeftBody)).new(.None);
+(g_left : RefCell(ArrayList(_LeftBody))) = RefCell(ArrayList(_LeftBody)).new(ArrayList(_LeftBody).new());
 /// Whether `g_left` holds one, as a value that a contract reads.
 (mut(g_left_waits) : bool) = false;
 /// The left bodies with `never_closed`, until every body is written.
@@ -186,64 +194,93 @@ _note_named :: (fn(body : &Body, ensures(body.fns.len() == old(body.fns.len())))
     });
   })
 );
+/// Remember that `by` has no text for the function `func_id`, called `c_name`
+/// in C, whose tree is `root`. `alone`: no other printer may write it.
+_leave :: (fn(by : &str, root : &AstExpr, func_id : &FuncId, c_name : &String, missing : &ArrayList(Unprinted), alone : bool, ensures(g_left_waits)) -> unit)({
+  mut(lines) := ArrayList(String).new();
+  for(missing, m => {
+    line := `[emit] ${by}: left ${token_position(&ast_expr_token(root))}: ${c_name}: ${why_name(m.why)}: ${m.detail}`;
+    if(!lines.contains(&line), {
+      lines.push(line);
+    });
+  });
+  by_llvm := (by == "llvm");
+  refused := if(
+    alone,
+    Option(String).Some(`${if(by_llvm, "YO_BACKEND=llvm", "YO_EMIT_VIA=yir")}: the function ${c_name} is not printed ${if(by_llvm, "as LLVM IR", "from its lowered body")}: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`),
+    Option(String).None
+  );
+  left := _LeftBody(by_llvm : by_llvm, keys : _left_keys(missing), lines : lines, at : ast_expr_token(root), refused : refused, function : func_id.clone(), never_closed : _never_closed(&missing(usize(0))));
+  g_left.with_mut({ left }(l) => l.push(left));
+  g_left_waits = true;
+});
 /// Count `left`, and say why it was left: a line each under
-/// `YO_EMIT_REPORT=1`, an error under `yir`.
+/// `YO_EMIT_REPORT=1`, an error when no other printer may write it.
 _report_left :: (fn(left : &_LeftBody, ensures(left.keys.len() == old(left.keys.len()))) -> unit)({
-  g_report.with_mut({ left }(r) => _count_left(r, &left.keys));
+  if(left.by_llvm, g_llvm_report.with_mut({ left }(r) => _count_left(r, &left.keys)), g_report.with_mut({ left }(r) => _count_left(r, &left.keys)));
   if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
     for(&left.lines, line => eprintln(line));
   });
-  if(g_via == EmitVia.Yir, {
-    codegen_user_error(&left.at, &left.refused);
-  });
+  match(&left.refused, .Some(message) => codegen_user_error(&left.at, message), .None => ());
 });
-/// The tree emitter has written the function the printer left, if it left
-/// one: count it unless it is `dead`, a function no call reaches.
+/// The C of the function the printers left is written, if they left one: count
+/// it unless it is `dead`, a function no call reaches.
 settle_left :: (fn(dead : bool, ensures(!g_left_waits)) -> unit)({
   g_left_waits = false;
-  left := match(g_left.with_mut(l => replace(l, Option(_LeftBody).None)), .Some(found) => found, .None => return(()));
+  waiting := g_left.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
   if(dead, {
     return(());
   });
-  if(left.never_closed, {
-    g_never_closed.with_mut({ left }(waiting) => waiting.push(left));
-    return(());
+  for(waiting, left => {
+    if(left.never_closed, g_never_closed.with_mut({ left }(late) => late.push(left)), _report_left(&left));
   });
-  _report_left(&left);
 });
+/// How many functions of each printer no body names.
+_Unnamed :: struct(yir : usize, llvm : usize);
+derive(_Unnamed, Copy, Clone);
 /// Every body is written: count those of `waiting` that a lowered body names,
 /// and return how many no body names.
-_settle_never_closed :: (fn(waiting : &ArrayList(_LeftBody), ensures(unnamed <= waiting.len())) -> (unnamed : usize))({
+_settle_never_closed :: (fn(waiting : &ArrayList(_LeftBody), ensures((unnamed.yir + unnamed.llvm) <= waiting.len())) -> (unnamed : _Unnamed))({
   named := g_named.with_mut(n => replace(n, HashSet(FuncId).new()));
-  (mut(unnamed) : usize) = usize(0);
+  mut(unnamed) := _Unnamed(yir : usize(0), llvm : usize(0));
   for(waiting, left => {
-    if(named.contains(&left.function), _report_left(left), {
-      unnamed = (unnamed + usize(1));
-    });
+    cond(
+      named.contains(&left.function) => _report_left(left),
+      left.by_llvm => {
+        unnamed.llvm = (unnamed.llvm + usize(1));
+      },
+      true => {
+        unnamed.yir = (unnamed.yir + usize(1));
+      }
+    );
   });
   unnamed
 });
-/// Print the counts of the run and begin new ones. Nothing under `tree`.
-print_emit_report :: (fn() -> unit)({
-  if(g_via == EmitVia.Tree, {
-    return(());
-  });
-  waiting := g_never_closed.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
-  unnamed := _settle_never_closed(&waiting);
-  report := g_report.with(r => r.clone());
-  g_report.with_mut(r => {
-    r.* = _new_report();
-  });
-  mut(text) := `[emit] yir: printed ${report.printed} of ${report.functions}\n`;
+/// The counts of the printer `by`.
+_print_report :: (fn(by : &str, report : &_Report, unnamed : usize, ensures(report.functions == old(report.functions))) -> unit)({
+  mut(text) := `[emit] ${by}: printed ${report.printed} of ${report.functions}\n`;
   mut(rows) := report.left.clone();
   rows.sort_by((a, b) => b.bodies.cmp(&a.bodies));
   for(&rows, row => {
-    text.push_str(`[emit] yir: left ${row.why}: ${row.bodies}, alone ${row.alone}\n`.as_str());
+    text.push_str(`[emit] ${by}: left ${row.why}: ${row.bodies}, alone ${row.alone}\n`.as_str());
   });
   if(unnamed > usize(0), {
-    text.push_str(`[emit] yir: no body names ${unnamed} functions without a lowered form\n`.as_str());
+    text.push_str(`[emit] ${by}: no body names ${unnamed} functions without a lowered form\n`.as_str());
   });
   eprint(&text);
+});
+/// Print the counts of the run and begin new ones. Nothing for a printer that
+/// was not asked.
+print_emit_report :: (fn() -> unit)({
+  waiting := g_never_closed.with_mut(l => replace(l, ArrayList(_LeftBody).new()));
+  unnamed := _settle_never_closed(&waiting);
+  if(g_via != EmitVia.Tree, {
+    _print_report("yir", &g_report.with_mut(r => replace(r, _new_report())), unnamed.yir);
+  });
+  llvm := g_llvm_report.with_mut(r => replace(r, _new_report()));
+  if(llvm.functions > usize(0), {
+    _print_report("llvm", &llvm, unnamed.llvm);
+  });
 });
 // ---------------------------------------------------------------------------
 // The bodies
@@ -419,12 +456,61 @@ _settle_futures :: (fn(n : &mut Dyn(CNames), body : &mut Body, ensures(body.loca
     );
   });
 });
+/// The body the LLVM printer left, for the printer after it.
+(g_left_body : RefCell(Option(Tuple(ExprId, Body)))) = RefCell(Option(Tuple(ExprId, Body))).new(Option(Tuple(ExprId, Body)).None);
+/// `_body_of` for the printers in turn: the body one of them left, or the one
+/// in the table.
+_body_for :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => true, .Err(why) => ((why.why == Why.Unlowered) || (why.why == Why.Suspend))))) -> (r : Result(Body, Unprinted)))(
+  match(g_left_body.with_mut(b => b.take()), .Some((at, body)) => if(at == ast_expr_id(root), .Ok(body), _body_of(root, func_id)), .None => _body_of(root, func_id))
+);
 // ---------------------------------------------------------------------------
 // One function
 // ---------------------------------------------------------------------------
+/// The file of a failure as the C backend prints it: what the program `written`,
+/// or a guard of the compiler's.
+_site_path :: (fn(module_path : &String, written : bool) -> String)(if(written, panic_site_path(module_path), guard_path_text(module_path)));
+/// Print the function `c_name`, whose tree is `root`, into the LLVM module.
+/// False when a C printer has to write it, its definition included.
+print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, c_name : &String, context : &mut FunctionGenerationContext, ensures(!written || (backend_for(&context.base.target_info) != Backend.C))) -> (written : bool))({
+  backend := backend_for(&context.base.target_info);
+  if(backend == Backend.C, {
+    return(false);
+  });
+  why := match(
+    _body_of(root, func_id),
+    .Err(why) => why,
+    .Ok(body) => {
+      _note_named(&body);
+      result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
+      symbol := CSymbol(name : c_name.clone(), sig : Rc.clone(function_type), result : result, takes_captures : is_closure_fn(func_id));
+      match(
+        print_as_ir(dyn(&mut context.*), &body, &symbol, _site_path),
+        .Ok(_) => {
+          for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+          g_llvm_report.with_mut(r => {
+            r.functions = (r.functions + usize(1));
+            r.printed = (r.printed + usize(1));
+          });
+          if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+            eprintln(`[emit] llvm: printed ${token_position(&ast_expr_token(root))}: ${c_name}`);
+          });
+          return(true);
+        },
+        .Err(why) => {
+          g_left_body.with_mut({ body, at : ast_expr_id(root) }(b) => {
+            b.* = .Some((at, body));
+          });
+          why
+        }
+      )
+    }
+  );
+  _leave("llvm", root, func_id, c_name, &ArrayList(Unprinted).from([why,]), backend == Backend.Llvm);
+  false
+});
 /// The lines of the function, or why it is left.
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
-  mut(body) := match(_body_of(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
+  mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   _note_named(&body);
   _settle_futures(dyn(&mut context.*), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
@@ -439,25 +525,6 @@ _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, co
     for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
   });
   printed
-});
-/// What the printer says of the function `c_name`, whose tree is `root`, that
-/// it left for `missing`.
-_left_body :: (fn(root : &AstExpr, func_id : &FuncId, c_name : &String, missing : &ArrayList(Unprinted), requires(missing.len() > usize(0)), ensures(left.keys.len() <= missing.len())) -> (left : _LeftBody))({
-  mut(said) := ArrayList(String).new();
-  for(missing, m => {
-    line := `[emit] yir: left ${token_position(&ast_expr_token(root))}: ${c_name}: ${why_name(m.why)}: ${m.detail}`;
-    if(!said.contains(&line), {
-      said.push(line);
-    });
-  });
-  _LeftBody(
-    keys : _left_keys(missing),
-    lines : said,
-    at : ast_expr_token(root),
-    refused : `YO_EMIT_VIA=yir: the function ${c_name} is not printed from its lowered body: ${why_name(missing(usize(0)).why)}: ${missing(usize(0)).detail}`,
-    function : func_id.clone(),
-    never_closed : _never_closed(&missing(usize(0)))
-  )
 });
 /// Write the body of the function `c_name`, whose tree is `root`, from its
 /// lowered form. False when nothing was written and the tree emitter has to:
@@ -480,13 +547,7 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
           });
           return(true);
         },
-        .Err(missing) => {
-          left := _left_body(root, func_id, c_name, &missing);
-          g_left.with_mut({ left }(l) => {
-            l.* = .Some(left);
-          });
-          g_left_waits = true;
-        }
+        .Err(missing) => _leave("yir", root, func_id, c_name, &missing, g_via == EmitVia.Yir)
       )
     );
   });
@@ -501,11 +562,7 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
 (g_steps : RefCell(HashMap(String, Body))) = RefCell(HashMap(String, Body)).new(HashMap(String, Body).new());
 /// Count the body at `root`, of the literal `closure`, as left for `missing`.
 _leave_step :: (fn(root : &AstExpr, closure : &FuncId, missing : &ArrayList(Unprinted), requires(missing.len() > usize(0)), ensures(!g_left_waits)) -> unit)({
-  name := `the step of ${closure.text()}`;
-  g_left_waits = false;
-  g_left.with_mut({ left : _left_body(root, closure, &name, missing) }(l) => {
-    l.* = .Some(left);
-  });
+  _leave("yir", root, closure, &`the step of ${closure.text()}`, missing, g_via == EmitVia.Yir);
   settle_left(false);
 });
 /// Lay out the frame of the `gen` or `coro` body `root`, the literal
@@ -680,5 +737,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_yir, settle_left, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, print_emit_report);
 export(lay_out_step, write_step, write_release, print_task, write_task);

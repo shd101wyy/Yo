@@ -33,7 +33,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { Command } :: import("std/process/command");
 { error_format, emit_rendered_text } :: import("./diagnostics.yo");
 { join_all } :: import("std/async");
-{ mm_load_yo_file, mm_reset, mm_set_project_root, get_std_path_override, resolve_std_path, _take_load_error, set_std_path_override, set_imports_file_override } :: import("./module-manager.yo");
+{ mm_load_yo_file, mm_forget_build_file, mm_reset, mm_set_project_root, get_std_path_override, resolve_std_path, _take_load_error, set_std_path_override, set_imports_file_override } :: import("./module-manager.yo");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
@@ -2323,8 +2323,8 @@ compile_artifact :: (
       // both paths run the same flags. The fn value is read and called
       // within this SM segment (no await between) — see
       // issues/fixed/async-sm-fn-typed-local-across-suspension.md.
+      // `cmd` already begins with `compile`; only the program's name is missing.
       argv := cmd.get_args();
-      argv.insert(usize(0), String.from("compile"));
       argv.insert(usize(0), String.from("yo"));
       // The child's MAIN strips the global flags (--std-path, --imports,
       // --lang) before dispatching to run_compile; in-process we must do
@@ -3370,6 +3370,9 @@ evaluate_build_file :: (
   owned_manifest_opt := manifest_opt.clone();
   io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => {
     clear_build_registry();
+    // The registry is what the file's top level calls: a module still cached
+    // from the round before would call nothing.
+    mm_forget_build_file(&owned_build_file);
     // Seed `-Dname=value` overrides BEFORE evaluating: `build.option(...)`
     // reads `cli_options` at evaluation time and returns the override in place
     // of its declared default. The manifest's `[package]` table goes in the
