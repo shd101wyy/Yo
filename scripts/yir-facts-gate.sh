@@ -7,11 +7,9 @@
 #   tests/origins/facts/review/     (header as `unsound`; programs the tree
 #                                   checker need not reject, so they are no
 #                                   part of scripts/origins-unsound.sh)
-# Each program is checked under YO_BORROW_FACTS, GROUP of them in one process
-# (scripts/check-programs.sh cuts the log of each out of it). When the
-# comparison fails, the programs it names are checked again, each in a process
-# of its own, and the second comparison is the verdict: a failure never comes
-# from a program checked before. The `[loan-facts]` lines of each log go to scripts/yir-facts-compare.py with
+# Each program is one `yo check` under YO_BORROW_FACTS, one process a program:
+# a file's verdict must not depend on the files checked before it. The
+# `[loan-facts]` lines of each log go to scripts/yir-facts-compare.py with
 # tests/origins/facts/DISAGREEMENTS.tsv; a difference with no row fails, and
 # so does a row that explains nothing (tests/origins/facts/README.md).
 #
@@ -28,16 +26,17 @@
 #                           (tests/origins/facts/README.md)
 #     --only <set>          unsound | corpus | generators | review (repeatable)
 #     --verbose             print each excused entry
-#   JOBS=<n>                processes at once (default 4)
-#   GROUP=<n>               programs in a process (default 100); 1 = each on its own
+#   JOBS=<n>                programs checked at once (default 4)
 #   SHARD=<i>/<n>           CI: the programs whose index is i modulo n
 #   OUT=<dir>               keep the logs and the manifest there
 #   KNOBS="A=1 B=2"         the environment of each check (default
 #                           "YO_BORROW_FACTS=1 YO_YIR=all")
+# Each check is about five seconds, the prelude dominating.
 
 set -uo pipefail
 
 YO=${YO:-yo}
+ROOT=$PWD
 JOBS=${JOBS:-4}
 KNOBS=${KNOBS:-"YO_BORROW_FACTS=1 YO_YIR=all"}
 # The rules §8.3 wants a row of the corpus for. R1 and the slot's merge
@@ -162,13 +161,14 @@ while IFS=$'\t' read -r id expect prog; do
 done <"$units"
 
 [ "$ablation" -eq 1 ] && KNOBS="$KNOBS YO_BORROW_FACTS_ABLATE=1"
-export YO
-GROUP=${GROUP:-100}
-check_all() { # <programs in a process> <runs.tsv>
+export YO ROOT KNOBS
+check_one() { # <program> <log>
   # shellcheck disable=SC2086
-  env $KNOBS JOBS="$JOBS" GROUP="$1" bash scripts/check-programs.sh "$2"
+  env $KNOBS timeout "${CHECK_TIMEOUT:-300}" "$YO" check "$1" --std-path "$ROOT/std" >"$2" 2>&1
+  echo "rc=$?" >>"$2"
 }
-check_all "$GROUP" "$runs"
+export -f check_one
+tr '\t\n' '\0\0' <"$runs" | xargs -0 -n 2 -P "$JOBS" bash -c 'check_one "$0" "$1"'
 
 args=(--manifest "$manifest" --ledger tests/origins/facts/DISAGREEMENTS.tsv --gate "$gate")
 [ "$allow" -eq 1 ] && args+=(--allow-no-verdict)
@@ -183,26 +183,7 @@ if [ "$shard_n" -gt 1 ]; then
 elif [ "$ablation" -eq 1 ]; then
   args+=(--ablation --require-needed "$ABLATION_RULES")
 fi
-report="$OUT/report.txt"
-python3 -I scripts/yir-facts-compare.py "${args[@]}" >"$report" 2>&1
+python3 -I scripts/yir-facts-compare.py "${args[@]}"
 rc=$?
-if [ $rc -ne 0 ] && [ "$GROUP" -gt 1 ]; then
-  # The units of the failures: `FAIL <id>: …`, or the row of `FAIL ledger line <n>: …`.
-  sed -n 's/^  FAIL ledger line \([0-9]*\): .*/\1/p' "$report" >"$OUT/failed-rows"
-  {
-    sed -n 's/^  FAIL \([a-z]*\/[^ :]*\): .*/\1/p' "$report"
-    awk -F'\t' 'NR == FNR { row[$1] = 1; next } FNR in row { print $1 }' "$OUT/failed-rows" tests/origins/facts/DISAGREEMENTS.tsv
-  } | sort -u >"$OUT/failed-units"
-  awk -F'\t' 'FILENAME == ARGV[1] { unit[$1] = 1; next }
-    FILENAME == ARGV[2] { if ($1 in unit) log_of[$3] = 1; next }
-    $2 in log_of' "$OUT/failed-units" "$manifest" "$runs" >"$OUT/again.tsv"
-  if [ -s "$OUT/again.tsv" ]; then
-    echo "checked again, each on its own: $(cut -f1 "$OUT/again.tsv" | xargs -n1 basename | sed 's/\.yo$//' | head -40 | tr '\n' ' ')"
-    check_all 1 "$OUT/again.tsv"
-    python3 -I scripts/yir-facts-compare.py "${args[@]}" >"$report" 2>&1
-    rc=$?
-  fi
-fi
-cat "$report"
 [ "${missing:-0}" -eq 1 ] && rc=1
 exit $rc

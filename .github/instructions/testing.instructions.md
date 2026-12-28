@@ -614,12 +614,7 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list.
-- **Many small programs share a process**: the prelude is 20 of the 20.4 G instructions of such a check.
-  `scripts/check-programs.sh <program TAB log …>` gives each program the log that `yo check <program>`
-  would, from a process that checks 100 of them; `origins-unsound.sh`, `origins-corpus.sh` and
-  `yir-facts-gate.sh` use it. Only a pass may rest on a shared process: check the program on its own
-  before you report a failure. `GROUP=1` turns the sharing off, `JOBS=n` sets the processes at once.
+  one stripe of the byte-sorted program list (CI runs four).
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73

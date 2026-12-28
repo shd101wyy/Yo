@@ -10,20 +10,16 @@
 # beside the missing rejection, so a regression is never silent. A positive
 # control is compiled and run under ASan too and must exit 0.
 #
-# The programs share processes, because the prelude is nearly all of a check:
-# scripts/check-programs.sh checks GROUP of them in one, and one program calls
-# the `main` of RUN_GROUP positive controls under ASan. Only a pass rests on a
-# shared process: a program that did not end as expected there is checked,
-# compiled and run on its own, and that verdict is the one reported.
-#
 # Usage (from the repository root, the C compiler on PATH — inside the nix
 # shell for a tree binary):
 #   YO=<yo binary> bash scripts/origins-unsound.sh
-#   SHARD=<i>/<n> YO=<yo binary> bash scripts/origins-unsound.sh   # one stripe
-#   JOBS=<n>      processes at once (default 2, about 1 GB each)
-#   GROUP=1       every program on its own
+#   SHARD=<i>/<n> YO=<yo binary> bash scripts/origins-unsound.sh   # CI: one stripe
 # SHARD keeps the programs whose index in the byte-sorted list is i modulo n, so
-# n runs with i = 0..n-1 cover every program exactly once.
+# n runs with i = 0..n-1 cover every program exactly once (test.yml's
+# origins-corpus job runs the stripes on separate runners).
+# Each check is one `yo check` of a small program; the ASan leg runs only for
+# a program that passes its `yo check` (a missing rejection) and for the
+# positive controls.
 
 set -uo pipefail
 
@@ -44,11 +40,9 @@ if [ -n "${SHARD:-}" ]; then
   shard_n=${BASH_REMATCH[2]}
 fi
 
-JOBS=${JOBS:-2}
-export GROUP=${GROUP:-100}
-RUN_GROUP=${RUN_GROUP:-25}
-
-problem() { echo "  FAIL $1"; }
+fail=0
+pass=0
+problem() { echo "  FAIL $1"; fail=$((fail + 1)); }
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
@@ -78,94 +72,36 @@ done < <(printf '%s\n' "$DIR"/*.yo | LC_ALL=C sort)
 [ ${#programs[@]} -gt 0 ] || { echo "origins unsound (G-B): no program selected (SHARD=${SHARD:-})" >&2; exit 1; }
 [ "$shard_n" -eq 1 ] || echo "origins unsound (G-B): shard $shard_i/$shard_n, ${#programs[@]} of $idx programs"
 
-expect_of() { sed -n 's/^\/\/ expect: //p' "$1" | head -1; }
-
-# The verdict of a check's log: `accept`, or the first error's code (`none`
-# for an error without one).
-verdict_of() { # <log>
-  local first
-  if [ "$(tail -n 1 "$1")" = rc=0 ]; then echo accept; return; fi
-  first=$(grep -m1 -oE '^error\[[E0-9]+\]' "$1" | grep -oE 'E[0-9]+')
-  echo "${first:-none}"
-}
-
-# One program in its own process: prints `pass <id>` or the FAIL line.
-alone() { # <program>
-  local prog=$1 id expect log got run
+for prog in "${programs[@]}"; do
   id=$(basename "$prog" .yo)
-  expect=$(expect_of "$prog")
-  [ -n "$expect" ] || { problem "$id: no '// expect:' header"; return; }
+  expect=$(sed -n 's/^\/\/ expect: //p' "$prog" | head -1)
+  [ -n "$expect" ] || { problem "$id: no '// expect:' header"; continue; }
   log="$OUT/$id.check.log"
   "$YO" check "$prog" --std-path "$ROOT/std" > "$log" 2>&1
-  echo "rc=$?" >> "$log"
-  got=$(verdict_of "$log")
+  rc=$?
+  first=$(grep -m1 -oE '^error\[[E0-9]+\]' "$log" | grep -oE 'E[0-9]+')
   if [ "$expect" = accept ]; then
     # A positive control: check-accept, then compile and run clean under ASan.
-    if [ "$got" != accept ]; then
+    if [ $rc -ne 0 ]; then
       problem "$id: positive control rejected: $(grep -m1 '^error' "$log")"
-      return
+      continue
     fi
-    run=$(asan_run "$prog" "$OUT/$id.asan.log")
-    if [ "$run" != RUN-OK ]; then
-      problem "$id: positive control $run under ASan: $(tail -3 "$OUT/$id.asan.log" 2>/dev/null | head -3)"
-      return
+    verdict=$(asan_run "$prog" "$OUT/$id.asan.log")
+    if [ "$verdict" = RUN-OK ]; then
+      pass=$((pass + 1))
+    else
+      problem "$id: positive control $verdict under ASan: $(tail -3 "$OUT/$id.asan.log" 2>/dev/null | head -3)"
     fi
-  elif [ "$got" != "$expect" ]; then
-    # The missing rejection: show what the program does when it runs.
-    run=$(asan_run "$prog" "$OUT/$id.asan.log")
-    problem "$id: expected $expect, yo check $(tail -n 1 "$log") verdict=$got; compiled+run: $run $(grep -m1 -E 'ERROR: AddressSanitizer|SUMMARY: AddressSanitizer' "$OUT/$id.asan.log" 2>/dev/null)"
-    return
+  else
+    if [ $rc -eq 0 ] || [ "$first" != "$expect" ]; then
+      # The missing rejection: show what the program does when it runs.
+      verdict=$(asan_run "$prog" "$OUT/$id.asan.log")
+      problem "$id: expected $expect, yo check rc=$rc first='${first:-none}'; compiled+run: $verdict $(grep -m1 -E 'ERROR: AddressSanitizer|SUMMARY: AddressSanitizer' "$OUT/$id.asan.log" 2>/dev/null)"
+      continue
+    fi
+    pass=$((pass + 1))
   fi
-  echo "pass $id"
-}
+done
 
-# One program that calls the `main` of each program a file lists, compiled
-# and run under ASan: writes <list>.ok when it ends clean.
-run_group() { # <list>
-  local list=$1 k=0 prog calls="" arg=""
-  case "$list" in *.io.*) arg=io ;; esac
-  {
-    while IFS= read -r prog; do
-      echo "p$k :: import(\"$ROOT/$prog\");"
-      calls="$calls  p$k.main($arg);"$'\n'
-      k=$((k + 1))
-    done < "$list"
-    if [ -n "$arg" ]; then echo "main :: (fn(io : Io) -> unit)({"; else echo "main :: (fn() -> unit)({"; fi
-    printf '%s  ()\n});\nexport(main);\n' "$calls"
-  } > "$list-main.yo"
-  [ "$(asan_run "$list-main.yo" "$list.log")" = RUN-OK ] && cp "$list" "$list.ok"
-  return 0
-}
-
-export YO ROOT OUT
-export -f problem asan_run expect_of verdict_of alone run_group
-each() { xargs -r -P "$JOBS" -I{} bash -c "$1 \"\$1\"" _ {}; }
-
-printf '%s\n' "${programs[@]}" > "$OUT/all"
-: > "$OUT/settled"
-if [ "$GROUP" -gt 1 ]; then
-  while IFS= read -r prog; do printf '%s\t%s\n' "$prog" "$OUT/$(basename "$prog" .yo).shared.log"; done < "$OUT/all" > "$OUT/runs.tsv"
-  JOBS=$JOBS bash scripts/check-programs.sh "$OUT/runs.tsv"
-  : > "$OUT/controls"
-  while IFS=$'\t' read -r prog log; do
-    expect=$(expect_of "$prog")
-    [ "$(verdict_of "$log")" = "$expect" ] || continue
-    if [ "$expect" = accept ]; then echo "$prog" >> "$OUT/controls"; else echo "$prog" >> "$OUT/settled"; fi
-  done < "$OUT/runs.tsv"
-  # A program that names the heap has to be the root module: it runs alone.
-  xargs -r grep -L 'global_allocator' < "$OUT/controls" > "$OUT/shared"
-  xargs -r grep -lE '^main :: \(fn\(\) -> unit\)' < "$OUT/shared" | split -l "$RUN_GROUP" -a 4 - "$OUT/run.unit."
-  xargs -r grep -lE '^main :: \(fn\(io : Io\) -> unit\)' < "$OUT/shared" | split -l "$RUN_GROUP" -a 4 - "$OUT/run.io."
-  find "$OUT" -name 'run.*.????' | sort | each run_group
-  find "$OUT" -name 'run.*.????.ok' -exec cat {} + >> "$OUT/settled"
-fi
-grep -vxFf "$OUT/settled" "$OUT/all" > "$OUT/rest"
-each alone < "$OUT/rest" > "$OUT/results"
-
-grep -v '^pass ' "$OUT/results"
-left=$(grep -c . "$OUT/rest")
-[ "$GROUP" -le 1 ] || [ "$left" -eq 0 ] || echo "origins unsound (G-B): $left checked alone: $(xargs -n1 basename < "$OUT/rest" | sed 's/\.yo$//' | head -40 | tr '\n' ' ')"
-pass=$(($(grep -c . "$OUT/settled") + $(grep -c '^pass ' "$OUT/results")))
-fail=$((${#programs[@]} - pass))
 echo "origins unsound (G-B): $pass passed, $fail failed"
 [ $fail -eq 0 ]
