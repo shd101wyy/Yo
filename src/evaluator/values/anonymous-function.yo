@@ -164,8 +164,8 @@
 } :: import("../builtins/contracts.yo");
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, is_type_variable, type_is_open, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct, is_static_reference_result } :: import("../../types/utils.yo");
-{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
-{ CaptureBorrow, CaptureMode, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, pointee_is_function, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ attach_temp_variable_to_expr, reference_is_function_pointer, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
+{ CaptureBorrow, CaptureMode, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, param_is_static_reference, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
@@ -840,15 +840,6 @@ Use a closure (=> syntax) instead, or refactor the function to not reference out
 /// one bound as a reference (`fn_param_is_ptr_borrow`) holds the caller's
 /// pointer, which a closure, a future or a generator keeps as it is.
 _root_is_value_param :: (fn(v : &Variable) -> bool)(v.*.*.is_imm_borrow() && !(v.*.*.is_parameter() && v.*.*.is_ref()));
-/// The reference binding `v` is a function pointer in C, not a pointer to one: a
-/// `&Impl(Fn(...))` parameter that a named fn or a `->` literal filled
-/// (`pointee_is_function`), or a capture of such a parameter. A capture of it
-/// stores the function pointer. The address of the parameter would be a place in
-/// the callee's frame, which the closure, the future or the generator outlives
-/// (issues/fixed/2026-12-28-a-returned-closure-over-a-named-function-parameter-calls-its-code-as-data.md).
-_is_function_reference :: (fn(v : &Variable, ensures(!r || v.*.*.is_imm_borrow())) -> (r : bool))(
-  v.*.*.is_imm_borrow() && !v.*.*.is_ref() && pointee_is_function(&variable_value_type(v))
-);
 /// Bind the capture `cv` of a shared reference: a pointer field that reads go
 /// through, or a function pointer read as it is.
 _bind_shared_reference :: (fn(cv : &Variable, is_function : bool) -> unit)(
@@ -865,7 +856,8 @@ _CapListEntry :: struct(
   label_tok : Token,
   is_borrow : bool,
   is_mut : bool,
-  /// A borrow whose field is the function pointer (`_is_function_reference`).
+  /// A borrow whose field is the function pointer
+  /// (`reference_is_function_pointer`).
   is_function : bool,
   /// The entry copies a reference whose own origin is `static`.
   is_static : bool,
@@ -999,7 +991,7 @@ _reference_copy_entry :: (
       label_tok : Rc.clone(label_tok),
       is_borrow : true,
       is_mut : is_mut,
-      is_function : (!is_mut && _is_function_reference(rv)),
+      is_function : reference_is_function_pointer(rv),
       is_static : is_static,
       value_ty : variable_value_type(rv),
       init : read,
@@ -1074,7 +1066,7 @@ push_reference_frame :: (fn(refs : &ArrayList(Variable), tok : &Token, env : &En
     match(
       add_variable_to_env(env, rv.*.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.*.name, tok))),
       .Some(cv) => {
-        _bind_shared_reference(&cv, _is_function_reference(rv));
+        _bind_shared_reference(&cv, reference_is_function_pointer(rv));
         mark_reference_capture_binding(cv.*.id(), Option(Variable).Some(Rc.clone(rv)));
       },
       .None => ()
@@ -1121,7 +1113,7 @@ _CaptureStructFields :: struct(captures : Option(HashMap(String, FuncCapturedVar
 /// The fields of a literal's capture struct: the implicit captures by value,
 /// and one field per entry, used or not. A by-value entry's value lives in the
 /// closure, and a borrow entry's field is a pointer to its place, or the function
-/// pointer (`_is_function_reference`).
+/// pointer (`reference_is_function_pointer`).
 capture_struct_fields :: (
   fn(by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), entry_frame : usize, ensures(r.inits.len() == entries.len())) -> (r : _CaptureStructFields)
 )({
@@ -1430,7 +1422,7 @@ _evaluate_capture_list :: (
           label_tok : name_tok,
           is_borrow : true,
           is_mut : is_mut,
-          is_function : (cap_root_is_ref_binding && fields.is_empty() && !is_mut && _is_function_reference(&root_var)),
+          is_function : (cap_root_is_ref_binding && fields.is_empty() && reference_is_function_pointer(&root_var)),
           is_static : false,
           value_ty : place_ty,
           init : Rc.clone(ev_place),

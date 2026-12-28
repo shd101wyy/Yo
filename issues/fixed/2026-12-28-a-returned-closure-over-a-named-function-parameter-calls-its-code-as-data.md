@@ -32,7 +32,7 @@ corrected, the capture would be the address of the parameter, a place in the fra
 ## Fix
 
 A function pointer needs no address: a capture of such a reference stores the function pointer itself
-(`_is_function_reference` in `src/evaluator/values/anonymous-function.yo`). For every rule of the evaluator its binding
+(`reference_is_function_pointer` in `src/evaluator/utils.yo`). For every rule of the evaluator its binding
 stays a shared reference.
 
 ## Test

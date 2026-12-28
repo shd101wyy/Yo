@@ -68,3 +68,7 @@ Open. ASan reports stack-use-after-return for `y := x; addr_of(y.*)`, `y := &x.f
 captures such a `y`, and `y := proj(x); addr_of(y.*)`, with `x` a `&T` parameter passed by value. A closure's capture of
 the parameter itself is refused since then
 (`issues/fixed/2026-12-28-addr-of-a-captured-reference-parameter-is-accepted.md`).
+
+Two more forms dangle the same way, in v0.2.95 too: a match binding, `match(x, .Some(v) => addr_of(v.*), …)` with
+`x : &Option(usize)`, and a closure's own parameter, `(y => addr_of(y.*))` at `Impl(Fn(y : &S) -> *S)`. The second needs
+no local borrow: the rule asks for a parameter of a `fn`, and a closure's `&T` parameter is not marked as one.

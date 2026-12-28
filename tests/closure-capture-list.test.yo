@@ -1664,3 +1664,20 @@ comptime_expect_error(
   }),
   "Cannot capture the borrow 'm' in a closure implicitly"
 );
+// The rejected call leaves `Box(Impl(Fn() -> i32))` registered, and its drop
+// glue called the members of the other box in the program
+// (issues/fixed/2026-12-28-a-rejected-box-of-a-closure-in-comptime-expect-error-leaves-drop-glue-the-c-compiler-refuses.md).
+_cl_one_item :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ n }() => {
+    yield(n);
+  })
+);
+test("a rejected box of a closure beside a box of an iterator", {
+  w := i32(1);
+  comptime_expect_error(_cl_box_dyn_i32({ &w }() => w.*), "so it is second-class");
+  mut(s) := i32(0);
+  for(Box.new(_cl_one_item(i32(6))), v => {
+    s = (s + v);
+  });
+  assert(s == i32(6), "the boxed iterator runs");
+});
