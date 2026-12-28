@@ -1,7 +1,7 @@
-//! The validator of a lowered body: the rules V1 to V12
+//! The validator of a lowered body: the rules V1 to V13
 //! (plans/backlog/LOWERED_IR.md §7).
 //!
-//! `validate(body, phase)` returns the violations of V1 to V11: the rule,
+//! `validate(body, phase)` returns the violations of V1 to V11 and V13: the rule,
 //! the statement or the local, and a sentence. The caller decides what a
 //! violation does (a test asserts on the rule; the builder aborts the run).
 //! Rule V8 is a report for a body in phase `built` (`report_v8`) and is
@@ -68,6 +68,7 @@
 { Graph, build_graph } :: import("./graph.yo");
 { Bits } :: import("./bits.yo");
 { LiveMode, liveness, live_across } :: import("./liveness.yo");
+{ Ranges, range_of } :: import("./erase.yo");
 { place_text, prim_op_name, cast_kind_name, check_kind_name, clause_kind_name } :: import("./dump.yo");
 // ---------------------------------------------------------------------------
 // Rules and violations
@@ -75,11 +76,11 @@
 /// The rules of LOWERED_IR §7. Adding one: add its arm to `rule_name`, its
 /// entry to `all_rules`, raise `RULE_COUNT`, and add its refused body to
 /// `tests/internal/yir-validator.test.yo`, whose own count fails otherwise.
-Rule :: enum(V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12);
+Rule :: enum(V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13);
 derive(Rule, Copy, Clone, Eq(Rule));
 /// How many rules there are.
-RULE_COUNT :: usize(12);
-/// A rule's name: `V1` to `V12`.
+RULE_COUNT :: usize(13);
+/// A rule's name: `V1` to `V13`.
 rule_name :: (fn(rule : Rule) -> &(str, static))(
   match(
     rule,
@@ -94,7 +95,8 @@ rule_name :: (fn(rule : Rule) -> &(str, static))(
     .V9 => "V9",
     .V10 => "V10",
     .V11 => "V11",
-    .V12 => "V12"
+    .V12 => "V12",
+    .V13 => "V13"
   )
 );
 /// Every rule, in order.
@@ -112,6 +114,7 @@ all_rules :: (fn(ensures(rules.len() == RULE_COUNT)) -> (rules : ArrayList(Rule)
   rules.push(Rule.V10);
   rules.push(Rule.V11);
   rules.push(Rule.V12);
+  rules.push(Rule.V13);
   rules
 });
 /// One broken invariant: the rule, the statement and the local it is about
@@ -3036,7 +3039,22 @@ _v11 :: (fn(body : &Body, phase : Phase, out : &mut ArrayList(Violation), ensure
 // ---------------------------------------------------------------------------
 // The entry
 // ---------------------------------------------------------------------------
-/// The violations of rules V1 to V11 in `body`, validated for `phase`. A
+// ---------------------------------------------------------------------------
+// V13: a check's own statements
+// ---------------------------------------------------------------------------
+/// Rule V13. The statements that a `check` names as its own (`CheckFail.from`)
+/// are there for it alone (`Ranges.fault`): without the check they can go.
+_v13 :: (fn(body : &Body, cx : &_Cx, out : &mut ArrayList(Violation), ensures(out.len() >= old(out.len()))) -> unit)({
+  ranges := Ranges.of(body);
+  for(body.stmts.indices(), s => {
+    match(
+      range_of(body, u32(s)),
+      .Some(from) => match(ranges.fault(body, &cx.graph, from, u32(s)), .Some(why) => _report(&mut out.*, Rule.V13, .Some(u32(s)), .None, `s${s}: ${why}`), .None => ()),
+      .None => ()
+    );
+  });
+});
+/// The violations of rules V1 to V11 and V13 in `body`, validated for `phase`. A
 /// body that breaks V1 gets that rule's violations and no other rule; a
 /// body that breaks V3 gets no V4 and no V8. Rule V8 is enforced from phase
 /// `checked` on (LOWERED_IR §5.6: a checked body is one V8 holds for), and
@@ -3087,6 +3105,7 @@ _judge :: (fn(body : &Body, phase : Phase, report : bool, ensures((body.regions.
   _v9(body, &cx, phase, &mut out);
   _v10(body, &cx, phase, &mut out);
   _v11(body, phase, &mut out);
+  _v13(body, &cx, &mut out);
   Judged(violations : out, findings : findings)
 });
 // ---------------------------------------------------------------------------

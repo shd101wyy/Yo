@@ -570,6 +570,7 @@ fails is not emitted.
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern` (by its linkage; by its signature's mark while the body has not named its externs), and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
+| V13 | The statements that a `check` names as its own (`CheckFail.from`: from there up to the check) are there for it alone: control enters at the first and leaves at the check, with no way back; a local that they write, move or drop is used by them and the check and nowhere else; and the body is not left or suspended there. They may lend a place outside as `&mut` or take its address, and a write through a pointer is no violation: `Ranges.holds` names it, and such a check stays. Taking the check out takes them with it (`src/yir/erase.yo`) | KE |
 
 - **Each rule has a refused body.** `tests/internal/yir-validator.test.yo` builds, for each rule, a body that
   breaks it and nothing else, and the validator must refuse it under that rule's name. A rule with no refused body
