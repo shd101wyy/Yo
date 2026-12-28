@@ -7772,6 +7772,10 @@ _together_parts :: (fn(files : &ArrayList(String), name_regex : &Option(Regex), 
   });
   .Ok(parts)
 });
+/// The directory of a test file, where the C file of its batch goes.
+_test_file_dir :: (fn(file : &String) -> String)(
+  match(file.rfind(`/`), .Some(i) => file.substring(usize(0), i), .None => String.from("."))
+);
 /// One `test("name", { body })` declaration the runner selected: its name and
 /// its ordinal among the file's top-level `test(...)` forms, which
 /// `--test-harness` names.
@@ -9620,11 +9624,7 @@ run_test :: (
           ti = (ti + usize(1));
         });
         // The batch's binary and C file sit NEXT TO the test file.
-        batch_dir := match(
-          file.rfind(`/`),
-          .Some(sidx) => file.substring(usize(0), sidx),
-          .None => String.from(".")
-        );
+        batch_dir := _test_file_dir(&file);
         // The runner's pid, the file index and the batch index are all part of
         // the name: the pid so two CONCURRENT runs over one directory cannot
         // overwrite each other's artifacts, the batch index so a multi-batch
@@ -9679,6 +9679,19 @@ run_test :: (
         while(together && (pti < parts.len()), pti = (pti + usize(1)), {
           cargv.push(String.from("--test-part"));
           cargv.push(parts(pti).clone());
+        });
+        // The C file is in the first file's directory, where the C compiler
+        // looks for the header of a `c_include("\"x.h\"", …)`. The other files
+        // keep theirs in their own.
+        if(together, {
+          mut(include_dirs) := HashSet(String).new();
+          _ := include_dirs.insert(batch_dir.clone());
+          for(&files, f => {
+            dir := _test_file_dir(f);
+            if(include_dirs.insert(dir.clone()), {
+              cargv.push(`-I${dir}`);
+            });
+          });
         });
         cargv.push(String.from("-o"));
         cargv.push(tmp_bin.clone());
