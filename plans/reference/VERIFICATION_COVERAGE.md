@@ -9,7 +9,7 @@ CI runs over the same fixtures, so this page has a column for each. A clause tha
 `unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
 target, not a promise.
 
-**89 rows: 42 can, 31 not yet, 16 cannot.** In a build today: 23 proved.
+**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 24 proved.
 
 ## What "proved" means
 
@@ -115,6 +115,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | OPT-4 | can | An `assert` holds; an arm is never reached | `assert(false)` | runs: `cli/std-panics-report-the-callers-site` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | KR | An `assert` is an ordinary call in the compiler's IR today. The plan makes it a check after its first version |
 | OPT-5 | not yet | `unwrap` is called only where a value is there | `requires(o.is_some())` | runs: `cli/std-panics-report-the-callers-site` | none | not tested | KR | |
 | OPT-6 | not yet | A `match` that takes a struct or a tuple apart | `ensures(match(&p, P(x, y) => (x.* <= y.*)))` | runs: not tested | none | not tested | KR | |
+| OPT-7 | not yet | A failure that `try` converts by a written `From` | `ensures(match(&r, .Err(.Net(_)) => (n == i32(13)), _ => true))` | runs: not tested | proved: `prove-yir/errors.yo#load`, `prove-yir/errors.yo#page`, `prove-yir/errors.yo#owned` | not tested | KR | The `From` is entered like any small function, so its body counts and not its name: a wrapper, or a `match` from variant to variant |
 | SCT-1 | not yet | Reading a struct's field | `ensures(p.x == (old(p.x) + i32(1)))` | runs: not tested | proved: `prove-yir/straight.yo#set_a` | refused: `valid/uncontracted-outside-subset.yo#plain_read` | KR | The largest gap for ordinary code |
 | SCT-2 | not yet | Building a struct or a tuple, writing a field | `ensures(r.x < r.y)` | runs: not tested | proved: `prove-yir/straight.yo#set_a` | not tested | KR | |
 | SCT-3 | not yet | A fact that every value of a type keeps | write it in each function's `requires` and `ensures` | no clause | none | none | no plan | Deferred by decision D11 of `FORMAL_VERIFICATION` |
@@ -237,6 +238,7 @@ uses. A line leaves this table when a file in the tree shows it.
 | STR-2 | Today | `starts_with` and `<` as expected |
 | OPT-5 | CI | Not settled: that release refused the program for another reason (E0611) |
 | OPT-6 | Today, CI | CI: refused, a struct parameter is outside its subset |
+| OPT-7 | Today, CI | Today (v0.2.96's code): a false clause stopped the program. CI: refused, the conversion is a call it does not enter |
 | SCT-1 | Today | As expected, through `&mut P` with `old` |
 | SCT-2 | Today, CI | CI: refused, both the literal and the field write |
 | COL-1 | Today | A `push` under a clause that says the length stays stopped the program |
