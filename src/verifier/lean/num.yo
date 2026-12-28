@@ -19,7 +19,7 @@ impl(
   pow2 : (fn(n : u32, ensures(!r.neg && !r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : BigNat.one().shl(n))),
   is_zero : (fn(self : &Self, ensures(r == self.mag.is_zero())) -> (r : bool))(self.mag.is_zero()),
   negate : (fn(self : &Self, ensures(r.mag == self.mag)) -> (r : Self))(Self.new(!self.neg, self.mag.clone())),
-  add : (fn(self : &Self, other : &Self, ensures(r.mag <= self.mag.add(&other.mag))) -> (r : Self))(
+  add : (fn(self : &Self, other : &Self, ensures((r.mag.bits() <= (self.mag.bits() + usize(1))) || (r.mag.bits() <= (other.mag.bits() + usize(1))))) -> (r : Self))(
     cond(
       (self.neg == other.neg) => Self.new(self.neg, self.mag.add(&other.mag)),
       (self.mag >= other.mag) => Self.new(self.neg, self.mag.sub(&other.mag)),
@@ -33,7 +33,7 @@ impl(
 /// A fraction in lowest terms. The denominator is not zero.
 Q :: struct(num : Z, den : BigNat);
 derive(Q, Clone, Eq(Q));
-_is_one :: (fn(n : &BigNat, ensures(!r || !n.is_zero())) -> (r : bool))(n.* == BigNat.one());
+_is_one :: (fn(n : &BigNat, ensures(!r || !n.is_zero())) -> (r : bool))(n.bits() == usize(1));
 impl(
   Q,
   zero : (fn(ensures(r.num.is_zero())) -> (r : Self))(Self(num : Z.zero(), den : BigNat.one())),
@@ -76,7 +76,7 @@ impl(
   /// Whether `self < other`.
   less : (fn(self : &Self, other : &Self, ensures(!r || (self.* != other.*))) -> (r : bool))(self.sub(other).sign() < i32(0)),
   /// The greatest integer that is not above `self`.
-  floor : (fn(self : &Self, ensures(r.mag <= self.num.mag.add(&BigNat.one()))) -> (r : Z))({
+  floor : (fn(self : &Self, ensures(r.mag.bits() <= (self.num.mag.bits() + usize(1)))) -> (r : Z))({
     (q, m) := self.num.mag.div_rem(&self.den);
     if(self.num.neg && !m.is_zero(), Z.new(true, q.add(&BigNat.one())), Z.new(self.num.neg, q))
   })

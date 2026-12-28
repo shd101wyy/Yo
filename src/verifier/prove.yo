@@ -34,7 +34,7 @@ json :: import("std/encoding/json");
 { Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file } :: import("./lean/slice.yo");
-{ Prover, Outcome, Reason, default_limits } :: import("./lean/prove.yo");
+{ Prover, Outcome, Reason, Limits, default_limits } :: import("./lean/prove.yo");
 { Writer } :: import("../kernel/writer.yo");
 /// `Proved`: the kernel accepted a proof, and the check runs all the same.
 /// `Runs`: the check runs, and `CheckRow.why` says why it is not proved.
@@ -234,20 +234,36 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
   });
   names
 });
-/// A verdict of this process, kept for the next obligation with that text.
-_Verdict :: struct(proved : bool, why : String);
+/// What the checks of one function may cost together, in the steps of
+/// `Effort.work`. Every check is tried with `FIRST_WORK` steps, in the order of
+/// the source, and then each that ran out of them with all that `default_limits`
+/// gives, while the function has steps left. So a few dear checks take nothing
+/// from the cheap ones after them. A verdict depends on its own obligation and
+/// on which of the two tries it is of, whichever function asks first.
+FUNCTION_WORK :: usize(2000000000);
+FIRST_WORK :: usize(2000000);
+_first_limits :: (fn(ensures(r.work == FIRST_WORK)) -> (r : Limits))({
+  mut(few) := default_limits();
+  few.work = FIRST_WORK;
+  few
+});
+/// A verdict of this process, kept for the next obligation with that text, and
+/// what it cost: a function that finds it here pays for it as one that asks.
+_Verdict :: struct(proved : bool, why : String, work : usize);
 derive(_Verdict, Clone);
+/// Whether more steps could give another verdict.
+_ran_out :: (fn(v : &_Verdict, ensures(!r || !v.proved)) -> (r : bool))(!v.proved && v.why.starts_with("no proof was found (limit: "));
 _VERDICT :: "VERDICT";
 _verdict_line :: (fn(key : &String, v : &_Verdict, ensures(r.starts_with(_VERDICT))) -> (r : String))(
-  `${_VERDICT}\t${key}\t${if(v.proved, "proved", "runs")}\t${_cell(&v.why)}`
+  `${_VERDICT}\t${key}\t${if(v.proved, "proved", "runs")}\t${v.work}\t${_cell(&v.why)}`
 );
 /// The verdicts that `text` has a line for, by the sha256 of their obligation.
 _read_verdicts :: (fn(text : &String, ensures(!text.is_empty() || r.is_empty())) -> (r : HashMap(String, _Verdict)))({
   mut(out) := HashMap(String, _Verdict).new();
   for(text.split("\n"), line => {
     cells := line.split("\t").map(c => c.to_string()).collect(ArrayList(String));
-    if((cells.len() == usize(4)) && (cells(usize(0)) == _VERDICT), {
-      _ := out.insert(cells(usize(1)).clone(), _Verdict(proved : (cells(usize(2)) == "proved"), why : cells(usize(3)).clone()));
+    if((cells.len() == usize(5)) && (cells(usize(0)) == _VERDICT), {
+      _ := out.insert(cells(usize(1)).clone(), _Verdict(proved : (cells(usize(2)) == "proved"), why : cells(usize(4)).clone(), work : usize(cells(usize(3)).parse(u64).unwrap_or(u64(0)))));
     });
   });
   out
@@ -260,6 +276,10 @@ _Judge :: struct(
   known : HashMap(String, _Verdict),
   /// Those of them that this process asked, as lines (`_verdict_line`).
   fresh : ArrayList(String),
+  /// What the function at hand may still cost, of `FUNCTION_WORK`.
+  left : usize,
+  /// Whether a check is tried with all steps now.
+  again : bool,
   /// The accepted theorems as records for another checker (net N5), when they
   /// are asked for.
   records : Option(Writer)
@@ -271,15 +291,30 @@ impl(
       Prover.shipped(&slice_file(std_path.as_str()), io),
       .Ok(p) => {
         records := if(record, Option(Writer).Some(Writer.new(p.session.ck.st.mark())), Option(Writer).None);
-        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), records : records)
+        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), left : FUNCTION_WORK, again : false, records : records)
       },
-      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), records : .None)
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), left : FUNCTION_WORK, again : false, records : .None)
     )
   ),
-  /// The verdict on `g`, whose text has the sha256 `key`.
+  /// The verdict on `g`, whose text has the sha256 `key`: of its first try, or,
+  /// where that one ran out of steps and `again` is set, of the second.
   ask : (fn(self : &mut Self, g : Graph, key : &String, ensures(r.proved || !r.why.is_empty())) -> (r : _Verdict))({
+    if(self.again, {
+      match(
+        self.known.get(key).cloned(),
+        .Some(v) => if(!_ran_out(&v), {
+          return(v);
+        }),
+        .None => ()
+      );
+      return(self._ask_with(g, &`${key}+`, key, default_limits()));
+    });
+    self._ask_with(g, key, key, _first_limits())
+  }),
+  /// The verdict on `g` with the steps of `limits`, kept under the name `at`.
+  _ask_with : (fn(self : &mut Self, g : Graph, at : &String, key : &String, limits : Limits, ensures(r.proved || !r.why.is_empty())) -> (r : _Verdict))({
     match(
-      self.known.get(key).cloned(),
+      self.known.get(at).cloned(),
       .Some(v) => {
         return(v);
       },
@@ -287,27 +322,28 @@ impl(
     );
     v := match(
       &mut self.prover,
-      .None => _Verdict(proved : false, why : `nothing is proved in this run`),
+      .None => _Verdict(proved : false, why : `nothing is proved in this run`, work : usize(0)),
       .Some(p) => match(
-        p.prove_graph(g, default_limits()),
-        .Proved(prop, term, _) => {
+        p.prove_graph(g, limits),
+        .Proved(prop, term, e) => {
           // The two are terms of the prover's store until its next question.
           match(&mut self.records, .Some(w) => w.theorem(&p.session.ck.st, key, prop, term), .None => ());
-          _Verdict(proved : true, why : String.new())
+          _Verdict(proved : true, why : String.new(), work : e.work)
         },
-        .NotProved(reason, _) => _Verdict(
+        .NotProved(reason, e) => _Verdict(
           proved : false,
           why : match(
             reason,
             .NotEncoded(why) => `the prover does not read it: ${why}`,
             .Open(why) => if(why == "no refutation", `no proof was found`, `no proof was found (${why})`),
             .Refused(e) => `the kernel refused the proof: ${e}`
-          )
+          ),
+          work : e.work
         )
       )
     );
-    self.fresh.push(_verdict_line(key, &v));
-    _new := self.known.insert(key.clone(), v.clone());
+    self.fresh.push(_verdict_line(at, &v));
+    _new := self.known.insert(at.clone(), v.clone());
     v
   })
 );
@@ -316,7 +352,8 @@ Proofs :: struct(
   rows : ArrayList(CheckRow),
   /// Why nothing could be proved, when the prover did not open.
   closed : String,
-  /// How many different obligations were asked.
+  /// How many different questions the prover was asked: an obligation, and once
+  /// more if it is tried again.
   asked : usize,
   /// The accepted theorems in Lean's export format (`src/kernel/writer.yo`),
   /// or "" when they were not asked for.
@@ -401,7 +438,7 @@ impl(
 /// nothing was asked.
 _Asked :: struct(verdict : _Verdict, key : String, unknown : ArrayList(String), through : ArrayList(String));
 _unasked :: (fn(why : String, requires(!why.is_empty()), ensures(!r.verdict.proved)) -> (r : _Asked))(
-  _Asked(verdict : _Verdict(proved : false, why : why), key : String.new(), unknown : ArrayList(String).new(), through : ArrayList(String).new())
+  _Asked(verdict : _Verdict(proved : false, why : why, work : usize(0)), key : String.new(), unknown : ArrayList(String).new(), through : ArrayList(String).new())
 );
 _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requires(nth < found.checks.len()), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))(
   match(
@@ -409,6 +446,9 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
     .Unreached => _unasked(`no path was followed to it`),
     .NotAttempted(why) => _unasked(`not tried: the prover does not know ${_gap_text(why)}`),
     .Asked(q) => {
+      if(judge.left == usize(0), {
+        return(_unasked(`not tried: the checks of this function that were tried before it took all the steps it may use`));
+      });
       posed := found.pose(q);
       match(
         Graph.of(&posed.query),
@@ -416,6 +456,7 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
         .Ok(g) => {
           key := sha256_hex(&g.text().into_bytes());
           v := judge.ask(g, &key);
+          judge.left = if(v.work < judge.left, judge.left - v.work, usize(0));
           unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
           _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
         }
@@ -448,7 +489,7 @@ _ask_all :: (fn(judge : &mut _Judge, found : &BodyObligations, ways : &ArrayList
       if(!whys.contains(&why), whys.push(why));
     });
   });
-  _Asked(verdict : _Verdict(proved : proved, why : whys.join("; ")), key : keys.join("+"), unknown : unknown, through : through)
+  _Asked(verdict : _Verdict(proved : proved, why : whys.join("; "), work : usize(0)), key : keys.join("+"), unknown : unknown, through : through)
 });
 /// The obligations of the check that `checks(nth)` belongs to, `.None` when an
 /// earlier one of them stands for it.
@@ -493,6 +534,8 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${asked.key}`
   )
 });
+/// A row whose check ran out of steps in its first try.
+_Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
 /// The other bodies are there to be read at a call. With `record` the accepted
 /// theorems come with it. `known` has the lines of `Proofs.verdicts` of earlier
@@ -511,6 +554,9 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
   for(which.indices(), k => {
     found := body_obligations(bodies, which(k));
+    judge.left = FUNCTION_WORK;
+    judge.again = false;
+    mut(later) := ArrayList(_Again).new();
     // How many `requires` of its own, and of the call at statement `at`, came before.
     mut(own) := usize(0);
     mut(at) := usize(0);
@@ -539,7 +585,17 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
         });
       });
       row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found, &ways);
-      if(seen.insert(row.id.clone()), rows.push(row));
+      if(seen.insert(row.id.clone()), {
+        if((row.status == CheckStatus.Runs) && row.why.contains("(limit: "), later.push(_Again(row : rows.len(), nth : nth, ways : ways)));
+        rows.push(row);
+      });
+    });
+    judge.again = true;
+    for(&later, a => {
+      if(judge.left == usize(0), {
+        break;
+      });
+      rows(a.row) = _row_of(&mut judge, &mut places, bodies, which(k), a.nth, &names(k), false, &found, &a.ways);
     });
   });
   Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone())
@@ -760,7 +816,7 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
     into.closed = cells(usize(1)).clone();
     return(true);
   });
-  if((cells.len() == usize(4)) && (cells(usize(0)) == _VERDICT), {
+  if((cells.len() == usize(5)) && (cells(usize(0)) == _VERDICT), {
     into.verdicts.push(line.to_string());
     return(true);
   });
@@ -840,7 +896,7 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ens
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
   Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new())
 );
-export(CheckStatus, status_text, CheckRow, kind_text, Proofs, prove_checks, proved_set);
+export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, proved_set);
 export(proofs_summary, report_text);
 export(proofs_lines, read_proofs_line, no_proofs);
 export(proved_places, proved_check_that_failed);
