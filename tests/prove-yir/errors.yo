@@ -1,0 +1,152 @@
+// Failures of several functions in one declared error enum: `try` converts a
+// failure through the written `From` that the enum's `impl` lists, and the
+// walk enters that `From` like any small callee, so an `ensures` can speak of
+// the composite error. The marks are those of straight.yo.
+{ String } :: import("std/string");
+ParseError :: enum(Empty, TooBig(n : i32));
+NetError :: enum(Down);
+parse :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Ok(v) => (v.* == n), .Err(.Empty) => (n <= i32(0)), .Err(.TooBig(m)) => ((m.* == n) && (n > i32(100)))))
+  ) -> (r : Result(i32, ParseError))
+)(cond((n <= i32(0)) => .Err(.Empty), (n > i32(100)) => .Err(.TooBig(n)), true => .Ok(n)));
+fetch :: (fn(n : i32, ensures(match(&r, .Ok(v) => (v.* == n), .Err(_) => (n == i32(13))))) -> (r : Result(i32, NetError)))(
+  cond((n == i32(13)) => .Err(.Down), true => .Ok(n))
+);
+// Combining: a variant for each source, and one `impl` that lists the
+// conversions, each a constructor application.
+AppError :: enum(Parse(e : ParseError), Net(e : NetError));
+impl(AppError, From(ParseError)(from : (e -> .Parse(e))), From(NetError)(from : (e -> .Net(e))));
+load :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Ok(v) => ((v.* >= i32(1)) && (v.* <= i32(100))), .Err(.Parse(_)) => ((n <= i32(0)) || (n > i32(100))), .Err(.Net(_)) => (n == i32(13))))
+  ) -> (r : Result(i32, AppError))
+)({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+// The payload crosses the conversion too.
+load_payload :: (fn(n : i32, ensures(match(&r, .Err(.Parse(.TooBig(m))) => (m.* == n), _ => true))) -> (r : Result(i32, AppError)))({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+load_wrong :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Err(.Parse(_)) => (n == i32(13)), _ => true)) // wrong
+  ) -> (r : Result(i32, AppError))
+)({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+never_parse_wrong :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Err(.Parse(_)) => false, _ => true)) // wrong
+  ) -> (r : Result(i32, AppError))
+)({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+// What counts is the body of the `From`, and not the names of the variants.
+Crossed :: enum(Parse, Net);
+impl(Crossed, From(ParseError)(from : (_e -> .Net)), From(NetError)(from : (_e -> .Parse)));
+crossed :: (fn(n : i32, ensures(match(&r, .Err(.Parse) => (n == i32(13)), _ => true))) -> (r : Result(i32, Crossed)))({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+crossed_wrong :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Err(.Net) => (n == i32(13)), _ => true)) // wrong
+  ) -> (r : Result(i32, Crossed))
+)({
+  a := try(parse(n));
+  b := try(fetch(a));
+  .Ok(b)
+});
+// Widening: a `From` that matches variant to variant.
+RenderError :: enum(BadTemplate);
+SmallError :: enum(Net(e : NetError), NotFound(id : i32));
+impl(SmallError, From(NetError)(from : (e -> .Net(e))));
+PageError :: enum(Net(e : NetError), NotFound(id : i32), Render(e : RenderError));
+impl(
+  PageError,
+  From(SmallError)(from : (e -> match(e, .Net(d) => .Net(d), .NotFound(id) => .NotFound(id)))),
+  From(RenderError)(from : (e -> .Render(e)))
+);
+get_user :: (
+  fn(id : i32, ensures(match(&r, .Ok(_) => true, .Err(.Net(_)) => (id == i32(13)), .Err(.NotFound(m)) => (m.* == id)))) -> (r : Result(i32, SmallError))
+)({
+  v := try(fetch(id));
+  cond((v == i32(7)) => .Ok(v), true => .Err(.NotFound(id)))
+});
+render :: (fn(u : i32) -> Result(i32, RenderError))(cond((u > i32(100)) => .Err(.BadTemplate), true => .Ok(u)));
+page :: (
+  fn(
+    id : i32,
+    ensures(match(&r, .Ok(_) => true, .Err(.Net(_)) => (id == i32(13)), .Err(.NotFound(m)) => (m.* == id), .Err(.Render(_)) => true))
+  ) -> (r : Result(i32, PageError))
+)({
+  u := try(get_user(id));
+  p := try(render(u));
+  .Ok(p)
+});
+page_wrong :: (
+  fn(
+    id : i32,
+    ensures(match(&r, .Err(.NotFound(_)) => (id == i32(13)), _ => true)) // wrong
+  ) -> (r : Result(i32, PageError))
+)({
+  u := try(get_user(id));
+  p := try(render(u));
+  .Ok(p)
+});
+// Narrowing: one failure is handled, and the rest go on in a smaller enum.
+RestError :: enum(Net(e : NetError));
+user_or_zero :: (fn(id : i32, ensures(match(&r, .Ok(v) => ((v.* == i32(7)) || (v.* == i32(0))), .Err(.Net(_)) => (id == i32(13))))) -> (r : Result(i32, RestError)))(
+  match(get_user(id), .Ok(v) => .Ok(v), .Err(.NotFound(_)) => .Ok(i32(0)), .Err(.Net(e)) => .Err(.Net(e)))
+);
+user_or_zero_wrong :: (
+  fn(
+    id : i32,
+    ensures(match(&r, .Ok(v) => (v.* == i32(7)), .Err(_) => true)) // wrong
+  ) -> (r : Result(i32, RestError))
+)(match(get_user(id), .Ok(v) => .Ok(v), .Err(.NotFound(_)) => .Ok(i32(0)), .Err(.Net(e)) => .Err(.Net(e))));
+// A recovery from the composite error.
+recovered :: (fn(id : i32, ensures((r == i32(7)) || (r == i32(1)) || (r == i32(2)))) -> (r : i32))(
+  match(get_user(id), .Ok(v) => v, .Err(.Net(_)) => i32(1), .Err(.NotFound(_)) => i32(2))
+);
+recovered_wrong :: (
+  fn(
+    id : i32,
+    ensures((r == i32(7)) || (r == i32(1))) // wrong
+  ) -> (r : i32)
+)(match(get_user(id), .Ok(v) => v, .Err(.Net(_)) => i32(1), .Err(.NotFound(_)) => i32(2)));
+// A source whose payload owns memory.
+ReadError :: enum(Message(text : String), Code(n : i32));
+WideError :: enum(Read(e : ReadError), Net(e : NetError));
+impl(WideError, From(ReadError)(from : (e -> .Read(e))), From(NetError)(from : (e -> .Net(e))));
+read :: (fn(n : i32, ensures(match(&r, .Ok(v) => (v.* == n), .Err(_) => (n > i32(9))))) -> (r : Result(i32, ReadError)))(
+  cond((n > i32(20)) => .Err(.Code(n)), (n > i32(9)) => .Err(.Message(`big`)), true => .Ok(n))
+);
+owned :: (fn(n : i32, ensures(match(&r, .Ok(v) => (v.* <= i32(9)), .Err(.Read(_)) => (n > i32(9)), .Err(.Net(_)) => false))) -> (r : Result(i32, WideError)))({
+  v := try(read(n));
+  .Ok(v)
+});
+owned_wrong :: (
+  fn(
+    n : i32,
+    ensures(match(&r, .Err(.Read(_)) => (n > i32(20)), _ => true)) // wrong
+  ) -> (r : Result(i32, WideError))
+)({
+  v := try(read(n));
+  .Ok(v)
+});
