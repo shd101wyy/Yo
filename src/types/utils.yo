@@ -68,6 +68,7 @@
   can_optimize_as_nullable_pointer,
   is_dyn_cell_type,
   is_box_type,
+  is_function_type,
   is_arc_type,
   unique_box_payload_type,
   unsafe_cell_payload_type,
@@ -4126,11 +4127,14 @@ type_contains_some_type :: (fn(ty : &TypeValue) -> bool)(
 /// Internal helper: recursively collect all SomeT instances from `ty` into `acc`.
 /// Phase 3: no cycle detection (safe for acyclic TypeValue trees).
 /// (`_id_already_visited` is defined earlier.)
+/// `free_only` leaves out what a function type nested in `ty` binds itself: the
+/// `T` of `fn(generic(T), x : T) -> T` belongs to that type, wherever it stands.
 _collect_some_types_into :: (
   fn(
     ty_in : &TypeValue,
     acc : &mut ArrayList(TypeValue),
-    visited_ids : &mut ArrayList(TypeValue)
+    visited_ids : &mut ArrayList(TypeValue),
+    free_only : bool
   ) -> unit
 )({
   // Resolve struct/enum SHELLS before walking — the SAME convention
@@ -4155,47 +4159,56 @@ _collect_some_types_into :: (
       acc.push(Rc.clone(ty));
     }),
     Rc(.TypeAppT(constructor : con, args : args_list)) => {
-      recur(&con.*, acc, visited_ids);
+      recur(&con.*, acc, visited_ids, free_only);
       (i : usize) = usize(0);
       n := args_list.len();
       while(i < n, {
-        match(args_list.get(i), .Some(a) => recur(&a, acc, visited_ids), .None => ());
+        match(args_list.get(i), .Some(a) => recur(&a, acc, visited_ids, free_only), .None => ());
         i = (i + usize(1));
       });
     },
     Rc(.Array(element : el, _, _)) => {
-      recur(&el.*, acc, visited_ids);
+      recur(&el.*, acc, visited_ids, free_only);
     },
     Rc(.SliceT(el)) => {
-      recur(&el.*, acc, visited_ids);
+      recur(&el.*, acc, visited_ids, free_only);
     },
     Rc(.Pointer(pointee : pt)) => {
-      recur(&pt.*, acc, visited_ids);
+      recur(&pt.*, acc, visited_ids, free_only);
     },
     // A parameter slot's reference holds its pointee's type variables.
     Rc(.Reference(pointee : rpt)) => {
-      recur(&rpt.*, acc, visited_ids);
+      recur(&rpt.*, acc, visited_ids, free_only);
     },
     Rc(.ValueSlot(vs_inner)) => {
-      recur(&vs_inner.*, acc, visited_ids);
+      recur(&vs_inner.*, acc, visited_ids, free_only);
     },
-    Rc(.Func({ forall_types : ftys, param_types : ptys, result : res })) => {
+    Rc(.Func({ forall_types : ftys, param_types : ptys, result : res, meta : fn_meta })) => {
+      outside := acc.len();
       (i : usize) = usize(0);
-      while(i < ftys.len(), {
-        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids), .None => ());
+      while((i < ftys.len()) && !free_only, {
+        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids, free_only), .None => ());
         i = (i + usize(1));
       });
       (j : usize) = usize(0);
       while(j < ptys.len(), {
-        match(ptys.get(j), .Some(pt) => recur(&pt, acc, visited_ids), .None => ());
+        match(ptys.get(j), .Some(pt) => recur(&pt, acc, visited_ids, free_only), .None => ());
         j = (j + usize(1));
       });
-      recur(&res.*, acc, visited_ids);
+      recur(&res.*, acc, visited_ids, free_only);
+      if(free_only && (fn_meta.*.*.forall_labels.len() > usize(0)), {
+        inside := acc.split_off(outside);
+        for(&inside, st => {
+          if(match(st, Rc(.SomeT({ name : nm })) => !fn_meta.*.*.forall_labels.*.items.contains(nm), _ => true), {
+            acc.push(Rc.clone(st));
+          });
+        });
+      });
     },
     Rc(.Tuple(_, field_types : ftys)) => {
       (i : usize) = usize(0);
       while(i < ftys.len(), {
-        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids), .None => ());
+        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids, free_only), .None => ());
         i = (i + usize(1));
       });
     },
@@ -4213,7 +4226,7 @@ _collect_some_types_into :: (
       });
       (i : usize) = usize(0);
       while(i < ftys.len(), {
-        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids), .None => ());
+        match(ftys.get(i), .Some(ft) => recur(&ft, acc, visited_ids, free_only), .None => ());
         i = (i + usize(1));
       });
     },
@@ -4232,7 +4245,7 @@ _collect_some_types_into :: (
           .Some(field_list) => {
             (fi : usize) = usize(0);
             while(fi < field_list.len(), {
-              match(field_list.get(fi), .Some(ft) => recur(&ft, acc, visited_ids), .None => ());
+              match(field_list.get(fi), .Some(ft) => recur(&ft, acc, visited_ids, free_only), .None => ());
               fi = (fi + usize(1));
             });
           },
@@ -4252,8 +4265,17 @@ _collect_some_types_into :: (
 get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   acc := ArrayList(TypeValue).new();
   visited_ids := ArrayList(TypeValue).new();
-  _collect_some_types_into(ty, &mut acc, &mut visited_ids);
+  _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
   acc
+});
+/// Does `ty` have a type variable of its own to solve? One that a function type
+/// inside it binds (`struct(f : (fn(generic(T : Type), x : T) -> T))`) is no
+/// variable of `ty`: a function taking such a struct has one closed signature.
+has_free_type_variable :: (fn(ty : &TypeValue, ensures(!free || (get_all_some_types(ty).len() > usize(0)))) -> (free : bool))({
+  acc := ArrayList(TypeValue).new();
+  visited_ids := ArrayList(TypeValue).new();
+  _collect_some_types_into(ty, &mut acc, &mut visited_ids, true);
+  acc.len() > usize(0)
 });
 /// A value with nothing to transfer: no counted payload, implicitly
 /// copyable, and a type of its own (a value typed by a type variable or an
@@ -4950,6 +4972,30 @@ fn_type_unrepresentable_impl :: (fn(ty : &TypeValue) -> Option(TypeValue))(
     },
     _ => Option(TypeValue).None
   )
+);
+/// The first parameter of a function type that is an `Impl(...)` no argument has
+/// given a type (`f : Impl(Fn() -> i32)`, `v : Impl(Display)`), or `.None`. Such
+/// a function is generic in that parameter: each call makes its own function, and
+/// the item alone is none that a pointer could hold. A future parameter is one
+/// pointer in every call (`fn_type_unrepresentable_impl`).
+fn_impl_parameter :: (fn(ty : &TypeValue, ensures(found.is_none() || is_function_type(ty))) -> (found : Option(TypeValue)))({
+  slots := fn_param_slots(ty);
+  for(&slots.*.items, slot => {
+    pt := t_slot_pointee(slot);
+    match(
+      &pt,
+      Rc(.SomeT({ name : nm, bounds : req, resolution : res })) => if((nm.* == "Impl") && res.is_none() && !_any_future_trait(&req.required()), {
+        return(.Some(Rc.clone(pt)));
+      }),
+      _ => ()
+    );
+  });
+  .None
+});
+/// Is `ty` the type of a function that only a call instantiates: it has type
+/// binders, or a parameter of an `Impl(...)` type?
+fn_is_instantiated_by_calls :: (fn(ty : &TypeValue, ensures(!r || is_function_type(ty))) -> (r : bool))(
+  match(ty, Rc(.Func({ forall_types : ft })) => (ft.len() > usize(0)), _ => false) || fn_impl_parameter(ty).is_some()
 );
 /// The diagnostic for `fn_type_unrepresentable_impl`; `what` names the slot
 /// (`parameter "mk"`, `field "mk"`, ...).
@@ -5877,7 +5923,7 @@ export(type_needs_drop, type_declares_drop, type_reaches_non_atomic_cell, type_i
 export(buffer_element_type, buffer_element_types, value_type_owns_buffer, value_type_owns_buffer_outright);
 export(type_requires_inference);
 export(type_contains_some_type);
-export(get_all_some_types, type_mentions_some_type, type_mentions_some_type_named, type_mentions_open_parameter, type_is_open, type_is_bitwise_copy);
+export(get_all_some_types, has_free_type_variable, fn_impl_parameter, fn_is_instantiated_by_calls, type_mentions_some_type, type_mentions_some_type_named, type_mentions_open_parameter, type_is_open, type_is_bitwise_copy);
 /// True when any PARAM of this `Func` type still contains a SomeT under a RAW
 /// scan — the SomeT's own resolution is deliberately NOT consulted
 /// (unlike `type_contains_some_type`). Used to recognise the def-era ORIGINAL
