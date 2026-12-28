@@ -2,7 +2,7 @@
 
 **Severity:** S2 — valid programs are refused, one of them with the error inside `std`.
 
-**Found:** 2026-12-29, by an independent test of the borrow checker. v0.2.95 refuses it too. **Status:** OPEN.
+**Found:** 2026-12-29, by an independent test of the borrow checker. v0.2.95 refuses it too. **Status:** fixed (v0.2.97).
 
 ## Reproducer
 
@@ -46,10 +46,12 @@ A member lookup that misses forces the pending impls of the receiver's head name
 
 In the second program the reference impl changes which members of `String` are looked up first while `std/string` is walked: `impl(str, Equivalent(String))` misses `String.as_str` and forces the `impl(String, chars : ...)` block, whose body calls `str.chars` of an impl that the walk has not reached and cannot be forced. Which lookup the reference impl changes was not traced; the trace is `YO_DEBUG_LAZY=1`.
 
-## Recommendation
+## Fix
 
-Give the built-in types their written names as head names for a lookup of a NAMED member, and keep a trait-bound question (`missed` is `.None`) from forcing every impl of `i32`.
+`type_head_of` (`src/evaluator/context.yo`) records what a built-in type is written as beside the head name, and a lookup of a NAMED member that misses on a type with no name forces the pending impls under that written name. A trait-bound question (`missed` is `.None`) still forces nothing for a built-in type. A tuple still has no written name.
 
-## What to write instead
+Tests: the last two cases of `tests/lazy-toplevel-bindings.test.yo`; before the fix the file does not compile (the E0610 above).
+
+## What to write instead on v0.2.96 and earlier
 
 Declare the `impl` of a built-in type above the first code that needs it. For the second program, implement the trait for `String` with `self : &Self`.

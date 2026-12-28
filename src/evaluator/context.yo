@@ -14,10 +14,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow, t_refine_inner } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module } :: import("../types/guards.yo");
+{ is_function_type, is_primitive_type, type_decl_module } :: import("../types/guards.yo");
+{ type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
@@ -2600,10 +2601,21 @@ _register_pending_answers :: (
 });
 /// The type that pending impls are looked for: the name that a receiver of it
 /// starts with, and the module that declares it, where that is recorded. Two
-/// modules can each declare a `P`.
-TypeHead :: struct(name : String, module : Option(String));
+/// modules can each declare a `P`. A built-in type has no `name`: `builtin` is
+/// what it is written as (`str`, `i32`), for a member missed on it.
+TypeHead :: struct(name : String, module : Option(String), builtin : String);
 type_head_of :: (fn(ty : &TypeValue, ensures(h.name == type_head_name_for_impl_forcing(ty))) -> (h : TypeHead))(
-  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty))
+  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty), builtin : _builtin_head_name(ty))
+);
+/// The written name of the built-in type `ty`, looked up through pointers as
+/// `type_head_name_for_impl_forcing` does. Empty for every other type.
+_builtin_head_name :: (fn(ty : &TypeValue) -> String)(
+  match(
+    ty,
+    Rc(.Pointer(pointee)) => recur(&pointee.*),
+    Rc(.Str) => String.from("str"),
+    _ => cond(is_primitive_type(ty) => type_to_string(&t_refine_inner(ty)), true => String.new())
+  )
 );
 /// The module that declares the type `ty`; an instance of a type constructor is
 /// declared where the constructor's body is. None for a type that no module
@@ -3978,8 +3990,15 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
 /// `missed` is the method or operator name whose lookup missed, when the
 /// caller has one (a trait-satisfaction check passes `.None`).
 force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(String)) -> PendingImplOutcome)({
-  // An unnamed receiver (SomeT, primitive, tuple, …) cannot select an impl.
   if(head.name.len() == usize(0), {
+    // A built-in type is unnamed to a trait check, which would force every
+    // impl of `i32`; a member missed on it is looked for under the name it is
+    // written with, or `impl(str, …)` further down is never found
+    // (issues/fixed/2026-12-29-a-method-of-a-primitive-declared-further-down-is-not-found-from-code-forced-early.md).
+    if(missed.is_some() && !head.builtin.is_empty(), {
+      return(recur(&TypeHead(name : head.builtin.clone(), module : .None, builtin : String.new()), missed));
+    });
+    // Any other unnamed receiver (SomeT, tuple, …) cannot select an impl.
     return(PendingImplOutcome.NoneForced);
   });
   if(debug_knob(`YO_DEBUG_LAZY`).is_some(), {
