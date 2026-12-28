@@ -295,6 +295,8 @@ handle.abort();
 
 Method resolution (`get_visible_type_trait_methods_by_name`, `src/evaluator/values/type-trait-methods.yo`; the generic-impl fallback in `values/impl.yo`) sees an `impl` only if its registering module is in the current module's transitive import closure, or is the prelude. A module that calls integer/`str` `to_string` therefore imports `std/fmt`. The closure comes from import edges recorded from each module's SOURCE at load time (`_record_static_import_edges`, `src/module-manager.yo`), so it does not depend on evaluation order. `YO_VISIBILITY_REPORT=1` enumerates would-be misses instead of rejecting them, to find missing imports before they fail a batch.
 
+A trait impl stands in a module that declares the trait, the type, or a type argument of either (E0642, `_throw_if_in_a_third_module`, `src/evaluator/values/impl.yo`; `plans/reference/TRAIT_COHERENCE.md`, "Where an impl stands"), so whoever can ask about it sees it. Only methods without a trait still depend on the caller's imports. In `src/`, when neither module can hold the impl, give it a type of your own (`ContextNames`, `src/codegen/yir/context.yo`).
+
 ## Traits with associated types
 
 Traits use `trait(...)` with associated types as labeled `Type` fields:

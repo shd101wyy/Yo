@@ -232,3 +232,16 @@ seed compiles (`src/`, `std/`, `build.yo`) writes several conditions as `require
 **Generation B, once the seed is v0.2.94:** run `yo fix --one-clause` over `src/` and `std/`, split the joined
 `requires(a && b)` by hand where the two conditions are separate facts (each failed check then names its own), and
 end the lists still accepted in `ensures`, `invariant` and the `where` of a trait and a derive.
+
+## Seed-gated follow-up (2026-12-28): `ContextNames` holds a reference and no raw pointer
+
+`src/codegen/yir/context.yo` gives the printer's trait `CNames` to a type of its own that points to the codegen context (E0642 lets the impl stand
+nowhere else). It holds `*FunctionGenerationContext`, because `dyn(&mut v)` over a generic impl whose receiver holds data is E0908 up to
+v0.2.96 (`issues/2026-12-09-a-box-dyn-iterator-over-a-generic-iterator-that-owns-data-is-e0908.md`). Once `SEED_VERSION` has that fix:
+
+```yo ignore
+ContextNames :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(context : &mut(FunctionGenerationContext, p)));
+impl(generic(p : Origin), ContextNames(p), CNames(…));
+```
+
+and the three `unsafe` expressions of `ContextNames` go.

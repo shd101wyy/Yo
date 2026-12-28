@@ -4,7 +4,7 @@
 
 Touches: YO_DESIGN.impl-visibility, MEMBER_VISIBILITY.underscore-private, BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.deps-in-manifest
 
-**Status:** OPEN — surfaced 2026-12-16 by the language-feature gap audit (`~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` §3 and §5, candidate N2). The audit ranks it second of ten and recommends deciding it in 0.3.x and landing it before the package registry opens (`plans/backlog/PACKAGE_MANAGER_DISTRIBUTION.md`, lane F, is silent on it).
+**Status:** question 2 is DECIDED (2026-12-28, v0.2.97, `TRAIT_COHERENCE.impl-module`), stricter than recommended below: the unit is the module, not the package, and the root package is no exception. The reason was another one than colliding libraries. An impl in a third module made an answer depend on which import was evaluated first, inside one package too (`plans/reference/TRAIT_COHERENCE.md`, "Where an impl stands"). A rule can be loosened later and not tightened; the count was one impl in std and one in `src/`. **Question 1, public modules, stays OPEN** — surfaced 2026-12-16 by the language-feature gap audit (`~/Workspace/Yo-wt/v0273/fable/AUDIT-2026-12-16-language-feature-gaps.md` §3 and §5, candidate N2). The audit ranks it second of ten and recommends deciding it in 0.3.x and landing it before the package registry opens (`plans/backlog/PACKAGE_MANAGER_DISTRIBUTION.md`, lane F, is silent on it).
 
 ## The question
 
