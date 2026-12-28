@@ -10,7 +10,7 @@
 { Path } :: import("std/path");
 { TypeValue, t_refine_inner } :: import("../types/definitions.yo");
 { type_to_string } :: import("../types/string.yo");
-{ canonical_module_path } :: import("../utils.yo");
+{ canonical_module_path, PRELUDE_MODULE_KEY, is_std_module_key, module_fs_path, set_std_module_root } :: import("../utils.yo");
 { Token, TokenKind } :: import("../token.yo");
 { YoError, format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, E_RAW_OPERATION_OUTSIDE_UNSAFE, E_EMPTY_UNSAFE, E_UNSAFE_IN_POINTER_TRAIT_IMPL, Span } :: import("../diagnostics.yo");
@@ -843,8 +843,8 @@ is_test_harness_module :: (fn(mp : &String) -> bool)({
   harness := g_test_harness_module.with(m => m.clone());
   (harness.len() > usize(0)) && (_lex_abs_path(mp) == harness)
 });
-/// Lexically absolutize a path for the std-prefix comparison below: strip a
-/// `file://` scheme, then absolutize. Purely lexical — no symlink
+/// Lexically absolutize a path for the std-prefix comparison below: the file
+/// a module key names (`module_fs_path`), then absolutize. Purely lexical — no symlink
 /// resolution — matching how the loaders build std module URIs (a join on
 /// the same std root). Normalization is delegated to `Path`, whose
 /// `is_absolute` recognizes the Windows shapes (`C:/...`, `\\host/...`) and
@@ -854,9 +854,7 @@ is_test_harness_module :: (fn(mp : &String) -> bool)({
 /// (issues/fixed/windows-lex-abs-path-voids-std-exemption.md).
 _lex_abs_path :: (fn(p : &String) -> String)({
   (s : String) = p.clone();
-  if(s.starts_with(`file://`), {
-    s = s.substring(usize(7), s.len());
-  });
+  s = module_fs_path(&s);
   (path : Path) = Path.new(s.as_str());
   // `..` resolves lexically: a `--std-path ../x/std` names the same tree as
   // the `file://<abs>` path a demand-loaded std module carries.
@@ -882,7 +880,7 @@ _is_std_module_path :: (fn(mp : &String, std_path : &String) -> bool)({
   if(sp.len() == usize(0), {
     return(false);
   });
-  _lex_abs_path(mp.clone()).starts_with(`${_lex_abs_path(&sp)}/`)
+  is_std_module_key(mp) || _lex_abs_path(mp.clone()).starts_with(`${_lex_abs_path(&sp)}/`)
 });
 /// `_is_std_module_path`, memoized per module path: the call-boundary
 /// re-anchoring (calls/function.yo `evaluate_function_call`) asks it for every
@@ -910,6 +908,7 @@ is_std_module_path :: (fn(mp : &String, std_path : &String) -> bool)({
 });
 /// Record the std root the evaluator runs against (the prelude's preload).
 note_std_root :: (fn(std_path : &String) -> unit)({
+  set_std_module_root(std_path);
   g_std_root.with_mut({ p : std_path.clone() }(r) => {
     r.* = p.clone();
   });
@@ -1246,7 +1245,7 @@ is_prelude_or_generated_file :: (fn(module_path : &Option(String), std_path : &S
       if(sp.len() == usize(0), {
         return(false);
       });
-      return(_lex_abs_path(mp.clone()) == `${_lex_abs_path(&sp)}/prelude.yo`);
+      return((mp.* == PRELUDE_MODULE_KEY) || (_lex_abs_path(mp.clone()) == `${_lex_abs_path(&sp)}/prelude.yo`));
     }
   )
 );
