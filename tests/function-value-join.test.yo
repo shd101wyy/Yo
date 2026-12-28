@@ -1,0 +1,71 @@
+// A `cond`, a `match` or an array literal of function values takes the type of
+// the first one, and a call through it frees its arguments by that type's result
+// origin. So each other one must fit it, as a value written into a slot of that
+// type does
+// (issues/fixed/2026-12-29-a-cond-match-or-array-takes-the-first-function-values-result-origin.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_from_a :: (fn(a : &String, b : &String) -> &(str, a))({
+  _ := b.len();
+  a.as_str()
+});
+_from_b :: (fn(a : &String, b : &String) -> &(str, b))({
+  _ := a.len();
+  b.as_str()
+});
+_also_a :: (fn(a : &String, b : &String) -> &(str, a))({
+  _ := b.len();
+  a.as_str()
+});
+comptime_expect_error({
+  _join_in_cond :: (fn(c : bool) -> unit)({
+    _g := cond(c => _from_a, true => _from_b);
+  });
+  _join_in_cond(true);
+}, "may declare a narrower result origin");
+comptime_expect_error({
+  _join_in_if :: (fn(c : bool) -> unit)({
+    _g := if(c, _from_a, _from_b);
+  });
+  _join_in_if(true);
+}, "may declare a narrower result origin");
+comptime_expect_error({
+  _join_in_match :: (fn(n : i32) -> unit)({
+    _g := match(n, i32(0) => _from_a, _ => _from_b);
+  });
+  _join_in_match(i32(0));
+}, "may declare a narrower result origin");
+comptime_expect_error({
+  _join_in_array :: (fn() -> unit)({
+    _fs := [_from_a, _from_b];
+  });
+  _join_in_array();
+}, "may declare a narrower result origin");
+comptime_expect_error({
+  _join_in_nested_cond :: (fn(c : bool, d : bool) -> unit)({
+    _g := cond(c => _from_a, true => cond(d => _also_a, true => _from_b));
+  });
+  _join_in_nested_cond(true, false);
+}, "may declare a narrower result origin");
+comptime_expect_error({
+  _join_in_tuples :: (fn(c : bool) -> unit)({
+    _t := cond(c => (_from_a, i32(1)), true => (_from_b, i32(2)));
+  });
+  _join_in_tuples(true);
+}, "may declare a narrower result origin");
+test("function values of one result origin join, and each is called", {
+  x := String.from("first");
+  y := String.from("second");
+  g := cond((x.len() > usize(3)) => _from_a, true => _also_a);
+  assert(g(&x, &y).len() == usize(5), "the cond gave a function of `a`");
+  h := match(x.len(), usize(5) => _also_a, _ => _from_a);
+  assert(h(&x, &y).len() == usize(5), "so did the match");
+  fs := [_from_a, _also_a];
+  assert(fs(usize(1))(&x, &y).len() == usize(5), "and the array");
+});
+test("a join with a written type takes every function that fits it", {
+  x := String.from("first");
+  y := String.from("second");
+  (k : (fn(a : &String, b : &String) -> &(str, b))) = cond((x.len() > usize(3)) => _from_b, true => _from_b);
+  assert(k(&x, &y).len() == usize(6), "the written slot names `b`");
+});
