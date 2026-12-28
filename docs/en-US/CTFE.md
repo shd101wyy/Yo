@@ -317,6 +317,8 @@ CTFE cannot be used when:
 - The function calls external C functions
 - The function accesses mutable global state
 
+A compile-time recursion must end. Calls of one function nested 1024 deep, or 64 deep when an argument is a type (`Nest(Option(T))` inside `Nest`), are error E1106, whose notes print the first call, the current one and the functions between them. There is no flag to raise the limit; a deeper count is a compile-time `while` loop, which has none. A type constructor that names its own instance (`List(T)` inside the body of `List`) is no recursion: it is the type being made.
+
 A module-level `mut(x) ::` binding is read and reassigned by statements, in source order. A `::` definition is
 evaluated at its first use, so it may not read such a binding, itself or through a function it calls (E0906):
 its value would depend on where that use stands.

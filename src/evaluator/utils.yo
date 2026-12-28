@@ -5576,6 +5576,54 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
   try(binding_require_mut(&rv, tok, how, ctx));
   .Ok(())
 });
+/// An exclusive lend of a compile-time variable (`mut(c) :: i32(7)`) by code
+/// that runs at run time is an error: the variable has no run-time storage
+/// and its reads are folded, so a write through the lend would be lost
+/// (issues/fixed/2026-12-22-a-mut-lend-of-a-mutable-compile-time-variable-to-a-run-time-call-loses-the-write.md).
+/// Compile-time code may lend one: its callee runs at compile time too.
+reject_compile_time_exclusive_lend :: (
+  fn(
+    place : &AstExpr,
+    tok : &Token,
+    env : &Environment,
+    ctx : &EvalContext,
+    ensures((ctx.ctfe_depth == usize(0)) || match(&r, .Ok(_) => true, .Err(_) => false))
+  ) -> (r : Result(unit, AnyError))
+)({
+  if(ctx.ctfe_depth > usize(0), {
+    return(.Ok(()));
+  });
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.is_analyzing_ctfe_capability || in_compile_time_fn_body(ctx)), {
+    return(.Ok(()));
+  });
+  root := match(place_root_binding(place, env, ctx), .Some(v) => v, .None => return(.Ok(())));
+  if(!root.*.is_compile_time_only(), {
+    return(.Ok(()));
+  });
+  .Err(
+    dyn(
+      Box.new(
+        format_error_message_with_help(
+          tok,
+          `Cannot lend \`&mut ${root.*.name}\` here: \`${root.*.name}\` is a compile-time variable with no runtime storage, and this code runs at run time, so a write through the lend would be lost.`,
+          Option(String).Some(`make it a run-time variable: \`mut(${root.*.name}) := ...\``)
+        )
+      )
+    )
+  )
+});
+/// `&mut place` as a component of a value being built (a payload, a field, a
+/// tuple element) writes the place like any other exclusive lend. The call's own
+/// check (`_check_call_global_lends`) does not see it where the constructor
+/// folds to a known value, and a tuple is no call
+/// (issues/fixed/2026-12-23-a-mut-lend-of-a-constant-in-a-payload-or-a-tuple-passes-the-check-and-fails-in-c.md).
+component_lend_require_mut :: (fn(place : &AstExpr, tok : &Token, form : &str, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
+  match(
+    place_require_mut(place, tok, &`lend \`&mut\` (${form})`, true, true, env, ctx),
+    .Ok(_) => reject_compile_time_exclusive_lend(place, tok, env, ctx),
+    .Err(e) => .Err(e)
+  )
+);
 // ---------------------------------------------------------------------------
 // The implicit-copy tables (plans/archive/VALUES_BY_DEFAULT.md §6, item 1)
 // ---------------------------------------------------------------------------
@@ -21115,4 +21163,4 @@ export(
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(ctor_origin_param_names);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);
+export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

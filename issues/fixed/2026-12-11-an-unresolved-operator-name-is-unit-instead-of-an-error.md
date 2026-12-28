@@ -2,6 +2,12 @@
 
 **Severity:** S2 — an invalid program is accepted by `yo check` (a bare `...`, or `...(e)`, evaluates to `unit` anywhere) and `yo compile` then fails with an internal compiler error (E1301) instead of a diagnostic at the source.
 
+**Status:** fixed in v0.2.96. `...` is E0401 wherever it stands for a value; the placeholder block `{ ... }` still
+evaluates, as `unit` (`_evaluate_begin_expression_impl` takes it). An operator that names nothing is E0401, and one on an
+operand of a known type without an impl is E0610; the call stays `unit` only where the operand's type is not known yet
+(a generic body's definition-time trial). The documentation's blocks are parsed and not evaluated, so none changed.
+Tests: `tests/type-soundness.test.yo`, "soundness: `...` is no value".
+
 ## Reproducer
 
 `tmp/fixme.yo`:

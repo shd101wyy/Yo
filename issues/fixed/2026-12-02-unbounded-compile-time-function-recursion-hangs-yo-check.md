@@ -3,6 +3,14 @@
 **Severity:** S2: `yo check` and `yo compile` never finish and print nothing on a program that has no finite
 evaluation; no wrong code is emitted, but the user gets no diagnostic and the process has to be killed.
 
+**Status:** fixed in v0.2.96, as decided below, with one change: `_check_comptime_call_depth`
+(`src/evaluator/calls/comptime-fn.yo`) counts the calls in progress per function and raises E1106 at 64 when an argument
+is a type and at 1024 otherwise. A value recursion costs the same at every level, and `sum(n - 1)` from 5000 was
+evaluated before, so 128 would have refused programs that work; a type holds all the types before it, and 128 levels
+of `Nest(Option(T))` took 340 seconds, 64 take 13 (`issues/2026-12-28-a-type-nested-a-hundred-levels-deep-takes-minutes-to-check.md`). The notes print the
+first call, the current one and, for a mutual recursion, the functions between. Tests:
+`tests/generic-instantiation-compat.test.yo`, "a compile-time recursion that does not end is an error".
+
 Filed 2026-12-02 by lane v83-cg3r while landing the E1106 specialization-depth limit
 (`issues/fixed/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md`), which bounds
 nested *specializations* of a generic function but not nested compile-time *calls*. Fable's ruling
@@ -43,7 +51,7 @@ checking. Nothing counts how deeply such evaluations nest: the specialization st
 `f(n + 1)` (or `Nest(Option(T))`) is a new argument, so no memo entry ends the chain, and the evaluator recurses
 until it runs out of time or stack.
 
-## Fix (decided, not landed)
+## Fix (decided)
 
 Count nested compile-time calls per original function, as E1106 counts specializations, and raise E1106 at the
 call that would nest the 129th, with the first and current arguments as notes. A test lands with the fix:

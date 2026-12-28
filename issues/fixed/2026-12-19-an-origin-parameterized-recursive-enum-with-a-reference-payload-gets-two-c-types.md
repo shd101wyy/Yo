@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `_RecList :: (fn(comptime(p) : Origin) -> comptime(Type))(enum(End, More(v : i32, next : Option(&(_RecList(p), p)))))` compiled with two origins (`_RecList(static).End`, then `_RecList(a).More(v : …, next : .Some(&a))`) fails the C compiler with `incompatible pointer types` (`-Wincompatible-pointer-types`): the `Option` payload's pointer type is `const <Option(&_RecList(origin(p)))> *` referring to one `_RecList` instance while the `More` variant built is the other instance's enum. Reproduces on a stage 1 built from `6ce22b1f10` with the RN fix; not the recursion placeholder leak (fixed in `ea931aff0c`), a distinct enum/origin identity problem.
 
-**Found:** 2026-12-19, checking the enum twin of RN bug 1 (`tests/recursive-enum.test.yo`, `tmp/rn1-rec/enumdiff.test.yo`). **Status:** OPEN.
+**Found:** 2026-12-19, checking the enum twin of RN bug 1 (`tests/recursive-enum.test.yo`, `tmp/rn1-rec/enumdiff.test.yo`). **Fixed:** 2026-12-28, v0.2.96.
 
 ## Reproducer
 
@@ -27,9 +27,9 @@ On `bin-rn1` (head `6ce22b1f10`):
 
 The same shape with both constructions over one origin (`_RecList(x).End`, `_RecList(x).More(…)`) compiles and runs and `_rec_len` returns the right lengths (1 for one `More` over `End`, 2 for two). The struct twin (`_RecNode`) compiles and runs correctly with two origins: there `_RecNode(static)` and `_RecNode(origin(p))` are one C type, while the enum's two instances are two C types (`__yo_t_3241337674369370473` for `_RecList(static)` and `__yo_t_1156057875301629638` for `_RecList(origin(p))`), so the `More` payload built from `_RecList(static)`'s value is assigned into an `Option` whose payload points at the other instance.
 
-## Root cause (hypothesis)
+## Root cause
 
-The enum's variant payload type `Option(&(_RecList(p), p))` is a `SomeT`/`Option` over the enum instance's `_RecList(origin(p))` (the pre-final id / shell) resolved to one instance's `type_key`, while the value constructed as `_RecList(a).More` is stamped with the other instance's id/arguments; codegen emits two C structs and the `More` payload's pointer type targets the mismatched one. Unlike the struct twin (whose self-shell shares the final's id), the enum's `__self_shell` id resolution (`resolve_enum_shell`) does not account for the two origin instantiations of a reference payload.
+`type_key` (`src/types/type-key.yo`), whose text names the C type, expands an enum's payloads and cuts where the enum occurs inside itself. It knew the enum again by the instance's id. Two instances that differ in an origin only have two ids, and the payload of `_RecList(a)` names the instance made first, so that one was expanded once more before the cut. The key of `_RecList(a)` was one level longer than the key of `_RecList(static)`, although no key holds an origin. The guard also asked whether the *instance* was recursive, and an instance whose payload names another finished instance held no shell of its own. The struct arm heads its guard by the constructor, which is why the struct twin had one type.
 
 ## Reproduces without the arena code
 
@@ -37,4 +37,8 @@ Yes — plain enum plus `Option(&(…))`, no arena types. It also reproduces on 
 
 ## Fix
 
-Open. Needs codegen/type-key identity for a recursive enum's reference payload through origin-parameterized instantiations (and the run-time nested link), plus a test in `tests/recursive-enum.test.yo`.
+The guard knows an enum again by its declaration and its type arguments, as the cut spells it, and recursion is recorded for the declaration (`mark_enum_recursive`, `src/types/guards.yo`). An instance with a value argument keeps its id there: the value is erased from the arguments.
+
+## Tests
+
+`tests/recursive-enum.test.yo`: "two origins are one C type" and "one C type per type argument".

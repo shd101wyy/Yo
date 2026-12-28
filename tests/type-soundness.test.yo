@@ -1421,3 +1421,35 @@ test("soundness: a closure value fills no function pointer", {
   comptime_expect_error(_i32_callback(_adder(i32(5))), "Incompatible types");
   assert(_i32_callable(_adder(i32(5))) == i32(12), "it fills a callable parameter");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/runtime-str-plus-str-passes-check-and-fails-compile.md: an
+// operator that the operand's type has no impl for, and that names nothing in
+// scope, was a call of `unit`.
+// ---------------------------------------------------------------------------
+_joins :: (fn(a : &str, b : &str) -> String)(`${a}${b}`);
+_seven :: (fn() -> i32)(i32(7));
+test("soundness: an operator with no impl for its operand is an error", {
+  s := _joins("a", "b");
+  comptime_expect_error(s.as_str() + "b", "No matching call found for operator \"+\" with receiver type \"str\"");
+  comptime_expect_error(_seven == _seven, "No matching call found for operator \"==\"");
+  n := i32(1);
+  p := unsafe(addr_of(n));
+  comptime_expect_error(p + p, "No matching call found for operator \"+\"");
+  assert((s + _joins("c", "")) == _joins("ab", "c"), "Strings are joined with `+`");
+});
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md
+// ---------------------------------------------------------------------------
+_left_out :: (fn() -> unit)({ ... });
+test("soundness: `...` is no value", {
+  comptime_expect_error({
+    x := ...;
+  }, "`...` is not a value");
+  comptime_expect_error(...(i32(3)), "`...` is not a value");
+  comptime_expect_error({
+    ...;
+    i32(1)
+  }, "`...` is not a value");
+  _left_out();
+  assert(true, "a body that is left out is a body");
+});

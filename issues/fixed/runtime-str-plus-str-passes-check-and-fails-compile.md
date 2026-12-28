@@ -2,7 +2,13 @@
 
 **Severity:** S2: `yo check` accepts a program that `yo compile` cannot build. One form fails in the C compiler on a swallowed definition-time error; the other is an internal compiler error.
 
-**Status: OPEN.** Found 2026-10-03 while re-verifying the syntax cheatsheet (agent-knowledge consolidation K0). **Measured on:** yo 0.2.49, `--std-path ./std`.
+**Status:** fixed in v0.2.96: `check` refuses it (E0610) and names the working forms. The operator had no impl for `str`
+and no name in scope, and the evaluator typed an operator that names nothing as `unit`
+(`issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md`); the same hole let `p + p` on raw
+pointers and `f == f` on functions through. Tests: `tests/type-soundness.test.yo`, "soundness: an operator with no impl
+for its operand is an error".
+
+Found 2026-10-03 while re-verifying the syntax cheatsheet (agent-knowledge consolidation K0). **Measured on:** yo 0.2.49, `--std-path ./std`.
 
 ## Symptom
 

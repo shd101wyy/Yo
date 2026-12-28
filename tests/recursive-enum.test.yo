@@ -379,3 +379,24 @@ test("recursive origin-parameterized enum: reading the payload type-checks", {
   assert(_rec_len(&b) == i32(1), "one More over End");
   assert(_rec_len(&c) == i32(2), "two Mores over End");
 });
+// issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md:
+// two instances that differ in an origin only had two C types, and a payload of
+// one pointed at the other.
+test("recursive origin-parameterized enum: two origins are one C type", {
+  mut(a) := _RecList(static).End;
+  mut(b) := _RecList(a).More(v : i32(1), next : .Some(&a));
+  mut(c) := _RecList((a, b)).More(v : i32(2), next : .Some(&b));
+  assert(_rec_len(&b) == i32(1), "one More over End");
+  assert(_rec_len(&c) == i32(2), "two Mores over End");
+});
+_RecBoth :: (fn(comptime(p) : Origin, comptime(T) : Type) -> comptime(Type))(enum(End(v : T), More(v : T, next : &(_RecBoth(p, T), p))));
+_rec_last_i64 :: (fn(generic(p : Origin), l : &_RecBoth(p, i64)) -> i64)(match(l, .End(v) => v.*, .More(_, next) => _rec_last_i64(next)));
+_rec_last_u8 :: (fn(generic(p : Origin), l : &_RecBoth(p, u8)) -> u8)(match(l, .End(v) => v.*, .More(_, next) => _rec_last_u8(next)));
+test("recursive enum over an origin and a type: one C type per type argument", {
+  mut(a) := _RecBoth(static, i64).End(v : i64(7));
+  mut(b) := _RecBoth(a, i64).More(v : i64(2), next : &a);
+  mut(s) := _RecBoth(static, u8).End(v : u8(3));
+  mut(t) := _RecBoth(s, u8).More(v : u8(4), next : &s);
+  assert(_rec_last_i64(&b) == i64(7), "the end of the i64 list");
+  assert(_rec_last_u8(&t) == u8(3), "the end of the u8 list");
+});

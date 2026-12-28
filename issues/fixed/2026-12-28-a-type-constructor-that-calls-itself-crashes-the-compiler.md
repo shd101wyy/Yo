@@ -1,6 +1,7 @@
 # A type constructor that calls itself by name crashes the compiler
 
 **Severity:** S2: the compiler dies with a segmentation fault and prints nothing.
+**Status:** fixed in v0.2.96, except the form with `recur`: `issues/2026-12-25-a-compile-time-recur-called-from-a-function-body-is-an-internal-compiler-error.md`.
 **Found:** 2026-12-28, on `try/batch3` 9e45aa1291, while testing local functions that call themselves.
 
 ```yo
@@ -21,9 +22,14 @@ annotated binding. A function over values that recurses the same way (`pow(b, n 
 
 ## Cause
 
-Not traced. Both arms of the `cond` are probably evaluated when the constructor's body is checked with `n` unknown, so
-the call has no end; `recur` is not evaluated there.
+The body is checked once with `n` unknown. Both arms of the `cond` are read then, and the call in the second one evaluated
+the body again, with an `n` as unknown as before. Such a call, in the body of the function it calls and with arguments that
+are all unknown, now gives an unknown type (`evaluate_comptime_fn_call`, `src/evaluator/calls/comptime-fn.yo`); the call
+with a real `n` evaluates the body.
 
-Related: `issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md` (a recursion that has no end)
-and `issues/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md` (one through
-a struct's field). This one has an end.
+The same defect made `issues/fixed/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md`;
+a recursion that has no end is `issues/fixed/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`.
+
+## Test
+
+`tests/generic-instantiation-compat.test.yo`, "a type constructor over a count calls itself by name".
