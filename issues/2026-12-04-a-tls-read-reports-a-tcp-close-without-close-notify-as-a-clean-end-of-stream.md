@@ -20,6 +20,9 @@ rustls reports it as `UnexpectedEof`; OpenSSL 3 does too unless
 HTTP/1.0 body without `Content-Length`, `Reader.read_to_end`) accepts the
 truncated body.
 
+Since 2026-12-28 the HTTP client finds the cut by itself in a body with a `Content-Length`
+(`HttpError.IncompleteBody`) and in a chunked one. What is left is a body that ends with the connection.
+
 ## Reproducer
 
 Code reading: the `WANT_READ` branch of `_tls_read` sets `out = 0;

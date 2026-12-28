@@ -3,7 +3,7 @@
 **Severity:** S3 — with the variable set and empty, every command that writes the cache fails with `permission denied` and
 no path.
 
-**Status:** open. **Found:** 2026-12-28, by the first use of `--cc bundled` with `XDG_CACHE_HOME=`.
+**Status:** fixed 2026-12-28. **Found:** 2026-12-28, by the first use of `--cc bundled` with `XDG_CACHE_HOME=`.
 
 ## Reproducer
 
@@ -21,7 +21,10 @@ Without the variable the same command puts the toolchain in `~/.cache/yo` and co
 directory specification says that an empty variable counts as one that is not set. By its code, `YO_CACHE_DIR` has the same
 fault: empty, `/store` and `/toolchains` are at the root too (read, not run).
 
-## Fix direction
+## Fix
 
-Take each variable only when it is not empty, as `toolchain_places` does with `YO_TOOLCHAIN_DIR`. The error should name the
-directory that could not be made.
+`get_global_cache_dir` takes a variable only when it is not empty. `config_dir`, `cache_dir` and `temp_dir` of `std/env` had
+the same fault and do the same now. The directories of the cache are made by `make_dir` (`src/cache.yo`), whose error names
+the directory.
+
+Tests: `tests/os/env.test.yo`, and the CLI cases `cache-an-empty-variable-is-not-set` and `cache-that-cannot-be-made-is-named`.

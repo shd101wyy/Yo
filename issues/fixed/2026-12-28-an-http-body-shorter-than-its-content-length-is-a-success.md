@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a download that breaks off is handed to the caller as a whole one, with status 200.
 
-**Status:** open. **Found:** 2026-12-28 by a download of the bundled toolchain through a proxy that closed the connection
+**Status:** fixed 2026-12-28. **Found:** 2026-12-28 by a download of the bundled toolchain through a proxy that closed the connection
 after 10 of 32 MB. `yo toolchain install` refused the file, by its SHA-256, and not because the client had said anything.
 
 ## Reproducer
@@ -39,7 +39,13 @@ a request cut short reaches a handler in the same way.
 `2026-12-04-a-tls-read-reports-a-tcp-close-without-close-notify-as-a-clean-end-of-stream.md` is the layer below. Its fix
 would find the cut under TLS alone, and this reproducer has none.
 
-## Fix direction
+## Fix
 
-Return an `HttpError` that gives the number of bytes that came and the number announced, in both cases of the loop. The
-callers in `src/` (`version-cache.yo`, `fetch.yo`) then say that the download broke off instead of showing two hashes.
+The framer returns `HttpError.IncompleteBody(received, announced)`, for the client and for the server, which answers 400
+without calling the handler. A close inside the header section had the same fault (a response with half its headers was a
+success, and a request with half its headers reached the handler): it is `ConnectionFailed` now. A close before the first
+byte, a HEAD answer, a 304 and a body that has no length and ends with the connection are no errors, as before. `yo` says
+`the download broke off after 10003758 of 32354264 bytes`.
+
+Tests: `tests/http/wire.test.yo`, `http.test.yo` and `server.test.yo`; `tests/internal/version-cache-names.test.yo` for the
+message of `yo`.

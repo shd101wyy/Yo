@@ -1170,6 +1170,8 @@ yo cache gc
 3. `~/.cache/yo`（Linux/macOS 默认）
 4. `%LOCALAPPDATA%\yo\cache`（Windows 默认）
 
+设为空字符串的变量视为未设置。
+
 ### 缓存完整性
 
 `yo.lock`（格式版本 3）记录解析出的依赖图——每个直接或传递依赖一个 `[[package]]`，附带源码树的**完整性哈希**：

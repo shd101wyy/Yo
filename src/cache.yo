@@ -36,21 +36,34 @@
 // ---------------------------------------------------------------------------
 // Cache root resolution
 // ---------------------------------------------------------------------------
+_var_not_empty :: (fn(name : &str, ensures(match(&r, .Some(v) => !v.is_empty(), .None => true))) -> (r : Option(String)))(
+  env.var(name).ok().filter(v => !v.is_empty())
+);
+/// Make `dir` and its parents. The error names it.
+make_dir :: (fn(dir : String, io : Io) -> Impl(Future(Result(unit, AnyError))))(
+  io.async({ dir }(e : Io) => match(
+    e.await(create_dir_all(Path.new(dir.as_str()), e)),
+    .Ok(_) => .Ok(()),
+    .Err(why) => .Err(dyn(Box.new(`cannot make the directory ${dir}: ${why}`)))
+  ))
+);
 /// Return the global Yo cache root directory.
 ///
 /// Resolution order:
 ///   1. `$YO_CACHE_DIR`
 ///   2. `$XDG_CACHE_HOME/yo`
 ///   3. Platform default — `%LOCALAPPDATA%\yo\cache` (Windows) or `~/.cache/yo`
+///
+/// An empty variable counts as one that is not set.
 get_global_cache_dir :: (fn() -> String)({
   match(
-    env.var("YO_CACHE_DIR"),
-    .Ok(d) => d,
-    .Err(_) => {
+    _var_not_empty("YO_CACHE_DIR"),
+    .Some(d) => d,
+    .None => {
       match(
-        env.var("XDG_CACHE_HOME"),
-        .Ok(d) => d.concat("/yo"),
-        .Err(_) =>
+        _var_not_empty("XDG_CACHE_HOME"),
+        .Some(d) => d.concat("/yo"),
+        .None =>
           cond(
             (platform == Platform.Windows) => {
               local_app_data := match(
@@ -260,9 +273,9 @@ projects_registry_path :: (fn(cache_root : &String) -> String)(
 ensure_cache_layout :: (fn(io : Io) -> Impl(Future(Result(String, AnyError))))(
   io.async((e : Io) => {
     root := get_global_cache_dir();
-    try(e.await(create_dir_all(Path.new(get_store_dir(root.clone()).as_str()), e)));
-    try(e.await(create_dir_all(Path.new(get_git_mirrors_dir(root.clone()).as_str()), e)));
-    try(e.await(create_dir_all(Path.new(get_index_dir(root.clone()).as_str()), e)));
+    try(e.await(make_dir(get_store_dir(root.clone()), e)));
+    try(e.await(make_dir(get_git_mirrors_dir(root.clone()), e)));
+    try(e.await(make_dir(get_index_dir(root.clone()), e)));
     .Ok(root)
   })
 );
@@ -334,6 +347,7 @@ get_install_version_dir :: (fn(version : &String) -> Option(String))(
 );
 export(
   get_global_cache_dir,
+  make_dir,
   INTEGRITY_PREFIX,
   integrity_hex,
   get_store_dir,

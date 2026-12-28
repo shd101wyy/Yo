@@ -445,7 +445,8 @@ _dechunk_from :: (fn(body : &ArrayList(u8), at : usize, body_start : usize, out 
 Framed :: struct(
   /// The framed message (`headers CRLFCRLF body`, a chunked body handed on
   /// decoded), or the framing defect that ends it: `ResponseTooLarge`,
-  /// `MalformedContentLength` or `MalformedChunkedBody`.
+  /// `MalformedContentLength`, `MalformedChunkedBody`, `IncompleteBody`, or
+  /// `ConnectionFailed` for a close inside the header section.
   message : Result(String, HttpError),
   /// How many bytes of the LAST resume's argument belong to this message;
   /// the rest of that argument is the start of the next message on the
@@ -612,8 +613,10 @@ _is_bodyless :: (fn(kind : MessageKind, data : &ArrayList(u8), header_end : usiz
 /// a HEAD response, a 1xx, 204 or 304), after `Content-Length` bytes, after
 /// the terminating zero chunk of `Transfer-Encoding: chunked` (handed on
 /// decoded), or, for a response with neither header, at the close. A close
-/// before the end hands on what arrived; a chunked body cut short is
-/// `MalformedChunkedBody`. `max_bytes` (0 = no ceiling) bounds the message's
+/// before the end is an error, never a message (RFC 9112 §8): `IncompleteBody`
+/// for a `Content-Length` body, `MalformedChunkedBody` for a chunked one,
+/// `ConnectionFailed` inside the header section. A close before the first byte
+/// is the empty message, which is how a peer ends a connection. `max_bytes` (0 = no ceiling) bounds the message's
 /// own bytes: bytes that belong to the next message never count against it.
 ///
 /// It frames as it goes. The header terminator is searched for only in the
@@ -635,9 +638,12 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
         _over(&data, max_bytes) => {
           return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
         },
-        // Closed before the header section ended: what arrived is handed on.
+        // Not one byte: the peer ended the connection between messages.
+        (closed && data.is_empty()) => {
+          return(Framed(message : .Ok(String.new()), consumed : n_in));
+        },
         closed => {
-          return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
+          return(Framed(message : .Err(HttpError.ConnectionFailed(`the connection closed after ${data.len()} bytes, inside the header section`)), consumed : n_in));
         },
         true => ()
       );
@@ -677,10 +683,8 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
                 _over(&data, max_bytes) => {
                   return(Framed(message : .Err(HttpError.ResponseTooLarge), consumed : n_in));
                 },
-                // Closed before the body was all here: what arrived is
-                // handed on.
                 closed => {
-                  return(Framed(message : .Ok(String.from_bytes(data)), consumed : n_in));
+                  return(Framed(message : .Err(HttpError.IncompleteBody(received : (data.len() - body_start), announced : cl)), consumed : n_in));
                 },
                 true => ()
               );
@@ -778,10 +782,11 @@ message_framer :: (fn(kind : MessageKind, max_bytes : usize) -> Impl(Coroutine(&
 /// stays visible on the message. The framing is `message_framer`'s; this
 /// future is its driver, and feeds it one read at a time.
 ///
-/// The three framing defects — `HttpError.ResponseTooLarge` when the message
+/// The framing defects — `HttpError.ResponseTooLarge` when the message
 /// is longer than `max_bytes` (0 = no ceiling), `MalformedChunkedBody` on
-/// broken chunk framing and `MalformedContentLength` on a `Content-Length`
-/// that is not a single non-negative integer — come back as the inner `.Err`,
+/// broken chunk framing, `MalformedContentLength` on a `Content-Length`
+/// that is not a single non-negative integer, `IncompleteBody` and
+/// `ConnectionFailed` on a close inside the message — come back as the inner `.Err`,
 /// and the stream's own I/O failures as the outer one: a SERVER must be able
 /// to answer a bad client and keep serving (D13; the client returns the defect
 /// from `fetch` — issues/fixed/one-malformed-request-killed-http-server-serve.md).
