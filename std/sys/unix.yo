@@ -102,15 +102,14 @@ listen :: (fn(sockfd : i32, backlog : i32, io : Io) -> Impl(Future(i32)))(
   })
 );
 /// Accept the next connection — POSIX `accept(2)`. Resolves to the new
-/// connection's fd, or a negative errno. `addr`/`addrlen` receive the peer's
+/// connection's fd, or a negative errno. It does not ask for the peer's
 /// address, which for a Unix socket is usually EMPTY (an unbound client has
-/// no path), so do not rely on it to identify the caller — read the peer
-/// credentials with `SO_PEERCRED`/`LOCAL_PEERCRED` through
-/// `std/sys/sockinfo` if you need that.
-accept :: (fn(sockfd : i32, addr : *u8, addrlen : *u32, io : Io) -> Impl(Future(i32)))(
+/// no path) — read the peer credentials with `SO_PEERCRED`/`LOCAL_PEERCRED`
+/// through `std/sys/sockinfo` to identify the caller.
+accept :: (fn(sockfd : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     op := __yo_io_op_new();
-    unsafe(e.raw_vtable().*.accept(e.raw_ctx(), op, sockfd, addr, addrlen));
+    unsafe(e.raw_vtable().*.accept(e.raw_ctx(), op, sockfd, .None, .None));
     e.await(unsafe(__yo_io_op_future(op)))
   })
 );
