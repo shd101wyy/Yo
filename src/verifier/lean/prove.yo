@@ -42,6 +42,8 @@ Effort :: struct(
   nodes : usize,
   cases : usize,
   pivots : usize,
+  /// What the searches cost together (`Search.work`).
+  work : usize,
   /// The terms the store gained for the proposition and the proof.
   terms : usize,
   /// The judgements of the kernel.
@@ -72,7 +74,7 @@ derive(Outcome, Clone);
 ROUNDS :: usize(3);
 SHARE :: usize(8);
 _share :: (fn(l : Limits, ensures(r.cases <= l.cases)) -> (r : Limits))(
-  Limits(cases : (l.cases / SHARE), pivots : (l.pivots / SHARE), visits : (l.visits / SHARE), steps : l.steps, terms : l.terms)
+  Limits(cases : (l.cases / SHARE), pivots : (l.pivots / SHARE), visits : (l.visits / SHARE), work : (l.work / SHARE), steps : l.steps, terms : l.terms)
 );
 /// An obligation with a certificate for it.
 Certified :: struct(g : Graph, cert : Rc(Cert));
@@ -98,7 +100,7 @@ only_named :: (fn(g : &Graph, cert : &Rc(Cert), ensures(r.g.premises.len() <= g.
 });
 Prover :: struct(session : Session, _base : Mark);
 _effort :: (fn(ensures(r.nodes == usize(0))) -> (r : Effort))(
-  Effort(nodes : usize(0), cases : usize(0), pivots : usize(0), terms : usize(0), steps : u64(0), dropped : usize(0))
+  Effort(nodes : usize(0), cases : usize(0), pivots : usize(0), work : usize(0), terms : usize(0), steps : u64(0), dropped : usize(0))
 );
 impl(
   Prover,
@@ -174,6 +176,7 @@ impl(
     found := search.run();
     spent.cases = (spent.cases + search.cases);
     spent.pivots = (spent.pivots + search.pivots());
+    spent.work = (spent.work + search.work());
     match(
       found,
       .None => .NotProved(.Open(search.why.clone()), spent.*),

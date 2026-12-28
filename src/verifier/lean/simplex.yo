@@ -57,8 +57,23 @@ Simplex :: struct(
   _trail : ArrayList(_Undo),
   /// The pivots and the rows of cuts so far, and how many are allowed.
   pivots : usize,
-  max_pivots : usize
+  max_pivots : usize,
+  /// The entries of rows that were read or made so far, each counted by the
+  /// size of its number (`_size`), which is what a pivot costs.
+  work : usize,
+  max_work : usize
 );
+/// What the entries of a row cost: one for a number of a machine word, and
+/// `_LONG` for each word more. A product of long numbers is brought to lowest
+/// terms, and that takes most of the time.
+_LONG :: usize(16);
+_size :: (fn(r0 : &_Row, ensures(r >= r0.coefs.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  for(&r0.coefs, c => {
+    n = (n + usize(1) + (((c.num.mag.bits() / usize(64)) + (c.den.bits() / usize(64))) * _LONG));
+  });
+  n
+});
 /// `x.vars, x.coefs` plus `k` times those of `y`.
 _plus :: (fn(x : &_Row, k : &Q, y : &_Row, ensures(r.basic == x.basic)) -> (r : _Row))({
   mut(vars) := ArrayList(u32).new();
@@ -127,13 +142,31 @@ _reduce :: (fn(cols : &mut ArrayList(ArrayList(Z)), i : usize, r : usize, ensure
   });
   false
 });
+/// Where `r0` has the variable `v`: they stand in rising order.
+_place :: (fn(r0 : &_Row, v : u32, ensures(match(at, .Some(i) => (r0.vars(i) == v), .None => true))) -> (at : Option(usize)))({
+  (mut(lo) : usize) = usize(0);
+  (mut(hi) : usize) = r0.vars.len();
+  while(lo < hi, {
+    mid := (lo + ((hi - lo) / usize(2)));
+    here := r0.vars(mid);
+    if(here == v, {
+      return(.Some(mid));
+    });
+    if(here < v, {
+      lo = (mid + usize(1));
+    }, {
+      hi = mid;
+    });
+  });
+  .None
+});
 /// The factor of `v` in `r0`, or 0.
 _coef :: (fn(r0 : &_Row, v : u32, ensures(r.is_zero() || r0.vars.contains(&v))) -> (r : Q))(
-  match(r0.vars.index_of(&v), .Some(i) => r0.coefs(i).clone(), .None => Q.zero())
+  match(_place(r0, v), .Some(i) => r0.coefs(i).clone(), .None => Q.zero())
 );
 impl(
   Simplex,
-  new : (fn(max_pivots : usize, ensures(r.value.is_empty() && (r.pivots == usize(0)))) -> (r : Self))(
+  new : (fn(max_pivots : usize, max_work : usize, ensures(r.value.is_empty() && (r.pivots == usize(0)))) -> (r : Self))(
     Self(
       value : ArrayList(Q).new(),
       _of_atom : HashMap(u32, u32).new(),
@@ -146,7 +179,9 @@ impl(
       _rows : ArrayList(_Row).new(),
       _trail : ArrayList(_Undo).new(),
       pivots : usize(0),
-      max_pivots : max_pivots
+      max_pivots : max_pivots,
+      work : usize(0),
+      max_work : max_work
     )
   ),
   _variable : (fn(self : &mut Self, atom : u32, terms : ArrayList(Mono), value : Q, ensures(usize(r) == (self.value.len() - usize(1)))) -> (r : u32))({
@@ -213,6 +248,7 @@ impl(
   /// Moves the variable `x`, which no row defines, to `to`.
   _move : (fn(self : &mut Self, x : u32, to : Q, ensures(self.value(usize(x)) == to)) -> unit)({
     d := to.sub(&self.value(usize(x)));
+    self.work = (self.work + self._rows.len());
     (mut(j) : usize) = usize(0);
     while(j < self._rows.len(), j = (j + usize(1)), {
       c := _coef(&self._rows(j), x);
@@ -374,13 +410,18 @@ impl(
     });
     // As much work as a pivot for each row.
     self.pivots = (self.pivots + rows.len());
+    (mut(terms) : usize) = usize(0);
+    for(&rows, v => {
+      terms = (terms + self._terms(usize(v.*)).len());
+    });
+    self.work = (self.work + (rows.len() * terms));
     self._lattice(&rows)
   }),
-  /// The first atom that is no integer and is a small one, or any when `small`
-  /// is not set.
-  atom : (fn(self : &Self, small : &ArrayList(u32), any : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
+  /// The first atom that is no integer and that `small` says yes of, or the first
+  /// of all with `any`.
+  atom : (fn(self : &Self, small : &ArrayList(bool), any : bool, ensures(match(&r, .Some(c) => !c.at.is_int(), .None => true))) -> (r : Option(Fraction)))({
     for(self.atoms.indices(), i => {
-      if((self.atoms(i) != _NONE) && !self.value(i).is_int() && (any || small.contains(&self.atoms(i))), {
+      if((self.atoms(i) != _NONE) && !self.value(i).is_int() && (any || small(usize(self.atoms(i)))), {
         return(.Some(Fraction(terms : self._terms(i).clone(), at : self.value(i).clone())));
       });
     });
@@ -532,7 +573,7 @@ impl(
     solved.coefs.push(inv.clone());
     mut(rest) := old_row.clone();
     match(
-      rest.vars.index_of(&x),
+      _place(&rest, x),
       .Some(at) => {
         rest.vars = _without(&rest.vars, at);
         rest.coefs = _without_q(&rest.coefs, at);
@@ -547,7 +588,7 @@ impl(
         if(!c.is_zero(), {
           mut(r) := self._rows(i).clone();
           match(
-            r.vars.index_of(&x),
+            _place(&r, x),
             .Some(at) => {
               r.vars = _without(&r.vars, at);
               r.coefs = _without_q(&r.coefs, at);
@@ -555,6 +596,7 @@ impl(
             .None => ()
           );
           next := _plus(&r, &c, &solved);
+          self.work = (self.work + r.vars.len() + _size(&next));
           self._rows(i) = next;
         });
       });
@@ -583,7 +625,7 @@ impl(
       if(bad == _NONE, {
         return(.Open);
       });
-      if(self.pivots >= self.max_pivots, {
+      if((self.pivots >= self.max_pivots) || (self.work > self.max_work), {
         return(.Limit);
       });
       self.pivots = (self.pivots + usize(1));

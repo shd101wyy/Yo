@@ -148,14 +148,21 @@ Limits :: struct(
   pivots : usize,
   /// The nodes that are read: every evaluation of the truth values reads each one.
   visits : usize,
+  /// What the search may cost in all, over every try (`Search.work`).
+  work : usize,
   /// What the kernel may spend on one term: its judgements, and the terms it
   /// builds.
   steps : u64,
   terms : usize
 );
 derive(Limits, Copy, Clone);
+/// What the search for one check may cost, and one part in how many of what a
+/// function may (`FUNCTION_WORK` in ../prove.yo).
+CHECK_WORK :: usize(1000000000);
+/// An entry of a row of the simplex costs as much as this many nodes that are read.
+_ENTRY :: usize(8);
 default_limits :: (fn(ensures(r.cases > usize(0))) -> (r : Limits))(
-  Limits(cases : usize(4000), pivots : usize(40000), visits : usize(50000000), steps : u64(5000000), terms : usize(20000000))
+  Limits(cases : usize(4000), pivots : usize(40000), visits : usize(50000000), work : CHECK_WORK, steps : u64(5000000), terms : usize(20000000))
 );
 /// A closed case: its certificate, and the decided nodes and the cases it uses. A
 /// case is `_CASE` plus its number.
@@ -187,6 +194,8 @@ Search :: struct(
   _stated_trail : ArrayList(u64),
   /// The nodes whose value is wanted without (0) and with (1) its sign.
   _wanted : ArrayList(u32),
+  /// Whether `_wanted` has the atom, by its number.
+  _is_wanted : ArrayList(bool),
   _conflict : Option(ArrayList(Part)),
   /// Conditions that stop the reading of an `N_ITE`.
   _waiting : ArrayList(u32),
@@ -200,7 +209,8 @@ Search :: struct(
 V_PLAIN :: u32(0);
 V_SIGNED :: u32(1);
 /// The atoms of a node, as `Yo.Lia.ku` and the others number them.
-_key :: (fn(i : u32, view : u32, ensures(r >= i)) -> (r : u32))((i * u32(8)) + view);
+_key :: (fn(i : u32, view : u32, ensures(r >= i)) -> (r : u32))((i * _VIEWS) + view);
+_VIEWS :: u32(8);
 K_SIGN :: u32(2);
 K_ZERO :: u32(3);
 K_QUOT :: u32(4);
@@ -243,18 +253,21 @@ impl(
   new : (fn(g : Graph, limits : Limits, ensures(r.cases == usize(0))) -> (r : Self))({
     mut(decided) := ArrayList(u8).new();
     decided.resize(g.nodes.len(), &T_OPEN);
+    mut(is_wanted) := ArrayList(bool).new();
+    is_wanted.resize(g.nodes.len() * usize(_VIEWS), &false);
     Self(
       g : g,
       limits : limits,
       cases : usize(0),
       visits : usize(0),
       why : String.new(),
-      _lp : Simplex.new(limits.pivots),
+      _lp : Simplex.new(limits.pivots, limits.work / _ENTRY),
       _decided : decided,
       _facts : ArrayList(_Fact).new(),
       _stated : HashMap(u64, bool).new(),
       _stated_trail : ArrayList(u64).new(),
       _wanted : ArrayList(u32).new(),
+      _is_wanted : is_wanted,
       _conflict : .None,
       _waiting : ArrayList(u32).new(),
       _apart : ArrayList(u32).new(),
@@ -263,6 +276,8 @@ impl(
     )
   }),
   pivots : (fn(self : &Self, ensures(r == self._lp.pivots)) -> (r : usize))(self._lp.pivots),
+  /// What the search cost so far, in nodes that are read.
+  work : (fn(self : &Self, ensures(r >= self.visits)) -> (r : usize))(self.visits + (self._lp.work * _ENTRY)),
   /// The certificate that the premises give the goal, or `.None` with the
   /// reason in `why`.
   run : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Rc(Cert))))(
@@ -411,6 +426,10 @@ impl(
         self.why = `limit: visits`;
         return(.None);
       });
+      if(self.work() > self.limits.work, {
+        self.why = `limit: work`;
+        return(.None);
+      });
       vs := self._values();
       found = self._evaluates(&vs);
       if(found.is_none(), {
@@ -505,7 +524,7 @@ impl(
           self._conflict = .Some(ps);
         },
         .Limit => {
-          self.why = `limit: pivots`;
+          self.why = if(self._lp.pivots >= self.limits.pivots, `limit: pivots`, `limit: work`);
           return(.None);
         },
         .Open => ()
@@ -590,7 +609,7 @@ impl(
       cut = self._lp.face(u8(2));
     });
     if(cut.is_none(), {
-      cut = self._lp.atom(&ArrayList(u32).new(), true);
+      cut = self._lp.atom(&ArrayList(bool).new(), true);
     });
     match(
       cut,
@@ -617,18 +636,19 @@ impl(
     });
     .None
   }),
-  /// The atoms that have few values.
-  _small : (fn(self : &Self, ensures(r.len() <= (self.g.nodes.len() * usize(4)))) -> (r : ArrayList(u32)))({
-    mut(small) := ArrayList(u32).new();
+  /// Whether an atom has few values, by its number.
+  _small : (fn(self : &Self, ensures(r.len() == (self.g.nodes.len() * usize(_VIEWS)))) -> (r : ArrayList(bool)))({
+    mut(small) := ArrayList(bool).new();
+    small.resize(self.g.nodes.len() * usize(_VIEWS), &false);
     for(self.g.nodes.indices(), i => {
       op := self.g.nodes(i).op;
       if(op >= N_VAR, {
-        small.push(_key(u32(i), K_SIGN));
-        small.push(_key(u32(i), K_ZERO));
+        small(usize(_key(u32(i), K_SIGN))) = true;
+        small(usize(_key(u32(i), K_ZERO))) = true;
       });
       if(((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT), {
-        small.push(_key(u32(i), K_QUOT));
-        small.push(_key(u32(i), K_QUOT_SIGNED));
+        small(usize(_key(u32(i), K_QUOT))) = true;
+        small(usize(_key(u32(i), K_QUOT_SIGNED))) = true;
       });
     });
     small
@@ -744,10 +764,14 @@ impl(
   _fact : (fn(self : &mut Self, kind : u8, i : u32, k : u32, l : &Lin, equal : bool, ensures(!self._stated.is_empty())) -> unit)(
     self._state(kind, i, k, l, equal, ArrayList(u32).new())
   ),
+  _wants : (fn(self : &Self, atom : u32, requires(usize(atom) < self._is_wanted.len()), ensures(r == self._is_wanted(usize(atom)))) -> (r : bool))(self._is_wanted(usize(atom))),
   /// Asks for the value of node `i` in the given view.
-  _want : (fn(self : &mut Self, i : u32, view : u32, ensures(self._wanted.contains(&_key(i, view)))) -> unit)({
+  _want : (fn(self : &mut Self, i : u32, view : u32, ensures(self._wants(_key(i, view)))) -> unit)({
     k := _key(i, view);
-    if(!self._wanted.contains(&k), self._wanted.push(k));
+    if(!self._wants(k), {
+      self._wanted.push(k);
+      self._is_wanted(usize(k)) = true;
+    });
   }),
   /// `yo.Lia.base`.
   _base : (fn(self : &mut Self, i : u32, k : u32, ensures(!self._stated.is_empty())) -> unit)({
@@ -1030,12 +1054,15 @@ impl(
     q := if(p == u32(2), self._prefers(n.b), p);
     cond(
       (q != u32(2)) => q,
-      (self._wanted.contains(&_key(n.a, V_SIGNED)) || self._wanted.contains(&_key(n.b, V_SIGNED))) => V_SIGNED,
+      (self._wants(_key(n.a, V_SIGNED)) || self._wants(_key(n.b, V_SIGNED))) => V_SIGNED,
       true => V_PLAIN
     )
   }),
   /// States every fact about the decided comparisons and the values they name.
   _state_all : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(self._waiting.len() <= (self.g.nodes.len() * usize(2)))) -> unit)({
+    for(self._wanted.indices(), k => {
+      self._is_wanted(usize(self._wanted(k))) = false;
+    });
     self._wanted.clear();
     self._waiting.clear();
     for(self.g.nodes.indices(), at => {
@@ -1066,7 +1093,7 @@ impl(
         k := self._wanted(done);
         self._define(vs, k / u32(8), k % u32(8));
         // Both views of one value are tied.
-        if(self._wanted.contains(&(k ^ u32(1))), self._sign(k / u32(8)));
+        if(self._wants(k ^ u32(1)), self._sign(k / u32(8)));
       });
       for(self.g.nodes.indices(), at => {
         n := self.g.nodes(at);
@@ -1075,7 +1102,7 @@ impl(
           first := self._view_of_ne(n);
           (mut(view) : u32) = u32(0);
           while(view < u32(2), view = (view + u32(1)), {
-            asked := (self._wanted.contains(&_key(n.a, view)) || self._wanted.contains(&_key(n.b, view)));
+            asked := (self._wants(_key(n.a, view)) || self._wants(_key(n.b, view)));
             if((view == first) || (asked && (d == T_YES)), {
               if(d == T_YES, {
                 mut(l) := _lin(Z.zero());
