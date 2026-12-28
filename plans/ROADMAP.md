@@ -77,7 +77,7 @@ holds a release.
 
 Open:
 
-- The switch of the borrow checker (B4): the six kinds of programs the pass still judges wrongly, its messages, its cost, then the switch itself with the user docs of its rules ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md)).
+- The borrow checker (B4): the loan-facts pass decides; the bodies it has no verdict on go to zero, then the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
 - The C printer that reads YIR, and the calling convention its LLVM twin needs ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
 - The C library of every Linux target and one archive for each Linux host ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md), stage S1).
 - The names in the emitted C no longer depend on the order in which things are compiled, which the stored std needs first ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).

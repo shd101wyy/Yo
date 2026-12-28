@@ -417,7 +417,7 @@ test("second-class: a borrowing closure cannot escape", {
   comptime_expect_error(_cl_dyn(_cl_box_dyn_i32({ &w }() => w.*)), "so it is second-class");
   comptime_expect_error(
     (fn(x : i32) -> Impl(Fn() -> i32))({ &x }() => x.*),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   assert(_cl_keep({ w }() => w) == i32(1), "a by-value capture list escapes");
 });
@@ -568,7 +568,7 @@ comptime_expect_error(
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     return(f);
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter, whose storage is this function's own and ends with the call"
 );
 comptime_expect_error(
   _cl_esc_tuple :: (fn(x : i32) -> Tuple(Impl(Fn() -> i32), i32))({
@@ -582,21 +582,21 @@ comptime_expect_error(
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     Array(type_of(f), 1)(f)
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
 );
 comptime_expect_error(
   _cl_esc_listed :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     { f }() => f()
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
 );
 comptime_expect_error(
   _cl_esc_implicit :: (fn(x : i32) -> Impl(Fn() -> i32))({
     (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
     () => f()
   }),
-  "Cannot return a value holding `x`"
+  "Cannot return a value holding a reference to `x`: `x` is a by-value parameter"
 );
 comptime_expect_error(
   _cl_esc_dyn :: (fn(x : i32) -> Box(Dyn(Fn() -> i32)))({
@@ -874,21 +874,21 @@ test("second-class: a cond or match tail cannot return a borrowing closure", {
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       cond(b => f, true => f)
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       match(b, true => f, false => f)
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
   comptime_expect_error(
     (fn(x : i32, b : bool) -> Impl(Fn() -> i32))({
       (f : Impl(Fn() -> i32)) = ({ &x }() => x.*);
       return(cond(b => f, true => f));
     }),
-    "Cannot return a value holding `x`"
+    "Cannot return a value holding a reference to `x`"
   );
 });
 // A by-value entry whose C spelling is its own name (a leading `_`, or the
@@ -1609,7 +1609,7 @@ comptime_expect_error(
     r := &n;
     () => r.*
   }),
-  "Cannot return a value holding `n`"
+  "Cannot return a value holding a reference to `n`"
 );
 comptime_expect_error(
   _cl_implicit_boxed :: (fn(p : &_ClNamed) -> Box(Dyn(Fn() -> usize)))(_cl_box_dyn_usize(() => p.s.len())),
@@ -1655,7 +1655,7 @@ comptime_expect_error(
     h := Option(&(String, s)).Some(&s);
     Impl(Fn() -> usize)(match(h, .Some(x) => x.len(), .None => usize(0)))
   }),
-  "Cannot return a value holding `s`"
+  "Cannot return a value holding a reference to `s`"
 );
 comptime_expect_error(
   _cl_typed_mut :: (fn(m : &mut i32) -> i32)({

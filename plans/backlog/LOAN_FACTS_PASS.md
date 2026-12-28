@@ -1,12 +1,14 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: DESIGN, 2026-12-23, not built. This is step B0 of
+**Status: B0 to B3 are built and the pass decides since v0.2.96 (§8.5, items 1 and 2). Open: the bodies of
+`tests/origins/facts/NO-VERDICT.tsv`, on which the tree checker still decides, and then its deletion (§8.5, items 3
+to 7).** The text below is the design of 2026-12-23, step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
 builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
 battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were
 v0.3.1, nightly, and the first theme after v0.3.3). B0's gate, the adviser's verdict, was passed on 2026-12-23:
-accept with twelve corrections, all applied in this text (§10 says where).** Registry rows: `LOAN_FACTS_PASS.B0`,
-and `LOWERED_IR.L-D8` for the schedule.
+accept with twelve corrections, all applied in this text (§10 says where). Registry rows: `LOAN_FACTS_PASS.B0`,
+`LOAN_FACTS_PASS.B4`, and `LOWERED_IR.L-D8` for the schedule.
 
 > **Amended 2026-12-23 ([`LOWERED_IR`](LOWERED_IR.md) L-D3, §4.3):** B1's builder writes the body tables of the
 > lowered form YIR, and the pass derives its facts from them. Seven things change here, and no rule of §5 or §6:
@@ -121,9 +123,9 @@ size, not expressiveness: §8.4. What does not fit, and stays in the evaluator, 
   (a test that expects a type error, or a body that fails after a muted rejection), and a body inside the argument
   of a `comptime_expect_error` (`skipped: expected error`; 3 in the std survey of 2026-12-25); a body with a local
   whose type is an `Impl(...)` that is not known yet, because the body binds the result of its own recursive call
-  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass gives no verdict on
-  it, so before the pass decides (B4), and before the C is printed from YIR, each such body is lowered once its
-  hidden type is known.
+  (`skipped: unresolved Impl`; 31 there). The last is a real body and not a trial: the loan pass judges it (since
+  2026-12-26; no rule of it reads a hidden type), and before the C is printed from YIR, each such body is lowered
+  once its hidden type is known.
 - **Test bodies are evaluated by `yo test` only**, so B1's coverage gate and B3's job run the language tests with
   `yo test`, not `yo check`.
 - **Knobs.** `YO_BORROW_FACTS=1`: build, solve, and print one line per body,
@@ -579,9 +581,12 @@ above. The first pass may only accept.
   holds the loan live belongs to an operand temp of the `call` or `aggregate` being evaluated (decision 28). A
   temporary that only a `ref` filling an operand temporary of that call reads counts as one of its operands: a
   literal lent by `&` to the call is the same shape whether or not it has drop glue, and both report E0910; when
-  the `ref` is kept after the call it is E0911. The clause changes which code is reported and never whether a
+  the `ref` is kept after the call it is E0911. The call may still be ahead: in `free(first(x), inner(x))` the conflict
+  is at the call of `inner`, whose result is lent again to `free`, and the loan is held by the operand that `first`
+  gave, so it is E0910 (24 programs of the corpora said E0911 before 2026-12-25). An operand that carries the loan of
+  a binding (`q := first(&x); free(q, inner(&mut x))`) is not the call's alone: E0911, and the message names `q`. The clause changes which code is reported and never whether a
   body is accepted. (Ruling of 2026-12-24. Test: "E0910 when only operand temporaries of the call or aggregate
-  hold the loan".)
+  hold the loan" and "E0910 when the loan's holder is an operand of a call still to be made".)
 - **C2, two-phase** (decision 28, P9). A `&mut` operand's `ref` step is checked as a `ref(&)`, and its loan counts
   as a `&` loan until its `call` step, where its activation is a deep write of its place. The operands of that call are
   live there, so a loan an operand's value carries is live at the activation, and one whose last use was an
@@ -720,7 +725,8 @@ local has "the literal's type". The slot is opaque: one position `π` (§3).
 
 - **At the literal**, every capture position flows into `π`, and what the body puts from one capture into another
   goes there too: a flow `N → M` for each pair the body asks for (below), of those `capture_stores` (`relate.yo`)
-  has. `M` is an invariant position (the pointee of a `&mut` capture, anything in a cell); `N` is any other position
+  has. `M` is an invariant position (the pointee of a `&mut` capture, anything in a cell) or one of the closure's own
+  by-value state (`last` of an `FnMut` closure, a holder it owns: not below a reference); `N` is any other position
   but the own position of a `&mut`. So `{ s : &mut slot, rx : &x }() => { s.* = .Some(rx); }` sends what `rx` holds
   into `slot`, from the literal on, whenever the body runs. That is VERDICTS-37's capture-store join. The pairs are
   one statement's flows, so they are closed under each other: a body that puts `N` into `M` and `M` into `K` has put
@@ -733,6 +739,10 @@ local has "the literal's type". The slot is opaque: one position `π` (§3).
   - Changed 2026-12-26: until then the literal made every pair of `capture_stores` and its body asked nothing. That
     refused right programs: `{ a, s }` with `s.r` a `&mut`, two `&mut` captures the body never mixes
     (`capture-flow-*-pos`).
+  - Changed 2026-12-28: by-value state was no `M`, so `{ rb : &b, last : Option(&String).None }() => { last =
+    .Some(rb); }` was E0923. Nothing outside reads that place after the literal, and `π` holds `N` already, so the flow
+    adds nothing for the program around it; it matters for a second call, which can put `last` where another capture
+    leads (`capture-flow-state-then-out`).
   - `M` and `π` are one class still where another path than the closure's reaches `M` (`Position.shared`): what a
     cell holds changes beside the closure, and the closure holds what is put there after the literal (§7, row 21).
 - **In the literal's body** each capture position is a named origin. `N ⊆ M` for a pair of `capture_stores` is no
@@ -882,6 +892,36 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   checker refused that one shape, E0910).
 - What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
   calling convention. §8.2 does not see those.
+
+**Rule by rule, with what each reads of the checker's own state** (added 2026-12-25, read from the code at
+`3a0f2b8b0f`). A rule in the first table needs nothing B4 deletes. A rule in the second does, so B4 gives it
+another source first. The tests are the ones that hold the rule.
+
+| Stays as it is | Code | Tests |
+| --- | --- | --- |
+| a result origin that names a by-value parameter (`_result_origin_names_into`) | E0912 | corpus `ret-byvalue-param` |
+| an impl member's origins against its trait's (`_impl_member_header_origin_check`, `_impl_self_result_origin_wall`, `_trait_with_rigid_arguments`, `_impl_member_origin_checks`) | E0923 | `unsound/o7*`, `unsound/impl-param-origins-narrower*`, `tests/origins/impl-origin-result.test.yo` |
+| a function value's signature against its slot's (`raise_function_value_origin_mismatch`: an argument, a field, a write, a result) | E0923 | `unsound/fn-value-*` |
+| moves, and a move on some paths alone (`_consume_variable`, `merge_and_check_envs`) | E0901, E0907 | `move-only.test.yo`, `unsound/guard-moves-*`, `cli-cases/move-on-one-way-out-of-a-loop-is-e0907` |
+| the reference read rule (`reject_reference_without_deref`) | E0926 | `deref-explicit.test.yo`, `reference-read-rule.test.yo`, `unsound/generic-slot-ref-*` |
+| the `mut` markers (`place_require_mut`, `binding_require_mut`) | E0917 | `mut-bindings.test.yo`, `global-lend.test.yo`, `unsound/constant-*` |
+| a `mut(G)` place lent to a call (`_judge_global_lend`; it reads `_call_lends`, which stays with it) | E0916 | `global-lend.test.yo` |
+| a write through an `Rc`; the address of a `&T` parameter; `.*` of a value | E0919, E0921, E0920 | `rc.test.yo`, `cell-handles.test.yo`, `addr-of.test.yo`, `local-borrows.test.yo` |
+| a second-class value sent where no scope can hold it: a `Dyn`, a box, a thread, a module-level place, `_ :=` of a future | E0909 | `unsound/b1-*`, `closure-capture-list.test.yo`, `async-await.test.yo` |
+| a projection result whose mode is wider than the place it is reached through (the rows of `_projection_root_error` with **no code**) | none today; E0908 is the right one | `index.test.yo` |
+
+| Rests on what B4 deletes | Reads today | After B4 |
+| --- | --- | --- |
+| whether a binding is `&` or `&mut` (`variable_is_mut_borrow`, 17 callers: E0908, E0926, the `match` mode, the receiver mode) | `LocalBorrowInfo.is_mut` | the mode of the binding's own reference type, which `variable_set_reference_mut` writes at every binding site already; `g_borrow_capture_outer` stays for a capture-list entry |
+| a write through a `&` local borrow (`local_borrow_require_writable`) | a table row to know that the root is a local borrow, and its declaration for the note | the root's slot type (`local_borrow_root_is_shared_reference` decides already) and `Variable.token` |
+| a write through a `&` payload (`_check_capture_borrow_write`) | `g_ref_payload_sources` | the same table: it is filled by `match`, not by the checker |
+| **a borrowing future's origin**: the call's type names the parameters its result holds (`_stamp_future_origin`), and the rules of the async runtime read that type | `return_check` (`_note_fn_future_result_roots`, by `origin_of`) and `g_future_roots` | the pass does not read the stamp: it has its own answer, `FnRef.result_holds` (§4.6), which is in the tree before the switch (§8.5 item 1). The stamp stays for the checks of the async runtime (`_check_future_call_lends` and those beside it, O8), and takes its names from the same note once `origin_of` goes. Tests: `result-holds-*` in `tests/origins/facts/review/` |
+| a closure or a future that outlives what it borrows, when it leaves a block, is bound outside it or is put into a specialized slot (`note_second_class_binding`, `reject_second_class_result_outliving`, the slot's row in `calls/function.yo`; all through `raise_outlives_violation`) | `origin_of` | E0909 becomes the pass's E0911 (the end of the storage), E0912 (a return) and E0923 (a slot): the same question for a holder of any type. The type-level rows of E0909 above stay |
+| a module-level place borrowed across a `yield` (`_check_live_across`) | `local_borrows_live_at` | the pass's G6, so E0916 becomes E0942 at a `yield` |
+| a projection call that borrows no argument (`_bind_projection_result`) | the roots of the binding | E0951 from the signature and the arguments' modes, which the function has without the roots |
+| the owning local of a re-point into an `Rc` cell (**`step_pin`**, a real local that codegen and YIR emit) | `LocalBorrowRange.has_repoint` and `LocalBorrowInfo.step_pin` | stays: a look-ahead for a re-point of the name alone, and `lookup_local_borrow_step_pin`. The other pin, `HANDLE_PIN_PREFIX` (rule P), is the checker's and goes |
+| a re-point through the payload of a by-value `match` (no code) | `g_local_borrow_patterns` | stays, with the binding's own `borrow_match_source` |
+| the gate of a move while a borrower the checker does not track is in scope (`_untracked_inout_borrowers`, no code) | `g_local_borrows` | goes: with no table every borrower would be untracked, and the pass judges the move |
 
 ## 7. The S1s as test cases
 
@@ -1129,6 +1169,46 @@ count, and for the bodies of `./std` lowered at that point, how many have the sa
 codegen's trace (§8.2; `YO_DROP_TRACE` lands before the checkpoint, not with B3). B1 stops for the adviser on the
 other half of the ruling's reason: a difference whose cause is a decision codegen takes from state the evaluator
 does not record. A list the builder misread is a bug of the builder and stops nothing.
+
+### 8.5 B4 in commits (added 2026-12-25)
+
+The switch and the deletion are separate commits, so the switch can be reverted alone. Each commit type-checks.
+`scripts/yir-b4-list.py` lists the raises; the counts are a reachability sweep over `src/` at `3a0f2b8b0f`.
+
+1. **What an opaque result holds comes from the callee's body** (§4.6; before the switch, ruled 2026-12-25). Without it
+   the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
+   the tree checker changes.
+2. **The switch.** `YO_BORROW_FACTS=errors` becomes the only behaviour: the pass's errors (`loans/decide.yo`,
+   `loans/explain.yo`) end a body, a rejection of the checker with an owned code is dropped. **A body on which the
+   pass has no verdict keeps the checker's first rejection** and is never accepted unjudged (ruled 2026-12-26;
+   `_no_verdict` in `yir-build/build.yo`). With `YO_BORROW_FACTS` or `YO_YIR` set each is named on standard error and
+   counted (`[yir] pass: no verdict`); with neither, a user sees the checker's error and no line of ours. And
+   `scripts/yir-lower-all.sh --pass` holds the counts to `tests/origins/facts/NO-VERDICT.tsv`. The same holds for a
+   body the pass says nothing of: one the hook does not lower, or a literal in a body that no walk reached
+   (`loan_bodies_unsettled`, asked when the outermost body ends). The trial of a generic body is not one of them: its
+   specializations are judged (§2). The argument of a `comptime_expect_error` inside a body is checked while that
+   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`).
+   `YO_BORROW_FACTS=off` gives the checker alone; it is the user's way back in v0.2.96, and v0.2.97 removes it.
+   So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
+   (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
+   `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
+3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
+4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
+   `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
+   `_check_item_origin`, `_projection_root_error`'s owned rows, `return_check`, `_closure_result_origin_check`,
+   `reject_used_assignment_loan` with `g_loan_assignments`, the `static` checks, `lend_through`. They write no state
+   but the row of a future's origin, so nothing else changes. A trial of
+   2026-12-25 on a throwaway branch at `a8ee70acc4` deleted them: 190 definitions, 6,530 lines out and 242 in over 15
+   files, and `yo check ./src` passes on all 325 files. It was type-checked and not built, and no test was run on it.
+5. **The tables and what feeds them**: `g_local_borrows`, `g_local_borrow_joins`, `g_local_borrow_match_places`, the
+   receiver marks, the flow regions and exits, the statement aliases, the look-ahead (`local_borrow_range_of`), the
+   loop replay (`g_lb_loop*`), the joins (`bind`, `bind_join`, `place_write_join`, `store_through_mut_join`), the
+   accesses (`access_*`, `local_borrow_access*`), the capture joins and rule P's pin. With 4: about 10,500 lines.
+6. **`origin_of`** and `ExprInfo.origin`, once 3 has taken its last readers. With 4 and 5: about 11,500 lines, 390 definitions.
+7. **The comparison's own plumbing**: `loans/rejections.yo`, `loan_body_begin/end/reopen`, `rejection_goes_on` in
+   `raise_flow_violation`, `raise_rejection` and `gen.yo`'s `_raise`, the `[loan-facts]` line, `YO_BORROW_FACTS*`,
+   `scripts/check-origin-sinks.sh`, `scripts/yir-facts-gate.sh` and their CI steps. `YO_BORROW_FACTS_SHOW` stays: it
+   is how a verdict is traced to its facts.
 
 ## 9. Not verified, and what would stop this design
 

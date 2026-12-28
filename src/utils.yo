@@ -1157,8 +1157,10 @@ owner_logs_enabled :: (fn() -> bool)(g_owner_logs_enabled);
 /// Whether the evaluator records the side tables only codegen reads: each
 /// match's mode and arm-entry drops (`pattern.yo`), the io.async closure
 /// await analyses (`g_closure_await_analysis`) and the await-fusion
-/// candidates. `check`, `doc` and the LSP never generate code, so they switch
-/// it off (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). Only the recording is
+/// candidates. The YIR builder reads them too, and with it the loans pass, so
+/// `check`, `doc` and the LSP, which generate no code, switch it off only when
+/// no body is lowered (`YO_BORROW_FACTS=off`,
+/// plans/backlog/EVALUATOR_MEMORY_REDUCTION.md §0.21). Only the recording is
 /// skipped; the analyses and their errors run as before. Default on, so every
 /// entry point that may generate code keeps them. The compiled match arms
 /// have their own switch, below: the verifier reads them too.
@@ -1171,8 +1173,9 @@ codegen_tables_enabled :: (fn() -> bool)(g_codegen_tables_enabled);
 /// `g_match_arms`). Codegen reads them, and so does the verifier's `match`
 /// walk (`lookup_match_arms` in `verifier/vc.yo`), which `check` runs on
 /// every verify-mode file and which can reach a match in any imported module
-/// through a spec-transparent callee. So only the commands that neither
-/// generate code nor verify switch it off: `doc` and the LSP
+/// through a spec-transparent callee. The YIR builder reads them for the loans
+/// pass. So only the commands that neither generate code nor verify, `doc` and
+/// the LSP, switch it off, and only when no body is lowered
 /// (issues/fixed/2026-10-15-yo-check-of-a-verify-file-with-match-arms-fails-coverage.md).
 (mut(g_match_arms_table_enabled) : bool) = true;
 set_match_arms_table_enabled :: (fn(on : bool) -> unit)({
@@ -1654,6 +1657,10 @@ canonical_module_path :: (fn(p : &String, ensures(!r.starts_with("file://"))) ->
   abs := _absolute_path(&p.replace(String.from("file://"), ""));
   std_module_key(&abs).unwrap_or(abs)
 });
+/// Memo of `display_module_path`, by the path as a token spells it: the
+/// lowering asks for a position at every read of a variable, and each answer
+/// reads the working directory twice. The compiler never changes directory.
+(g_display_module_path_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
 /// The names of std's modules hold no directory. The key of a module of std
 /// is `std:/<path in std>`, so nothing derived from it (a type key, a function
 /// id, a C name) says where this toolchain's std is installed: the same program
@@ -1680,6 +1687,8 @@ set_std_module_root :: (fn(root : &String, ensures(root.is_empty() || !g_std_mod
   g_std_module_root.with_mut({ abs }(r) => {
     r.* = abs;
   });
+  // The place a key is printed at depends on the root.
+  g_display_module_path_memo.with_mut(m => m.clear());
 });
 is_std_module_key :: (fn(p : &String, ensures(!r || (p.len() >= _STD_KEY_PREFIX.len()))) -> (r : bool))(p.starts_with(_STD_KEY_PREFIX));
 /// The key of the module at the absolute path `abs`, when it lies in std.
@@ -1718,6 +1727,19 @@ std_module_display :: (fn(key : &String, requires(is_std_module_key(key)), ensur
 /// absolute path there makes every cached verdict machine-specific.
 /// See `issues/fixed/verify-report-fn-id-carries-file-scheme-absolute-path.md`.
 display_module_path :: (fn(p : &String) -> String)({
+  match(
+    g_display_module_path_memo.with({ p : &p.* }(m) => m.get(p).cloned()),
+    .Some(shown) => shown.*.clone(),
+    .None => {
+      shown := _display_module_path_of(p);
+      key := p.clone();
+      kept := Rc.new(shown.clone());
+      g_display_module_path_memo.with_mut({ key, kept }(m) => m.insert(key, kept));
+      shown
+    }
+  )
+});
+_display_module_path_of :: (fn(p : &String, ensures((shown.len() > usize(0)) || (p.len() == usize(0)))) -> (shown : String))({
   canon := canonical_module_file(p);
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.new());
   if(cwd_str.len() == usize(0), {

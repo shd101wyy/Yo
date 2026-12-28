@@ -30,7 +30,7 @@ A nested holder, a method, the payload of a `match`, an element of an array or a
 
 The check reads the field's type at the place, with the instance's arguments put in for the constructor's parameters (`_field_place_type`). A binding made by destructuring gets its field's type in the same way (`field_types_at_instance`).
 
-`.Some(n.a)` as a result, and a store of `n.a` through a parameter, are another fault: `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`.
+`.Some(n.a)` as a result, and a store of `n.a` through a parameter, are another fault: `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`.
 
 ## Test
 

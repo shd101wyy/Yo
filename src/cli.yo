@@ -106,7 +106,7 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ YirMode, yir_on, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -944,14 +944,14 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
 /// test file declares are run, not proved. With `every` the checks of all
 /// bodies are proved, tests and std included (net N4), and with `record` the
 /// theorems are written down (net N5). `known` has the verdicts of earlier
-/// compiles of one `yo test --prove-checks`. The bodies are dropped, and no
-/// further one is lowered.
+/// compiles of one `yo test --prove-checks`. The bodies are dropped, and a
+/// further one is lowered for the loans pass alone.
 ///
 /// A `logic` function and a `lemma` never run, so what their bodies hold is no
 /// check of the program: they have no row. They are kept, for the clause that
 /// calls one.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, io : Io, ensures(!yir_on()), ensures(record || r.records.is_empty())) -> (r : Proofs))({
-  yir_set_mode(YirMode.Off);
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+  yir_reset_mode();
   yir_keep_bodies(false);
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
@@ -14706,8 +14706,9 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     // corrupt the client's rendering, so the LSP ignores --color entirely
     // (plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md §4.4).
     set_color_enabled(false);
-    set_codegen_tables_enabled(false);
-    set_match_arms_table_enabled(false);
+    // The loans pass reads these tables, in every command that judges a body.
+    set_codegen_tables_enabled(yir_on());
+    set_match_arms_table_enabled(yir_on());
     try(run_lsp_server(io));
   }, if(subcmd == "compile", {
     // The Phase-4 warm gate intercepts before run_compile ever sees the
@@ -14767,8 +14768,9 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
     try(run_effects(&argv, io));
   }, if(subcmd == "doc", {
     set_owner_logs_enabled(false);
-    set_codegen_tables_enabled(false);
-    set_match_arms_table_enabled(false);
+    // The loans pass reads these tables, in every command that judges a body.
+    set_codegen_tables_enabled(yir_on());
+    set_match_arms_table_enabled(yir_on());
     try(run_doc_cmd(&argv, io));
   }, if(subcmd == "unsafe-report", {
     try(run_unsafe_report_cmd(&argv, io));

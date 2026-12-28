@@ -24,7 +24,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, SharedList, t_refine_inner } :: import("../types/definitions.yo");
 { is_integer_type, is_float_type, is_long_double_type, is_bool_type, is_unit_type, is_never_type, is_void_type, is_struct_type, is_enum_type, is_array_type, is_tuple_type, is_str_type, is_comptime_string_type, is_dyn_type, is_future_trait_type } :: import("../types/guards.yo");
-{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, type_mentions_some_type, closure_fn_trait_of, is_closure_capture_struct, is_future_value_type } :: import("../types/utils.yo");
+{ type_requires_explicit_copy, type_declares_drop, is_gen_struct_type, kept_mentions_some_type, closure_fn_trait_of, is_closure_capture_struct, is_future_value_type } :: import("../types/utils.yo");
 { are_types_compatible_exact } :: import("../types/compatibility.yo");
 { type_to_string_for_message } :: import("../types/string.yo");
 {
@@ -1383,7 +1383,8 @@ _v3 :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len() >= o
 ///
 /// The labels of a tuple are names for its fields and no part of what it is:
 /// `(t2 : Tuple(a : i32, b : bool)) = t` copies the value of `t : Tuple(i32,
-/// bool)`. Two tuples are one type when their fields are, in order.
+/// bool)`. Two tuples are one type when their fields are, in order, and a field
+/// that hides what it holds takes any that does (`_fits_field`).
 _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_type(a) && is_float_type(b)))) -> (same : bool))({
   if(unsafe(__yo_ptr_eq(a, b)), {
     return(true);
@@ -1403,7 +1404,7 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !(is_bool_typ
         (mut(equal) : bool) = (x_fields.len() == y_fields.len());
         (mut(i) : usize) = usize(0);
         while(equal && (i < x_fields.len()), i = (i + usize(1)), {
-          equal = match(x_fields.get(i), .Some(xf) => match(y_fields.get(i), .Some(yf) => recur(&xf, &yf), .None => false), .None => false);
+          equal = match(x_fields.get(i), .Some(xf) => match(y_fields.get(i), .Some(yf) => _fits_field(&xf, &yf), .None => false), .None => false);
         });
         equal
       },
@@ -1497,6 +1498,13 @@ _is_opaque_slot :: (fn(t : &TypeValue, ensures(!opaque || !is_bool_type(t))) -> 
     _ => false
   )
 });
+/// A field of type `slot` takes a value of type `given`: the types are the
+/// same, or the slot hides what it holds and the evaluator gave the value, or
+/// the slot's place in an outer type, a record of its own for the one literal
+/// (`.Some(gen(…))` in an `Option(Impl(Iterator(…)))`).
+_fits_field :: (fn(given : &TypeValue, slot : &TypeValue, ensures(!fits || !(is_bool_type(given) && is_float_type(slot)))) -> (fits : bool))(
+  _same_type(given, slot) || (_is_opaque_slot(slot) && _is_opaque_slot(given))
+);
 /// A shared list of types as a list of its own.
 _types_of :: (fn(list : &SharedList(TypeValue), ensures(types.len() <= list.len())) -> (types : ArrayList(TypeValue)))({
   mut(types) := ArrayList(TypeValue).with_capacity(list.len() + usize(1));
@@ -1695,7 +1703,7 @@ _v4_aggregate :: (
       });
       (mut(i) : usize) = usize(0);
       while(i < fts.len(), i = (i + usize(1)), {
-        if(!_same_type(operands.index(i), fts.index(i)), {
+        if(!_fits_field(operands.index(i), fts.index(i)), {
           return(.Some(`operand ${i} of an aggregate of ${type_to_string_for_message(ty)} has type ${type_to_string_for_message(operands.index(i))}, and the field has type ${type_to_string_for_message(fts.index(i))}`));
         });
       });
@@ -2001,7 +2009,7 @@ _is_instance :: (
         arg := body.type_args.index(usize(found.first_type_arg + a));
         if(arg.name == name.*, {
           bound = true;
-          if(_same_type(&arg.ty, &i) || type_mentions_some_type(&arg.ty), {
+          if(_same_type(&arg.ty, &i) || kept_mentions_some_type(&arg.ty), {
             return(true);
           });
         });
@@ -2015,12 +2023,12 @@ _is_instance :: (
     Rc(.Tuple(_, dts)) => match(&i, Rc(.Tuple(_, its)) => _are_instances(body, found, dts, its), _ => false),
     Rc(.Struct({ constructor_func_id : d_ctor, type_arguments : dts })) => match(
       &i,
-      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(type_mentions_some_type(&d) => ((d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      Rc(.Struct({ constructor_func_id : i_ctor, type_arguments : its })) => cond(kept_mentions_some_type(&d) => ((d_ctor.is_empty() || i_ctor.is_empty() || (d_ctor.* == i_ctor.*)) && _are_instances(body, found, dts, its)), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
       _ => false
     ),
     Rc(.EnumT({ type_arguments : dts })) => match(
       &i,
-      Rc(.EnumT({ type_arguments : its })) => cond(type_mentions_some_type(&d) => _are_instances(body, found, dts, its), true => (_same_type(&d, &i) || type_mentions_some_type(&i))),
+      Rc(.EnumT({ type_arguments : its })) => cond(kept_mentions_some_type(&d) => _are_instances(body, found, dts, its), true => (_same_type(&d, &i) || kept_mentions_some_type(&i))),
       _ => false
     ),
     // A type constructor applied to a variable, a function type and a trait

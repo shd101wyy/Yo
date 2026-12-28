@@ -409,6 +409,7 @@ test("a resume argument is never static (C16, O10, E0923)", {
   comptime_expect_error({
     _c := coro((first : &World) => {
       g_static_sink.r = .Some(first);
+      _ := yield(i64(0));
     });
   }, "declared over the empty origin `static`");
   comptime_expect_error({
@@ -1945,4 +1946,27 @@ test("a coroutine of a trait default and of a generic impl's arrow member resume
   mut(jt) := y.m(i32(6));
   assert(_coro_value(jt.resume(i32(3))) == i32(6), "yields d");
   assert(_coro_value(jt.resume(i32(7))) == i32(7), "completes with the resumed value");
+});
+_load_of :: (fn(o : Option(&World)) -> i64)(match(o, .Some(w) => w.load, .None => i64(0)));
+_len_of :: (fn(o : Option(&str)) -> i64)(match(o, .Some(s) => i64(s.len()), .None => i64(-1)));
+_ResumeRef :: struct(at : &World);
+test("a resumed reference is a payload and a field where the `yield` stands", {
+  mut(c) := coro((first : &World) => {
+    a := yield(first.load);
+    b := _load_of(.Some(yield(a.load)));
+    d := _ResumeRef(at : yield(b)).at.load;
+    _ := yield(d);
+  });
+  one := World(tick : u64(1), load : i64(5));
+  two := World(tick : u64(2), load : i64(9));
+  assert(match(c.resume(&one), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "the first argument");
+  assert(match(c.resume(&two), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(9), "a binding");
+  assert(match(c.resume(&one), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "the payload of `.Some`");
+  assert(match(c.resume(&two), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(9), "a field");
+  mut(s) := coro((first : &str) => {
+    n := _len_of(.Some(yield(i64(first.len()))));
+    _ := yield(n);
+  });
+  assert(match(s.resume("abc"), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(3), "an unsized argument");
+  assert(match(s.resume("abcde"), .Yielded(v) => v, .Complete(_) => i64(0)) == i64(5), "an unsized payload");
 });

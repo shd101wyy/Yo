@@ -42,7 +42,7 @@ out = a(usize(0));
 
 `_origin_of_into` (`src/evaluator/utils.yo`) had no rule for a subscript read as a value. `xs(i)` went to the rule of a call (R-CALL). That rule asks the callee's type for the arguments the result is rooted at, and `projection_call_mode_of` leaves a subscript out on purpose, since its place is found another way. So the set came out empty, and an empty set means that the value borrows nothing. `YO_DEBUG_ORIGIN=1` shows it: `[origin] k(usize(0)) -> []`, where `k` holds `y`.
 
-`_static_value_roots` had the same gap for a slot over `static` (`issues/2026-12-23-an-element-read-out-of-a-list-is-taken-for-a-static-value.md`).
+`_static_value_roots` had the same gap for a slot over `static` (`issues/fixed/2026-12-23-an-element-read-out-of-a-list-is-taken-for-a-static-value.md`).
 
 ## Fix
 

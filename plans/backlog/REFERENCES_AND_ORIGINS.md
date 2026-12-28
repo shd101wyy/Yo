@@ -728,7 +728,7 @@ parameter):
   reads the same result as holding what `T` holds. As built (v0.2.93): `_impl_self_result_origin_wall`
   (`src/evaluator/values/impl.yo`). It stays for a definition's hidden origin until O2-d removes those, and for a
   header that elides until the body check is exact
-  (`issues/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`).
+  (`issues/fixed/2026-12-23-a-generic-body-may-return-its-parameters-place-as-a-type-variable-whose-argument-elides-its-origin.md`).
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the

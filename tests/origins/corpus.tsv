@@ -40,32 +40,35 @@
 # holder-overwrite-ends-its-initial-loan and repoint-call-mut-self-derived added: sound programs rustc accepts and
 # Yo rejects today (`parity` rows of tests/origins/rust/DIVERGENCES.tsv).
 # id	anchor	kind	phase	expect	today
+# 2026-12-28 (LOAN_FACTS_PASS B4, the pass decides the borrow rules): 47 rows re-recorded with the pass's first error.
+# Where the code changed, the store is judged at the place that outlives the borrowed one (E0911) instead of by the
+# invariance of the origin (E0923); push-outside-union reads both.len() as an i32, which its first error hid.
 wf-self-binding	O1 well-formedness	neg	N2	WF_SELF	E0924|names the binding being declared
 wf-self-field	O1 well-formedness, O5	neg	N2	WF_SELF	E0924|names the value being defined
 wf-undeclared-origin	O1 declare-before-use	neg	N1	WF_UNDECLARED	-|is not declared
 wf-outward-field	O1, O4	pos	N2	ACCEPT	accept
-ret-local	O3 return rule, §5 route 1	neg	N1	E0912	E0912|its storage ends with the call
+ret-local	O3 return rule, §5 route 1	neg	N1	E0912	E0912|whose storage ends with the call
 ret-byvalue-param	O3 return rule (E0912's rule)	neg	N1	E0912	E0912|a by-value parameter
 ret-param-place	O3 return rule	pos	N1	ACCEPT	accept
 words	§3 words, O6	pos	N2	ACCEPT	accept
 words-then-write	O3 step 2	neg	N2	E0911	E0911|Cannot write `doc.text` here: `w` borrows `doc`
 get2-mut-pair	O3 step 2	pos	N2	ACCEPT	accept
-get2-mut-twice	O3 step 2	neg	N1	E0911	E0911|Cannot read `xs` here
+get2-mut-twice	O3 step 2	neg	N1	E0911	E0911|Cannot write `xs` here: `a` borrows `xs` with `&mut` and is still live
 cursor-two-items	O3 step 2	pos	N2	ACCEPT	accept
 copy-mut-holder	§5 route 3	neg	N2	E0901	E0901|use of moved value: `it`
 call-arg-overlap	O3 step 2, decision 28	neg	N1	E0910	E0910
 drop-root-while-borrowed	§5 route 6	neg	N1	E0911	E0911|Cannot move `x` here
-store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|an origin reached through a `&mut` pointee or under an `UnsafeCell` is invariant
+store-widen-mut-pointee	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
 store-same-origin	O3-3	pos	N2	ACCEPT	accept
-store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
-store-widen-cell	O3-3, K1	neg	N2	ORIGIN_MISMATCH	E0923|is invariant
+store-widen-refcell	O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
+store-widen-cell	O3-3, K1	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
 store-same-cell	O3-3, K1	pos	N2	ACCEPT	accept
-swap-different-origins	O7 swap	neg	N1	ORIGIN_MISMATCH	E0923|carries origin `y`, outside `x`
+swap-different-origins	O7 swap	neg	N1	ORIGIN_MISMATCH	E0923|both must be declared over one origin
 swap-inferred-locals	O2 x O3-3 (§7 flow inference at a &mut lend)	pos	N1	ACCEPT	accept
 swap-declared-union	O7 swap	pos	N1	ACCEPT	accept
-push-outside-union	O6	neg	N2	UNION	E0909|through the specialized slot
+push-outside-union	O6	neg	N2	UNION	E0923|its type is declared over `x`, `y`
 push-inside-union	O6	pos	N2	ACCEPT	accept
-push-elided-unrelated	O2 elision checked in the body	neg	N2	UNION/E0923	E0923|Cannot store `value` through `xs`
+push-elided-unrelated	O2 elision checked in the body	neg	N2	UNION/E0923	E0923|nothing says that the origin of `value` lives as long
 push-spelled-shared	O7 push	pos	N2	ACCEPT	accept
 elided-container-lent-mut	O2 x O6 (§7 flow inference at a &mut lend)	pos	N2	ACCEPT	accept
 elided-container-lent-mut-then-write	O2 x O6	neg	N2	E0911	E0911|Cannot write `x` here: `out` borrows `x`
@@ -79,9 +82,9 @@ global-refcell-origin	O4, O10, §7 module-level origins	neg	N2	E0909	E0909|carri
 extern-box-origin	O4, O10	neg	N2	E0909	E0909|carries an origin
 box-then-write	O4 row 4 (the unique Box), O3 step 2	neg	N2	E0911	E0911|Cannot write `x` here
 box-read-then-write	O4 row 4 (the unique Box), O3 step 2	pos	N2	ACCEPT	accept
-box-ret-local	O4 row 4 (the unique Box), O3 return rule	neg	N2	E0912	E0912|Cannot return a value holding `y`
+box-ret-local	O4 row 4 (the unique Box), O3 return rule	neg	N2	E0912	E0912|Cannot return a value holding a reference to `y`
 box-ret-param	O4 row 4 (the unique Box), O3 return rule	pos	N2	ACCEPT	accept
-box-store-widen-mut-pointee	O4 row 4 (the unique Box), O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0923|`&y` carries origin `y`, outside `x`
+box-store-widen-mut-pointee	O4 row 4 (the unique Box), O3-3, §5 route 2	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
 rc-mut-through-deref	O9, decision 46	neg	N1	E0919	E0919|Cannot lend `h.*.x` as `&mut`
 rc-handle-dropped	O9	neg	N1	E0911	E0911|Cannot move `h` here
 rc-handle-reassigned	O9	neg	N1	E0911	E0911|Cannot write `h` here
@@ -94,19 +97,19 @@ generic-bounded-rc	O10	neg	N1	E0909	E0909|requires an `Escapable` type
 generic-escapable-rc	O10	pos	N1	ACCEPT	accept
 closure-caps-exceed-slot	O7 closures, O3-3	neg	N2	ORIGIN_MISMATCH	-|a payload bounded by an origin
 closure-caps-within-slot	O7 closures	pos	N2	ACCEPT	-|a payload bounded by an origin
-closure-returns-capture	hole: elision x closures	neg	N1	ORIGIN_MISMATCH	E0923|which the closure captures
+closure-returns-capture	hole: elision x closures	neg	N1	ORIGIN_MISMATCH	E0923|it is reached through a capture
 closure-returns-param	O2 per-call Fn origins	pos	N1	ACCEPT	accept
-closure-param-into-capture	hole: elision x closures	neg	N2	UNION/E0923	E0909|through the specialized slot
+closure-param-into-capture	hole: elision x closures	neg	N2	UNION/E0923	E0923|nothing says that the origin of `v` lives as long
 closure-push-capture	§7 a &mut capture of a flow-inferred container	pos	N2	ACCEPT	accept
 closure-push-capture-then-write	§7 a &mut capture of a flow-inferred container	neg	N2	E0911	E0911|Cannot write `x` here: `out` borrows `x`
 closure-push-capture-then-clear	O-3, a capture store joins at the literal, = kills (VERDICTS-37 Q3)	pos	N2	ACCEPT	accept
-closure-param-into-capture-inline	O-3, a per-call parameter into a &mut capture (VERDICTS-37 Q2)	neg	N2	UNION/E0923	E0923|through the capture `s : &mut slot`
+closure-param-into-capture-inline	O-3, a per-call parameter into a &mut capture (VERDICTS-37 Q2)	neg	N2	UNION/E0923	E0923|declared over the origin of a capture
 async-cold-start-write	hole: captures in a state machine across a cold start, O8	neg	N3	E0911	E0911|Cannot write `x` here
 async-cold-start-await-first	O8	pos	N3	ACCEPT	accept
-async-forward-local	O8 return rule	neg	N3	E0912	E0912|the origin names a local of this function
+async-forward-local	O8 return rule	neg	N3	E0912	E0912|whose storage ends with the call
 async-forward-param	O8 forwarding	pos	N3	ACCEPT	accept
 await-local-borrow	O5	pos	N1	ACCEPT	accept
-impl-wider-than-trait	O7 traits (an impl against its trait)	neg	N1	ORIGIN_MISMATCH	E0923|which that origin does not name
+impl-wider-than-trait	O7 traits (an impl against its trait)	neg	N1	ORIGIN_MISMATCH	E0923|nothing says that the origin of `other` lives as long
 impl-narrower-than-trait	O7 traits (an impl against its trait)	pos	N1	ACCEPT	accept
 o7-composite-impl-wider	O7 traits, a by-value result (VERDICTS-57 §2)	neg	N2	ORIGIN_MISMATCH	E0923|which the trait's result origin does not name
 o7-composite-impl-narrower	O7 traits, a by-value result (VERDICTS-57 §2)	pos	N2	ACCEPT	accept
@@ -118,7 +121,7 @@ dyn-call-spelled-result	§5 route 5 (a Dyn call maps from the trait signature)	p
 index-mut-twice	O3 step 2, decision 28 index overlap (superseded row)	neg	N1	E0911	E0927|A local borrow (`y := &mut place`) needs a place
 place-write-join	O3 place writes, O6 (superseded row)	neg	N2	E0911	E0911|Cannot write `x` here: `out` borrows `x`
 match-arm-binding-origin	O3, §4 match lowering (superseded row)	neg	N2	E0911	E0911|`r` borrows `x` with `&` and is still live
-list-mut-two-pushes	O3 step 2, O6 (superseded row)	neg	N2	E0911	E0911|Cannot read `x` here: `out` borrows `x` with `&mut`
+list-mut-two-pushes	O3 step 2, O6 (superseded row)	neg	N2	E0911	E0911|Cannot write `x` here: `out` borrows `x` with `&mut`
 copy-shared-holder	§5 route 3 (superseded row)	pos	N2	ACCEPT	accept
 ret-byvalue-carried	O3 return rule (superseded row)	pos	N2	ACCEPT	accept
 fnmut-two-live-calls	decision 37 FnMut call, O3 step 2 (N1f)	neg	N1	E0911	E0911|
@@ -129,19 +132,19 @@ match-value-arm-composite	O-1, R-ARM's join over an owned match	neg	N2	E0911	E09
 for-element-stored	O-1, the for element's bind x the = join	neg	N2	E0911	E0911|`slot` borrows `xs` with `&` and is still live
 projection-in-payload	O-1, R-CALL under R-COMP	neg	N2	E0911	E0911|`slot` borrows `xs` with `&` and is still live
 tuple-of-lends	O-1, R-LEND as a tuple component (N2b-r)	neg	N2	E0911	E0911|`t` borrows `x` with `&` and is still live
-flow-slot-lent-mut	O-2, §7 flow write-back at a &mut lend	neg	N2	E0911	E0911|Cannot store a reference to `y` in `slot` here
-flow-slot-lent-mut-loop	O-2, §7 flow write-back over a loop back edge	neg	N2	E0911	E0911|Cannot store a reference to `y` in `slot` here
-generic-slot-lent-mut	O-2, the flow write-back through generic T := &S	neg	N2	E0911	E0911|Cannot store a reference to `y` in `slot` here
-store-widen-named-holder	O-2, O3-3 through a &mut-lent named composite	neg	N2	ORIGIN_MISMATCH	E0923|`&y` carries origin `y`, outside `x`
-store-widen-covariant-field	O-2, O3-3 through a covariant field of a &mut composite	neg	N2	ORIGIN_MISMATCH	E0923|`&y` carries origin `y`, outside `x`
-generic-rigid-origin	O-2, O2 rigid origins in a generic body	neg	N2	ORIGIN_MISMATCH	E0923|Cannot assign a value holding origin `q` to `dst`
-fn-param-through-param	O-3, O2 rigid elided origins in a named body (VERDICTS-37 Q1)	neg	N2	ORIGIN_MISMATCH	E0923|each elided `&` in a parameter type is its own origin
+flow-slot-lent-mut	O-2, §7 flow write-back at a &mut lend	neg	N2	E0911	E0911|Cannot keep a reference to `y` in `slot`
+flow-slot-lent-mut-loop	O-2, §7 flow write-back over a loop back edge	neg	N2	E0911	E0911|Cannot write `y` here: `slot` borrows `y`
+generic-slot-lent-mut	O-2, the flow write-back through generic T := &S	neg	N2	E0911	E0911|Cannot keep a reference to `y` in `slot`
+store-widen-named-holder	O-2, O3-3 through a &mut-lent named composite	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
+store-widen-covariant-field	O-2, O3-3 through a covariant field of a &mut composite	neg	N2	ORIGIN_MISMATCH	E0911|ends with its block, while
+generic-rigid-origin	O-2, O2 rigid origins in a generic body	neg	N2	ORIGIN_MISMATCH	E0923|nothing says that origin `q` lives as long
+fn-param-through-param	O-3, O2 rigid elided origins in a named body (VERDICTS-37 Q1)	neg	N2	ORIGIN_MISMATCH	E0923|nothing says that the origin of `v` lives as long
 fn-param-through-param-spelled	O-3, O2 one spelled origin for both parameters	pos	N2	ACCEPT	accept
-closure-param-through-param	O-3, O2 per-call origins of a closure slot are distinct	neg	N2	ORIGIN_MISMATCH	E0923|each elided `&` in a parameter type is its own origin
-async-body-local-into-capture	O-3, a body local into a &mut capture (VERDICTS-37 Q2)	neg	N2	UNION/E0912	E0912|the origin names a local of this literal's body
-drop-holder-before-root	O-4, a user Drop holder is live to its scope-end drop (D1, H6)	neg	N2	E0911	E0911|Cannot store a reference to `y` in `g` here
-holder-from-temporary	O-5, R-TEMP: a projection off a temporary holder bound past the statement	neg	N2	E0911	E0911|which is a temporary that ends with this statement
-lend-of-temporary-in-call-result	O-5, R-TEMP: a call result over a lent temporary bound past the statement (L1)	neg	N2	E0911	E0911|a temporary that ends with this statement, while
+closure-param-through-param	O-3, O2 per-call origins of a closure slot are distinct	neg	N2	ORIGIN_MISMATCH	E0923|nothing says that the origin of `v` lives as long
+async-body-local-into-capture	O-3, a body local into a &mut capture (VERDICTS-37 Q2)	neg	N2	UNION/E0912	E0912|Cannot let `_put` keep a reference to `y`
+drop-holder-before-root	O-4, a user Drop holder is live to its scope-end drop (D1, H6)	neg	N2	E0911	E0911|has a `Drop` that may read it
+holder-from-temporary	O-5, R-TEMP: a projection off a temporary holder bound past the statement	neg	N2	E0911	E0911|a temporary that ends with its statement
+lend-of-temporary-in-call-result	O-5, R-TEMP: a call result over a lent temporary bound past the statement (L1)	neg	N2	E0911	E0911|a temporary that ends with its statement
 ref-of-ref-slot-mismatch	P3 &&T, no deref coercion	neg	N1	TYPE	E0601|nothing coerces a reference to a reference
 ref-of-ref-method	P3 &&T, R-PROBE deref steps	pos	N1	ACCEPT	accept
 ref-of-ref-root-write	P3 &&T, O3 step 2 through two hops	neg	N1	E0911	E0911|Cannot write `x` here
@@ -151,50 +154,50 @@ ref-of-ref-field	P3 &mut &T in a struct field (B4: the C declaration order)	pos	
 moved-drop-holder	O-4, a user Drop holder moved into a call ends its liveness at the move (D1)	pos	N2	ACCEPT	accept
 two-phase-named-last-use	P9 two-phase, decision 28	pos	N1	ACCEPT	accept
 two-phase-named-after	P9 two-phase, decision 28	neg	N1	E0911	E0911|Cannot write `xs` here
-two-phase-mut-relend	P9 two-phase, decision 28	neg	N1	E0910	E0910|an earlier argument of the same call lends
+two-phase-mut-relend	P9 two-phase, decision 28	neg	N1	E0910	E0910|another argument of the same call to `_both` borrows `xs` with
 two-phase-holder-arg	P9 two-phase: an operand that carries the loan keeps it live	neg	N1	E0911	E0911|Cannot write `xs` here
 two-phase-holder-first-arg	P9 two-phase: an operand that carries the loan keeps it live	neg	N1	E0911	E0911|Cannot write `xs` here
 two-phase-option-arg	P9 two-phase: an operand that carries the loan keeps it live	neg	N1	E0911	E0911|Cannot write `xs` here
-two-phase-ref-result-arg	P9 two-phase: an operand that carries the loan keeps it live	neg	N1	E0911	E0911|Cannot write `xs` here
+two-phase-ref-result-arg	P9 two-phase: an operand that carries the loan keeps it live	neg	N1	E0911	E0910|another argument of the same call to `_push_ref` borrows `xs` with
 two-phase-holder-value-arg	P9 two-phase: an operand that carries the loan keeps it live	pos	N1	ACCEPT	accept
 closure-captures-ref-binding	O7 closures, VERDICTS-44 R-CAP-1: `{ y }` copies a reference	pos	N2	ACCEPT	accept
 closure-captures-self-ref	O7 closures, VERDICTS-44: a `&T` parameter of a move-only type captured	pos	N2	ACCEPT	accept
 closure-ref-capture-outlives-binding	O7 closures, VERDICTS-44 R-CAP-2: the origin is what the reference refers to	pos	N2	ACCEPT	accept
 closure-ref-capture-write-root	O7 closures, VERDICTS-44 R-CAP-2: the root is frozen while the closure lives	neg	N2	E0910	E0911|Cannot write `x` here: `g` borrows `x`
-closure-ref-capture-returned-over-local	O7 closures, VERDICTS-44 R-CAP-2: returned over a local	neg	N2	E0912	E0912|Cannot return a value holding `x`: the origin names a local of this function
+closure-ref-capture-returned-over-local	O7 closures, VERDICTS-44 R-CAP-2: returned over a local	neg	N2	E0912	E0912|Cannot return a value holding a reference to `x`
 closure-holder-capture-write-root	R-CLOSURE-LIT by-value clause, VERDICTS-44 c1	neg	N2	E0910	E0911|Cannot write `x` here: `g` borrows `x`
-closure-holder-capture-returned-over-local	R-CLOSURE-LIT by-value clause, VERDICTS-44 d2 (a heap-use-after-free)	neg	N2	E0912	E0912|Cannot return a value holding `x.*`
+closure-holder-capture-returned-over-local	R-CLOSURE-LIT by-value clause, VERDICTS-44 d2 (a heap-use-after-free)	neg	N2	E0912	E0912|Cannot return a value holding a reference to `x.*`
 async-captures-ref-param	O7 closures, O8, VERDICTS-44: an io.async body copies a `&P` parameter	pos	N3	ACCEPT	accept
 async-ref-capture-caller-writes-arg	O8 forwarding, VERDICTS-58: the caller's argument is frozen under a forwarded `{ s }` future	neg	N3	E0911	E0911|Cannot write `x` here
-async-ref-capture-local-returned	O8, VERDICTS-58: an io.async `{ y }` over a local is returned	neg	N3	E0912	E0912|Cannot return a value holding `x`
-call-result-origin-name-capture	O-6 G-E, R-CALL: a call result names its callee's parameters	neg	N1	ORIGIN_MISMATCH	E0923|outside `a`: the origin `p` is fixed to `a`
-method-store-widen-named-holder	O-6, §5 call row: the receiver counts as an argument	neg	N1	ORIGIN_MISMATCH	E0923|`&yb.*` carries origin `yb`, outside `a`
-qualified-method-store-widen-named-holder	O-6, §5 call row: a qualified method call binds the definition's slots	neg	N1	ORIGIN_MISMATCH	E0923|outside `a`
-fn-value-store-widen-named-holder	O-6, §5 call row: a local bound to a fn value remembers its definition	neg	N1	ORIGIN_MISMATCH	E0923|outside `a`
-bare-reference-store-widen	O-6 G-E, a reference binding passed bare to a store	neg	N1	ORIGIN_MISMATCH	E0923|carries origin `yb`, outside `x`
+async-ref-capture-local-returned	O8, VERDICTS-58: an io.async `{ y }` over a local is returned	neg	N3	E0912	E0912|Cannot return a value holding a reference to `x`
+call-result-origin-name-capture	O-6 G-E, R-CALL: a call result names its callee's parameters	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
+method-store-widen-named-holder	O-6, §5 call row: the receiver counts as an argument	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
+qualified-method-store-widen-named-holder	O-6, §5 call row: a qualified method call binds the definition's slots	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
+fn-value-store-widen-named-holder	O-6, §5 call row: a local bound to a fn value remembers its definition	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
+bare-reference-store-widen	O-6 G-E, a reference binding passed bare to a store	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
 impl-origin-name-collides-with-local	O-6, #1846 impl origin vs a caller local of the same name	pos	N1	ACCEPT	E0951|the projection borrows no argument
 block-tail-projection	P2, R-TAIL (VERDICTS-41 Q1)	pos	N1	ACCEPT	accept
-block-tail-projection-local	P2, R-TAIL, a block-local root is E0911 (VERDICTS-41 Q1 item 3)	neg	N1	E0911	E0911|Cannot end this block while its result borrows `w`
+block-tail-projection-local	P2, R-TAIL, a block-local root is E0911 (VERDICTS-41 Q1 item 3)	neg	N1	E0911	E0911|ends with its block, while
 cond-arm-projection-join	P2, R-TAIL, the join over arm projections (decision 38 A)	neg	N1	E0911	E0911|`z` borrows `y` with `&` and is still live
 cond-arm-projection-read	P2, R-TAIL, the control of cond-arm-projection-join	pos	N1	ACCEPT	accept
-ref-mut-ref-store-narrower	O-6 (d), O3-3 flow write-back through `&mut &(T, p)`	neg	N1	E0911	E0911|Cannot store a reference to `inner` in `r` here
-ref-mut-ref-store-narrower-declared	O-6 (d), O3-3 step 2 through `&mut &(T, p)`	neg	N1	ORIGIN_MISMATCH	E0923|`&inner` carries origin `inner`, outside `outer`
+ref-mut-ref-store-narrower	O-6 (d), O3-3 flow write-back through `&mut &(T, p)`	neg	N1	E0911	E0911|ends with its block, while
+ref-mut-ref-store-narrower-declared	O-6 (d), O3-3 step 2 through `&mut &(T, p)`	neg	N1	ORIGIN_MISMATCH	E0911|ends with its block, while
 ref-mut-ref-store-same-scope	O-6 (d), a widened `r` within one scope	pos	N1	ACCEPT	accept
-ref-mut-ref-store-reborrow	O-6 (d), O3-3 through a `&mut` re-borrow of the holder	neg	N1	E0911	E0911|Cannot store a reference to `inner` in `r` here
-ref-mut-ref-store-chain2	O-6 (d) at depth 2, the write-back follows the `&mut` re-borrow chain	neg	N1	E0911	E0911|Cannot store a reference to `inner` in `r` here
-ref-mut-ref-store-chain3	O-6 (d) at depth 3, the write-back follows the `&mut` re-borrow chain	neg	N1	E0911	E0911|Cannot store a reference to `inner` in `r` here
-ref-mut-ref-store-reborrow-read-through	O-6 (d), the re-borrow names the same invariant origin	neg	N1	E0911	E0911|Cannot store a reference to `inner` in `rp` here
+ref-mut-ref-store-reborrow	O-6 (d), O3-3 through a `&mut` re-borrow of the holder	neg	N1	E0911	E0911|ends with its block, while
+ref-mut-ref-store-chain2	O-6 (d) at depth 2, the write-back follows the `&mut` re-borrow chain	neg	N1	E0911	E0911|ends with its block, while
+ref-mut-ref-store-chain3	O-6 (d) at depth 3, the write-back follows the `&mut` re-borrow chain	neg	N1	E0911	E0911|ends with its block, while
+ref-mut-ref-store-reborrow-read-through	O-6 (d), the re-borrow names the same invariant origin	neg	N1	E0911	E0911|ends with its block, while
 ref-mut-ref-store-chain2-same-scope	O-6 (d) at depth 2, a widened `r` within one scope	pos	N1	ACCEPT	accept
 closure-mut-capture-last-use	decision 18 last use; VERDICTS-59 decision 12 (C14)	pos	N2	ACCEPT	accept
 holder-assigned-in-both-arms-then-first-root-written	cluster 4, BCC §3 bind / R-ARM: the join over both arms (audit A18)	neg	N1	E0911	E0911|Cannot write `x` here: `h` borrows `x`
-loop-store-body-local-read-next	cluster 4, BCC §3 bind: the loop back edge carries a body local (audit A19a)	neg	N1	E0911	E0911|is declared inside the loop, so each iteration drops it
+loop-store-body-local-read-next	cluster 4, BCC §3 bind: the loop back edge carries a body local (audit A19a)	neg	N1	E0911	E0911|is declared inside the loop, so each turn ends it
 loop-store-body-local-read-same	cluster 4, the loop back edge: re-pointed outward before the back edge (A19a control)	pos	N1	ACCEPT	accept
 loop-join-option-slot	cluster 4, BCC §3 bind: a write before the lend, reached over the back edge (audit A19b)	neg	N1	E0911	E0911|Cannot write `x` here: `h` borrows `x`
 loop-join-option-slot-after	cluster 4, the loop back edge: the carried loan is dead at the write (A19b control)	pos	N1	ACCEPT	accept
-repoint-unrelated-then-use	P1, BCC §4: a re-point to an unrelated place joins cur's flow set	neg	N1	E0911	E0911|Cannot store a reference to `y` in `cur` here
+repoint-unrelated-then-use	P1, BCC §4: a re-point to an unrelated place joins cur's flow set	neg	N1	E0911	E0911|ends with its block, while
 repoint-unrelated-control	P1, BCC §4: the unrelated place outlives every read of cur	pos	N1	ACCEPT	accept
 repoint-through-rc	P1, BCC §4 / decision 25: an unrelated re-point through an Rc pins the cell	pos	N1	ACCEPT	accept
-arm-write-before-arm-use	P16, BCC §7: a loan used only in the arm that does not write its root (liveness along the paths, not the text)	pos	N1	ACCEPT	E0911|Cannot write `x` here
-repoint-ends-the-first-loan	P16, BCC §7: a re-point ends the loan of the place a reference binding was declared with (a kill)	pos	N1	ACCEPT	E0911|Cannot write `a` here
-holder-overwrite-ends-its-initial-loan	P16, BCC §7: overwriting a holder whole ends the loan its initializer gave it (a kill)	pos	N1	ACCEPT	E0911|Cannot write `a` here
-repoint-call-mut-self-derived	P1b-2, BCC §7: `cur = step(cur)` through a call that returns a place inside its argument	pos	N1	ACCEPT	E0911|Cannot re-point `cur` to `_step(cur)`
+arm-write-before-arm-use	P16, BCC §7: a loan used only in the arm that does not write its root (liveness along the paths, not the text)	pos	N1	ACCEPT	accept
+repoint-ends-the-first-loan	P16, BCC §7: a re-point ends the loan of the place a reference binding was declared with (a kill)	pos	N1	ACCEPT	accept
+holder-overwrite-ends-its-initial-loan	P16, BCC §7: overwriting a holder whole ends the loan its initializer gave it (a kill)	pos	N1	ACCEPT	accept
+repoint-call-mut-self-derived	P1b-2, BCC §7: `cur = step(cur)` through a call that returns a place inside its argument	pos	N1	ACCEPT	accept

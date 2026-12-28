@@ -39,7 +39,7 @@ error[E0911]: Cannot store a reference to `y` in `slot` here: `y`'s scope ends w
 
 ## Fix direction
 
-Pair the slot's origin arguments with those of the argument's type, position by position, and give each origin only the roots its position names. An argument whose type leaves a position elided keeps every root, as now. The types can be trusted only once a holder whose field under `p` was given a reference of the other origin is refused where it is built (`issues/2026-12-23-a-constructor-that-crosses-the-two-origins-of-a-holder-is-accepted.md`).
+Pair the slot's origin arguments with those of the argument's type, position by position, and give each origin only the roots its position names. An argument whose type leaves a position elided keeps every root, as now. The types can be trusted only once a holder whose field under `p` was given a reference of the other origin is refused where it is built (`issues/fixed/2026-12-23-a-constructor-that-crosses-the-two-origins-of-a-holder-is-accepted.md`).
 
 ## With one spelled origin, the holder's own place
 

@@ -779,7 +779,16 @@ generate_yield :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     // one, `&T`'s `T const*` included. An UNSIZED place (`&[T]`, `&str`) is
     // the fat pair itself, as an unsized projection call's result is
     // (decision 49): `__yo_arg` is that pair.
-    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => if(type_is_sized(&resumed), `(*((${get_type_string(&resumed, &mut context.base)}*)__yo_arg))`, String.from("__yo_arg")),
+    // Its type is the referent of the RESUME type: `.Some(yield(v))` at an
+    // `Option(&T)` types the `yield` as the reference itself.
+    (is_coro && yield_reference_mode(ast_expr_id(expr)).is_some()) => {
+      place_ty := match(
+        current_gen_step(),
+        .Some(step) => match(_frame_of(&step), .Some(frame) => t_slot_pointee(&frame.info.resume), .None => Rc.clone(&resumed)),
+        .None => Rc.clone(&resumed)
+      );
+      if(type_is_sized(&place_ty), `(*((${get_type_string(&place_ty, &mut context.base)}*)__yo_arg))`, String.from("__yo_arg"))
+    },
     // An owned argument the evaluator gave a temporary (a discarded
     // `yield(e);` drops it, C9) is bound to it here.
     // A `yield` written as a statement drops the argument here, where it

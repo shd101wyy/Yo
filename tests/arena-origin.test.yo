@@ -66,7 +66,7 @@ comptime_expect_error(
     };
     match(q, .Some(v) => v.*, .None => i32(0))
   }),
-  "Cannot store a reference to `arena` in `q` here: `arena`'s scope ends with its block"
+  "Cannot keep a reference to `arena` in `q`: `arena` ends with its block"
 );
 comptime_expect_error(
   _bump_move_while_live :: (fn() -> Arena)({
@@ -96,7 +96,7 @@ comptime_expect_error(
     arena := Arena.new(Allocator.global());
     arena.alloc(i32(1))
   }),
-  "and `arena` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `arena`: `arena` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   _bump_return_handle_early :: (fn() -> &mut i32)({
@@ -104,7 +104,7 @@ comptime_expect_error(
     p := arena.alloc(i32(1));
     return(p);
   }),
-  "and `arena` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `arena`: `arena` is a local of this function, whose storage ends with the call"
 );
 // `alloc` takes only a value a reset may forget (E0950); `alloc_dropping`
 // takes the rest.
@@ -181,7 +181,7 @@ comptime_expect_error(
     a.push_str("y");
     b.r.len()
   }),
-  "`b` borrows `a` with `&` and is still live"
+  "Cannot write `a.*` here: `b` borrows `a.*` with `&` and is still live"
 );
 // R10: a reborrow of a handle stored in a holder pins the handle.
 comptime_expect_error(
@@ -193,7 +193,7 @@ comptime_expect_error(
     a.val = i64(99);
     match(last, .Some(l) => l.val, .None => i64(0))
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&` and is still live"
 );
 // R11: a node linking `&a.*`, then a write through `a` while a reference read from the link is live.
 comptime_expect_error(
@@ -211,23 +211,42 @@ comptime_expect_error(
       .None => i64(0)
     )
   }),
-  "`r` borrows `a` with `&` and is still live"
+  "Cannot write `a.val` here: `r` borrows `a.*` with `&` and is still live"
 );
 // R14: a handle declared before a loop, written at the top of the body and stored at the bottom.
+// The view of the turn before is overwritten before anything reads it, so the write at the top meets no live borrow.
+_bump_p_loop :: (fn() -> i64)({
+  arena := Arena.new(Allocator.global());
+  a := arena.alloc(_Link(val : i64(1), next : .None));
+  mut(last) := Option(&_Link).None;
+  mut(i) := i32(0);
+  while(i < i32(2), {
+    a.val = (a.val + i64(1));
+    last = .Some(&a.*);
+    i = (i + i32(1));
+  });
+  match(last, .Some(l) => l.val, .None => i64(0))
+});
+test("a handle written at the top of a loop that stores a view of it at the bottom", {
+  assert(_bump_p_loop() == i64(3), "the last store is read after two writes");
+});
+// Its twin reads the view of the turn before after the write.
 comptime_expect_error(
-  _bump_p_loop :: (fn() -> i64)({
+  _bump_p_loop_read_after :: (fn() -> i64)({
     arena := Arena.new(Allocator.global());
     a := arena.alloc(_Link(val : i64(1), next : .None));
     mut(last) := Option(&_Link).None;
+    mut(sum) := i64(0);
     mut(i) := i32(0);
     while(i < i32(2), {
       a.val = (a.val + i64(1));
+      sum = (sum + match(last, .Some(l) => l.val, .None => i64(0)));
       last = .Some(&a.*);
       i = (i + i32(1));
     });
-    match(last, .Some(l) => l.val, .None => i64(0))
+    sum
   }),
-  "a `&` reborrow through `a` was stored"
+  "Cannot write `a.val` here: `last` borrows `a.*` with `&` and is still live"
 );
 // R15, rule D: `alloc_dropping` runs the destructor after the call returned, so its value holds no borrow.
 comptime_expect_error(

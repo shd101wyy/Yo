@@ -24,7 +24,7 @@ A place of a by-value parameter is a place of the function's frame. `return_chec
 
 A root whose place is a by-value parameter's own storage (`_is_own_frame_parameter_place`) counts as a local, under the parameter's name: E0912 through a parameter, and its name is compared at a call. What the parameter HOLDS (`h.r`, `v(i)`, `v.pop()`) is the caller's, as before.
 
-At `t : &mut Option(T)` the holder names no origin and nothing is compared, for a parameter as for a local: `issues/2026-12-24-a-local-is-stored-whole-through-a-parameter-typed-by-a-type-variable.md`, open.
+At `t : &mut Option(T)` the holder names no origin and nothing is compared, for a parameter as for a local: `issues/fixed/2026-12-24-a-local-is-stored-whole-through-a-parameter-typed-by-a-type-variable.md`, open.
 
 Two right programs are refused now that were accepted, both as they are for a local in place of the parameter, and as the first is in a `return`:
 
