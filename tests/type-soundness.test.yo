@@ -1373,3 +1373,51 @@ test("soundness: a read after a sink move is E0901", {
   comptime_expect_error(b, "use of moved value");
   assert(m == i32(2), "the value was read before the move");
 });
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-07-a-function-whose-signature-binds-a-generic-is-accepted-for-any-function-typed-parameter.md:
+// the `T` that `_HoldsGeneric`'s field binds is no variable of a function that
+// takes a `_HoldsGeneric`, so such a function has one closed signature.
+// ---------------------------------------------------------------------------
+_HoldsGeneric :: struct(f : (fn(generic(T : Type), x : T) -> T));
+_i32_callback :: (fn(f : (fn(x : i32) -> i32)) -> i32)(f(i32(7)));
+_i32_callable :: (fn(f : Impl(Fn(x : i32) -> i32)) -> i32)(f(i32(7)));
+_callback_at :: (fn(generic(T : Type), t : T, f : (fn(x : T) -> i32)) -> i32)(f(t));
+_three_params :: (fn(x : i32, s : &mut i32, g : _HoldsGeneric) -> i32)({
+  s.* = i32(1234);
+  x
+});
+_one_other_param :: (fn(g : _HoldsGeneric) -> i32)(i32(4));
+_callback_of_holder :: (fn(f : (fn(g : _HoldsGeneric) -> i32)) -> i32)({
+  _g := f;
+  i32(4)
+});
+test("soundness: a function whose parameter holds a generic function is compared whole", {
+  comptime_expect_error(_i32_callback(_three_params), "Incompatible types");
+  comptime_expect_error(_i32_callback(_one_other_param), "Incompatible types");
+  comptime_expect_error(_i32_callable(_three_params), "Incompatible types");
+  comptime_expect_error(_callback_at(i32(3), _three_params), "Incompatible types");
+  comptime_expect_error(_callback_of_holder(_three_params), "Incompatible types");
+  assert(_callback_of_holder(_one_other_param) == i32(4), "its own signature is taken");
+});
+_takes_callable :: (fn(f : Impl(Fn(a : i32) -> i32)) -> i32)(f(i32(3)));
+_takes_a_copy :: (fn(v : Impl(Copy)) -> i32)({
+  v;
+  i32(3)
+});
+_Callbacks :: struct(cb : (fn(x : i32) -> i32));
+test("soundness: a function with an Impl parameter is generic, and no value", {
+  comptime_expect_error(_i32_callback(_takes_callable), "Incompatible types");
+  comptime_expect_error(_i32_callback(_takes_a_copy), "Incompatible types");
+  comptime_expect_error(_i32_callable(_takes_a_copy), "Incompatible types");
+  comptime_expect_error(_Callbacks(cb : _takes_a_copy), "Incompatible types");
+  comptime_expect_error({
+    h := _takes_callable;
+  }, "a generic function is instantiated only by a call");
+  g :: _takes_callable;
+  assert(g(x => (x + i32(1))) == i32(4), "`::` keeps it generic");
+});
+_adder :: (fn(k : i32) -> Impl(Fn(x : i32) -> i32))(x => (x + k));
+test("soundness: a closure value fills no function pointer", {
+  comptime_expect_error(_i32_callback(_adder(i32(5))), "Incompatible types");
+  assert(_i32_callable(_adder(i32(5))) == i32(12), "it fills a callable parameter");
+});

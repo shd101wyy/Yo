@@ -1,9 +1,19 @@
 # A function whose signature binds a generic is accepted for any function-typed parameter
 
-**Severity:** S2 — a call passes a function to a parameter of an unrelated function type (other
+**Severity:** S1 — a call passes a function to a parameter of an unrelated function type (other
 parameter count, other parameter types, other result type) and `yo check` and `yo compile` accept it;
-the program then calls the function through the wrong C signature (undefined behaviour: the
-reproducer's `match` on the result printed nothing and exited 0). Present in the v0.2.84 seed.
+the program then calls the function through the wrong C signature: safe code read and wrote through a
+pointer that nothing set (the re-check below). Present in the v0.2.84 seed.
+
+**Status:** fixed in v0.2.96. `function_value_slot_mismatch` asks for a variable to SOLVE
+(`has_free_type_variable`, `src/types/utils.yo`), and the `T` that a function type inside a parameter binds
+is none, so such a function is compared whole. Where a side does have an open variable, the parameter count
+and every position closed on both sides are compared (`_signature_fills`). Three neighbours of the hole went
+with it: a closure value of an `Impl(Fn(...))` type passed to a `fn(...)` parameter (invalid C before), a
+function with an `Impl(...)` parameter used as a value (an undeclared C name, or E1301; it is now refused as
+any other generic function), and the opposite mistake, a right function refused with E0613 at a generic
+callee because the struct in its signature binds a `T` too. Tests: `tests/type-soundness.test.yo`,
+"soundness: a function whose parameter holds a generic function is compared whole" and the two after it.
 
 Filed 2026-12-07 by lane v85-e4d-final (ERRORS_AS_VALUES E-4d). Six `tests/internal` files installed a
 stub of the handler form (`fn(expr, env, ctx, exn : Exception) -> AstExpr`) through
