@@ -30,7 +30,7 @@
   variable_value_type
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
-{ eprintln } :: import("std/fmt");
+{ Display, eprintln } :: import("std/fmt");
 { type_key } :: import("../../types/type-key.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { in_def_time_trial } :: import("../context.yo");
@@ -77,13 +77,14 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { EvalValue, EvalValueNode, lookup_enum_cfid, lookup_type_ctor_value, value_to_string } :: import("../../value.yo");
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
-{ AnyError } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Public data types
 // ---------------------------------------------------------------------------
-/// Options controlling type synthesis behavior.
+/// Options controlling type synthesis behavior. A caller that passes none
+/// reads only whether the types unify (`_Refusal`).
 SynthesizeOptions :: struct(
   /// Optional source token for variable bindings created during synthesis.
   token : Option(Token),
@@ -689,6 +690,53 @@ _flow_coercion_without_binders :: (fn(expected_ty : &TypeValue, given_ty : &Type
 _anchor :: (fn(tok : &Option(Token), fallback_name : &String, module_path : &String) -> Token)(
   match(tok, .Some(t) => Rc.clone(t.*), .None => synthetic_token(fallback_name, module_path))
 );
+/// The refusal a caller without options gets: it asks only whether two types
+/// unify and drops the error. Most trials end here (every candidate impl whose
+/// pattern is not the receiver's), and a diagnostic is classified, quotes its
+/// source line and prints both types.
+_Refusal :: struct();
+impl(_Refusal, Display(fmt : ((self, f) -> f.write(&`the types do not unify`))), Error());
+_text_is_unread :: (fn(opts : &Option(SynthesizeOptions), ensures(!r || opts.is_none())) -> (r : bool))(
+  opts.is_none() && debug_knob(`YO_DEBUG_DISPATCH`).is_none()
+);
+/// "Cannot unify incompatible `what` types".
+_incompatible :: (
+  fn(
+    what : &str,
+    expected_ty : &TypeValue,
+    given_ty : &TypeValue,
+    env : &Environment,
+    opts : &Option(SynthesizeOptions),
+    ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))
+  ) -> (e : AnyError)
+)({
+  if(_text_is_unread(opts), {
+    return(dyn(Box.new(_Refusal())));
+  });
+  name := String.from(what);
+  kind := if(what == "type", `types`, `${name} types`);
+  err := format_error_message(
+    _anchor(&opts_token(opts, env), &name, &env.module_path().*),
+    `Cannot unify incompatible ${kind}: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
+  );
+  dyn(Box.new(mark_generic_independent(&err, expected_ty, given_ty)))
+});
+/// The type variable `name` occurs in the type it would be bound to.
+_infinite_type :: (
+  fn(name : &String, ty : &TypeValue, env : &Environment, opts : &Option(SynthesizeOptions), ensures(downcast(&e, _Refusal).is_some() == _text_is_unread(opts))) -> (e : AnyError)
+)({
+  if(_text_is_unread(opts), {
+    return(dyn(Box.new(_Refusal())));
+  });
+  dyn(
+    Box.new(
+      format_error_message(
+        _anchor(&opts_token(opts, env), name, &env.module_path().*),
+        `Cannot unify type variable "${name}" with type "${type_to_string(ty)}" because it would create an infinite type.`
+      )
+    )
+  )
+});
 /// Synthesize the effect lists of two FutureTraitT types, or the implicit
 /// parameter lists of two function types: each expected entry is matched
 /// against the first not-yet-matched given entry of the same type identity
@@ -1024,16 +1072,7 @@ _synthesize_types_impl :: (
         visited := ArrayList(String).new();
         if(try(_occurs_check(&exp_id2, &exp_name, given_ty, &mut visited)), {
           return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    _anchor(&tok, &exp_name, &ee.module_path().*),
-                    `Cannot unify type variable "${exp_name}" with type "${type_to_string(given_ty)}" because it would create an infinite type.`
-                  )
-                )
-              )
-            )
+            .Err(_infinite_type(&exp_name, given_ty, &ee, opts))
           )
         });
       };
@@ -1103,16 +1142,7 @@ _synthesize_types_impl :: (
         visited := ArrayList(String).new();
         if(try(_occurs_check(&giv_id2, &giv_name, expected_ty, &mut visited)), {
           return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    _anchor(&tok, &giv_name, &ge.module_path().*),
-                    `Cannot unify type variable "${giv_name}" with type "${type_to_string(expected_ty)}" because it would create an infinite type.`
-                  )
-                )
-              )
-            )
+            .Err(_infinite_type(&giv_name, expected_ty, &ge, opts))
           )
         });
       };
@@ -1127,20 +1157,7 @@ _synthesize_types_impl :: (
     giv_fields := match(given_ty, Rc(.Tuple(_, fts)) => Rc.clone(fts), _ => no_types());
     if(exp_fields.len() != giv_fields.len(), {
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("tuple"), &ee.module_path().*),
-                  `Cannot unify incompatible tuple types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("tuple", expected_ty, given_ty, &ee, opts))
       );
     }, {
       n := exp_fields.len();
@@ -1256,20 +1273,7 @@ _synthesize_types_impl :: (
         );
       });
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("struct"), &ee.module_path().*),
-                  `Cannot unify incompatible struct types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("struct", expected_ty, given_ty, &ee, opts))
       );
     }, {
       exp_ft := instance_field_types(expected_ty);
@@ -1358,20 +1362,7 @@ _synthesize_types_impl :: (
     });
     if((exp_enum_id != giv_enum_id) && !same_enum_ctor && !same_variants, {
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("enum"), &ee.module_path().*),
-                  `Cannot unify incompatible enum types: "${type_to_string(&exp_en_ty)}" and "${type_to_string(&giv_en_ty)}"`
-                ),
-                &exp_en_ty,
-                &giv_en_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("enum", &exp_en_ty, &giv_en_ty, &ee, opts))
       );
     }, {
       exp_vf := match(&exp_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
@@ -1898,20 +1889,7 @@ _synthesize_types_impl :: (
         .None => ()
       );
       return(
-        .Err(
-          dyn(
-            Box.new(
-              mark_generic_independent(
-                format_error_message(
-                  _anchor(&tok, String.from("type"), &ee.module_path().*),
-                  `Cannot unify incompatible types: "${type_to_string(expected_ty)}" and "${type_to_string(given_ty)}"`
-                ),
-                expected_ty,
-                given_ty
-              )
-            )
-          )
-        )
+        .Err(_incompatible("type", expected_ty, given_ty, &ee, opts))
       );
     });
   };

@@ -953,6 +953,11 @@ generic_impl_entry_count :: (fn() -> usize)(
     total
   })
 );
+/// Is any generic impl registered? What a clause asks: a count reads every
+/// bucket, and the clauses of the overloaded calls ask at each call.
+any_generic_impl :: (fn(ensures(!r || (g_impl_registry_entry_lists.with(_c_len_3) > usize(0)))) -> (r : bool))(
+  g_impl_registry_entry_lists.with(xs => xs.iter().any(list => !list.is_empty()))
+);
 /// For every registered generic impl, the number of required traits its
 /// binder named `binder_name` carries (one entry per such binder). A
 /// where-bound restated on several methods must be recorded once
@@ -3617,7 +3622,7 @@ _concrete_headers_of :: (fn(base : &String, member : &String, receiver : &TypeVa
   out
 });
 /// Every registered impl of `_generic_headers_of` and `_concrete_headers_of`.
-_headers_of :: (fn(base : &String, member : &String, receiver : &TypeValue, tag : &String, ensures((generic_impl_entry_count() > usize(0)) || r.iter().all(h => h.bounds.is_empty()))) -> (r : ArrayList(_ImplHeader)))({
+_headers_of :: (fn(base : &String, member : &String, receiver : &TypeValue, tag : &String, ensures(any_generic_impl() || r.iter().all(h => h.bounds.is_empty()))) -> (r : ArrayList(_ImplHeader)))({
   out := _generic_headers_of(base, member, receiver, tag);
   out.extend(_concrete_headers_of(base, member, receiver));
   out
@@ -4043,7 +4048,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   .Ok(())
 });
 /// Register the generic impl `entry`, which its coherence check admitted.
-_register_checked_generic_impl :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, ensures(generic_impl_entry_count() > usize(0))) -> unit)({
+_register_checked_generic_impl :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, ensures(any_generic_impl())) -> unit)({
   register_generic_impl(entry);
   _note_overlap_claim(&entry.trait_key, &_generic_impl_header(entry, &String.from("n")), env, tok);
 });
@@ -4260,7 +4265,7 @@ _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList
 /// The sites of the inherent generic impls that define `name` and cover
 /// `receiver_ty`, their where-clauses included: two or more make a call of
 /// `name` on it ambiguous (E0616, `_select_matching_overload`).
-inherent_impl_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment, ensures(r.is_empty() || (generic_impl_entry_count() > usize(0)))) -> (r : ArrayList(String)))({
+inherent_impl_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment, ensures(r.is_empty() || any_generic_impl())) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
   for(&_inherent_generics_defining(name, false), ge => {
     if(!out.contains(&ge.site) && try_match_generic_impl(receiver_ty, ge, env, true).is_some(), {
@@ -5344,7 +5349,7 @@ _find_associated_type_in_impls :: (
     property_name : &String,
     trait_key : &Option(String),
     env : &Environment,
-    ensures(r.is_none() || (generic_impl_entry_count() > usize(0)))
+    ensures(r.is_none() || any_generic_impl())
   ) -> (r : Option(TypeValue))
 )({
   // Resolve SomeT.
@@ -7593,7 +7598,7 @@ place_part_type :: (
 /// `p`): the impl over the same type constructor, its binders read as
 /// `receiver`'s arguments by position. A registry match binds no origin (a
 /// type key erases them), so it hands back the origins that impl named.
-_abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_key : &String, elided : &TypeValue, ensures(r.is_none() || (generic_impl_entry_count() > usize(0)))) -> (r : Option(TypeValue)))({
+_abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_key : &String, elided : &TypeValue, ensures(r.is_none() || any_generic_impl())) -> (r : Option(TypeValue)))({
   ctor := struct_effective_ctor_fid(receiver);
   args := _origin_parts(receiver);
   if(ctor.is_empty(), {
