@@ -125,10 +125,10 @@ CNames :: trait(
   /// The statements that make the place `at` a new generator or coroutine of
   /// type `ty`, not started, over the capture record `record` (`.None` for one
   /// without bytes); `.None` when `ty` has no frame.
-  start_frame : (fn(self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String), ensures(match(&lines, .Some(l) => (l.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String)))),
+  start_frame : (fn(self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String), ensures(lines.is_none() || !is_unit_type(ty))) -> (lines : Option(ArrayList(String)))),
   /// The function `member` (`next`, `resume` or `drop`) of the generator or
   /// coroutine type `ty`; `.None` when `ty` has no frame.
-  frame_member : (fn(self : &mut Self, ty : &TypeValue, member : &str, ensures(match(&name, .Some(text) => text.ends_with(member), .None => true))) -> (name : Option(String))),
+  frame_member : (fn(self : &mut Self, ty : &TypeValue, member : &str, ensures(name.is_none() || !is_unit_type(ty))) -> (name : Option(String))),
   /// The function a failed check calls. It does not return:
   ///
   /// ```c
@@ -158,14 +158,14 @@ CNames :: trait(
   /// The statements of `wait` in the step being printed: they start the
   /// future, suspend until it is done, and store its result. `.None` outside
   /// a task's step.
-  await_lines : (fn(self : &mut Self, wait : &CAwait, ensures(match(&lines, .Some(text) => (text.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String)))),
-  /// The operation that the step being printed starts next, in its frame's
-  /// place for one. `.None` outside a task's step.
-  operation_place : (fn(self : &mut Self, ensures(match(&place, .Some(code) => (code.len() > usize(0)), .None => true))) -> (place : Option(String))),
+  await_lines : (fn(self : &mut Self, wait : &CAwait, ensures(lines.is_none() || (wait.future.len() > usize(0)))) -> (lines : Option(ArrayList(String)))),
+  /// A new operation of the loop: in a task's step it is in the frame's place
+  /// for one, and elsewhere it has a cell of its own.
+  new_operation : (fn(self : &mut Self, ensures(code.len() > usize(0))) -> (code : String)),
   /// The statements that declare `cell`, the cell of the future `future` of
   /// type `ty`, in the field `member` of the frame whose step is printed.
   /// `.None` when the future is a cell already, or outside a task's step.
-  scoped_cell : (fn(self : &mut Self, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(match(&lines, .Some(text) => (text.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String)))),
+  scoped_cell : (fn(self : &mut Self, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(lines.is_none() || !is_unit_type(ty))) -> (lines : Option(ArrayList(String)))),
   /// The statement that runs the task `future` to its end under the `Io` it
   /// was started with, `.None` in a program without the prelude's `Io`.
   task_wait : (fn(self : &mut Self, future : &String, ensures(wait.is_none() || (future.len() > usize(0)))) -> (wait : Option(String)))
