@@ -101,6 +101,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
+{ STATE_FIELD, CAPTURE_FIELD, frame_lent_field } :: import("../shared/step.yo");
 { trace_slots, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// One generator type's frame, as `preregister_gen_frames` laid it out.
 GenFrame :: struct(
@@ -281,7 +282,7 @@ _push_lent_fields :: (fn(cap_ty : &TypeValue, fields : &mut ArrayList(RuntimeStr
     label := sanitize_for_c_identifier(&field.label, false);
     match(
       &field.ty,
-      Rc(.Pointer(pointee)) => fields.push(RuntimeStructField(label : `__yo_lent_${label}`, ty : Rc.clone(pointee.*))),
+      Rc(.Pointer(pointee)) => fields.push(RuntimeStructField(label : frame_lent_field(&label), ty : Rc.clone(pointee.*))),
       _ => ()
     );
     labels.push(label);
@@ -323,12 +324,12 @@ _register_lowered_frame :: (
 )({
   struct_id := _struct_id_of(&info.ty);
   mut(fields) := ArrayList(RuntimeStructField).new();
-  fields.push(RuntimeStructField(label : String.from("__yo_fs"), ty : _state_type(analysis.await_points.len() * usize(2))));
+  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(analysis.await_points.len() * usize(2))));
   mut(lent_labels) := ArrayList(String).new();
   match(
     &capture_type,
     .Some(cap_ty) => {
-      fields.push(RuntimeStructField(label : String.from("__capture"), ty : Rc.clone(cap_ty)));
+      fields.push(RuntimeStructField(label : String.from(CAPTURE_FIELD), ty : Rc.clone(cap_ty)));
       _push_lent_fields(cap_ty, &mut fields, &mut lent_labels);
     },
     .None => ()
@@ -422,13 +423,13 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, lowered : &StepPrinter, context : 
   param_local_id := match(&param_local, .Some(pl) => pl.base.id.to_string(), .None => String.new());
   kept := frame_variables(&kinded.captured_variables, &cbr.cross_boundary_ids, &cbr.await_future_temp_var_aliases, &HashMap(String, String).new());
   fields := ArrayList(RuntimeStructField).new();
-  fields.push(RuntimeStructField(label : String.from("__yo_fs"), ty : _state_type(bound)));
+  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(bound)));
   move_flags := ArrayList(String).new();
   lent_labels := ArrayList(String).new();
   match(
     &capture_type,
     .Some(cap_ty) => {
-      fields.push(RuntimeStructField(label : String.from("__capture"), ty : Rc.clone(cap_ty)));
+      fields.push(RuntimeStructField(label : String.from(CAPTURE_FIELD), ty : Rc.clone(cap_ty)));
       // A capture list the frame owns: a move out of a capture sets its
       // flag, and the drop releases only the unflagged ones.
       owned := _owned_capture_fields(cap_ty);
@@ -1032,7 +1033,7 @@ _emit_lent_installs :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
 );
 /// The step of `frame` by the tree emitter, and the drops of the locals the
 /// frame holds.
-_emit_tree_step :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext) -> ArrayList(String))({
+_emit_tree_step :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> ArrayList(String))({
   c := get_type_string(&frame.info.ty, &mut context.base);
   // The variables the body reads through the frame: its kept locals and the
   // capture struct's fields.
