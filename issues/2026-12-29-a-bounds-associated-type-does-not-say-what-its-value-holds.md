@@ -18,8 +18,20 @@ In v0.2.96 the tree checker refuses the program (E0923), and a program must pass
 { String } :: import("std/string");
 Mk :: trait(U : Type, mk : (fn(self : &Self) -> Self.U), keep : (fn(self : &mut Self, u : Self.U) -> unit));
 S1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(c : Option(T)));
-impl(generic(T : Type), S1(T), Mk(U : Option(T), mk : (fn(self : &Self) -> Option(T))(.None), keep : (fn(self : &mut Self, u : Option(T)) -> unit)({ self.c = u; })));
-go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Mk(U := Option(T)))) -> unit)({ s.keep(.Some(v)); });
+impl(
+  generic(T : Type),
+  S1(T),
+  Mk(
+    U : Option(T),
+    mk : (fn(self : &Self) -> Option(T))(.None),
+    keep : (fn(self : &mut Self, u : Option(T)) -> unit)({
+      self.c = u;
+    })
+  )
+);
+go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Mk(U := Option(T)))) -> unit)({
+  s.keep(.Some(v));
+});
 main :: (fn() -> unit)({
   mut(x) := String.from("hello heap string");
   mut(k) := S1(&str)(c : .None);

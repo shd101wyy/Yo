@@ -12,30 +12,10 @@ spells it, `static`. So the result is used after the local is changed: a use aft
 | an `Impl(...)` parameter | `tests/origins/unsound/static-trait-argument-of-an-impl-parameter.yo` | E0923 of the tree checker |
 | a supertrait | `tests/origins/unsound/static-trait-argument-of-a-supertrait.yo` | E0923 of the tree checker |
 | an associated type | `tests/origins/unsound/static-trait-argument-of-an-associated-type.yo` | E0923 of the tree checker |
-| an `Impl(...)` result | the reproducer below | **accepted** |
+| an `Impl(...)` result | `issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 3 | **accepted** |
 
 The first four are refused because a program must pass both checkers (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item
 2a); the pass alone accepts them. The fifth is accepted by both.
-
-## Reproducer
-
-```yo
-{ println } :: import("std/fmt");
-{ String } :: import("std/string");
-Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
-K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
-impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
-mk :: (fn(v : &str) -> Impl(Give(Option(&(str, static)))))(K(Option(&str))(c : .Some(v)));
-main :: (fn() -> unit)({
-  mut(x) := String.from("hello heap string");
-  r := { k := mk(x.as_str()); k.give() };
-  x = String.from("o");
-  match(r, .Some(s) => println(s), .None => ());
-});
-export(main);
-```
-
-`yo check` accepts it.
 
 ## Root cause and direction
 
@@ -43,4 +23,7 @@ export(main);
 impl SPELLS with the ones a bound elides (`_o7b_impl_tie`). They do not look at a position that the impl takes from
 its own type variable: `T := Option(&str)` meets `Option(&(str, static))` because the two are one type without their
 origins. Every place that asks whether a type meets a bound goes through these two functions, so one check there
-covers all five: where the bound says `static`, what the impl's variable is bound to must be `static`.
+covers all five: where the bound says `static`, what the impl's variable is bound to must be `static`. The
+tester's list has more places of the same family, all refused by the tree checker: the `where` of an impl, a constructor
+that takes the bounded value, a declared origin in place of `static`, a default member under such a supertrait, and a
+bound on a type constructor's parameter.
