@@ -290,6 +290,13 @@ exit, so a visit registered after the store can land on the freed `_Thread_local
 (amended 2026-10-09,
 `issues/fixed/a-foreign-waker-release-registers-its-visit-after-publishing-the-release.md`).
 
+The thread the program body runs on is the exception: `main` ends without waiting for a detached
+thread that still holds a waker. Its loop therefore has static storage, not thread-local, and the
+thread-exit release closes the loop under its lock before the last drain of the inbox. A post that
+finds the loop closed links nothing (amended 2026-12-28,
+`issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md`;
+test: `tests/async/wake-after-main.test.yo`).
+
 ## D8 — Closures may not capture second-class bindings
 
 **Status:** LANDED 2026-09-26 (Phase 4): the rule already existed in

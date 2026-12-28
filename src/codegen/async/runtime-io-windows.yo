@@ -2788,8 +2788,10 @@ static void __yo_io_init(void) {
   // skips those, so it costs nothing but the wake it delivers.
   if (__yo_io_iocp) {
     __yo_loop_t* loop = __yo_loop_self();
+    __yo_mutex_lock(&loop->lock);
     loop->notify_handle = (void*)__yo_io_iocp;
     loop->notify_ready = 1;
+    __yo_mutex_unlock(&loop->lock);
   }
   __yo_io_initialized = true;
   __yo_win_close_hook = __yo_win_unassociate_handle;
@@ -2798,12 +2800,19 @@ static void __yo_io_init(void) {
 
 // Nudge a loop out of GetQueuedCompletionStatusEx. Safe from any thread — an
 // IOCP handle is explicitly shareable and PostQueuedCompletionStatus is its
-// documented cross-thread signal.
+// documented cross-thread signal. Under loop->lock, like the other backends:
+// the main thread's loop can be notified while __yo_io_cleanup closes its port,
+// and the check, the read and the post are one step against the clear there.
+// The caller never holds loop->lock here (runtime-core's post invariant).
 static void __yo_io_notify(__yo_loop_t* loop) {
-  if (!loop || !loop->notify_ready) {
+  if (!loop) {
     return;
   }
-  PostQueuedCompletionStatus((HANDLE)loop->notify_handle, 0, 0, NULL);
+  __yo_mutex_lock(&loop->lock);
+  if (loop->notify_ready) {
+    PostQueuedCompletionStatus((HANDLE)loop->notify_handle, 0, 0, NULL);
+  }
+  __yo_mutex_unlock(&loop->lock);
 }
 
 static void __yo_io_cleanup(void) {
@@ -2813,8 +2822,10 @@ static void __yo_io_cleanup(void) {
   // the shutdown cannot post to a handle this function is about to close.
   {
     __yo_loop_t* loop = __yo_loop_self();
+    __yo_mutex_lock(&loop->lock);
     loop->notify_ready = 0;
     loop->notify_handle = NULL;
+    __yo_mutex_unlock(&loop->lock);
   }
   // A pipe write still on a worker (its reader never drained the pipe) will
   // post to this port when its WriteFile returns. Closing the port would let

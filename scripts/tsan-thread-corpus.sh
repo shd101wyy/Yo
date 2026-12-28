@@ -27,6 +27,7 @@ FILES=(
   tests/arc.test.yo
   tests/send-sync.test.yo
   tests/cross-thread-wake.test.yo
+  tests/async/wake-after-main.test.yo
   tests/spawn-blocking.test.yo
   tests/parallelism-soundness.test.yo
   tests/encoding/html.test.yo
