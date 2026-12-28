@@ -1,0 +1,21 @@
+// expect: E0912
+// The closure's body reads its capture as `static`.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+none :: (fn() -> Option(&(String, static)))(.None);
+Say :: trait(say : (fn(self : &Self) -> unit));
+impl(Option(&(String, static)), Say(say : (fn(self : &Self) -> unit)(match(self.*, .Some(v) => println(v), .None => ()))));
+er :: (fn(generic(T : Type), v : T, where(T <: Say)) -> Box(Dyn(Say)))(dyn(Box.new(v)));
+mk :: (fn(c : bool) -> Box(Dyn(Say)))({
+  x := String.from("a string long enough for the heap, quite long");
+  t := match(c, false => none(), true => .Some(&x));
+  (f : Impl(Fn() -> Box(Dyn(Say)))) = ({ t }() => er(t));
+  f()
+});
+main :: (fn() -> unit)({
+  b := mk(true);
+  q := String.from("another string that takes the freed bytes, long");
+  b.*.say();
+  println(&q);
+});
+export(main);

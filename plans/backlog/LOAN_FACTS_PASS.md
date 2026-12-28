@@ -1,8 +1,8 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: B0 to B3 are built and the pass decides since v0.2.96 (§8.5, items 1 and 2). Open: the bodies of
-`tests/origins/facts/NO-VERDICT.tsv`, on which the tree checker still decides, and then its deletion (§8.5, items 3
-to 7).** The text below is the design of 2026-12-23, step B0 of
+**Status: B0 to B3 are built and the pass decides since v0.2.96 (§8.5, items 1 and 2), on every body of
+`src/` and `std/` (both rows of `tests/origins/facts/NO-VERDICT.tsv` are 0). Open: the deletion of the tree checker
+(§8.5, items 3 to 7).** The text below is the design of 2026-12-23, step B0 of
 [`VERDICTS-130`](../verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5 (v0.2.94). B1 (the fact
 builder, behind a knob) and B2 (the solver) build it in v0.2.95, B3 runs it beside the checker on every develop
 battery, and it decides nothing before B4, which is v0.2.96 (the second amendment below; until 2026-12-23 these were

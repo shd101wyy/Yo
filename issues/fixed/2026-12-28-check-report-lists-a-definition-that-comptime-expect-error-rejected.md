@@ -41,7 +41,14 @@ only a borrow error evaluates: `evaluate_comptime_expect_error`
 (`src/evaluator/builtins/comptime-expect-error.yo`) asks `loan_argument_end` after the argument and turns its answer into
 the expected error, and nothing marks the function. So its lowered body stays, and the prover reads it.
 
-## Fix direction
+## Fix
 
-When `loan_argument_end` returns an error, mark each function literal of the argument as unemittable. Then record nothing:
-the golden is right as it is. Check at the same time whether the C of such a function is emitted.
+`comptime_expect_error` notes each function literal evaluated with its argument (`note_argument_fn`,
+`src/function-value.yo`). When the borrow checker's refusal comes after the argument evaluated, those written in the
+argument itself are rejected (`mark_fn_rejected`), and the report and the verifier leave them out (`is_fn_rejected`).
+A literal of an instance that the argument was the first to call is evaluated with it and is not one of them.
+
+They are not marked unemittable: the C was right before. No string of a rejected definition is in it, since nothing calls
+the function. But the instance that a call in the argument made for a closure of it is emitted, as every instance is,
+and its C calls the closure (`tests/closure-capture-list.test.yo`, "a closure literal returning its reference parameter
+is a projection").

@@ -1,0 +1,21 @@
+// expect: E0923
+// Through a bound the trait's signature is what is known: the result lends from the receiver.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Named :: trait(name : (fn(self : &Self) -> Option(&(str, self))));
+Fixed :: struct(n : i32);
+impl(Fixed, Named(name : (fn(self : &Self) -> Option(&(str, static)))(.Some("fixed"))));
+Own :: struct(s : String);
+impl(Own, Named(name : (self -> Option(&str).Some(self.s.as_str()))));
+Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T)));
+impl(
+  generic(T : Type),
+  Wrap(T),
+  is_set : (fn(self : &Self) -> bool)(match(self.v, .Some(_) => true, .None => false))
+);
+keep :: (fn(generic(T : Type), x : &T, where(T <: Named)) -> &(str, static))(x.name().unwrap());
+main :: (fn() -> unit)({
+  o := Own(s : String.from("a string long enough to be on the heap"));
+  println(keep(&o));
+});
+export(main);

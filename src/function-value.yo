@@ -329,6 +329,48 @@ mark_fn_unemittable :: (fn(func_id : &FuncId) -> unit)({
 is_fn_unemittable :: (fn(func_id : &FuncId) -> bool)(
   g_unemittable_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
 );
+/// The functions that a `comptime_expect_error` rejected after they evaluated.
+/// None is part of the program, and none is unemittable: the instance that a
+/// call in the argument made for a closure of it is emitted, and names it.
+(g_rejected_fns : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+mark_fn_rejected :: (fn(func_id : &FuncId, ensures(is_fn_rejected(func_id))) -> unit)({
+  func_id_owned := func_id.clone();
+  g_rejected_fns.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
+});
+/// Whether the function's definition was rejected, so that nothing is said of
+/// what its body checks.
+is_fn_rejected :: (fn(func_id : &FuncId, ensures(rejected || !is_fn_unemittable(func_id))) -> (rejected : bool))(
+  is_fn_unemittable(func_id) || g_rejected_fns.with({ func_id : &func_id.* }(s) => s.contains(func_id.clone()))
+);
+/// A function literal evaluated while the argument of a `comptime_expect_error`
+/// is, and the id of its node.
+ArgumentFn :: struct(func_id : FuncId, node : usize);
+derive(ArgumentFn, Clone);
+/// The function literals evaluated in the arguments of the
+/// `comptime_expect_error`s being evaluated, in order. A body that throws marks
+/// its own definition; an error that comes after the argument evaluated (the
+/// borrow checker's) has none to mark but these.
+(g_argument_fns : RefCell(ArrayList(ArgumentFn))) = RefCell(ArrayList(ArgumentFn)).new(ArrayList(ArgumentFn).new());
+note_argument_fn :: (fn(func_id : &FuncId, node : usize, ensures(g_argument_fns.with(xs => !xs.is_empty()))) -> unit)({
+  noted := ArgumentFn(func_id : func_id.clone(), node : node);
+  g_argument_fns.with_mut({ noted }(xs) => xs.push(noted.clone()));
+});
+argument_fns_mark :: (fn(ensures(mark == g_argument_fns.with(xs => xs.len()))) -> (mark : usize))(
+  g_argument_fns.with(xs => xs.len())
+);
+/// The function literals evaluated since `mark`, which are forgotten.
+argument_fns_take :: (
+  fn(
+    mark : usize,
+    ensures((argument_fns_mark() == mark) || (fns.is_empty() && (argument_fns_mark() < mark)))
+  ) -> (fns : ArrayList(ArgumentFn))
+)({
+  fns := ArrayList(ArgumentFn).new();
+  while(argument_fns_mark() > mark, {
+    match(g_argument_fns.with_mut(xs => xs.pop()), .Some(found) => fns.push(found), .None => ());
+  });
+  fns
+});
 // ---------------------------------------------------------------------------
 // CTFE-clone side-table
 // ---------------------------------------------------------------------------
@@ -464,7 +506,7 @@ purge_function_value_tables :: (fn(ids : &ArrayList(FuncId)) -> unit)({
     i = (i + usize(1));
   });
 });
-export(mark_fn_unemittable, is_fn_unemittable, mark_fn_ctfe_clone, is_fn_ctfe_clone, mark_fn_specialized, fn_has_specializations);
+export(mark_fn_unemittable, is_fn_unemittable, mark_fn_rejected, is_fn_rejected, ArgumentFn, note_argument_fn, argument_fns_mark, argument_fns_take, mark_fn_ctfe_clone, is_fn_ctfe_clone, mark_fn_specialized, fn_has_specializations);
 export(purge_function_value_tables);
 export(register_func_param_comptime, copy_func_param_comptime, get_func_param_comptime, func_param_comptime_count);
 export(

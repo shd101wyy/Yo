@@ -245,3 +245,40 @@ test("the bound's argument is over the function's value parameter", {
   assert(_over_grid(&p, &b) == i32(15), "Over(_Grid(u8, 5))");
   assert(_over_beside(&p, &b) == i32(5), "beside an inner function that has a value parameter too");
 });
+// What a bound's member gives holds what the bounded value does, at instances
+// over a reference (issues/fixed/2026-12-28-a-result-of-a-bounds-method-is-refused-as-another-type-variables.md).
+// `give` names the field before it returns it:
+// issues/2026-12-22-a-field-typed-by-a-type-parameter-returned-at-a-reference-type-emits-its-referent.md.
+_GivesSlot :: (fn(comptime(E) : Type) -> comptime(Type))(struct(v : E));
+_Gives :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> E)));
+impl(
+  generic(E : Type),
+  where(E <: Copy),
+  _GivesSlot(E),
+  _Gives(E)(
+    give : (fn(self : &Self) -> E)({
+      e := self.v;
+      e
+    })
+  )
+);
+_Makes :: (fn(comptime(E) : Type) -> comptime(Trait))(trait(make : (fn(v : E) -> Self)));
+impl(generic(E : Type), _GivesSlot(E), _Makes(E)(make : (fn(v : E) -> Self)(Self(v : v))));
+_given :: (fn(generic(S : Type, T : Type), s : &S, _like : &T, where(S <: _Gives(T)), where(T <: Copy)) -> T)(s.give());
+_made :: (fn(generic(S : Type, D : Type), v : S, _like : &D, where(D <: _Makes(S))) -> D)((D <: _Makes(S)).make(v));
+_next_or :: (fn(generic(I : Type, T : Type), it : &mut I, other : &T, where(T <: Copy), where(I <: Iterator(Item := T))) -> T)(
+  match(it.next(), .Some(v) => v, .None => other.*)
+);
+test("a generic function returns what a member of its bound gives, at a reference", {
+  a := i32(3);
+  b := i32(4);
+  s := _GivesSlot(&i32)(v : &a);
+  other := &b;
+  assert(_given(&s, &other).* == i32(3), "the slot's own reference");
+  assert(_made(other, &s).v.* == i32(4), "the value it makes holds the argument");
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(5));
+  mut(it) := xs.iter();
+  assert(_next_or(&mut it, &other).* == i32(5), "an item of the list");
+  assert(_next_or(&mut it, &other).* == i32(4), "the other, when there is none");
+});
