@@ -130,7 +130,6 @@ int main(void) {
   handle aborted = spawned((work){ 5 }, from);
   ((task*)aborted.__future)->state = -2;
   option some = joined(left), none = joined(aborted);
-  printf(" %d %d %d ended %d
-", some.tag == TAG_Some, some.data.Some.value, none.tag == TAG_None, ended);
+  printf(" %d %d %d ended %d\n", some.tag == TAG_Some, some.data.Some.value, none.tag == TAG_None, ended);
   return 0;
 }
