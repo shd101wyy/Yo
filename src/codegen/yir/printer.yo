@@ -20,7 +20,7 @@
 { replace } :: import("std/mem");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
@@ -291,7 +291,13 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
 _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : StmtId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
   match(
     &body.stmts(usize(s)),
-    .Assign(dest, rv) => _assign(p, n, body, dest.*, rv),
+    .Assign(dest, rv) => {
+      done := _assign(p, n, body, dest.*, rv);
+      if(!match(rv, .Prim(op, _, _) => ((op.* == PrimOp.AddFits) || (op.* == PrimOp.SubFits) || (op.* == PrimOp.MulFits)), _ => false), {
+        p.sum = .None;
+      });
+      done
+    },
     // An access whose value no statement uses.
     .Read(_) => .Ok(()),
     .Drop(at, _, _) => drop_place(p, n, body, at.*),
@@ -376,6 +382,7 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
     while((open.len() > usize(0)) && (usize(body.regions(usize(open(open.len() - usize(1)))).end) <= s), {
       open.pop();
       p.at = .None;
+      p.sum = .None;
       p.depth = (p.depth - usize(1));
       p.line("}");
     });
@@ -396,6 +403,11 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
         open.push(r);
         match(_declare(p, n, body, r), .Ok(_) => (), .Err(why) => missing.push(why));
       });
+    });
+    // A sum lives from its test to the statement after the check, on one path.
+    is_check := match(&body.stmts(s), .Check(..) => true, .Assign(..) => true, _ => false);
+    if(labelled(s) || !opening.is_empty() || !is_check, {
+      p.sum = .None;
     });
     if(g.reachable.get(s), {
       p.at = .Some(Rc.clone(body.provenance.index(s).token));

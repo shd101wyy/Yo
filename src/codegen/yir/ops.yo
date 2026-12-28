@@ -15,7 +15,7 @@
 { prim_op_name } :: import("../../yir/dump.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
-{ CValue, Printer, has_no_bytes, c_type_with_bytes } :: import("./core.yo");
+{ CValue, CSum, Printer, has_no_bytes, c_type_with_bytes } :: import("./core.yo");
 { field_member } :: import("./places.yo");
 { pointee_of, expression_of, zero_init } :: import("./constants.yo");
 { operand_code, type_of_operand } :: import("./values.yo");
@@ -141,7 +141,9 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
       return(.Err(no_meaning));
     });
     exact := try(c_type_with_bytes(n, &a_ty));
-    return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &((${exact}){0})))`));
+    name := p.temp(&exact);
+    p.sum = .Some(CSum(code : `((${exact})(${a} ${match(op, .AddFits => "+", .SubFits => "-", _ => "*")} ${b}))`, name : name.clone()));
+    return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &${name}))`));
   });
   if((op == PrimOp.Rem) && (num == Num.Float), {
     base := step_base(&a_ty);
@@ -151,6 +153,7 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
   if(num == Num.Address, {
     return(value(`((uintptr_t)${a} ${infix} (uintptr_t)${b})`));
   });
-  value(`((${c_type})(${a} ${infix} ${b}))`)
+  code := `((${c_type})(${a} ${infix} ${b}))`;
+  value(match(&p.sum, .Some(made) => if(made.code == code, made.name.clone(), code), .None => code))
 });
 export(Num, num_of, prim);
