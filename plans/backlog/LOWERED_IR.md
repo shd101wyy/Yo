@@ -1073,6 +1073,20 @@ Decided with the cut:
 - **A local is in the frame** when its value is live across a `suspend`, or when its address was taken and its
   storage has not ended there. It is a field from its first store to its last read: no local moves between the
   frame and the stack.
+- **Captures the body does not own** (F6). A literal without a capture list is lent its record (`Signature`), so its
+  body neither ends it nor holds it in a state. The frame of a task drops it, last, whatever the state is and after
+  the end too. A `gen` or a `coro` like that has no frame yet: the corpus has none.
+- **A task that runs holds nothing for its own abort** (F5). What a body calls can abort the body's own task. The
+  step stores `STATE_RUNNING` before the body goes on, and the abort walk drops nothing in that state: the body
+  drops what it owns, and what it holds at its next `suspend` the release drops. The tree emitter drops the locals
+  under the running body (`issues/2026-12-28-a-task-that-aborts-itself-loses-its-locals-while-it-runs.md`).
+- **An await whose future runs to its end when it starts has no state** (F5): the frame pass is given those
+  `suspend`s, so nothing is live "across" them and no field is made for them.
+- **The future of a function value** (F6) is a handle whose instance the body cannot name. The lowering calls it
+  open for the loans pass, as before; the copy codegen takes is closed, each such future a type of its own, and
+  codegen spells it as the handle a call through the function value returns.
+- **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
+  the failing path alone kept clang from inlining a small function with four checks.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
