@@ -28,8 +28,6 @@
 IO_unix :: import("../sys/unix");
 SockInfo :: import("../sys/sockinfo");
 IoTraits :: import("../io");
-{ GlobalAllocator } :: import("../allocator");
-{ malloc, free } :: GlobalAllocator;
 
 _throw_io :: (fn(errno_val : i32) -> Result(unit, IoError))(
   return(.Err(IoError.from_errno(errno_val)))
@@ -149,12 +147,7 @@ impl(
   accept : (fn(self : &Self, io : Io) -> Impl(Future(Result(UnixStream, IoError))))(
     io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._sock._fd;
-      addr_buf := (*u8)(malloc(usize(128)).unwrap());
-      addr_len := (*u32)(malloc(usize(4)).unwrap());
-      unsafe(addr_len.* = u32(128));
-      client_fd := e.await(unsafe(IO_unix.accept(fd, addr_buf, addr_len, e)));
-      unsafe(free(.Some((*void)(addr_buf))));
-      unsafe(free(.Some((*void)(addr_len))));
+      client_fd := e.await(IO_unix.accept(fd, e));
       cond(
         (client_fd < i32(0)) => try(_throw_io(i32(0) - client_fd)),
         true => ()

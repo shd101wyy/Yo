@@ -8,7 +8,6 @@ import("std/string");
 { AT_FDCWD } :: import("std/sys/constants");
 { temp_dir, path_join } :: import("../helper");
 unix :: import("std/sys/unix");
-{ sockaddr_storage_size } :: import("std/sys/socket");
 dir :: import("std/sys/dir");
 test("Unix stream socket echo", {
   tmp_dir := temp_dir();
@@ -50,11 +49,7 @@ test("Unix stream socket echo", {
   conn_result := io.await(unsafe(unix.connect(client_fd, addr_buf, addr.len, io)));
   unsafe(printf("  connect = %d\n", conn_result));
   assert(conn_result == i32(0), "connect failed");
-  peer_size := sockaddr_storage_size();
-  peer_buf := (*u8)(unsafe(malloc(peer_size)).unwrap());
-  peer_len := (*u32)(unsafe(malloc(usize(4))).unwrap());
-  unsafe(peer_len.* = u32(peer_size));
-  accepted_fd := io.await(unsafe(unix.accept(server_fd, peer_buf, peer_len, io)));
+  accepted_fd := io.await(unix.accept(server_fd, io));
   unsafe(printf("  accepted fd = %d\n", accepted_fd));
   assert(accepted_fd >= i32(0), "accept failed");
   msg := (*u8)("Hello Unix!");
@@ -78,8 +73,6 @@ test("Unix stream socket echo", {
   assert(unsafe((recv_buf.add(usize(9))).*) == u8(120), "byte 9 mismatch");
   assert(unsafe((recv_buf.add(usize(10))).*) == u8(33), "byte 10 mismatch");
   unsafe(free(.Some((*void)(recv_buf))));
-  unsafe(free(.Some((*void)(peer_buf))));
-  unsafe(free(.Some((*void)(peer_len))));
   c1 := io.await(unix.close(client_fd, io));
   unsafe(printf("  close client = %d\n", c1));
   assert(c1 == i32(0), "close client failed");
