@@ -49,6 +49,7 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
+{ reject_test_body_that_runs_nothing, reject_test_body_of_type } :: import("../test-body.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { with_loop_entry_values } :: import("../builtins/contracts.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
@@ -117,6 +118,7 @@ _trial_eval_test_body :: (
   match(
     body_info_opt,
     .Some(body_info) => {
+      try(reject_test_body_of_type(original_body, &body_info.ty()));
       if(is_unit_type(&body_info.ty()), {
         expr_info_set_original_expr(&body_info, Option(AstExpr).Some(Rc.clone(original_body.*)));
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&evaluated), &body_info);
@@ -195,6 +197,7 @@ evaluate_test :: (
     Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr()),
     Rc(.Atom(..)) => make_err_expr()
   );
+  try(reject_test_body_that_runs_nothing(&test_body_expr));
   // Evaluate test name to ensure it's a comptime_str.
   evaluated_test_name_expr := try(evaluate_expression_raw(&test_name_expr, &env, ctx));
   name_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_test_name_expr));

@@ -1,0 +1,89 @@
+//! What the body of a `test("name", { ... })` may be: code of type `unit`.
+//!
+//! The rules are apart from `exprs/test.yo`, which evaluates the body, because
+//! the module walk and the test runner ask them too.
+{ AnyError } :: import("std/error");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ format_error_message_with_help, with_code, YoError } :: import("../error.yo");
+{ E_INCOMPATIBLE_TYPES } :: import("../diagnostics.yo");
+{ AstExpr, ast_expr_token, ast_expr_to_string, ast_expr_id, ast_expr_is_atom, is_function_literal, ast_expr_is_fn_call_of, BF_DOT, BK_TEST, BK_BEGIN, BK_COND, BK_MATCH } :: import("../expr.yo");
+{ expr_info_table_get, ExprInfoTable } :: import("../expr-info.yo");
+{ type_to_string } :: import("../types/string.yo");
+{ TypeValue } :: import("../types/definitions.yo");
+{ is_unit_type, is_never_type } :: import("../types/guards.yo");
+import("std/fmt");
+/// The E0601 of a test body, saying `what` is wrong with it.
+_test_body_error :: (fn(body : &AstExpr, what : &String, ensures(r.is(YoError))) -> (r : AnyError))(
+  dyn(
+    Box.new(
+      with_code(
+        &format_error_message_with_help(
+          &ast_expr_token(body),
+          &`The body of a \`test\` is code of type \`unit\`, and ${what}, so the test would pass whatever it holds.`,
+          &Option(String).Some(String.from("write the statements in a block, `test(\"...\", { ... })`, and end the last one with `;`; `io` is in scope there"))
+        ),
+        E_INCOMPATIBLE_TYPES
+      )
+    )
+  )
+);
+/// E0601 for a test body whose written form runs nothing: a function literal, or
+/// a bare name or member. The runner puts the body where a statement goes, so
+/// such a test passed whatever the function held
+/// (issues/fixed/2026-12-23-a-test-whose-body-is-a-function-literal-passes-without-running.md).
+/// It needs no type, so it holds for a body whose evaluation fails, too.
+reject_test_body_that_runs_nothing :: (fn(body : &AstExpr) -> Result(unit, AnyError))(
+  cond(
+    is_function_literal(body) => .Err(_test_body_error(body, &String.from("this one is a function that nothing calls"))),
+    (ast_expr_is_atom(body) || ast_expr_is_fn_call_of(body, BF_DOT, Option(usize).Some(usize(2)))) => .Err(_test_body_error(body, &`\`${ast_expr_to_string(body)}\` runs nothing`)),
+    true => .Ok(())
+  )
+);
+/// E0601 for a test body that evaluated to a value of type `ty`: a function, a
+/// future nothing awaits, a `Result` nothing reads. A type still to be solved is
+/// no verdict.
+reject_test_body_of_type :: (fn(body : &AstExpr, ty : &TypeValue) -> Result(unit, AnyError))(
+  cond(
+    (is_unit_type(ty) || is_never_type(ty)) => .Ok(()),
+    match(ty, Rc(.SomeT({ name : nm })) => (nm.* != "Impl"), _ => false) => .Ok(()),
+    true => .Err(_test_body_error(body, &`this one is a value of type \`${type_to_string(ty)}\` that nothing reads`))
+  )
+);
+/// `reject_test_body_that_runs_nothing` for every `test(...)` among a module's
+/// forms, those in an arm of a `cond` or a `match` included: an arm that is not
+/// taken is not evaluated, and the test in it is as wrong.
+reject_idle_tests :: (fn(forms : &ArrayList(AstExpr), ensures(r.is_ok() || !forms.is_empty())) -> (r : Result(unit, AnyError)))({
+  for(
+    forms,
+    e => match(
+      e,
+      Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+        ast_expr_is_fn_call_of(e, BK_TEST, Option(usize).Some(usize(2))) => try(reject_test_body_that_runs_nothing(&args(usize(1)))),
+        (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None) || ast_expr_is_fn_call_of(e, BK_BEGIN, .None) || ast_expr_is_fn_call_of(e, "=>", .None)) => try(recur(args)),
+        true => ()
+      ),
+      _ => ()
+    )
+  );
+  .Ok(())
+});
+/// The bodies the runner's batch puts into its functions: one `main`, or a
+/// function for each file of a batch of several.
+(g_batch_test_bodies : RefCell(ArrayList(AstExpr))) = RefCell(ArrayList(AstExpr)).new(ArrayList(AstExpr).new());
+note_batch_test_bodies :: (fn(bodies : &ArrayList(AstExpr)) -> unit)({
+  own := bodies.clone();
+  g_batch_test_bodies.with_mut({ own }(bs) => {
+    for(&own, b => bs.push(Rc.clone(b)));
+  });
+});
+/// E0601 for a body of the batch that evaluated to a value. The trial
+/// (`_trial_eval_test_body`) says so in `yo check`; a body it cannot evaluate is
+/// judged here.
+reject_batch_test_values :: (fn(table : &ExprInfoTable, ensures(r.is_ok() || g_batch_test_bodies.with(bs => !bs.is_empty()))) -> (r : Result(unit, AnyError)))({
+  bodies := g_batch_test_bodies.with(bs => bs.clone());
+  for(&bodies, body => match(expr_info_table_get(table, ast_expr_id(body)), .Some(i) => try(reject_test_body_of_type(body, &i.ty())), .None => ()));
+  .Ok(())
+});
+export(reject_test_body_that_runs_nothing, reject_test_body_of_type, reject_idle_tests, note_batch_test_bodies, reject_batch_test_values);
