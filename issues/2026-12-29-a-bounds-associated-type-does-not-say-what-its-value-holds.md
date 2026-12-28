@@ -6,7 +6,7 @@
 `Self.U` without that, so a value that holds a `T` goes into `s` and nothing relates the two. The caller then keeps a
 borrow it was not told of: a use after free.
 
-In v0.2.96 the tree checker refuses the program (E0911), and a program must pass both checkers
+In v0.2.96 the tree checker refuses the program (E0923), and a program must pass both checkers
 (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). The pass alone accepts it.
 
 ## Reproducer
