@@ -132,9 +132,10 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
+  returned := Option(String).Some(symbol.result.clone());
+  called := _result(n, &f.sig, code.clone(), &returned, &f.name);
   // Which future it is the definition knows, where the call was lowered first.
-  sig := if(match(sig_result(&f.sig), .Some(slot) => _is_future_slot(&slot), .None => false), Rc.clone(symbol.sig), Rc.clone(f.sig));
-  _result(n, &sig, code, &Option(String).Some(symbol.result.clone()), &f.name)
+  if(called.is_err() && match(sig_result(&f.sig), .Some(slot) => _is_future_slot(&slot), .None => false), _result(n, &symbol.sig, code, &returned, &f.name), called)
 });
 /// The functions that hand a closure, their last argument, to another thread.
 starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
