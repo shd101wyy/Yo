@@ -93,6 +93,8 @@
 { Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
+{ FuncId } :: import("../func-id.yo");
+{ get_func_param_comptime } :: import("../function-value.yo");
 { expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { result_chain_leaves_into, type_argument_is_invariant, _unlabeled_value } :: import("./utils.yo");
 { format_error_message_with_help, with_code } :: import("../error.yo");
@@ -2291,7 +2293,7 @@ type_implements_trait :: (
             fty := match(fields.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             // Self-recurse via `recur` (Yo cannot reference the enclosing
             // function by name inside its own body).
-            if(!recur(&fty, &field_trait, env).implemented, {
+            if(!recur(&fty, &field_trait, env).implemented || ((tn == "Runtime") && fn_type_has_no_run_time_form(&fty)), {
               all_pass = false;
             });
             fi = (fi + usize(1));
@@ -2876,6 +2878,35 @@ type_implements_runtime_full :: (fn(ty : &TypeValue, env : &Environment) -> bool
     get_trait_type_from_env(env, String.from("Runtime")),
     .None => false,
     .Some(runtime_trait) => type_implements_trait_bool(ty, &runtime_trait, env)
+  )
+});
+/// A function type no C function has, because each call instantiates it: a
+/// generic binder, an `Impl` parameter, a `comptime` parameter or result. A
+/// value of it exists only at compile time, so an aggregate that holds one is
+/// not `Runtime`
+/// (issues/fixed/2026-12-28-a-run-time-value-of-a-struct-with-a-generic-function-field-names-an-undeclared-c-function.md).
+fn_type_has_no_run_time_form :: (fn(ty : &TypeValue) -> bool)({
+  base := t_refine_inner(ty);
+  match(
+    &base,
+    Rc(.Func({ meta : m })) => {
+      (comptime_param : bool) = false;
+      match(
+        &m.*.*.origin_id,
+        .Some(id) => {
+          flags := get_func_param_comptime(FuncId.new(id.clone()));
+          (i : usize) = usize(0);
+          while(i < flags.len(), i = (i + usize(1)), {
+            if(match(flags.get(i), .Some(f) => f.*, .None => false), {
+              comptime_param = true;
+            });
+          });
+        },
+        .None => ()
+      );
+      comptime_param || m.*.*.result_is_comptime_only || fn_is_instantiated_by_calls(&base)
+    },
+    _ => false
   )
 });
 // ---------------------------------------------------------------------------
@@ -4367,7 +4398,7 @@ export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_t
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);
 export(extract_future_trait_from_type);
-export(type_is_comptime_only_full);
+export(type_is_comptime_only_full, fn_type_has_no_run_time_form);
 
 export(find_some_type_missing_comptime_constraint);
 export(mark_concrete_impl_being_registered, unmark_concrete_impl_being_registered);

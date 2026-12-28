@@ -18,7 +18,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 ## Struct runtime layout
 
 - `name :: value` and `comptime(name) : Type` fields are compile-time-only static fields/methods: in the type metadata, not in the C layout.
-- An ordinary field with a compile-time-only type (`x : comptime_int`) is still a data field and makes the struct comptime-only.
+- An ordinary field with a compile-time-only type (`x : comptime_int`) is still a data field and makes the struct comptime-only. So does a field of a function type each call instantiates (a `generic(...)` binder, an `Impl` or a `comptime` parameter, a `comptime(...)` result): no C function exists to hold (`fn_type_has_no_run_time_form`, `src/evaluator/trait-checking.yo`). A function generic only over origins is one C function and stays run-time.
 - **`unit` is a true zero-sized type** (`size_of(unit) == 0`, as in Rust):
   - A `unit` struct/tuple field emits no C member (`_emit_runtime_fields` / `generate_tuple_declaration`, `src/codegen/types/generation.yo`); an enum variant's `unit` field is erased from the data union; `Array(unit, N)` has no `data` member; a unit local declares no variable; a unit field read emits no C (`generate_field_access`).
   - So `struct(a : i32, b : unit)` is 4 bytes, `Tuple(i32, unit)` 4, `enum(A(x : i32, u : unit), B)` 8, `Option(unit)` 4 (tag only).
