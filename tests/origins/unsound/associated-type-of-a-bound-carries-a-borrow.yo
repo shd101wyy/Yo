@@ -1,0 +1,18 @@
+// expect: E0911
+// `go` puts its `v : T` into `s` by a member that takes `Self.U`, and only the bound
+// `Mk(U := Option(T))` says that a `U` holds what a `T` holds
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Mk :: trait(U : Type, mk : (fn(self : &Self) -> Self.U), keep : (fn(self : &mut Self, u : Self.U) -> unit));
+S1 :: (fn(comptime(T) : Type) -> comptime(Type))(struct(c : Option(T)));
+impl(generic(T : Type), S1(T), Mk(U : Option(T), mk : (fn(self : &Self) -> Option(T))(.None), keep : (fn(self : &mut Self, u : Option(T)) -> unit)({ self.c = u; })));
+go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Mk(U := Option(T)))) -> unit)({ s.keep(.Some(v)); });
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello heap string");
+  mut(k) := S1(&str)(c : .None);
+  r := x.as_str();
+  go(&mut k, r);
+  x = String.from("o");
+  match(k.c, .Some(s) => println(s), .None => ());
+});
+export(main);

@@ -35,12 +35,12 @@ OWNED = {"E0910", "E0911", "E0912", "E0923", "E0942"}
 GENERATED = "auto-generated"
 KINDS = {
     "hole", "precision", "pass-bug", "facts-wrong", "design", "code", "site",
-    "follow-on", "cut-short", "no-verdict",
+    "follow-on", "cut-short", "no-verdict", "missed",
 }
 # A row of these kinds is a fault somebody has to fix: no gate passes with one.
 FAULT_KINDS = {"pass-bug", "facts-wrong", "design"}
 # B4 also wants these gone (§8.3).
-B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short", "no-verdict"}
+B4_KINDS = FAULT_KINDS | {"hole", "code", "site", "cut-short", "no-verdict", "missed"}
 ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
 # What the lowering says of a body it gave the pass no lowered form of
 # (`YO_YIR=survey` names each; src/evaluator/yir-build/build.yo). Such a body
@@ -605,7 +605,7 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
         report.count("ended-by:E0909")
         return
     if unit.expect not in ("-", "") and verdict != unit.expect and not report.failed(ident):
-        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong", "no-verdict") for r in my_rows):
+        if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong", "no-verdict", "missed") for r in my_rows):
             report.fail(ident, f"the pass says {verdict} and the row expects {unit.expect}, with no row for the difference")
     if report.failed(ident):
         return
@@ -661,7 +661,7 @@ def run(manifest, ledger, gate, allow_no_verdict, partial=False, excuse_known=Fa
             report.failures.append(f"ledger line {row.number}: the row explains nothing now (the two sides agree, or its entries are gone)")
         if row.kind in blocked and not row.closed:
             report.failures.append(f"ledger line {row.number}: a `{row.kind}` row is open, and gate {gate} wants none")
-        if row.kind == "hole" and not row.issue:
+        if row.kind in ("hole", "missed") and not row.issue:
             report.failures.append(f"ledger line {row.number}: a hole names its issue")
     return report, len(units)
 

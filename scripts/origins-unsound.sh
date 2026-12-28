@@ -13,9 +13,10 @@
 # Every program is checked twice: with the loan-facts pass alone
 # (YO_BORROW_FACTS=pass), which is what the header speaks of, and as a user has it,
 # where the tree checker must accept too (plans/backlog/LOAN_FACTS_PASS.md §8.5). A
-# negative program must fail both with its code. A positive control that the tree
-# checker refuses has a row in tests/origins/BOTH-REFUSE.tsv; a row that is not true
-# any more fails.
+# negative program must fail both with its code. A program that the tree checker
+# refuses and the pass accepts has a row in tests/origins/BOTH-REFUSE.tsv: a positive
+# control is a false refusal that ends with the tree checker, a negative program is a
+# hole of the pass that must be closed first. A row that is not true any more fails.
 #
 # Usage (from the repository root, the C compiler on PATH — inside the nix
 # shell for a tree binary):
@@ -90,6 +91,7 @@ for prog in "${programs[@]}"; do
   id=$(basename "$prog" .yo)
   expect=$(sed -n 's/^\/\/ expect: //p' "$prog" | head -1)
   [ -n "$expect" ] || { problem "$id: no '// expect:' header"; continue; }
+  listed=$(awk -F'\t' -v id="unsound/$id" '$1 == id { print $2 }' "$BOTH")
   log="$OUT/$id.check.log"
   YO_BORROW_FACTS=pass "$YO" check "$prog" --std-path "$ROOT/std" > "$log" 2>&1
   rc=$?
@@ -101,7 +103,6 @@ for prog in "${programs[@]}"; do
       continue
     fi
     user=$(as_a_user "$prog" "$OUT/$id.user.log")
-    listed=$(awk -F'\t' -v id="unsound/$id" '$1 == id { print $2 }' "$BOTH")
     if [ "$user" != "${listed:-accept}" ]; then
       problem "$id: with both checkers: $user, where $BOTH says ${listed:-nothing}"
       continue
@@ -113,6 +114,16 @@ for prog in "${programs[@]}"; do
       problem "$id: positive control $verdict under ASan: $(tail -3 "$OUT/$id.asan.log" 2>/dev/null | head -3)"
     fi
   else
+    if [ -n "$listed" ]; then
+      # A hole of the pass alone, which the tree checker closes.
+      user=$(as_a_user "$prog" "$OUT/$id.user.log")
+      if [ $rc -eq 0 ] && [ "$user" = "$expect" ]; then
+        pass=$((pass + 1))
+      else
+        problem "$id: listed in $BOTH; the pass alone: rc=$rc first='${first:-none}', with both checkers: $user, expected $expect"
+      fi
+      continue
+    fi
     if [ $rc -eq 0 ] || [ "$first" != "$expect" ]; then
       # The missing rejection: show what the program does when it runs.
       verdict=$(asan_run "$prog" "$OUT/$id.asan.log")
