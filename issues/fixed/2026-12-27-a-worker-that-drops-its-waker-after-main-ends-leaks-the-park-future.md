@@ -60,3 +60,6 @@ failed 35 of 300 runs before and 0 of 300 after.
 The runtime is unchanged. `main` does not wait for a detached thread, and what such a thread still holds when the process ends is not
 released; the park's future is one more such object. Waiting for live wakers at the end of `main` would keep a program alive for a worker
 that never drops its handle.
+
+**2026-12-28:** the runtime was at fault after all, and more than 48 bytes were at stake:
+`issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md`.

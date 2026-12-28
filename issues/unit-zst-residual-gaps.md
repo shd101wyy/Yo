@@ -39,6 +39,7 @@ than changed blind.
 | a `unit` local that crosses an `io.await` (async state-machine slot) | `src/codegen/async/` | **DONE 2026-09-29** — the single-pass lowering gives no slot to a unit local (`compute_cross_boundary_variables` skips `is_unit_type`); test: `tests/async_await.test.yo` "a unit local read across awaits" |
 | a `unit` PARAMETER captured by an `io.async` body | `src/codegen/exprs/async.yo` | **DONE 2026-10-01** — both capture-literal builders skip the erased unit field (`issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md`); test: `tests/async_await.test.yo` "a unit parameter captured by an io.async body". Re-verified 2026-10-01 on develop: a `Future(unit)` result read after another await, an `Option(unit)` binding across an await, a unit local reassigned across awaits and a struct with a unit field across an await all run |
 | a `unit` parameter of `main` | `src/codegen/functions/generation.yo` (`_main_call_args` emits `(void){0}`) | parameter → placeholder, fed `0` |
+| a `unit` local in the capture list of a spawned closure (`Thread(unit).spawn({ u }(tio : Io) => ())`): `check` passes, the C has `.__yo_v_u =  }` (seen 2026-12-28) | the closure's capture literal | storage → **erase**, as both `io.async` capture builders do |
 | parallelism spawn zero-initialization | `src/codegen/parallelism/` | storage → **erase** |
 
 ## Two pre-existing defects surfaced while mapping this

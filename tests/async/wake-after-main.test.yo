@@ -1,0 +1,124 @@
+//! A detached thread may use its `Waker` after the program body has returned
+//! (issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md).
+//!
+//! The body runs on a thread of its own, and `main` does not wait for a
+//! detached worker, so the loop a waker names can be over before the worker's
+//! last wake and release. Normally the process ends microseconds later. An
+//! `atexit` handler makes that moment last: it runs after the body's thread has
+//! ended, tells the worker so, and holds the process until the worker is
+//! through. No sleep decides the order.
+//!
+//! The oracle on Linux is a crash: the body's 1 GiB stack, and with it a
+//! thread-local loop, is unmapped when its thread ends. macOS and Windows free
+//! thread-local storage to the heap, where AddressSanitizer reports the write.
+//! The leak verdict sees a token left on an inbox nobody drains.
+pragma(Pragma.SkipWasm32Emscripten); // OS threads
+pragma(Pragma.SkipWasm32Wasi);
+{ assert, panic } :: import("std/assert");
+{ Park } :: import("std/async/waker");
+{ atexit } :: import("std/libc/stdlib");
+{ AtomicBool, AtomicI32, MemoryOrder } :: import("std/sync/atomic");
+{ Thread, spawn_blocking } :: import("std/thread");
+{ Duration } :: import("std/time/duration");
+{ sleep_blocking } :: import("std/time/sleep");
+(body_ended : AtomicBool) = AtomicBool.new(false);
+(workers_left : AtomicI32) = AtomicI32.new(i32(0));
+// Runs on the process's first thread, after the body's thread was joined.
+_hold_the_process :: (fn() -> unit)({
+  body_ended.store(true, MemoryOrder.Release);
+  (mut(waited_ms) : i32) = i32(0);
+  while(workers_left.load(MemoryOrder.Acquire) > i32(0), {
+    if(waited_ms > i32(20000), panic("a worker did not finish after the program body returned"));
+    sleep_blocking(Duration.from_millis(i64(1)));
+    waited_ms = (waited_ms + i32(1));
+  });
+});
+_hold_for :: (fn(workers : i32) -> unit)({
+  workers_left.store(workers, MemoryOrder.Release);
+  assert(unsafe(atexit(_hold_the_process)) == int(0), "the exit handler is registered");
+});
+_wait_for_body_end :: (fn() -> unit)({
+  while(!body_ended.load(MemoryOrder.Acquire), {
+    sleep_blocking(Duration.from_millis(i64(1)));
+  });
+});
+_worker_done :: (fn() -> unit)({
+  _ := workers_left.fetch_sub(i32(1), MemoryOrder.AcqRel);
+});
+// Counts its worker out when it is dropped.
+_WorkerGuard :: struct(n : i32);
+impl(
+  _WorkerGuard,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(_worker_done())
+  )
+);
+test("a waker woken and released after the program body returned", {
+  _hold_for(i32(1));
+  p := Park.new(io);
+  w := p.waker();
+  _worker := Thread(unit).spawn({ w }(tio : Io) => {
+    _wait_for_body_end();
+    w.wake();
+    {
+      _last := w;
+    };
+    _worker_done();
+  });
+});
+test("a waker released after the program body returned, without a wake", {
+  _hold_for(i32(1));
+  p := Park.new(io);
+  w := p.waker();
+  _worker := Thread(unit).spawn({ w }(tio : Io) => {
+    _wait_for_body_end();
+    {
+      _last := w;
+    };
+    _worker_done();
+  });
+});
+test("two workers wake and release handles on one park after the program body returned", {
+  _hold_for(i32(2));
+  p := Park.new(io);
+  w1 := p.waker();
+  w2 := w1.clone();
+  _worker1 := Thread(unit).spawn({ w1 }(tio : Io) => {
+    _wait_for_body_end();
+    w1.wake();
+    {
+      _last := w1;
+    };
+    _worker_done();
+  });
+  _worker2 := Thread(unit).spawn({ w2 }(tio : Io) => {
+    _wait_for_body_end();
+    w2.wake();
+    {
+      _last := w2;
+    };
+    _worker_done();
+  });
+});
+test("a waker woken by a park that was awaited is released after the program body returned", {
+  _hold_for(i32(1));
+  p := Park.new(io);
+  w := p.waker();
+  _worker := Thread(unit).spawn({ w }(tio : Io) => {
+    w.wake();
+    _wait_for_body_end();
+    {
+      _last := w;
+    };
+    _worker_done();
+  });
+  io.await(p.wait(io));
+});
+test("a blocking call that nobody awaits ends after the program body returned", {
+  _hold_for(i32(1));
+  guard := _WorkerGuard(n : i32(0));
+  _never_awaited := spawn_blocking({ guard }() => {
+    _wait_for_body_end();
+    guard.n
+  }, io);
+});

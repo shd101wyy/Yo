@@ -209,14 +209,28 @@ typedef struct __yo_loop_t {
   // blocking bracket is still open), which is what makes the wait sufficient
   // (rule D7, plans/reference/PARALLELISM_RULES.md).
   _Atomic size_t visitors;
+  // The loop takes no post any more: its thread is ending and nothing will
+  // drain the inbox again. Written and read under 'lock'. Only the main
+  // thread's loop is ever posted to in this state: a spawned thread waits for
+  // its live wakers before it ends, main does not (rule D7).
+  bool closed;
   // Backend wakeup channel, filled in by __yo_io_init.
   int notify_ready;
   int notify_fd;
   void* notify_handle;
 } __yo_loop_t;
 
-static ${thread_local} __yo_loop_t __yo_this_loop;
-static ${thread_local} bool __yo_this_loop_ready = false;
+// Where a thread's loop lives. A spawned thread's dies with the thread, which
+// ends only when nothing can address the loop any more. The program body runs
+// on a thread too, and it ends without waiting for a detached worker that
+// still holds a waker, so its loop has static storage: as a _Thread_local it
+// was unmapped with the thread's stack, and the worker's next wake or release
+// wrote into it
+// (issues/fixed/2026-12-28-a-waker-released-after-the-main-thread-ended-writes-into-its-freed-loop.md).
+static __yo_loop_t __yo_main_loop;
+static ${thread_local} __yo_loop_t __yo_thread_loop;
+// This thread's loop, NULL until its first use.
+static ${thread_local} __yo_loop_t* __yo_this_loop = NULL;
 
 // Nudge a loop out of a blocking backend wait. Defined by the platform I/O
 // runtime, which owns the channel; a no-op where the target cannot have a
@@ -224,20 +238,22 @@ static ${thread_local} bool __yo_this_loop_ready = false;
 static void __yo_io_notify(__yo_loop_t* loop);
 
 static __yo_loop_t* __yo_loop_self(void) {
-  if (!__yo_this_loop_ready) {
-    __yo_this_loop_ready = true;
-    __yo_mutex_init(&__yo_this_loop.lock);
-    __yo_this_loop.xwake_head = NULL;
-    __yo_this_loop.xwake_tail = NULL;
-    atomic_init(&__yo_this_loop.xwake_count, 0);
-    atomic_init(&__yo_this_loop.live_wakers, 0);
-    atomic_init(&__yo_this_loop.blocking_inflight, 0);
-    atomic_init(&__yo_this_loop.visitors, 0);
-    __yo_this_loop.notify_ready = 0;
-    __yo_this_loop.notify_fd = -1;
-    __yo_this_loop.notify_handle = NULL;
+  if (!__yo_this_loop) {
+    __yo_loop_t* loop = __yo_is_main_thread ? &__yo_main_loop : &__yo_thread_loop;
+    __yo_mutex_init(&loop->lock);
+    loop->xwake_head = NULL;
+    loop->xwake_tail = NULL;
+    atomic_init(&loop->xwake_count, 0);
+    atomic_init(&loop->live_wakers, 0);
+    atomic_init(&loop->blocking_inflight, 0);
+    atomic_init(&loop->visitors, 0);
+    loop->closed = false;
+    loop->notify_ready = 0;
+    loop->notify_fd = -1;
+    loop->notify_handle = NULL;
+    __yo_this_loop = loop;
   }
-  return &__yo_this_loop;
+  return __yo_this_loop;
 }
 
 // How many waker tokens are alive for THIS loop.
@@ -907,9 +923,9 @@ static void __yo_waker_token_unref(__yo_waker_token_t* t) {
     return;
   }
   if (atomic_fetch_sub(&t->refs, 1) == 1) {
-    // '__yo_this_loop_ready' first: a foreign thread that never ran a loop
-    // must not initialize one (its lock included) just to compare an address.
-    if (__yo_this_loop_ready && t->owner == &__yo_this_loop) {
+    // Not __yo_loop_self(): a foreign thread that never ran a loop (NULL here)
+    // must not initialize one, its lock included, just to compare an address.
+    if (t->owner == __yo_this_loop) {
       *(__yo_waker_token_t**)t = __yo_waker_token_free;
       __yo_waker_token_free = t;
     } else {
@@ -935,10 +951,11 @@ static void __yo_waker_token_unref(__yo_waker_token_t* t) {
 static void __yo_waker_post(__yo_waker_token_t* t) {
   __yo_loop_t* owner = t->owner;
   // A wake's caller holds a token reference whose waker is still counted
-  // live on the owner, so the owner cannot have exited yet; register the
-  // visit before anything else. A foreign release has published
-  // release_pending, after which that count may already be gone, so it
-  // registers its own visit first (__yo_waker_release) and this one nests.
+  // live on the owner, so the owner cannot have exited yet (the main thread's
+  // loop can be over, but its memory stays); register the visit before
+  // anything else. A foreign release has published release_pending, after
+  // which that count may already be gone, so it registers its own visit first
+  // (__yo_waker_release) and this one nests.
   atomic_fetch_add(&owner->visitors, 1);
   int expected = 0;
   if (!atomic_compare_exchange_strong(&t->queued, &expected, 1)) {
@@ -947,11 +964,20 @@ static void __yo_waker_post(__yo_waker_token_t* t) {
     atomic_fetch_sub(&owner->visitors, 1);
     return;
   }
+  __yo_mutex_lock(&owner->lock);
+  if (owner->closed) {
+    // The program body has returned and its loop drained its inbox for the
+    // last time: there is no task left to wake, and an entry linked now would
+    // hold its token for good. The caller's own reference is what is left.
+    atomic_store(&t->queued, 0);
+    __yo_mutex_unlock(&owner->lock);
+    atomic_fetch_sub(&owner->visitors, 1);
+    return;
+  }
   // The CAS won, so this call is the one that puts the token on the inbox:
   // take the inbox's reference BEFORE linking it, so the drain always has a
   // reference to drop and never frees a token a releaser is still inside.
   atomic_fetch_add(&t->refs, 1);
-  __yo_mutex_lock(&owner->lock);
   t->xnext = NULL;
   if (owner->xwake_tail) {
     owner->xwake_tail->xnext = t;
@@ -1848,12 +1874,19 @@ static void __yo_io_teardown_abort_waiters(__yo_io_future_t* f) {
 //     main(io)) ends here instead, and a waker release a worker posted after
 //     the last tick held its token and the park future forever. Quiesce the
 //     same way first: its wakes land on the ready queue the drain below empties.
+//     Close it before that drain, so that a post either is linked in time for
+//     it or finds the loop closed and links nothing: a detached worker may
+//     release its waker at any moment after the program body returned.
 //   * a join wait's waiter entry (__yo_join_wait_fire). Its payload is the
 //     wait, not a task, and the wait may already be Completed by the other
 //     task it watched, so the abort below cannot mark it Aborted; the entry
 //     owns a reference to the wait that only running it drops.
 static void __yo_join_wait_fire(void* p);
 static void __yo_async_thread_exit_release(void) {
+  __yo_loop_t* loop = __yo_loop_self();
+  __yo_mutex_lock(&loop->lock);
+  loop->closed = true;
+  __yo_mutex_unlock(&loop->lock);
   __yo_async_loop_quiesce();
   __yo_io_cleanup();
   while (__yo_thread_async_queue.head) {
