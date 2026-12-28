@@ -614,11 +614,15 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list (CI runs four). A header speaks of the loan-facts pass alone
-  (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
+  one stripe of the byte-sorted program list (CI runs four), `JOBS=n` that many programs at once. A header
+  speaks of the loan-facts pass alone (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
   that the pass accepts and the tree checker refuses has a row with its code in `tests/origins/BOTH-REFUSE.tsv`
   (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a program: it is refused by
   default.
+- **`QUICK=1`** makes `origins-unsound.sh`, `origins-corpus.sh` and `yir-facts-gate.sh` check 100 programs in one
+  process (`scripts/check-programs.sh`), for a look while you work: the prelude is 20 of the 20.4 G instructions of
+  such a check. **It is no gate.** The checker's verdict has depended on what the process checked before, and a
+  green group has hidden a program that is wrongly accepted on its own. Run the plain form before you call it green.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73

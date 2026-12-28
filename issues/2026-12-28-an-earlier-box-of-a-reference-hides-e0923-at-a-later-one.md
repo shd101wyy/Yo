@@ -54,6 +54,15 @@ what both read, the types.
 
 ## Found by
 
-A script of the branch `v0296/unsound-in-groups` (not merged), which checks many programs in one process: two units of
+`scripts/check-programs.sh`, which checks many programs in one process: two units of
 `scripts/yir-facts-gate.sh` (`unsound/b1-box-store-widen`, `corpus/box-store-widen-mut-pointee`) had another
 verdict there than alone. The gates check such a program again alone.
+
+## The other direction, in v0.2.93
+
+The published v0.2.93 accepts `tests/origins/unsound/given-back-by-a-spelled-list-popped.yo` alone, which is a hole. When the
+same process has checked `given-back-by-a-by-value-list-pos.yo` before, it refuses the program with E0912, as it should. So a
+corpus that ran many programs in one process reported no hole. How the first program changes the verdict was not traced.
+
+The compiler of batch 12 (ab5225d384) gives all 1,811 programs of the corpora the verdict each has alone, in the sorted order
+and in the reverse one.
