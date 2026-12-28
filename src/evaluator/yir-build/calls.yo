@@ -86,7 +86,7 @@
   lookup_method_callee_value,
   scope_variables
 } :: import("../../expr-info.yo");
-{ closure_param_slot_trait, fv_capture_source, fv_source_count, fv_source_name, fv_source_val } :: import("../../env.yo");
+{ closure_param_slot_trait, fv_last_capture_named } :: import("../../env.yo");
 { EvalValue, EvalValueNode, is_func_val, is_module_val, is_str_lit, is_type_val, is_unknown_val, value_to_string } :: import("../../value.yo");
 { find_closure_fid_by_capture_struct_id, get_func_type, is_closure_fn, is_fnonce_closure_fn, is_fnonce_capture_struct } :: import("../../function-value.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, fn_param_slots, fn_result_slot, no_labels, no_types, shared_list, t_refine_inner, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_pointee, t_slot_with_pointee } :: import("../../types/definitions.yo");
@@ -97,8 +97,8 @@
   dyn_dispatch_receiver_type,
   dyn_type_has_vtable_slot,
   dyn_type_lists_clone,
-  get_all_some_types,
-  type_has_no_open_some,
+  kept_some_types,
+  none_is_open,
   type_is_sized,
   type_is_typed_fnmut_closure,
   type_requires_explicit_copy,
@@ -136,9 +136,9 @@ _same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || (type_key(a) !
 /// `slot` as this call instantiates it: itself when no type variable is
 /// open in it, and otherwise the type `seen` of the node that meets it, in
 /// the slot's own mode.
-_closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borrow(&closed) || !t_slot_is_borrow(slot) || type_has_no_open_some(slot))) -> (closed : TypeValue))(
+_closed_slot :: (fn(slot : &TypeValue, seen : &TypeValue, ensures(t_slot_is_borrow(&closed) || !t_slot_is_borrow(slot) || none_is_open(kept_some_types(slot)))) -> (closed : TypeValue))(
   cond(
-    type_has_no_open_some(slot) => Rc.clone(slot),
+    none_is_open(kept_some_types(slot)) => Rc.clone(slot),
     t_slot_is_borrow(slot) => t_slot_with_pointee(slot, &t_slot_pointee(seen)),
     true => Rc.clone(seen)
   )
@@ -658,22 +658,11 @@ _release_callee :: (
 // A function of the program
 // ---------------------------------------------------------------------------
 /// The value the innermost capture of `value` named `name` holds: a
-/// specialization captures what its binders are bound to. The captures are
-/// read through their source, since most functions keep handles and no
-/// names of their own.
+/// specialization captures what its binders are bound to.
 _captured :: (fn(value : &EvalValue, name : &String, ensures(found.is_none() || is_func_val(value))) -> (found : Option(EvalValue)))(
   match(
     value,
-    Rc(.FuncVal(data, caps)) => {
-      source := fv_capture_source(data.as_ref());
-      (mut(i) : usize) = fv_source_count(&source, caps);
-      while(i > usize(0), i = (i - usize(1)), {
-        if(fv_source_name(&source, i - usize(1)) == name.*, {
-          return(fv_source_val(&source, caps, i - usize(1)));
-        });
-      });
-      .None
-    },
+    Rc(.FuncVal(data, caps)) => fv_last_capture_named(data.as_ref(), caps, name),
     _ => .None
   )
 );
@@ -694,7 +683,7 @@ _variables_of :: (fn(sig : &TypeValue, ensures(vars.is_empty() || is_function_ty
   if(!is_function_type(sig), {
     return(ArrayList(TypeValue).new());
   });
-  mut(vars) := get_all_some_types(sig);
+  mut(vars) := kept_some_types(sig);
   mut(slots) := sig_params(sig);
   slots.push(fn_result_slot(sig));
   (mut(s) : usize) = usize(0);
@@ -746,7 +735,7 @@ _binders_of :: (fn(def_sig : &TypeValue, ensures((names.len() == usize(0)) || is
     match(
       &somes(i),
       // `Impl(…)` is an argument's own type, bound by no name.
-      Rc(.SomeT({ name : name })) => if((name.* != "Impl") && !type_has_no_open_some(&somes(i)) && !_has_label(&own, name) && !names.contains(name), {
+      Rc(.SomeT({ name : name })) => if((name.* != "Impl") && !none_is_open(kept_some_types(&somes(i))) && !_has_label(&own, name) && !names.contains(name), {
         names.push(name.clone());
       }),
       _ => ()
@@ -1494,7 +1483,7 @@ function_ref :: (
   );
   run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
   // A type variable left open is closed by the type the node has.
-  sig := if(!type_has_no_open_some(&run_time) && is_function_type(&node_ty), node_ty, run_time);
+  sig := if(!none_is_open(kept_some_types(&run_time)) && is_function_type(&node_ty), node_ty, run_time);
   name := match(_member_of(node), .Some(member) => member.label.clone(), .None => head_of(node));
   _enter_function(lx, node, value, &declared, &sig, name)
 });
@@ -1513,7 +1502,7 @@ function_row :: (
   declared := if(is_function_type(&registered), registered, Rc.clone(ty.*));
   run_time := _runtime_sig(&declared, &get_func_param_comptime(&fid));
   // A type variable left open is closed by the type the part has.
-  sig := if(type_has_no_open_some(&run_time), run_time, Rc.clone(ty.*));
+  sig := if(none_is_open(kept_some_types(&run_time)), run_time, Rc.clone(ty.*));
   name := match(value, Rc(.FuncVal(data, _)) => token_position(&ast_expr_token(&data.*.*.body)), _ => String.new());
   at := Rc.clone(lx.spec.root);
   .Ok(.Some(try(_enter_function(lx, &at, value, &declared, &sig, name))))
@@ -1801,7 +1790,7 @@ _at_operands :: (
   mut(slots) := sig.slots.clone();
   (mut(i) : usize) = usize(0);
   while((i < slots.len()) && (i < written.len()) && (i < operands.len()), i = (i + usize(1)), {
-    if(!type_has_no_open_some(&written(i)) && !t_slot_is_borrow(&written(i)), {
+    if(!none_is_open(kept_some_types(&written(i))) && !t_slot_is_borrow(&written(i)), {
       match(
         operand_type(&lx.b.body, operands(i)),
         .Ok(t) => {
@@ -1828,7 +1817,7 @@ _at_futures :: (
     if(!t_slot_is_borrow(&slots(i)) && _hidden_type(&slots(i)).is_some() && type_implements_future(&slots(i)), {
       match(
         operand_type(&lx.b.body, operands(i)),
-        .Ok(t) => if((!type_has_no_open_some(&written(i)) && _is_resolved_impl(&t)) || _same_record(&slots(i), &t), {
+        .Ok(t) => if((!none_is_open(kept_some_types(&written(i))) && _is_resolved_impl(&t)) || _same_record(&slots(i), &t), {
           slots(i) = t;
         }),
         .Err(_) => ()
@@ -2594,7 +2583,7 @@ lower_call :: (
             // argument of `T.alloc(p, …)` is a `*T`, which makes the body one
             // of an abstract trial.
             _operands := try(lower_operands(lx, &args));
-            of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !type_has_no_open_some(&t), _ => false), .None => false);
+            of_variable := match(&recv, .Some(i) => match(i.value(), .Some(Rc(.TypeVal(t))) => !none_is_open(kept_some_types(&t)), _ => false), .None => false);
             return(.Err(if(of_variable && body_is_closed(&lx.b.body), lx.unlowered_as(node, "a member of a type variable"), lx.fault("no-callee", `nothing resolves the member \`${m.label}\``, node))));
           });
         },

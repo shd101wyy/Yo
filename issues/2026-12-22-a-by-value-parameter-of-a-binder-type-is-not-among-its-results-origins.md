@@ -31,7 +31,7 @@ error[E0923]: Cannot return a value holding `e`: the result is declared `G(&i32)
 
 ## Root cause
 
-`return_check` (`src/evaluator/utils.yo`) judges a specialized body by the definition's result type, `G(E)`. It asks whether the origins that type spells list the root `e`. A definition typed over a binder spells none, although `G(E)` holds an `E` and `e` is one. An array hides the refusal for another reason: its element's origins are named nowhere (`issues/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
+`return_check` (`src/evaluator/utils.yo`) judges a specialized body by the definition's result type, `G(E)`. It asks whether the origins that type spells list the root `e`. A definition typed over a binder spells none, although `G(E)` holds an `E` and `e` is one. An array hides the refusal for another reason: its element's origins are named nowhere (`issues/fixed/2026-12-22-the-origins-of-an-arrays-element-type-are-named-nowhere.md`).
 
 ## Fix
 

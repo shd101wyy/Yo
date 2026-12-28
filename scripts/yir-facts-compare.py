@@ -598,6 +598,12 @@ def compare_unit(unit, rows, units, report, allow_no_verdict, excuse_known=False
     # code has it, whatever bodies it lists beside it, and `signature` counts it.
     if verdict == "accept" and unit.expect in unit.signature and not report.failed(ident):
         return
+    # A holder that outlives its place is E0909 of the evaluator, which ends the body before the pass. Where the pass
+    # decides, the evaluator goes on and the pass gives the code the unit expects (`raise_outlives_violation`):
+    # scripts/origins-unsound.sh checks that, and here there is nothing to compare.
+    if verdict == "accept" and unit.expect in OWNED and "E0909" in unit.error_codes and not report.failed(ident):
+        report.count("ended-by:E0909")
+        return
     if unit.expect not in ("-", "") and verdict != unit.expect and not report.failed(ident):
         if not any(r.used and r.kind in ("precision", "code", "site", "hole", "follow-on", "pass-bug", "facts-wrong", "no-verdict") for r in my_rows):
             report.fail(ident, f"the pass says {verdict} and the row expects {unit.expect}, with no row for the difference")
@@ -706,6 +712,7 @@ def self_test():
         ("signature-and-bodies", "E0923", "[loan-facts] signature checker=E0923 at s.yo:2:3\n[loan-facts] s.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
         ("signature-other-code", "E0911", "[loan-facts] signature checker=E0923 at t.yo:2:3\n[loan-facts] t.yo:9:1#7 instance=- checker=ACCEPT pass=ACCEPT"),
         ("not-owned", "E0909", "error[E0909]: second class"),
+        ("ended", "E0911", "error[E0909]: a holder outlives its place"),
         ("no-verdict", "E0911", "[loan-facts] l.yo:1:1#7 instance=- checker=E0911@l.yo:4:8 pass=skip:facts:unlowered"),
         ("stale", "E0911", "[loan-facts] m.yo:1:1#7 instance=- checker=E0911@m.yo:4:8 pass=E0911@m.yo:4:1:C1"),
         ("follow", "E0911", "[loan-facts] n.yo:1:1#7 instance=- checker=E0911@n.yo:3:1 then=E0911@n.yo:7:1 pass=E0911@n.yo:3:1:C1"),
@@ -832,7 +839,7 @@ def self_test():
         ok = False
     wanted_counts = {
         "agree:accept": 4, "agree:reject": 11, "explained": 9, "trial": 3, "no-verdict:skip:open": 2, "not-run:run/std": 1, "same-line": 1, "marked:n-follow-on": 2,
-        "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1,
+        "excused:n-follow-on": 1, "marked:unreached": 3, "excused:unreached": 1, "cut-short": 1, "signature": 3, "not-owned": 1, "ended-by:E0909": 1,
         "no-verdict:skip:facts:unlowered": 1, "no-verdict:skip:unlowered": 4, "no-verdict-elsewhere:skip:unlowered": 2,
         "no-verdict-elsewhere:skip:refused": 2, "silent": 1,
     }

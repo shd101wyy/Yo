@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid call is refused (E0923) when one argument is a `&mut` holder of a spelled origin and another lends a reference local whose type is inferred.
 
-**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while writing the positive rows of `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.91 seed and H2's stage 1 (`66bf555783`) both refuse it.
+**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while writing the positive rows of `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.91 seed and H2's stage 1 (`66bf555783`) both refuse it.
 
 ## Reproducer
 

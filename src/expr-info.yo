@@ -34,6 +34,7 @@
 { type_intern_probe_record, type_intern_probe_report } :: import("./types/intern.yo");
 { get_all_some_types, resolution_chain_end, is_type_variable } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
+{ lookup_struct_ctor_fid } :: import("./types/creators.yo");
 { type_to_string } :: import("./types/string.yo");
 { EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
 {
@@ -2499,21 +2500,6 @@ some_resolution :: (fn(t : &TypeValue) -> Option(TypeValue))(
     _ => Option(TypeValue).None
   )
 );
-// Constructor-funcId stamp side-table, keyed by STRUCT ID. When a comptime
-// type-constructor returns, the constructor funcId must be observable from
-// every reference — including the pre-stamp SHELL copies a self-recursive
-// body embeds via `Option(Self)`, and the memoized instantiations that
-// captured those shells. TypeValues are copies:
-// a stamp applied to the ctfe RETURN value never reaches copies made
-// earlier (e.g. `SortedMap`'s `_root : Option(RBNode(K, V))` holds the
-// `Option(Self)` instance cached DURING RBNode's own body eval, embedding the
-// fieldless pre-stamp shell). Since a shell shares its final's struct id, the
-// id is the object-identity surrogate: keying the stamp by id lets any
-// holder — the synthesizer's same-constructor unification in particular —
-// recover the constructor fid.
-// (A durable-global side-table, like g_method_callee_values below.)
-(g_struct_ctor_fids : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// Record the constructor funcId stamped onto the struct with `struct_id`.
 // ---------------------------------------------------------------------------
 // Per-branch first-initialization log (cross-branch type checks).
 // ---------------------------------------------------------------------------
@@ -2857,12 +2843,6 @@ impl(
     ((self.mask & (u64(1) << u64(id & usize(63)))) != u64(0)) && self.ids.contains(&id)
   )
 );
-register_struct_ctor_fid :: (fn(struct_id : &String, ctor_fid : &String) -> unit)({
-  ctor_fid_owned := ctor_fid.clone();
-  struct_id_owned := struct_id.clone();
-  g_struct_ctor_fids.with_mut({ ctor_fid_owned, struct_id_owned }(m) => m.insert(struct_id_owned, ctor_fid_owned.clone()));
-  ()
-});
 /// The function value of each struct type constructor, by funcId: the
 /// constructor `unsize` re-applies to make a struct's tail-unsized twin
 /// (decision 49: `_T(Array(E, N))` → `_T([E])`). The latest stamp wins.
@@ -2997,10 +2977,6 @@ note_dyn_clone_into_witness :: (fn(id : usize) -> unit)({
 });
 is_dyn_clone_into_witness :: (fn(id : usize) -> bool)(
   if(g_dyn_clone_into_witnesses.with(_vh_unsize_modes_len) == usize(0), false, g_dyn_clone_into_witnesses.with({ id }(m) => m.get(&id).copied()).is_some())
-);
-/// The constructor funcId stamped for `struct_id`, if any.
-lookup_struct_ctor_fid :: (fn(struct_id : &String) -> Option(String))(
-  g_struct_ctor_fids.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned())
 );
 /// Trait counterpart of the struct ctor-fid table. The generic-impl
 /// registry keys parameterized traits by the trait constructor's funcId
@@ -3647,7 +3623,6 @@ export(register_thread_local, is_thread_local, register_mut_global, is_mut_globa
 export(module_global_recording_mark, rollback_module_level_globals_to);
 export(some_resolution);
 export(
-  register_struct_ctor_fid,
   register_struct_ctor_value,
   note_unsize_reference,
   note_downcast_reference,
@@ -3704,7 +3679,6 @@ export(
   register_trait_ctor_head,
   lookup_trait_ctor_head,
   reset_trait_type_args,
-  lookup_struct_ctor_fid,
   struct_effective_ctor_fid,
   struct_fully_concrete_instance,
   adopt_receiver_struct_instance

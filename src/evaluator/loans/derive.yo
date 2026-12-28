@@ -22,7 +22,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_new, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -1606,7 +1606,7 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 });
 /// What the pass is told beside the body. `origin_params` gives the names of a
 /// type constructor's origin parameters and `associated` what an impl writes for
-/// an associated type (`type_walk_new`), `literals` what the
+/// an associated type (`type_walk_take`), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing.
 Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String);
@@ -1614,15 +1614,21 @@ Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(Asso
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_new(given.origin_params, given.associated), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
-  try(_locals(&mut d, body));
+  mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
+  derived := _derive_all(&mut d, body, given);
+  { walk, facts } := d;
+  // What the body's types taught the walk serves the next body.
+  type_walk_give(walk);
+  try(derived);
+  .Ok(facts)
+});
+_derive_all :: (fn(d : &mut _Derive, body : &Body, given : &Given, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  try(_locals(d, body));
   (mut(s) : usize) = usize(0);
   while(s < body.stmts.len(), s = (s + usize(1)), {
-    try(_statement(&mut d, body, u32(s)));
+    try(_statement(d, body, u32(s)));
   });
-  try(_union_steps(&mut d, body));
-  try(_spared_loans(&mut d, body, &given.std_path));
-  { facts } := d;
-  .Ok(facts)
+  try(_union_steps(d, body));
+  _spared_loans(d, body, &given.std_path)
 });
 export(DeriveFault, DeriveError, derive_error_text, Given, derive_facts);

@@ -45,7 +45,7 @@
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
+{ bump_type_ctor_epoch, type_shape_epoch, type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -98,7 +98,7 @@ _c_len_1 :: (fn(m : &HashMap(String, ArrayList(CaptureBorrow))) -> usize)(m.len(
 _c_len_2 :: (fn(m : &HashMap(String, CaptureBorrow)) -> usize)(m.len());
 /// `HashMap(String, bool)` (1 use)
 _c_len_3 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
-/// `ArrayList(TypeValue)` (1 use)
+/// `ArrayList(TypeValue)` (2 uses)
 _c_len_4 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 // ---------------------------------------------------------------------------
 // Target pointer size
@@ -667,6 +667,7 @@ register_capture_borrows :: (fn(struct_id : &String, borrows : &ArrayList(Captur
   borrows_owned := borrows.clone();
   struct_id_owned := struct_id.clone();
   g_capture_borrows.with_mut({ borrows_owned, struct_id_owned }(m) => m.insert(struct_id_owned, borrows_owned.clone()));
+  bump_type_ctor_epoch();
 });
 /// How a field of a closure's capture record holds its capture. The field of a
 /// borrowed capture is typed as a raw pointer, and so is that of a raw pointer
@@ -1384,6 +1385,7 @@ note_gen_struct :: (fn(struct_id : &String) -> unit)({
   g_gen_struct_ids.with_mut({ k }(s) => {
     s.insert(k);
   });
+  bump_type_ctor_epoch();
 });
 /// Is `ty` a generator or coroutine type (`note_gen_struct`)?
 is_gen_struct_type :: (fn(ty : &TypeValue) -> bool)(
@@ -3250,9 +3252,9 @@ _type_is_move_only_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : 
           while((i < fields.len()) && !found, {
             match(
               fields.get(i),
-              .Some(ft) => {
+              .Some(ft) => if(!_repeats_part(fields, i), {
                 found = recur(&ft, w, depth + u32(1));
-              },
+              }),
               .None => ()
             );
             i = (i + usize(1));
@@ -3269,9 +3271,9 @@ _type_is_move_only_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : 
           while((i < fields.len()) && !found, {
             match(
               fields.get(i),
-              .Some(ft) => {
+              .Some(ft) => if(!_repeats_part(fields, i), {
                 found = recur(&ft, w, depth + u32(1));
-              },
+              }),
               .None => ()
             );
             i = (i + usize(1));
@@ -3618,6 +3620,13 @@ _move_only_reason_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(String
   });
   Option(String).None
 });
+/// Part `i` has the type object of the part before it, which answered already.
+/// Above the depth from which `_TypeWalk` remembers answers this is what keeps
+/// the walk of a wide record short: 40 fields of one type, four deep, are
+/// 2.56 million paths.
+_repeats_part :: (fn(parts : &SharedList(TypeValue), i : usize, requires(i < parts.len()), ensures(!repeats || (i > usize(0)))) -> (repeats : bool))(
+  (i > usize(0)) && type_identity_slot_holds(&parts.*.*.items, i - usize(1), &parts.*.*.items(i))
+);
 /// The walk behind `type_needs_drop` (`flip`) and
 /// `type_contains_rc_cell_or_move_only`. `_TypeWalk` ends it on a cycle (a
 /// recursive type reached through itself) and walks a shared sub-graph once;
@@ -3670,9 +3679,9 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
           while((i < fields.len()) && !found, {
             match(
               fields.get(i),
-              .Some(ft) => {
+              .Some(ft) => if(!_repeats_part(fields, i), {
                 found = recur(&ft, w, depth + u32(1), flip);
-              },
+              }),
               .None => ()
             );
             i = (i + usize(1));
@@ -3690,9 +3699,9 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
           while((i < fields.len()) && !found, {
             match(
               fields.get(i),
-              .Some(ft) => {
+              .Some(ft) => if(!_repeats_part(fields, i), {
                 found = recur(&ft, w, depth + u32(1), flip);
-              },
+              }),
               .None => ()
             );
             i = (i + usize(1));
@@ -3710,9 +3719,9 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
           while((i < fields.len()) && !found, {
             match(
               fields.get(i),
-              .Some(ft) => {
+              .Some(ft) => if(!_repeats_part(fields, i), {
                 found = recur(&ft, w, depth + u32(1), flip);
-              },
+              }),
               .None => ()
             );
             i = (i + usize(1));
@@ -3774,8 +3783,10 @@ _type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u3
 /// `atomic_int`) or resolves, through its resolution chain, to a non-SomeT type. A
 /// rule that applies only to a concrete type must still apply to such a `t`
 /// (issues/fixed/an-atomic-field-exempts-an-iso-graph-from-rule-d9.md).
-type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
-  hno_somes := get_all_some_types(t);
+type_has_no_open_some :: (fn(t : &TypeValue) -> bool)(none_is_open(get_all_some_types(t)));
+/// Each of `hno_somes` is an extern opaque type or resolves to a type that is
+/// no SomeT: `type_has_no_open_some` of the type they were found in.
+none_is_open :: (fn(hno_somes : &ArrayList(TypeValue), ensures(closed || !hno_somes.is_empty())) -> (closed : bool))({
   (hno_i : usize) = usize(0);
   while(hno_i < hno_somes.len(), {
     match(
@@ -4267,6 +4278,63 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   visited_ids := ArrayList(TypeValue).new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
   acc
+});
+/// What was found of one type object: its `get_all_some_types` and its
+/// `type_mentions_some_type`, each once it was asked for.
+_SomeTypes :: struct(all : Option(ArrayList(TypeValue)), mentions : Option(bool));
+/// The type objects `kept_some_types` and `kept_mentions_some_type` were asked
+/// about, sorted by address (`type_identity_slot`), and what is known of each.
+(g_some_types_read : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_some_types_known : RefCell(ArrayList(_SomeTypes))) = RefCell(ArrayList(_SomeTypes)).new(ArrayList(_SomeTypes).new());
+(mut(g_some_types_epoch) : u64) = u64(0);
+_SOME_TYPES_KEPT :: usize(1024);
+/// The row of `ty`, a new one when it has none.
+_some_types_row :: (fn(ty : &TypeValue, ensures(row < _SOME_TYPES_KEPT)) -> (row : usize))({
+  if((g_some_types_epoch != type_shape_epoch()) || (g_some_types_read.with(_c_len_4) >= _SOME_TYPES_KEPT), {
+    g_some_types_read.with_mut(read => read.clear());
+    g_some_types_known.with_mut(known => known.clear());
+    g_some_types_epoch = type_shape_epoch();
+  });
+  slot := g_some_types_read.with({ ty : &ty.* }(read) => type_identity_slot(read, ty));
+  if(!g_some_types_read.with({ ty : &ty.*, &slot }(read) => type_identity_slot_holds(read, slot.*, ty)), {
+    g_some_types_read.with_mut({ slot, kept : Rc.clone(ty) }(read) => read.insert(slot, Rc.clone(kept)));
+    g_some_types_known.with_mut({ slot }(known) => known.insert(slot, _SomeTypes(all : .None, mentions : .None)));
+  });
+  slot
+});
+/// `get_all_some_types`, for the lowering of a body and its validator, which
+/// ask it of the types of the body's locals and of the slots of the functions
+/// it calls: those are few objects, asked again in body after body. What was
+/// found stands while no declaration finishes (`type_shape_epoch`). At most
+/// `_SOME_TYPES_KEPT` objects are held.
+kept_some_types :: (fn(ty : &TypeValue, ensures(match(somes.get(usize(0)), .Some(first) => is_some_type(first), .None => true))) -> (somes : ArrayList(TypeValue)))({
+  row := _some_types_row(ty);
+  match(
+    g_some_types_known.with({ &row }(known) => known(row.*).all.clone()),
+    .Some(all) => all,
+    .None => {
+      all := get_all_some_types(ty);
+      g_some_types_known.with_mut({ row, kept : all.clone() }(known) => {
+        known(row).all = .Some(kept.clone());
+      });
+      all
+    }
+  )
+});
+/// `type_mentions_some_type`, kept as `kept_some_types` keeps its answer.
+kept_mentions_some_type :: (fn(ty : &TypeValue, ensures(names_one || !is_some_type(ty))) -> (names_one : bool))({
+  row := _some_types_row(ty);
+  match(
+    g_some_types_known.with({ &row }(known) => known(row.*).mentions),
+    .Some(mentions) => mentions,
+    .None => {
+      mentions := type_mentions_some_type(ty);
+      g_some_types_known.with_mut({ row, mentions }(known) => {
+        known(row).mentions = .Some(mentions);
+      });
+      mentions
+    }
+  )
 });
 /// Does `ty` have a type variable of its own to solve? One that a function type
 /// inside it binds (`struct(f : (fn(generic(T : Type), x : T) -> T))`) is no
@@ -5956,7 +6024,7 @@ export(func_params_have_raw_some_type);
 
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
-export(type_has_no_open_some);
+export(type_has_no_open_some, none_is_open, kept_some_types, kept_mentions_some_type);
 export(is_bound_closure_identity, is_opaque_value_type, is_type_variable, somes_all_opaque_values, opaque_types_text);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);

@@ -3,7 +3,7 @@
 **Severity:** S3 (a sound program is refused; the rewrite is one annotation).
 
 Found 2026-12-23 while closing
-`issues/2026-12-23-a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references.md`.
+`issues/fixed/2026-12-23-a-reference-to-a-holder-over-static-accepts-a-holder-of-local-references.md`.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");

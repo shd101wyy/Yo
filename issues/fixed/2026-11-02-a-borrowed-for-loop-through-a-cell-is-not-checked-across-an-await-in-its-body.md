@@ -37,3 +37,5 @@ B1 desugars `for(...)` at parse time (`desugar_if_calls` → `_desugar_for_call`
 ## Test
 
 `tests/cli-cases/borrowed-for-through-a-cell-across-an-await-is-e0911` checks the program above. It fails before the fix (rc 0, no E0911) and passes after.
+
+Since v0.2.96 the program above is accepted: decision 18 allows a borrow through an `Rc` or an `Arc` over an `await` (ruling of 2026-12-26). The case is `tests/cli-cases/borrowed-for-through-a-handle-across-an-await`, which refuses the walk of a handle in a `mut` module variable.

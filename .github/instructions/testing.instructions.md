@@ -346,6 +346,10 @@ Out-of-language measurement (extract the case to a standalone `.yo` with `main` 
   (its trial has known false positives: it takes a different generic-inference path than the real batch).
   A tree-wide sweep or oracle that runs `check` over test files needs `--test-bodies` too, one file per
   call: without it, every site inside a `test(...)` body is skipped.
+  A sweep that asks whether every test file still passes needs `yo test` itself, one file per call: `check`
+  does not evaluate the instances that a `test(...)` body asks for as `yo test` does. When the loan-facts pass
+  became the borrow checker, `check` showed neither a right program that it refused inside a `test(...)` body
+  nor the expected texts there that had changed.
 
 ### The development loop of the compiler: `scripts/dev-build.sh` and `yo test --together`
 

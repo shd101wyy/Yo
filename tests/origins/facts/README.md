@@ -108,6 +108,17 @@ Twelve pairs of 2026-12-27 are the open S1s of the tree checker that had no row:
 stands for (`struct(v : T, r : &ArrayList(i32))` at `T := &ArrayList(i32)`). The two fields hold two things when the
 constructor marked the argument's origins (LOAN_FACTS_PASS §3, `_mark_told`). Rule O2-d will refuse such a definition.
 
+`one-type-at-two-origins-*` have one type at two patterns of origins in one body (`Iter(Tok(p), p)` and `Iter(Tok(p), q)`,
+in either order): what a field of it holds follows from the names, so the walk of types knows the two as two instances
+(`_Node.said`, `src/evaluator/loans/relate.yo`). The `r01-*` programs have the two in different bodies.
+
+`rule-*` (32 programs, 2026-12-28) are one program for each error site of the tree checker that no other program
+reached; the second line names the site. Five are accepted (`-pos`), two of them where the checker was wrong. The
+other sites and their programs are in the text of the PR that made the pass decide.
+
+`coro-slot-that-a-callee-*`, `operand-*`, `closure-returned-over-*` and `generator-over-a-function-parameter-*` are
+programs of `tests/*.test.yo` on which the two sides differed when the pass took over, each with its twin.
+
 ## `DISAGREEMENTS.tsv`
 
 One row for each difference that the rules below do not excuse. Columns, separated by tabs:

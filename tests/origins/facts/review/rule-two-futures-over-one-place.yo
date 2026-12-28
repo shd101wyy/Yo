@@ -1,0 +1,26 @@
+// expect: E0910
+// An error site of the tree checker, `_reject_future_operand_overlap`. Two futures that one call takes hold one place,
+// one of them with `&mut`.
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+P :: struct(n : i32, s : String);
+bump :: (fn(p : &mut P, by : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ p : &mut p.*, by }(io : Io) => {
+    io.await(yield_now(io));
+    p.n = (p.n + by);
+    p.n
+  })
+);
+look :: (fn(p : &P, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    p.s.len()
+  })
+);
+newp :: (fn() -> P)(P(n : i32(1), s : String.from("a string long enough for the heap, quite long")));
+{ select, Selected } :: import("std/async");
+main :: (fn(io : Io) -> unit)({
+  mut(p) := newp();
+  _ := io.await(select(bump(&mut p, i32(1), io), look(&p, io), io));
+});
+export(main);

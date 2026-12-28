@@ -1,0 +1,32 @@
+// expect: E0911
+// An error site of the tree checker, `_check_awaited_future`. The future is made before the statement, and the receiver of
+// `await` writes the place that it holds.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+P :: struct(n : i32, s : String);
+bump :: (fn(p : &mut P, by : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ p : &mut p.*, by }(io : Io) => {
+    io.await(yield_now(io));
+    p.n = (p.n + by);
+    p.n
+  })
+);
+look :: (fn(p : &P, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    p.s.len()
+  })
+);
+newp :: (fn() -> P)(P(n : i32(1), s : String.from("a string long enough for the heap, quite long")));
+io_after :: (fn(p : &mut P, io : Io) -> Io)({
+  p.* = newp();
+  io
+});
+main :: (fn(io : Io) -> unit)({
+  mut(p) := newp();
+  f := look(&p, io);
+  n := io_after(&mut p, io).await(f);
+  println(&n);
+});
+export(main);

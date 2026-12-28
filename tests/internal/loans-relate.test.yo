@@ -8,8 +8,8 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments } :: import("../../src/types/creators.yo");
-{ CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct, note_scoped_handle_type } :: import("../../src/types/utils.yo");
+{ t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor } :: import("../../src/types/creators.yo");
+{ CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct } :: import("../../src/types/utils.yo");
 { PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
@@ -353,11 +353,15 @@ test("§3 positions: an opaque type has one, what it holds", {
     .Err(e) => panic(&shape_error_text(&e))
   );
 });
-test("§3 positions: a handle of a scoped task holds what the task borrows", {
+test("§3 positions: a handle of a scoped task holds what the task borrows, by its declaration", {
   h := _struct("scoped_1", "", "ctor_scoped", "id", _one(&t_usize()), _one(&t_i32()), false);
-  _same(_positions_of(&h), "", "before it is one");
-  note_scoped_handle_type(&String.from("scoped_1"));
+  _same(_positions_of(&h), "", "before its constructor is the prelude's");
+  note_scoped_handle_ctor(&String.from("ctor_scoped"));
   _same(_positions_of(&h), "H ", "a scoped handle");
+  // The entry that a spawn makes is one instance's: `std/async`'s `join` reads
+  // its receiver at another one.
+  other := _struct("scoped_2", "", "ctor_scoped", "id", _one(&t_usize()), _one(&t_i64()), false);
+  _same(_positions_of(&other), "H ", "an instance no spawn made");
 });
 test("§3 positions: a module-level binding's are static", {
   mut(w) := _new_walk();
@@ -491,6 +495,24 @@ test("§4.6 a call: an origin parameter is what the call binds it to", {
 test("§3 positions: a resolved variable is what it is resolved to", {
   t := t_with_resolution(&t_some_t(&String.from("T"), usize(1)), &_mut_ref(&_ref(&t_i32(), "p"), "q"));
   _same(_positions_of(&_tuple(&t, &t)), "R R= ", "resolved, twice");
+});
+/// `H(T) :: struct(v : Option(T))`.
+_holder :: (fn(t : &TypeValue) -> TypeValue)(_struct("h_t", "H(T)", "ctor_h", "v", _one(&_opt(t)), _one(t), false));
+test("a part of a type is what that type writes, whichever body met the instance first", {
+  // In a body that binds `T`, and then as a value's own type, whose `T` is
+  // resolved. Both are one instance.
+  t := t_some_t(&String.from("T"), usize(1));
+  r := t_reference(&t_i32(), false);
+  mut(binds) := ArrayList(TypeBinding).new();
+  binds.push(type_binding(_id_of(&t), &r));
+  mut(w) := _new_walk();
+  (field : TypeStep) = TypeStep.Field(at : usize(0));
+  assert(part(&mut w, &TypeView(ty : _holder(&t), bindings : binds), &field).is_ok(), "the field in the body");
+  match(
+    part(&mut w, &type_view(&_holder(&t_with_resolution(&t, &r))), &field),
+    .Ok(p) => match(positions(&mut w, &type_view(&p.ty)), .Ok(ps) => _same(_shown(&ps), "R ", "the field of the value"), .Err(e) => panic(&shape_error_text(&e))),
+    .Err(e) => panic(&shape_error_text(&e))
+  );
 });
 test("§3 positions: an applied constructor variable has its arguments' and one of its own", {
   f := t_some_t(&String.from("F"), usize(1));
@@ -779,24 +801,26 @@ _stores_of :: (fn(captures : ArrayList(TypeValue)) -> String)({
   });
   out
 });
-test("§5.6 a literal's captures: what may go into a `&mut` capture's place, never the loan of a `&mut` capture itself", {
+test("§5.6 a literal's captures: what may go into a `&mut` capture's place or into by-value state, never the loan of a `&mut` capture itself", {
   r := t_reference(&t_i32(), false);
   slot := t_reference(&_opt(&r), true);
   // `{ s : &mut slot, r }`: 0 the loan of `slot`, 1 what `slot` holds, 2 `r`.
-  _same(_stores_of(_two(&slot, &r)), "2>1 !1", "s and r");
+  _same(_stores_of(_two(&slot, &r)), "1>2 2>1 !1", "s and r");
   _same(_stores_of(_one(&slot)), "!1", "`s` alone");
+  // `{ r, last : Option(&i32).None }`: both are the closure's own state.
+  _same(_stores_of(_two(&r, &_opt(&r))), "0>1 1>0 ", "by-value state");
   // Two places the closure swaps.
   _same(_stores_of(_two(&slot, &slot)), "1>3 3>1 !1!3", "a swap");
-  // Nothing is written through a `&`.
-  _same(_stores_of(_two(&t_reference(&_opt(&r), false), &r)), "", "a `&` capture");
+  // Nothing is written through a `&` (position 1); the two references are state.
+  _same(_stores_of(_two(&t_reference(&_opt(&r), false), &r)), "0>2 1>0 1>2 2>0 ", "a `&` capture");
   // What a cell holds is written through a `&`, by others too.
-  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), false), &r)), "0>1 2>1 ", "a cell");
-  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), true), &r)), "2>1 ", "a cell behind a `&mut`");
+  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), false), &r)), "0>1 0>2 1>0 1>2 2>0 2>1 ", "a cell");
+  _same(_stores_of(_two(&t_reference(&_cell(&_opt(&r)), true), &r)), "1>2 2>1 ", "a cell behind a `&mut`");
   // What another closure's captures are is known when its hidden type is.
-  _same(_stores_of(_two(&t_reference(&_impl_fn(), true), &r)), "2>1 ", "an unknown closure behind a `&mut`");
+  _same(_stores_of(_two(&t_reference(&_impl_fn(), true), &r)), "1>2 2>1 ", "an unknown closure behind a `&mut`");
   hidden := (fn(captures : TypeValue) -> TypeValue)(t_reference(&t_with_resolution(&_impl_fn(), &captures), true));
-  _same(_stores_of(_two(&hidden(slot), &r)), "2>1 !1", "a closure over `s` behind a `&mut`");
-  _same(_stores_of(_two(&hidden(t_reference(&_cell(&_opt(&r)), false)), &r)), "2>1 ", "a closure over a cell behind a `&mut`");
+  _same(_stores_of(_two(&hidden(slot), &r)), "1>2 2>1 !1", "a closure over `s` behind a `&mut`");
+  _same(_stores_of(_two(&hidden(t_reference(&_cell(&_opt(&r)), false)), &r)), "1>2 2>1 ", "a closure over a cell behind a `&mut`");
 });
 test("§4.6 a result: what it elides holds what every parameter holds, and what it names is no union", {
   r := t_reference(&t_i32(), false);

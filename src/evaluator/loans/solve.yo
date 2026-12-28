@@ -59,7 +59,7 @@
 { Graph } :: import("../../yir/graph.yo");
 { Bits } :: import("../../yir/bits.yo");
 { LiveMode, Liveness, old_value_save, liveness, live_across } :: import("../../yir/liveness.yo");
-{ VarId, LoanId, Loan, Facts, Spared, STATIC_VAR, known_inside, ask } :: import("./facts.yo");
+{ VarId, LoanId, Loan, VarOwner, Facts, Spared, STATIC_VAR, known_inside, ask, Atom, Fixed, Cause, Put, Trail } :: import("./facts.yo");
 // ---------------------------------------------------------------------------
 // Rules, switches, entries
 // ---------------------------------------------------------------------------
@@ -157,6 +157,9 @@ impl(
   /// `rule` is on.
   has : (fn(self : Self, rule : Rule, ensures(on || (self.off != u32(0)))) -> (on : bool))((self.off & (u32(1) << u32(rule_index(rule)))) == u32(0))
 );
+/// The rule that noted a rejection first, and its cause (`facts.yo`).
+Why :: struct(rule : Rule, cause : Cause);
+derive(Why, Clone);
 /// The codes the pass owns (§6.6).
 Code :: enum(E0910, E0911, E0912, E0923, E0942);
 derive(Code, Copy, Clone, Eq(Code));
@@ -187,34 +190,63 @@ _code_at :: (fn(i : usize, ensures((i != usize(0)) || (code == Code.E0910))) -> 
 /// storage the loan is of ends while the loan is live: a `storage_dead`, or
 /// a `drop` that stands where a scope ends. The program wrote nothing
 /// there, so the entry is where the loan was made, and the second line of
-/// its message names this place (§5.3).
-Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool, ends : Option(StmtId));
+/// its message names this place (§5.3). `why`: what the solver had in its
+/// hands when it noted the rejection at `stmt`, for `explain.yo`; its rule
+/// can come after `rule`, which another statement of the line may have.
+/// `.None` alone in an entry that no reporting sweep made.
+Entry :: struct(code : Code, token : Token, rule : Rule, stmt : StmtId, follow_on : bool, ends : Option(StmtId), why : Option(Why));
 derive(Entry, Clone);
 /// What the solver says of a body: its rejections in program order, none
 /// when the body is accepted. `solved_twice`: the lazy pass rejected the
 /// body and the flow-sensitive pass then judged it. `asked`: in a literal's
 /// body, the rows of `Signature.known` between its captures that the body
-/// relies on and that nothing but the literal makes true (`ask`).
-Verdict :: struct(entries : ArrayList(Entry), solved_twice : bool, asked : ArrayList(Known));
+/// relies on and that nothing but the literal makes true (`ask`). `trail`: how
+/// the loans and origins moved, for the messages; its `puts` are empty for a
+/// body with no entry.
+Verdict :: struct(entries : ArrayList(Entry), solved_twice : bool, asked : ArrayList(Known), trail : Trail);
 derive(Verdict, Clone);
 // A rejection while the passes run: `stmt << 16 | rule << 8 | code`, so that
 // sorting the keys is program order, then §5's order.
-_note :: (fn(raws : &mut ArrayList(u64), stmt : StmtId, rule : Rule, code : Code, ensures(!raws.is_empty())) -> unit)({
-  key := ((u64(stmt) << u64(16)) | (u64(rule_index(rule)) << u64(8)) | u64(_code_index(code)));
-  again := (!raws.is_empty() && (raws(raws.len() - usize(1)) == key));
-  if(!again, {
-    raws.push(key);
-  });
-});
+_key :: (fn(stmt : StmtId, rule : Rule, code : Code, ensures((key >> u64(16)) == u64(stmt))) -> (key : u64))(
+  (u64(stmt) << u64(16)) | (u64(rule_index(rule)) << u64(8)) | u64(_code_index(code))
+);
 // Where the storage ends for the rejection `key`, which is noted at the
 // statement that made the loan.
 _End :: struct(key : u64, at : StmtId);
 derive(_End, Copy, Clone);
+// What the solver had in its hands when it noted the rejection `key`.
+_Why :: struct(key : u64, cause : Cause);
+derive(_Why, Clone);
+/// What one run of the rules leaves: the rejections, each a `_key`, with
+/// where the storage ends for some (`ends`). With `keep` also why each was
+/// noted, and what every statement puts into which class: the reporting
+/// sweep of the first flow-sensitive solve alone keeps them, so the lazy
+/// pass and the solve that keeps refused puts out pay nothing.
+_Notes :: struct(raws : ArrayList(u64), ends : ArrayList(_End), whys : ArrayList(_Why), puts : ArrayList(Put), keep : bool);
+impl(
+  _Notes,
+  new : (fn(keep : bool, ensures(n.raws.is_empty() && (n.keep == keep))) -> (n : Self))(
+    Self(raws : ArrayList(u64).new(), ends : ArrayList(_End).new(), whys : ArrayList(_Why).new(), puts : ArrayList(Put).new(), keep : keep)
+  ),
+  /// The first cause of a rejection stands.
+  because : (fn(self : &mut Self, key : u64, cause : Cause, ensures(!self.whys.is_empty())) -> unit)({
+    if(!self.whys.iter().any({ key }(w) => (w.key == key)), {
+      self.whys.push(_Why(key : key, cause : cause));
+    });
+  })
+);
+_note :: (fn(out : &mut _Notes, stmt : StmtId, rule : Rule, code : Code, ensures(!out.raws.is_empty())) -> unit)({
+  key := _key(stmt, rule, code);
+  again := (!out.raws.is_empty() && (out.raws(out.raws.len() - usize(1)) == key));
+  if(!again, {
+    out.raws.push(key);
+  });
+});
 // A C1 where a scope ends, of the loan `loan_stmt` made: it is noted there,
 // and `s`, where the storage ends, is kept for it.
-_note_end :: (fn(raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), loan_stmt : StmtId, s : StmtId, code : Code, ensures(!raws.is_empty() && !ends.is_empty())) -> unit)({
-  _note(raws, loan_stmt, Rule.C1, code);
-  ends.push(_End(key : ((u64(loan_stmt) << u64(16)) | (u64(rule_index(Rule.C1)) << u64(8)) | u64(_code_index(code))), at : s));
+_note_end :: (fn(out : &mut _Notes, loan_stmt : StmtId, s : StmtId, code : Code, ensures(!out.raws.is_empty() && !out.ends.is_empty())) -> unit)({
+  _note(out, loan_stmt, Rule.C1, code);
+  out.ends.push(_End(key : _key(loan_stmt, Rule.C1, code), at : s));
 });
 // The first statement `ends` has for the rejection `key`.
 _end_of :: (fn(ends : &ArrayList(_End), key : u64, ensures(at.is_none() || !ends.is_empty())) -> (at : Option(StmtId)))({
@@ -230,32 +262,42 @@ _end_of :: (fn(ends : &ArrayList(_End), key : u64, ensures(at.is_none() || !ends
 _same_line :: (fn(a : &Token, b : &Token, ensures(!same || (a.*.*.row == b.*.*.row))) -> (same : bool))(
   (a.*.*.row == b.*.*.row) && (a.*.*.module_path.* == b.*.*.module_path.*)
 );
-/// The entries of the rejections `raws`: in program order, one for a code
-/// on a line. `ends`: where the storage ends, for the rejections noted
-/// where their loan was made.
-_entries :: (fn(body : &Body, raws : &mut ArrayList(u64), ends : &ArrayList(_End), ensures(entries.len() <= raws.len())) -> (entries : ArrayList(Entry)))({
-  raws.sort();
+// Why the rejection `key` of rule `rule` was noted.
+_why_of :: (fn(whys : &ArrayList(_Why), key : u64, rule : Rule, ensures(why.is_none() || !whys.is_empty())) -> (why : Option(Why)))({
+  (mut(i) : usize) = usize(0);
+  while(i < whys.len(), i = (i + usize(1)), {
+    if(whys(i).key == key, {
+      return(.Some(Why(rule : rule, cause : whys(i).cause.clone())));
+    });
+  });
+  .None
+});
+/// The entries of the rejections in `found`: in program order, one for a
+/// code on a line, with where the storage ends for one noted where its loan
+/// was made, and why it was noted when `found` kept that.
+_entries :: (fn(body : &Body, found : &mut _Notes, ensures(entries.len() <= found.raws.len())) -> (entries : ArrayList(Entry)))({
+  found.raws.sort();
   rules := all_rules();
   mut(entries) := ArrayList(Entry).new();
   (mut(i) : usize) = usize(0);
-  while(i < raws.len(), i = (i + usize(1)), {
-    key := raws(i);
+  while(i < found.raws.len(), i = (i + usize(1)), {
+    key := found.raws(i);
     stmt := u32(key >> u64(16));
     rule := rules(usize((key >> u64(8)) & u64(255)));
     code := _code_at(usize(key & u64(255)));
     token := Rc.clone(body.provenance(usize(stmt)).token);
-    (mut(found) : bool) = false;
+    (mut(same) : bool) = false;
     (mut(e) : usize) = usize(0);
-    while(!found && (e < entries.len()), e = (e + usize(1)), {
+    while(!same && (e < entries.len()), e = (e + usize(1)), {
       if((entries(e).code == code) && _same_line(&entries(e).token, &token), {
-        found = true;
+        same = true;
         if(rule_index(rule) < rule_index(entries(e).rule), {
           entries(e).rule = rule;
         });
       });
     });
-    if(!found, {
-      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false, ends : _end_of(ends, key)));
+    if(!same, {
+      entries.push(Entry(code : code, token : token, rule : rule, stmt : stmt, follow_on : false, ends : _end_of(&found.ends, key), why : _why_of(&found.whys, key, rule)));
     });
   });
   entries
@@ -566,6 +608,29 @@ _may_be_one :: (
   });
   true
 });
+/// The cause of a `Classes` rejection: the first two named origins of the
+/// classes `a` and `b` that are not known to be inside each other, or
+/// `static` and a named origin.
+_joined :: (
+  fn(body : &Body, a : &ArrayList(OriginId), a_static : bool, b : &ArrayList(OriginId), b_static : bool, requires((a_static || !a.is_empty()) && (b_static || !b.is_empty())), ensures(match(&cause, .Joined(..) => true, _ => false))) -> (cause : Cause)
+)({
+  if(a_static && !b.is_empty(), {
+    return(Cause.Joined(a : Fixed.Static, b : Fixed.Named(id : b(usize(0)))));
+  });
+  if(b_static && !a.is_empty(), {
+    return(Cause.Joined(a : Fixed.Named(id : a(usize(0))), b : Fixed.Static));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    (mut(k) : usize) = usize(0);
+    while(k < b.len(), k = (k + usize(1)), {
+      if(!(known_inside(body, a(i), b(k)) && known_inside(body, b(k), a(i))), {
+        return(Cause.Joined(a : Fixed.Named(id : a(i)), b : Fixed.Named(id : b(k))));
+      });
+    });
+  });
+  Cause.Joined(a : Fixed.Static, b : Fixed.Static)
+});
 _is_index :: (fn(step : Step, ensures(!yes || (step != Step.DerefRaw))) -> (yes : bool))(
   match(step, .Field(_) => false, .Payload(..) => false, .Index(_) => true, .DerefRef(_) => false, .DerefOwn(_) => false, .DerefRaw => false)
 );
@@ -586,7 +651,7 @@ _same_step :: (fn(a : Step, b : Step, ensures(same || (a != b))) -> (same : bool
 /// here, and each equality that makes two named origins one without `known`
 /// both ways is noted (E0923, `Classes`).
 _tables :: (
-  fn(body : &Body, facts : &Facts, switches : Switches, raws : &mut ArrayList(u64), ensures((t.class_of.len() == facts.vars.len()) && (t.nf.len() == body.places.len()))) -> (t : _Tables)
+  fn(body : &Body, facts : &Facts, switches : Switches, out : &mut _Notes, ensures((t.class_of.len() == facts.vars.len()) && (t.nf.len() == body.places.len()))) -> (t : _Tables)
 )({
   vars := facts.vars.len();
   n := body.stmts.len();
@@ -617,7 +682,10 @@ _tables :: (
       a_static := root_static.get(usize(ra));
       b_static := root_static.get(usize(rb));
       if(switches.has(Rule.Classes) && !_may_be_one(body, root_named.index(usize(ra)), a_static, root_named.index(usize(rb)), b_static), {
-        _note(raws, equality.stmt, Rule.Classes, Code.E0923);
+        _note(out, equality.stmt, Rule.Classes, Code.E0923);
+        if(out.keep, {
+          out.because(_key(equality.stmt, Rule.Classes, Code.E0923), _joined(body, root_named.index(usize(ra)), a_static, root_named.index(usize(rb)), b_static));
+        });
       });
       parent(usize(rb)) = ra;
       joined := root_named.index(usize(rb)).clone();
@@ -868,7 +936,7 @@ _tables :: (
 /// local, a named origin, `static` and another statement's variable all
 /// outlive the call. The flows of the one statement are all there are to
 /// follow: no other statement names a variable this one made.
-_judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit)({
+_judge_lents :: (fn(facts : &Facts, t : &_Tables, out : &mut _Notes, ensures(out.raws.len() >= old(out.raws.len()))) -> unit)({
   if(!t.switches.has(Rule.N5), {
     return(());
   });
@@ -901,7 +969,10 @@ _judge_lents :: (fn(facts : &Facts, t : &_Tables, raws : &mut ArrayList(u64), en
       });
     });
     if(handed_on, {
-      _note(raws, row.stmt, Rule.N5, Code.E0923);
+      _note(out, row.stmt, Rule.N5, Code.E0923);
+      if(out.keep, {
+        out.because(_key(row.stmt, Rule.N5, Code.E0923), Cause.Lent(v : row.var));
+      });
     });
   });
 });
@@ -1313,17 +1384,90 @@ _lent_to :: (fn(body : &Body, temp : LocalId, operands : &ArrayList(LocalId), en
   });
   lent
 });
-/// The first statement after `s` that has an operand rooted at `temp`.
+/// The first statement after `s` that has an operand rooted at `temp`, or
+/// lends what is there again: `free(first(x), inner(x))` gives `free` a new
+/// reference to what the reference that `inner` returned refers to.
 _reader_of :: (
   fn(body : &Body, temp : LocalId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(reader, .Some(r) => ((r > s) && (usize(r) < body.stmts.len())), .None => true))) -> (reader : Option(StmtId))
 )({
   (mut(next) : usize) = (usize(s) + usize(1));
   while(next < body.stmts.len(), next = (next + usize(1)), {
-    if(_operand_locals(body, u32(next)).contains(&temp), {
+    lends := match(&body.stmts(next), .Assign(_, rv) => match(rv, .Ref(_, place, _) => (body.places(usize(place.*)).local == temp), _ => false), _ => false);
+    if(lends || _operand_locals(body, u32(next)).contains(&temp), {
       return(.Some(u32(next)));
     });
   });
   .None
+});
+/// The first statement after `s` that reads a temporary which is live at `s`
+/// and belongs to one of the classes `holders`.
+_first_reader :: (
+  fn(body : &Body, t : &_Tables, holders : &ArrayList(u32), live : &Bits, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(match(reader, .Some(r) => ((r > s) && (usize(r) < body.stmts.len())), .None => true))) -> (reader : Option(StmtId))
+)({
+  (mut(first) : Option(StmtId)) = .None;
+  (mut(h) : usize) = usize(0);
+  while(h < holders.len(), h = (h + usize(1)), {
+    members := t.members.index(usize(holders(h)));
+    (mut(m) : usize) = usize(0);
+    while(m < members.len(), m = (m + usize(1)), {
+      local := members(m);
+      if(live.get(usize(local)) && (body.locals(usize(local)).kind == LocalKind.Temp), {
+        match(
+          _reader_of(body, local, s),
+          .Some(r) => if(match(first, .Some(f) => (r < f), .None => true), {
+            first = .Some(r);
+          }),
+          .None => ()
+        );
+      });
+    });
+  });
+  first
+});
+/// The operand temporary `temp` holds a loan because a binding of the program
+/// does: it is a copy of the binding (`f(&mut xs, q)`), or lends again what
+/// the binding refers to. The loan was made at statement `made`; one that the
+/// temporary's own `ref` makes is the operand's alone.
+_from_a_binding :: (fn(body : &Body, temp : LocalId, made : StmtId, requires(usize(temp) < body.locals.len()), ensures(!from || (body.stmts.len() > usize(0)))) -> (from : bool))({
+  (mut(cur) : LocalId) = temp;
+  (mut(turns) : usize) = usize(0);
+  while(turns < body.locals.len(), turns = (turns + usize(1)), {
+    (mut(source) : Option(LocalId)) = .None;
+    (mut(s) : usize) = usize(0);
+    (mut(found) : bool) = false;
+    while(!found && (s < body.stmts.len()), s = (s + usize(1)), {
+      match(
+        &body.stmts(s),
+        .Assign(dest, rv) => {
+          fills := match(dest, .Some(d) => ((body.places(usize(d.*)).local == cur) && (body.places(usize(d.*)).step_count == u32(0))), .None => false);
+          if(fills, {
+            found = true;
+            if(u32(s) == made, {
+              return(false);
+            });
+            source = match(
+              rv,
+              .Use(value) => match(value.*, .Copy(p) => Option(LocalId).Some(body.places(usize(p)).local), .Move(p) => Option(LocalId).Some(body.places(usize(p)).local), _ => Option(LocalId).None),
+              .Ref(_, p, _) => Option(LocalId).Some(body.places(usize(p.*)).local),
+              _ => Option(LocalId).None
+            );
+          });
+        },
+        _ => ()
+      );
+    });
+    match(
+      source,
+      .Some(l) => {
+        if(body.locals(usize(l)).kind != LocalKind.Temp, {
+          return(true);
+        });
+        cur = l;
+      },
+      .None => return(false)
+    );
+  });
+  false
 });
 /// E0910 or E0911 for a conflict at `s` with the live loan `loan`
 /// (decision 28): E0910 when every class that holds the loan live belongs
@@ -1335,13 +1479,14 @@ _reader_of :: (
 _conflict_code :: (
   fn(
     body : &Body,
+    facts : &Facts,
     t : &_Tables,
     held : &Held,
     classes : &ArrayList(u32),
     locals : &Bits,
     s : StmtId,
     loan : LoanId,
-    requires(usize(s) < body.stmts.len()),
+    requires((usize(s) < body.stmts.len()) && (usize(loan) < facts.loans.len())),
     ensures((code == Code.E0910) || (code == Code.E0911))
   ) -> (code : Code)
 )({
@@ -1356,6 +1501,7 @@ _conflict_code :: (
       holders.push(classes(c));
     });
   });
+  made := facts.loans(usize(loan)).stmt;
   (mut(cur) : StmtId) = s;
   (mut(going) : bool) = true;
   while(going, {
@@ -1370,7 +1516,7 @@ _conflict_code :: (
         while(every && (m < members.len()), m = (m + usize(1)), {
           local := members(m);
           if(locals.get(usize(local)), {
-            every = ((body.locals(usize(local)).kind == LocalKind.Temp) && (operands.contains(&local) || _lent_to(body, local, &operands)));
+            every = ((body.locals(usize(local)).kind == LocalKind.Temp) && (operands.contains(&local) || _lent_to(body, local, &operands)) && !_from_a_binding(body, local, made));
           });
         });
       });
@@ -1378,7 +1524,13 @@ _conflict_code :: (
         return(Code.E0910);
       });
     });
-    next := match(shape.fills, .Some(temp) => _reader_of(body, temp, cur), .None => Option(StmtId).None);
+    // A statement of a block that is itself an operand fills none: the call
+    // or literal is the one that reads the temporary that holds the loan.
+    next := match(
+      shape.fills,
+      .Some(temp) => _reader_of(body, temp, cur),
+      .None => if(cur == s, _first_reader(body, t, &holders, locals, s), Option(StmtId).None)
+    );
     match(
       next,
       .Some(reader) => {
@@ -1448,6 +1600,35 @@ _refused_on_entry :: (
   });
   refused
 });
+/// The cause of a rejection that `loan` brings: the live locals of
+/// `locals` with a position in a class of `classes` that holds it, and the
+/// named origins of such classes.
+_held_by :: (
+  fn(t : &_Tables, held : &Held, classes : &ArrayList(u32), locals : &Bits, loan : LoanId, access : Option(Access), ensures(match(&cause, .Conflict(l, _, _, _) => (l.* == loan), _ => false))) -> (cause : Cause)
+)({
+  mut(holders) := ArrayList(LocalId).new();
+  mut(named) := ArrayList(OriginId).new();
+  (mut(c) : usize) = usize(0);
+  while(c < classes.len(), c = (c + usize(1)), {
+    if(held.has(classes(c), loan), {
+      members := t.members.index(usize(classes(c)));
+      (mut(m) : usize) = usize(0);
+      while(m < members.len(), m = (m + usize(1)), {
+        if((usize(members(m)) < locals.size) && locals.get(usize(members(m))) && !holders.contains(members.index(m)), {
+          holders.push(members(m));
+        });
+      });
+      names := t.named.index(usize(classes(c)));
+      m = usize(0);
+      while(m < names.len(), m = (m + usize(1)), {
+        if(!named.contains(names.index(m)), {
+          named.push(names(m));
+        });
+      });
+    });
+  });
+  Cause.Conflict(loan : loan, access : access, holders : holders, named : named)
+});
 /// The locals live while statement `s`, a `suspend` or an await that blocks,
 /// waits: after its operands are read and before its destination is stored.
 _live_while_waiting :: (
@@ -1483,9 +1664,9 @@ _judge_suspend :: (
     held : &Held,
     s : StmtId,
     at_yield : bool,
-    raws : &mut ArrayList(u64),
+    out : &mut _Notes,
     requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
-    ensures(raws.len() >= old(raws.len()))
+    ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
 )({
   across := _live_while_waiting(body, graph, live, s);
@@ -1497,7 +1678,10 @@ _judge_suspend :: (
     storage := _storage(body, facts.loans(id).place);
     cond(
       !at_yield => if(t.switches.has(Rule.Rule4) && (storage == _Storage.GlobalMut), {
-        _note(raws, s, Rule.Rule4, Code.E0911);
+        _note(out, s, Rule.Rule4, Code.E0911);
+        if(out.keep, {
+          out.because(_key(s, Rule.Rule4, Code.E0911), _held_by(t, held, &classes, &across, loans(k), .None));
+        });
       }),
       // Its put into the item is the same violation, reported there (N2).
       _refused_on_entry(body, facts, t, held, &classes, loans(k)) => (),
@@ -1508,7 +1692,10 @@ _judge_suspend :: (
         of_frame := ((storage == _Storage.Frame) && !t.through_ref.get(id));
         exclusive := ((storage == _Storage.Frame) && t.through_ref.get(id) && !t.shared_first.get(id));
         if(t.switches.has(Rule.G6) && ((storage == _Storage.GlobalMut) || of_frame || (exclusive && (body.kind == BodyKind.Coroutine))), {
-          _note(raws, s, Rule.G6, Code.E0942);
+          _note(out, s, Rule.G6, Code.E0942);
+          if(out.keep, {
+            out.because(_key(s, Rule.G6, Code.E0942), _held_by(t, held, &classes, &across, loans(k), .None));
+          });
         });
       }
     );
@@ -1527,7 +1714,18 @@ _judge_suspend :: (
         // item), it is the same violation.
         held_across := (more && (body.signature.origins(usize(atom - t.loan_count)).kind == OriginKind.PerResume));
         if(held_across && !_refuses(body, facts, t, class, atom), {
-          _note(raws, s, Rule.C16, Code.E0942);
+          _note(out, s, Rule.C16, Code.E0942);
+          if(out.keep, {
+            mut(holders) := ArrayList(LocalId).new();
+            members := t.members.index(usize(class));
+            (mut(m) : usize) = usize(0);
+            while(m < members.len(), m = (m + usize(1)), {
+              if(across.get(usize(members(m))), {
+                holders.push(members(m));
+              });
+            });
+            out.because(_key(s, Rule.C16, Code.E0942), Cause.Carried(origin : (atom - t.loan_count), holders : holders));
+          });
         });
       });
     });
@@ -1625,10 +1823,9 @@ _judge_before :: (
     live : &Liveness,
     held : &Held,
     s : StmtId,
-    raws : &mut ArrayList(u64),
-    ends : &mut ArrayList(_End),
+    out : &mut _Notes,
     requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
-    ensures(raws.len() >= old(raws.len()))
+    ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
 )({
   shape := _shape(body, s);
@@ -1665,13 +1862,16 @@ _judge_before :: (
           stops := (match(access.kind, .Drop(_) => true, _ => false) && facts.spared.contains(&Spared(stmt : s, loan : loans(k))));
           if(!its_own && (touch.writes || strong) && _overlaps(body, t, access.place, touch.deep && !stops, loan.place), {
             if(!(ends_storage && _refused_on_entry(body, facts, t, held, &classes, loans(k))), {
-              code := _conflict_code(body, t, held, &classes, locals, s, loans(k));
+              code := _conflict_code(body, facts, t, held, &classes, locals, s, loans(k));
               // The program wrote nothing where a scope ends: the entry is
               // where the loan was made (§5.3).
               if(scope_end, {
-                _note_end(raws, ends, loan.stmt, s, code);
+                _note_end(out, loan.stmt, s, code);
               }, {
-                _note(raws, s, Rule.C1, code);
+                _note(out, s, Rule.C1, code);
+              });
+              if(out.keep, {
+                out.because(_key(if(scope_end, loan.stmt, s), Rule.C1, code), _held_by(t, held, &classes, locals, loans(k), .Some(access)));
               });
             });
           });
@@ -1694,7 +1894,16 @@ _judge_before :: (
         (mut(k) : usize) = usize(0);
         while(k < during_loans.len(), k = (k + usize(1)), {
           if((during_loans(k) != activated) && _overlaps(body, t, place, true, facts.loans(usize(during_loans(k))).place), {
-            _note(raws, s, Rule.C2, _conflict_code(body, t, held, &classes, locals, s, during_loans(k)));
+            code := _conflict_code(body, facts, t, held, &classes, locals, s, during_loans(k));
+            _note(out, s, Rule.C2, code);
+            if(out.keep, {
+              made := Access(place : place, kind : AccessKind.Ref(is_mut : true));
+              by_needed := _held_by(t, held, &during_classes, &during, during_loans(k), .Some(made));
+              // Nothing holds the loan once the operands are read: one of
+              // them carries it into the callee, and its local is the holder.
+              carried := match(&by_needed, .Conflict(_, _, holders, named) => (holders.is_empty() && named.is_empty()), _ => false);
+              out.because(_key(s, Rule.C2, code), if(carried, _held_by(t, held, &during_classes, locals, during_loans(k), .Some(made)), by_needed));
+            });
           });
         });
       });
@@ -1702,7 +1911,7 @@ _judge_before :: (
   });
   match(
     &body.stmts(usize(s)),
-    .Suspend(kind, _, _, _) => _judge_suspend(body, graph, facts, t, live, held, s, match(kind.*, .Yield => true, .Await(_) => false), raws),
+    .Suspend(kind, _, _, _) => _judge_suspend(body, graph, facts, t, live, held, s, match(kind.*, .Yield => true, .Await(_) => false), out),
     _ => ()
   );
 });
@@ -1719,9 +1928,9 @@ _judge_after :: (
     live : &Liveness,
     held : &Held,
     s : StmtId,
-    raws : &mut ArrayList(u64),
+    out : &mut _Notes,
     requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())),
-    ensures(raws.len() >= old(raws.len()))
+    ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
 )({
   shape := _shape(body, s);
@@ -1732,7 +1941,10 @@ _judge_after :: (
     (mut(k) : usize) = usize(0);
     while(k < loans.len(), k = (k + usize(1)), {
       if(_storage(body, facts.loans(usize(loans(k))).place) == _Storage.GlobalMut, {
-        _note(raws, s, Rule.Rule3, Code.E0911);
+        _note(out, s, Rule.Rule3, Code.E0911);
+        if(out.keep, {
+          out.because(_key(s, Rule.Rule3, Code.E0911), _held_by(t, held, &classes, &after, loans(k), .None));
+        });
       });
     });
   });
@@ -1767,6 +1979,13 @@ _loan_of_bound :: (
     .None => true
   )
 );
+/// Rule `rule` refuses `atom` where `by` judges it, at statement `s`.
+_refuse :: (fn(out : &mut _Notes, t : &_Tables, s : StmtId, rule : Rule, code : Code, atom : u32, by : Fixed, requires(atom != t.static_atom), ensures(!out.raws.is_empty())) -> unit)({
+  _note(out, s, rule, code);
+  if(out.keep, {
+    out.because(_key(s, rule, code), Cause.Refused(what : _atom(t, atom), by : by));
+  });
+});
 /// N1 to N4 for one atom that statement `s` puts into class `class`
 /// (§5.4). Into a class with a named member `M`: a placeholder `⌈N⌉` needs
 /// `known(N ⊆ M)` (N1, E0923), and a loan may not be of the frame's own
@@ -1782,7 +2001,7 @@ _loan_of_bound :: (
 /// points at a value (`OriginVar.to_value`). The placeholder of `static` is
 /// inside every origin.
 _judge_put :: (
-  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
+  fn(body : &Body, facts : &Facts, t : &_Tables, class : usize, atom : u32, s : StmtId, out : &mut _Notes, ensures(out.raws.len() >= old(out.raws.len()))) -> unit
 )({
   is_loan := (atom < t.loan_count);
   is_static := (atom == t.static_atom);
@@ -1790,10 +2009,10 @@ _judge_put :: (
     if(t.has_static.get(class) && t.switches.has(Rule.N3), {
       cond(
         is_loan => if(_of_frame(body, facts, t, atom), {
-          _note(raws, s, Rule.N3, Code.E0912);
+          _refuse(out, t, s, Rule.N3, Code.E0912, atom, Fixed.Static);
         }),
         is_static => (),
-        true => _note(raws, s, Rule.N3, Code.E0923)
+        true => _refuse(out, t, s, Rule.N3, Code.E0923, atom, Fixed.Static)
       );
     });
     names := t.named.index(class);
@@ -1801,11 +2020,11 @@ _judge_put :: (
     while(k < names.len(), k = (k + usize(1)), {
       cond(
         is_loan => {
-          match(_n2_refuses(body, facts, t, names(k), atom), .Some(code) => _note(raws, s, Rule.N2, code), .None => ());
+          match(_n2_refuses(body, facts, t, names(k), atom), .Some(code) => _refuse(out, t, s, Rule.N2, code, atom, Fixed.Named(id : names(k))), .None => ());
         },
         is_static => (),
         true => if(t.switches.has(Rule.N1) && !known_inside(body, atom - t.loan_count, names(k)), {
-          _note(raws, s, Rule.N1, Code.E0923);
+          _refuse(out, t, s, Rule.N1, Code.E0923, atom, Fixed.Named(id : names(k)));
         })
       );
     });
@@ -1816,21 +2035,26 @@ _judge_put :: (
     while(k < bound.len(), k = (k + usize(1)), {
       cond(
         is_loan => if(!t.through_ref.get(usize(atom)) && !(facts.loans(usize(atom)).of_reference && facts.vars(usize(bound(k))).to_value) && !_loan_of_bound(body, facts, bound(k), atom), {
-          _note(raws, s, Rule.N4, Code.E0923);
+          _refuse(out, t, s, Rule.N4, Code.E0923, atom, Fixed.Bound(v : bound(k)));
         }),
         is_static => (),
-        true => _note(raws, s, Rule.N4, Code.E0923)
+        true => _refuse(out, t, s, Rule.N4, Code.E0923, atom, Fixed.Bound(v : bound(k)))
       );
     });
   });
 });
+/// Atom `atom` as a cause names it. The placeholder of `static` is refused
+/// nowhere, so none names it.
+_atom :: (fn(t : &_Tables, atom : u32, requires(atom != t.static_atom), ensures(match(a, .Loan(_) => (atom < t.loan_count), .Origin(_) => (atom >= t.loan_count)))) -> (a : Atom))(
+  if(atom < t.loan_count, Atom.Loan(id : atom), Atom.Origin(id : (atom - t.loan_count)))
+);
 /// N1 to N4 for what statement `s` puts into the classes, `puts`.
 _judge_puts :: (
-  fn(body : &Body, facts : &Facts, t : &_Tables, puts : &Held, s : StmtId, raws : &mut ArrayList(u64), ensures(raws.len() >= old(raws.len()))) -> unit
+  fn(body : &Body, facts : &Facts, t : &_Tables, puts : &Held, s : StmtId, out : &mut _Notes, ensures(out.raws.len() >= old(out.raws.len()))) -> unit
 )({
   (mut(i) : usize) = usize(0);
   while(i < puts.pairs.len(), i = (i + usize(1)), {
-    _judge_put(body, facts, t, usize(puts.pairs(i) >> u64(32)), u32(puts.pairs(i) & _ATOM_MASK), s, raws);
+    _judge_put(body, facts, t, usize(puts.pairs(i) >> u64(32)), u32(puts.pairs(i) & _ATOM_MASK), s, out);
   });
 });
 /// What statement `s` puts into the classes, `puts`, relies on what the
@@ -1867,9 +2091,9 @@ _ask_classes :: (fn(body : &Body, t : &_Tables, asked : &mut ArrayList(Known), e
 /// One of N1 to N4 refuses `atom` in class `class`. The placeholder of
 /// `static` is refused nowhere.
 _refuses :: (fn(body : &Body, facts : &Facts, t : &_Tables, class : u32, atom : u32, ensures(!refused || (atom != t.static_atom))) -> (refused : bool))({
-  mut(found) := ArrayList(u64).new();
+  mut(found) := _Notes.new(false);
   _judge_put(body, facts, t, usize(class), atom, u32(0), &mut found);
-  !found.is_empty()
+  !found.raws.is_empty()
 });
 /// `rule` is one of N1 to N4.
 _is_n_rule :: (fn(rule : Rule, ensures(!yes || (rule != Rule.C1))) -> (yes : bool))((rule == Rule.N1) || (rule == Rule.N2) || (rule == Rule.N3) || (rule == Rule.N4));
@@ -1986,10 +2210,10 @@ _transfer :: (
     s : StmtId,
     quarantine : bool,
     report : bool,
-    raws : &mut ArrayList(u64),
+    out : &mut _Notes,
     asked : &mut ArrayList(Known),
     requires(usize(s) < body.stmts.len()),
-    ensures(raws.len() >= old(raws.len()))
+    ensures(out.raws.len() >= old(out.raws.len()))
   ) -> unit
 )({
   mut(puts) := Held.new();
@@ -2038,11 +2262,20 @@ _transfer :: (
     });
   });
   if(report, {
-    _judge_puts(body, facts, t, &puts, s, raws);
+    _judge_puts(body, facts, t, &puts, s, out);
     if(t.by_literal, {
       _ask_puts(body, t, &puts, asked);
     });
-    _judge_puts(body, facts, t, &denied, s, raws);
+    _judge_puts(body, facts, t, &denied, s, out);
+    if(out.keep, {
+      (mut(i) : usize) = usize(0);
+      while(i < puts.pairs.len(), i = (i + usize(1)), {
+        atom := u32(puts.pairs(i) & _ATOM_MASK);
+        if(atom != t.static_atom, {
+          out.puts.push(Put(class : u32(puts.pairs(i) >> u64(32)), what : _atom(t, atom), stmt : s));
+        });
+      });
+    });
   });
   // The locals the statement assigns whole.
   mut(accesses) := ArrayList(Access).new();
@@ -2107,17 +2340,16 @@ _lazy_accepts :: (
   fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(clean || (body.stmts.len() > usize(0)) || (facts.vars.len() > usize(0)))) -> (clean : bool)
 )({
   held := _lazy_state(facts, t);
-  mut(found) := ArrayList(u64).new();
-  mut(ends) := ArrayList(_End).new();
+  mut(found) := _Notes.new(false);
   _judge_puts(body, facts, t, &held, u32(0), &mut found);
   (mut(s) : usize) = usize(0);
-  while(found.is_empty() && (s < body.stmts.len()), s = (s + usize(1)), {
+  while(found.raws.is_empty() && (s < body.stmts.len()), s = (s + usize(1)), {
     if(graph.reachable.get(s), {
-      _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found, &mut ends);
+      _judge_before(body, graph, facts, t, live, &held, u32(s), &mut found);
       _judge_after(body, graph, facts, t, live, &held, u32(s), &mut found);
     });
   });
-  found.is_empty()
+  found.raws.is_empty()
 });
 /// Statement `s` starts a run of statements: it is not entered only by
 /// falling out of the statement before it. What the classes hold is kept
@@ -2141,8 +2373,7 @@ _sweep :: (
     reached : &mut Bits,
     quarantine : bool,
     report : bool,
-    raws : &mut ArrayList(u64),
-    ends : &mut ArrayList(_End),
+    out : &mut _Notes,
     asked : &mut ArrayList(Known),
     requires((graph.succ_first.len() == (body.stmts.len() + usize(1))) && (entry.len() == body.stmts.len()) && (reached.size == body.stmts.len())),
     ensures(!(report && changed))
@@ -2162,11 +2393,11 @@ _sweep :: (
     });
     if(running, {
       if(report, {
-        _judge_before(body, graph, facts, t, live, &cur, s, raws, ends);
+        _judge_before(body, graph, facts, t, live, &cur, s, out);
       });
-      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, raws, asked);
+      _transfer(body, facts, t, live, &mut cur, s, quarantine, report, out, asked);
       if(report, {
-        _judge_after(body, graph, facts, t, live, &cur, s, raws);
+        _judge_after(body, graph, facts, t, live, &cur, s, out);
       });
       // A successor that is no start is the next statement.
       running = false;
@@ -2195,7 +2426,7 @@ _sweep :: (
 /// statement, to a fixpoint over the loops' back edges, and then every
 /// rule at every statement a path reaches. `quarantine`: `_transfer`.
 _solve_flow :: (
-  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, raws : &mut ArrayList(u64), ends : &mut ArrayList(_End), asked : &mut ArrayList(Known), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(raws.len() >= old(raws.len()))) -> unit
+  fn(body : &Body, graph : &Graph, facts : &Facts, t : &_Tables, live : &Liveness, quarantine : bool, out : &mut _Notes, asked : &mut ArrayList(Known), requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(out.raws.len() >= old(out.raws.len()))) -> unit
 )({
   n := body.stmts.len();
   if(n == usize(0), {
@@ -2211,9 +2442,9 @@ _solve_flow :: (
   reached.set(usize(0));
   (mut(more) : bool) = true;
   while(more, {
-    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, raws, ends, asked);
+    more = _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, false, out, asked);
   });
-  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, raws, ends, asked);
+  _sweep(body, graph, facts, t, live, &mut entry, &mut reached, quarantine, true, out, asked);
 });
 /// Every rejection of `body`, from its facts and its graph
 /// (`build_graph(body)`), under `switches`. `.Err` says why the facts are
@@ -2234,10 +2465,9 @@ solve :: (
     },
     .None => ()
   );
-  mut(raws) := ArrayList(u64).new();
-  mut(ends) := ArrayList(_End).new();
-  t := _tables(body, facts, switches, &mut raws);
-  _judge_lents(facts, &t, &mut raws);
+  mut(notes) := _Notes.new(true);
+  t := _tables(body, facts, switches, &mut notes);
+  _judge_lents(facts, &t, &mut notes);
   live := liveness(body, graph, LiveMode.Origins);
   mut(asked) := ArrayList(Known).new();
   if(t.by_literal, {
@@ -2246,15 +2476,15 @@ solve :: (
   // A class rule that failed is a rejection already: the lazy pass, which
   // may only accept, has nothing to say. Nor has it on a body that may ask
   // something of its literal: it puts more than the body does.
-  (mut(lazy) : bool) = (raws.is_empty() && !t.by_literal && switches.has(Rule.Lazy));
+  (mut(lazy) : bool) = (notes.raws.is_empty() && !t.by_literal && switches.has(Rule.Lazy));
   (mut(clean) : bool) = false;
   if(lazy, {
     clean = _lazy_accepts(body, graph, facts, &t, &live);
   });
   if(!clean, {
-    _solve_flow(body, graph, facts, &t, &live, false, &mut raws, &mut ends, &mut asked);
+    _solve_flow(body, graph, facts, &t, &live, false, &mut notes, &mut asked);
   });
-  mut(entries) := _entries(body, &mut raws, &ends);
+  mut(entries) := _entries(body, &mut notes);
   (mut(n_entries) : usize) = usize(0);
   (mut(e) : usize) = usize(0);
   while(e < entries.len(), e = (e + usize(1)), {
@@ -2263,18 +2493,17 @@ solve :: (
     });
   });
   if(n_entries > usize(1), {
-    mut(again) := ArrayList(u64).new();
-    mut(again_ends) := ArrayList(_End).new();
-    _solve_flow(body, graph, facts, &t, &live, true, &mut again, &mut again_ends, &mut asked);
+    mut(again) := _Notes.new(false);
+    _solve_flow(body, graph, facts, &t, &live, true, &mut again, &mut asked);
     rules := all_rules();
-    mut(direct_raws) := ArrayList(u64).new();
+    mut(direct_notes) := _Notes.new(false);
     (mut(i) : usize) = usize(0);
-    while(i < again.len(), i = (i + usize(1)), {
-      if(_is_n_rule(rules(usize((again(i) >> u64(8)) & u64(255)))), {
-        direct_raws.push(again(i));
+    while(i < again.raws.len(), i = (i + usize(1)), {
+      if(_is_n_rule(rules(usize((again.raws(i) >> u64(8)) & u64(255)))), {
+        direct_notes.raws.push(again.raws(i));
       });
     });
-    direct := _entries(body, &mut direct_raws, &again_ends);
+    direct := _entries(body, &mut direct_notes);
     e = usize(0);
     while(e < entries.len(), e = (e + usize(1)), {
       if(_is_n_rule(entries(e).rule), {
@@ -2287,6 +2516,9 @@ solve :: (
       });
     });
   });
-  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean), asked : asked))
+  if(entries.is_empty(), {
+    notes.puts.clear();
+  });
+  .Ok(Verdict(entries : entries, solved_twice : (lazy && !clean), asked : asked, trail : Trail(class_of : t.class_of.clone(), puts : notes.puts.clone())))
 });
-export(Rule, RULE_COUNT, rule_index, rule_name, all_rules, Switches, Code, code_text, Entry, Verdict, solve);
+export(Rule, RULE_COUNT, rule_index, rule_name, all_rules, Switches, Code, code_text, Why, Entry, Verdict, solve);

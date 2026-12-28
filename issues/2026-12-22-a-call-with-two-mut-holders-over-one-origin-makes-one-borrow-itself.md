@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid program is refused (E0911): after the call, the first holder cannot be read at all.
 
-**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both refuse it.
+**Found:** 2026-12-22, by lane `v91-fix-k1-origins` while probing `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`. The v0.2.90 seed and H2's stage 1 (`66bf555783`) both refuse it.
 
 ## Reproducer
 

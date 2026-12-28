@@ -79,11 +79,11 @@
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_new, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
-{ type_requires_explicit_copy, get_all_some_types, resolution_chain_end } :: import("../../types/utils.yo");
+{ first_type_visit, type_requires_explicit_copy, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
   PlaceId,
@@ -413,7 +413,7 @@ impl(
 /// - `infos` is the table the evaluator filled for the body's nodes.
 /// - `scopes` is the region stack, outermost first; `scopes(0)` is the body.
 /// - `vars` maps a variable of the environment (its name and declaration
-///   token, `var_key`) to its local.
+///   token, `same_variable`) to its local.
 /// - `loops` are the enclosing loops, outermost first.
 /// - `reachable`: the next statement emitted can be reached. False after a
 ///   `return`, a `diverge`, a `jump` or a `branch`, until a target that some
@@ -431,7 +431,10 @@ Lower :: struct(
   infos : ExprInfoTable,
   spec : BodySpec,
   scopes : ArrayList(Scope),
-  vars : HashMap(String, LocalId),
+  vars : VarMap,
+  /// The `global` local of each C object the body reaches through a module
+  /// value (`fcntl.O_RDONLY`), by the object's name: no variable names it.
+  c_members : HashMap(String, LocalId),
   loops : ArrayList(LoopFrame),
   /// The `return` whose value is being lowered, until the first contract
   /// check in it (`drops.yo`'s `drops_before_exit_check`).
@@ -534,10 +537,65 @@ Lower :: struct(
   /// is lowered (`lowered.yo`): that node has no annotation of its own.
   annotation : Option(AstExpr)
 );
-/// The key of a variable in `Lower.vars`: its name and where it was
-/// declared. Not its `id`, which a branch that reassigns it changes.
-var_key :: (fn(v : &Variable, ensures(key.len() > v.*.*.name.len())) -> (key : String))(
-  `${v.*.*.name}@${token_position(&v.*.*.token)}/${v.*.*.token.*.character}`
+/// `a` and `b` are one variable: their names and where they were declared.
+/// Not their `id`, which a branch that reassigns the variable changes. One
+/// module can be spelled two ways, so two positions whose paths differ are
+/// compared as `token_position` spells them.
+same_variable :: (fn(a : &Variable, b : &Variable, ensures(!same || (a.*.*.name == b.*.*.name))) -> (same : bool))({
+  at := Rc.clone(a.*.*.token);
+  bt := Rc.clone(b.*.*.token);
+  (at.*.character == bt.*.character) && (at.*.row == bt.*.row) && (at.*.column == bt.*.column) && (a.*.*.name == b.*.*.name) && ((at.*.module_path.* == bt.*.module_path.*) || (token_position(&at) == token_position(&bt)))
+});
+/// One variable of a `VarMap`: its local, and the row before it that was
+/// declared at the same place of its module.
+_VarRow :: struct(v : Variable, l : LocalId, before : Option(usize));
+/// The local of each variable a body has met (`same_variable`), found by
+/// where the variable was declared. The evaluator's temporaries for one node
+/// share its token, so one place can have several rows.
+VarMap :: struct(rows : ArrayList(_VarRow), last_at : HashMap(u64, usize));
+_place_number :: (fn(v : &Variable, ensures((at >> u64(32)) == u64(v.*.*.token.*.row))) -> (at : u64))((u64(v.*.*.token.*.row) << u64(32)) | u64(v.*.*.token.*.character));
+impl(
+  VarMap,
+  new : (fn(ensures(m.rows.is_empty())) -> (m : Self))(Self(rows : ArrayList(_VarRow).new(), last_at : HashMap(u64, usize).new())),
+  /// How many variables have a local.
+  len : (fn(self : &Self, ensures(n == self.rows.len())) -> (n : usize))(self.rows.len()),
+  _row_of : (fn(self : &Self, v : &Variable, ensures(match(at, .Some(i) => (i < self.rows.len()), .None => true))) -> (at : Option(usize)))({
+    (mut(row) : Option(usize)) = self.last_at.get(&_place_number(v)).copied();
+    while(match(row, .Some(i) => !same_variable(&self.rows(i).v, v), .None => false), {
+      row = match(row, .Some(i) => self.rows(i).before, .None => .None);
+    });
+    row
+  }),
+  /// The local of `v`.
+  get : (fn(self : &Self, v : &Variable, ensures(l.is_none() || (self.rows.len() > usize(0)))) -> (l : Option(LocalId)))(
+    match(self._row_of(v), .Some(i) => .Some(self.rows(i).l), .None => .None)
+  ),
+  /// Give `v` the local `l`, in place of the one it had.
+  insert : (fn(self : &mut Self, v : &Variable, l : LocalId, ensures(self.rows.len() >= old(self.rows.len()))) -> unit)(
+    match(
+      self._row_of(v),
+      .Some(i) => {
+        self.rows(i).l = l;
+      },
+      .None => {
+        place := _place_number(v);
+        fresh := self.rows.len();
+        before := self.last_at.insert(place, fresh);
+        self.rows.push(_VarRow(v : Rc.clone(v.*), l : l, before : before));
+      }
+    )
+  ),
+  /// Keep the variables whose local `stays` has set.
+  keep : (fn(self : &mut Self, stays : &ArrayList(bool), ensures(self.rows.len() <= old(self.rows.len()))) -> unit)({
+    mut(kept) := Self.new();
+    (mut(i) : usize) = usize(0);
+    while(i < self.rows.len(), i = (i + usize(1)), {
+      if(stays(usize(self.rows(i).l)), {
+        kept.insert(&self.rows(i).v, self.rows(i).l);
+      });
+    });
+    self.* = kept;
+  })
 );
 /// The id a node's record is kept under: its own, and for the transparent
 /// wrap `unsafe(e)` its operand's, as codegen's `get_expr_info` reads it.
@@ -649,8 +707,9 @@ _stored_parts :: (fn(types : &SharedList(TypeValue), ensures(parts.len() == type
 });
 /// Whether `ty` is untyped or holds an untyped part that `stored_type`
 /// reaches: through arrays, slices, tuples, records (the type of `.{ … }`,
-/// which has no name) and what is behind a reference. A type with a name
-/// declares its fields' types.
+/// which has no name) and what is behind a reference. A type with a name, and
+/// one that a type function makes (`Pair(T)`, which has none), declares its
+/// fields' types.
 _holds_untyped :: (fn(ty : &TypeValue, ensures(holds || !(is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)))) -> (holds : bool))(
   cond(
     (is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty)) => true,
@@ -659,7 +718,7 @@ _holds_untyped :: (fn(ty : &TypeValue, ensures(holds || !(is_comptime_int_type(t
       Rc(.Array(element, _, _)) => recur(element),
       Rc(.SliceT(element)) => recur(element),
       Rc(.Tuple(_, types)) => _any_untyped(types),
-      Rc(.Struct({ name, field_types, is_reference_semantics, is_source_namespace })) => (name.is_empty() && !is_reference_semantics.* && !is_source_namespace.* && _any_untyped(field_types)),
+      Rc(.Struct({ name, field_types, is_reference_semantics, is_source_namespace, constructor_func_id })) => (name.is_empty() && constructor_func_id.is_empty() && !is_reference_semantics.* && !is_source_namespace.* && _any_untyped(field_types)),
       Rc(.Reference(pointee, _, _)) => recur(pointee),
       Rc(.Pointer(pointee)) => recur(pointee),
       Rc(.ValueSlot(inner)) => recur(inner),
@@ -744,7 +803,8 @@ impl(
       infos : infos.clone(),
       spec : spec,
       scopes : scopes,
-      vars : HashMap(String, LocalId).new(),
+      vars : VarMap.new(),
+      c_members : HashMap(String, LocalId).new(),
       loops : ArrayList(LoopFrame).new(),
       return_at : Option(AstExpr).None,
       reachable : true,
@@ -755,7 +815,7 @@ impl(
       events : ArrayList(String).new(),
       static_values : ArrayList(EvalValue).new(),
       const_values : ArrayList(ConstValue).new(),
-      types : type_walk_new(.Some(ctor_origin_param_names), .Some(associated_type_written)),
+      types : type_walk_take(.Some(ctor_origin_param_names), .Some(associated_type_written)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
@@ -942,13 +1002,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
     l := self._add_declared(v, kind, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     was := self.inferring;
     self.inferring = (was || is_minted(v));
     entered := self.enter_origins(l);
@@ -1010,13 +1069,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := variable_slot_type(v);
     l := self._add_declared(v, LocalKind.Param, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     self.pending_params.push(l);
     self.pending_slots.push(Rc.clone(sig.*));
     .Ok(l)
@@ -1096,13 +1154,12 @@ impl(
       ensures(match(&r, .Ok(l) => (usize(l.*) == old(self.b.body.locals.len())), .Err(_) => true))
     ) -> (r : Result(LocalId, Stop))
   )({
-    key := var_key(v);
-    if(self.vars.get(&key).is_some(), {
+    if(self.vars.get(v).is_some(), {
       return(.Err(Stop.Fault(rule : String.from("declared-twice"), what : `the variable \`${v.*.*.name}\` already has a local`, at : Rc.clone(v.*.*.token))));
     });
     ty := t_reference(&variable_slot_type(v), is_mut);
     l := self._add_declared(v, kind, &ty);
-    _old := self.vars.insert(key, l);
+    self.vars.insert(v, l);
     self.inferring = true;
     entered := self.enter_origins(l);
     self.inferring = false;
@@ -1601,7 +1658,9 @@ impl(
     // hidden type, when that holds nothing but `static`: what stands at the
     // opaque position is `'static` too, as it is for a type parameter bound
     // to such a type. `dyn(Box.new({ g : g.* }() => ..))` asks for it.
-    hides_static := ((fresh == OriginKind.Param) && self._hides_only_static(l));
+    // In a parameter alone: a local's position holds what the value put into it
+    // holds, which is the variable's `'I.0` for `iter := self` with `self : I`.
+    hides_static := ((kind == LocalKind.Param) && (fresh == OriginKind.Param) && self._hides_only_static(l));
     (mut(k) : usize) = usize(0);
     while(k < table.positions.len(), k = (k + usize(1)), {
       p := table.positions(k).clone();
@@ -2064,13 +2123,13 @@ impl(
   /// time the body names it.
   local_of : (fn(self : &Self, v : &Variable, ensures(match(&r, .Ok(l) => (usize(l.*) < self.b.body.locals.len()), .Err(_) => true))) -> (r : Result(LocalId, Stop)))(
     match(
-      self.vars.get(&var_key(v)).copied(),
+      self.vars.get(v),
       .Some(l) => .Ok(l),
       .None => .Err(Stop.Fault(rule : String.from("no-local"), what : `the variable \`${v.*.*.name}\` has no local`, at : Rc.clone(v.*.*.token)))
     )
   ),
   /// Whether `v` has a local in this body.
-  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(&var_key(v)).is_some()),
+  has_local : (fn(self : &Self, v : &Variable, ensures(!has || (self.vars.len() > usize(0)))) -> (has : bool))(self.vars.get(v).is_some()),
   /// A temporary of type `ty` for the sub-expression at `token`, owned by
   /// the innermost open region. Use `temp_for` when it holds a node's value.
   temp : (
@@ -2124,10 +2183,9 @@ impl(
         .Some(name) => match(
           scope_variables(ast_expr_id(node), &i.env(), &name).last().cloned(),
           .Some(v) => {
-            key := var_key(&v);
-            own := match(i.source_variable(), .Some(named) => (var_key(&named) == key), .None => false);
-            if(!own && self.vars.get(&key).is_none(), {
-              _old := self.vars.insert(key, l);
+            own := match(i.source_variable(), .Some(named) => same_variable(&named, &v), .None => false);
+            if(!own && self.vars.get(&v).is_none(), {
+              self.vars.insert(&v, l);
             });
           },
           .None => ()
@@ -2142,7 +2200,7 @@ impl(
   bind_temp : (
     fn(self : &mut Self, v : &Variable, l : LocalId, requires(usize(l) < self.b.body.locals.len()), ensures(self.vars.len() >= old(self.vars.len()))) -> unit
   )({
-    _old := self.vars.insert(var_key(v), l);
+    self.vars.insert(v, l);
   }),
   /// The place of the body's result, local `_0`.
   result_place : (fn(self : &Self, ensures(usize(p) < self.b.body.places.len())) -> (p : PlaceId))(self.b.place_of(u32(0))),
@@ -3000,13 +3058,15 @@ impl(
     while(l < self.b.body.locals.len(), l = (l + usize(1)), {
       work.push(Rc.clone(self.b.body.locals(l).ty));
     });
+    // Many locals share a type: each is read once.
+    mut(met) := ArrayList(TypeValue).new();
     // The variables whose hidden type is read already: it may name them.
     mut(seen) := ArrayList(String).new();
     while(work.len() > usize(0), {
       match(
         work.pop(),
-        .Some(part) => {
-          somes := get_all_some_types(&part);
+        .Some(part) => if(first_type_visit(&mut met, &part), {
+          somes := kept_some_types(&part);
           (mut(i) : usize) = usize(0);
           while(i < somes.len(), i = (i + usize(1)), {
             chain_end := resolution_chain_end(&somes(i));
@@ -3026,7 +3086,7 @@ impl(
               _ => ()
             );
           });
-        },
+        }),
         .None => ()
       );
     });
@@ -3282,6 +3342,6 @@ build :: (
 )(
   match(g_build, .Some(f) => f(spec, infos), .None => __yo_panic("build called before set_build_fn"))
 );
-export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, slot_by_names, Lower, var_key, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
+export(Stop, stop_is_fault, Want, Lowered, Reach, FamilyFn, LowerFn, BuildFn, Scope, LoopFrame, BodySpec, slot_by_names, Lower, head_of, ref_depth, stored_type, run_time_type, future_start_due, unlowered_at_take, site_token);
 export(set_lower_fn, set_build_fn, lower, lower_value, lower_place, lower_into, lower_effect, build);
 export(lowers_to_no_statement, lower_operand_before, lower_operands);

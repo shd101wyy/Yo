@@ -67,7 +67,7 @@
 { is_comptime_float_type, is_comptime_int_type, is_comptime_string_type, is_dyn_type, is_enum_type, is_function_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ CaptureMode, capture_mode, is_gen_struct_type, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ CaptureMode, capture_mode, is_gen_struct_type, pointee_is_function, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
 { is_io_async_body_literal } :: import("../../expr-traversal.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -740,6 +740,23 @@ _borrow_entry :: (
   held := if(is_static, t_reference_with_origin(pointee, held_mut, &t_origin_static()), t_reference(pointee, held_mut));
   .Ok(_Held(operand : operand, ty : held))
 });
+/// The capture `{ f }` of a reference to a function has the function itself as its
+/// field (`_is_function_reference`, src/evaluator/values/anonymous-function.yo):
+/// `operand`, a copy of the reference, becomes a copy of what it refers to, so
+/// the literal holds no loan of the place. Any other operand stays as it is.
+_function_behind :: (
+  fn(lx : &mut Lower, operand : Operand, node : &AstExpr, field : &TypeValue, ensures(lx.b.body.stmts.len() == old(lx.b.body.stmts.len()))) -> Result(Operand, Stop)
+)({
+  place := match(&operand, .Copy(p) => p.*, _ => return(.Ok(operand)));
+  if(!pointee_is_function(field), {
+    return(.Ok(operand));
+  });
+  ty := try(_type_of_place(lx, place, node));
+  if(!t_slot_is_borrow(&ty) || !_same_type(&t_slot_pointee(&ty), field), {
+    return(.Ok(operand));
+  });
+  .Ok(Operand.Copy(place : lx.b.project(place, Step.DerefRef(is_mut : false))))
+});
 /// The variable the field `label` of the capture record `id` holds, at the
 /// literal `node`: the binding of that name the evaluator recorded for the
 /// field by its declaration site.
@@ -851,7 +868,8 @@ _capture_record :: (
     if(entries(e).is_borrow, {
       return(.Err(lx.fault("capture-type", `the borrowed capture \`${entries(e).label}\` has a field of type \`${type_to_string(&field)}\``, node)));
     });
-    operand := try(_slot_operand(lx, &inits, e, &field));
+    written := try(_slot_operand(lx, &inits, e, &field));
+    operand := try(_function_behind(lx, written, &inits(e), &field));
     held(at) = Option(Operand).Some(operand);
   });
   // The implicit captures: every field no entry filled.

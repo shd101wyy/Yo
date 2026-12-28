@@ -72,7 +72,7 @@ comptime_expect_error(
     mut(s) := IoSlots(a : i32(0), b : i32(0), a_set : false);
     &mut s.entry(i32(0)).or_insert(i32(5)).*
   }),
-  "points into `s`, a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `s`: `s` is a local of this function, whose storage ends with the call"
 );
 comptime_expect_error(
   io_map_read_while_result_lives :: (fn() -> unit)({
@@ -118,21 +118,21 @@ impl(
 );
 comptime_expect_error(
   impl(generic(p : Origin), DpEntry(p), dp_take_ref : (fn(self : Self) -> &mut(i32, p))(&mut self.m.*.a)),
-  "its destructor runs at the end of this body with `&mut self` while the returned `&mut i32` is still in use by the caller"
+  "Cannot return a borrow of `self.m.a`: `self` is dropped at the end of this function"
 );
 comptime_expect_error(
   impl(generic(p : Origin), DpEntry(p), dp_take_payload : (fn(self : Self) -> Option(&mut(i32, p)))(.Some(&mut self.m.*.a))),
-  "Cannot return a value holding a reference into `*self.m` from the by-value parameter `self`"
+  "Cannot return a borrow of `self.m.a`: `self` is dropped at the end of this function"
 );
 comptime_expect_error(
   impl(generic(p : Origin), DpEntry(p), dp_take_shared : (fn(self : Self) -> &(i32, p))(&self.m.*.a)),
-  "Cannot return a reference into `*self.m` from the by-value parameter `self`"
+  "Cannot return a borrow of `self.m.a`: `self` is dropped at the end of this function"
 );
 // The `Drop` is on a prefix of the path, not on the holder itself.
 DpOuter :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(e : DpEntry(p)));
 comptime_expect_error(
   impl(generic(p : Origin), DpOuter(p), dp_take_nested : (fn(self : Self) -> &mut(i32, p))(&mut self.e.m.*.a)),
-  "from the by-value parameter `self`"
+  "Cannot return a borrow of `self.e.m.a`: `self` is dropped at the end of this function"
 );
 // A holder without a `Drop` impl: its storage ends and nothing runs.
 DpPlain :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(DpSlots, p)));
@@ -219,7 +219,7 @@ comptime_expect_error(
     _n := m.len();
     _ := e.or_insert(i32(1));
   }),
-  "Cannot read `m.len` here: `e` borrows `m` with `&mut`"
+  "Cannot read `m` here: `e` borrows `m` with `&mut` and is still live"
 );
 comptime_expect_error(
   gc_map_read_while_result_lives :: (fn() -> unit)({
@@ -228,7 +228,7 @@ comptime_expect_error(
     _n := m.len();
     r.* = i32(2);
   }),
-  "Cannot read `m.len` here: `r` borrows `m` with `&mut`"
+  "Cannot read `m` here: `r` borrows `m` with `&mut` and is still live"
 );
 // The same holder built over a local and returned: the result holds the
 // local's loan, so the return is E0912, as for a non-generic constructor
@@ -240,7 +240,7 @@ comptime_expect_error(
     s := String.from("local");
     gc_view(&s)
   }),
-  "Cannot return a value holding `s`: the origin names a local of this function"
+  "Cannot return a value holding a reference to `s`: `s` is a local of this function, whose storage ends with the call"
 );
 test("A generic constructor's holder of a parameter is returned", {
   t := String.from("kept");
@@ -277,7 +277,7 @@ comptime_expect_error(
       &mut _k
     })
   ),
-  "`_k` is a local: its storage ends with the call"
+  "Cannot return a value holding a reference to `_k`: `_k` is a local of this function, whose storage ends with the call"
 );
 DhTwo :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(struct(a : &mut(i32, p), b : &mut(i32, q)));
 comptime_expect_error(
@@ -289,7 +289,7 @@ comptime_expect_error(
       &mut b.*
     })
   ),
-  "in the places of origin `q`, which that origin does not name"
+  "Cannot return a value that holds origin `q`: the type there is declared over origin `p`, and nothing says that origin `q` lives as long"
 );
 // A trait argument is said before any call, so it names no place that one call
 // is lent: `IoConv(&i32)` cannot be `IoOwned`'s when the method returns a loan of

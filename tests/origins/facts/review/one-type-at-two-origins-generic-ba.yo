@@ -1,0 +1,22 @@
+// expect: E0923
+// One generic body takes `Two(T, p)` and `Two(T, q)`, and `T` has the body's `p` again; `a.v` is given out under the origin of the other one.
+{ println } :: import("std/fmt");
+Tok :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(text : &(i32, p)));
+Two :: (fn(comptime(T) : Type, comptime(p) : Origin) -> comptime(Type))(struct(v : &(T, p), w : T, r : &(i32, p)));
+_pick :: (fn(generic(T : Type, p : Origin, q : Origin), b : Two(T, q), a : Two(T, p)) -> &(T, q))({
+  _n := (a.r.* + b.r.*);
+  &a.v.*
+});
+_run :: (fn(generic(p : Origin, q : Origin), t : &(Tok(p), p), s : &(Tok(p), q), x : &(i32, p), y : &(i32, q)) -> i32)({
+  a1 := Two(Tok(p), p)(v : t, w : Tok(p)(text : x), r : x);
+  b1 := Two(Tok(p), q)(v : s, w : Tok(p)(text : x), r : y);
+  got := _pick(b1, a1);
+  got.text.*
+});
+main :: (fn() -> unit)({
+  m := i32(1);
+  n := i32(2);
+  t := Tok(m)(text : &m);
+  println(_run(&t, &t, &m, &n));
+});
+export(main);

@@ -1,0 +1,29 @@
+// expect: E0910
+// An error site of the tree checker, `_check_lent_place_not_moved`. A later argument moves what an earlier one lends.
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+P :: struct(n : i32, s : String);
+bump :: (fn(p : &mut P, by : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ p : &mut p.*, by }(io : Io) => {
+    io.await(yield_now(io));
+    p.n = (p.n + by);
+    p.n
+  })
+);
+look :: (fn(p : &P, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    p.s.len()
+  })
+);
+newp :: (fn() -> P)(P(n : i32(1), s : String.from("a string long enough for the heap, quite long")));
+g :: (fn(a : &P, b : P) -> usize)({
+  drop(b);
+  a.s.len()
+});
+main :: (fn() -> unit)({
+  p := newp();
+  println(g(&p, p));
+});
+export(main);

@@ -1,11 +1,20 @@
-//! The checker's rejections under `YO_BORROW_FACTS`
-//! (plans/backlog/LOAN_FACTS_PASS.md §2).
+//! The tree checker's rejections beside the loan-facts pass
+//! (plans/backlog/LOAN_FACTS_PASS.md §2, §8.5).
 //!
 //! The loan-facts pass gives a verdict on a body whose evaluation returned
 //! without an error, and a rejection is an error that ends the evaluation. So
-//! under the knob a rejection whose code the pass owns is recorded for the
-//! body being evaluated, and evaluation goes on as if the check had passed.
-//! With the knob unset nothing here has an effect: every rejection is raised.
+//! a rejection whose code the pass owns is recorded for the body being
+//! evaluated, and evaluation goes on as if the check had passed. Then the
+//! pass decides: the errors it gives (`decide.yo`) end the body's evaluation
+//! (`loan_errors_take`), and the recorded rejections are dropped, whoever
+//! expects them. A body on which the pass has no verdict keeps the checker's:
+//! its first rejection is raised (`loan_body_checker_error`), and a line on
+//! stderr says that the pass gave none.
+//!
+//! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
+//! alone, every rejection is raised and the pass does not run. `errors`: as
+//! with the knob unset. Any other value: neither decides, and each body that
+//! one of them refuses has a `[loan-facts]` line with both verdicts.
 //!
 //! The raise sites come here through `raise_flow_violation` and
 //! `raise_rejection` (types/flowability.yo) and `_raise` (builtins/gen.yo).
@@ -26,16 +35,40 @@
 { body_key } :: import("../../yir/body.yo");
 { Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
 // Read once, at module init: every body and every rejection asks.
-(g_borrow_facts : bool) = env.var("YO_BORROW_FACTS").is_ok();
-/// The knob `YO_BORROW_FACTS` is set.
+(g_borrow_facts : bool) = (env.var("YO_BORROW_FACTS").unwrap_or(String.new()) != "off");
+/// The loan-facts pass runs: always, but under `YO_BORROW_FACTS=off`.
 borrow_facts_on :: (fn(ensures(on == g_borrow_facts)) -> (on : bool))(g_borrow_facts);
+// Read once, as `g_borrow_facts` is.
+(g_pass_decides : bool) = (env.var("YO_BORROW_FACTS").unwrap_or(String.from("errors")) == "errors");
+/// The pass's rejections are the program's errors and the checker's are
+/// dropped: with the knob unset, or `errors`.
+pass_decides :: (fn(ensures(on == g_pass_decides)) -> (on : bool))(g_pass_decides);
+// The errors the pass gave the body whose hook runs now.
+(g_loan_errors : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+/// Keep `errors` for the body whose hook runs, a literal's inside it included.
+loan_errors_add :: (fn(errors : ArrayList(YoError)) -> unit)(
+  g_loan_errors.with_mut({ errors }(xs) => {
+    (i : usize) = usize(0);
+    while(i < errors.len(), i = (i + usize(1)), {
+      xs.push(errors(i).clone());
+    });
+  })
+);
+/// The first error kept since the last call, and forget the others: a body
+/// ends with one error, as it does under the checker.
+loan_errors_take :: (fn(ensures(first.is_none() || pass_decides(), g_loan_errors.with(xs => xs.is_empty()))) -> (first : Option(YoError)))({
+  first_error := g_loan_errors.with(xs => xs.get(usize(0)).cloned());
+  g_loan_errors.with_mut(xs => xs.clear());
+  first_error
+});
 /// Whether a rejection with `code` is the loan-facts pass's to judge
 /// (LOAN_FACTS_PASS.md §6.6).
 _pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
   (code.* == E_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_CONFLICT) || (code.* == E_LOCAL_BORROW_ESCAPES) || (code.* == E_ORIGIN_MISMATCH) || (code.* == E_LIVE_ACROSS_YIELD)
 );
-/// One rejection of the checker: its code and the token it names.
-LoanRejection :: struct(code : String, at : Span);
+/// One rejection of the checker: its code, the token it names and the error
+/// it is raised with.
+LoanRejection :: struct(code : String, at : Span, err : YoError);
 derive(LoanRejection, Clone);
 /// Whether the pass gives a verdict on a body.
 LoanBodyKind :: enum(
@@ -63,6 +96,9 @@ _LoanBody :: struct(
   /// The pass's half of the line, and whether it rejects the body.
   pass_half : Option(String),
   pass_rejects : bool,
+  /// The pass has said what becomes of the body: a verdict, or that the
+  /// checker's stands (`loan_body_settled`).
+  settled : bool,
   /// How many rejections the body's line showed, when it was printed.
   reported : Option(usize)
 );
@@ -94,7 +130,7 @@ loan_body_begin :: (fn(root : &AstExpr, instance : String, kind : LoanBodyKind) 
   if(g_open_bodies.with(xs => xs.is_empty()), {
     g_ended_bodies.with_mut(xs => xs.clear());
   });
-  body := _LoanBody(root : root.clone(), instance : instance, kind : kind, rejections : ArrayList(LoanRejection).new(), passed_in_trial : false, failure : .None, pass_half : .None, pass_rejects : false, reported : .None);
+  body := _LoanBody(root : root.clone(), instance : instance, kind : kind, rejections : ArrayList(LoanRejection).new(), passed_in_trial : false, failure : .None, pass_half : .None, pass_rejects : false, settled : false, reported : .None);
   g_open_bodies.with_mut({ body }(xs) => xs.push(body));
 });
 /// `node` is the root of `body` as it is written, or as the evaluator returned
@@ -172,12 +208,157 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
   });
   false
 });
+/// What the checker refused first in the body rooted at `root` in `instance`:
+/// the body's error where the pass decides and has no verdict on it, so that
+/// such a body is never accepted in silence.
+loan_body_checker_error :: (fn(root : ExprId, instance : &String, ensures(err.is_none() || g_borrow_facts)) -> (err : Option(YoError)))({
+  if(!g_borrow_facts, {
+    return(.None);
+  });
+  ended := g_ended_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance));
+  if(ended.is_some(), {
+    return(ended);
+  });
+  g_open_bodies.with({ root, instance }(xs) => _first_error_in(xs, root, instance))
+});
+_first_error_in :: (fn(bodies : &ArrayList(_LoanBody), root : ExprId, instance : &String, ensures(err.is_none() || !bodies.is_empty())) -> (err : Option(YoError)))({
+  (i : usize) = bodies.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(_is_rooted_at(&bodies(i), root) && (bodies(i).instance == instance.*), {
+      return(match(bodies(i).rejections.get(usize(0)), .Some(r) => .Some(r.err.clone()), .None => .None));
+    });
+  });
+  .None
+});
+/// The pass has said what becomes of the body rooted at `root` in `instance`,
+/// each evaluation of it included.
+loan_body_settled :: (fn(root : ExprId, instance : &String) -> unit)({
+  g_ended_bodies.with_mut({ root, instance }(xs) => _settle_in(xs, root, instance));
+  g_open_bodies.with_mut({ root, instance }(xs) => _settle_in(xs, root, instance));
+});
+_settle_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance : &String, ensures(bodies.len() == old(bodies.len()))) -> unit)({
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(_is_rooted_at(&bodies(i), root) && (bodies(i).instance == instance.*), {
+      bodies(i).settled = true;
+    });
+  });
+});
+/// A body of `instance` has a rejection and nothing said of it yet.
+_has_unsettled :: (fn(bodies : &ArrayList(_LoanBody), instance : &String, ensures(!found || !bodies.is_empty())) -> (found : bool))({
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(!bodies(i).settled && !bodies(i).rejections.is_empty() && (bodies(i).instance == instance.*), {
+      return(true);
+    });
+  });
+  false
+});
+/// The body rooted at `root` in `instance` is a trial, judged again at each of
+/// its instances with their types: no rejection of it stands, nor of a literal
+/// written in it.
+loan_trial_settled :: (fn(root : &AstExpr, instance : &String) -> unit)({
+  loan_body_settled(ast_expr_id(root), instance);
+  if(!g_ended_bodies.with({ instance }(xs) => _has_unsettled(xs, instance)), {
+    return(());
+  });
+  mut(work) := ArrayList(AstExpr).new();
+  work.push(Rc.clone(root));
+  while(true, {
+    node := match(work.pop(), .Some(next) => next, .None => return(()));
+    g_ended_bodies.with_mut({ id : ast_expr_id(&node), instance }(xs) => _settle_in(xs, id, instance));
+    match(
+      &node,
+      Rc(.FnCall(_, head, Rc(args), _, _)) => {
+        work.push(Rc.clone(head));
+        for(&args, a => {
+          work.push(Rc.clone(a));
+        });
+      },
+      Rc(.Atom(..)) => ()
+    );
+  });
+});
+/// Where the pass decides, the checker's first rejection of each ended body
+/// that the pass said nothing of: a body the hook did not lower, or a literal
+/// that no walk reached. So a rejection is dropped only for a verdict. Asked
+/// once no body is open, since a literal is judged when the body around it
+/// ends; the bodies it answers for are settled.
+loan_bodies_unsettled :: (fn(ensures(errors.is_empty() || g_pass_decides)) -> (errors : ArrayList(YoError)))({
+  if(!g_pass_decides || !g_open_bodies.with(xs => xs.is_empty()), {
+    return(ArrayList(YoError).new());
+  });
+  g_ended_bodies.with_mut(xs => {
+    found := ArrayList(YoError).new();
+    (i : usize) = usize(0);
+    while(i < xs.len(), i = (i + usize(1)), {
+      judged := match(xs(i).kind, .Judged => true, _ => false);
+      if(judged && !xs(i).settled && xs(i).failure.is_none(), {
+        match(xs(i).rejections.get(usize(0)), .Some(r) => found.push(r.err.clone()), .None => ());
+        xs(i).settled = true;
+      });
+    });
+    found
+  })
+});
+/// What `comptime_expect_error` notes before its argument: how many bodies are
+/// open, how many have ended, and how many errors of the pass wait to be
+/// raised.
+LoanMark :: struct(open : usize, ended : usize, errors : usize);
+derive(LoanMark, Copy, Clone);
+/// The argument `arg` of a `comptime_expect_error` begins. No body has it as a
+/// part that runs, so the pass gives no verdict on it: inside a body it is
+/// evaluated as what the checker refuses at once.
+loan_argument_begin :: (fn(arg : &AstExpr, ensures(mark.open <= g_open_bodies.with(xs => xs.len()))) -> (mark : LoanMark))({
+  mark := LoanMark(open : g_open_bodies.with(xs => xs.len()), ended : g_ended_bodies.with(xs => xs.len()), errors : g_loan_errors.with(xs => xs.len()));
+  if(_in_recorded_body(), loan_body_begin(arg, String.new(), LoanBodyKind.Executed));
+  mark
+});
+/// The argument that began at `mark` ends. When nothing refused it, the answer
+/// is the checker's first rejection of a body in it that the pass said nothing
+/// of: a literal waits for the body around it, and there is none that is
+/// judged. What the argument recorded is forgotten: an argument that failed as
+/// it was expected to has nothing more to say, and its other rejections are no
+/// error of the program around it. With no body open the ended ones before
+/// `mark` are answered for too.
+loan_argument_end :: (fn(mark : LoanMark, failed : bool, ensures(err.is_none() || (!failed && g_pass_decides))) -> (err : Option(YoError)))({
+  g_open_bodies.with_mut({ kept : mark.open }(xs) => xs.truncate(kept));
+  found := if(failed || !g_pass_decides, Option(YoError).None, g_ended_bodies.with({ from : mark.ended }(xs) => _unsettled_from(xs, from)));
+  if(failed || found.is_some(), {
+    kept := if(mark.open == usize(0), usize(0), mark.ended);
+    g_ended_bodies.with_mut({ kept }(xs) => xs.truncate(kept));
+    g_loan_errors.with_mut({ kept : mark.errors }(xs) => xs.truncate(kept));
+  });
+  found
+});
+/// The first rejection of the bodies from `from` on that the pass said nothing
+/// of.
+_unsettled_from :: (fn(bodies : &ArrayList(_LoanBody), from : usize, ensures(err.is_none() || (from < bodies.len()))) -> (err : Option(YoError)))({
+  (i : usize) = from;
+  while(i < bodies.len(), i = (i + usize(1)), {
+    if(match(bodies(i).kind, .Judged => true, _ => false) && !bodies(i).settled, {
+      match(bodies(i).rejections.get(usize(0)), .Some(r) => return(.Some(r.err.clone())), .None => ());
+    });
+  });
+  .None
+});
+/// The evaluator drops `err` because the pass asks the same question of the
+/// body being evaluated: it is kept in case the pass has no verdict there.
+/// False when no body is evaluated that the pass judges: then it is not kept.
+note_dropped_rejection :: (fn(err : &YoError, in_trial : bool, ensures(!kept || !g_open_bodies.with(xs => xs.is_empty()))) -> (kept : bool))({
+  if(!_in_recorded_body(), {
+    return(false);
+  });
+  match(_first_rejection(err), .Some(r) => _record_rejection(r, in_trial), .None => ());
+  true
+});
 /// Print the lines of the bodies that ended, once no body is open: a nested
 /// literal's facts are built when the body around it ends. A body whose line
 /// is out gets it again when a check after its end added a rejection
 /// (`loan_body_reopen`), so the last line of a key stands.
 loan_bodies_report :: (fn() -> unit)(
-  if(g_open_bodies.with(xs => xs.is_empty()), {
+  if(!g_pass_decides && g_open_bodies.with(xs => xs.is_empty()), {
     lines := g_ended_bodies.with_mut(xs => {
       out := ArrayList(String).new();
       (i : usize) = usize(0);
@@ -215,7 +396,7 @@ _body_line :: (fn(body : &_LoanBody, ensures(line.starts_with("[loan-facts] ")))
 _first_rejection :: (fn(err : &YoError, ensures(first.is_none() || !err.diagnostics.is_empty())) -> (first : Option(LoanRejection)))(
   match(
     err.diagnostics.get(usize(0)).cloned(),
-    .Some(d) => match(d.code.clone(), .Some(code) => .Some(LoanRejection(code : code, at : d.span.clone())), .None => .None),
+    .Some(d) => match(d.code.clone(), .Some(code) => .Some(LoanRejection(code : code, at : d.span.clone(), err : err.clone())), .None => .None),
     .None => .None
   )
 );
@@ -267,7 +448,8 @@ rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_
 /// checks. Evaluation goes on when the body already recorded a rejection the
 /// pass owns, so that the body reaches its end and gets a verdict.
 unowned_rejection_goes_on :: (fn(err : &YoError, in_trial : bool, ensures(!goes_on || g_borrow_facts)) -> (goes_on : bool))({
-  if(!g_borrow_facts || !_in_recorded_body(), {
+  // When the pass decides, an error it does not own is the program's.
+  if(!g_borrow_facts || g_pass_decides || !_in_recorded_body(), {
     return(false);
   });
   after_owned := g_open_bodies.with({ in_trial }(xs) => match(xs.last(), .Some(body) => (!body.rejections.is_empty() || (in_trial && body.passed_in_trial)), .None => false));
@@ -295,10 +477,12 @@ note_signature_rejection :: (fn(err : &YoError) -> unit)(
 );
 /// The line of a rejection with an owned code that is raised.
 _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
-  eprintln(`[loan-facts] ${where_raised} checker=${r.code} at ${_rejection_site(r)}`)
+  if(!g_pass_decides, {
+    eprintln(`[loan-facts] ${where_raised} checker=${r.code} at ${_rejection_site(r)}`);
+  })
 );
 /// A body is being evaluated whose rejections are recorded.
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(borrow_facts_on, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(borrow_facts_on, pass_decides, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_trial_settled, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);

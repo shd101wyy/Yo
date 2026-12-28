@@ -94,4 +94,4 @@ The shared-reborrow variant was probed: `a.* = .Some(&b.*)` followed by a write 
 
 ## Related
 
-A reference of an unrelated origin read out of a parameter's referent (`a.* = &b.*.*`) is a different hole, still open: `issues/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`.
+A reference of an unrelated origin read out of a parameter's referent (`a.* = &b.*.*`) is a different hole, still open: `issues/fixed/2026-12-22-a-reference-read-out-of-a-parameters-referent-is-stored-under-another-origin.md`.
