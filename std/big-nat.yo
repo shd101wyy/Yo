@@ -51,6 +51,17 @@
 { String, ParseIntError, FromStr } :: import("./string");
 { Display, Debug, Formatter } :: import("./fmt");
 
+/// Euclid's remainders over words.
+_gcd_u64 :: (fn(x : u64, y : u64, ensures(r == u64(0) == ((x == u64(0)) && (y == u64(0))))) -> (r : u64))({
+  mut(a) := x;
+  mut(b) := y;
+  while(b != u64(0), {
+    t := (a % b);
+    a = b;
+    b = t;
+  });
+  a
+});
 /// An unsigned integer of any size. See the module documentation.
 BigNat :: newtype(
   /// Base 2^32 digits, least significant first; the last one is never zero,
@@ -515,6 +526,18 @@ impl(
     mut(a) := self.clone();
     mut(b) := other.clone();
     while(!b._limbs.is_empty(), {
+      // Two that fit a word go on as words, without an allocation a step.
+      match(
+        a._at_most(u64.MAX),
+        .Some(x) => match(
+          b._at_most(u64.MAX),
+          .Some(y) => {
+            return(Self._from_u64(_gcd_u64(x, y)));
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
       t := a.rem(&b);
       a = b;
       b = t;
