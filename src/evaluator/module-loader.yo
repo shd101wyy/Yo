@@ -54,6 +54,9 @@
 /// (plans/archive/VBD_HANDOVER_2026-10-19.md §3.1).
 (_canonical_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
 (g_import_closure_memo : RefCell(HashMap(String, Rc(HashSet(String))))) = RefCell(HashMap(String, Rc(HashSet(String)))).new(HashMap(String, Rc(HashSet(String))).new());
+/// The import graph by canonical importer: what each module imports, in
+/// canonical spelling. Derived from the two edge lists (`_index_edge`).
+(g_imports_of : RefCell(HashMap(String, ArrayList(Rc(String))))) = RefCell(HashMap(String, ArrayList(Rc(String)))).new(HashMap(String, ArrayList(Rc(String))).new());
 (g_always_visible_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// Keep the registries' owner tag in sync with the loading-stack top
 /// (Phase B2, plans/reference/INCREMENTAL_COMPILATION.md). The tag lives in
@@ -158,9 +161,8 @@ _canonical :: (fn(p : &String) -> Rc(String))(
   )
 );
 /// Import closures (canonical module → canonical reachable set, itself
-/// included), memoized; any edge change drops the memo — edges are added
-/// at import time and dropped on invalidation, both rare next to the
-/// method-resolution lookups that consume the closure.
+/// included), memoized. A new edge drops the closures that it extends
+/// (`_forget_closures_short_of`); an edge that goes drops them all.
 _clear_import_closure_memo :: (fn() -> unit)({
   g_import_closure_memo.with_mut(m => m.clear());
 });
@@ -198,66 +200,79 @@ import_closure_of :: (fn(module : &String) -> Rc(HashSet(String)))({
     );
     ai = (ai + usize(1));
   });
-  work := ArrayList(String).new();
-  work.push(start.*.clone());
+  work := ArrayList(Rc(String)).new();
+  work.push(Rc.clone(start));
   while(work.len() > usize(0), {
-    p := match(work.pop(), .Some(x) => x, .None => String.new());
-    n := g_import_edge_importers.with(_c_len_1);
-    (i : usize) = usize(0);
-    while(i < n, {
-      // Both edge lists are read in place: a copy of every importer per
-      // work item made a closure rebuild quadratic in copies.
-      from_p := g_import_edge_importers.with({ i, &p }(xs) => match(xs.get(i), .Some(a) => (_canonical(a).* == p.*), .None => false));
-      if(from_p, {
-        match(
-          g_import_edge_imports.with({ i }(xs) => match(xs.get(i), .Some(t) => Option(Rc(String)).Some(_canonical(t)), .None => Option(Rc(String)).None)),
-          .Some(tc) => {
-            if(seen.insert(tc.*.clone()), {
-              work.push(tc.*.clone());
-            });
-          },
-          .None => ()
-        );
-      });
-      i = (i + usize(1));
-    });
+    p := match(work.pop(), .Some(x) => x, .None => return(Rc.new(seen)));
+    g_imports_of.with({ &p, &mut seen, &mut work }(m) => match(
+      m.get(p.as_ref()),
+      .Some(imports) => for(imports, i => {
+        if(seen.insert(i.*.*.clone()), {
+          work.push(Rc.clone(i.*));
+        });
+      }),
+      .None => ()
+    ));
   });
   closure := Rc.new(seen);
   g_import_closure_memo.with_mut({ closure : Rc.clone(closure), start : Rc.clone(start) }(m) => m.insert(start.*.clone(), Rc.clone(closure)));
   closure
+});
+/// Add the edge `from` → `to`, both canonical, to the index of the graph. Two
+/// spellings of one edge give it twice, which a closure does not notice.
+_index_edge :: (fn(from : &Rc(String), to : &Rc(String)) -> unit)({
+  key := from.*.*.clone();
+  dep := Rc.clone(to);
+  g_imports_of.with_mut({ key, dep }(m) => m.entry(key).or_insert(ArrayList(Rc(String)).new()).push(dep));
+});
+/// Forget the closures that a new edge `from` → `to` extends: those that hold
+/// `from` and not `to`. One that holds both gains nothing: it holds all that `to`
+/// reaches, or `to` is an always-visible owner, whose imports a closure does not
+/// follow.
+_forget_closures_short_of :: (fn(from : &Rc(String), to : &Rc(String)) -> unit)({
+  (a, b) := (from.*.*.clone(), to.*.*.clone());
+  g_import_closure_memo.with_mut({ a, b }(m) => m.retain((_k, closure) => (!closure.*.*.contains(&a) || closure.*.*.contains(&b))));
 });
 /// Record that `importer` imports `imported`. Exact-pair duplicates are
 /// dropped (a module importing the same dep from several sites is one edge).
 record_import_edge :: (fn(importer : &String, imported : &String) -> unit)({
   (i : usize) = usize(0);
   n := g_import_edge_importers.with(_c_len_1);
-  while(i < n, {
-    same := (
-      match(g_import_edge_importers.with({ i }(xs) => xs.get(i).cloned()), .Some(a) => (a == importer.*), .None => false) &&
-        match(g_import_edge_imports.with(xs => xs.get(i).cloned()), .Some(b) => (b == imported.*), .None => false)
-    );
-    if(same, {
+  while(i < n, i = (i + usize(1)), {
+    if(g_import_edge_importers.with({ i, importer }(xs) => (xs(i) == importer.*)) && g_import_edge_imports.with({ i, imported }(xs) => (xs(i) == imported.*)), {
       return(());
     });
-    i = (i + usize(1));
   });
   importer_owned := importer.clone();
-  g_import_edge_importers.with_mut({ importer_owned }(xs) => xs.push(importer_owned.clone()));
+  g_import_edge_importers.with_mut({ importer_owned }(xs) => xs.push(importer_owned));
   imported_owned := imported.clone();
-  g_import_edge_imports.with_mut({ imported_owned }(xs) => xs.push(imported_owned.clone()));
-  _clear_import_closure_memo();
+  g_import_edge_imports.with_mut({ imported_owned }(xs) => xs.push(imported_owned));
+  from := _canonical(importer);
+  to := _canonical(imported);
+  _index_edge(&from, &to);
+  _forget_closures_short_of(&from, &to);
 });
 /// Drop every outgoing edge of `importer`. Called when a module is
-/// invalidated: its re-evaluation re-records its (possibly changed) edges.
+/// invalidated: its re-evaluation re-records its (possibly changed) edges. The
+/// index is built again from the edges that stay, which another spelling of
+/// `importer` may have recorded.
 _drop_edges_from :: (fn(importer : &String) -> unit)({
   _clear_import_closure_memo();
-  (i : usize) = g_import_edge_importers.with(_c_len_1);
+  before := g_import_edge_importers.with(_c_len_1);
+  (i : usize) = before;
   while(i > usize(0), {
     i = (i - usize(1));
-    same := match(g_import_edge_importers.with({ i }(xs) => xs.get(i).cloned()), .Some(a) => (a == importer.*), .None => false);
-    if(same, {
-      g_import_edge_importers.with_mut(xs => xs.drain(i .. (i + usize(1))));
-      g_import_edge_imports.with_mut(xs => xs.drain(i .. (i + usize(1))));
+    if(g_import_edge_importers.with({ i, importer }(xs) => (xs(i) == importer.*)), {
+      g_import_edge_importers.with_mut({ i }(xs) => xs.drain(i .. (i + usize(1))));
+      g_import_edge_imports.with_mut({ i }(xs) => xs.drain(i .. (i + usize(1))));
+    });
+  });
+  n := g_import_edge_importers.with(_c_len_1);
+  if(n < before, {
+    g_imports_of.with_mut(m => m.clear());
+    (ei : usize) = usize(0);
+    while(ei < n, ei = (ei + usize(1)), {
+      _index_edge(&g_import_edge_importers.with({ ei }(xs) => _canonical(&xs(ei))), &g_import_edge_imports.with({ ei }(xs) => _canonical(&xs(ei))));
     });
   });
 });
@@ -271,6 +286,8 @@ clear_module_cache :: (fn() -> unit)({
   g_loading_envs.with_mut(xs => xs.clear());
   g_import_edge_importers.with_mut(xs => xs.clear());
   g_import_edge_imports.with_mut(xs => xs.clear());
+  g_imports_of.with_mut(m => m.clear());
+  _clear_import_closure_memo();
   set_registration_owner(String.new());
   ()
 });
@@ -550,6 +567,7 @@ export(
   loading_env,
   current_loading_module,
   record_import_edge,
+  import_closure_of,
   loading_key_for_module,
   mark_owner_always_visible,
   remove_module,

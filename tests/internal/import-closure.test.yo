@@ -1,0 +1,109 @@
+//! The modules that a module sees, through its imports and theirs
+//! (`import_closure_of`, src/evaluator/module-loader.yo). The closures are
+//! remembered, so each test reads one, changes the graph, and reads it again.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ Path } :: import("std/path");
+{ create_dir_all } :: import("std/fs/dir");
+{ write_string } :: import("std/fs/file");
+{
+  clear_module_cache,
+  import_closure_of,
+  mark_owner_always_visible,
+  record_import_edge,
+  remove_module
+} :: import("../../src/evaluator/module-loader.yo");
+{ canonical_module_path } :: import("../../src/utils.yo");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ mm_set_open_document, mm_invalidate_document, resolve_std_path } :: import("../../src/module-manager.yo");
+
+/// Does `from` see `module`?
+_sees :: (fn(from : &String, module : &String) -> bool)(import_closure_of(from).*.contains(&canonical_module_path(module)));
+_edge :: (fn(from : &String, to : &String) -> unit)(record_import_edge(from, to));
+
+test("an edge added after a closure was read extends it", {
+  clear_module_cache();
+  _edge(&`/ic/a.yo`, &`/ic/b.yo`);
+  _edge(&`/ic/other.yo`, &`/ic/b2.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/b.yo`) && _sees(&`/ic/a.yo`, &`/ic/a.yo`), "a sees b and itself");
+  assert(!_sees(&`/ic/a.yo`, &`/ic/c.yo`) && !_sees(&`/ic/other.yo`, &`/ic/c.yo`), "nobody sees c yet");
+  _edge(&`/ic/b.yo`, &`/ic/c.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/c.yo`), "a sees c through b");
+  assert(!_sees(&`/ic/other.yo`, &`/ic/c.yo`), "a module without the edge does not");
+  // An edge to a module that a sees already extends nothing; the next one does.
+  _edge(&`/ic/a.yo`, &`/ic/c.yo`);
+  _edge(&`/ic/c.yo`, &`/ic/d.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/d.yo`) && _sees(&`/ic/b.yo`, &`/ic/d.yo`), "a and b see d through c");
+});
+
+test("two spellings of one importer are one module", {
+  clear_module_cache();
+  typed := `ic-spelled/x.yo`;
+  loaded := `file://${canonical_module_path(&typed)}`;
+  assert(canonical_module_path(&loaded) == canonical_module_path(&typed), "one file");
+  _edge(&typed, &`/ic/y.yo`);
+  assert(_sees(&typed, &`/ic/y.yo`) && _sees(&loaded, &`/ic/y.yo`), "the edge counts for both spellings");
+  _edge(&loaded, &`/ic/z.yo`);
+  assert(_sees(&typed, &`/ic/z.yo`) && _sees(&loaded, &`/ic/z.yo`), "and so does one that the other spelling recorded");
+  // The edges of one spelling go; those of the other stay.
+  remove_module(&typed);
+  assert(!_sees(&loaded, &`/ic/y.yo`) && _sees(&loaded, &`/ic/z.yo`), "only the removed spelling's edge is gone");
+});
+
+test("a cycle of imports ends, and an edge out of it is seen all around it", {
+  clear_module_cache();
+  _edge(&`/ic/a.yo`, &`/ic/b.yo`);
+  _edge(&`/ic/b.yo`, &`/ic/c.yo`);
+  _edge(&`/ic/c.yo`, &`/ic/a.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/c.yo`) && _sees(&`/ic/c.yo`, &`/ic/b.yo`) && _sees(&`/ic/b.yo`, &`/ic/a.yo`), "each sees the others");
+  _edge(&`/ic/b.yo`, &`/ic/d.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/d.yo`) && _sees(&`/ic/b.yo`, &`/ic/d.yo`) && _sees(&`/ic/c.yo`, &`/ic/d.yo`), "each sees d");
+  remove_module(&`/ic/b.yo`);
+  assert(!_sees(&`/ic/a.yo`, &`/ic/d.yo`) && _sees(&`/ic/c.yo`, &`/ic/b.yo`), "without b's edges a sees b and no further");
+});
+
+test("an always-visible module is seen by all, and shows its imports to nobody", {
+  clear_module_cache();
+  mark_owner_always_visible(&`/ic/prelude.yo`);
+  _edge(&`/ic/prelude.yo`, &`/ic/inner.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/prelude.yo`) && !_sees(&`/ic/a.yo`, &`/ic/inner.yo`), "it is visible, its imports are not");
+  _edge(&`/ic/a.yo`, &`/ic/prelude.yo`);
+  assert(!_sees(&`/ic/a.yo`, &`/ic/inner.yo`), "nor are they to a module that imports it");
+  assert(_sees(&`/ic/prelude.yo`, &`/ic/inner.yo`), "it sees them itself");
+});
+
+test("a closure does not outlive the graph it was read from", {
+  clear_module_cache();
+  _edge(&`/ic/a.yo`, &`/ic/b.yo`);
+  assert(_sees(&`/ic/a.yo`, &`/ic/b.yo`), "a sees b");
+  clear_module_cache();
+  assert(!_sees(&`/ic/a.yo`, &`/ic/b.yo`), "the graph is empty");
+});
+
+_POINT :: "Point :: struct(x : i32);\nexport(Point);\n";
+_EXT :: "{ Point } :: import(\"./point.yo\");\nGetX :: trait(get_x : (fn(self : &Self) -> i32));\nimpl(Point, GetX(get_x : (fn(self : &Self) -> i32)(self.x)));\nseven :: (fn() -> i32)(i32(7));\nexport(seven);\n";
+_LIB_WITH :: "{ seven } :: import(\"./ext.yo\");\nanswer :: (fn() -> i32)(seven());\nexport(answer);\n";
+_LIB_WITHOUT :: "answer :: (fn() -> i32)(i32(7));\nexport(answer);\n";
+_APP :: "{ Point } :: import(\"./point.yo\");\n{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  _a := answer();\n  p := Point(x : i32(1));\n  _x := p.get_x();\n});\nexport(main);\n";
+
+test("a module that the language server reloads is seen with its new imports", {
+  dir := `/tmp/yo_import_closure_fixture`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  for(ArrayList(Tuple(String, String)).from([(`point.yo`, String.from(_POINT)), (`ext.yo`, String.from(_EXT)), (`lib.yo`, String.from(_LIB_WITH)), (`app.yo`, String.from(_APP))]).into_iter(), f => {
+    io.await(write_string(Path.new(`${dir}/${f.0}`.as_str()), f.1.as_str(), io)).expect("test io failed");
+  });
+  (lib, app) := (`${dir}/lib.yo`, `${dir}/app.yo`);
+  std_path := resolve_std_path();
+  // The app's method comes from ext.yo, which only lib.yo imports.
+  round := (fn(text : &String, lib : &String, app : &String, std_path : &String, io : Io) -> bool)({
+    mm_set_open_document(lib, text);
+    _inv := mm_invalidate_document(lib);
+    mut(out) := ArrayList(AnalyzeOutcome).new();
+    _diags := analyze_document(app, String.from(_APP), std_path, io, &mut out);
+    match(out.get(usize(0)).cloned(), .Some(oc) => oc.ok, .None => false)
+  });
+  assert(round(&String.from(_LIB_WITH), &lib, &app, &std_path, io), "the impl is seen through lib.yo");
+  assert(!round(&String.from(_LIB_WITHOUT), &lib, &app, &std_path, io), "lib.yo imports it no more: ext.yo is loaded and not seen");
+  assert(round(&String.from(_LIB_WITH), &lib, &app, &std_path, io), "and seen again");
+});
