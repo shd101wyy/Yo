@@ -1,6 +1,6 @@
 # Composable effects in the Effect-TS sense: a future of a `Result`, a declared enum for the failures, bounds for the requirements
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is built except the decided row. Three things to re-check before any step starts. CE-4 (`yo fix` writes the bound E0634 names) overlaps `yo fix --generic-bounds` (v0.2.86, `src/fix-generic-bounds.yo`); whether that already covers CE-4's case was not run. CE-E names LH-E's harness, which does not exist ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-E has not run). Every measure stated as "`ok` under `yo verify`" (§5, CE-0, CE-E) has lapsed: `yo verify` left the product at PROOF_KERNEL K0 (v0.2.92). CE-V1 and CE-V2 are open issues: `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md`, `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md`. std already has `join_all`, `race_first` and `timeout` (`std/async/index.yo`); CE-1's `TaskScope`, `try_join_all`, `map_concurrent`, `Backoff` and `retry` are not built.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is built except the decided row. Three things to re-check before any step starts. CE-4 (`yo fix` writes the bound E0634 names) overlaps `yo fix --generic-bounds` (v0.2.86, `src/fix-generic-bounds.yo`); whether that already covers CE-4's case was not run. CE-E names LH-E's harness, which does not exist ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-E has not run). Every measure stated as "`ok` under `yo verify`" (§5, CE-0, CE-E) has lapsed: `yo verify` left the product at PROOF_KERNEL K0 (v0.2.92). CE-V1 was closed by v0.2.95 (note of 2026-12-28 in §5.6); CE-V2 is an open issue: `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md`. std already has `join_all`, `race_first` and `timeout` (`std/async/index.yo`); CE-1's `TaskScope`, `try_join_all`, `map_concurrent`, `Backoff` and `retry` are not built.
 
 **Status:** BACKLOG — research/design (Fable, 2026-12-18); nothing adopted until the maintainer decides, except the error channel (next paragraph). Written at the maintainer's request: "I mean completely composable effects like in effect-ts. Is that possible to do? Can we ask Fable to audit that and make a backlog design doc? Also including the code examples and syntaxes." The maintainer added one constraint the same day, and this document treats it as a requirement, not a weight: "Let's make sure it won't break our verification. That's the bottom line."
 
@@ -233,7 +233,7 @@ export(main);
 
 **What would reopen it.** VERDICTS-103 §6's count (30 wrapper-shaped `From` impls, or 10 enums with three or more sources), or more than 15% of CE-E's combining functions still falling to `AnyError` or failing after one repair round (the maintainer sets the number). Then a pattern syntax, and a name that is not "union", are designed first.
 
-**For the verifier** the declared enum needs one thing: CE-V1. Today a `try` through a written `From` is a `subset-error` (`v01`); with the conversion written in place the same function proves (`v02`). With CE-V1 the enum proves what a union would have, and nothing new is trusted.
+**For the verifier** the declared enum needed one thing, CE-V1, and has it since v0.2.95: `yo check --report` proves an `ensures` through a `try` that converts by a written `From`, a wrapper or a variant-to-variant `match`, and leaves the false twins unproved (`tests/prove-yir/errors.yo`). In v0.2.90 it was a `subset-error` (`v01`), and only the conversion written in place proved (`v02`). So the enum proves what a union would have, and nothing new is trusted.
 
 ### 3.3 The requirements channel: bounds on a context, and provision by value
 
@@ -541,7 +541,7 @@ handle :: (
 );
 ```
 
-What the plan changes for this program is not in its text. CE-2′ makes E0935 print `GetUserError` and its `impl` when `get_user` is first written with `DbError` as its error and then gains the second failure. CE-V1 makes the `try` that converts provable.
+What the plan changes for this program is not in its text. CE-2′ makes E0935 print `GetUserError` and its `impl` when `get_user` is first written with `DbError` as its error and then gains the second failure. The `try` that converts is provable since v0.2.95 (CE-V1).
 
 **Today's Yo** (`e1_r1`; output `200 ada`, `404 no user 8`, `500 db: connection lost`, each after a `[1] get_user` line):
 
@@ -1006,7 +1006,7 @@ All on v0.2.90 with Z3 5.1.0, in the default `verify+` mode. `ok n` is "n obliga
 | **Narrowing.** A function matches the composite error, recovers from one member and returns the other in a smaller type, with an `ensures` | `v02` | `ok 1` |
 | **A wrong recovery** over the composite error (`.Err(_) => i32(999)` against `ensures(r <= i32(101))`) | `v01` | REFUTED, counter-example `Err(Parse(Empty))`; the right recovery `ok 1` |
 | **`try` with no conversion** (the callee's error type is the caller's) | `v02` | `ok 3` |
-| **`try` through a user `From` impl** | `v01` | `subset-error`: "call to a callee without contracts … `__yo_try_from(__yo_try_e_0)`". A gap of the released verifier (§5.6, G1), and the one thing the declared enum needs from the verifier |
+| **`try` through a user `From` impl** | `v01` | `subset-error`: "call to a callee without contracts … `__yo_try_from(__yo_try_e_0)`". A gap of v0.2.90's verifier (§5.6, G1), closed in v0.2.95 |
 | **R as a bounded context.** A generic performer bounded by two services calls a contracted member of each | `v05`, `p08` | `ok 1`, proved once, abstractly, from the two interface contracts |
 | **A wrong performer** (`ensures(d > i64(0))` over a `now` that promises `t >= i64(0)`) | `v04` | REFUTED, counter-example `0` |
 | **A provider** proved against the interface; **a wrong provider** | `v05` | `ok`, with its `impl-variance` task `ok`; the wrong one REFUTED (`self = 0x80000000`) |
@@ -1026,7 +1026,7 @@ The encodings are the design (*Judgment*), except where a probe is named.
 
 | Piece | What the verifier sees | Obligations |
 | --- | --- | --- |
-| **The error enum** | An SMT datatype with one constructor per variant, as today. A written `From` is a function the walk enters (CE-V1): its body is a constructor application (combining) or a `match` whose arms are constructor applications (widening). Narrowing is a `match`, which the walk models today (`v02`). Nothing new is trusted | `try` is `match(e, .Ok(v) => v, .Err(x) => return(.Err(E.from(x))))`: the early `return` owes the `ensures` (`ERRORS_AS_VALUES.ensures-every-return`). Until CE-V1 `E.from(x)` is an opaque call and the function is a `subset-error` (`v01`) |
+| **The error enum** | An SMT datatype with one constructor per variant, as today. A written `From` is a function the walk enters (CE-V1, in v0.2.95): its body is a constructor application (combining) or a `match` whose arms are constructor applications (widening). Narrowing is a `match`, which the walk models today (`v02`). Nothing new is trusted | `try` is `match(e, .Ok(v) => v, .Err(x) => return(.Err(E.from(x))))`: the early `return` owes the `ensures` (`ERRORS_AS_VALUES.ensures-every-return`). Until CE-V1 `E.from(x)` is an opaque call and the function is a `subset-error` (`v01`) |
 | **The context** | An opaque value of an uninterpreted sort, passed through. A call of a bound's contracted member is that member's contract (GCM-4). The blanket impl of §3.3 is one more implementation, proved once against the interface | The performer: the member's `requires` at each call. Each provider and each blanket impl: the interface's contract, plus its variance task. The edge: the performer's `requires` |
 | **A service's state** | Lent `&mut`, read through observers; the call rebinds the receiver (LH-2). Under D18 a call that is not handed the service does not change it (`v09`) | The observer's body at each `impl` (E0637 for an impure one) |
 | **A lazy effect** | See §5.4 | |
@@ -1190,10 +1190,20 @@ Existing gaps, found by these probes. None is introduced by the design; each mak
 
 | | Gap | Probe | Filed |
 | --- | --- | --- | --- |
-| **G1** | A `try` that converts the error through a `From` impl is outside the subset. CE-V1 closes it, and is a hard prerequisite of the plan | `v01` | `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
+| **G1** | A `try` that converts the error through a `From` impl was outside the subset. **Closed** in v0.2.95 (CE-V1; the note below) | `v01` | `issues/fixed/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
 | **G2** | In a generic body, a bound's contracted member that returns a `Result` is outside the subset; with a loop around it the report blames "a compiler defect" | `v06`, `v06b` | `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md` |
 | **G3** | A struct receiver and a struct construction are outside the subset | `v04`, `p08` | Not filed: the manual lists structs as in progress, and PD1 owns the family |
 | **G4** | A contract-free `&Self` member that returns a projection (`-> &Self.K`) is an uncontracted callee | `v08`, `p08` | Not filed: it is a design question for LH-6 (is a projection accessor an observer), named in §9, Q5 |
+
+**G1 is closed (2026-12-28).** The prover of the builds reads the compiler's IR since v0.2.95 (PROOF_KERNEL KY, #2784, and KR,
+#2797). There the conversion is a call of the `From` the `impl` lists, and a small callee is entered. `tests/prove-yir/errors.yo`
+has CE-V1's shapes, right ones that are proved and seven false twins that are not: combining, widening, narrowing, a recovery, and an
+error whose payload owns memory. What limits a proof there is not the `From`:
+
+- A callee of more than 150 lowered statements is not entered, and its `ensures` is not used either, until PROOF_KERNEL's Y2.
+- An equality through two calls is not found
+  (`issues/2026-12-28-check-report-does-not-prove-an-equality-that-goes-through-two-calls.md`).
+- A body that suspends is not lowered yet (CE-V3).
 
 ## 6. Compilation to C11
 
@@ -1244,7 +1254,7 @@ Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No pi
 | Piece | Content | Size, lane | Slot | Depends on | Gate |
 | --- | --- | --- | --- | --- | --- |
 | **CE-0** | **The verification eval, first.** §4's three programs in the proposed style, as fixtures: the sync cores with contracts (the service interfaces, the performers, the recoveries, the schedule, the retry core), each with seeded wrong variants. The failures are declared enums with written `From` impls (§3.2). Records, per function, `ok`, `refuted` or the named subset class | 1, E | any time; no surface | — | Every right function is `ok` or in a named sound class; every wrong variant is refuted or fails its run-time assert; no existing fixture changes outcome. **No later piece starts before this report exists** |
-| **CE-V1** | **A hard prerequisite.** G1: a `try` through a written `From` is walked when the `From`'s body is a constructor application or a `match` of them. With it the declared enum proves what a union would have | 0.5–1, E | with CE-0 | — | `v01`'s `run` is `ok`; `u02`'s `page`, with contracts, is `ok` through its widening `From`; a wrong recovery over each is refuted |
+| **CE-V1** | **Done in v0.2.95** by PROOF_KERNEL's KY and KR, found 2026-12-28 (§5.6). It was a hard prerequisite. G1: a `try` through a written `From` is walked when the `From`'s body is a constructor application or a `match` of them. With it the declared enum proves what a union would have | 0.5–1, E | with CE-0 | — | `v01`'s `run` is `ok`; `u02`'s `page`, with contracts, is `ok` through its widening `From`; a wrong recovery over each is refuted |
 | **CE-V2** | G2: a bound's member with an enum result in a generic body; the misleading "compiler defect" report | 0.5–1, E | with CE-0 | GCM-4 | `v06`'s `retry_sync` is `ok`; its wrong twin is refuted |
 | **CE-V3a** | The study for §5.4: EV-1 to EV-6 written as rules with a probe corpus on a verifier branch; the three open points answered | 1, E (a Fable study) | after S6c | CV-1b as built | A written ruling; a row for each rule |
 | **CE-V3b** | `Io` as an opaque value; `completes` on a future; the await frame | 2–3, E | 0.3.x, inside PD1's "suspended bodies" | CE-V3a | CE-0's programs with their async shells `ok` |
@@ -1254,7 +1264,7 @@ Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No pi
 | **CE-2′** | The diagnostics piece, with no new concept (§3.2). E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum. `A \| B` on two types gets a coded diagnostic with the same repair. `docs/*/ERROR_HANDLING.md` in both languages and the pack gain the widening and narrowing patterns | 0.5–1, A and D | before the freeze; no surface | — | A cli-case for each message (the `A \| B` case is the future check of the decision row); `u01` prints the skeleton; `scripts/check-docs.py` |
 | **CE-4** | The `R`-channel repair: `yo fix` writes the bound E0634 names when a callee's bound is not entailed. It has nothing to do with errors | 0.5, D | any time | — | `p07` repaired in one pass per function |
 
-**Order.** CE-0 with CE-V1 and CE-V2; CE-2′ before the freeze; then CE-1 and CE-D (no surface, usable at once); then CE-E. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
+**Order.** CE-0 with CE-V2 (CE-V1 is done); CE-2′ before the freeze; then CE-1 and CE-D (no surface, usable at once); then CE-E. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
 
 **Dropped with the union** (decided 2026-12-18): CE-2 (union types), CE-3 (the projection `ErrorOf(f)`) and CE-5 (unions over type variables).
 
@@ -1288,7 +1298,7 @@ Released v0.2.90; not re-run on develop.
 
 | Finding | Probe | Severity | Filed |
 | --- | --- | --- | --- |
-| A `try` that converts through a `From` impl makes its function a `subset-error` | `v01` | S3 (a lost proof, sound) | `issues/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
+| A `try` that converts through a `From` impl makes its function a `subset-error` | `v01` | S3 (a lost proof, sound); fixed in v0.2.95 | `issues/fixed/2026-12-18-a-try-that-converts-through-from-is-outside-the-verifier-subset.md` |
 | A bound's member that returns a `Result` is outside the subset in a generic body; with a loop the report says "a compiler defect" | `v06`, `v06b` | S3 | `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md` |
 | Two generic impls of `From` over different binders of one type constructor are accepted, and the second is never found | `p02`, `i2_min` | S3 | `issues/fixed/2026-12-18-two-generic-from-impls-over-different-binders-are-accepted-and-the-second-is-never-found.md` |
 
