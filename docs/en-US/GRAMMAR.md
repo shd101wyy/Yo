@@ -17,9 +17,10 @@ is skipped.
 ```abnf
 ;; Top-Level Program Structure
 ;; The parser scans the token stream, skipping whitespace, comments and
-;; semicolons, and parses one Expression after another. A `;` after the last
-;; expression appends a final unit `()` expression to the program.
-Program ::= (WsOrComment | ';')* [Expression ((WsOrComment | ';')+ Expression)*] (WsOrComment | ';')*
+;; semicolons, and parses one Expression after another. A `;` stands between two
+;; expressions: a line break or a comment never ends one (E0008). A `;` after the
+;; last expression appends a final unit `()` expression to the program.
+Program ::= (WsOrComment | ';')* [Expression (WsOrComment* ';' (WsOrComment | ';')* Expression)*] (WsOrComment | ';')*
 
 ;; Expression - The primary construct
 ;; Everything in Yo is an expression
