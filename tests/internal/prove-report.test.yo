@@ -4,11 +4,17 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { assert } :: import("std/assert");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies } :: import("../../src/evaluator/yir-build/build.yo");
+{ Bodies } :: import("../../src/verifier/yir/gen.yo");
 {
   CheckRow,
   CheckStatus,
+  FUNCTION_WORK,
   Proofs,
   no_proofs,
+  prove_checks,
   proofs_lines,
   proofs_summary,
   proved_check_that_failed,
@@ -71,7 +77,7 @@ test("rows survive the way from a compile to the build, each once", {
   from.rows(usize(0)).through.push(`g`);
   from.rows(usize(2)).unknown.push(`what \`f\` does, which is recursive`);
   from.rows(usize(2)).unknown.push(`what a loop does`);
-  from.verdicts.push(`VERDICT\t00ff\truns\tno proof was found`);
+  from.verdicts.push(`VERDICT\t00ff\truns\t12\tno proof was found`);
   mut(to) := no_proofs();
   mut(seen) := HashSet(String).new();
   lines := proofs_lines(&from);
@@ -102,4 +108,37 @@ test("a line names three of the things that are not known, and says how many mor
   assert(text.contains("no proof was found; the prover does not know a, b, c and 2 more)"), "three are named");
   all := report_text(&p, &none, false, &Option(String).Some(`push`)).ok().expect("a report");
   assert(all.contains("the prover does not know e"), "--explain names all");
+});
+/// Two functions. The three checks of the first have obligations of their own,
+/// and the check of the second has that of the first one's last.
+_SPENDS :: "first :: (fn(a : u8, b : u8, c : u8, requires((a < u8(10)) && (b < u8(20)) && (c < u8(30)))) -> u8)(((a + b) + c) + a);\nsecond :: (fn(a : u8, requires(a < u8(9)), ensures(r > a)) -> (r : u8))(a + u8(1));\nexport(first, second);\n";
+test("a function whose checks have cost what it may use tries no more of them, and the next function starts anew", {
+  std_path := resolve_std_path();
+  yir_set_mode(YirMode.Off);
+  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
+  path := `tests/spec/spends.yo`;
+  exprs := parse(&_SPENDS.to_string(), &path).ok().expect("the program parses");
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false), "the program evaluates");
+  mut(bodies) := Bodies.new();
+  for(yir_take_bodies(), body => bodies.add(body));
+  mut(which) := ArrayList(usize).new();
+  for(bodies.all.indices(), b => which.push(b));
+  free := prove_checks(&bodies, &which, &std_path, false, &String.new(), io);
+  tried := (fn(p : &Proofs) -> usize)(p.rows.iter().filter(row => (!row.why.contains("not tried") && !row.why.contains("at the function's entry"))).count());
+  assert(free.rows.iter().all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "every check but the entries is proved");
+  // The first proof again, as if it had cost all that a function may use.
+  first := free.verdicts.iter().filter(v => v.contains("\tproved\t")).next().unwrap().split("\t").map(c => c.to_string()).collect(ArrayList(String));
+  dear := `${first(usize(0))}\t${first(usize(1))}\t${first(usize(2))}\t${FUNCTION_WORK}\t`;
+  spent := prove_checks(&bodies, &which, &std_path, false, &dear, io);
+  assert(spent.rows.len() == free.rows.len(), "each check has its row");
+  assert((tried(&free) - tried(&spent)) == usize(2), `${tried(&free)} and ${tried(&spent)}: the two after it are not tried`);
+  assert(spent.rows.iter().filter(row => (row.function == "second")).all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "another function has its own budget");
+  // The same verdicts from a warm run give the same rows.
+  warm := prove_checks(&bodies, &which, &std_path, false, &free.verdicts.join("\n"), io);
+  assert(proved_set(&warm.rows) == proved_set(&free.rows), "a run that knows the verdicts proves the same set");
 });
