@@ -1979,7 +1979,8 @@ _frame_reaches :: (fn(from : &String, to : &String, context : &FunctionGeneratio
   );
   false
 });
-/// Place the cell of `io.spawn_scoped(f)`'s future in this frame
+/// Place the cell of `io.spawn_scoped(f)`'s future in this frame, in the field
+/// `member` that the call's site has for itself
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-6) and declare
 /// `cell_var`, the cold cell, built from the future's value `future_code`.
 /// Rules 2–4 of the AFA-4c ruling make one child of a site live at a time,
@@ -1992,7 +1993,7 @@ _frame_reaches :: (fn(from : &String, to : &String, context : &FunctionGeneratio
 /// which starts as itself. The evaluator rejects a scoped child whose frame
 /// would contain this frame (E0936), so that is a compiler bug here, like an
 /// instance whose frame is not registered.
-emit_scoped_child_place :: (fn(expr : &AstExpr, future_c_type : &String, future_code : &String, cell_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> bool)({
+emit_scoped_child_place :: (fn(member : &String, future_c_type : &String, future_code : &String, cell_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> bool)({
   fv := match(context.base.future_values.get(future_c_type.clone()).cloned(), .Some(f) => f, .None => return(false));
   parent := match(
     &context.sm_inline_lowering,
@@ -2014,12 +2015,11 @@ emit_scoped_child_place :: (fn(expr : &AstExpr, future_c_type : &String, future_
     codegen_fatal(`the scoped child ${child.prefix} would contain the frame of ${parent}: a cycle that E0936 did not reject`);
     return(false);
   });
-  member := `__yo_scoped_${node_number(ast_expr_id(expr))}`;
   slots := match(context.base.frame_scoped_slots.get(parent.clone()).cloned(), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
   (mut(known) : bool) = false;
   (mut(i) : usize) = usize(0);
   while(i < slots.len(), i = (i + usize(1)), {
-    if(slots(i).member == member, {
+    if(slots(i).member == member.*, {
       known = true;
     });
   });

@@ -236,6 +236,15 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
     ),
     .None => ()
   );
+  // The future of `io.async(f)` holds the function value `f`.
+  match(
+    (rv, &into),
+    (.Aggregate(.FutureOf, _, operands), .Some(at)) => {
+      held := match(try(operand(p, n, body, body.operands(usize(operands.first)))), .Code(code) => Option(String).Some(code), .Effect(_) => .None, .Nothing => .None);
+      return(async_literal(p, n, at, &held));
+    },
+    _ => ()
+  );
   value := try(_rvalue(p, n, body, rv));
   // The record of an `async`, a `gen` or a `coro` literal lies in the block of
   // what it makes, whose type is another.

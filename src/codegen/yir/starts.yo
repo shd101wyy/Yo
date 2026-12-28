@@ -23,7 +23,7 @@ _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(un
 /// The functions of the run time that no C function of that name is: the tree
 /// emitter writes a start or a wait in their place.
 starts_or_waits :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
-  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new") || (name.* == "__yo_io_op_new")
 );
 // ---------------------------------------------------------------------------
 // The allocator
@@ -136,9 +136,31 @@ _spawn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeV
   cell := try(_cell_of(p, n, body, future, alloc));
   task := p.temp(&cell.c_type);
   p.line(`${task} = ${cell.code};`.as_str());
+  _start(p, n, body, sig, &task, io)
+});
+/// `io.spawn_scoped(future)` in a task's step: the cell is in a field of the
+/// task's frame, which this statement has for itself.
+_spawn_scoped :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+  ty := step_base(&try(type_of_operand(body, future)));
+  code := try(operand_code(p, n, body, future));
+  number := p.temps;
+  p.temps = (p.temps + usize(1));
+  task := `__yo_t${number}`;
+  match(
+    n.scoped_cell(&`__yo_scoped_${number}`, &ty, &code, &task),
+    .Some(lines) => {
+      for(&lines, l => p.line(l.as_str()));
+      _start(p, n, body, sig, &task, io)
+    },
+    // The future is a cell already.
+    .None => _spawn(p, n, body, sig, future, io, .None)
+  )
+});
+/// Start the cold cell `task` under `io`: the handle that `sig` gives.
+_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, task : &String, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   (io_code, io_ty) := try(_io_of(p, n, body, io));
   p.line(`__yo_future_set_io((void*)${task}, (const void*)&${io_code}, sizeof(${io_code}));`.as_str());
-  try(_through_io(p, n, &io_code, &io_ty, "spawn", &task));
+  try(_through_io(p, n, &io_code, &io_ty, "spawn", task));
   handle := step_base(&try(_given(sig)));
   held := match(
     &handle,
@@ -212,7 +234,7 @@ _variant :: (fn(ty : &TypeValue, name : &str, ensures(match(&found, .Some(_) => 
 );
 /// `handle.await()`: the task runs to its end under its own `Io`, and the
 /// handle's reference to it ends. `.None` is a task that was aborted.
-_join :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, handle : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
+_join :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, handle : Operand, release : &str, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   handle_ty := step_base(&try(type_of_operand(body, handle)));
   if(match(&handle_ty, Rc(.Struct({ is_reference_semantics : false })) => false, _ => true), {
     return(.Err(_form(`${type_to_string_for_message(&handle_ty)} is no handle of a task`)));
@@ -242,7 +264,7 @@ _join :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeVa
   _take(p, &cell, &held);
   p.depth = (p.depth - usize(1));
   p.line(`} else ${joined} = ${aborted};`.as_str());
-  p.line(`__yo_join_handle_release_raw(${task});`.as_str());
+  p.line(`${release}(${task});`.as_str());
   .Ok(CValue.Code(code : joined))
 });
 /// The call of `name`, which `starts_or_waits`, with the signature `sig`.
@@ -250,9 +272,15 @@ start_or_wait :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, name 
   given := (_arg(body, args, usize(0)), _arg(body, args, usize(1)));
   cond(
     (name.* == "__yo_box_future_new") => future_start(p, n, body, sig, args),
-    (name.* == "__yo_join_handle_await") => match(given, (.Some(handle), .None) => _join(p, n, body, sig, handle), _ => .Err(_form(`${name.*} takes one operand`))),
+    (name.* == "__yo_join_handle_await") => match(given, (.Some(handle), .None) => _join(p, n, body, sig, handle, "__yo_join_handle_release_raw"), _ => .Err(_form(`${name.*} takes one operand`))),
+    // A scoped child's cell is in its parent's frame: the handle's reference is
+    // the last one, and the call checks it.
+    (name.* == "__yo_scoped_join_handle_await") => match(given, (.Some(handle), .None) => _join(p, n, body, sig, handle, "__yo_scoped_join_release"), _ => .Err(_form(`${name.*} takes one operand`))),
     (name.* == "__yo_io_await") => match(given, (.Some(future), .Some(io)) => _await(p, n, body, sig, future, io), _ => .Err(_form(`${name.*} takes two operands`))),
     (name.* == "__yo_io_spawn") => match(given, (.Some(future), .Some(io)) => _spawn(p, n, body, sig, future, io, _arg(body, args, usize(2))), _ => .Err(_form(`${name.*} takes a future and an Io`))),
+    (name.* == "__yo_io_spawn_scoped") => match(given, (.Some(future), .Some(io)) => _spawn_scoped(p, n, body, sig, future, io), _ => .Err(_form(`${name.*} takes a future and an Io`))),
+    // Outside a task the operation has a cell of its own.
+    (name.* == "__yo_io_op_new") => .Ok(CValue.Code(code : n.operation_place().unwrap_or(`${name.*}()`))),
     true => .Err(unprinted(Why.Suspend, `the call of ${name.*}`))
   )
 });

@@ -6,7 +6,7 @@
 { get_type_string, io_vtable_struct_of, io_vtable_future_call, FutureValueInfo } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { define_async_future } :: import("../exprs/async.yo");
-{ emit_lowered_await } :: import("../async/state-machine.yo");
+{ emit_lowered_await, emit_scoped_child_place } :: import("../async/state-machine.yo");
 { Emitter } :: import("../../emitter.yo");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
@@ -44,11 +44,26 @@ await_lines_of :: (fn(context : &mut FunctionGenerationContext, wait : &CAwait, 
   if(context.sm_inline_lowering.is_none(), {
     return(.None);
   });
-  // The statements are the tree emitter's, which writes them.
   before := replace(&mut context.base.emitter, Emitter.scratch());
   (result_ty, into) := match(&wait.into, .Some(to) => (Rc.clone(to.0), Option(String).Some(to.1.clone())), .None => (t_unit(), Option(String).None));
   emit_lowered_await(usize(wait.state), &wait.future_ty, &wait.future, &wait.io_ty, &wait.io, &result_ty, &into, context);
-  mut(written) := replace(&mut context.base.emitter, before);
-  .Some(written.print().split("\n").map(line => line.to_string()).filter(line => !line.trim().is_empty()).collect(ArrayList(String)))
+  .Some(_written(context, before))
 });
-export(future_value_of, future_literal_of, await_lines_of, io_call_of, task_wait_of);
+/// The lines written to the scratch emitter of `context`, which gets the
+/// emitter `before` back. The statements around a future are the tree
+/// emitter's, which writes them.
+_written :: (fn(context : &mut FunctionGenerationContext, before : Emitter, ensures(context.base.emitter.code.len() == old(before.code.len()))) -> ArrayList(String))({
+  mut(written) := replace(&mut context.base.emitter, before);
+  written.print().split("\n").map(line => line.to_string()).filter(line => !line.trim().is_empty()).collect(ArrayList(String))
+});
+scoped_cell_of :: (fn(context : &mut FunctionGenerationContext, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(match(&lines, .Some(text) => (text.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String))))({
+  if(context.sm_inline_lowering.is_none(), {
+    return(.None);
+  });
+  c_type := get_type_string(ty, &mut context.base);
+  before := replace(&mut context.base.emitter, Emitter.scratch());
+  placed := emit_scoped_child_place(member, &c_type, future, cell, &String.from("  "), context);
+  lines := _written(context, before);
+  if(placed, .Some(lines), .None)
+});
+export(future_value_of, future_literal_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of);
