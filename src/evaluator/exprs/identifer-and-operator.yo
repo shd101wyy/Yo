@@ -9,6 +9,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_token, ast_expr_id } :: import("../../expr.yo");
 {
+  is_open_operand_operator,
   new_expr_info,
   expr_info_table_set,
   path_collection_of_name,
@@ -24,7 +25,7 @@
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
 { Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
-{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture, current_forcing_def }
+{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, in_def_time_trial, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture, current_forcing_def }
 :: import("../context.yo");
 { TypeValue, t_slot_is_mut_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -206,8 +207,34 @@ evaluate_identifier_and_operator :: (
         return(.Err(dyn(Box.new(pending_msg))))
       },
       .NotPending => {
-        // Unresolved OPERATOR names keep the soft fallback.
+        // An operator that names nothing is an error, except where an operand's
+        // type is not known yet: a generic body's definition-time trial, or a
+        // specialization keyed on a type variable, or a clause of a generic
+        // function (`note_open_operand_operator`), leaves the call `unit` until
+        // it runs with real types
+        // (issues/fixed/2026-12-11-an-unresolved-operator-name-is-unit-instead-of-an-error.md).
+        // `...` never stands for a value: as the whole body of a block (`{ ... }`)
+        // it is a body left out, which `_evaluate_begin_expression_impl` takes.
         if(string_is_operator(identifier_string.clone()), {
+          operand_may_be_open := (is_open_operand_operator(ast_expr_id(expr)) || match(&ctx.currently_specializing_function, .Some(spec) => !spec.is_concrete, .None => in_def_time_trial()));
+          if((identifier_string == "...") || !operand_may_be_open, {
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message_with_help(
+                        &token,
+                        if(identifier_string == "...", String.from("`...` is not a value"), `No operator \`${identifier_string}\` is defined here`),
+                        if(identifier_string == "...", .Some(String.from("write the expression that was left out; a body that is still to be written is the block `{ ... }`")), Option(String).None)
+                      ),
+                      E_VARIABLE_NOT_FOUND
+                    )
+                  )
+                )
+              )
+            );
+          });
           fallback_info := new_expr_info(env, t_unit());
           fallback_info.set_value(Option(EvalValue).Some(create_unknown_val(t_unit())));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &fallback_info);

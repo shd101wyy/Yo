@@ -2,6 +2,15 @@
 
 **Severity:** S2. An invalid program passes `yo check`, and the error the user gets is the C compiler's. No write is lost: the program does not compile.
 
+**Status:** fixed in v0.2.96. Both sites run `component_lend_require_mut` (`src/evaluator/utils.yo`):
+`place_require_mut`, and the check for a `mut(...)` compile-time variable. A constructor whose argument folds
+skipped the call's own check, which returns early for a call with a known value. A tuple element had no check of
+its place at all, so three more programs passed there: `(&mut x, …)` of a local without `mut` and of an unmarked
+module-level binding (E0917 now), and a lend through a `&T` parameter or a local `&` borrow (E0908 now); each one
+wrote the value. Rows: `tests/origins/unsound/` `constant-lent-mut-payload`, `-field`, `-tuple`,
+`immutable-local-lent-mut-tuple`, `immutable-global-lent-mut-tuple`, `shared-parameter-lent-mut-tuple`,
+`shared-local-lent-mut-tuple`, and `component-lent-mut-pos` for what stays accepted.
+
 Found 2026-12-23 while probing the positions a constant can be lent in (`issues/fixed/2026-12-22-a-mut-lend-of-a-mutable-compile-time-variable-to-a-run-time-call-loses-the-write.md`). v0.2.92 behaves in the same way.
 
 ## Reproducer

@@ -23,7 +23,7 @@ error: call to undeclared function '__yo_fs_14355589121555330814'
 
 The call is the `Box.new(n)`. With `next : .None` in both values the program is not affected. Reading the link is refused by `yo check`: its type is an unknown one (`ctfe_result_0`).
 
-The link written by name, `P(B, A)`, crashes the compiler: `issues/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md`.
+The link written by name, `P(B, A)`, crashes the compiler: `issues/fixed/2026-12-19-a-generic-recursive-constructor-over-a-type-parameter-runs-away-minting-structs.md`.
 
 ## Root cause
 
