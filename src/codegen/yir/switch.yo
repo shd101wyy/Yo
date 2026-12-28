@@ -57,7 +57,8 @@
 { RuntimeStructField } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
-{ frame_local_field } :: import("../shared/step.yo");
+{ STATE_FIELD, frame_local_field } :: import("../shared/step.yo");
+{ LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
@@ -430,12 +431,11 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
 /// The bodies whose frame is laid out, by the struct id of their type, until
 /// their step and their release are written.
 (g_steps : RefCell(HashMap(String, Body))) = RefCell(HashMap(String, Body)).new(HashMap(String, Body).new());
-/// Count the body at `root`, of the literal `closure`, as left for `why`.
-_leave_step :: (fn(root : &AstExpr, closure : &FuncId, why : &Unprinted, ensures(!g_left_waits)) -> unit)({
-  missing := ArrayList(Unprinted).from([why.clone(),]);
+/// Count the body at `root`, of the literal `closure`, as left for `missing`.
+_leave_step :: (fn(root : &AstExpr, closure : &FuncId, missing : &ArrayList(Unprinted), requires(missing.len() > usize(0)), ensures(!g_left_waits)) -> unit)({
   name := `the step of ${closure.text()}`;
   g_left_waits = false;
-  g_left.with_mut({ left : _left_body(root, closure, &name, &missing) }(l) => {
+  g_left.with_mut({ left : _left_body(root, closure, &name, missing) }(l) => {
     l.* = .Some(left);
   });
   settle_left(false);
@@ -456,28 +456,20 @@ lay_out_step :: (fn(root : &AstExpr, closure : &FuncId, id : &String, ensures(fi
     _body_of(root, closure),
     .Ok(found) => found,
     .Err(why) => {
-      _leave_step(root, closure, &why);
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
       return(.None);
     }
   );
   _note_named(&body);
   match(
-    if(body.kind == BodyKind.Async, Result(unit, String).Err(String.from("an async body")), lay_out_frame(&mut body)),
+    if(body.kind == BodyKind.Async, Result(unit, String).Err(String.from("a task")), lay_out_frame(&mut body)),
     .Ok(_) => (),
     .Err(why) => {
-      _leave_step(root, closure, &unprinted(Why.Form, why));
+      _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Form, why),]));
       return(.None);
     }
   );
-  mut(fields) := ArrayList(RuntimeStructField).new();
-  match(
-    &body.frame,
-    .Some(frame) => for(&frame.locals, l => {
-      ty := Rc.clone(body.locals.index(usize(l.*)).ty);
-      if(!has_no_bytes(&ty), fields.push(RuntimeStructField(label : frame_local_field(l.*), ty : ty)));
-    }),
-    .None => ()
-  );
+  fields := _frame_fields(&body);
   g_steps.with_mut({ body, id : id.clone() }(steps) => {
     _before := steps.insert(id, body);
   });
@@ -491,6 +483,17 @@ _refuse_step :: (fn(body : &Body, missing : &ArrayList(Unprinted), ensures(missi
     codegen_user_error(&body.key.at, &text);
   });
 });
+/// Count `body`, whose step is printed, in the report.
+_count_printed :: (fn(body : &Body, ensures(body.stmts.len() == old(body.stmts.len()))) -> unit)({
+  for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+  g_report.with_mut(r => {
+    r.functions = (r.functions + usize(1));
+    r.printed = (r.printed + usize(1));
+  });
+  if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+    eprintln(`[emit] yir: printed ${token_position(&body.key.at)}: the step of ${body.name}`);
+  });
+});
 /// Write the lines between the `{` and the `}` of the step whose type has the
 /// struct id `id`, which `lay_out_step` accepted.
 write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
@@ -499,14 +502,7 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
     print_step(dyn(&mut context.*), &body),
     .Ok(lines) => {
       _write(&lines, context);
-      for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
-      g_report.with_mut(r => {
-        r.functions = (r.functions + usize(1));
-        r.printed = (r.printed + usize(1));
-      });
-      if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
-        eprintln(`[emit] yir: printed ${token_position(&body.key.at)}: the step of ${body.name}`);
-      });
+      _count_printed(&body);
     },
     .Err(missing) => _refuse_step(&body, &missing)
   );
@@ -518,7 +514,88 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
 /// step was written.
 write_release :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
-  match(print_release(dyn(&mut context.*), &body), .Ok(lines) => _write(&lines, context), .Err(why) => _refuse_step(&body, &ArrayList(Unprinted).from([why,])));
+  match(
+    print_release(dyn(&mut context.*), &body),
+    .Ok(drops) => {
+      if(!drops.is_empty(), context.base.emitter.emit_string_line(`  int s = sm->${STATE_FIELD};`));
+      for(&drops, lines => _write(lines, context));
+    },
+    .Err(why) => _refuse_step(&body, &ArrayList(Unprinted).from([why,]))
+  );
+});
+/// The printed steps of tasks, by the name of their frame, until they are
+/// written.
+(g_tasks : RefCell(HashMap(String, ArrayList(CLine)))) = RefCell(HashMap(String, ArrayList(CLine))).new(HashMap(String, ArrayList(CLine)).new());
+/// The fields of the frame of `body`, in order: its locals that have bytes.
+_frame_fields :: (fn(body : &Body, ensures(body.frame.is_some() || fields.is_empty())) -> (fields : ArrayList(RuntimeStructField)))({
+  mut(fields) := ArrayList(RuntimeStructField).new();
+  match(
+    &body.frame,
+    .Some(frame) => for(&frame.locals, l => {
+      ty := Rc.clone(body.locals.index(usize(l.*)).ty);
+      if(!has_no_bytes(&ty), fields.push(RuntimeStructField(label : frame_local_field(l.*), ty : ty)));
+    }),
+    .None => ()
+  );
+  fields
+});
+/// Print the step of the task's body `root`, the literal `closure`, whose
+/// frame is `frame`. `.None` leaves it to the tree emitter, and an error of the
+/// compiler under `yir`.
+print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(task.is_none() || (g_via != EmitVia.Tree))) -> (task : Option(LoweredTask)))({
+  if(g_via == EmitVia.Tree, {
+    return(.None);
+  });
+  mut(body) := match(
+    _body_of(root, closure),
+    .Ok(found) => found,
+    .Err(why) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
+      return(.None);
+    }
+  );
+  _note_named(&body);
+  match(
+    lay_out_frame(&mut body),
+    .Ok(_) => (),
+    .Err(why) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Form, why),]));
+      return(.None);
+    }
+  );
+  step := print_step(dyn(&mut context.*), &body);
+  drops := print_release(dyn(&mut context.*), &body);
+  match(
+    (step, drops),
+    (.Ok(lines), .Ok(entries)) => {
+      g_tasks.with_mut({ frame : frame.clone(), lines }(tasks) => {
+        _before := tasks.insert(frame, lines);
+      });
+      _count_printed(&body);
+      .Some(LoweredTask(fields : _frame_fields(&body), drops : entries.iter().map(entry => _joined(entry)).collect(ArrayList(String))))
+    },
+    (.Err(missing), _) => {
+      _leave_step(root, closure, &missing);
+      .None
+    },
+    (_, .Err(why)) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
+      .None
+    }
+  )
+});
+/// Write the step that `print_task` printed for the frame `frame`.
+write_task :: (fn(frame : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)(
+  match(g_tasks.with_mut({ frame }(tasks) => tasks.remove(frame)), .Some(lines) => _write(&lines, context), .None => ())
+);
+/// The text of `lines`.
+_joined :: (fn(lines : &ArrayList(CLine), ensures(lines.is_empty() || (text.len() >= lines.index(usize(0)).text.len()))) -> (text : String))({
+  mut(text) := String.new();
+  for(lines, l => {
+    if(!text.is_empty(), text.push_str("\n"));
+    text.push_str(l.text.as_str());
+  });
+  text
 });
 /// Write `lines` to the code section, each under the source position of its
 /// statement.
@@ -534,4 +611,4 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
   });
 });
 export(EmitVia, emit_via_of, print_function_via_yir, settle_left, print_emit_report);
-export(lay_out_step, write_step, write_release);
+export(lay_out_step, write_step, write_release, print_task, write_task);

@@ -17,6 +17,7 @@
 //! live on.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ replace } :: import("std/mem");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
@@ -25,7 +26,7 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
 { c_params } :: import("../shared/prototype.yo");
-{ STATE_FIELD, held_places } :: import("../shared/step.yo");
+{ held_places } :: import("../shared/step.yo");
 { CValue, CLocal, CLine, Printer, local_c_name, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, address } :: import("./places.yo");
 { operand, type_of_operand, aggregate, fill, array_of, discriminant, len_of, check, drop_place } :: import("./values.yo");
@@ -34,7 +35,7 @@
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
 { async_literal } :: import("./starts.yo");
-{ step_local, dispatch, suspend_yield, finish, in_states } :: import("./steps.yo");
+{ step_local, dispatch, suspend_yield, suspend_await, finish, in_states } :: import("./steps.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -286,7 +287,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     .Suspend(kind, state, value, dest) => match(
       kind.*,
       .Yield => suspend_yield(p, n, body, state.*, value.*, dest.*),
-      .Await(_) => .Err(unprinted(Why.Suspend, String.from("an await in an async body")))
+      .Await(io) => suspend_await(p, n, body, state.*, io, value.*, dest.*)
     ),
     .Asm(template, ins, outs, noreturn) => asm_statement(p, n, body, template.*, ins.*, outs.*, noreturn.*),
     .Branch(tested, targets) => _branch(p, n, body, s, tested.*, targets.*),
@@ -461,29 +462,33 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
   g := build_graph(body);
   match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
   dispatch(&mut p, body, &g);
-  // The first resume brings the parameter.
-  for(&body.signature.params, l => {
-    match(p.locals.index(usize(l.*)).clone(), .Var(name) => p.line(`${name} = __yo_arg;`.as_str()), .At(code) => p.line(`${code} = __yo_arg;`.as_str()), .Nothing => (), .Outside => ());
-  });
+  // The first resume of a `coro` brings the parameter.
+  if(
+    body.kind == BodyKind.Coroutine,
+    for(&body.signature.params, l => {
+      match(p.locals.index(usize(l.*)).clone(), .Var(name) => p.line(`${name} = __yo_arg;`.as_str()), .At(code) => p.line(`${code} = __yo_arg;`.as_str()), .Nothing => (), .Outside => ());
+    })
+  );
   _statements(&mut p, n, body, &g, &mut missing);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
   match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
 });
-/// The lines that drop what the frame of `body` holds in its state. A body
+/// The lines that drop what the frame of `body` holds, one list for each value
+/// in the order of the drops. Each tests the state, which is in `s`. A body
 /// that has returned holds nothing.
-print_release :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || body.frame.is_some())) -> (r : Result(ArrayList(CLine), Unprinted)))({
+print_release :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || body.frame.is_some())) -> (r : Result(ArrayList(ArrayList(CLine)), Unprinted)))({
   mut(p) := try(_step_printer(n, body));
-  held := held_places(body);
-  if(held.len() > usize(0), p.line(`int s = sm->${STATE_FIELD};`.as_str()));
-  for(&held, row => {
+  mut(drops) := ArrayList(ArrayList(CLine)).new();
+  for(&held_places(body), row => {
     p.line(`if (${in_states(&row.states)}) {`.as_str());
     p.depth = (p.depth + usize(1));
     try(drop_place(&mut p, n, body, row.place));
     p.depth = (p.depth - usize(1));
     p.line("}");
+    drops.push(replace(&mut p.lines, ArrayList(CLine).new()));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
+  .Ok(drops)
 });
 export(CFrame, print_body, print_step, print_release);
