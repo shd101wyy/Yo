@@ -474,28 +474,36 @@ static jmp_buf back;
 // `call` panics with exactly `text`.
 #define PANICS(call, text) { panic_text[0] = 0; if (setjmp(back) == 0) { call; EXPECT(!"no panic: " #call); } else { if (strcmp(panic_text, text)) printf("says: %s\n", panic_text); EXPECT(!strcmp(panic_text, text)); } }
 #endif
-_Noreturn void __yo_ir_check_failed(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, u64 found, u64 limit) {
+_Noreturn void __yo_ll_check_failed(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, u64 found, u64 limit) {
   int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message_len, (const char *)message);
   if (shown == 1) n += snprintf(panic_text + n, sizeof panic_text - n, ": %llu not in [0, %llu)", (unsigned long long)found, (unsigned long long)limit);
   if (shown == 2) n += snprintf(panic_text + n, sizeof panic_text - n, ": %lld not in [0, %lld)", (long long)found, (long long)limit);
   snprintf(panic_text + n, sizeof panic_text - n, " (at %.*s:%u:%u)", (int)file_len, (const char *)file, line, column);
   LEAVE();
 }
+_Noreturn void __yo_ll_panicked(const u8 *message, size_t message_len, const u8 *file, size_t file_len, u32 line, u32 column, u32 shown, const u8 *detail, size_t detail_len) {
+  int n = snprintf(panic_text, sizeof panic_text, "%.*s", (int)message_len, (const char *)message);
+  if (shown == 2) n += snprintf(panic_text + n, sizeof panic_text - n, ": %.*s", (int)detail_len, (const char *)detail);
+  snprintf(panic_text + n, sizeof panic_text - n, " (at %.*s:%u:%u)", (int)file_len, (const char *)file, line, column);
+  LEAVE();
+}
 typedef struct { Fat file; u32 line, column; } SourceLocation;
-i32 checked_add(i32, i32); void checked_below_usize(usize, usize); void checked_below_i8(i8, i8); void checked_at(_Bool, SourceLocation *);
+i32 checked_add(i32, i32); void checked_below_usize(usize, usize); void checked_below_i8(i8, i8); void checked_at(_Bool, SourceLocation *); void checked_said(_Bool);
 i32 color_number(int); u64 sum_to(u32); void count_down(u32 *);
 static void checks(void) {
   EXPECT(checked_add(2, 3) == 5 && checked_add(INT32_MAX, 0) == INT32_MAX && checked_add(INT32_MIN, INT32_MAX) == -1);
-  PANICS(checked_add(INT32_MAX, 1), "integer addition overflow (at src/bodies.yo:41:7)")
-  PANICS(checked_add(INT32_MIN, -1), "integer addition overflow (at src/bodies.yo:41:7)")
+  PANICS(checked_add(INT32_MAX, 1), "integer addition overflow (at bodies.yo:41:7)")
+  PANICS(checked_add(INT32_MIN, -1), "integer addition overflow (at bodies.yo:41:7)")
   checked_below_usize(2, 3);
-  PANICS(checked_below_usize(3, 3), "index out of bounds: 3 not in [0, 3) (at src/bodies.yo:41:7)")
-  if (sizeof(usize) == 8) PANICS(checked_below_usize((usize)UINT64_MAX, 1), "index out of bounds: 18446744073709551615 not in [0, 1) (at src/bodies.yo:41:7)")
+  PANICS(checked_below_usize(3, 3), "index out of bounds: 3 not in [0, 3) (at bodies.yo:41:7)")
+  if (sizeof(usize) == 8) PANICS(checked_below_usize((usize)UINT64_MAX, 1), "index out of bounds: 18446744073709551615 not in [0, 1) (at bodies.yo:41:7)")
   checked_below_i8(-1, 0);
-  PANICS(checked_below_i8(-1, -2), "index out of bounds: -1 not in [0, -2) (at src/bodies.yo:41:7)")
+  PANICS(checked_below_i8(-1, -2), "index out of bounds: -1 not in [0, -2) (at bodies.yo:41:7)")
   SourceLocation here = {{"caller.yo!", 9}, 12, 34};
   checked_at(1, 0); // the site is not read when the check holds
   PANICS(checked_at(0, &here), "requires failed (at caller.yo:12:34)")
+  checked_said(1);
+  PANICS(checked_said(0), "ensures failed: must hold (at src/bodies.yo:41:7)")
   EXPECT(color_number(7) == 10 && color_number(-1) == 20 && color_number(3) == 30);
   EXPECT(sum_to(0) == 0 && sum_to(1) == 0 && sum_to(100000) == 4999950000);
   u32 n = 12;

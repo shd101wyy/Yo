@@ -700,14 +700,14 @@ test("§4.6 a call: below a result's `&mut` is what the parameter's place holds,
   f := _direct(&mut b, &_func("", "p", "", _one(&slot), &slot), _none());
   _call(&mut b, r, f, &_l1(x));
   _same(_facts_of(b), "s0 _1.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?2 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = s0?3\ns0 s0?3 = _2.1\n", "slot(&mut s)");
-  // A closure lends what it captured.
+  // A closure gives what it captured, and an `Fn` call does not keep it lent.
   lends := _fn_trait("Fn", "", _none(), &slot);
   mut(b2) := _new(&t_unit());
   c := _local(&mut b2, &_ref_ty(&_impl(&lends)));
   r2 := _local(&mut b2, &slot);
   recv := _moved(&b2, c);
   _call(&mut b2, r2, Callee.Closure(trait_ : ClosureTrait.Fn, recv : recv, sig : Rc.clone(lends), def_sig : lends), &_l0());
-  _same(_facts_of(b2), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?0\ns0 s0?0 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = _2.1\n", "c()");
+  _same(_facts_of(b2), "s0 _1.1 -> s0?0\ns0 s0?0 -> _2.0\ns0 _1.1 = s0?1\ns0 s0?1 = _2.1\n", "c()");
 });
 test("§4.6 a call: what a bound relates may be stored, in the variable that a `&mut` lends", {
   // `feed : (fn(generic(T, U), s : &mut T, r : U, where(T <: Sink(U))) -> unit)`
@@ -858,9 +858,25 @@ test("§6.3 a closure behind a `Dyn` is called as the closure is", {
   _call(&mut b, r, Callee.Dyn(member : bare, recv : recv), &_l0());
   _same(
     _facts_of(b),
-    "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\ns2 _1.0 -> s2?0\ns2 _1.1 -> s2?0\ns2 s2?0 -> _3.0\n",
+    "s0 _2.0 -> s0?0\ns0 s0?0 -> s0?1\ns0 s0?1 -> _3.0\ns1 _2.0 -> s1?0\ns1 s1?0 -> _3.0\ns2 _1.1 -> s2?0\ns2 s2?0 -> _3.0\n",
     "with a parameter that lends, with a named one, with none"
   );
+});
+test("§6.3 a call without a parameter that lends: an `FnMut` keeps the closure lent, an `Fn` does not", {
+  number := _ref_ty(&t_i32());
+  (mut(at) : usize) = usize(0);
+  while(at < usize(2), at = (at + usize(1)), {
+    is_mut := (at == usize(1));
+    slot := _fn_trait(if(is_mut, "FnMut", "Fn"), "", _none(), &number);
+    mut(b) := _new(&t_unit());
+    c := _local(&mut b, &if(is_mut, _mut_ty(&_impl(&slot)), _ref_ty(&_impl(&slot))));
+    r := _local(&mut b, &number);
+    recv := _moved(&b, c);
+    _call(&mut b, r, Callee.Closure(trait_ : if(is_mut, ClosureTrait.FnMut, ClosureTrait.Fn), recv : recv, sig : Rc.clone(slot), def_sig : slot), &_l0());
+    text := _facts_of(b);
+    assert(text.contains("s0 _1.1 -> s0?0\n") && text.contains("s0 s0?0 -> _2.0\n"), "what the closure holds");
+    assert(text.contains("s0 _1.0 -> s0?0\n") == is_mut, "the loan of the closure");
+  });
 });
 test("§4.1 `Dyn` dispatch: the trait's `Self` is the receiver, and a result holds what the `Dyn` holds", {
   self_ := t_some_t(&String.from("Self"), usize(1));
