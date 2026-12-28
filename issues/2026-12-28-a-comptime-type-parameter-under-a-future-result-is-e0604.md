@@ -3,7 +3,7 @@
 **Severity:** S2: a right program is refused. With `generic(T : Type)` it is accepted.
 
 Found 2026-12-28, as shape 4 of
-[`a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract`](2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
+[`a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract`](fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md).
 It needs neither a closure nor a call.
 
 ## Reproducer

@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-23, rewriting two async tests that read such a field with `io.state`.
 - Status: open. Same on the v0.2.91 seed and on a stage 1 of develop 3be6d4400d.
-- Neighbour: `issues/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (the binder
+- Neighbour: `issues/fixed/2026-12-03-a-binder-under-the-future-result-of-a-closure-parameter-stays-abstract.md` (the binder
   is under a closure's future there; here it is the future).
 
 ## Reproducer
