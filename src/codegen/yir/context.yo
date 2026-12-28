@@ -23,6 +23,7 @@
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { panic_path_text } :: import("../exprs/panic.yo");
 { spawn_entry_function } :: import("../exprs/parallelism.yo");
+{ sig_is_variadic } :: import("../../yir/place-type.yo");
 { CNames, CSymbol } :: import("./names.yo");
 { value_c_type, future_value_of, future_literal_of, io_call_of, task_wait_of } :: import("./future-names.yo");
 /// The function a call of `instance` names, when a definition of it is
@@ -133,7 +134,10 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
   // Whatever future the function returns, a pointer to it is called as
   // returning the interface (`fn_value_c_name`).
   erased := match(sig, Rc(.Func({ result : slot })) => erased_future_result_type_string(&t_slot_pointee(slot), &mut context.base), _ => Option(String).None);
-  generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false)
+  pointer := generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false);
+  // A variadic C function takes its other arguments where the target's ABI
+  // puts them only when it is called as variadic.
+  if(sig_is_variadic(sig), `${pointer.substring(usize(0), pointer.len() - usize(1))}, ...)`, pointer)
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 /// The function a failed check calls, defined on its first use, so that a
