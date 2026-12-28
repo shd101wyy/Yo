@@ -1,0 +1,139 @@
+//! What the step of a `gen` or a `coro` has that no other function has: the
+//! places of its frame, the dispatch on its state, a suspension and the end
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3). The order of the statements
+//! and the control flow between them are `printer.yo`'s.
+//!
+//! The step's prototype is `exprs/gen.yo`'s, and these names are its
+//! parameters: `sm`, the frame; `__yo_res`, where a `gen` leaves its item and
+//! a `coro` its result; `__yo_item` and `__yo_arg`, a `coro`'s item and the
+//! argument of the resume in progress. `sm->__yo_fs` is the state: 0 before
+//! the first step, `k` suspended at the `suspend` with that number, -1 after
+//! the end.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, BodyKind, LocalId, Operand, PlaceId, StmtId, Stmt } :: import("../../yir/body.yo");
+{ Graph } :: import("../../yir/graph.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CLocal, Printer, local_c_name } :: import("./core.yo");
+{ place } :: import("./places.yo");
+{ operand } :: import("./values.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// The name of the frame's field for the local `l`.
+frame_field_name :: (fn(l : LocalId, ensures(name.starts_with("__yo_l"))) -> (name : String))(local_c_name(l));
+/// Where the local `l` of a step is: a field of the frame, or a C local. It
+/// has bytes.
+step_local :: (fn(body : &Body, l : LocalId, ensures(match(&where_, .At(code) => code.starts_with("sm->"), _ => true))) -> (where_ : CLocal))(
+  cond(
+    match(body.signature.captures, .Some(c) => (c == l), .None => false) => CLocal.At(code : String.from("sm->__capture")),
+    match(&body.frame, .Some(frame) => frame.locals.contains(&l), .None => false) => CLocal.At(code : `sm->${frame_field_name(l)}`),
+    true => CLocal.Var(name : local_c_name(l))
+  )
+);
+/// The jump to where the step goes on, and the label of the body's start. A
+/// finished body answers that it is finished.
+dispatch :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  p.line("switch (sm->__yo_fs) {");
+  p.line("case 0: goto __yo_state_0;");
+  match(
+    &body.frame,
+    .Some(frame) => for(frame.states.indices(), k => {
+      match(
+        frame.states.index(k).stmt,
+        .Some(s) => if(g.reachable.get(usize(s)), p.line(`case ${k}: goto __yo_resume_${k};`.as_str())),
+        .None => ()
+      );
+    }),
+    .None => ()
+  );
+  p.line("default: return __YO_STEP_READY;");
+  p.line("}");
+  p.line("__yo_state_0: ;");
+});
+/// `yield` in state `state`: hand out `value`, return, and go on here with the
+/// argument of the resume in `dest`.
+suspend_yield :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), value : Option(Operand), dest : Option(PlaceId), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  k := match(state, .Some(number) => number, .None => return(.Err(_form(String.from("a suspension without a number")))));
+  slot := match(p.step, .Some(.Generator) => "__yo_res", .Some(.Coroutine) => "__yo_item", _ => return(.Err(_form(String.from("a yield outside a step")))));
+  match(
+    value,
+    .Some(item) => match(
+      try(operand(p, n, body, item)),
+      .Code(code) => p.line(`*${slot} = ${code};`.as_str()),
+      .Effect(code) => p.line(`${code};`.as_str()),
+      .Nothing => ()
+    ),
+    .None => ()
+  );
+  p.line(`sm->__yo_fs = ${k};`.as_str());
+  p.line("return __YO_STEP_PENDING;");
+  p.line(`__yo_resume_${k}: ;`.as_str());
+  match(
+    dest,
+    .Some(at) => match(try(place(p, n, body, at)), .Some(into) => p.line(`${into.code} = __yo_arg;`.as_str()), .None => ()),
+    .None => ()
+  );
+  .Ok(())
+});
+/// The end of the step's body: its result is `result`, `.None` for one
+/// without bytes.
+finish :: (fn(p : &mut Printer, result : &Option(String), ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  match(result, .Some(code) => p.line(`*__yo_res = ${code};`.as_str()), .None => ());
+  p.line("sm->__yo_fs = -1;");
+  p.line("return __YO_STEP_READY;");
+});
+/// The condition that the state `s` is one of `states`, which rise.
+_in_states :: (fn(states : &ArrayList(usize), requires(states.len() > usize(0)), ensures(text.len() > usize(0))) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < states.len(), {
+    from := states(i);
+    (mut(to) : usize) = from;
+    while(((i + usize(1)) < states.len()) && (states(i + usize(1)) == (to + usize(1))), {
+      i = (i + usize(1));
+      to = states(i);
+    });
+    if(text.len() > usize(0), text.push_str(" || "));
+    text.push_str(if(from == to, `s == ${from}`, `(s >= ${from} && s <= ${to})`).as_str());
+    i = (i + usize(1));
+  });
+  text
+});
+/// When the local of place `at` is dropped among the locals of `body`: the
+/// newest first, the capture record last.
+_rank :: (fn(body : &Body, at : PlaceId, requires((usize(at) < body.places.len()) && (usize(body.places(usize(at)).local) < body.locals.len())), ensures(rank <= body.locals.len())) -> (rank : usize))({
+  l := body.places(usize(at)).local;
+  if(match(body.signature.captures, .Some(c) => (c == l), .None => false), body.locals.len(), body.locals.len() - usize(1) - usize(l))
+});
+/// The places a frame may hold when it is released, each with the condition
+/// on the state `s` under which it does, in the order in which they are
+/// dropped: newest local first, the captures last.
+held_places :: (fn(body : &Body, ensures(body.frame.is_some() || held.is_empty())) -> (held : ArrayList(Tuple(PlaceId, String))))({
+  mut(held) := ArrayList(Tuple(PlaceId, String)).new();
+  frame := match(&body.frame, .Some(f) => f, .None => return(held));
+  mut(places) := ArrayList(PlaceId).new();
+  mut(states) := ArrayList(ArrayList(usize)).new();
+  for(frame.states.indices(), k => {
+    for(&frame.states.index(k).holds, at => {
+      (mut(i) : usize) = usize(0);
+      while((i < places.len()) && (places(i) != at.*), {
+        i = (i + usize(1));
+      });
+      if(i == places.len(), {
+        places.push(at.*);
+        states.push(ArrayList(usize).new());
+      });
+      states.index_mut(i).push(k);
+    });
+  });
+  // A state's list is in order already: only locals of two states are sorted.
+  for(usize(0) .. (body.locals.len() + usize(1)), r => {
+    for(places.indices(), i => {
+      if(_rank(body, places(i)) == r, {
+        held.push((places(i), _in_states(states.index(i))));
+      });
+    });
+  });
+  held
+});
+export(frame_field_name, step_local, dispatch, suspend_yield, finish, held_places);

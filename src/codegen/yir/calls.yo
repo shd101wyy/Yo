@@ -358,17 +358,31 @@ _plain :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, args : &ArrayLis
   });
   .Ok(code)
 });
+/// The call of `member` of the generator or coroutine that the first of `args`
+/// points at.
+_frame_member :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, args : &ArrayList(Operand), member : &str, requires(args.len() > usize(0)), ensures(r.is_err() || sig_result(sig).is_some())) -> (r : Result(CValue, Unprinted)))({
+  ty := try(type_of_operand(body, args(usize(0))));
+  frame := match(pointee_of(&ty), .Some(to) => step_base(&to), .None => return(.Err(_form(`${member} of what is no pointer`))));
+  name := match(n.frame_member(&frame, member), .Some(found) => found, .None => return(.Err(unprinted(Why.Suspend, `${member} of ${type_to_string_for_message(&frame)}, which has no frame`))));
+  mut(code) := `${name}(${try(operand_code(p, n, body, args(usize(0))))}`;
+  if(member == "resume", {
+    // An argument without bytes is one dead byte in C.
+    code.push_str(", ");
+    code.push_str(match(args.get(usize(1)), .Some(arg) => match(try(operand(p, n, body, arg.*)), .Code(text) => text, _ => String.from("0")), .None => String.from("0")).as_str());
+  });
+  code.push_str(")");
+  _result(n, sig, code, &Option(String).None, &name)
+});
 _runtime :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : RuntimeFn, sig : &TypeValue, list : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   mut(args) := ArrayList(Operand).new();
   for(list.first .. (list.first + list.count), i => {
     args.push(body.operands(usize(i)));
   });
-  arity := match(f, .GetRandom => usize(3), .CellNew => usize(2), .AtomicCellNew => usize(2), .Arc4RandomBuf => usize(2), .BcryptGenRandom => usize(2), .GetEntropy => usize(2), .Errno => usize(0), .Panic => args.len(), .CoroResume => args.len(), .FutureStart => args.len(), _ => usize(1));
+  arity := match(f, .GetRandom => usize(3), .CellNew => usize(2), .AtomicCellNew => usize(2), .Arc4RandomBuf => usize(2), .BcryptGenRandom => usize(2), .GetEntropy => usize(2), .Errno => usize(0), .Panic => args.len(), .CoroResume => if(args.len() == usize(1), usize(1), usize(2)), .FutureStart => args.len(), _ => usize(1));
   if(args.len() != arity, {
     return(.Err(_form(`a call of the run time with ${args.len()} operands`)));
   });
   name := String.from("a function of the run time");
-  suspends := unprinted(Why.Suspend, String.from("a step of a generator, a coroutine or a future"));
   match(
     f,
     .RcIncr => _count(p, n, body, args(usize(0)), "__yo_incr_rc", "__yo_dyn_retain"),
@@ -381,9 +395,9 @@ _runtime :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Runtim
     },
     .CellNew => _cell_new(p, n, body, sig, args(usize(0)), args(usize(1))),
     .AtomicCellNew => _cell_new(p, n, body, sig, args(usize(0)), args(usize(1))),
-    .GenNext => .Err(suspends),
-    .GenDrop => .Err(suspends),
-    .CoroResume => .Err(suspends),
+    .GenNext => _frame_member(p, n, body, sig, &args, "next"),
+    .GenDrop => _frame_member(p, n, body, sig, &args, "drop"),
+    .CoroResume => _frame_member(p, n, body, sig, &args, "resume"),
     .FutureStart => future_start(p, n, body, sig, list),
     .Panic => _panic(p, n, body, &args),
     .MsSleep => {

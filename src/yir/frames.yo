@@ -1,0 +1,182 @@
+//! The frame of a body that suspends: a pass over a finished body
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3, §14.12).
+//!
+//! The pass numbers the `suspend` statements, says which locals live in the
+//! frame, and says for each state what the frame holds. It writes this into
+//! the body (`Body.frame`), so no printer decides any of it. The dispatch on
+//! the state and the C of a field are the printer's.
+//!
+//! A local is in the frame when one of these holds at some `suspend`:
+//!
+//! - its value is read, stored in part or dropped after it (`live_across`);
+//! - its address was taken and its storage has not ended: a reference to it
+//!   may be used after the suspension, with no access that names the local;
+//! - it holds a value with drop glue, which the frame's release drops. After
+//!   a suspension from which every path panics nothing else asks for it.
+//!
+//! A local in the frame is there from its first store on: it has one place.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ get_alignment_of_type } :: import("../types/utils.yo");
+{ Body, BodyKind, LocalId, LocalKind, LocalRole, local_role, PlaceId, Place, Step, StmtId, Stmt, AccessKind, Access, stmt_accesses, Frame, FrameState } :: import("./body.yo");
+{ Bits } :: import("./bits.yo");
+{ Graph, build_graph } :: import("./graph.yo");
+{ LiveMode, liveness, live_across } :: import("./liveness.yo");
+{ has_drop_glue } :: import("./place-type.yo");
+{ HeldValue, held_at_suspensions } :: import("./validate.yo");
+/// A body of this kind gives up control at a `suspend`.
+kind_suspends :: (fn(kind : BodyKind, ensures(!suspends || (kind != BodyKind.Function))) -> (suspends : bool))(
+  (kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine)
+);
+/// The path of place `p` stays inside its local's own bytes.
+_is_inside :: (fn(body : &Body, p : PlaceId, requires(usize(p) < body.places.len()), ensures(inside || (body.places(usize(p)).step_count > u32(0)))) -> (inside : bool))({
+  pl := body.places(usize(p));
+  for(pl.first_step .. (pl.first_step + pl.step_count), i => {
+    within := match(body.steps(usize(i)), .Field(_) => true, .Payload(..) => true, .Index(_) => true, .DerefRef(_) => false, .DerefOwn(_) => false, .DerefRaw => false);
+    if(!within, {
+      return(false);
+    });
+  });
+  true
+});
+/// Turn `state`, the locals whose address is out before statement `s`, into
+/// those after it.
+_addresses_after :: (fn(body : &Body, s : StmtId, state : &mut Bits, requires(usize(s) < body.stmts.len()), ensures(state.size == old(state.size))) -> unit)({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  for(&accesses, a => {
+    l := usize(body.places(usize(a.place)).local);
+    lends := match(a.kind, .Ref(_) => true, .AddrOf => true, .StorageDead => false, .Copy => false, .Move => false, .Read => false, .Index => false, .Assign => false, .Drop(_) => false);
+    cond(
+      (lends && _is_inside(body, a.place)) => state.set(l),
+      (a.kind == AccessKind.StorageDead) => state.clear(l),
+      true => ()
+    );
+  });
+});
+/// The locals of `body` whose address is out before each statement.
+_addresses_out :: (fn(body : &Body, graph : &Graph, requires(graph.succ_first.len() == (body.stmts.len() + usize(1))), ensures(before.len() == body.stmts.len())) -> (before : ArrayList(Bits)))({
+  mut(before) := ArrayList(Bits).new();
+  mut(work) := ArrayList(StmtId).new();
+  for(body.stmts.indices(), s => {
+    before.push(Bits.new(body.locals.len()));
+    work.push(u32(body.stmts.len() - usize(1) - s));
+  });
+  while(work.len() > usize(0), {
+    s := match(work.pop(), .Some(next) => next, .None => u32(0));
+    mut(state) := before.index(usize(s)).clone();
+    _addresses_after(body, s, &mut state);
+    for(usize(0) .. graph.succ_count(s), k => {
+      t := graph.succ_at(s, k);
+      if(before.index_mut(usize(t)).union_with(&state), work.push(t));
+    });
+  });
+  before
+});
+/// The place of `value` in `body`, which gets one when no statement names it.
+_place_of :: (fn(body : &mut Body, value : &HeldValue, ensures(usize(p) < body.places.len())) -> (p : PlaceId))({
+  for(body.places.indices(), i => {
+    pl := body.places(i);
+    if((pl.local == value.local) && (usize(pl.step_count) == value.steps.len()), {
+      (mut(same) : bool) = true;
+      for(value.steps.indices(), k => {
+        if(body.steps(usize(pl.first_step) + k) != value.steps(k), {
+          same = false;
+        });
+      });
+      if(same, {
+        return(u32(i));
+      });
+    });
+  });
+  first := u32(body.steps.len());
+  for(&value.steps, step => body.steps.push(step.*));
+  body.places.push(Place(local : value.local, first_step : first, step_count : u32(value.steps.len())));
+  u32(body.places.len() - usize(1))
+});
+/// Give each `suspend` of `body` its number, from 1 on in statement order,
+/// and return the statements.
+_number :: (fn(body : &mut Body, ensures(body.stmts.len() == old(body.stmts.len()))) -> ArrayList(StmtId))({
+  mut(suspends) := ArrayList(StmtId).new();
+  for(body.stmts.indices(), s => {
+    numbered := match(
+      &body.stmts(s),
+      .Suspend(kind, _, value, dest) => {
+        suspends.push(u32(s));
+        Option(Stmt).Some(Stmt.Suspend(kind : kind.*, state : .Some(u32(suspends.len())), value : value.*, dest : dest.*))
+      },
+      _ => .None
+    );
+    match(
+      numbered,
+      .Some(stmt) => {
+        body.stmts(s) = stmt;
+      },
+      .None => ()
+    );
+  });
+  suspends
+});
+/// Lay out the frame of `body`, or say why it has none. A body it refuses is
+/// not to be printed: some of its statements may have their numbers.
+lay_out_frame :: (fn(body : &mut Body, ensures(match(&r, .Ok(_) => body.frame.is_some(), .Err(why) => (why.len() > usize(0))))) -> (r : Result(unit, String)))({
+  cond(
+    !kind_suspends(body.kind) => return(.Err(String.from("a body that does not suspend"))),
+    !body.closed => return(.Err(String.from("the body is open"))),
+    !body.complete => return(.Err(String.from("the body holds an opaque operator"))),
+    (body.rejections.len() > usize(0)) => return(.Err(String.from("the evaluator rejected the body"))),
+    true => ()
+  );
+  graph := build_graph(body);
+  if((body.stmts.len() == usize(0)) || (graph.falls_off.len() > usize(0)), {
+    return(.Err(String.from("the body falls off its end")));
+  });
+  match(
+    body.signature.captures,
+    .Some(c) => if(!body.signature.captures_owned && has_drop_glue(&body.locals.index(usize(c)).ty), {
+      return(.Err(String.from("a capture record with drop glue that the body does not own")));
+    }),
+    .None => ()
+  );
+  held := match(held_at_suspensions(body), .Some(list) => list, .None => return(.Err(String.from("a suspended enum has lost a part and its variant is not known"))));
+  suspends := _number(body);
+  live := liveness(body, &graph, LiveMode.Value);
+  out := _addresses_out(body, &graph);
+  mut(kept) := Bits.new(body.locals.len());
+  for(&suspends, s => {
+    _more := kept.union_with(&live_across(body, &graph, &live, s.*));
+    _out := kept.union_with(out.index(usize(s.*)));
+  });
+  mut(states) := ArrayList(FrameState).new();
+  states.push(FrameState(stmt : .None, holds : ArrayList(PlaceId).new()));
+  for(&suspends, s => states.push(FrameState(stmt : .Some(s.*), holds : ArrayList(PlaceId).new())));
+  for(&held, at => {
+    k := match(
+      at.stmt,
+      .None => usize(0),
+      .Some(s) => match(&body.stmts(usize(s)), .Suspend(_, state, _, _) => usize(state.unwrap_or(u32(0))), _ => usize(0))
+    );
+    for(&at.values, value => {
+      kept.set(usize(value.local));
+      p := _place_of(body, value);
+      states.index_mut(k).holds.push(p);
+    });
+  });
+  // The fields, the widest first, so that none needs padding before it.
+  mut(locals) := ArrayList(LocalId).new();
+  for(&kept.members(), l => {
+    role := local_role(body, l.*);
+    if(role != LocalRole.Global, {
+      body.locals.index_mut(usize(l.*)).kind = LocalKind.Frame;
+      if(role != LocalRole.Captures, locals.push(l.*));
+    });
+  });
+  mut(aligned) := ArrayList(Tuple(usize, LocalId)).new();
+  for(&locals, l => aligned.push((get_alignment_of_type(&body.locals.index(usize(l.*)).ty).unwrap_or(usize.MAX), l.*)));
+  aligned.sort_by((a, b) => match(b.0.cmp(&a.0), .Equal => a.1.cmp(&b.1), other => other));
+  locals.clear();
+  for(&aligned, row => locals.push(row.1));
+  body.frame = .Some(Frame(locals : locals, states : states));
+  .Ok(())
+});
+export(kind_suspends, lay_out_frame);
