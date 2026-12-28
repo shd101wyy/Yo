@@ -93,3 +93,15 @@ rule then applies.
 The reproducer with `comptime_expect_error`, or a cli-case whose golden is the
 failing `yo test`; and `tests/comptime.test.yo:3667` gains a negative twin so
 it cannot pass vacuously again.
+
+## Fix (2026-12-28)
+
+Not only a promoted call: validating a body calls no compile-time function (`recur` in one answers unknown), so any
+`comptime_assert` over a recursive compile-time call passed in a `test` block or a function body. A condition that
+validation leaves unknown is now run, where the body has nothing open: a `test` block, or a function with no type
+parameter and no compile-time parameter (`_run_undecided_condition`, `src/evaluator/builtins/comptime-assert.yo`).
+A condition that stays unknown, one over a run-time value, is accepted as before, in a `test` block too:
+`issues/2026-12-28-a-false-comptime-assert-over-a-run-time-value-passes-in-a-test.md`.
+
+Test: `tests/comptime-overflow.test.yo`, the two `comptime_expect_error` definitions and "a compile-time assert over
+a compile-time call is decided in a test".

@@ -341,6 +341,62 @@ comptime_value_at_type :: (
     _ => .Ok(Rc.clone(v))
   )
 );
+/// Why an array or a tuple of compile-time values `v`, of the type `from`, does
+/// not fit `to`, the run-time type a parameter binds for it: the first
+/// `comptime_int` that its element or field type cannot hold.
+comptime_aggregate_misfit :: (
+  fn(v : &EvalValue, from : &TypeValue, to : &TypeValue, ensures(r.is_none() || !is_comptime_string_type(from))) -> (r : Option(String))
+)(
+  match(
+    v,
+    Rc(.IntLit(raw)) => cond(is_comptime_int_type(from) => comptime_int_value_misfit(raw, to), true => Option(String).None),
+    Rc(.ArrayVal(elems)) => match(
+      from,
+      Rc(.Array(from_elem, _, _)) => match(
+        to,
+        Rc(.Array(to_elem, _, _)) => {
+          (misfit : Option(String)) = .None;
+          (i : usize) = usize(0);
+          while((i < elems.len()) && misfit.is_none(), i = (i + usize(1)), {
+            match(
+              elems.get(i),
+              .Some(elem) => {
+                misfit = recur(&elem, from_elem, to_elem);
+              },
+              .None => ()
+            );
+          });
+          misfit
+        },
+        _ => Option(String).None
+      ),
+      _ => Option(String).None
+    ),
+    Rc(.TupleVal(fields)) => match(
+      from,
+      Rc(.Tuple(_, from_fields)) => match(
+        to,
+        Rc(.Tuple(_, to_fields)) => {
+          (misfit : Option(String)) = .None;
+          (i : usize) = usize(0);
+          while((i < fields.len()) && misfit.is_none(), i = (i + usize(1)), {
+            match(
+              (fields.get(i), from_fields.get(i), to_fields.get(i)),
+              (.Some(field), .Some(from_field), .Some(to_field)) => {
+                misfit = recur(&field, &from_field, &to_field);
+              },
+              _ => ()
+            );
+          });
+          misfit
+        },
+        _ => Option(String).None
+      ),
+      _ => Option(String).None
+    ),
+    _ => Option(String).None
+  )
+);
 /// Whether `ty` is a type a compile-time number or array constant adopts from
 /// its slot: a fixed-width integer, a float, an array.
 _is_adopting_slot_type :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || !r)) -> (r : bool))(
@@ -467,6 +523,7 @@ export(
   check_comptime_int_expr_fits,
   comptime_numeric_slot_type,
   comptime_value_at_type,
+  comptime_aggregate_misfit,
   adopt_comptime_slot_type,
   comptime_int_too_large_error,
   comptime_int_literal_text

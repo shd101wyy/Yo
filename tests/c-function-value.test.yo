@@ -323,3 +323,17 @@ test("a C function given to a compile-time parameter is the function", {
   assert(_apply_twice(unsafe(C.tolower), runtime(i32(66))) == i32(98), "passed on");
   assert(_apply_known(_yo_upper, runtime(i32(97))) == i32(65), "a Yo function");
 });
+
+// A declaration may widen the header's result; a call through a pointer of the
+// declared type would read bits the function never wrote
+// (issues/fixed/2026-12-24-a-c-function-used-as-a-value-is-called-at-its-declared-type.md).
+W :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
+_apply_wide :: (fn(f : (fn(c : i32) -> i64), c : i32) -> i64)(f(c));
+test("a C function with a widened result is converted through its value", {
+  up := unsafe(W.toupper);
+  minus_one := runtime(i32(-1));
+  assert(up(minus_one) == i64(-1), "through a variable");
+  assert(_apply_wide(unsafe(W.toupper), minus_one) == i64(-1), "through a parameter");
+  assert(unsafe(W.toupper(minus_one)) == i64(-1), "as a direct call reads it");
+  assert(up(runtime(i32(97))) == i64(65), "and a letter");
+});

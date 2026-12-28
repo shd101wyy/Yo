@@ -7,7 +7,8 @@ compile-time context, "should we also make comptime in Yo purely functional with
 answers the first half ([`RATTLE_ADOPTION_CANDIDATES.md`](../../plans/backlog/RATTLE_ADOPTION_CANDIDATES.md) §13)
 finds that no prover belongs in compile-time evaluation, so purity is not owed to one. The question stands on its
 own ground, and one bug already rests on it:
-`issues/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md`.
+`issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md`,
+fixed on its own (option 3 below); the write case and the memo are what stays open.
 
 ## What depends on it
 

@@ -19,11 +19,12 @@
   is_self_lend_forced,
   mark_reference_self_place,
   is_global_allocator_variable,
-  is_global_allocator_address
+  is_global_allocator_address,
+  is_mut_constant
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
 { Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
-{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture }
+{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture, current_forcing_def }
 :: import("../context.yo");
 { TypeValue, t_slot_is_mut_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -34,7 +35,7 @@
 :: import("../../value.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE } :: import("../../diagnostics.yo");
+{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES, E_GLOBAL_ALLOCATOR_BY_VALUE, E_FORWARD_REFERENCE } :: import("../../diagnostics.yo");
 { mark_fn_unemittable } :: import("../../function-value.yo");
 { AnyError } :: import("std/error");
 { debug_knob, is_temp_variable_name } :: import("../../utils.yo");
@@ -506,6 +507,34 @@ evaluate_identifier_and_operator :: (
   // overlapping it is live (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
   if(!lb_is_receiver && local_borrows_active(), {
     try(local_borrow_access(local_borrow_place_of_variable(&variable), LocalBorrowAccess.Read, &token, ctx));
+  });
+  // A `::` definition is forced by its first use, so a value it reads from a
+  // module binding that statements reassign would be whatever the statements
+  // before that use left (plans/reference/LAZY_TOPLEVEL_BINDINGS.md rule 7;
+  // issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md).
+  if(variable.*.is_compile_time_only() && (ctx.is_executing && (!ctx.is_validating_function_definition && is_mut_constant(&variable.*.token.*.module_path.*, variable.*.name.clone()))), {
+    match(
+      current_forcing_def(),
+      .Some(def) => if(def.*.name != variable.*.name, {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    &token,
+                    `Definition \`${def.*.name}\` reads the module binding \`${variable.*.name}\`, which statements reassign: its value would depend on statement order (a forward reference to the value a later statement leaves).`,
+                    Option(String).Some(`pass the value as an argument, or bind it without \`mut\``)
+                  ),
+                  E_FORWARD_REFERENCE
+                )
+              )
+            )
+          )
+        );
+      }),
+      .None => ()
+    );
   });
   // Build ExprInfo
   // A self place is the reference as stored: its origin is the binding's

@@ -840,7 +840,7 @@ magnitude. The evaluator re-evaluates the AST and has no bytecode; a compile-tim
 (`issues/2026-11-08-value-collections-that-own-heap-memory-derive-comptime.md`); recursion has no bound
 (`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md`); and one path accepts a false
 `comptime_assert`
-(`issues/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`). A
+(`issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md`). A
 goal cannot reach such a library as a value: "no value becomes code"
 ([`REMOVE_MACROS.md`](../reference/REMOVE_MACROS.md) `:235`), and code does not become a value either. AnTT's
 kernel, which is built to compute, runs "long computations as bytecode" and its bootstrap step is allowed
@@ -893,7 +893,7 @@ prints 6 and 8: one call, two values. Add `comptime_print(B);` above the assignm
 value follows the place of its first use. A compile-time function that assigns `COUNTER` is accepted too, and
 every value it touches becomes `<unknown: i32>` with no diagnostic. The manual says that CTFE cannot be used when
 "The function accesses mutable global state" (`docs/en-US/CTFE.md:296`); nothing enforces it. Filed:
-[`a definition's value follows its first use`](../../issues/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md)
+[`a definition's value follows its first use`](../../issues/fixed/2026-12-19-a-definition-that-calls-a-compile-time-function-takes-its-value-from-where-it-is-first-used.md)
 (S2).
 
 **The rest is already close to pure.** A compile-time body may reassign its own `mut ::` locals. It reads a file

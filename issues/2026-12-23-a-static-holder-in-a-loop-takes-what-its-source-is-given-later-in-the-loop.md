@@ -1,4 +1,4 @@
-# A `static` holder in a loop takes what its source is given later in the loop
+# A call in a loop lends a `static` holder what its source is given later in the loop
 
 **Severity:** S1: safe code that `yo check` accepts reads a dead local (stack-use-after-scope).
 
@@ -9,6 +9,9 @@
 `issues/repros/2026-12-23-a-static-holder-in-a-loop-takes-what-its-source-is-given-later-in-the-loop.yo`, in short:
 
 ```yo ignore
+keepv :: (fn(s : Option(&(T, static)), h : &mut Option(&(T, static))) -> unit)({
+  h.* = s;
+});
 _run :: (fn(g : &(T, static)) -> unit)({
   (mut(h) : Option(&(T, static))) = .None;
   {
@@ -16,7 +19,7 @@ _run :: (fn(g : &(T, static)) -> unit)({
     (mut(z) : Option(&T)) = .Some(g);
     (mut(i) : i32) = i32(0);
     while(i < i32(2), i = (i + i32(1)), {
-      h = z;
+      keepv(z, &mut h);
       z = .Some(&xs);
     });
   };
@@ -31,12 +34,17 @@ ERROR: AddressSanitizer: stack-use-after-scope
 READ of size 8
 ```
 
-A by-value call, `keepv(z, &mut h)` with `s : Option(&(T, static))`, and a list, `h = .Some(z(usize(0))); z.push(&xs);`, are accepted too, and the list form also reads the dead local under ASan. The same assignment after an `if` that stores `&xs` is E0923, so only the back edge is missed.
+The same program with the assignment `h = z` in place of the call, and the list form
+(`h = .Some(z(usize(0))); z.push(&xs);`), are E0911 now
+(`tests/origins/unsound/static-holder-assigned-in-a-loop.yo`,
+`static-holder-given-a-list-element-in-a-loop.yo`).
 
 ## Root cause
 
-`_static_offending_root` (`src/evaluator/utils.yo`) judges `h = z` by what `z` was given up to that point of the text. The loop's end judges the copies made in the body again (`_lb_loop_check_copies`), but only against lifetimes. `h` is declared over `static`, so it is no holder there, and nothing asks the `static` question again.
+The by-value parameter is `Option(&(T, static))`, and the argument is judged by what `z` was given up to that
+point of the text. The loop's end judges the assignments the body made against `static` again, not the arguments
+of its calls.
 
 ## Fix
 
-Not on develop yet. Written on `v0293/static-holder-loop`, planned for v0.2.94. The loop's end judges the copies that the body made against `static` too. It builds on `v0293/static-in-holder`.
+Open: judge the arguments of the body's calls against `static` at the loop's end too.

@@ -1930,6 +1930,15 @@ record_type_qualified_call :: (fn(call_id : ExprId, qualified : bool, ensures(is
   });
 });
 is_type_qualified_call :: (fn(call_id : ExprId) -> bool)(g_type_qualified_calls.with(s => s.contains(&call_id)));
+/// The names and `.` accesses that make a function value of an extern "c"
+/// function (`judge_extern_function_value`): codegen converts the C name there
+/// to the declared types (`c_function_value_code`).
+(g_c_function_value_sites : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+record_c_function_value_site :: (fn(expr_id : ExprId, ensures(is_c_function_value_site(expr_id))) -> unit)({
+  record_owned_expr_id(expr_id);
+  _new := g_c_function_value_sites.with_mut(s => s.insert(expr_id));
+});
+is_c_function_value_site :: (fn(expr_id : ExprId) -> bool)(g_c_function_value_sites.with(s => s.contains(&expr_id)));
 /// The DECLARED (generic) `Func` type of a call whose callee was specialized
 /// for it (`pick(rx, ry)` over `pick :: fn(generic(T : Type), a : T, b : T) ->
 /// T`), keyed by the call's expr id. The callee node carries the
@@ -2461,6 +2470,15 @@ register_mut_global :: (fn(module_path : &String, name : &String) -> unit)({
 /// True if module `module_path` declared `name` with `mut(name)`.
 is_mut_global :: (fn(module_path : &String, name : &String) -> bool)(
   g_mut_globals.with({ module_path : &module_path.*, name : &name.* }(m) => m.contains_key(`${_mg_canon(module_path)}|#|${name}`))
+);
+/// The module-level compile-time bindings declared `mut(name) ::`, which
+/// statements reassign: a `::` definition may not read one.
+(g_mut_constants : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+register_mut_constant :: (fn(module_path : &String, name : &String, ensures(is_mut_constant(module_path, name))) -> unit)({
+  _new := g_mut_constants.with_mut({ key : `${_mg_canon(module_path)}|#|${name}` }(s) => s.insert(key.clone()));
+});
+is_mut_constant :: (fn(module_path : &String, name : &String, ensures(!r || (g_mut_constants.with(s => s.len()) > usize(0)))) -> (r : bool))(
+  g_mut_constants.with({ key : `${_mg_canon(module_path)}|#|${name}` }(s) => s.contains(&key))
 );
 /// True if module `module_path` declared `name` as a thread-local.
 is_thread_local :: (fn(module_path : &String, name : &String) -> bool)(
@@ -3619,13 +3637,13 @@ export(
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
-export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_generic_callee_type, lookup_generic_callee_type);
+export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
 export(register_module_level_global, is_module_level_global, module_global_c_suffix);
-export(register_thread_local, is_thread_local, register_mut_global, is_mut_global);
+export(register_thread_local, is_thread_local, register_mut_global, is_mut_global, register_mut_constant, is_mut_constant);
 export(module_global_recording_mark, rollback_module_level_globals_to);
 export(some_resolution);
 export(

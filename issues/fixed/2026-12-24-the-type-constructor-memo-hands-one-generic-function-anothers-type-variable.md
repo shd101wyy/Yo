@@ -35,15 +35,14 @@ The type-constructor memo in `src/evaluator/calls/comptime-fn.yo` (near "DEEP ch
 only when an argument is a `Struct` whose type arguments hold a type variable. `Tuple(T, …)` and `Option(T)` (an
 enum) are cached, so `Box(Tuple(T, i32))` built for `g` is handed to `f` with `g`'s `T` inside.
 
-## Where it closes
+## Closed
 
-Two things, and only the first is this issue's fix. (1) The memo must not answer with a type that holds another
-function's type variable. Open; no owner yet. (2) Until then the facts pass takes two type variables of one NAME
-within one signature for one variable (`src/evaluator/loans/relate.yo`), which only adds relations and makes
-`f03-memo-result.yo` an E0911 in `main` again; that change is the relate lane's.
+2026-12-28: it no longer reproduces as filed. With `g`'s variable renamed to `U`, so that nothing can take the two
+for one by name, the facts of `f`'s signature hold `'T` alone and both passes report E0911
+(`YO_BORROW_FACTS_SHOW=f`). The change that did it was not identified. The memo still caches a type built over
+another function's `Tuple(T, …)`: what it hands out is no longer that function's variable in these programs.
 
 ## Test
 
-The units `review/f03-memo-result` and `review/f03b-memo-store` of `scripts/yir-facts-gate.sh --only review` expect
-E0911 of the pass; their `facts-wrong` rows in `tests/origins/facts/DISAGREEMENTS.tsv` name this file and go when
-the pass agrees. A test of the memo itself (the two signatures hold one variable each) comes with its fix.
+The units `review/f03-memo-result`, `review/f03b-memo-store` and `review/f03c-memo-another-name` (the renamed
+form) of `scripts/yir-facts-gate.sh --only review` expect E0911 of both passes.

@@ -92,7 +92,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { t_unit, t_type, t_ptr, t_usize, t_str, t_c_char, clone_some_fresh, resolve_struct_shell, resolve_enum_shell, t_without_resolution } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
-{ comptime_int_value_misfit, comptime_value_at_type, comptime_numeric_slot_type, adopt_comptime_slot_type } :: import("../values/integer.yo");
+{ comptime_int_value_misfit, comptime_aggregate_misfit, comptime_value_at_type, comptime_numeric_slot_type, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 {
   get_all_some_types,
@@ -130,8 +130,8 @@
   type_identity_slot,
   type_identity_slot_holds,
 } :: import("../../types/utils.yo");
-{ is_enum_type, is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_struct_type, is_future_trait_type, is_array_type } :: import("../../types/guards.yo");
-{ convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
+{ is_enum_type, is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_struct_type, is_future_trait_type, is_array_type, is_tuple_type } :: import("../../types/guards.yo");
+{ convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 {
   type_implements_future,
   type_implements_fn,
@@ -2036,8 +2036,23 @@ check_argument_for_parameter :: (
     // (`reference_argument_as_referent` keeps it).
     (is_str_reference_type(arg_ty) && is_unsized_str_type(resolved_pt) && !written_lend_of_place(arg_expr, ctx)) => Rc.clone(resolved_pt),
     (lit_concrete && (is_comptime_int_type(arg_ty) || is_comptime_float_type(arg_ty)) && are_types_compatible(arg_ty, resolved_pt)) => Rc.clone(resolved_pt),
+    // An array or a tuple of compile-time values takes its run-time element
+    // types as a number or a string does: a run-time parameter has a run-time
+    // type, with a size
+    // (issues/fixed/2026-12-25-size-of-a-compile-time-array-is-0-in-the-function-that-receives-one.md).
+    (!param_is_ct && ((is_array_type(arg_ty) || is_tuple_type(arg_ty)) && !type_requires_comptime_modifier(resolved_pt))) => run_time_aggregate_type(arg_ty, env),
     true => convert_comptime_type_to_runtime_type_with_expected(arg_ty, Option(TypeValue).Some(Rc.clone(resolved_pt)), env)
   );
+  // The numbers inside an array or a tuple of compile-time values fit the
+  // run-time type it took, as a number passed by itself does: a binder solved
+  // from the array itself has no other slot to check it at.
+  if(!param_is_ct && ((is_array_type(arg_ty) || is_tuple_type(arg_ty)) && type_requires_comptime_modifier(arg_ty)), {
+    match(
+      match(arg_info.value(), .Some(av) => comptime_aggregate_misfit(&av, arg_ty, &lowered), .None => Option(String).None),
+      .Some(fit_msg) => try(_arg_rule_throw(arg_tok, &fit_msg, ctx)),
+      .None => ()
+    );
+  });
   if(fn_constrained_param_requires_callable(resolved_pt), {
     // A lent closure's info is its place's, capture record included, while the
     // argument is the reference (`&C`): the callee would call the pointer
@@ -2532,7 +2547,7 @@ check_if_function_parameter_matches_argument :: (
   // Record the runtime type a comptime literal lowered to, so codegen renders
   // the right C form (comptime_str → `*(char)` emits a bare string literal,
   // not a `__yo_str` struct). Only the codegen reads this field.
-  if((is_comptime_int_type(&arg_info.ty()) || is_comptime_float_type(&arg_info.ty()) || is_comptime_string_type(&arg_info.ty())) && !is_ct_only, {
+  if((is_comptime_int_type(&arg_info.ty()) || is_comptime_float_type(&arg_info.ty()) || is_comptime_string_type(&arg_info.ty()) || ((is_array_type(&arg_info.ty()) || is_tuple_type(&arg_info.ty())) && type_requires_comptime_modifier(&arg_info.ty()))) && !is_ct_only, {
     expr_info_set_converted_runtime_type(&arg_info, Option(TypeValue).Some(arg_type.clone()));
   });
   // The parameter binds a compile-time number at its own type: an `f32`

@@ -9,7 +9,8 @@
   ast_expr_token,
   ast_expr_id,
   ast_expr_is_atom,
-  ast_expr_to_string
+  ast_expr_to_string,
+  clone_expr_fresh_ids
 } :: import("../../expr.yo");
 {
   new_expr_info,
@@ -26,7 +27,10 @@
   create_unknown_val,
   value_to_string
 } :: import("../../value.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
+{ FuncId } :: import("../../func-id.yo");
+{ get_func_param_comptime } :: import("../../function-value.yo");
+{ get_all_some_types } :: import("../../types/utils.yo");
 { t_unit } :: import("../../types/creators.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { is_bool_type, is_str_type, is_comptime_string_type } :: import("../../types/guards.yo");
@@ -126,6 +130,100 @@ _throw_assert_failed :: (
   });
   .Ok(())
 });
+/// Whether the body being evaluated has nothing left open: a `test` block, or
+/// a function with no type parameter and no compile-time parameter. Every
+/// value a compile-time condition can read there is bound, so it can run.
+_body_has_nothing_open :: (fn(ctx : &EvalContext) -> bool)(
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(body) => match(
+      body.kind,
+      .TestBlock => true,
+      .AsyncBlock => false,
+      .FunctionBody => match(
+        &body.func_value,
+        .Some(Rc(.FuncVal(fvd, _))) => ((fvd.*.*.forall_names.len() == usize(0)) && (_has_no_comptime_param(&fvd.*.*.func_id) && _has_no_open_param(&body.func_type))),
+        _ => false
+      )
+    ),
+    .None => false
+  )
+);
+_has_no_comptime_param :: (fn(func_id : &FuncId, ensures(r || (get_func_param_comptime(func_id.clone()).len() > usize(0)))) -> (r : bool))({
+  flags := get_func_param_comptime(func_id.clone());
+  (i : usize) = usize(0);
+  (none : bool) = true;
+  while(i < flags.len(), i = (i + usize(1)), {
+    if(match(flags.get(i).copied(), .Some(f) => f, .None => false), {
+      none = false;
+    });
+  });
+  none
+});
+_has_no_open_param :: (fn(func_type : &Option(TypeValue), ensures(!r || match(func_type, .Some(Rc(.Func(..))) => true, _ => false))) -> (r : bool))(
+  match(
+    func_type,
+    .Some(Rc(.Func({ param_types }))) => {
+      (i : usize) = usize(0);
+      (none : bool) = true;
+      while(i < param_types.len(), i = (i + usize(1)), {
+        if(match(param_types.get(i), .Some(pt) => (get_all_some_types(&pt).len() > usize(0)), .None => false), {
+          none = false;
+        });
+      });
+      none
+    },
+    _ => false
+  )
+);
+/// Run the condition of a `comptime_assert` that validating its body could not
+/// decide: validation calls no compile-time function, so a condition over one
+/// read as unknown and a false assertion passed. A `test` block is evaluated
+/// no other time, so there a condition that is still unknown is an error
+/// (issues/fixed/2026-11-22-a-comptime-assert-over-a-promoted-call-in-a-function-body-accepts-a-false-condition.md).
+_run_undecided_condition :: (
+  fn(
+    expr : &AstExpr,
+    arg_expr : &AstExpr,
+    msg_expr_opt : &Option(AstExpr),
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(ctx.is_executing == old(ctx.is_executing)),
+    ensures(ctx.is_validating_function_definition == old(ctx.is_validating_function_definition))
+  ) -> Result(unit, AnyError)
+)({
+  was_validating := ctx.is_validating_function_definition;
+  was_executing := ctx.is_executing;
+  ctx.is_validating_function_definition = false;
+  ctx.is_executing = true;
+  mut(condition) := clone_expr_fresh_ids(arg_expr);
+  outcome := evaluate_expression_raw(&condition, env, ctx);
+  ctx.is_validating_function_definition = was_validating;
+  ctx.is_executing = was_executing;
+  evaluated := try(outcome);
+  value := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
+    .Some(info) => info.value(),
+    .None => Option(EvalValue).None
+  );
+  match(
+    value,
+    .Some(v) => match(
+      &v,
+      Rc(.BoolVal(b)) => if(!b.*, {
+        try(_throw_assert_failed(expr, arg_expr, msg_expr_opt, env, ctx));
+      }),
+      _ => {
+        in_test := match(&ctx.is_evaluating_function_body_or_async_block, .Some(body) => match(body.kind, .TestBlock => true, _ => false), .None => false);
+        if(in_test, {
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(arg_expr), `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(arg_expr)}\n\nValue:\n${value_to_string(&v)}`)))));
+        });
+      }
+    ),
+    .None => ()
+  );
+  .Ok(())
+});
 evaluate_comptime_assert :: (
   fn(
     expr : &AstExpr,
@@ -192,6 +290,14 @@ evaluate_comptime_assert :: (
             );
             if(is_false, {
               try(_throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx));
+            });
+            (is_true : bool) = match(
+              ai.value(),
+              .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false),
+              .None => false
+            );
+            if(!is_true && (!is_false && _body_has_nothing_open(ctx)), {
+              try(_run_undecided_condition(expr, &arg_expr, &msg_expr_opt, env, ctx));
             });
           },
           .None => ()
