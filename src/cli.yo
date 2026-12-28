@@ -103,11 +103,48 @@
   get_install_versions_dir,
   install_tag_dir_name
 } :: import("./cache.yo");
+{
+  c_environment,
+  yo_environment,
+  directive_lines,
+  headers_hash,
+  object_key,
+  file_hash,
+  libraries_seen,
+  library_directories,
+  tool_identity,
+  ask_compiler,
+  compiler_content_id,
+  shared_objects_dir,
+  partial_name,
+  finish_shared,
+  touch_shared,
+  prune_shared_cache,
+  BuildInput,
+  BuildShare,
+  SharedBuild,
+  build_input,
+  record_line,
+  parse_record_line,
+  named_path,
+  header_files,
+  linked_files,
+  beside_the_list,
+  find_shared_build,
+  use_shared_build,
+  share_build,
+  written_after,
+  nanoseconds_now,
+  is_link_only_flag,
+  is_shareable_cflag,
+  shareable_options,
+  without_shell_output
+} :: import("./shared-cache.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
-{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path } :: import("./utils.yo");
+{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
@@ -141,6 +178,7 @@
   mm_shared_expr_info_table,
   mm_reset,
   mm_resolve_entry_abs,
+  mm_set_project_root,
   mm_register_manifest_import_roots,
   mm_invalidate_document,
   mm_eval_entry_exprs,
@@ -150,7 +188,7 @@
   mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
-{ record_input_file, reset_input_files, input_files, input_file_entries, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
+{ record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
@@ -168,6 +206,7 @@
   take_warnings,
   emit_scoped_warning,
   flush_user_warnings,
+  rendered_user_warnings,
   emit_rendered_text,
   emit_chatter,
   register_std_export
@@ -3793,6 +3832,7 @@ run_check :: (
   // two copies of std and reports false failures — prefer the entry-side
   // root (issues/fixed/check-std-in-a-checkout-evaluates-two-copies-of-std.md).
   prefer_entry_std_root(&files);
+  match(target_paths.get(usize(0)), .Some(first) => mm_set_project_root(first), .None => ());
   std_path := resolve_std_path();
   // Reset the per-module loader cache for this run. Keys are absolute
   // paths, so cache entries are valid for the whole run (a module
@@ -4311,79 +4351,8 @@ _sh_quote :: (fn(s : &String) -> String)({
   out.push_str("'");
   out
 });
-/// Read a file's bytes, or `.None` when unreadable.
-_chunk_read :: (fn(path : &String, io : Io) -> Option(ArrayList(u8)))({
-  bytes := match(io.await(read(Path.new(path.as_str()), io)), .Ok(v) => v, .Err(_e) => return(Option(ArrayList(u8)).None));
-  Option(ArrayList(u8)).Some(bytes)
-});
-/// Recorded stamp beside an object file, `.None` when absent.
-_chunk_read_stamp :: (fn(path : &String, io : Io) -> Option(String))(
-  match(_chunk_read(path, io), .Some(b) => Option(String).Some(String.from_bytes(b)), .None => Option(String).None)
-);
-/// Record a stamp; failures are silent (the cache is only an optimization).
-_chunk_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> unit)({
-  match(io.await(write_string(Path.new(path.as_str()), stamp.as_str(), io)), .Ok(v) => v, .Err(_e) => return(()));
-});
-/// The preprocessor lines of `text`, a continued one whole.
-_directive_lines :: (fn(text : &String, ensures(r.len() <= (text.len() + usize(1)))) -> (r : String))({
-  mut(out) := String.new();
-  (mut(at) : usize) = usize(0);
-  (mut(continued) : bool) = false;
-  n := text.len();
-  while(at < n, {
-    end := text.find("\n", at).unwrap_or(n);
-    (mut(first) : usize) = at;
-    while((first < end) && ((text.byte_at(first) == u8(32)) || (text.byte_at(first) == u8(9))), {
-      first = (first + usize(1));
-    });
-    if(continued || ((first < end) && (text.byte_at(first) == u8(35))), {
-      out.push_str(text.substring(at, end).as_str());
-      out.push_byte(u8(10));
-      continued = ((end > at) && (text.byte_at(end - usize(1)) == u8(92)));
-    });
-    at = (end + usize(1));
-  });
-  out
-});
-/// The hash of what the C headers give the file `probe` under `flags`: the
-/// text and the macros the preprocessor prints, whatever directory they came
-/// from. `.None` when the preprocessor fails: no object is reused then.
-_headers_hash :: (
-  fn(cc : &String, flags : &ArrayList(String), probe : &String, io : Io, ensures(match(&r, .Some(h) => (h.len() == usize(64)), .None => true))) -> (r : Option(String))
-)({
-  (argv : ArrayList(String)) = flags.clone();
-  argv.push(String.from("-E"));
-  argv.push(String.from("-P"));
-  argv.push(String.from("-dD"));
-  argv.push(probe.clone());
-  out := match(io.await(_cc_command(cc.clone(), &argv).output(io)), .Ok(o) => o, .Err(_) => return(.None));
-  if(out.status.raw != i32(0), {
-    return(.None);
-  });
-  .Some(sha256_hex(&out.stdout))
-});
-// Exported for tests/internal/mimalloc-object-key.test.yo.
-export(_directive_lines);
-/// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
-/// paths, honouring a content-addressed cache.
-///
-/// Parallelism is done by generating a POSIX `sh` script rather than by
-/// spawning children from Yo: `io.spawn` in a loop currently hangs
-/// (issues/fixed/io-spawn-in-loop-or-recursion-hangs.md), and one `sh` child running
-/// `cc ... & ... ; wait` needs no async machinery at all. Failures are
-/// detected per job (`wait $pid`), since bare `wait` always reports success.
-/// On a WINDOWS host there is no `sh`, so the compiles run sequentially — the
-/// `.o` cache still applies.
-///
-/// Cache key per chunk: sha256(text hash of `shared.h ++ chunk.c` computed at
-/// emission time, what the C headers gave (`_headers_hash`), the compile
-/// flags, the C compiler with its version (`_cc_identity`), and Yo's version)
-/// — so a flag change, another C compiler, an edited header or a type
-/// renumbering invalidates every chunk, which is the intended behaviour. The
-/// stamp of a unit is removed before the unit is compiled: a build that fails
-/// or is killed leaves no old stamp beside a new object.
-/// `YO_BUILD_NO_CACHE=1` disables it.
-/// A chunk's object file: `<chunk>.c` → `<chunk>.o`.
+/// A chunk's object file when nothing is shared: `<chunk>.c` → `<chunk>.o`.
+/// The link line names it; `_run_cc_plan` puts the shared object in its place.
 _chunk_obj_path :: (fn(cf : &String) -> String)(
   `${cf.substring(usize(0), cf.len() - usize(2))}.o`
 );
@@ -4508,8 +4477,8 @@ export(_chunk_lto_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMI
 _object_cache_off :: (fn() -> bool)(
   match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
 );
-/// What an object cache's key says about the C compiler: the name it is run by
-/// and what `--version` prints (its version, target and, for clang, its
+/// What an object cache's key says about the C compiler: the name it is run by,
+/// the file that is, and what `--version` prints (its version, target and, for clang, its
 /// directory). The name alone when the command cannot be run; the compile that
 /// follows then fails and stores nothing.
 _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : String))({
@@ -4524,27 +4493,9 @@ _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : S
   probe = probe.arg("--version");
   match(
     io.await(probe.output(io)),
-    .Ok(out) => `${cc}\n${String.from_bytes(out.stdout.clone())}`,
+    .Ok(out) => `${tool_identity(cc, io)}\n${String.from_bytes(out.stdout.clone())}`,
     .Err(_) => cc.clone()
   )
-});
-/// Is `flag` read by the linker alone? The mimalloc object is compiled with
-/// the program's own flags less these, which a `cc -c` only warns about.
-_is_link_only_flag :: (fn(flag : &String, ensures(!r || flag.starts_with("-"))) -> (r : bool))(
-  (flag.* == "-s") || (flag.* == "-shared") || flag.starts_with("-L") || flag.starts_with("-l") || flag.starts_with("-Wl,")
-);
-/// The object cache's name for the bundled mimalloc: the hash of the C
-/// compiler (`_cc_identity`), the flags, the current directory when the
-/// object records it (`-g`), and `preprocessed`, the text `cc -E -dD` prints.
-/// That text holds every header the source read, whatever directory it came
-/// from, and every macro the target, the processor and the flags define.
-_mimalloc_object_key :: (
-  fn(cc_identity : &String, flags : &ArrayList(String), cwd : &String, preprocessed : &ArrayList(u8), ensures(r.len() == usize(64))) -> (r : String)
-)({
-  debug_info := flags.iter().any(f => f.starts_with("-g"));
-  material := `${cc_identity}\n${flags.join("\n")}\n${if(debug_info, cwd.clone(), String.new())}\n`.to_bytes();
-  material.extend_from_slice(preprocessed.as_slice());
-  sha256_hex(&material)
 });
 /// The bundled mimalloc compiled for this plan's compiler and flags:
 /// `<cache>/objects/<key>.o`, compiled on a miss. mimalloc is one C file that
@@ -4555,22 +4506,13 @@ _mimalloc_object_key :: (
 _mimalloc_object :: (
   fn(plan : &CcPlan, io : Io, ensures(match(&r, .Ok(.Some(obj)) => obj.ends_with(".o"), _ => true))) -> (r : Result(Option(String), AnyError))
 )({
-  (pre_argv : ArrayList(String)) = plan.mimalloc_flags.clone();
-  pre_argv.push(String.from("-E"));
-  pre_argv.push(String.from("-dD"));
-  pre_argv.push(plan.mimalloc_source.clone());
-  pre := match(
-    io.await(_cc_command(plan.cc.clone(), &pre_argv).output(io)),
-    .Ok(out) => out,
-    .Err(_) => return(.Ok(.None))
-  );
-  dir := get_objects_dir(get_global_cache_dir());
-  if((pre.status.raw != i32(0)) || io.await(create_dir_all(Path.new(dir.as_str()), io)).is_err(), {
-    return(.Ok(.None));
-  });
+  text := match(headers_hash(&plan.cc, &plan.mimalloc_flags, &plan.mimalloc_source, io), .Some(h) => h, .None => return(.Ok(.None)));
+  dir := match(shared_objects_dir(io), .Some(d) => d, .None => return(.Ok(.None)));
   cwd := match(current_dir(), .Ok(p) => p.to_string(), .Err(_) => String.new());
-  obj := `${dir}/${_mimalloc_object_key(_cc_identity(&plan.cc, io), &plan.mimalloc_flags, &cwd, &pre.stdout)}.o`;
+  // The preprocessed text is the whole unit.
+  obj := `${dir}/${object_key(&_cc_identity(&plan.cc, io), &plan.mimalloc_flags, &cwd, &plan.mimalloc_source, &String.new(), &text)}.o`;
   if(io.await(exists(Path.new(obj.as_str()), io)), {
+    touch_shared(&obj);
     if(plan.verbose, {
       println(`mimalloc: cached ${obj}`);
     });
@@ -4578,7 +4520,7 @@ _mimalloc_object :: (
   });
   // Written under a name of this process and renamed: another build never
   // links half an object.
-  partial := `${obj}.${process_id().to_string()}.tmp`;
+  partial := partial_name(&obj);
   (argv : ArrayList(String)) = plan.mimalloc_flags.clone();
   argv.push(String.from("-c"));
   argv.push(plan.mimalloc_source.clone());
@@ -4589,7 +4531,8 @@ _mimalloc_object :: (
   });
   // Captured, not shown: a failure is reported by the link line's own compile.
   done := try(io.await(_cc_command(plan.cc.clone(), &argv).output(io)));
-  if((done.status.raw != i32(0)) || io.await(rename(Path.new(partial.as_str()), Path.new(obj.as_str()), io)).is_err(), {
+  after := headers_hash(&plan.cc, &plan.mimalloc_flags, &plan.mimalloc_source, io).unwrap_or(String.new());
+  if((done.status.raw != i32(0)) || (after != text) || !finish_shared(&obj, io), {
     return(.Ok(.None));
   });
   if(plan.verbose, {
@@ -4597,8 +4540,24 @@ _mimalloc_object :: (
   });
   .Ok(.Some(obj))
 });
-// Exported for tests/internal/mimalloc-object-key.test.yo.
-export(_is_link_only_flag, _mimalloc_object_key);
+/// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
+/// paths, honouring a content-addressed cache.
+///
+/// Parallelism is done by generating a POSIX `sh` script rather than by
+/// spawning children from Yo: `io.spawn` in a loop currently hangs
+/// (issues/fixed/io-spawn-in-loop-or-recursion-hangs.md), and one `sh` child running
+/// `cc ... & ... ; wait` needs no async machinery at all. Failures are
+/// detected per job (`wait $pid`), since bare `wait` always reports success.
+/// On a WINDOWS host there is no `sh`, so the compiles run sequentially — the
+/// cache still applies.
+///
+/// The objects are the ones every checkout shares (`shared-cache.yo`), named
+/// by the hash of what they are made from: the unit's text and the shared
+/// header's, what the C headers gave, the flags and the C compiler. So nothing
+/// that changes one of these finds an old object, and the same unit of another
+/// checkout is found. A unit is compiled under a name of this process and
+/// renamed once all are done. `YO_BUILD_NO_CACHE=1` and `--no-cache` compile
+/// every unit to its own `.o` beside the program.
 _compile_chunks_parallel :: (
   fn(
     cc : &String,
@@ -4616,34 +4575,29 @@ _compile_chunks_parallel :: (
   ) -> Result(ArrayList(String), AnyError)
 )({
   objs := ArrayList(String).new();
-  headers := if(_object_cache_off(), Option(String).None, _headers_hash(cc, flags, headers_probe, io));
-  no_cache := (force_recompile || headers.is_none());
-  headers_key := headers.unwrap_or(String.new());
+  headers := if(_object_cache_off(), Option(String).None, headers_hash(cc, flags, headers_probe, io)).unwrap_or(String.new());
+  shared_dir := if(headers.is_empty(), Option(String).None, shared_objects_dir(io));
   flags_key := flags.join(" ");
   cc_key := _cc_identity(cc, io);
-  // Per-chunk decision: reuse the cached `.o`, or add a compile line.
+  cwd := match(current_dir(), .Ok(d) => d.to_string(), .Err(_) => String.new());
+  // Per-chunk decision: reuse the shared object, or add a compile line.
   lines := ArrayList(String).new();
-  stamps := ArrayList(String).new();
-  stamp_paths := ArrayList(String).new();
   missing := ArrayList(usize).new();
+  // Where the unit `k` is compiled to.
+  written := ArrayList(String).new();
   (i : usize) = usize(0);
-  while(i < chunk_c_files.len(), {
-    cf := match(chunk_c_files.get(i).cloned(), .Some(x) => x, .None => String.new());
-    obj := _chunk_obj_path(cf.clone());
+  while(i < chunk_c_files.len(), i = (i + usize(1)), {
+    cf := chunk_c_files(i).clone();
+    obj := match(
+      &shared_dir,
+      .Some(dir) => `${dir}/${object_key(&cc_key, flags, &cwd, &cf, &chunk_text_hashes(i), &headers)}.o`,
+      .None => _chunk_obj_path(&cf)
+    );
     objs.push(obj.clone());
-    text_hash := match(chunk_text_hashes.get(i).cloned(), .Some(h) => h, .None => String.new());
-    stamp_src := ArrayList(u8).new();
-    sb := `${text_hash}\n${headers_key}\n${flags_key}\n${cc_key}\n${CURRENT_YO_VERSION}`;
-    (si : usize) = usize(0);
-    while(si < sb.len(), {
-      stamp_src.push(match(sb.get_byte(si), .Some(x) => x, .None => u8(0)));
-      si = (si + usize(1));
-    });
-    stamp := sha256_hex(&stamp_src);
-    stamp_path := `${obj}.inputs-sha256`;
-    obj_exists := io.await(exists(Path.new(obj.as_str()), io));
-    cached := (!no_cache && (obj_exists && match(_chunk_read_stamp(stamp_path.clone(), io), .Some(prev) => (prev == stamp), .None => false)));
-    if(!cached, {
+    if(!force_recompile && shared_dir.is_some() && io.await(exists(Path.new(obj.as_str()), io)), {
+      touch_shared(&obj);
+    }, {
+      out := if(shared_dir.is_some(), partial_name(&obj), obj);
       cmdline := String.new();
       cmdline.push_str(_sh_quote(cc.clone()).as_str());
       (fi : usize) = usize(0);
@@ -4655,21 +4609,16 @@ _compile_chunks_parallel :: (
       cmdline.push_str(" -c ");
       cmdline.push_str(_sh_quote(cf.clone()).as_str());
       cmdline.push_str(" -o ");
-      cmdline.push_str(_sh_quote(obj.clone()).as_str());
+      cmdline.push_str(_sh_quote(out.clone()).as_str());
       // [`-v/--verbose`] Print the UNQUOTED form (the other invocation sites'
       // shape), not the `sh`-quoted `cmdline` below it.
       if(verbose, {
-        println(`Compiling with: ${cc} ${flags_key} -c ${cf} -o ${obj}`);
+        println(`Compiling with: ${cc} ${flags_key} -c ${cf} -o ${out}`);
       });
-      // An absent stamp is what this wants, so a failure to remove one that
-      // is not there is no failure.
-      _gone := io.await(remove_file(Path.new(stamp_path.as_str()), io));
       lines.push(cmdline);
       missing.push(i);
-      stamps.push(stamp);
-      stamp_paths.push(stamp_path);
+      written.push(out);
     });
-    i = (i + usize(1));
   });
   hits := (chunk_c_files.len() - lines.len());
   hits_out.push(hits);
@@ -4684,7 +4633,7 @@ _compile_chunks_parallel :: (
       (li : usize) = usize(0);
       while(li < missing.len(), {
         cf := chunk_c_files(missing(li)).clone();
-        obj := objs(missing(li)).clone();
+        obj := written(li).clone();
         mut(seq) := _cc_command(cc.clone(), flags);
         seq = seq.arg("-c");
         seq = seq.arg(cf.as_str());
@@ -4724,17 +4673,23 @@ _compile_chunks_parallel :: (
       });
     }
   );
-  // Only stamp AFTER a successful compile, so a failed build never leaves a
-  // stamp that would make the next run skip a missing/partial object.
-  // Without the headers' hash there is nothing to stamp.
-  (wi : usize) = if(headers_key.is_empty(), stamp_paths.len(), usize(0));
-  while(wi < stamp_paths.len(), {
-    _chunk_write_stamp(
-      match(stamp_paths.get(wi).cloned(), .Some(p) => p, .None => String.new()),
-      match(stamps.get(wi).cloned(), .Some(s) => s, .None => String.new()),
-      io
-    );
-    wi = (wi + usize(1));
+  // Every unit is whole now. A failed build leaves only partial names behind,
+  // which nothing reads and `prune_shared_cache` removes.
+  // A header written meanwhile gives them no name to be found under.
+  same := ((missing.len() == usize(0)) || match(headers_hash(cc, flags, headers_probe, io), .Some(h) => (h == headers), .None => false));
+  if(shared_dir.is_some() && !same, {
+    (wi : usize) = usize(0);
+    while(wi < missing.len(), wi = (wi + usize(1)), {
+      objs(missing(wi)) = written(wi).clone();
+    });
+  });
+  if(shared_dir.is_some() && same, {
+    (wi : usize) = usize(0);
+    while(wi < missing.len(), wi = (wi + usize(1)), {
+      if(!finish_shared(&objs(missing(wi)), io), {
+        return(.Err(dyn(Box.new(`compile: cannot write ${objs(missing(wi))}`))));
+      });
+    });
   });
   .Ok(objs)
 });
@@ -5103,7 +5058,7 @@ CcPlan :: struct(
   chunk_files : ArrayList(String),
   chunk_hashes : ArrayList(String),
   /// CHUNKED: a C file with every preprocessor line of the units, for the
-  /// hash of what the headers give them (`_headers_hash`).
+  /// hash of what the headers give them (`headers_hash`).
   chunk_probe : String,
   jobs : usize,
   /// CHUNKED: the largest unit's C bytes (its body plus the shared header),
@@ -5133,7 +5088,19 @@ CcPlan :: struct(
   mimalloc_flags : ArrayList(String),
   /// STATIC_LIB: the object `argv` writes and the archive it goes into.
   obj_path : String,
-  ar_out : String
+  ar_out : String,
+  /// Every C file of the program, the header the units share first, and the
+  /// flags they are compiled with: what the headers are asked under.
+  units : ArrayList(String),
+  unit_flags : ArrayList(String),
+  /// `--emit-deps`: the file the C headers are added to. Empty otherwise.
+  deps_to : String,
+  /// When the compile started, in nanoseconds: a file written later may not
+  /// be what the C compiler read.
+  started : i64,
+  /// What the finished build is shared as (`share_build`); an empty key when
+  /// it is not.
+  share : BuildShare
 );
 _CC_PLAN_EXE :: u8(0);
 _CC_PLAN_CHUNKED :: u8(1);
@@ -5158,7 +5125,12 @@ _new_cc_plan :: (fn(mode : u8, cc : &String, c_path : &String, output : &String)
     mimalloc_source : String.new(),
     mimalloc_flags : ArrayList(String).new(),
     obj_path : String.new(),
-    ar_out : String.new()
+    ar_out : String.new(),
+    units : ArrayList(String).new(),
+    unit_flags : ArrayList(String).new(),
+    deps_to : String.new(),
+    started : i64(0),
+    share : BuildShare(key : String.new(), inputs : ArrayList(BuildInput).new())
   )
 );
 /// A plan-file line value: `\` and newline escaped, so any argv survives.
@@ -5246,6 +5218,14 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out.push_str(`chunk_probe ${_cc_plan_escape(&plan.chunk_probe)}\n`.as_str());
   out.push_str(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`.as_str());
   out.push_str(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`.as_str());
+  out.push_str(`deps_to ${_cc_plan_escape(&plan.deps_to)}\n`.as_str());
+  out.push_str(`started ${plan.started}\n`.as_str());
+  out.push_str(`share_key ${_cc_plan_escape(&plan.share.key)}\n`.as_str());
+  _cc_plan_push_list(&mut out, "unit", &plan.units);
+  _cc_plan_push_list(&mut out, "unit_flag", &plan.unit_flags);
+  _cc_plan_push_list(&mut out, "share_input", &plan.share.inputs.iter().map(i => record_line(i)).collect(ArrayList(String)));
+  // This image is the one that knows how to print a position.
+  _cc_plan_push_list(&mut out, "module_names", &module_names_state());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
   _cc_plan_push_list(&mut out, "mimalloc_flag", &plan.mimalloc_flags);
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
@@ -5262,6 +5242,7 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
 _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
   plan.ffi_checks = ArrayList(Diagnostic).new();
+  mut(names) := ArrayList(String).new();
   lines := text.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
   if(match(lines.get(usize(0)).cloned(), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
     return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
@@ -5315,6 +5296,25 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
           (key == "ar_out") => {
             plan.ar_out = val;
           },
+          (key == "deps_to") => {
+            plan.deps_to = val;
+          },
+          (key == "started") => {
+            plan.started = val.parse(i64).unwrap_or(i64(0));
+          },
+          (key == "share_key") => {
+            plan.share.key = val;
+          },
+          (key == "unit") => {
+            plan.units.push(val);
+          },
+          (key == "unit_flag") => {
+            plan.unit_flags.push(val);
+          },
+          (key == "share_input") => match(parse_record_line(&val), .Some(input) => plan.share.inputs.push(input), .None => ()),
+          (key == "module_names") => {
+            names.push(val);
+          },
           (key == "chunk_probe") => {
             plan.chunk_probe = val;
           },
@@ -5341,6 +5341,7 @@ _cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
       .None => ()
     );
   });
+  restore_module_names(&names);
   .Ok(plan)
 });
 /// Physical memory in MB, lowered to this process's cgroup limit on Linux
@@ -5697,6 +5698,14 @@ _run_c_compiler :: (
     ensures(match(&run, .Ok(status) => (status.success() || (status.raw != i32(0))), .Err(_) => true))
   ) -> (run : Result(ExitStatus, AnyError))
 )({
+  out := try(_run_c_compiler_for_output(cmd, ffi_checks, mapped, false, io));
+  .Ok(out.status)
+});
+/// `_run_c_compiler` for a caller that reads what the command printed; its
+/// stdout is not shown when it was `asked` for.
+_run_c_compiler_for_output :: (
+  fn(cmd : &Command, ffi_checks : &ArrayList(Diagnostic), mapped : bool, asked : bool, io : Io, ensures(match(&run, .Ok(out) => (out.status.success() || (out.status.raw != i32(0))), .Err(_) => true))) -> (run : Result(Output, AnyError))
+)({
   out := try(io.await(cmd.output(io)));
   failed := (out.status.raw != i32(0));
   if(failed, {
@@ -5705,7 +5714,7 @@ _run_c_compiler :: (
       return(.Err(dyn(Box.new(yo_error_from_diagnostics(&errors)))));
     });
   });
-  if(out.stdout.len() > usize(0), {
+  if(!asked && (out.stdout.len() > usize(0)), {
     print(String.from_bytes(out.stdout.clone()));
   });
   cond(
@@ -5713,7 +5722,111 @@ _run_c_compiler :: (
     (out.stderr.len() > usize(0)) => eprint(String.from_bytes(out.stderr.clone())),
     true => ()
   );
-  .Ok(out.status)
+  .Ok(out)
+});
+/// The link line `argv` with the object of each unit of `units` in the place of
+/// the name the line was written with (`_chunk_obj_path`).
+_with_unit_objects :: (
+  fn(argv : &ArrayList(String), units : &ArrayList(String), objs : &ArrayList(String), requires(units.len() == objs.len()), ensures(r.len() == argv.len())) -> (r : ArrayList(String))
+)({
+  mut(at) := HashMap(String, String).new();
+  (i : usize) = usize(0);
+  while(i < units.len(), i = (i + usize(1)), {
+    at.insert(_chunk_obj_path(&units(i)), objs(i).clone());
+  });
+  mut(line) := ArrayList(String).new();
+  for(argv, a => line.push(at.get(a).cloned().unwrap_or(a.clone())));
+  line
+});
+/// Is `path` a header of the system or of the toolchain, which an update of
+/// either replaces? `yo build` does not hash those on every build.
+_is_system_header :: (fn(path : &String) -> bool)(
+  path.starts_with("/usr/") || path.starts_with("/nix/store/") || path.starts_with("/Library/") || path.starts_with("/Applications/")
+);
+/// `text` with the names of the directories that modules are named from.
+_without_directories :: (fn(text : &String) -> String)(
+  module_key_directories().into_iter().fold(text.clone(), (out, named) => if(named.1 == "/", out, out.replace(named.1.clone(), named.0.as_str())))
+);
+_with_directories :: (fn(text : &String) -> String)(
+  module_key_directories().into_iter().fold(text.clone(), (out, named) => out.replace(named.0.clone(), named.1.as_str()))
+);
+/// Record what a compile said, on stdout (`say`) or stderr (`err`): a build
+/// that comes from the shared cache says it again.
+_record_said :: (fn(share : &mut BuildShare, stream : &str, text : &String, ensures(share.inputs.len() > old(share.inputs.len()))) -> unit)({
+  for(_without_directories(text).split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+    share.inputs.push(build_input(stream, &String.from("-"), &line));
+  });
+});
+/// Print the warnings of the program that is compiled, and record them.
+_print_warnings_of :: (fn(share : &mut BuildShare, ensures(share.inputs.len() >= old(share.inputs.len()))) -> unit)({
+  text := rendered_user_warnings(resolve_std_path(), get_global_cache_dir());
+  if(!text.is_empty(), {
+    emit_rendered_text(&text);
+    data := ((error_format() == "json") || (error_format() == "sarif"));
+    _record_said(share, if(data, String.from("say"), String.from("err")).as_str(), &text);
+  });
+});
+/// After the C compiler made `artifact`: name the C headers in the file of
+/// `--emit-deps`, so that `yo build` compiles again when one is edited, and
+/// share the build. `made` is what the last command printed.
+_record_c_inputs :: (fn(plan : &CcPlan, made : &Output, artifact : &String, io : Io) -> Result(unit, AnyError))({
+  if(plan.deps_to.is_empty() && plan.share.key.is_empty(), {
+    return(.Ok(()));
+  });
+  mut(found) := ArrayList(String).new();
+  c_text := if(plan.chunk_probe.is_empty(), plan.c_path.clone(), plan.chunk_probe.clone());
+  match(
+    header_files(&plan.cc, &plan.unit_flags, &c_text, io),
+    .Some(fs) => for(fs, f => {
+      // The header the units share is a part of the program's own C.
+      if(!plan.units.contains(&f), found.push(f));
+    }),
+    // The C compiled, so the preprocessor ran: only a C compiler without `-M`
+    // comes here, and then nothing is known about the headers.
+    .None => return(.Ok(()))
+  );
+  if(!plan.deps_to.is_empty(), {
+    mut(lines) := try(io.await(read_to_string(Path.new(plan.deps_to.as_str()), io)));
+    for(&found, f => {
+      if(!_is_system_header(f), {
+        // `-`: not known, so the next build compiles again.
+        h := if(written_after(f, plan.started, io), Option(String).None, file_hash(f));
+        lines.push_str(`${h.unwrap_or(String.from("-"))} ${canonical_module_file(f)}\n`.as_str());
+      });
+    });
+    try(io.await(write_string(Path.new(plan.deps_to.as_str()), lines.as_str(), io)));
+  });
+  if(plan.share.key.is_empty(), {
+    return(.Ok(()));
+  });
+  mut(share) := plan.share.clone();
+  if(!made.stderr.is_empty(), _record_said(&mut share, "err", &String.from_bytes(made.stderr.clone())));
+  if(plan.mode != _CC_PLAN_STATIC_LIB, {
+    words := beside_the_list(&String.from_bytes(made.stdout.clone())).trim().to_string();
+    if(!words.is_empty(), _record_said(&mut share, "say", &words));
+    linked := linked_files(&String.from_bytes(made.stdout.clone()), &get_objects_dir(&get_global_cache_dir()));
+    if(linked.is_empty(), {
+      return(.Ok(()));
+    });
+    found.extend(linked);
+  });
+  if(!plan.mimalloc_source.is_empty(), {
+    found.push(plan.mimalloc_source.clone());
+    found.extend(match(header_files(&plan.cc, &plan.mimalloc_flags, &plan.mimalloc_source, io), .Some(fs) => fs, .None => return(.Ok(()))));
+  });
+  if(found.iter().any({ io, started : plan.started }(f) => written_after(f, started, io)), {
+    return(.Ok(()));
+  });
+  _shared := share_build(&share, &plan.cc, &plan.units, &plan.unit_flags, &found, artifact, io);
+  .Ok(())
+});
+/// The flags the program's own C is compiled with, of all those `recorded`.
+_program_flags :: (fn(recorded : &ArrayList(String), link_only_sources : &ArrayList(String), ensures(r.len() <= recorded.len())) -> (r : ArrayList(String)))({
+  mut(flags) := ArrayList(String).new();
+  for(recorded, a => {
+    if(!link_only_sources.contains(a) && !is_link_only_flag(a), flags.push(a.clone()));
+  });
+  flags
 });
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
@@ -5723,9 +5836,9 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
     });
-    cst := try(_run_c_compiler(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, io));
-    if(cst.raw != i32(0), {
-      return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
+    cst := try(_run_c_compiler_for_output(&_cc_command(cc.clone(), &plan.argv), &plan.ffi_checks, false, false, io));
+    if(cst.status.raw != i32(0), {
+      return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.status.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
     // The bundled toolchain has its own archiver, in the same executable.
     own_ar := cc_subcommand(&cc).is_some_and(tool => (tool == "clang"));
@@ -5747,7 +5860,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(ast.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
     });
-    return(.Ok(()))
+    return(_record_c_inputs(plan, &cst, &plan.ar_out, io))
   });
   // The bundled mimalloc: its object from the cache stands where `argv` names
   // the source. Without an object the link line compiles the source.
@@ -5774,7 +5887,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     // line already names every chunk's object.
     chunk_hits := ArrayList(usize).new();
     prof_cc_t0 := Instant.now();
-    _objs := try(
+    objs := try(
       _compile_chunks_parallel(
         cc.clone(),
         &plan.chunk_flags,
@@ -5790,6 +5903,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         io
       )
     );
+    argv = _with_unit_objects(&argv, &plan.chunk_files, &objs);
     profile_record_phase(String.from("cc compile (chunks)"), prof_cc_t0.elapsed().as_nanos());
     chunk_used_cache = match(chunk_hits.get(usize(0)).copied(), .Some(h) => (h > usize(0)), .None => false);
   });
@@ -5797,21 +5911,28 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   if(plan.verbose, {
     _print_cc_argv(cc.clone(), &argv);
   });
-  link_st := try(_run_c_compiler(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, io));
+  // The linker names every file it reads, for the record of a shared build.
+  shared := !plan.share.key.is_empty();
+  if(shared, argv.push(String.from("-Wl,-t")));
+  linked := try(_run_c_compiler_for_output(&_cc_command(cc.clone(), &argv), &plan.ffi_checks, plan.capture_cc, shared, io));
+  link_st := linked.status.clone();
+  if(shared, {
+    print(beside_the_list(&String.from_bytes(linked.stdout.clone())));
+  });
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
     prof_link_t0.elapsed().as_nanos()
   );
   if(link_st.raw != i32(0), {
-    // A chunk `.o` can be present with a matching stamp yet unusable (a
-    // truncated or clobbered file — the stamp records the INPUTS, so it cannot
-    // detect that). Rather than make the user discover `YO_BUILD_NO_CACHE=1`,
+    // A shared object can be there yet unusable (a file something else
+    // truncated: its name says what it was made from, not what it holds) or
+    // removed since (`yo cache gc`). Rather than make the user discover `YO_BUILD_NO_CACHE=1`,
     // treat a link failure after cache hits as a poisoned cache: recompile
     // every chunk from source and link once more. A second failure is real.
     if(chunk_used_cache, {
       eprintln(String.from("compile: link failed with cached chunk objects — recompiling all chunks and retrying"));
       retry_hits := ArrayList(usize).new();
-      _r := try(
+      _again := try(
         _compile_chunks_parallel(
           cc.clone(),
           &plan.chunk_flags,
@@ -5838,6 +5959,9 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     });
     return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${link_st.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
   });
+  try(_record_c_inputs(plan, &linked, &plan.output, io));
+  // Not before the link: a small cap must not take this build's own objects.
+  if(!_object_cache_off(), prune_shared_cache(io));
   .Ok(())
 });
 /// Hand the C-compiler step to a fresh image when this process may be
@@ -5879,6 +6003,141 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
   try(_print_compile_profile(profile_json.clone(), io));
   .Ok(())
 });
+/// The key of the build `argv` asks for: everything that is known before the
+/// evaluation and that the artifact depends on. `.None` when it cannot be
+/// shared.
+_share_key :: (
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
+)({
+  flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
+  if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
+    return(.None);
+  });
+  in_place := (debug_symbols || flags.iter().any(f => f.starts_with("-g")));
+  // The debugger's information stands beside the program there.
+  if(in_place && (platform == Platform.Macos), {
+    return(.None);
+  });
+  options := match(shareable_options(argv, input, in_place), .Some(o) => o, .None => return(.None));
+  compiler := match(compiler_content_id(io), .Some(id) => id, .None => return(.None));
+  cwd := match(current_dir(), .Ok(d) => d.to_string(), .Err(_) => return(.None));
+  mut(dirs) := library_paths.clone();
+  mut(names) := libraries.clone();
+  names.push(String.from("m"));
+  names.push(String.from("pthread"));
+  if(_probe_openssl(io), {
+    dirs.extend(g_openssl_libdirs.with(xs => xs.clone()));
+    names.push(String.from("ssl"));
+    names.push(String.from("crypto"));
+  });
+  for(&flags, f => {
+    match(f.strip_prefix("-L"), .Some(d) => dirs.push(d.to_string()), .None => ());
+    match(f.strip_prefix("-l"), .Some(n) => names.push(n.to_string()), .None => ());
+  });
+  mut(text) := ArrayList(String).new();
+  text.push(String.from("yo-build 1"));
+  text.push(compiler);
+  text.push(yo_environment());
+  text.push(c_environment());
+  text.push(_cc_identity(cc, io));
+  linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
+  text.push(tool_identity(&linker, io));
+  text.push(tool_identity(&String.from("ar"), io));
+  text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
+  text.push(g_openssl_includes.with(xs => xs.join("\n")));
+  text.push(chunk_cap.to_string());
+  // What is said again is said in the same form.
+  text.push(`${error_format()} ${color_enabled()}`);
+  text.push(if(in_place, cwd, named_path(&cwd)));
+  text.push(if(in_place, artifact.clone(), Path.new(artifact.as_str()).file_name().unwrap_or(artifact.clone())));
+  // The packages `yo build` resolved, and the names beside the project.
+  match(
+    get_imports_file_override(),
+    .Some(p) => for(String.from_bytes(read_file_sync(&p).unwrap_or(ArrayList(u8).new())).split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+      match(
+        line.find("="),
+        .Some(k) => text.push(`${line.substring(usize(0), k + usize(1))}${named_path(&line.substring(k + usize(1), line.len()))}`),
+        .None => text.push(line)
+      );
+    }),
+    .None => ()
+  );
+  text.extend(module_names_beside());
+  text.extend(options);
+  .Some(sha256_hex(text.join("\n").to_bytes()))
+});
+/// What the evaluation read, and what would change what it reads: the other
+/// spelling of each module, and the manifest and the lock file of each
+/// directory above one. `.None` when a file's content is not known.
+_evaluation_inputs :: (fn(ensures(match(&r, .Some(all) => (all.len() >= input_files().len()), .None => true))) -> (r : Option(ArrayList(BuildInput))))({
+  mut(out) := ArrayList(BuildInput).new();
+  mut(dirs) := HashSet(String).new();
+  none := String.from("-");
+  for(input_file_records(), r => {
+    if(r.0.is_empty(), {
+      return(.None);
+    });
+    out.push(build_input("yo", &r.0, &r.1));
+    if(r.1.ends_with(".yo"), {
+      base := r.1.substring(usize(0), r.1.len() - usize(3));
+      other := if(base.ends_with("/index"), `${base.substring(usize(0), base.len() - usize(6))}.yo`, `${base}/index.yo`);
+      if(!other.ends_with(":.yo") && !file_exists_sync(&module_fs_path(&other)), out.push(build_input("absent", &none, &other)));
+    });
+    // std has no packages.
+    if(!is_std_module_key(&r.1), {
+      mut(dir) := r.1.clone();
+      (mut(climbs) : bool) = true;
+      while(climbs, {
+        match(
+          dir.rfind("/"),
+          .Some(at) => {
+            dir = dir.substring(usize(0), at);
+            climbs = (!dir.is_empty() && !dir.ends_with("/..") && dirs.insert(dir.clone()));
+          },
+          .None => {
+            climbs = false;
+          }
+        );
+      });
+    });
+  });
+  mut(beside) := ArrayList(String).new();
+  for(&dirs, dir => {
+    beside.push(`${dir}/${MANIFEST_FILENAME}`);
+    beside.push(`${dir}/yo.lock`);
+  });
+  for(
+    beside,
+    name => match(
+      file_hash(&module_fs_path(&name)),
+      .Some(h) => out.push(build_input("file", &h, &name)),
+      .None => out.push(build_input("absent", &none, &name))
+    )
+  );
+  .Some(out)
+});
+/// Give the results of a compile from the shared build `found`: the artifact is
+/// in place already; the file of `--emit-deps`, the clauses nothing checks and
+/// the lines the compile printed follow.
+_report_shared_build :: (fn(found : &SharedBuild, deps_to : &String, contracts_notice_to : &Option(String), io : Io) -> Result(unit, AnyError))({
+  mut(listed) := ArrayList(String).new();
+  mut(clauses) := ArrayList(String).new();
+  for(&found.inputs, i => {
+    file := module_fs_path(&i.name);
+    cond(
+      ((i.kind == "yo") || ((i.kind == "file") && !_is_system_header(&file))) => listed.push(`${i.value} ${file}`),
+      (i.kind == "unchecked") => clauses.push(i.name.clone()),
+      (i.kind == "say") => println(&i.name),
+      (i.kind == "err") => eprintln(_with_directories(&i.name)),
+      true => ()
+    );
+  });
+  if(!deps_to.is_empty(), try(io.await(_write_depfile(deps_to, &listed, io))));
+  g_unchecked_clause_ids = clauses;
+  try(_report_unchecked_clauses(contracts_notice_to, Option(Proofs).None, io));
+  println("Copied the same build from the shared cache");
+  .Ok(())
+});
 /// `yo __cc-plan <file>`: run a C-compiler plan written by `_finish_cc_plan`
 /// in this fresh image, then remove the file. Not a user command.
 run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
@@ -5892,6 +6151,17 @@ run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
   try(_run_cc_plan(&plan, io));
   .Ok(())
 });
+/// `output` without the extension of a target's artifact: the C files of a
+/// build are named from it.
+_without_extension :: (fn(output : &String, ensures(r.len() <= output.len())) -> (r : String))({
+  cut := cond(
+    (output.ends_with(".html") || output.ends_with(".wasm")) => usize(5),
+    output.ends_with(".exe") => usize(4),
+    output.ends_with(".js") => usize(3),
+    true => usize(0)
+  );
+  output.substring(usize(0), output.len() - cut)
+});
 run_compile :: (
   fn(
     argv : &ArrayList(String),
@@ -5901,6 +6171,7 @@ run_compile :: (
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
+  started := nanoseconds_now();
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
   (output : String) = String.from("a.out");
@@ -6012,6 +6283,8 @@ run_compile :: (
   // reuses this round's universe), and the caller reads the flag.
   (watch_mode : bool) = false;
   (skip_codegen : bool) = false;
+  // `--no-cache`: `YO_BUILD_NO_CACHE=1` for this compile.
+  (no_cache : bool) = false;
   (debug_parallelism : bool) = false;
   (debug_async_await : bool) = false;
   (debug_symbols : bool) = false; // -g
@@ -6278,6 +6551,10 @@ run_compile :: (
       },
       (a == "--skip-codegen") => {
         skip_codegen = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--no-cache") => {
+        no_cache = true;
         ai = (ai + usize(1));
       },
       (a == "--release") => {
@@ -6559,6 +6836,46 @@ run_compile :: (
   compile_entries.push(input_path.clone());
   prefer_entry_std_root(&compile_entries);
   std_path := resolve_std_path();
+  // The same build, made before from what is there now, is not made again: in
+  // this checkout or in any other (plans/backlog/COMPILE_TIME.md §5.5). The
+  // variable reaches the image that runs the C compiler.
+  if(no_cache, {
+    _set := proc_env.set_var("YO_BUILD_NO_CACHE", "1");
+  });
+  // The program names no directory of the shell it was built in.
+  match(
+    proc_env.var("NIX_LDFLAGS"),
+    .Ok(shell_flags) => {
+      _set := proc_env.set_var("NIX_LDFLAGS", without_shell_output(&shell_flags, &proc_env.var("out").unwrap_or(String.new())).as_str());
+    },
+    .Err(_) => ()
+  );
+  artifact := if(static_library && !output.ends_with(".a"), `${output}.a`, output.clone());
+  (share_key : String) = String.new();
+  program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
+  if(!warm_reuse && !warm_first && !watch_mode && !verbose && (is_target_linux(&target) || is_target_macos(&target)), {
+    set_std_module_root(&std_path);
+    mm_set_project_root(&input_path);
+    match(
+      _share_key(argv, &input_path, &artifact, &program, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, io),
+      .Some(key) => {
+        found := find_shared_build(&key, &program, io);
+        match(
+          &found,
+          .Some(build) => if(use_shared_build(build, &artifact, io), {
+            // The C beside the artifact is not this build's.
+            _gone := io.await(remove_file(Path.new(`${_without_extension(&output)}.c`.as_str()), io));
+            return(_report_shared_build(build, &emit_deps_to, &contracts_notice_to, io));
+          }),
+          .None => ()
+        );
+        share_key = key;
+        set_input_hashing(true);
+      },
+      .None => ()
+    );
+  });
+  mut(share) := BuildShare(key : share_key, inputs : ArrayList(BuildInput).new());
   // Create the shared ExprInfoTable BEFORE loading the prelude, and publish it
   // via g_shared_expr_info_table now (not after the prelude load). The prelude
   // is def-eval'd inside check_single_file; routing its per-expression metadata
@@ -6613,6 +6930,8 @@ run_compile :: (
   chunk_c_files := ArrayList(String).new();
   chunk_text_hashes := ArrayList(String).new();
   (chunk_probe : String) = String.new();
+  // Every C file of the program, the header the units share first.
+  c_units := ArrayList(String).new();
   // Whether the chunk `.o` cache actually served anything, plus the compile
   // flag prefix — both needed to retry without the cache if the link fails.
   chunk_compile_flags := ArrayList(String).new();
@@ -6687,6 +7006,8 @@ run_compile :: (
     });
     mm_set_shared_expr_info_table(&shared_info_table);
     if(report, _keep_bodies_to_prove());
+    // Before the first module is loaded: its key is made from the root.
+    mm_set_project_root(&input_path);
     // Ensure the prelude env is cached (provides std types to the evaluator).
     // Quiet: `compile` has no `check:` chatter.
     // A prelude that fails to evaluate is the root cause of everything that
@@ -6709,8 +7030,9 @@ run_compile :: (
     // The entry is read HERE, not through `mm_load_file`, so it reports its own
     // open — otherwise the depfile would omit the one file the artifact is
     // named after.
+    entry_path := name_entry_module(&input_path);
     record_input_file(
-      input_path.clone(),
+      entry_path.clone(),
       cond(
         input_hashing_enabled() => sha256_hex(&src_bytes),
         true => String.new()
@@ -6720,7 +7042,7 @@ run_compile :: (
     // A batch's whole file is a test file, whatever its name (its functions
     // are run, not proved); any other compile clears the mark an in-process
     // runner left.
-    set_test_harness_module(&match(&test_harness, .Some(_) => input_path.clone(), .None => String.new()));
+    set_test_harness_module(&match(&test_harness, .Some(_) => entry_path.clone(), .None => String.new()));
     exprs := match(
       &test_harness,
       .Some(th) => {
@@ -6728,9 +7050,9 @@ run_compile :: (
           test_parts.insert(usize(0), TestPart(file : input_path.clone(), ordinals : th.clone()));
         });
         set_test_parts(&test_parts);
-        try(test_harness_program(&input_path, &try(parse(&src, input_path.clone())), th))
+        try(test_harness_program(&entry_path, &try(parse(&src, entry_path.clone())), th))
       },
-      .None => try(parse(&src, input_path.clone()))
+      .None => try(parse(&src, entry_path.clone()))
     );
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
     // Demand-driven module loading. The entry module's eval context reuses the
@@ -6841,6 +7163,18 @@ run_compile :: (
     // checks at run time are reported in one line.
     prof_verify_t0 := Instant.now();
     contracts_ok := _run_contract_verification(&String.new());
+    if(!share.key.is_empty(), {
+      match(
+        _evaluation_inputs(),
+        .Some(known) => {
+          share.inputs = known;
+          for(&g_unchecked_clause_ids.clone(), id => share.inputs.push(build_input("unchecked", &String.from("-"), id)));
+        },
+        .None => {
+          share.key = String.new();
+        }
+      );
+    });
     known := match(&known_verdicts, .Some(path) => try(io.await(read_to_string(Path.new(path.as_str()), io))), .None => String.new());
     proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, io)), Option(Proofs).None);
     match(
@@ -6879,22 +7213,7 @@ run_compile :: (
     // `app.html.c` (hoisted above the compile: `--line-directives` needs the
     // sidecar/chunk names the C will be written to BEFORE emission starts —
     // restore directives embed them).
-    (c_base : String) = output.clone();
-    cond(
-      c_base.ends_with(".html") => {
-        c_base = c_base.substring(usize(0), c_base.len() - usize(5));
-      },
-      c_base.ends_with(".wasm") => {
-        c_base = c_base.substring(usize(0), c_base.len() - usize(5));
-      },
-      c_base.ends_with(".exe") => {
-        c_base = c_base.substring(usize(0), c_base.len() - usize(4));
-      },
-      c_base.ends_with(".js") => {
-        c_base = c_base.substring(usize(0), c_base.len() - usize(3));
-      },
-      true => ()
-    );
+    (c_base : String) = _without_extension(&output);
     // `--line-directives` (plans/reference/LINE_DIRECTIVES.md): `#line`
     // directives map the emitted C back to `.yo` sources. The restore
     // directives need the C file's name up front; chunked emission gets the
@@ -6989,13 +7308,15 @@ run_compile :: (
           try(io.await(write_string(Path.new(cf.as_str()), cbody.as_str(), io)));
           chunk_c_files.push(cf);
           chunk_text_hashes.push(sha256_hex(`${shared_hash}\n${cbody}`.to_bytes()));
-          probe_text.push_str(_directive_lines(&cbody).as_str());
+          probe_text.push_str(directive_lines(&cbody).as_str());
           unit_bytes := (cbody.len() + match(chunk_parts.get(usize(0)).cloned(), .Some(h) => h.len(), .None => usize(0)));
           if(unit_bytes > chunk_max_bytes, {
             chunk_max_bytes = unit_bytes;
           });
           pi2 = (pi2 + usize(1));
         });
+        c_units.push(shared_h.clone());
+        c_units.extend(chunk_c_files.clone());
         chunk_probe = `${c_base}_chunk_headers.c`;
         try(io.await(write_string(Path.new(chunk_probe.as_str()), probe_text.as_str(), io)));
         c_path = match(chunk_c_files.get(usize(0)).cloned(), .Some(x) => x.clone(), .None => c_path.clone());
@@ -7020,6 +7341,7 @@ run_compile :: (
           pw = (pw + usize(1));
         });
         try(io.await(c_file.close(io)));
+        c_units.push(c_path.clone());
       }
     );
     if(c_spill_exists, {
@@ -7193,6 +7515,9 @@ run_compile :: (
   });
   if(debug_symbols, {
     cmd.arg("-g");
+    if(line_directives, {
+      for(module_key_directories(), named => cmd.arg(`-fdebug-prefix-map=${named.0}=${named.1}`.as_str()));
+    });
   });
   if(strip_syms, {
     cmd.arg("-s");
@@ -7220,6 +7545,7 @@ run_compile :: (
         _keep_heap_calls(&mut cmd);
       }, {
         eprintln(String.from("AddressSanitizer is not functional with this compiler setup (likely a version mismatch between clang and the ASAN runtime library). Skipping sanitizer. Install a matching ASAN runtime or use --cc with a compatible compiler."));
+        share.key = String.new();
       });
     },
     (sanitize == "leak") => {
@@ -7294,6 +7620,8 @@ run_compile :: (
       ci = (ci + usize(1));
     });
   });
+  // Which heap the program has, for the reader and for the shared build.
+  (said : String) = String.new();
   // A module's `link_bundled("mimalloc")`: add static.c + its include path.
   // Its presence was required after evaluation (`_require_bundled_mimalloc`).
   if(is_bundle_linked(&String.from("mimalloc")), {
@@ -7310,25 +7638,25 @@ run_compile :: (
     cmd.arg("-DMI_BUILD_RELEASE");
     cmd.arg(mim_static.as_str());
     link_only_sources.push(mim_static.clone());
-    println(
+    said =
       cond(
         global_allocator_decl().is_some() => String.from("Using the root module's global_allocator (bundled mimalloc linked)"),
         true => String.from("Linking bundled mimalloc")
-      )
-    );
+      );
   }, {
     // The debug arm (src/codegen/c/allocator-debug.yo) tracks blocks over the
     // system heap, or over the root module's `global_allocator` when it
     // declares one: nothing joins the link line.
-    println(
+    said =
       cond(
         (debug_allocator && global_allocator_decl().is_some()) => String.from("Using debug allocator over the root module's global_allocator (leak check at exit)"),
         debug_allocator => String.from("Using debug allocator (leak check at exit)"),
         global_allocator_decl().is_some() => String.from("Using the root module's global_allocator"),
         true => String.from("Using system allocator")
-      )
-    );
+      );
   });
+  println(&said);
+  if(!share.key.is_empty(), share.inputs.push(build_input("say", &String.from("-"), &said)));
   // Cross-compile target / sysroot pass-through. Skipped entirely for emcc,
   // which handles its own target internally — it
   // rejects `--target=wasm32-unknown-emscripten`.
@@ -7427,6 +7755,7 @@ run_compile :: (
   // --static-library: compile to a .o (-c -fPIC) then archive into a .a.
   // Otherwise compile + link into an executable.
   if(static_library, {
+    unit_flags := cmd.recorded.clone();
     obj_path := `${output}.o`;
     cmd.arg("-c");
     if(!is_target_windows(&target), {
@@ -7438,8 +7767,14 @@ run_compile :: (
     lib_plan := _new_cc_plan(_CC_PLAN_STATIC_LIB, cc_program.clone(), c_path.clone(), output.clone());
     lib_plan.argv = cmd.recorded.clone();
     lib_plan.obj_path = obj_path;
-    lib_plan.ar_out = if(output.clone().ends_with(".a"), output.clone(), `${output}.a`);
+    lib_plan.ar_out = artifact;
     lib_plan.verbose = verbose;
+    lib_plan.units = c_units;
+    lib_plan.unit_flags = _program_flags(&unit_flags, &link_only_sources);
+    lib_plan.deps_to = emit_deps_to;
+    lib_plan.started = started;
+    _print_warnings_of(&mut share);
+    lib_plan.share = share;
     try(_finish_cc_plan(&lib_plan, profile_json.clone(), io));
     return(.Ok(()))
   });
@@ -7449,7 +7784,7 @@ run_compile :: (
   mimalloc_flags := ArrayList(String).new();
   if(mimalloc_source.len() > usize(0), {
     for(&cmd.recorded, a => {
-      if((a.* != mimalloc_source) && !_is_link_only_flag(a), {
+      if((a.* != mimalloc_source) && !is_link_only_flag(a), {
         mimalloc_flags.push(a.clone());
       });
     });
@@ -7490,6 +7825,7 @@ run_compile :: (
       oii = (oii + usize(1));
     });
   });
+  unit_flags := _program_flags(&cmd.recorded, &link_only_sources);
   // Executable: source + externs, output, then link libraries. Chunked
   // emission passes every chunk `.c` — cc compiles each TU and links them in
   // the one invocation (parallel per-chunk `cc -c` + a `.o` cache is step 3).
@@ -7611,6 +7947,12 @@ run_compile :: (
   plan.verbose = verbose;
   plan.mimalloc_source = mimalloc_source;
   plan.mimalloc_flags = mimalloc_flags;
+  plan.units = c_units;
+  plan.unit_flags = unit_flags;
+  plan.deps_to = emit_deps_to;
+  plan.started = started;
+  _print_warnings_of(&mut share);
+  plan.share = share;
   try(_finish_cc_plan(&plan, profile_json.clone(), io));
   .Ok(())
 });
@@ -9152,6 +9494,7 @@ run_test :: (
     .None => mm_set_shared_expr_info_table(expr_info_table_new()),
     .Some(_) => ()
   );
+  mm_set_project_root(&target_path);
   // §4.6: `--workspace` runs every member's tests in ONE run, rather than one
   // summary per member. The members are resolved from the nearest `[workspace]`
   // manifest above the cwd and their directories replace the positional path;
@@ -11891,6 +12234,10 @@ run_build_cmd :: (
       (arg == "--offline") => {
         offline = true;
       },
+      // The compiles this build starts read the same variable.
+      (arg == "--no-cache") => {
+        _set := proc_env.set_var("YO_BUILD_NO_CACHE", "1");
+      },
       (arg == "--frozen") => {
         locked = true;
         offline = true;
@@ -13167,6 +13514,7 @@ Options:
                             (an edit then dirties only the edited module's units)
   --no-chunk-lto            Opt out of LTO for chunked builds
   --jobs <n>                Parallel C compiles for chunked builds
+  --no-cache                Take nothing from the cache that checkouts share, and add nothing
   --line-directives         Emit #line directives mapping the C back to .yo
                             sources, so a C debugger steps through Yo and C
                             diagnostics carry .yo positions
@@ -13227,6 +13575,7 @@ Examples:
                             （按模块时一次编辑只使被改模块所在的单元失效）
   --no-chunk-lto            分块构建时退出 LTO
   --jobs <n>                分块构建的并行 C 编译数
+  --no-cache                不使用各检出共享的缓存，也不向其中写入
   --line-directives         生成 #line 指令，把 C 映射回 .yo 源码 ——
                             C 调试器可以按 Yo 单步，C 诊断带 .yo 位置
   --compile-timeout-ms <ms> C 编译器超时
@@ -13269,6 +13618,7 @@ Options:
   --locked                  Fail if resolving dependencies would change yo.lock
   --offline                 Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen                  --locked and --offline
+  --no-cache                Build everything again and take nothing from a cache
   --watch                   Rebuild on source changes (artifacts recompile in-process)
   --poll-ms <ms>            Watch poll interval (default 200)
   --max-rss-mb <N>          Watch only: restart the resident process once it exceeds N MB
@@ -13301,6 +13651,7 @@ Examples:
   --locked                  若解析依赖会改动 yo.lock 则失败
   --offline                 若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                  同时 --locked 与 --offline
+  --no-cache                全部重新构建，不使用任何缓存
   --watch                   源码变化时重新构建（产物在同一进程内重新编译）
   --poll-ms <ms>            监听轮询间隔（默认 200）
   --max-rss-mb <N>          仅监听模式：常驻进程超过 N MB 时重启

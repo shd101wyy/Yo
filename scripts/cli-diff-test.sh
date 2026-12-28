@@ -239,6 +239,9 @@ DEFAULT_IGNORES=(
   '*.yo.c' '*.bin.c'
   '*.pdb'
   './.DS_Store' '*/.DS_Store'
+  # The shared build cache of the sandbox HOME: its names are hashes of this
+  # machine's compiler and C toolchain. The cases about it read what `yo` says.
+  './.cache/yo/objects/*' './.cache/yo/pruned'
 )
 
 strip_ansi() { "${SED[@]}" $'s/\x1b\\[[0-9;]*m//g'; }
@@ -607,6 +610,18 @@ for cdir in "${CASES[@]}"; do
       if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
       continue
     fi
+  fi
+  # A module's internal name (`root:/x.yo`, `store:/<hash>/x.yo`, `std:/x.yo`) is
+  # for ids, table keys and the C, where a `#line` may hold it: a person reads a
+  # path (`module_text`, `source_display_path`). Looked for in the RAW output, so
+  # that no `stdout_keep` hides it. A case that records is held to it too.
+  named="$(grep -av '^#line ' "$work/run/stdout.raw" | grep -aE '(^|[^[:alnum:]_])(root|store|std):/[^/[:space:]]*[^[:space:]]*\.yo' | head -5 | cut -c1-240)"
+  if [[ -n "$named" ]]; then
+    COUNT[GOLDEN-DIFF]=$(( COUNT[GOLDEN-DIFF] + 1 ))
+    REPORT+=("GOLDEN-DIFF|$name|a module's internal name in the output")
+    { echo "── GOLDEN-DIFF  $name  (a module's internal name in the output)"; printf '%s\n' "$named" | sed 's/^/      /'; } >&2
+    if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
+    continue
   fi
   normalize_stream "$work/run/proj" "$work/run/home" < "$work/run/stdout.raw" > "$work/run.out"
   apply_stdout_filters "$work/run.out"

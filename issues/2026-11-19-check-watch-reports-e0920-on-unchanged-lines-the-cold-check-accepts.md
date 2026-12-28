@@ -58,3 +58,20 @@ The next step is a fixture for `check_watch.test.yo`:
 3. A body edit to the second module.
 
 A failing row there would be the test this doc needs.
+
+## Seen again 2026-12-28, with a compiler of v0.2.95 and one edited file
+
+- Session: `yo check --watch` over ten files of `src/`. The first pass failed in `src/cli.yo` for a real error in the edited lines. Each later round rechecked that one file (20 to 43 s a round).
+- After some rounds that ended in a real error, the round reported errors at lines nobody had edited, in `_export_without_main`:
+
+```text
+error[E0613]: Cannot infer the type parameters of `Rc` in `Rc.clone(...)`: they are inferred from the first argument, the receiver, which has type `TokenData`, not an instance of `Rc`.
+     --> src/cli.yo:8076:110
+error[E0613]: Cannot infer the type parameters of `Rc` in `Rc.clone(...)`: they are inferred from the first argument, the receiver, which has type `AstExprNode`, not an instance of `Rc`.
+     --> src/cli.yo:8080:31
+  note: `_export_without_main` (line 8060) was evaluated here because it is referenced before its definition in the source
+```
+
+- A cold build of the same function's text accepts it.
+- The shape is the one above: the value is read through a `match` on an `Rc`, in a function that a forward reference forces. Here the reading is one `Rc` too deep, so the first round's recorded types or lowerings are a likely source. Not confirmed.
+- It needs neither many files nor a dependent: one file, whose earlier round failed, is enough. Small files with the same shape did not reproduce it.

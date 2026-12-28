@@ -99,7 +99,7 @@
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
 { reject_dyn_place_by_value, require_expr_not_consumed, use_of_moved_value_error, moved_value_type, throw_expr_is_implicit_variable_error, transfer_value_into, attach_temp_variable_to_expr, reject_second_class_escape, reject_scoped_handle_escape, reject_write_through_rc, note_second_class_binding, reject_implicit_capture_write, local_borrow_root_variable, loans_active, LocalBorrowPlace, LocalBorrowAccess, local_borrows_active, local_borrow_place_of, access_place, local_borrow_place_of_variable, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, local_borrow_access, local_borrow_access_at, call_activation_token, call_origin_operands, CallParams, fn_params, local_borrow_write_expr, bind, bind_join, type_holds_closure_loans, bind_join_roots_for, origin_of, param_field_reference_store_check, place_write_join, store_through_mut_join, store_via_mut_reference, store_via_targets, variable_holder_roots, deref_chain_atom, deref_chain_depth, reference_reborrow_chain, audit_origin_totality, audit_origin_totality_elided, _lend_crosses_raw_pointer, local_borrow_info_of_variable, local_borrow_mark_receiver, local_borrow_clear_receiver, reject_bare_callable_into_dyn_fn, projection_call_mode_of, global_place_path, global_note_handle_write, global_require_mut, binding_require_mut, place_require_mut, reject_malformed_mut_marker, in_compile_time_fn_body, place_cell_hops, is_cell_handle_deref_step, _last_token_of, deref_exempt_mark, deref_exempt_take, deref_exempt_clear, variable_is_reference_binding, byvalue_param_origin_names, _static_join_subset_check, _static_value_roots, _static_value_offense, _static_origin_reject, OriginRootPlace, deref_rule_applies, ref_chain_leaves_of, chain_ref_leaf_register, chain_ref_leaf_forget, is_result_chain_node, result_chain_names, reject_reference_without_deref, reject_reference_assign_not_taken, is_reference_deref_site, ref_payload_source, is_reference_read, reference_field_store_mark, reference_field_store_clear, reject_reference_field_value_store, lend_place_reference_type, shared_reborrow_binding_reason, shared_reborrow_binding_help, generic_fn_item_help_for } :: import("../utils.yo");
-{ parse_raw_int, debug_knob } :: import("../../utils.yo");
+{ parse_raw_int, debug_knob, module_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
 { futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
@@ -1345,7 +1345,7 @@ _d3_judge_borrow_errors :: (
                 true => "inout-borrow"
               );
               at := ast_expr_token(&entry.place);
-              eprintln(`[${tag}] ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&entry.place)} -> ${callee_fid} (${entry.root_text}: ${entry.noun}, ${entry.root_type})`);
+              eprintln(`[${tag}] ${module_text(&at.*.module_path.*)}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&entry.place)} -> ${callee_fid} (${entry.root_text}: ${entry.noun}, ${entry.root_type})`);
             }, {
               try(raise_flow_violation(with_code(format_error_message(ast_expr_token(&entry.place), &berr.*), E_WRITE_THROUGH_BORROW), ctx));
             });
@@ -2095,13 +2095,13 @@ evaluate_assignment :: (
         .Some(abv) => if(type_needs_drop(&variable_value_type(&abv)) && !_is_dispose_receiver(&abv, ast_expr_token(&lhs)), {
           at := ast_expr_token(&lhs);
           anoun := cond(abv.*.is_parameter() => "a `&T` parameter", true => "a `match` or `for` binding");
-          eprintln(`[inout-borrow] ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&lhs)} = (${abv.*.name}: ${anoun}, ${type_to_string(&expected_ty)})`);
+          eprintln(`[inout-borrow] ${module_text(&at.*.module_path.*)}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&lhs)} = (${abv.*.name}: ${anoun}, ${type_to_string(&expected_ty)})`);
         }),
         .None => match(
           _captured_root_of_place(&evaluated_lhs, &env, ctx),
           .Some(acv) => if(type_needs_drop(&variable_value_type(&acv)), {
             at := ast_expr_token(&lhs);
-            eprintln(`[inout-borrow-capture] ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&lhs)} = (${acv.*.name}: ${_CAPTURE_NOUN}, ${type_to_string(&expected_ty)})`);
+            eprintln(`[inout-borrow-capture] ${module_text(&at.*.module_path.*)}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&lhs)} = (${acv.*.name}: ${_CAPTURE_NOUN}, ${type_to_string(&expected_ty)})`);
           }),
           .None => ()
         )

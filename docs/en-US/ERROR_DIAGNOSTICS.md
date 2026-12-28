@@ -379,7 +379,7 @@ give compiler-generated code (drops, async state machines, runtime
 scaffolding) its honest C numbering:
 
 ```c
-#line 42 "app.yo"
+#line 42 "root:/app.yo"
   len := __yo_strlen(...);
 #line 2603630 "out.c"
 ```
@@ -392,10 +392,14 @@ With the flag on:
   position, and a failed compile re-renders them as regular structured
   diagnostics in the selected `--error-format` — `error: incompatible
   pointer types` shows a `--> app.yo:12:9` anchor like any Yo error;
-- a file of the standard library is named `std/<path>`, so the emitted C does not
-  depend on where std is installed. A debugger finds it when it is told the
-  directory that holds `std`: `directory <dir>` in gdb, `settings set
-  target.source-map std <dir>/std` in lldb;
+- a file of the project is named `root:/<path>`, one of the standard library
+  `std:/<path>` and one of a package `store:/<hash>/<path>`, so the emitted C does
+  not depend on where any of them is. `yo compile -g` needs no more: it gives the C
+  compiler the real directories, and a debugger finds the files. When you compile
+  the emitted C yourself, say where they are, either to the C compiler
+  (`-fdebug-prefix-map=root:/=<project>/`, `-fdebug-prefix-map=std:/=<std>/`; `yo
+  compile -g -v` prints the options it uses) or later to gdb (`set substitute-path
+  root: <project>`);
 - `--emit-chunks` works: each translation unit's restore directives name that
   unit's own chunk file.
 

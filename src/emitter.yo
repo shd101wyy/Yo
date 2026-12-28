@@ -6,7 +6,6 @@
 //!   headers      — #include directives and forward declarations
 //!   declarations — struct/enum/typedef declarations
 //!   code         — function definitions and other body code
-{ is_std_module_key, std_module_display } :: import("./utils.yo");
 { String } :: import("std/string");
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
@@ -276,13 +275,11 @@ _emitter_quote_c_filename :: (fn(p : &String) -> String)({
   out
 });
 /// `#line` naming `path`:`row` (a 0-based token row) as the position of the
-/// next line; a `file://` path is written as the plain path.
+/// next line; a `file://` path is written as the plain path. A module's name
+/// (`root:/src/lexer.yo`) stays: `-fdebug-prefix-map` gives the debugger its
+/// directory (cli.yo), and the C holds none.
 line_directive :: (fn(path : &String, row : u32, ensures(line.starts_with("#line ") && line.ends_with("\""))) -> (line : String))({
-  plain := cond(
-    is_std_module_key(path) => std_module_display(path),
-    path.starts_with("file://") => path.substring(usize(7), path.len()),
-    true => path.clone()
-  );
+  plain := if(path.starts_with("file://"), path.substring(usize(7), path.len()), path.clone());
   `#line ${(usize(row) + usize(1)).to_string()} "${_emitter_quote_c_filename(&plain)}"`
 });
 /// The restore-marker prefix: 8 placeholder zeros never occur in a real line

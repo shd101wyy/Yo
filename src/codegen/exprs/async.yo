@@ -25,7 +25,7 @@
   io_call_args
 } :: import("../../expr.yo");
 { EvalValue, is_func_val, is_unknown_val } :: import("../../value.yo");
-{ stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name } :: import("../../utils.yo");
+{ stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name, module_text, site_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { TokenKind } :: import("../../token.yo");
 { await_fusion_candidate, expr_contains_await, expr_contains_yield } :: import("../../expr-traversal.yo");
@@ -2067,7 +2067,7 @@ FusedAwaitSite :: struct(
 _fusion_not_lowered :: (fn(await_expr : &AstExpr, why : &String, report : bool) -> Option(FusedAwaitSite))({
   if(report && debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);
-    eprintln(`fusion: ${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()} not lowered: ${why}`);
+    eprintln(`fusion: ${module_text(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()} not lowered: ${why}`);
   });
   Option(FusedAwaitSite).None
 });
@@ -2639,7 +2639,7 @@ emit_fused_await :: (fn(await_expr : &AstExpr, io_code : &String, indent : &Stri
     // The callee's position, as the `fusable` line prints it: the block id is
     // a C name derived from the module path, so it differs between checkouts.
     callee_at := match(await_fusion_candidate(&site.call), .Some(c) => c.callee_at.clone(), .None => String.from("?"));
-    eprintln(`fusion: ${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()} fused (callee ${callee_at})`);
+    eprintln(`fusion: ${module_text(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()} fused (callee ${callee_at})`);
   });
   // The await's own result field, under the caller's names.
   outer_field := inline_await_result_field_of(await_expr, inline_await_result_fields(&low_analysis, context));
@@ -3550,14 +3550,14 @@ frame_cross_boundary :: (fn(body_expr : &AstExpr, analysis : &AwaitAnalysisResul
       .Some(dslots) => {
         (mut(dsi) : usize) = usize(0);
         while(dsi < dslots.len(), dsi = (dsi + usize(1)), {
-          match(dslots.get(dsi).cloned(), .Some(dsl) => eprintln(`[async-layout] ${block_id.*} param ${dsl.param_name} site=${dsl.decl_site}`), .None => ());
+          match(dslots.get(dsi).cloned(), .Some(dsl) => eprintln(`[async-layout] ${block_id.*} param ${dsl.param_name} site=${site_text(&dsl.decl_site)}`), .None => ());
         });
       },
       .None => ()
     );
     (mut(dci) : usize) = usize(0);
     while(dci < analysis.captured_variables.len(), dci = (dci + usize(1)), {
-      match(analysis.captured_variables.get(dci).cloned(), .Some(dcv) => eprintln(`[async-layout] ${block_id.*} local ${dcv.base.name} id=${dcv.base.id} site=${dcv.base.decl_site} field=${cbr.cross_boundary_ids.contains(dcv.base.id.to_string()).to_string()}`), .None => ());
+      match(analysis.captured_variables.get(dci).cloned(), .Some(dcv) => eprintln(`[async-layout] ${block_id.*} local ${dcv.base.name} id=${dcv.base.id} site=${site_text(&dcv.base.decl_site)} field=${cbr.cross_boundary_ids.contains(dcv.base.id.to_string()).to_string()}`), .None => ());
     });
   });
   cbr

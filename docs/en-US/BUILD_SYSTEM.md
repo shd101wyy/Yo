@@ -690,6 +690,7 @@ Options:
   --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
+  --no-cache             Build everything again and take nothing from a cache
   --watch                Rebuild on source changes (artifacts recompile in-process)
   --poll-ms <ms>         Watch poll interval (default 200)
   --max-rss-mb <N>       Watch only: restart the resident process once it exceeds N MB
@@ -700,7 +701,7 @@ Options:
 
 An artifact is recompiled only when one of its **inputs** changed. The inputs
 are the files the previous compile actually opened — every `.yo` module it
-reached, and nothing else — plus the compile's own argument list, the compiler
+reached and every C header of the project, and nothing else — plus the compile's own argument list, the compiler
 version, the compiler binary itself (its path, size and modification time),
 the project's `yo.toml` and `yo.lock`, and the bytes of everything the artifact
 links: each C source and static-library archive it is handed, and each shared
@@ -723,8 +724,35 @@ list yet and falls back to hashing every `.yo` under the project and the whole
 standard library; so does a build whose recorded inputs include a file that has
 since been deleted.
 
-`YO_BUILD_NO_CACHE=1` skips the whole mechanism: nothing is hashed and every
-artifact is recompiled.
+`yo build --no-cache`, or `YO_BUILD_NO_CACHE=1`, skips the whole mechanism:
+nothing is hashed and every artifact is recompiled.
+
+### Checkouts share their builds
+
+Two checkouts of one repository, such as two git worktrees, give the same C and
+the same program, wherever they are. So a build that one of them made is not
+made again in the other: `yo build` and `yo compile` keep the finished programs
+and libraries in `<cache>/objects/`, and a compile that finds its own there
+prints
+
+```
+Copied the same build from the shared cache
+```
+
+A build is found again only when all of this is what it was: the compiler, the
+options, the content of every module, manifest, C header and linked file, the
+C compiler and the linker, and the environment variables that any of them
+reads. A checkout that differs in a few files compiles again only the C units
+that changed (with `--emit-chunks`).
+
+Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
+and builds with debug information on macOS. A shared build prints its warnings
+again. With debug information a build is shared only with the same directory, because the
+debugger's information names it.
+
+The cache is kept under 1 GB: at most once an hour, a build removes what was
+used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit. `yo cache
+clean` empties it, and `--no-cache` neither reads nor writes it.
 
 ### Watch mode
 
@@ -757,9 +785,9 @@ emitted C into `n` translation units and compiles them in parallel
 count, `YO_JOBS` overrides). When `--jobs` is not given, the job count is
 also capped so the concurrent C compilers fit in half of physical memory (the
 cgroup limit on Linux when that is lower); `YO_ASSUME_MEMORY_MB=<n>` sets the
-memory figure the cap uses. Each unit has its own object cache beside the
-object file (`<obj>.inputs-sha256`), so a later compile of an edited program
-recompiles only the units whose C changed, or all of them after a change of the
+memory figure the cap uses. The objects are kept in `<cache>/objects/`, for
+every checkout, so a later compile of an edited program recompiles only the
+units whose C changed, or all of them after a change of a C header, of the
 flags or of the C compiler:
 
 ```
@@ -771,8 +799,7 @@ functions into one unit, so a body edit in one module dirties one unit.
 `--emit-chunks` pairs the units with LTO at any `--optimize` level above
 0 (`-flto=thin` for clang, `-flto` for gcc; `--no-chunk-lto` opts out). At `-O0` chunked parallel compilation is about three times faster than a
 single file with identical runtime behaviour; at `-O2` the LTO link is the
-floor and chunking buys little. `YO_BUILD_NO_CACHE=1` disables the object
-cache as well.
+floor and chunking buys little. `--no-cache` disables the object cache as well.
 
 ### Reading the environment: `build.env`
 
@@ -1181,6 +1208,7 @@ The layout under the cache root:
 ├── git/<sha256(url)>.git/        # a bare repository per remote, holding the commits fetched from it
 ├── git/<sha256(url)>.lock        # the lock two installs fetching from one remote take turns on
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
+├── objects/                      # compiled C units and finished builds, shared by every checkout, under 1 GB (`YO_CACHE_MAX`)
 ├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
 └── versions/                     # cached Yo toolchains (`yo version`)

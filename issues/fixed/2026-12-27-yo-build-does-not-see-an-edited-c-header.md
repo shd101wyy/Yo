@@ -27,6 +27,8 @@ The objects of a chunked build had the same hole, fixed in
 
 ## Fix
 
-The list needs the headers the C compiler read, those of the system left to the compiler's identity. The record of a
-build that all checkouts share (`plans/backlog/COMPILE_TIME.md` §5.5, v0.2.96) has to name them too, and is where this
-is done.
+After the C compiler ran, `_record_c_inputs` (`src/cli.yo`) asks it for the headers (`cc -M`) and adds each one that is
+not the system's or the toolchain's to the list, with the hash of its content. So the stamp covers them. A build that
+checkouts share (`plans/backlog/COMPILE_TIME.md` §5.5) names every header, the system's too.
+
+Test: `tests/cli-cases/build-sees-an-edited-c-header`.

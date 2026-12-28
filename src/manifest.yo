@@ -41,7 +41,7 @@
 { parse_lock_file, find_lock_entry } :: import("./lock-file.yo");
 { get_global_cache_dir, store_tree_dir } :: import("./cache.yo");
 { E_INVALID_PACKAGE_NAME } :: import("./diagnostics.yo");
-{ canonical_module_path } :: import("./utils.yo");
+{ canonical_module_file } :: import("./utils.yo");
 /// The manifest's file name, looked up in the entry file's directory and every
 /// directory above it.
 MANIFEST_FILENAME :: "yo.toml";
@@ -233,11 +233,14 @@ impl(
 /// `<dir>/yo.toml` for the nearest directory at or above `start_dir` that has
 /// one, or `.None`. `start_dir` may be relative (resolved against the cwd by
 /// the caller's `Path`).
-find_manifest :: (fn(start_dir : &String) -> Option(String))({
+find_manifest :: (fn(start_dir : &String) -> Option(String))(find_upwards(start_dir, MANIFEST_FILENAME));
+/// `<dir>/<name>` for the nearest directory at or above `start_dir` that has a
+/// file of that name, or `.None`.
+find_upwards :: (fn(start_dir : &String, name : &str, ensures(match(&r, .Some(file) => file.ends_with(name), .None => true))) -> (r : Option(String)))({
   (dir_opt : Option(Path)) = Option(Path).Some(Path.new(start_dir.as_str()));
   while(dir_opt.is_some(), {
     dir := dir_opt.unwrap();
-    candidate := dir.join(Path.new(MANIFEST_FILENAME)).to_string();
+    candidate := dir.join(Path.new(name)).to_string();
     if(file_exists_sync(candidate.clone()), {
       return(Option(String).Some(candidate));
     });
@@ -257,7 +260,7 @@ package_root :: (fn(module_abs : &String, std_root : &Option(String), ensures(ma
   match(
     std_root,
     .Some(sr) => {
-      canon_sr := canonical_module_path(sr);
+      canon_sr := canonical_module_file(sr);
       if(module_abs.starts_with(`${canon_sr}/`), {
         return(Option(String).Some(canon_sr));
       });
@@ -938,6 +941,7 @@ export(
   ManifestDependency,
   Manifest,
   find_manifest,
+  find_upwards,
   package_root,
   parse_manifest,
   _is_valid_package_name,

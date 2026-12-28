@@ -13,7 +13,7 @@
 //! out passes its own site (`instantiate_param_default` in src/expr.yo;
 //! plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md C6).
 { String } :: import("std/string");
-{ is_std_module_key, module_fs_path, std_module_display } :: import("../../utils.yo");
+{ is_std_module_key, module_fs_path, std_module_display, names_no_directory, module_key_display } :: import("../../utils.yo");
 {
   AstExpr,
   ExprId,
@@ -313,6 +313,10 @@ _source_display_path_uncached :: (fn(module_path : &String, std_path : &String) 
     ),
     .None => ()
   );
+  // A module of a project without a manifest: its name, not the directory.
+  if(names_no_directory(module_path), {
+    return(module_key_display(module_path));
+  });
   match(
     current_dir(),
     .Ok(cwd) => match(_path_under(&abs, &cwd.to_string()), .Some(rest) => return(rest), .None => ()),
@@ -324,7 +328,7 @@ _source_display_path_uncached :: (fn(module_path : &String, std_path : &String) 
 /// `module_path`: one spelling per file, the same on every machine (C6
 /// decision 4). A std module is `std/<path in std>`; any other file is
 /// relative to its package root (the directory of the nearest `yo.toml`),
-/// else to the working directory; an entry file named by a relative path is
+/// else to the project's root (`mm_set_project_root`), else to the working directory; an entry file named by a relative path is
 /// the path as typed.
 source_display_path :: (fn(module_path : &String, std_path : &String) -> String)({
   key := `${std_path.*}\n${module_path.*}`;
