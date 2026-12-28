@@ -13,7 +13,8 @@
 # Every program is checked twice: with the loan-facts pass alone
 # (YO_BORROW_FACTS=pass), which is what the header speaks of, and as a user has it,
 # where the tree checker must accept too (plans/backlog/LOAN_FACTS_PASS.md §8.5). A
-# negative program must fail both with its code. A program that the tree checker
+# negative program must fail both; the tree checker may refuse another body of it
+# first, with another code. A program that the tree checker
 # refuses and the pass accepts has a row in tests/origins/BOTH-REFUSE.tsv: a positive
 # control is a false refusal that ends with the tree checker, a negative program is a
 # hole of the pass that must be closed first. A row that is not true any more fails.
@@ -131,8 +132,8 @@ for prog in "${programs[@]}"; do
       continue
     fi
     user=$(as_a_user "$prog" "$OUT/$id.user.log")
-    if [ "$user" != "$expect" ]; then
-      problem "$id: expected $expect, with both checkers: $user"
+    if [ "$user" = accept ]; then
+      problem "$id: expected $expect, and both checkers together accept it"
       continue
     fi
     pass=$((pass + 1))
