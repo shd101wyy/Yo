@@ -326,7 +326,7 @@ _Parts :: struct(nodes : ArrayList(AstExpr), fields : ArrayList(usize), defaults
 /// the struct comes from another module; the value is on the field itself,
 /// and is known (`?=` takes nothing else).
 _Default :: struct(field : usize, node : AstExpr, value : EvalValue);
-/// Components written in field order: a tuple's, an array's, a record's.
+/// Components written in field order: a tuple's, an array's.
 _parts_in_order :: (fn(nodes : ArrayList(AstExpr), ensures(parts.nodes.len() == parts.fields.len())) -> (parts : _Parts))({
   mut(fields) := ArrayList(usize).with_capacity(nodes.len());
   (mut(i) : usize) = usize(0);
@@ -653,11 +653,17 @@ _lower_record :: (
   fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
 )({
   ty := step_base(&try(lx.type_of(node)));
-  parts := _parts_in_order(try(_recorded(lx, node)));
+  recorded := try(_recorded(lx, node));
   match(
     &ty,
-    Rc(.Tuple(_, fts)) => _build(lx, node, AggregateKind.Tuple, &ty, &parts, &fts.*.*.items, want),
-    Rc(.Struct({ field_types : fts })) => _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want),
+    Rc(.Tuple(_, fts)) => _build(lx, node, AggregateKind.Tuple, &ty, &_parts_in_order(recorded), &fts.*.*.items, want),
+    // A record at a slot of a struct type names the fields in an order of its
+    // own, as a constructor call does.
+    Rc(.Struct({ id : id, field_labels : labels, field_types : fts })) => {
+      declared := match(get_struct_fields(id), .Some(list) => list, .None => ArrayList(TypeField).new());
+      parts := try(_ctor_parts(lx, node, &labels.*.*.items, &recorded, &declared));
+      _build(lx, node, AggregateKind.Struct, &ty, &parts, &fts.*.*.items, want)
+    },
     _ => .Err(lx.fault("aggregate-type", `a tuple or a record is typed \`${type_to_string(&ty)}\``, node))
   )
 });

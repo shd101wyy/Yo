@@ -1867,12 +1867,12 @@ _emit_inline_await_result :: (fn(expr : &AstExpr, src : &String, from_cell : boo
 /// The union member of the child frame the await of state `k` embeds.
 /// The await with the number `k` in a step that is printed from its lowered
 /// body (`codegen/yir/steps.yo`): start the future `future` of type
-/// `future_ty` under `io`, suspend until it is done, and store its result in
+/// `future_ty` and C type `future_c_type` under `io`, suspend until it is done, and store its result in
 /// `dest`, an uninitialized place (`.None` for a result without bytes). It is
 /// what `emit_inline_await` writes; the frame's fields and its locals are the
 /// lowered body's.
 emit_lowered_await :: (
-  fn(k : usize, future_ty : &TypeValue, future : &String, io_ty : &TypeValue, io : &String, result_ty : &TypeValue, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit
+  fn(k : usize, future_ty : &TypeValue, future_c_type : &String, future : &String, io_ty : &TypeValue, io : &String, result_ty : &TypeValue, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit
 )({
   parent := match(
     &context.sm_inline_lowering,
@@ -1884,9 +1884,8 @@ emit_lowered_await :: (
   );
   indent := String.from("  ");
   label := `__yo_resume_${k}`;
-  future_c_type := get_type_string(future_ty, &mut context.base);
   match(
-    _embeddable_child(&future_c_type, true, &parent, context),
+    _embeddable_child(future_c_type, true, &parent, context),
     .Some(child) => {
       src := if(child.is_sync, {
         // The dispatch on the state names every await's label.
@@ -1900,8 +1899,8 @@ emit_lowered_await :: (
     .None => ()
   );
   is_io := is_io_future_type(future_ty);
-  acc := `((${future_cell_c_type_of_c_type(&future_c_type, &context.base)})sm->__yo_await_slot)`;
-  context.base.emitter.emit_string_line(`${indent}sm->__yo_await_slot = (void*)(${future_start_code_of_c_type(&future_c_type, future, &context.base)});`);
+  acc := `((${future_cell_c_type_of_c_type(future_c_type, &context.base)})sm->__yo_await_slot)`;
+  context.base.emitter.emit_string_line(`${indent}sm->__yo_await_slot = (void*)(${future_start_code_of_c_type(future_c_type, future, &context.base)});`);
   context.base.emitter.emit_string_line(`${indent}{`);
   _emit_await_suspension_core(&acc, is_io, &k.to_string(), &Option(TypeValue).Some(Rc.clone(io_ty.*)), io, &String.from("    "), context, &label);
   context.base.emitter.emit_string_line(`${indent}}`);

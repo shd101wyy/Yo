@@ -141,7 +141,7 @@ _spawn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeV
 /// `io.spawn_scoped(future)` in a task's step: the cell is in a field of the
 /// task's frame, which this statement has for itself.
 _spawn_scoped :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
-  ty := step_base(&try(type_of_operand(body, future)));
+  ty := try(type_of_operand(body, future));
   code := try(operand_code(p, n, body, future));
   number := p.temps;
   p.temps = (p.temps + usize(1));
@@ -180,8 +180,9 @@ _start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeV
 _await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, future : Operand, io : Operand, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   ty := try(type_of_operand(body, future));
   code := try(operand_code(p, n, body, future));
+  named := n.future_value(&ty);
   (task, release) := match(
-    n.future_value(&ty),
+    &named,
     .Some(named) => {
       cell := p.temp(&named.cell);
       p.line(`${named.cell}_init(&${cell}, ${code});`.as_str());
@@ -202,6 +203,11 @@ _await :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeV
     try(c_type_of(n, &given)),
     .Some(c_type) => {
       taken := p.temp(&c_type);
+      if(match(&named, .Some(future) => !future.returns, .None => false), {
+        // The body never returns, so nor does the wait.
+        p.line("__yo_abort();");
+        return(.Ok(CValue.Code(code : taken)));
+      });
       p.line(`${taken} = ${task}->result;`.as_str());
       _take(p, &task, &given);
       CValue.Code(code : taken)

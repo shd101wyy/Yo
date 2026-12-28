@@ -25,8 +25,9 @@
 { spawn_entry_function } :: import("../exprs/parallelism.yo");
 { start_gen_frame, gen_member_name } :: import("../exprs/gen.yo");
 { emit_io_op_place } :: import("../async/state-machine.yo");
+{ sig_is_variadic } :: import("../../yir/place-type.yo");
 { CNames, CSymbol, CAwait } :: import("./names.yo");
-{ future_value_of, future_literal_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of } :: import("./future-names.yo");
+{ value_c_type, future_value_of, future_literal_of, await_lines_of, scoped_cell_of, io_call_of, task_wait_of } :: import("./future-names.yo");
 /// The function a call of `instance` names, when a definition of it is
 /// printed.
 _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
@@ -136,7 +137,10 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
   // Whatever future the function returns, a pointer to it is called as
   // returning the interface (`fn_value_c_name`).
   erased := match(sig, Rc(.Func({ result : slot })) => erased_future_result_type_string(&t_slot_pointee(slot), &mut context.base), _ => Option(String).None);
-  generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false)
+  pointer := generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false);
+  // A variadic C function takes its other arguments where the target's ABI
+  // puts them only when it is called as variadic.
+  if(sig_is_variadic(sig), `${pointer.substring(usize(0), pointer.len() - usize(1))}, ...)`, pointer)
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 /// The function a failed check calls, defined on its first use, so that a
@@ -165,7 +169,7 @@ _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _
 impl(
   FunctionGenerationContext,
   CNames(
-    type_c_name : ((self : &mut Self, ty : &TypeValue) -> get_type_string(ty, &mut self.base)),
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> value_c_type(self, ty)),
     fn_symbol : ((self : &mut Self, instance : &FuncId) -> _fn_symbol(self, instance)),
     fn_value : ((self : &mut Self, instance : &FuncId) -> fn_value_c_name(instance, &mut self.base)),
     drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self, ty)),

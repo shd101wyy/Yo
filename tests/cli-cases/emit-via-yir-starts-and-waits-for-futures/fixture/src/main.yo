@@ -2,6 +2,7 @@
 //! each waits itself: one that does not is a function of its own.
 { println } :: import("std/fmt");
 { String } :: import("std/string");
+{ panic } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
 number :: (fn(a : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ a }(e : Io) => {
@@ -79,6 +80,32 @@ loops :: (fn(io : Io) -> unit)({
   });
   println(`loop ${sum}`);
 });
+/// The future borrows what it captures.
+borrows :: (fn(io : Io) -> unit)({
+  mut(count) := i32(5);
+  before := io.await(
+    io.async({ &count }(e : Io) => {
+      e.await(yield_now(e));
+      count.*
+    })
+  );
+  io.await(
+    io.async({ &mut count }(e : Io) => {
+      e.await(yield_now(e));
+      count.* = (count.* + i32(1));
+    })
+  );
+  println(`borrowed ${before} ${count}`);
+});
+/// The body of a future with the output `String` may never return.
+awaited :: (fn(f : Impl(Future(String)), go : bool, io : Io) -> String)(if(go, io.await(f), `not awaited`));
+never_returns :: (fn(io : Io) -> unit)({
+  f := io.async((e : Io) => {
+    e.await(yield_now(e));
+    panic("not run")
+  });
+  println(`never ${awaited(f, false, io)}`);
+});
 /// Each instance has a future of its own.
 kept :: (fn(generic(T : Type), value : T, io : Io) -> Impl(Future(T)))(
   io.async({ value }(e : Io) => {
@@ -93,6 +120,8 @@ main :: (fn(io : Io) -> unit)({
   boxes(io);
   cold(io);
   loops(io);
+  borrows(io);
+  never_returns(io);
   generics(io);
 });
 export(main);
