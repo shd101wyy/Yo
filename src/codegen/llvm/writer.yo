@@ -568,6 +568,11 @@ impl(
       }
     )
   }),
+  /// The signature the function `name` was declared with, `.None` when it was
+  /// not.
+  signature_of : (fn(self : &Self, name : &str, ensures(match(sig, .Some(s) => (usize(s.id) < self.sigs.len()), .None => true))) -> (sig : Option(IrSig)))(
+    match(self.symbols.get(name).copied(), .Some(.Fn(f)) => .Some(self.fns(usize(f.id)).sig), _ => .None)
+  ),
   /// The address of `f`, a constant.
   fn_address : (fn(self : &Self, f : IrFn, requires(usize(f.id) < self.fns.len()), ensures(self.values(usize(v.id)).ty == IrType.Ptr)) -> (v : IrValue))(
     self.fns(usize(f.id)).address
@@ -617,6 +622,18 @@ impl(
     );
     self.data.push(DataRow.Object(parts.clone(), align, writable));
     self._value(IrType.Ptr, NO_FN, ValueDef.DataAddr(u32(self.data.len() - usize(1))))
+  }),
+  /// The object at `v` is the C unit's `name` after all: this file defines it
+  /// no more, and every use of `v` is a use of that one.
+  is_extern_data : (fn(self : &mut Self, v : IrValue, name : &str, ensures(self.data.len() == old(self.data.len()))) -> unit)({
+    op := "is_extern_data";
+    self._expect_name(op, name);
+    if(self.symbols.get(name).is_some(), {
+      _refuse(self, op, `@${name} is declared already`);
+    });
+    row := match(&self.values(usize(v.id)).def, .DataAddr(id) => id.*, _ => _refuse(self, op, String.from("the value is no object's address")));
+    self.data(usize(row)) = DataRow.Extern(String.from(name));
+    self.symbols.insert(String.from(name), Symbol.Data(v));
   }),
   // -------------------------------------------------------------------------
   // Constants

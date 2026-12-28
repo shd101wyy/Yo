@@ -172,7 +172,16 @@ _datum :: (fn(p : &mut Printer, body : &Body, id : DataId, image : &mut _Image, 
     &row.kind,
     .Zeroed => .Ok(()),
     .Scalar(text) => _scalar(p, text, &row.ty, image, at),
-    .Bytes(_) => .Err(_form(String.from("the bytes of a str are an object of their own"))),
+    // A string's value is the pointer over its bytes.
+    .Bytes(bytes) => match(
+      try(_carries_length(p, &row.ty)),
+      .Some(second) => {
+        image.link(at, p.text(bytes), usize(0));
+        image.number(at + second, usize(p.target.pointer_size_bits / u32(8)), u64(bytes.len()), u8(0));
+        .Ok(())
+      },
+      .None => .Err(_form(`bytes of type ${type_to_string_for_message(&row.ty)}`))
+    ),
     .Parts(kind, parts) => _parts(p, body, kind.*, &row.ty, parts.*, image, at),
     .Func(f) => .Err(unprinted(Why.Call, `the address of ${body.fns.index(usize(f.*)).name}`)),
     .Address(s, path) => {
@@ -298,6 +307,10 @@ known_constant :: (fn(p : &mut Printer, body : &Body, value : DataId, ensures(p.
   match(
     &row.kind,
     .Address(s, path) => static_address(p, body, s.*, path, &row.ty),
+    .Bytes(bytes) => {
+      first := p.text(bytes);
+      .Ok(Held.Pair(first : first, second : p.size(bytes.len())))
+    },
     _ => {
       kept := try(kept_of(p, &row.ty));
       image := try(_image_of(p, body, value, kept.size));

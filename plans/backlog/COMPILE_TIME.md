@@ -560,8 +560,53 @@ What follows from it:
 - **The self-build stays one file.** With both repairs the ThinLTO link takes 129 s on the M4 beside two other jobs, and one file takes 145 to 190 s.
   That is no gain worth a second kind of compiler.
 - **For a user's `yo build`** (chunks, debug) nothing changes: it does not optimize.
-- **For an optimized `--emit-chunks` build** the repair is a small one in `src/codegen/chunk_assembly.yo`: a function named in one chunk only
-  keeps `static`, with its prototype in that chunk and not in the shared header; and the two limits go to the ThinLTO link. Not scheduled.
+- **An optimized `--emit-chunks` build** has the repair since 2026-12-28 (`_ca_function_homes` in `src/codegen/chunk-assembly.yo`): a function
+  named in one chunk only keeps `static`, with its prototype in that chunk and not in the shared header, and the ThinLTO link inlines up to 325.
+  `check src/token.yo` then costs 39.2 G, and the link 1,578 G where it cost 1,614 G. The import limit stays at its default: 1,000 brings the
+  check to 37.0 G and the link to 2,290 G. Finding the functions costs an emission in chunks 61.5 G, 1.2% of it.
+
+### 7.4 A compiler built with a profile (proposal for the release build)
+
+clang can lay out and inline a program by the counts of an earlier run (`-fprofile-instr-generate`, a training run,
+`-fprofile-instr-use`). The training run is the self-emission. On the M4, 2026-12-28, compilers built from one C file (M):
+
+| The compiler | `src/main.yo` for Linux: instructions | Cycles | `check src/token.yo`: instructions | Cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Apple's clang, `-O2`: as released | 5,126 G | 1,878 G | 42.0 G | 16.4 G |
+| clang 21, `-O2` | | | 42.6 G | 17.0 G |
+| clang 21, with the profile | 4,611 G (-10%) | 1,815 G (-3%) | 37.8 G (-10%) | 15.0 G (-9%) |
+| clang 21, built to count (the training run) | 15,161 G | 4,124 G | | |
+
+Other jobs ran beside every run; the last two columns are the mean of two runs. The machine was swapping during the
+emission with the profile, so its -3% is probably too small. The three emissions wrote the same C, byte for byte. The program shrinks from 30.0 MB to 17.1 MB. The C compiler took 344 s for
+the counting build, 189 s for the build with the profile and 390 s for the plain one, at different loads.
+
+**What a release would pay.** The jobs of `release.yml` in the run of v0.2.95 (M, run 52140007430) take 94 minutes at most,
+the two static Linux bundles:
+
+- **linux-x64-musl (90 min) and linux-arm64-musl (94 min)** can train without an extra emission. Their stage-1 binary already
+  emits the tree natively. Built to count, that emission is the training run: 14 to 15 minutes become about 30 to 32
+  (1,186 s of CPU time against 552 s on the M4), and the counting build costs some minutes more (E). The shipped binary is then compiled with the profile, and the existing gate (it
+  re-emits itself byte for byte) covers it. Alpine needs `compiler-rt` and `llvm`. Together about 20 to 25 minutes on the slowest job (E).
+- **macos-arm64, macos-x64, windows-x64 and windows-arm64** compile C that a Linux job emitted, in 5 to 18 minutes, and run
+  nothing long. Each runner can run its own binary, so each could train, at the price of a counting build, an
+  emission of 6.6 GB of memory and a second build: about an hour on macos-x64, whose C alone takes 17 minutes (E).
+
+**One profile for all of them** would avoid that, and does not work yet. A profile finds a function by its C name, and the
+name holds a hash of the module's absolute path (`stable_func_id`, `src/utils.yo`). Two checkouts of trees one day apart share 2,412 of
+17,000 `yo_id_` names, by a compiler from before std's modules were named `std:/<path>` (M), and the profile of the macOS C, taken from a second directory, gave the Linux C 3% fewer
+instructions and no fewer cycles in `check src/token.yo` (M). A `static` function is also looked up under the name of its C file. The jobs of a release check
+out to one path, so there the names could agree for every function that is the same on two platforms; that is not checked.
+
+The order, if it is taken up:
+
+1. A package's modules named by their path inside the package, as std's are since A1 step 1. That is worth it without a profile: two worktrees then emit
+   the same C, and one cached object or one profile serves all of them.
+2. The two Linux bundles train in their stage-2 emission.
+3. The profile of linux-x64 is given to the other bundles, if a count shows that most functions find theirs (`-Wprofile-instr-unprofiled`,
+   `-Wprofile-instr-out-of-date`). Otherwise only the platforms that train have one.
+
+Ten percent is what one of §7's own items gives, so 1 comes first, and 2 waits for a release with room for 25 minutes.
 
 ## 8. Targets
 

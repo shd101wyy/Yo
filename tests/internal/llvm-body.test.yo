@@ -20,8 +20,7 @@ fs_file :: import("std/fs/file");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, Step, Operand, Rvalue, AggregateKind, Callee, CastKind, ConstKind, DataId, DataKind, DropWhy, PlaceId, PrimOp, Stmt, SuspendKind, TypeArg } :: import("../../src/yir/body.yo");
 { CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
 { Why, why_name } :: import("../../src/codegen/shared/unprinted.yo");
-{ print_body } :: import("../../src/codegen/llvm/control.yo");
-{ tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer } :: import("../llvm/bodies.yo");
+{ print_as, tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer } :: import("../llvm/bodies.yo");
 _target :: (fn(triple : &str) -> unit)({
   target := parse_target(&triple.to_owned()).unwrap();
   set_target_pointer_size(target.pointer_size_bits);
@@ -33,10 +32,17 @@ test("llvm body: the text of six bodies on a 64-bit and a 32-bit target is its g
     _target(triple.as_str());
     mut(p) := new_printer();
     for(ArrayList(Body).from([checked_add(), color_number(), slice_at(), known_all(), known_inside()]), body => {
-      assert(print_body(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
+      assert(print_as(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
     });
     // A small result is widened by its own sign.
-    assert(print_body(&mut p, &_cast(CastKind.IntToInt, t_i64(), t_i8()), "narrow").is_ok(), "narrow is not printed");
+    assert(print_as(&mut p, &_cast(CastKind.IntToInt, t_i64(), t_i8()), "narrow").is_ok(), "narrow is not printed");
+    // A struct through the C ABI, in and out.
+    whole := (fn() -> Body)({
+      b := start("whole", &ArrayList(TypeValue).from([mixed(), t_unit(), t_reference(&t_str(), false)]), &mixed());
+      v := copy_of(&b, u32(1));
+      give(b, Rvalue.Use(operand : v))
+    });
+    assert(print_as(&mut p, &whole(), "whole").is_ok(), "whole is not printed");
     text.push_str(`; ${triple.*}\n${write_text(&p.w, CLANG_FLOOR)}`.as_str());
   });
   file := Path.new("tests/llvm/bodies.ll");
@@ -123,10 +129,10 @@ _all_left :: (fn() -> ArrayList(_Left))({
   mut(all) := ArrayList(_Left).new();
   all.push(
     _left(
-      "a call",
-      Why.Call,
+      "a call of a function that is not in the program",
+      Why.Reach,
       _with(no_fields(), t_i32(), { nothing : &nothing }(b) => {
-        f := b.add_fn(`f`, FuncId.new(`f`), nothing, nothing, &ArrayList(TypeArg).new(), .None);
+        f := b.add_fn(`f`, FuncId.new(`f`), nothing, nothing, &ArrayList(TypeArg).new(), .Some(FuncId.new(`f`)));
         args := b.no_operands();
         Rvalue.Call(callee : Callee.Direct(f : f), args : args)
       })
@@ -142,7 +148,7 @@ _all_left :: (fn() -> ArrayList(_Left))({
       })
     )
   );
-  all.push(_left("a drop", Why.Drop, _with_stmt(one(t_i32()), b => Stmt.Drop(place : b.place_of(u32(1)), why : DropWhy.Scope, uses_origins : false))));
+  all.push(_left("a drop of a value without glue", Why.Form, _with_stmt(one(t_i32()), b => Stmt.Drop(place : b.place_of(u32(1)), why : DropWhy.Scope, uses_origins : false))));
   all.push(_left("a suspension", Why.Suspend, _with_stmt(no_fields(), _b => Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .None, dest : .None))));
   all.push(
     _left(
@@ -249,10 +255,7 @@ _all_left :: (fn() -> ArrayList(_Left))({
   );
   all.push(_left("a vtable", Why.Dyn, _cast(CastKind.DynErase, t_ptr(&t_i32()), t_ptr(&t_i32()))));
   all.push(_left("C's conversion", Why.Extern, _cast(CastKind.Foreign, t_i32(), t_i32())));
-  all.push(_left("a struct by value", Why.Abi, _with(one(mixed()), t_i64(), b => Rvalue.Use(operand : Operand.Copy(place : path(b, u32(1), &ArrayList(Step).from([Step.Field(i : u32(1)),])))))));
-  all.push(_left("a fat pointer by value", Why.Abi, _constant(t_reference(&t_str(), false), "\"a\"")));
-  all.push(_left("a unit parameter", Why.Abi, _constant_of_unit()));
-  all.push(_left("a type of C's by value", Why.Layout, _constant(Rc.clone(opaque), "0")));
+  all.push(_left("a type of C's by value", Why.Abi, _constant(Rc.clone(opaque), "0")));
   all.push(
     _left(
       "a local of a type of C's",
@@ -305,26 +308,20 @@ _all_left :: (fn() -> ArrayList(_Left))({
   all.push(_left("no statement", Why.Form, open.finish()));
   all
 });
-/// `fn(_ : unit) -> unit`.
-_constant_of_unit :: (fn() -> Body)({
-  mut(b) := start("left", &ArrayList(TypeValue).from([t_unit(),]), &t_unit());
-  b.push(Stmt.Return, at());
-  b.finish()
-});
 test("llvm body: a body with something of another family is left whole, with its reason, and the module goes on", {
   mut(alone) := new_printer();
-  assert(print_body(&mut alone, &checked_add(), "checked_add").is_ok(), "checked_add is not printed");
+  assert(print_as(&mut alone, &checked_add(), "checked_add").is_ok(), "checked_add is not printed");
   whole := write_text(&alone.w, CLANG_FLOOR);
   mut(wrong) := usize(0);
   for(_all_left(), left => {
     mut(p) := new_printer();
-    got := match(print_body(&mut p, &left.body, "left"), .Ok(_) => `printed`, .Err(u) => why_name(u.why).to_owned());
+    got := match(print_as(&mut p, &left.body, "left"), .Ok(_) => `printed`, .Err(u) => why_name(u.why).to_owned());
     if(got != why_name(left.why), {
       println(`${left.name}: ${got}, not ${why_name(left.why)}`);
       wrong = (wrong + usize(1));
     });
     // The next body is as if the one before had not been tried.
-    assert(print_body(&mut p, &checked_add(), "checked_add").is_ok(), `checked_add is not printed after ${left.name}`);
+    assert(print_as(&mut p, &checked_add(), "checked_add").is_ok(), `checked_add is not printed after ${left.name}`);
     mut(text) := String.new();
     made := write_text(&p.w, CLANG_FLOOR);
     for(made.lines(), line => {
@@ -345,7 +342,7 @@ test("llvm body: a discriminant that does not fit the tag of an MSVC enum is lef
   _target("x86_64-pc-windows-msvc");
   mut(p) := new_printer();
   match(
-    print_body(&mut p, &_constant_through(big(), ".High"), "left"),
+    print_as(&mut p, &_constant_through(big(), ".High"), "left"),
     .Ok(_) => assert(false, "printed"),
     .Err(u) => assert(u.why == Why.Layout, &u.detail)
   );

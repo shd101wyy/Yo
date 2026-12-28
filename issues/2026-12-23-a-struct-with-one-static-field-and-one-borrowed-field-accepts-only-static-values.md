@@ -26,6 +26,26 @@ error[E0923]: Cannot keep this value in `m`: its type is declared over the empty
 
 `m`'s type names `x`, so it may hold a reference to `x`. Passing `Mix(x)(k : &G, r : &x)` to a parameter `m : Mix(p)` gives the same error at the call.
 
+The same refusal without a struct over two origins in the program: the iterator of a list whose elements hold a `static` reference (v0.2.95, found 2026-12-28).
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Case :: struct(name : &(str, static), n : i64);
+derive(Case, Copy, Clone);
+main :: (fn() -> unit)({
+  cases := ArrayList(Case).from([Case(name : "a", n : i64(1)), Case(name : "b", n : i64(2))]);
+  for(&cases, one => println(`${one.name}`));
+});
+export(main);
+```
+
+```
+error[E0923]: Cannot return a value holding `self`: the result is declared over the empty origin `static`, which holds only values that borrow no place, and the value holds `self`.
+```
+
+The result of `into_iter` is `ArrayListIter(T, p)`, whose `T` spells `static`. A loop over `cases.indices()` is accepted.
+
 ## Cause (read, not traced)
 
 `type_spells_checked_static` is true when `static` stands at any checked position of a type. `bind_join` and `place_write_join` apply the static rule only when the holder's type names no other origin (`holder_names.len() == 0`); `bind` (`src/evaluator/utils.yo`), which registers a `:=` binding, applies it without that condition, and the call's parameter check appears to do the same.

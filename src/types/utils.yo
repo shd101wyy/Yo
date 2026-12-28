@@ -700,12 +700,19 @@ register_capture_mode :: (fn(struct_id : &String, label : &String, mode : Captur
     g_capture_modes.with_mut({ key, mode }(m) => m.insert(key, mode));
   });
 });
+/// The ids of the capture structs that have a lent capture.
+(g_lent_records : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// Record that field `label` of `struct_id` is a lent capture
 /// (`CaptureMode.Lent`), in the place of what the evaluator recorded.
 lend_capture :: (fn(struct_id : &String, label : &String, ensures(capture_mode(struct_id, label) == .Some(CaptureMode.Lent))) -> unit)({
   key := `${struct_id}|${label}`;
   g_capture_modes.with_mut({ key }(m) => m.insert(key, CaptureMode.Lent));
+  g_lent_records.with_mut({ id : struct_id.clone() }(ids) => ids.insert(id.clone()));
 });
+/// Whether a field of the struct `struct_id` is a lent capture.
+has_lent_capture :: (fn(struct_id : &String, ensures(!held || !g_lent_records.with(ids => ids.is_empty()))) -> (held : bool))(
+  g_lent_records.with({ struct_id }(ids) => ids.contains(struct_id))
+);
 /// The mode recorded for field `label` of the capture struct `struct_id`, if any.
 capture_mode :: (fn(struct_id : &String, label : &String, ensures(mode.is_none() || !g_capture_modes.with(m => m.is_empty()))) -> (mode : Option(CaptureMode)))({
   key := `${struct_id}|${label}`;
@@ -5986,7 +5993,7 @@ _type_exposes_raw_pointer :: (
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct, enum_tag_is_wide, enum_tag_bytes);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
-export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class, CaptureMode, register_capture_mode, lend_capture, capture_mode);
+export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class, CaptureMode, register_capture_mode, lend_capture, has_lent_capture, capture_mode);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow, opaque_results, note_declared_opaque_results);
 export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit, is_static_reference_result);
 export(set_target_pointer_size);

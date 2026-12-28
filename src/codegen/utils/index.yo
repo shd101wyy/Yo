@@ -407,6 +407,9 @@ CodeGenContext :: struct(
   /// (src/constant-object.yo), its C type and its initializer, so every site
   /// that addresses one constant shares one object → its C name.
   comptime_pointer_statics : HashMap(String, String),
+  /// The static of each named constant (`object` of `comptime_pointer_static`):
+  /// the module of the LLVM printer has none of its own for one of these.
+  constant_statics : HashMap(String, String),
   /// C names of type BODIES the on-demand declare hook already emitted
   /// (_on_demand_collect_and_declare, codegen-c.yo). The declaration passes
   /// (types/generation.yo) SKIP these — one C name must have exactly one
@@ -613,6 +616,7 @@ impl(
       type_id_statics : HashMap(String, String).new(),
       type_id_static_names : HashSet(String).new(),
       comptime_pointer_statics : HashMap(String, String).new(),
+      constant_statics : HashMap(String, String).new(),
       on_demand_body_cnames : HashSet(String).new(),
       type_declaration_passes_done : false,
       type_declaration_passes_started : false,
@@ -697,6 +701,9 @@ impl(
       .None => {
         name := `__yo_cptr_${self.comptime_pointer_statics.len()}`;
         self.comptime_pointer_statics.insert(key, name.clone());
+        if(!object.is_empty(), {
+          self.constant_statics.insert(object.clone(), name.clone());
+        });
         cond(
           self.chunk_mode => {
             self.emitter.emit_declaration_string_line(`extern ${c_type.clone()} ${name.clone()};`);

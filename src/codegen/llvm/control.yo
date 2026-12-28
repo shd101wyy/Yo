@@ -2,63 +2,21 @@
 //! (plans/backlog/LLVM_BACKEND.md §5, lane `ll-body`).
 //!
 //! `print_body` writes a whole function or nothing. A body with a statement
-//! another family prints (a call, a drop, a suspension, an `asm`) comes back
+//! another family prints (a closure's call, a suspension, an `asm`) comes back
 //! as `Unprinted`, and the module is as if the function had not been started.
 //!
-//! The signature is the part the C ABI decides. Until lane `ll-abi` gives the
-//! printer a C prototype, a parameter and a result are scalars here, and every
-//! other type is `Why.Abi`.
+//! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue } :: import("../../types/definitions.yo");
-{ integer_layout } :: import("../../types/utils.yo");
-{ type_to_string_for_message } :: import("../../types/string.yo");
-{ Body, StmtId, Operand, TargetList } :: import("../../yir/body.yo");
-{ step_base } :: import("../../yir/place-type.yo");
+{ Body, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ IrType, I1, IrBlock, IrFn, AbiAttr, Slot, FnAttr, SwitchCase, NO_FN } :: import("./writer.yo");
-{ Printer, Held, kept_of, load, store, slot_of, spot_of } :: import("./places.yo");
+{ I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
+{ CNames, CSymbol } :: import("../yir/names.yo");
+{ Printer, kept_of, store, spot_of } :: import("./places.yo");
 { operand_word, rvalue, check } :: import("./ops.yo");
-// ---------------------------------------------------------------------------
-// The signature
-// ---------------------------------------------------------------------------
-/// The slot of a parameter or a result of type `ty`, void for a type without
-/// bytes. A definition promises what is true under every ABI: it does not rely
-/// on the caller having widened a small parameter, and it widens a small
-/// result.
-_scalar_slot :: (fn(p : &Printer, ty : &TypeValue, is_result : bool, ensures(match(&r, .Ok(slot) => (is_result || (slot.abi == AbiAttr.None)), .Err(_) => true))) -> (r : Result(Slot, Unprinted)))({
-  kept := try(kept_of(p, ty));
-  match(
-    kept.hold,
-    .Nothing => .Ok(Slot(ty : IrType.Void, abi : AbiAttr.None)),
-    .Word(word) => {
-      narrow := match(word, .Int(bits) => (bits < u32(32)), _ => false);
-      signed := match(integer_layout(&step_base(ty)), .Some(l) => l.signed, .None => false);
-      cond(
-        ((word == IrType.X86Fp80) || (word == IrType.Fp128)) => .Err(unprinted(Why.Abi, String.from("a long double"))),
-        (is_result && narrow) => .Ok(Slot(ty : word, abi : if(signed, AbiAttr.SignExt, AbiAttr.ZeroExt))),
-        true => .Ok(Slot(ty : word, abi : AbiAttr.None))
-      )
-    },
-    _ => .Err(unprinted(Why.Abi, `${type_to_string_for_message(ty)} by value`))
-  )
-});
-/// Declare `symbol` with the signature of `body`.
-_declare :: (fn(p : &mut Printer, body : &Body, symbol : &str, ensures(p.w.current == old(p.w.current))) -> Result(IrFn, Unprinted))({
-  mut(params) := ArrayList(Slot).new();
-  for(&body.signature.params, l => {
-    ty := Rc.clone(body.locals.index(usize(l.*)).ty);
-    slot := try(_scalar_slot(p, &ty, false));
-    if(slot.ty == IrType.Void, {
-      return(.Err(unprinted(Why.Abi, `a parameter of type ${type_to_string_for_message(&ty)}`)));
-    });
-    params.push(slot);
-  });
-  result := try(_scalar_slot(p, &body.locals.index(usize(body.signature.result)).ty, true));
-  sig := p.w.signature(&params, result, false);
-  .Ok(p.w.declare_fn(symbol, sig, &ArrayList(FnAttr).new()))
-});
+{ Convention, convention, declare, name_functions, take_params, give_result, call, convert_in_c, type_id_in_c, drop_place } :: import("./calls.yo");
+{ name_objects } :: import("./boundary.yo");
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
@@ -115,15 +73,24 @@ _branch :: (fn(p : &mut Printer, body : &Body, operand : Operand, targets : Targ
   p.w.emit_trap();
   .Ok(())
 });
-_statement :: (fn(p : &mut Printer, body : &Body, s : StmtId, blocks : &ArrayList(Option(IrBlock)), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
+_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, s : StmtId, blocks : &ArrayList(Option(IrBlock)), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))(
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
-      v := try(rvalue(p, body, rv));
+      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &body.provenance.index(usize(s)).token), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
       match(
         dest,
         .Some(place) => {
           spot := try(spot_of(p, body, place.*));
+          // The record of an `async`, a `gen` or a `coro` literal lies in the
+          // block of what it makes, whose type is another.
+          match(
+            rv,
+            .Aggregate(.Captures, ty, _) => if(n.type_c_name(ty) != n.type_c_name(&spot.ty), {
+              return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal"))));
+            }),
+            _ => ()
+          );
           kept := try(kept_of(p, &spot.ty));
           store(p, v, &kept, spot.at)
         },
@@ -133,8 +100,8 @@ _statement :: (fn(p : &mut Printer, body : &Body, s : StmtId, blocks : &ArrayLis
     // An access no statement uses the value of.
     .Read(_) => .Ok(()),
     .StorageDead(_) => .Ok(()),
-    .Drop(..) => .Err(unprinted(Why.Drop, String.from("a drop"))),
-    .Check(_, operand, fail) => check(p, body, operand.*, fail, &body.provenance.index(usize(s)).token),
+    .Drop(place, _, _) => drop_place(p, n, body, place.*),
+    .Check(kind, operand, fail) => check(p, body, kind.*, operand.*, fail, &body.provenance.index(usize(s)).token),
     .Suspend(..) => .Err(unprinted(Why.Suspend, String.from("a suspension"))),
     .Asm(..) => .Err(unprinted(Why.Asm, String.from("an asm statement"))),
     .Branch(operand, targets) => _branch(p, body, operand.*, targets.*, blocks),
@@ -146,17 +113,7 @@ _statement :: (fn(p : &mut Printer, body : &Body, s : StmtId, blocks : &ArrayLis
       },
       _ => .Err(unprinted(Why.Form, String.from("a jump to no statement")))
     ),
-    .Return => {
-      result := body.signature.result;
-      kept := try(kept_of(p, &body.locals.index(usize(result)).ty));
-      slot := try(slot_of(p, body, result));
-      match(
-        load(p, &kept, slot),
-        .Word(v) => p.w.emit_ret(v),
-        _ => p.w.emit_ret_void()
-      );
-      .Ok(())
-    },
+    .Return => give_result(p, body, way),
     // It follows a call that does not return.
     .Diverge => {
       p.w.emit_trap();
@@ -165,14 +122,9 @@ _statement :: (fn(p : &mut Printer, body : &Body, s : StmtId, blocks : &ArrayLis
   )
 );
 /// Write the body of `f`.
-_write :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
-  for(body.signature.params.indices(), i => {
-    l := body.signature.params(i);
-    kept := try(kept_of(p, &body.locals.index(usize(l)).ty));
-    slot := try(slot_of(p, body, l));
-    v := p.w.param(u32(i));
-    try(store(p, Held.Word(v : v), &kept, slot));
-  });
+_write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, g : &Graph, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  try(take_params(p, body, way));
+  try(name_functions(p, n, body));
   blocks := _blocks(p, body, g);
   for(body.stmts.indices(), s => {
     if(g.reachable.get(s), {
@@ -186,7 +138,7 @@ _write :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.w.current ==
         },
         .None => ()
       );
-      try(_statement(p, body, u32(s), &blocks));
+      try(_statement(p, n, body, way, u32(s), &blocks));
     });
   });
   .Ok(())
@@ -194,13 +146,15 @@ _write :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.w.current ==
 /// Print `body` as the function `symbol`, or say why this printer cannot. The
 /// symbol is then declared and has no body, as the caller of a C function
 /// wants it.
-print_body :: (fn(p : &mut Printer, body : &Body, symbol : &str, ensures(p.w.current == NO_FN)) -> Result(IrFn, Unprinted))({
+print_body :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, ensures(p.w.current == NO_FN)) -> Result(IrFn, Unprinted))({
   match(
     body.kind,
     .Function => (),
     .Init => (),
     .Test => (),
-    .Closure => return(.Err(unprinted(Why.Closure, String.from("a closure's body")))),
+    .Closure => if(!symbol.takes_captures, {
+      return(.Err(unprinted(Why.Closure, String.from("a closure's body in a function that is none"))));
+    }),
     .Async => return(.Err(unprinted(Why.Suspend, String.from("an async body")))),
     .Generator => return(.Err(unprinted(Why.Suspend, String.from("a gen body")))),
     .Coroutine => return(.Err(unprinted(Why.Suspend, String.from("a coro body"))))
@@ -209,11 +163,17 @@ print_body :: (fn(p : &mut Printer, body : &Body, symbol : &str, ensures(p.w.cur
   if((body.stmts.len() == usize(0)) || (g.falls_off.len() > usize(0)), {
     return(.Err(unprinted(Why.Form, String.from("the body falls off its end"))));
   });
-  f := try(_declare(p, body, symbol));
+  way := try(convention(p, &symbol.sig, symbol.takes_captures));
+  passed := (body.signature.params.len() + if(symbol.takes_captures, usize(1), usize(0)));
+  if(way.types.len() != passed, {
+    return(.Err(unprinted(Why.Abi, `the prototype has ${way.types.len()} parameters and the body ${passed}`)));
+  });
+  f := try(declare(p, n, symbol, &way));
   p.start_body(body);
+  name_objects(p, n, body);
   p.w.begin_fn(f);
   match(
-    _write(p, body, &g),
+    _write(p, n, body, &way, &g),
     .Ok(_) => {
       p.w.end_fn();
       .Ok(f)

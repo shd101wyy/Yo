@@ -14,49 +14,26 @@
 { eprintln } :: import("std/fmt");
 { debug_knob } :: import("../../utils.yo");
 { TargetInfo, SUPPORTED_TARGETS, parse_target } :: import("../../target.yo");
-{ TypeValue, slot_pointee_at, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ is_function_type } :: import("../../types/guards.yo");
-{ fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { TypeShape, future_value_shape, type_shape } :: import("../../layout/shape.yo");
 { CodeGenContext } :: import("../utils/index.yo");
 { CValue, c_value, dead_byte, is_erased_shape, pointer_value } :: import("../llvm/abi-parts.yo");
-{ abi_family } :: import("../llvm/abi.yo");
+{ abi_family, c_prototype } :: import("../llvm/abi.yo");
+{ sig_is_callable } :: import("../../yir/place-type.yo");
 { AbiUnit } :: import("../llvm/abi-unit.yo");
 /// A parameter or a result as `generate_function_prototype` spells it.
 /// `Spelled`: a result it was given as C text.
-NotedType :: enum(Pointer, Of(ty : TypeValue), Spelled(c_type : String));
+NotedType :: enum(Of(ty : TypeValue), Spelled(c_type : String));
 derive(NotedType, Clone);
 NotedPrototype :: struct(name : String, params : ArrayList(NotedType), result : NotedType);
 (g_abi_dump : bool) = match(debug_knob(`YO_ABI_CHECK`), .Some(v) => (v == "dump"), .None => false);
 (g_prototypes : RefCell(ArrayList(NotedPrototype))) = RefCell(ArrayList(NotedPrototype)).new(ArrayList(NotedPrototype).new());
 /// The parameters of the C function of `function_type`, in the order of its
-/// prototype.
-_noted_params :: (fn(function_type : &TypeValue, is_closure : bool, ensures(!is_closure || !out.is_empty())) -> (out : ArrayList(NotedType)))({
+/// prototype: the list the LLVM printer passes by.
+_noted_params :: (fn(function_type : &TypeValue, is_closure : bool, target : &TargetInfo, ensures(!is_closure || !out.is_empty() || !sig_is_callable(function_type))) -> (out : ArrayList(NotedType)))({
   mut(out) := ArrayList(NotedType).new();
-  if(is_closure, {
-    out.push(.Pointer);
-  });
-  match(
-    function_type,
-    Rc(.Func({ param_types })) => {
-      by_pointer := fn_abi_param_is_ptr(function_type);
-      for(usize(0) .. param_types.len(), i => {
-        match(
-          slot_pointee_at(&param_types.*, i),
-          .Some(ty) => out.push(
-            cond(
-              is_function_type(&ty) => NotedType.Pointer,
-              match(by_pointer.get(i).copied(), .Some(b) => b, .None => false) => NotedType.Of(ty : t_ptr(&ty)),
-              true => NotedType.Of(ty : ty)
-            )
-          ),
-          .None => ()
-        );
-      });
-    },
-    _ => ()
-  );
+  match(c_prototype(function_type, is_closure, target), .Some(proto) => for(&proto.types, ty => out.push(NotedType.Of(ty : Rc.clone(ty)))), .None => ());
   out
 });
 _noted_result :: (fn(function_type : &TypeValue, override : &Option(String), ensures(override.is_none() || match(&r, .Spelled(_) => true, _ => false))) -> (r : NotedType))(
@@ -75,9 +52,9 @@ _noted_result :: (fn(function_type : &TypeValue, override : &Option(String), ens
 );
 /// Record that C declares `name` with the signature of `function_type`.
 /// Nothing without the knob.
-note_prototype :: (fn(name : &String, function_type : &TypeValue, override : &Option(String), is_closure : bool) -> unit)(
+note_prototype :: (fn(name : &String, function_type : &TypeValue, override : &Option(String), is_closure : bool, target : &TargetInfo) -> unit)(
   if(g_abi_dump, {
-    noted := NotedPrototype(name : name.clone(), params : _noted_params(function_type, is_closure), result : _noted_result(function_type, override));
+    noted := NotedPrototype(name : name.clone(), params : _noted_params(function_type, is_closure, target), result : _noted_result(function_type, override));
     g_prototypes.with_mut({ noted }(xs) => xs.push(noted));
   })
 );
@@ -92,7 +69,6 @@ _types_by_name :: (fn(context : &CodeGenContext, ensures(out.len() <= context.ty
 _value_of :: (fn(noted : &NotedType, is_result : bool, context : &CodeGenContext, by_name : &HashMap(String, TypeValue), target : &TargetInfo, ensures(is_result || !is_erased_shape(&v.shape))) -> (v : CValue))(
   match(
     noted,
-    .Pointer => pointer_value(),
     .Of(ty) => cond((!is_result && is_erased_shape(&type_shape(ty))) => dead_byte(), true => c_value(ty, target)),
     .Spelled(c_type) => cond(
       c_type.ends_with("*") => pointer_value(),

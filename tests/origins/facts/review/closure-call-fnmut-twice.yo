@@ -1,0 +1,19 @@
+// expect: E0911
+// Two results of one `FnMut` made from one `&mut` capture may not live side by side: the call keeps the closure borrowed.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+main :: (fn() -> unit)({
+  mut(s) := String.from("a string long enough for the heap, quite long");
+  (mut(c) : Impl(FnMut() -> Option(&mut String))) = ({ r : &mut s }() => Option(&mut String).Some(&mut r.*));
+  p := c();
+  q := c();
+  match(
+    p,
+    .Some(r) => {
+      r.* = String.from("x");
+    },
+    .None => ()
+  );
+  match(q, .Some(r) => println(&r.*), .None => ());
+});
+export(main);

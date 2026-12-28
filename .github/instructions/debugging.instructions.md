@@ -148,6 +148,10 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
 
+### The LLVM backend: `YO_BACKEND`
+
+`YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`). A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
+
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
 
 Emitted C names are position hashes (`yo_id_<hash><occurrence>`). With `YO_DEBUG_FN_ORIGIN=1` every definition is preceded by `/* yo-origin <module>:<line> <c name> */`; `scripts/bootstrap/fid_name_map.py fresh.c fidmap.tsv` turns those into `fidmap.tsv` (`<c name>\t<file>:<line>\t<name>`) for `sample` profiles and rc-event reports.
