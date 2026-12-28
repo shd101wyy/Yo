@@ -9,8 +9,9 @@
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor } :: import("../../src/types/creators.yo");
+{ type_to_string } :: import("../../src/types/string.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, TypePart, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -164,25 +165,20 @@ _related :: (fn(a : &TypeValue, b : &TypeValue) -> String)({
   _related_in(&mut w, &type_view(a), &type_view(b))
 });
 /// For each position of the part, the positions of the whole it is.
-_part_in :: (fn(w : &mut TypeWalk, t : &TypeValue, step : TypeStep) -> String)(
-  match(
-    part(w, &type_view(t), &step),
-    .Ok(p) => {
-      mut(out) := String.new();
-      (mut(i) : usize) = usize(0);
-      while(i < p.holders.len(), i = (i + usize(1)), {
-        out.push_str("[");
-        (mut(k) : usize) = usize(0);
-        while(k < p.holders(i).len(), k = (k + usize(1)), {
-          out.push_str(`${p.holders(i)(k)} `.as_str());
-        });
-        out.push_str("]");
-      });
-      out
-    },
-    .Err(e) => shape_error_text(&e)
-  )
-);
+_holders :: (fn(p : &TypePart) -> String)({
+  mut(out) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < p.holders.len(), i = (i + usize(1)), {
+    out.push_str("[");
+    (mut(k) : usize) = usize(0);
+    while(k < p.holders(i).len(), k = (k + usize(1)), {
+      out.push_str(`${p.holders(i)(k)} `.as_str());
+    });
+    out.push_str("]");
+  });
+  out
+});
+_part_in :: (fn(w : &mut TypeWalk, t : &TypeValue, step : TypeStep) -> String)(match(part(w, &type_view(t), &step), .Ok(p) => _holders(&p), .Err(e) => shape_error_text(&e)));
 _part_of :: (fn(t : &TypeValue, step : TypeStep) -> String)({
   mut(w) := _new_walk();
   _part_in(&mut w, t, step)
@@ -622,6 +618,85 @@ test("§3 no silent hole: an instance of one id inside another is not skipped", 
       _struct("iter_map", "IterMap", "ctor_iter_map", "iter h", _two(inner, &t_reference(&t_bool(), false)), _one(inner), false)
     );
   _same(_positions_of(&map(&map(&_ref(&t_i32(), "p")))), "R H H ", "twice");
+});
+// ---------------------------------------------------------------------------
+// One walk for many types
+// ---------------------------------------------------------------------------
+/// What a walk says of a struct and of its first field.
+_answers :: (fn(w : &mut TypeWalk, view : &TypeView) -> String)({
+  of_ := match(positions(w, view), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e));
+  match(
+    part(w, view, &TypeStep.Field(at : usize(0))),
+    .Ok(p) => `${of_}/ ${_holders(&p)}${type_to_string(&p.ty)} ${_shown(&p.positions)}`,
+    .Err(e) => `${of_}/ ${shape_error_text(&e)}`
+  )
+});
+/// `then` is read as by a new walk by one that read `first`, which has another
+/// answer.
+_kept_apart :: (fn(first : &TypeView, then : &TypeView, what : &(str, static)) -> unit)({
+  mut(one) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), .None);
+  mut(other) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), .None);
+  mut(both) := type_walk_new(Option(OriginParamsFn).Some(_params_t_p), .None);
+  alone := _answers(&mut other, then);
+  assert(_answers(&mut one, first) != alone, `${what}: the two have different answers`);
+  _before := _answers(&mut both, first);
+  _same(_answers(&mut both, then), alone.as_str(), what);
+});
+_marked_ref :: (fn(text : &(str, static)) -> TypeValue)(
+  Rc.new(TypeValueNode.Reference(pointee : t_i32(), mutable : false, origin : Rc.new(TypeValueNode.OriginSet(places : shared_list(_strs(text)), is_elided : true))))
+);
+test("§3 one walk: an instance is known by all that its fields are read by", {
+  none := ArrayList(TypeValue).new();
+  // The shapes of its arguments: which of them the field is.
+  (a, b) := (_ref(&t_i32(), "z"), _ref(&t_bool(), "z"));
+  shapes := (fn(x : &TypeValue, y : &TypeValue) -> TypeValue)(_struct("by_shape", "S", "ctor_by_shape", "v", _one(&_ref(&t_i32(), "z")), _two(x, y), false));
+  _kept_apart(&type_view(&shapes(&a, &b)), &type_view(&shapes(&b, &a)), "the arguments' shapes");
+  // The origins its arguments write.
+  named :=
+    (fn(p : &(str, static)) -> TypeValue)({
+      t := _mut_ref(&t_i32(), "q");
+      _struct("it", "It", "ctor_it", "l", _one(&t_reference_with_origin(&_opt(&t), true, &_origin("p"))), _two(&t, &_origin(p)), false)
+    });
+  _kept_apart(&type_view(&named("z")), &type_view(&named("q")), "the arguments' origins");
+  // The shapes of its fields, and the origins they write.
+  field := (fn(v : &TypeValue) -> TypeValue)(_struct("by_field", "S", "ctor_by_field", "v", _one(v), _two(&_ref(&t_i32(), "x"), &_ref(&t_i32(), "x")), false));
+  of_shape := (fn(v : &TypeValue, x : &TypeValue, y : &TypeValue) -> TypeValue)(_struct("by_fields_shape", "S", "ctor_by_fields_shape", "v", _one(v), _two(x, y), false));
+  _kept_apart(&type_view(&of_shape(&a, &a, &b)), &type_view(&of_shape(&b, &a, &b)), "the fields' shapes");
+  _kept_apart(&type_view(&field(&_marked_ref("#0.0"))), &type_view(&field(&_marked_ref("#1.0"))), "the fields' origins");
+  // One type object is another type at each binding.
+  t := t_some_t(&String.from("T"), usize(1));
+  open := _struct("by_binding", "S", "ctor_by_binding", "v", _one(&t), _one(&t), false);
+  bound :=
+    (fn(to : &TypeValue, open : &TypeValue, id : String) -> TypeView)({
+      mut(binds) := ArrayList(TypeBinding).new();
+      binds.push(type_binding(id, to));
+      TypeView(ty : Rc.clone(open), bindings : binds)
+    });
+  _kept_apart(&bound(&t_i32(), &open, _id_of(&t)), &bound(&_ref(&t_i32(), "x"), &open, _id_of(&t)), "the bindings");
+  _kept_apart(&type_view(&open), &bound(&_ref(&t_i32(), "x"), &open, _id_of(&t)), "open, then bound");
+  // What stands for a type variable: the mark in it is of another instance, so
+  // the field is both arguments, and without a variable it is the second.
+  marked := _marked_ref("#1.0");
+  _kept_apart(&bound(&marked, &field(&t), _id_of(&t)), &type_view(&field(&marked)), "the variable that a part stands for");
+});
+test("§3 one walk: what a registry says of a type later is read again", {
+  mut(w) := _new_walk();
+  none := ArrayList(TypeValue).new();
+  again :=
+    (fn(w : &mut TypeWalk, t : &TypeValue, before : String, what : &(str, static)) -> unit)({
+      now := _positions_of(t);
+      assert(now != before, "the answer has changed");
+      _same(match(positions(w, &type_view(t)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e)), now.as_str(), what);
+    });
+  said := (fn(w : &mut TypeWalk, t : &TypeValue) -> String)(match(positions(w, &type_view(t)), .Ok(ps) => _shown(&ps), .Err(e) => shape_error_text(&e)));
+  shell := _struct("late_final", "", "", "", none.clone(), none.clone(), false);
+  before := said(&mut w, &shell);
+  register_struct_final(&String.from("late_final"), &_struct("late_final", "S", "", "v", _one(&_ref(&t_i32(), "p")), none.clone(), false));
+  again(&mut w, &shell, before, "the finished struct");
+  frame := _struct("late_gen", "", "", "v", _two(&_ref(&t_i32(), "p"), &_ref(&t_i32(), "p")), none.clone(), false);
+  before2 := said(&mut w, &frame);
+  note_gen_struct(&String.from("late_gen"));
+  again(&mut w, &frame, before2, "a generator's record");
 });
 // ---------------------------------------------------------------------------
 // Recursive types
