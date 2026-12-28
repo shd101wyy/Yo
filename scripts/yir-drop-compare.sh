@@ -133,7 +133,7 @@ compile_one() { # <program> <log>
   rm -f "$c"
 }
 export -f compile_one
-tr '\t' '\n' <"$runs" | xargs -d '\n' -n 2 -P "$JOBS" bash -c 'compile_one "$0" "$1"'
+tr '\t\n' '\0\0' <"$runs" | xargs -0 -n 2 -P "$JOBS" bash -c 'compile_one "$0" "$1"'
 
 # A compile that failed says nothing of drops: it is its own failure.
 rc=0
