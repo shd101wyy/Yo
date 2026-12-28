@@ -402,18 +402,16 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   with a whole check.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
-  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so only a
-  `build --watch` round catches a stale cache: smoke a new purge with a two-module `yo build --watch`
-  project (edit the import, break it, revert it, run the binary each round;
-  `issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
+  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs
+  catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
 - RSS grows across a long session; restart it when the machine gets tight.
 
-**`yo build --watch`** invalidates the changed files (`invalidate_changed_files`) and recompiles
-artifacts in-process against the warm module cache (the `cc` leg stays a child; the artifact stamp still
-decides what compiles). `--profile` prints `profile: watch round N <ms> rss=…MB` (round 1 is the cold
-baseline); `--max-rss-mb N` re-execs at a round boundary above N MB. Each round evaluates `build.yo` and
-the project's modules it imports again (`mm_forget_build_file`): that is what fills the build registry.
-`tests/cli-cases/build-watch-rebuilds-after-an-edit` runs three rounds and the program after each.
+**`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
+earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
+were taken out in v0.2.96: a repaired error stayed, the stamp named half
+of the inputs, and the C differed from a clean build's. They come back behind a comparison with clean builds.
+`tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
+after each.
 
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
