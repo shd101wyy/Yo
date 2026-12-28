@@ -3,8 +3,8 @@
 **Status: Phases A+B+C LANDED.** Phase A (build-runner artifact cache,
 #213). Phase B (LSP-correct invalidation, B1+B2, #219) — ~65 ms per edit on
 compiler-sized modules, registry sizes flat across edits. Phase C (revised
-scope: in-process `yo check --watch` / `yo build --watch` on the Phase B
-machinery) — a leaf edit re-checks its 3-file reverse closure in ~2.75 s vs
+scope: in-process `yo check --watch` on the Phase B machinery, and
+`yo build --watch` as a loop of `yo build` processes) — a leaf edit re-checks its 3-file reverse closure in ~2.75 s vs
 the 95 s full pass. The ORIGINAL Phase C (cross-process evaluated-export
 reuse) stays deferred behind the env-graph snapshot problem — boundary
 analysis at the end of the Phase C section.
@@ -137,9 +137,10 @@ Measured (M4, `yo check ./src --watch`, 261 files, cold full pass 95 s):
   above by the full check;
 - two-file fixture rounds: **2 ms**.
 
-`yo build --watch`: every round is a full `run_build` — artifacts compile in
-CHILD processes behind the Phase A stamp, so unchanged artifacts are no-ops
-and there is no parent evaluator state to keep warm. A failing round is
+`yo build --watch`: every round is a `yo build` process of its own — artifacts
+compile in ITS child processes behind the Phase A stamp, so unchanged artifacts
+are no-ops and there is no evaluator state to keep warm. (From 2026-09-17 to
+v0.2.95 the rounds ran in one process.) A failing round is
 reported and the loop continues.
 
 Gates: `tests/internal/check_watch.test.yo` (error→fix→clean rounds on a

@@ -141,7 +141,7 @@
   without_shell_output
 } :: import("./shared-cache.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
-{ BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
+{ BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
@@ -222,7 +222,7 @@
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
 { reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
-{ run_check_watch, run_watch_once, watch_snapshot, wait_for_change, invalidate_changed_files } :: import("./check-watch.yo");
+{ run_check_watch, run_watch_once, watch_snapshot, wait_for_change } :: import("./check-watch.yo");
 {
   lookup_explain,
   registry_entries,
@@ -639,7 +639,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
 /// repair", never a wrong one. Once per process; ~180 small reads.
 (mut(g_std_exports_indexed) : bool) = false;
 /// Set by `main` for a top-level `yo compile`, the only caller whose process
-/// may be replaced: in-process compiles (`build --watch`, `YO_TEST_IN_PROCESS`,
+/// may be replaced: in-process compiles (`YO_TEST_IN_PROCESS`,
 /// the warm selfcheck) must come back to their caller.
 (mut(g_compile_may_exec_cc) : bool) = false;
 _index_std_exports :: (fn(std_path : &String, io : Io) -> Result(unit, AnyError))({
@@ -4949,12 +4949,11 @@ _write_depfile :: (
 /// whatever it reports is the Phase-4 work list (issues found land in
 /// issues/warm-compile-selfcheck.md).
 // §7 step 2: `--compile-watch-mode` failure plumbing. The flag is read by
-// build_runner's watch round after each in-process artifact compile.
+// `yo test` after each in-process compile.
 (mut(g_compile_watch_failed) : bool) = false;
 compile_watch_failed :: (fn() -> bool)(g_compile_watch_failed);
 // The four in-run_compile failure exits become RETURNS in watch mode (the
-// build runner's round survives an artifact failure and keeps the warm
-// universe); standalone compiles still exit the process with the code.
+// test runner goes on with the next file and keeps the warm universe); standalone compiles still exit the process with the code.
 _compile_fail :: (fn(watch_mode : bool, code : int) -> unit)({
   if(watch_mode, {
     g_compile_watch_failed = true;
@@ -6313,10 +6312,10 @@ run_compile :: (
   // skipped — pass 2 is about to compile against this pass's universe, so
   // wiping it here defeats the whole exercise.
   (warm_first : bool) = false;
-  // Set by `--compile-watch-mode` (build_runner's watch rounds, §7 step 2):
+  // Set by `--compile-watch-mode` (`yo test`'s in-process compiles, §7 step 3):
   // failure paths RETURN (setting `g_compile_watch_failed`) instead of
-  // exiting the process, the trailing mm_reset is skipped (the next round
-  // reuses this round's universe), and the caller reads the flag.
+  // exiting the process, the trailing mm_reset is skipped (the next compile
+  // reuses this one's universe), and the caller reads the flag.
   (watch_mode : bool) = false;
   (skip_codegen : bool) = false;
   // `--no-cache`: `YO_BUILD_NO_CACHE=1` for this compile.
@@ -7019,8 +7018,8 @@ run_compile :: (
       // emission needs the id-keyed registries purged per compile instead —
       // the owner-tagged purge work of §7 step 1.
       //
-      // `watch_mode` (the in-process compile of `build --watch`,
-      // YO_BUILD_IN_PROCESS): the whole POINT of the resident evaluator is
+      // `watch_mode` (an in-process compile of `yo test`,
+      // YO_TEST_IN_PROCESS): the whole POINT of the resident evaluator is
       // that this compile REUSES the module universe the build-file
       // evaluation populated. Clearing here re-loaded and RE-EVALUATED every
       // std module a second time in one round (26 loads for 16 modules,
@@ -12138,36 +12137,104 @@ run_update_cmd :: (
 /// Flag contract:
 ///   yo build [steps..] [--cc <c>] [-t|--target <triple>] [--sysroot <dir>]
 ///            [--build-file <path>] [--list-steps] [--list-options] [--dry-run] [--verbose|-v]
-/// One watch-mode build round: a full `run_build` whose failure is reported
-/// but never exits the loop (a failure returns `false` from THIS fn).
-_build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
-  // §7 step 2: this round's artifact compiles run IN PROCESS against the
-  // warm universe (the flag rides on opts into run_build's context).
-  opts.watch_in_process = true;
-  // §7 step 2: the build-file evaluation's SPECIALIZATIONS must land their
-  // ExprInfo in the SAME shared table the in-process artifact compiles emit
-  // from (mm's). Without this the build eval ran with no shared table set —
-  // the demand loader gave every module its own scratch table — and the
-  // artifact compile (which reuses the cached ModuleVals instead of
-  // re-evaluating) found NO infos for the spec clones minted during the
-  // build eval: every specialized method body degraded to an FTT stub
-  // ("return(self._length)", "Self(_ptr : .None, …)" — string.yo:207's
-  // match first, then the whole static-inline buffer cascaded),
-  // issues/warm-compile-selfcheck.md's CURRENT-blocker note.
-  match(
-    mm_shared_expr_info_table(),
-    .None => mm_set_shared_expr_info_table(expr_info_table_new()),
-    .Some(_) => ()
-  );
-
-  match(
-    io.await(run_build(opts, io)),
-    .Ok(_) => true,
-    .Err(err) => {
-      eprintln(`build: FAILED — ${err.*.to_string()}`);
-      false
-    }
-  )
+/// The arguments of one round of `yo build --watch`: the command line `argv`,
+/// without the program's name and the watch's own options. What follows `--`
+/// is the built program's.
+_watch_round_args :: (fn(argv : &ArrayList(String), ensures(r.len() <= argv.len())) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  (mut(i) : usize) = usize(1);
+  (mut(own) : bool) = true;
+  while(i < argv.len(), i = (i + usize(1)), {
+    arg := argv(i).clone();
+    if(arg == "--", {
+      own = false;
+    });
+    cond(
+      (own && (arg == "--watch")) => (),
+      (own && (arg == "--poll-ms")) => {
+        i = (i + usize(1));
+      },
+      true => out.push(arg)
+    );
+  });
+  out
+});
+/// The process of the round that runs, or 0, and the signal the watch received
+/// while it ran, or 0.
+(mut(g_watch_round_pid) : i32) = i32(0);
+(mut(g_watch_signal) : i32) = i32(0);
+/// In a signal handler: pass `signum` on to the round's process.
+_end_watch_round :: (fn(signum : i32) -> unit)({
+  g_watch_signal = signum;
+  if(g_watch_round_pid > i32(0), {
+    _rc := kill(g_watch_round_pid, signum);
+  });
+});
+_on_watch_sighup :: (fn(data : *u8) -> unit)(_end_watch_round(i32(1)));
+_on_watch_sigint :: (fn(data : *u8) -> unit)(_end_watch_round(i32(2)));
+_on_watch_sigterm :: (fn(data : *u8) -> unit)(_end_watch_round(i32(15)));
+/// One round of `yo build --watch`: a `yo build` of its own with the arguments
+/// `round_args`, so that a round is a clean build and nothing of an earlier one
+/// is left in it. It shares the watch's terminal, streams and process group. A
+/// failed build does not end the watch.
+///
+/// A signal that ends the watch ends the round's process first. Ctrl-C reaches
+/// both by itself; a `kill` of the watch does not, so it is passed on. Windows
+/// has only Ctrl-C.
+_run_watch_round :: (fn(round_args : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
+  self_exe := args().get(usize(0)).cloned().unwrap_or(String.from("yo"));
+  g_watch_round_pid = i32(0);
+  g_watch_signal = i32(0);
+  mut(caught) := ArrayList(i32).new();
+  if(platform != Platform.Windows, {
+    if(_test_catch_signal(i32(1), _on_watch_sighup), caught.push(i32(1)));
+    if(_test_catch_signal(i32(2), _on_watch_sigint), caught.push(i32(2)));
+    if(_test_catch_signal(i32(15), _on_watch_sigterm), caught.push(i32(15)));
+  });
+  unsafe(fflush(.Some(stdout)));
+  child := try(io.await(Command.new(self_exe.as_str()).args(round_args).spawn(io)));
+  g_watch_round_pid = child.id();
+  // One that came before the process was there.
+  if(g_watch_signal != i32(0), _end_watch_round(g_watch_signal));
+  ended := io.await(child.wait(io));
+  g_watch_round_pid = i32(0);
+  for(&caught, signum => {
+    _rc := off_signal(signum.*);
+  });
+  if(g_watch_signal != i32(0), {
+    _rc := kill(i32(process_id()), g_watch_signal);
+  });
+  status := try(ended);
+  if(status.signal() != i32(0), {
+    eprintln(`build: FAILED — the build was ended by signal ${status.signal().to_string()}`);
+  });
+  .Ok(())
+});
+/// `yo build --watch`: a round, then one more after every change of a `.yo` file
+/// below the current directory. The files are listed and their state is read
+/// before a round starts, so an edit made while it runs starts the next one,
+/// and a new file is watched from the next round on.
+_run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, AnyError))({
+  round_args := _watch_round_args(&args());
+  (mut(round_no) : usize) = usize(0);
+  while(true, {
+    files := try(collect_check_files(String.from("."), ArrayList(String).new(), io));
+    stats := HashMap(String, String).new();
+    watch_snapshot(&files, &mut stats, io);
+    round_t0 := Instant.now();
+    try(_run_watch_round(&round_args, io));
+    round_no = (round_no + usize(1));
+    if(profile, {
+      eprintln(`profile: watch round ${round_no.to_string()} ${_fmt_profile_ms(round_t0.elapsed().as_nanos())}`);
+    });
+    if(round_no == usize(1), {
+      println(`build: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
+      unsafe(fflush(.Some(stdout)));
+    });
+    changed := wait_for_change(&files, &mut stats, poll_ms, io);
+    println(`build: ${changed.len().to_string()} file(s) changed — rebuilding`);
+  });
+  .Ok(())
 });
 /// `-j N` — nodes per DAG level (§4.8). Zero, a non-number or a negative
 /// value is an error rather than a silent 1: a mistyped `-j` should not look
@@ -12211,9 +12278,7 @@ run_build_cmd :: (
   // an air-gapped machine): nothing is fetched.
   (offline : bool) = _yo_offline_env();
   (watch : bool) = false;
-  // §7 item 4: --max-rss-mb N arms the watch-round valve (0 = off).
-  (max_rss_mb : usize) = usize(0);
-  // --profile: per-round wall + RSS lines in the watch loop.
+  // --profile: one line per round of the watch.
   (profile : bool) = false;
   (poll_ms : u64) = u64(200);
   (ai : usize) = usize(2);
@@ -12322,18 +12387,6 @@ run_build_cmd :: (
       (arg == "--watch") => {
         watch = true;
       },
-      // §7 item 4: the watch-round RSS valve. `--max-rss-mb N` re-execs the
-      // whole watch process at a round boundary once its resident set
-      // exceeds N MB — the same clean generation boundary the test runner's
-      // valve uses (see _exec_argv). A watch process ACCUMULATES every
-      // round's evaluator universe against the shared registries; the
-      // artifact cache makes the fresh image's first round cheap (unchanged
-      // artifacts are inputs-sha256 hits). Default 0 = off (opt-in).
-      (arg == "--max-rss-mb") => {
-        mv := try(_arg_val_req(argv, ai, String.from("--max-rss-mb")));
-        max_rss_mb = match(mv.parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
-        ai = (ai + usize(1));
-      },
       (arg == "--poll-ms") => {
         pv := try(_arg_val_req(argv, ai, String.from("--poll-ms")));
         poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
@@ -12361,30 +12414,8 @@ run_build_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  // §7 step 2 (LANDED 2026-09-17): `build --watch` rounds compile artifacts
-  // IN PROCESS against the warm evaluator universe — the module cache, the
-  // prelude env and the shared ExprInfoTable persist across rounds, and an
-  // edit-triggered round re-validates (mm_revalidate_plan) and recompiles
-  // without re-importing a single unchanged module (measured on the watch
-  // probe: round 2 adds ZERO module loads). The wrapper converts
-  // run_compile's watch-mode failure flag into the bool the build runner
-  // expects. Non-watch builds keep the proven child-process spawn. The
-  // layered hardening this required — the Self capture, the watch-mode flag
-  // threading, the two universe wipes, the build-eval shared table — is
-  // recorded in issues/warm-compile-selfcheck.md and
-  // issues/fixed/warm-in-process-array-fill-call-stops-matching.md.
   if(watch, {
-    // Hash from the start: the build-file evaluation loads modules the
-    // in-process artifact compiles then find cached, and a cached module
-    // replays the hashes its load recorded (input-record.yo).
-    set_input_hashing(true);
-    set_in_process_compile_fn(
-      (fn(argv : &ArrayList(String), io : Io) -> Result(bool, AnyError))({
-        g_compile_watch_failed = false;
-        try(run_compile(argv, io));
-        .Ok(!g_compile_watch_failed)
-      })
-    );
+    return(_run_build_watch(poll_ms, profile, io));
   });
   // The compiles are processes of their own, and one with `--cc bundled` would
   // fetch a missing toolchain.
@@ -12403,7 +12434,6 @@ run_build_cmd :: (
     jobs : jobs,
     dry_run : dry_run,
     verbose : verbose,
-    watch_in_process : watch,
     summary : summary,
     report : report,
     defines : defines,
@@ -12411,63 +12441,7 @@ run_build_cmd :: (
     offline : offline,
     package : package
   );
-  if(!watch, {
-    try(io.await(run_build(&opts, io)));
-    return(.Ok(()));
-  });
-  // `yo build --watch` (Phase C, plans/reference/INCREMENTAL_COMPILATION.md): a thin
-  // loop — every round is a full `run_build`, and the Phase A inputs-sha256
-  // artifact cache makes unchanged artifacts a no-op. Evaluator state is NOT
-  // kept warm across rounds: artifacts compile in child processes anyway,
-  // and `run_compile`'s self-containment invariant (fresh ExprInfoTable per
-  // compile) is exactly what a warm parent would violate. A failing round
-  // does not exit the loop.
-  _first := _build_round_watch(&mut opts, io);
-  // §7 item 4, applied at the EDIT-ROUND boundaries: report RSS per round
-  // under --profile, and past --max-rss-mb re-exec the whole watch process
-  // (see the flag's parse arm). Round 1's universe is the BASELINE, not
-  // accumulation — a valve check there thrashes (a fresh image rebuilds the
-  // same universe and is instantly over again, measured with a 1 MB
-  // threshold: 41 restarts in 120 s, none productive). The valve therefore
-  // fires only after an EDIT-triggered round, when the growth being bounded
-  // actually happened.
-  (round_no : usize) = usize(1);
-  if(profile, {
-    eprintln(`profile: watch round 1 rss=${_current_rss_mb().to_string()}MB`);
-  });
-  watch_files := try(collect_check_files(String.from("."), ArrayList(String).new(), io));
-  stats := HashMap(String, String).new();
-  watch_snapshot(&watch_files, &mut stats, io);
-  println(`build: watching ${watch_files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
-  while(true, {
-    changed := wait_for_change(&watch_files, &mut stats, poll_ms, io);
-    println(`build: ${changed.len().to_string()} file(s) changed — rebuilding`);
-    // The round compiles in process against the warm module cache; evict the
-    // changed files and their importers first, or an edited import is served
-    // from the cache and the rebuilt binary keeps the old code.
-    _dropped := invalidate_changed_files(&changed, resolve_std_path());
-    round_t0 := Instant.now();
-    _ok := _build_round_watch(&mut opts, io);
-    round_no = (round_no + usize(1));
-    if(profile, {
-      eprintln(`profile: watch round ${round_no.to_string()} ${_fmt_profile_ms(round_t0.elapsed().as_nanos())} rss=${_current_rss_mb().to_string()}MB`);
-    });
-    if((max_rss_mb > usize(0)) && (_current_rss_mb() > max_rss_mb), {
-      eprintln(`build: resident ${_current_rss_mb().to_string()} MB exceeds --max-rss-mb ${max_rss_mb.to_string()} — exec-restarting the watcher`);
-      watch_cstrs2 := ArrayList(ArrayList(u8)).new();
-      (wcj : usize) = usize(0);
-      while(wcj < argv.len(), {
-        match(
-          argv.get(wcj).cloned(),
-          .Some(wb) => watch_cstrs2.push(wb.clone().to_cstr()),
-          .None => ()
-        );
-        wcj = (wcj + usize(1));
-      });
-      _exec_argv(&watch_cstrs2);
-    });
-    ()
-  });
+  try(io.await(run_build(&opts, io)));
   .Ok(())
 });
 /// Whether `rel` (a module path under `base`) sits in a directory below
@@ -13696,10 +13670,9 @@ Options:
   --offline                 Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen                  --locked and --offline
   --no-cache                Build everything again and take nothing from a cache
-  --watch                   Rebuild on source changes (artifacts recompile in-process)
+  --watch                   Rebuild on source changes
   --poll-ms <ms>            Watch poll interval (default 200)
-  --max-rss-mb <N>          Watch only: restart the resident process once it exceeds N MB
-  --profile                 Per-phase timing; under --watch also one line per round
+  --profile                 Under --watch: one line per round, with its time
   -v, --verbose             Verbose output
   --std-path <dir>          Override the std library directory
 
@@ -13729,10 +13702,9 @@ Examples:
   --offline                 若抓取依赖需要联网则失败（亦可设 YO_OFFLINE=1）
   --frozen                  同时 --locked 与 --offline
   --no-cache                全部重新构建，不使用任何缓存
-  --watch                   源码变化时重新构建（产物在同一进程内重新编译）
+  --watch                   源码变化时重新构建
   --poll-ms <ms>            监听轮询间隔（默认 200）
-  --max-rss-mb <N>          仅监听模式：常驻进程超过 N MB 时重启
-  --profile                 分阶段耗时；配合 --watch 时每轮额外输出一行
+  --profile                 配合 --watch：每轮输出一行，包含该轮耗时
   -v, --verbose             详细输出
   --std-path <dir>          覆盖标准库目录
 

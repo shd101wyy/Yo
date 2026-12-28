@@ -50,8 +50,10 @@ time, so it is `Sync` whenever `T` is `Send`, and `Arc(Mutex(T))` can share a `T
 `Send`.
 
 The std types follow the same split. A type that shares its payload between threads asks for
-`Sync`: `Arc(T)` and `RwLock(T)` (concurrent read guards) need `T <: (Send, Sync)`. A type that hands its payload to one thread at a time asks
-only for `Send`: `Mutex(T)` and `Channel(T)` need `T <: Send`. So a type that is `Send`
+`Sync`: `Arc(T)`, `RwLock(T)` (concurrent read guards) and `OnceLock(T)` (`get` lends `&T` to every
+thread that shares the cell) need `T <: (Send, Sync)`. A type that hands its payload to one thread at a time asks
+only for `Send`: `Mutex(T)` and `Channel(T)` need `T <: Send`. `OnceLock(T)` is `Send` with `T <: Send`
+too; only sharing one asks `Sync`. So a type that is `Send`
 but opts out of `Sync` with `impl(T, !(Sync()))` can go in a `Mutex` or through a `Channel`, but
 not in an `Arc`.
 
@@ -348,6 +350,12 @@ the payload of a `Dyn(..., Send)`) brings its `Drop` impl's reach with it, and a
 globals are its audited base. A type whose `Drop` impl is generic and defined outside std may
 not die on another thread: its `drop` is specialized after the check runs, so what it reaches
 cannot be judged.
+
+A call through a trait object has no body at the call, so the vtable is checked where the
+`Dyn` is made. A `Dyn(..., Send)` or `Dyn(..., Sync)` may be used on another thread, so none of
+its methods may reach such a global, wherever it is made. A `dyn(...)` without either marker
+made in code that runs on another thread is held to the same rule, since that thread can call
+it: every method of its vtable counts, called or not.
 
 ```yo
 LIMIT :: i32(5); // a constant: fine from any thread

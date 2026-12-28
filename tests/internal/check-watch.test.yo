@@ -10,7 +10,7 @@
 { Path } :: import("std/path");
 { create_dir_all } :: import("std/fs/dir");
 { write_string } :: import("std/fs/file");
-{ watch_round, invalidate_changed_files } :: import("../../src/check-watch.yo");
+{ watch_round } :: import("../../src/check-watch.yo");
 { mm_load_file, mm_invalidate_document, mm_definitions_changed, mm_revalidate_plan, resolve_std_path } :: import("../../src/module-manager.yo");
 { force_pending_count, PendingDef, set_retain_walk_contexts, finished_walk_for } :: import("../../src/evaluator/context.yo");
 { AstExpr } :: import("../../src/expr.yo");
@@ -567,12 +567,6 @@ test("Phase 3 re-bind: an ordered statement that computed with the old value fal
   assert(failed == usize(0), `ordered-reader round must not fail: ${failed.to_string()}`);
 });
 
-// Regression (issues/fixed/build-watch-reuses-a-stale-imported-module.md):
-// `yo build --watch` compiles each round in process against the warm module
-// cache, which does not re-read a file on load. The watch loop never
-// invalidated anything, so an edited IMPORT was served from the cache: the
-// rebuilt binary kept the old code and a broken import still built. The loop
-// now calls `invalidate_changed_files` on the round's changed paths first.
 _D1W_LIB_CLEAN :: "{ ArrayList } :: import(\"std/collections/array-list\");\ng := ArrayList(i32).new();\nwork :: (fn() -> unit)({\n  _n := i32(1);\n});\nexport(work);\n";
 _D1W_LIB_REACH :: "{ ArrayList } :: import(\"std/collections/array-list\");\ng := ArrayList(i32).new();\nwork :: (fn() -> unit)({\n  g.push(i32(1));\n});\nexport(work);\n";
 _D1W_APP :: "{ Thread } :: import(\"std/thread\");\nlib_mod :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  t := Thread(unit).spawn((io : Io) => {\n    lib_mod.work();\n    ()\n  });\n  t.join();\n});\nexport(main);\n";
@@ -663,36 +657,6 @@ test("Phase 3b: an edit re-judges the edited definition's same-module callers, t
   assert(failed4 == usize(0), `the reverted callee must pass again, failed=${failed4.to_string()}`);
 });
 
-test("build --watch: invalidate_changed_files makes an edited import re-read on the next load", {
-  set_retain_walk_contexts(true);
-  dir := `/tmp/yo_check_watch_fixture_build_watch`;
-  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
-  lib_path := `${dir}/lib.yo`;
-  reader_path := `${dir}/reader.yo`;
-  app_path := `${dir}/app.yo`;
-  io.await(write_string(Path.new(lib_path.as_str()), _RB_LIB_V1, io)).expect("test io failed");
-  io.await(write_string(Path.new(reader_path.as_str()), _RB_READER, io)).expect("test io failed");
-  io.await(write_string(Path.new(app_path.as_str()), _RB_APP, io)).expect("test io failed");
-  std_path := resolve_std_path();
-  _r1 := mm_invalidate_document(lib_path.clone());
-  _r2 := mm_invalidate_document(reader_path.clone());
-  _r3 := mm_invalidate_document(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "initial app load should pass");
-  reader_key := `file://${reader_path}`;
-  assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "doubled starts at 2");
-  io.await(write_string(Path.new(lib_path.as_str()), _RB_LIB_V2, io)).expect("test io failed");
-  // The premise the watch loop has to handle: the warm cache serves the
-  // edited import unchanged until something invalidates it.
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "a warm reload should pass");
-  assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "without invalidation the cache still serves the old import");
-  mut(changed) := ArrayList(String).new();
-  changed.push(lib_path.clone());
-  dropped := invalidate_changed_files(&changed, std_path.clone());
-  assert(dropped >= usize(2), `the edited import and its importer must leave the cache, dropped ${dropped.to_string()}`);
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "the reload after invalidation should pass");
-  after := _def_int_value(reader_key.clone(), String.from("doubled"));
-  assert(after == "4", `the reloaded importer must see helper() == 2, so doubled == 4, got ${after}`);
-});
 /// An inherent impl whose members a body edit moves down one line
 /// (issues/fixed/2026-11-02-a-watch-round-that-moves-an-impl-member-reports-it-as-a-duplicate-method.md).
 _IMS_APP :: "P :: struct(_d : i32);\nimpl(\n  P,\n  a : (fn(x : i32) -> i32)({\n    y := (x + i32(1));\n    y\n  }),\n  b : (fn(x : i32) -> i32)({\n    z := P.a(x);\n    z\n  })\n);\nmain :: (fn() -> unit)({\n  _x := P.b(i32(1));\n});\nexport(main);\n";
