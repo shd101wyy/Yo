@@ -238,9 +238,16 @@ function_name :: (fn(n : &mut Dyn(CNames), body : &Body, f : FnRefId, requires(u
 });
 /// The address of the function `f` of `body`, as the `void*` a value of a
 /// function type is.
-function_address :: (fn(n : &mut Dyn(CNames), body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(&r, .Ok(code) => code.starts_with("((void*)"), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
-  match(function_name(n, body, f), .Some(text) => .Ok(`((void*)${text})`), .None => .Err(unprinted(Why.Reach, `the address of ${body.fns.index(usize(f)).name}`)))
-);
+function_address :: (fn(n : &mut Dyn(CNames), body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(&r, .Ok(code) => code.starts_with("((void*)"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  row := body.fns.index(usize(f));
+  text := match(
+    &row.linkage,
+    .CSymbol(symbol) => n.c_function_value(&row.sig, symbol),
+    .CHeader(spelling, _) => n.c_function_value(&row.sig, spelling),
+    _ => match(function_name(n, body, f), .Some(name) => name, .None => return(.Err(unprinted(Why.Reach, `the address of ${row.name}`))))
+  );
+  .Ok(`((void*)${text})`)
+});
 /// How deep one known value may stand in another. A static that holds its own
 /// address has no end.
 _DEEPEST :: usize(64);
