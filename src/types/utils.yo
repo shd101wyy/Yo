@@ -6657,6 +6657,8 @@ _params_may_store_a_reference :: (fn(pts : &SharedList(TypeValue)) -> bool)({
 /// which a copy is not (`type_holds_unsafe_cell`).
 /// So is a `&(&T)`, whatever the inner reference's origin
 /// (`slot_is_over_a_reference`).
+/// A `&` slot over a function is never one: C passes the function pointer
+/// itself (`_fn_pointee`).
 /// A pointer to `t` is fat (decision 49): `t` is unsized and concrete. A
 /// `&Dyn` slot stays by value (the Dyn's fat struct is already what the
 /// callee reads; VERDICTS-40 amendment 5 lowers a pointer to a `Dyn` as that
@@ -6691,7 +6693,20 @@ _dyn_box_pointee :: (fn(s : &TypeValue) -> bool)(pointee_is_unsized_box(&t_slot_
 /// (`generate_function_prototype`), so a `&mut Impl(FnMut(...))` slot takes
 /// the fn itself, never its address
 /// (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
-_fn_pointee :: (fn(s : &TypeValue) -> bool)(match(t_refine_inner(&t_slot_pointee(s)), Rc(.Func({ result : _ })) => true, _ => false));
+_fn_pointee :: (fn(s : &TypeValue) -> bool)(pointee_is_function(&t_slot_pointee(s)));
+/// The pointee `t` of a borrow slot is a function: a function type, or a
+/// closure parameter's `Impl(Fn(...))` that a named fn or a `->` literal
+/// filled, which resolves to its function type. `bind_parameter` asks it of the
+/// type a parameter binds, as `pointee_is_unsized_box`: a generic slot
+/// `&Impl(Fn(...))` does not say which argument fills it
+/// (issues/fixed/2026-12-28-a-future-that-captures-a-named-function-parameter-calls-its-code-as-data.md).
+pointee_is_function :: (fn(t : &TypeValue, ensures(!is_function_type(t) || r)) -> (r : bool))(
+  match(
+    t_refine_inner(t),
+    Rc(.SomeT({ resolution : .Some(_) })) => is_function_type(&resolution_chain_end(t)),
+    _ => is_function_type(t)
+  )
+);
 _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
   match(
     t_refine_inner(&t_slot_pointee(s)),
@@ -6736,7 +6751,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.Func({ param_types : pb_pts, result : pb_r })) => match(
       pb_pts.get(i),
       .Some(pb_s) => (
-        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || slot_is_over_a_reference(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
+        t_slot_is_borrow(&pb_s) && !t_slot_is_mut_ref(&pb_s) && (!_dyn_pointee(&pb_s) && !_fn_pointee(&pb_s) && (_dyn_box_pointee(&pb_s) || slot_is_over_a_reference(&pb_s) || _pointee_is_fat(&t_slot_pointee(&pb_s)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_s), true) || _result_may_point_into_params(&pb_r.*) || (_params_may_store_a_reference(&pb_pts.*) || _slot_spells_static(&pb_s))))
       ),
       .None => false
     ),
@@ -6745,7 +6760,7 @@ fn_param_is_ptr_borrow :: (fn(fn_ty : &TypeValue, i : usize) -> bool)(
     Rc(.FnTraitT({ call_param_types : pb_cpts, call_result : pb_cr })) => match(
       pb_cpts.get(i),
       .Some(pb_cs) => (
-        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || slot_is_over_a_reference(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
+        t_slot_is_borrow(&pb_cs) && !t_slot_is_mut_ref(&pb_cs) && (!_dyn_pointee(&pb_cs) && !_fn_pointee(&pb_cs) && (_dyn_box_pointee(&pb_cs) || slot_is_over_a_reference(&pb_cs) || _pointee_is_fat(&t_slot_pointee(&pb_cs)) || type_holds_unsafe_cell(&t_slot_pointee(&pb_cs), true) || _result_may_point_into_params(&pb_cr.*) || (_params_may_store_a_reference(&pb_cpts.*) || _slot_spells_static(&pb_cs))))
       ),
       .None => false
     ),
@@ -6781,7 +6796,7 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
   );
   out
 });
-export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box);
+export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box, pointee_is_function);
 /// The `Fn(...)` trait a closure-typed value carries: the trait itself, the
 /// `Fn` a `Dyn` lists (also through a `Box(Dyn(...))`, which is called
 /// through its payload, decision 49 S2), or a type variable's `Fn` bound,

@@ -61,3 +61,10 @@ Reproducers: `tmp/` probes from 2026-10-25 (the `r := &s; addr_of(r)` and
 `x := S(...); r := &x; addr_of(r)` drivers, with the `same=0` and stale-read
 outputs). No test added to `tests/`: pinning today's silence would cement the
 gap as desired behavior.
+
+## Re-check 2026-12-28
+
+Open. ASan reports stack-use-after-return for `y := x; addr_of(y.*)`, `y := &x.f; addr_of(y.*)`, a closure that
+captures such a `y`, and `y := proj(x); addr_of(y.*)`, with `x` a `&T` parameter passed by value. A closure's capture of
+the parameter itself is refused since then
+(`issues/fixed/2026-12-28-addr-of-a-captured-reference-parameter-is-accepted.md`).

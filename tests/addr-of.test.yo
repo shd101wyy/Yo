@@ -142,11 +142,10 @@ test("addr_of of a &T parameter is E0921: small Copy T, large T, self, generic T
   }, "a `&T` parameter has no stable address");
 });
 // The same rule through the places the first test does not spell: a tuple
-// element, a fixed-array element, and an `io.async` body capturing the
-// parameter (the state machine would store the callee's copy).
+// element and a fixed-array element.
 _AoPair :: struct(t : Tuple(usize, usize));
 _AoFixed :: struct(a : [usize ; 3]);
-test("E0921 also covers a tuple element, a fixed-array element, and an async body's capture", {
+test("E0921 also covers a tuple element and a fixed-array element", {
   p := _AoPair(t : (usize(1), usize(2)));
   comptime_expect_error({
     _ao_tuple_where :: (fn(x : &_AoPair) -> *usize)(unsafe(addr_of(x.t.0)));
@@ -157,13 +156,117 @@ test("E0921 also covers a tuple element, a fixed-array element, and an async bod
     _ao_array_where :: (fn(x : &_AoFixed) -> *usize)(unsafe(addr_of(x.a(1))));
     _ao_array_where(&f);
   }, "takes the address of a place inside `x`");
+});
+// A closure's capture of the parameter is a binding of its own, and refers to
+// the same copy
+// (issues/fixed/2026-12-28-addr-of-a-captured-reference-parameter-is-accepted.md).
+_AoHold :: struct(n : usize, s : _AoSmall, a : [usize ; 3]);
+test("E0921 follows a capture to the parameter it refers to", {
   s := _AoSmall(n : usize(7));
+  h := _AoHold(n : usize(7), s : _AoSmall(n : usize(7)), a : [usize ; 3](usize(1), usize(2), usize(3)));
   comptime_expect_error({
-    _ao_async_where :: (fn(x : &_AoSmall, io : Io) -> Impl(Future(*_AoSmall)))(
-      io.async((e : Io) => unsafe(addr_of(x.*)))
-    );
-    io.await(_ao_async_where(&s, io));
+    _ao_cap_entry :: (fn(x : &_AoSmall) -> *_AoSmall)({
+      (f : Impl(Fn() -> *_AoSmall)) = ({ x }() => unsafe(addr_of(x.*)));
+      f()
+    });
+    _ao_cap_entry(&s);
   }, "a `&T` parameter has no stable address");
+  comptime_expect_error({
+    _ao_cap_renamed :: (fn(x : &_AoSmall) -> *_AoSmall)({
+      (f : Impl(Fn() -> *_AoSmall)) = ({ y : x }() => unsafe(addr_of(y.*)));
+      f()
+    });
+    _ao_cap_renamed(&s);
+  }, "takes the address of what the closure captured from `x`");
+  comptime_expect_error({
+    _ao_cap_borrow :: (fn(x : &_AoHold) -> *_AoSmall)({
+      (f : Impl(Fn() -> *_AoSmall)) = ({ y : &x.s }() => unsafe(addr_of(y.*)));
+      f()
+    });
+    _ao_cap_borrow(&h);
+  }, "takes the address of what the closure captured from `x`");
+  comptime_expect_error({
+    _ao_cap_field :: (fn(x : &_AoHold) -> *usize)({
+      (f : Impl(Fn() -> *usize)) = (() => unsafe(addr_of(x.n)));
+      f()
+    });
+    _ao_cap_field(&h);
+  }, "takes the address of a place inside `x`");
+  comptime_expect_error({
+    _ao_cap_element :: (fn(x : &_AoHold) -> *usize)({
+      (f : Impl(Fn() -> *usize)) = ({ y : x }() => unsafe(addr_of(y.a(1))));
+      f()
+    });
+    _ao_cap_element(&h);
+  }, "takes the address of a place inside `x`");
+  comptime_expect_error({
+    _ao_cap_nested :: (fn(x : &_AoSmall) -> *_AoSmall)({
+      (f : Impl(Fn() -> *_AoSmall)) = ({ y : x }() => {
+        (g : Impl(Fn() -> *_AoSmall)) = (() => unsafe(addr_of(y.*)));
+        g()
+      });
+      f()
+    });
+    _ao_cap_nested(&s);
+  }, "takes the address of what the closure captured from `x`");
+  comptime_expect_error({
+    _ao_cap_typed :: (fn(x : &_AoSmall) -> *_AoSmall)({
+      f := Impl(Fn() -> *_AoSmall)(unsafe(addr_of(x.*)));
+      f()
+    });
+    _ao_cap_typed(&s);
+  }, "a `&T` parameter has no stable address");
+  comptime_expect_error({
+    _ao_cap_future :: (fn(x : &_AoSmall, io : Io) -> *_AoSmall)({
+      t := io.async((e : Io) => unsafe(addr_of(x.*)));
+      io.await(t)
+    });
+    _ao_cap_future(&s, io);
+  }, "a `&T` parameter has no stable address");
+  comptime_expect_error({
+    _ao_cap_gen :: (fn(x : &_AoSmall) -> *_AoSmall)({
+      mut(g) := gen({ x }() => {
+        yield(unsafe(addr_of(x.*)));
+      });
+      g.next().unwrap()
+    });
+    _ao_cap_gen(&s);
+  }, "a `&T` parameter has no stable address");
+});
+// A place that a capture reaches and the parameter does not hold.
+_ao_cap_handle :: (fn(x : &Rc(_AoCell)) -> *usize)({
+  (f : Impl(Fn() -> *usize)) = (() => unsafe(addr_of(x.*.*.n)));
+  f()
+});
+_ao_cap_mut :: (fn(x : &mut _AoBig) -> *_AoBig)({
+  (f : Impl(FnMut() -> *_AoBig)) = ({ x }() => unsafe(addr_of(x.*)));
+  mut(g) := f;
+  g()
+});
+// The parameter of a function whose result may hold it is a pointer in C, so
+// its address is the caller's place: a returned closure, future or generator.
+_ao_cap_returned :: (fn(x : &_AoSmall) -> Impl(Fn() -> *_AoSmall))({ x }() => unsafe(addr_of(x.*)));
+_ao_async_where :: (fn(x : &_AoSmall, io : Io) -> Impl(Future(*_AoSmall)))(
+  io.async((e : Io) => unsafe(addr_of(x.*)))
+);
+_ao_gen_returned :: (fn(x : &_AoSmall) -> Impl(Iterator(Item := *_AoSmall)))(
+  gen({ x }() => {
+    yield(unsafe(addr_of(x.*)));
+  })
+);
+test("a capture gives the caller's address: a handle's field, `&mut`, a local, a returned closure, future or generator", {
+  h := Rc.new(_AoCell(n : usize(4)));
+  assert(_ao_cap_handle(&h) == unsafe(addr_of(h.*.n)), "the shared cell's field");
+  mut(big) := _AoBig(a : usize(1), b : usize(2), c : usize(3), d : usize(4), e : usize(5), f : usize(6), g : usize(7), h : usize(8));
+  assert(_ao_cap_mut(&mut big) == unsafe(addr_of(big)), "a `&mut` parameter");
+  s := _AoSmall(n : usize(7));
+  (f : Impl(Fn() -> *_AoSmall)) = ({ y : &s }() => unsafe(addr_of(y.*)));
+  assert(f() == unsafe(addr_of(s)), "a local of the function that makes the closure");
+  g := _ao_cap_returned(&s);
+  assert(g() == unsafe(addr_of(s)), "a returned closure");
+  assert(io.await(_ao_async_where(&s, io)) == unsafe(addr_of(s)), "a returned future");
+  mut(it) := _ao_gen_returned(&s);
+  assert(it.next().unwrap() == unsafe(addr_of(s)), "a returned generator");
 });
 _ao_ptr_param :: (fn(x : *_AoBig) -> *_AoBig)(x);
 _ao_mut_param :: (fn(x : &mut _AoBig) -> *_AoBig)(unsafe(addr_of(x.*)));

@@ -1274,8 +1274,9 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   `unsafe-baseline.tsv` (`yo unsafe-report <dir> --write-baseline`) caps each module's count in `yo build`.
 - **`addr_of` of a `&T` parameter** (`self : &Self` included), or of a place inside it, is E0921: the
   parameter is passed as a copy (`fn_param_is_ptr_borrow`), so the pointer would dangle. Take `x : *T` (the
-  caller passes `addr_of(place)`) or `x : &mut T`. A projection's `&T` parameter is a pointer and keeps
-  `addr_of`; so do places behind a raw pointer or a `Box` (`addr_of(self.*)`; `addr_of(self._slot.*)` on std's `Atomic*` types, `addr_of(self._state.*…)` on its locks). `&x` anywhere that is
+  caller passes `addr_of(place)`) or `x : &mut T`. A capture of the parameter
+  (`x`, `{ y : x }`, `{ y : &x.f }`) refers to the same copy and is E0921 too. A `&T` parameter of a function
+  whose result may hold it (`&T`, `Option(&T)`, any `Impl(...)`) is a pointer and keeps `addr_of`; so do places behind a raw pointer or a `Box` (`addr_of(self.*)`; `addr_of(self._slot.*)` on std's `Atomic*` types, `addr_of(self._state.*…)` on its locks). `&x` anywhere that is
   not a lending argument, scrutinee, local borrow or capture entry (a field store, `(&x).m()`, a variadic C
   argument) is an error naming `addr_of(x)`.
 - **`addr_of(K)` of a compile-time constant** (`K :: P(...)`, `addr_of(A(i))`, `addr_of(K.f)`) points at

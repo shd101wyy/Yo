@@ -165,7 +165,7 @@
 { splice_yields_checks, yields_body_ends_in_gen, coro_body_call } :: import("../builtins/gen.yo");
 { get_all_some_types, is_static_view_slot, is_type_variable, type_is_open, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct, is_static_reference_result } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copies_enabled, set_expr_as_consumed } :: import("../utils.yo");
-{ CaptureBorrow, CaptureMode, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
+{ CaptureBorrow, CaptureMode, collect_type_borrows, register_capture_borrows, fn_param_is_ptr_borrow, pointee_is_function, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, param_is_static_reference, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, type_holds_closure_loans } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
@@ -840,6 +840,23 @@ Use a closure (=> syntax) instead, or refactor the function to not reference out
 /// one bound as a reference (`fn_param_is_ptr_borrow`) holds the caller's
 /// pointer, which a closure, a future or a generator keeps as it is.
 _root_is_value_param :: (fn(v : &Variable) -> bool)(v.*.*.is_imm_borrow() && !(v.*.*.is_parameter() && v.*.*.is_ref()));
+/// The reference binding `v` is a function pointer in C, not a pointer to one: a
+/// `&Impl(Fn(...))` parameter that a named fn or a `->` literal filled
+/// (`pointee_is_function`), or a capture of such a parameter. A capture of it
+/// stores the function pointer. The address of the parameter would be a place in
+/// the callee's frame, which the closure, the future or the generator outlives
+/// (issues/fixed/2026-12-28-a-returned-closure-over-a-named-function-parameter-calls-its-code-as-data.md).
+_is_function_reference :: (fn(v : &Variable, ensures(!r || v.*.*.is_imm_borrow())) -> (r : bool))(
+  v.*.*.is_imm_borrow() && !v.*.*.is_ref() && pointee_is_function(&variable_value_type(v))
+);
+/// Bind the capture `cv` of a shared reference: a pointer field that reads go
+/// through, or a function pointer read as it is.
+_bind_shared_reference :: (fn(cv : &Variable, is_function : bool) -> unit)(
+  if(is_function, variable_set_is_imm_borrow(cv, true), {
+    variable_set_is_ref(cv, true);
+    variable_set_reference_mut(cv, false);
+  })
+);
 /// One entry of a closure's capture list, evaluated at the literal: a
 /// by-value field (`x`, `x : e`) or a borrow of a place (`y : &p`,
 /// `z : &mut p`).
@@ -848,6 +865,8 @@ _CapListEntry :: struct(
   label_tok : Token,
   is_borrow : bool,
   is_mut : bool,
+  /// A borrow whose field is the function pointer (`_is_function_reference`).
+  is_function : bool,
   /// The entry copies a reference whose own origin is `static`.
   is_static : bool,
   /// The field's value type: the initializer's type, or the borrowed
@@ -863,6 +882,8 @@ _CapListEntry :: struct(
   /// A borrow's root binding and place in the enclosing scope (O-3,
   /// VERDICTS-37 Q3: a store through a `&mut` capture joins it).
   outer : Option(BorrowCaptureOuter),
+  /// The reference binding whose reference the entry copies (`{ r }`).
+  copied : Option(Variable),
   /// R-CLOSURE-LIT's by-value clause (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
   /// §3, VERDICTS-44 R-CAP-2): one capture borrow per place the captured
   /// VALUE's origin names, each with its mode, when its type carries an origin
@@ -978,6 +999,7 @@ _reference_copy_entry :: (
       label_tok : Rc.clone(label_tok),
       is_borrow : true,
       is_mut : is_mut,
+      is_function : (!is_mut && _is_function_reference(rv)),
       is_static : is_static,
       value_ty : variable_value_type(rv),
       init : read,
@@ -986,6 +1008,7 @@ _reference_copy_entry :: (
       path : ArrayList(String).new(),
       root_is_value_param : _root_is_value_param(rv),
       outer : Option(BorrowCaptureOuter).None,
+      copied : Option(Variable).Some(Rc.clone(rv)),
       origin_borrows : borrows,
       uses_origin_borrows : true
     )
@@ -1051,9 +1074,8 @@ push_reference_frame :: (fn(refs : &ArrayList(Variable), tok : &Token, env : &En
     match(
       add_variable_to_env(env, rv.*.*.name.clone(), variable_value_type(rv), rv.*.*.value().get(usize(0)), false, false, false, false, ast_expr_token(&name_atom_at(&rv.*.*.name, tok))),
       .Some(cv) => {
-        variable_set_is_ref(&cv, true);
-        variable_set_reference_mut(&cv, false);
-        mark_reference_capture_binding(cv.*.id());
+        _bind_shared_reference(&cv, _is_function_reference(rv));
+        mark_reference_capture_binding(cv.*.id(), Option(Variable).Some(Rc.clone(rv)));
       },
       .None => ()
     );
@@ -1098,27 +1120,29 @@ take_reference_captures :: (
 _CaptureStructFields :: struct(captures : Option(HashMap(String, FuncCapturedVarInfo)), inits : ArrayList(CaptureFieldInit));
 /// The fields of a literal's capture struct: the implicit captures by value,
 /// and one field per entry, used or not. A by-value entry's value lives in the
-/// closure, and a borrow entry's field is a pointer to its place.
+/// closure, and a borrow entry's field is a pointer to its place, or the function
+/// pointer (`_is_function_reference`).
 capture_struct_fields :: (
   fn(by_value : &Option(HashMap(String, FuncCapturedVarInfo)), entries : &ArrayList(_CapListEntry), entry_frame : usize, ensures(r.inits.len() == entries.len())) -> (r : _CaptureStructFields)
 )({
   mut(captures) := match(by_value, .Some(m) => m.clone(), .None => HashMap(String, FuncCapturedVarInfo).new());
   inits := ArrayList(CaptureFieldInit).new();
   for(entries, ce => {
+    by_pointer := (ce.is_borrow && !ce.is_function);
     captures.insert(
       ce.label.clone(),
       FuncCapturedVarInfo(
         frame_level : entry_frame,
         usage : CaptureUsage.Read,
         token : ce.label_tok.clone(),
-        ty : if(ce.is_borrow, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
+        ty : if(by_pointer, t_ptr(ce.value_ty.clone()), ce.value_ty.clone()),
         value : Option(EvalValue).None,
         is_effect_param : false,
-        mode : if(ce.is_borrow, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
+        mode : if(by_pointer, CaptureMode.Borrowed(is_mut : ce.is_mut, is_static : ce.is_static), CaptureMode.ByValue),
         decl_site : `${ce.label_tok.*.module_path.*}:${ce.label_tok.*.row.to_string()}:${ce.label_tok.*.column.to_string()}`
       )
     );
-    inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : ce.is_borrow));
+    inits.push(CaptureFieldInit(label : ce.label.clone(), init : Rc.clone(ce.init), is_borrow : by_pointer));
   });
   _CaptureStructFields(
     captures : if(captures.len() > usize(0), Option(HashMap(String, FuncCapturedVarInfo)).Some(captures), Option(HashMap(String, FuncCapturedVarInfo)).None),
@@ -1406,6 +1430,7 @@ _evaluate_capture_list :: (
           label_tok : name_tok,
           is_borrow : true,
           is_mut : is_mut,
+          is_function : (cap_root_is_ref_binding && fields.is_empty() && !is_mut && _is_function_reference(&root_var)),
           is_static : false,
           value_ty : place_ty,
           init : Rc.clone(ev_place),
@@ -1418,6 +1443,7 @@ _evaluate_capture_list :: (
             .Some(op) => Option(BorrowCaptureOuter).Some(BorrowCaptureOuter(outer : root_var.clone(), text : `${cap_label_text} : ${if(is_mut, String.from("&mut "), String.from("&"))}${op.text}`, place : op, is_mut : is_mut)),
             .None => Option(BorrowCaptureOuter).None
           ),
+          copied : Option(Variable).None,
           origin_borrows : reborrow_borrows,
           uses_origin_borrows : is_reborrow
         )
@@ -1458,6 +1484,7 @@ _evaluate_capture_list :: (
           label_tok : name_tok,
           is_borrow : false,
           is_mut : false,
+          is_function : false,
           is_static : false,
           value_ty : val_ty,
           init : ev_val,
@@ -1466,6 +1493,7 @@ _evaluate_capture_list :: (
           path : ArrayList(String).new(),
           root_is_value_param : false,
           outer : Option(BorrowCaptureOuter).None,
+          copied : Option(Variable).None,
           origin_borrows : val_borrows,
           uses_origin_borrows : false
         )
@@ -2030,11 +2058,13 @@ evaluate_anonymous_function_implementation :: (
             ce_v,
             .Some(cv) => {
               if(ce.is_borrow, {
-                variable_set_is_ref(&cv, true);
                 // The capture's mode is the one written: `rx : &x` reads as
                 // `&i32` in the body, `s : &mut slot` as `&mut` (the flags
                 // alone make every `is_ref` binding `&mut`).
-                variable_set_reference_mut(&cv, ce.is_mut);
+                if(ce.is_mut, {
+                  variable_set_is_ref(&cv, true);
+                  variable_set_reference_mut(&cv, true);
+                }, _bind_shared_reference(&cv, ce.is_function));
                 match(
                   &ce.outer,
                   .Some(bco) => {
@@ -2044,7 +2074,7 @@ evaluate_anonymous_function_implementation :: (
                   // An entry that copies a reference (`{ r }` of a reference
                   // binding, R-CAP-1) names no outer place: the binding holds
                   // the copied reference itself, in its own mode.
-                  .None => mark_reference_capture_binding(cv.*.id())
+                  .None => mark_reference_capture_binding(cv.*.id(), ce.copied.clone())
                 );
               }, if(!ce_owned, {
                 mark_fn_capture_value_binding(cv.*.id());
