@@ -881,7 +881,7 @@ _emit_sync_frame :: (
   match(
     eff_capture_type,
     .Some(ict) => {
-      saved_em := replace(&mut context.base.emitter, Emitter.new());
+      saved_em := replace(&mut context.base.emitter, Emitter.scratch());
       ism := String.from("sm");
       ival := Option(String).Some(String.from("__value"));
       iind := String.from("  ");
@@ -1193,7 +1193,7 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
 /// never dropped its String locals
 /// (issues/fixed/abort-dispose-never-drops-string-option-and-value-struct-locals.md).
 _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
-  saved := replace(&mut context.base.emitter, Emitter.new());
+  saved := replace(&mut context.base.emitter, Emitter.scratch());
   code := generate_drop_code_for_value(field_ref.clone(), field_type, context);
   mut(scratch) := replace(&mut context.base.emitter, saved);
   mut(out) := String.from("");
@@ -1593,7 +1593,7 @@ generate_async_block_state_dispose_function :: (
   context.base.emitter.emit_line("// Called by __yo_decr_rc when refcount hits 0 - do NOT call __yo_free here");
   context.base.emitter.emit_string_line(`void ${dispose_function_name.clone()}(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)sm_ptr;`);
-  context.base.emitter.emit_string_line(`  ASYNC_DEBUG("${dispose_function_name.clone()}: Disposing state machine\\n");`);
+  context.base.emitter.emit_string_line(`  ASYNC_DEBUG("%s: Disposing state machine\\n", __func__);`);
   context.base.emitter.emit_string_line(`  ${struct_name.clone()}_frame_release(&sm->__yo_root, sm->state == -2);`);
   // Drop the result field if it contains GC-managed data (state == -1 = completed).
   if(!is_unit_type(result_type) && type_contains_rc_cell_or_move_only(result_type), {
@@ -4315,7 +4315,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   (result_inline_side : String) = String.from("");
   (result_inline_stmt : String) = String.from("");
   if(!is_unit_type(&result_type) && type_contains_rc_cell_or_move_only(&result_type), {
-    saved_em := replace(&mut context.base.emitter, Emitter.new());
+    saved_em := replace(&mut context.base.emitter, Emitter.scratch());
     result_inline_stmt = generate_drop_code_for_value(String.from("sm->result"), &result_type, context);
     mut(temp_em) := replace(&mut context.base.emitter, saved_em);
     result_inline_side = temp_em.print();
@@ -4336,7 +4336,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
         match(
           cap_fields.get(cfi).cloned(),
           .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
-            cap_saved := replace(&mut context.base.emitter, Emitter.new());
+            cap_saved := replace(&mut context.base.emitter, Emitter.scratch());
             cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
             mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
             cap_side := cap_em.print().split("\n").map(cut_piece => cut_piece.to_string()).collect(ArrayList(String));
@@ -4420,7 +4420,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   match(
     &eff_capture_type,
     .Some(inst_cap_ty) => {
-      saved_ctor_em := replace(&mut context.base.emitter, Emitter.new());
+      saved_ctor_em := replace(&mut context.base.emitter, Emitter.scratch());
       ctor_sm := String.from("sm");
       ctor_value := Option(String).Some(String.from("__value"));
       ctor_indent := String.from("  ");

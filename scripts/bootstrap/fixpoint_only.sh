@@ -28,6 +28,8 @@ else
   echo "stage2 hollow>0 STAGE2_HOLLOW_GATE_FAILED"
   rc=1
 fi
+# A task's "moved out" flag beside another local compiles: it is read here.
+python3 -I scripts/check-moved-out-flags.py /tmp/${P}_stage2.c || rc=1
 # std/http in the compiler closure puts OpenSSL headers into stage2.c —
 # resolve them via pkg-config (brew fallback for the non-pkgconfig keg-only
 # openssl@3), tolerating platforms with a system OpenSSL in the default path.
