@@ -71,6 +71,14 @@ answered with workload examples before an API is chosen.
 
 ## 2. A portable SIMD layer — `std/simd`
 
+> **Waits for one code generator** (maintainer, 2026-12-28; registry:
+> `LANGUAGE_FEATURE_CANDIDATES.simd-waits`): no work on `std/simd`, a library
+> version included, before v0.2.99 deletes the old C emitter, so that a vector
+> type is lowered once, into YIR. The four riders MJ27 to MJ30
+> ([`MOJO_ADOPTION_CANDIDATES`](MOJO_ADOPTION_CANDIDATES.md)) are read then. It is
+> not a way to a faster compiler: in a profile of `check src/main.yo` of the same
+> day, lexing is 0.9%, parsing 1.3% and SipHash 0.6% of the samples.
+
 **What.** Fixed vector types (`f32x4`, `i32x8`, …) with the arithmetic
 operators, lanes, loads/stores, lowering to clang/gcc vector extensions.
 
