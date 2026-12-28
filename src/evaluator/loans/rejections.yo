@@ -5,15 +5,15 @@
 //! without an error, and a rejection is an error that ends the evaluation. So
 //! a rejection whose code the pass owns is recorded for the body being
 //! evaluated, and evaluation goes on as if the check had passed. Then the
-//! pass decides: the errors it gives (`decide.yo`) end the body's evaluation
-//! (`loan_errors_take`), and the recorded rejections are dropped, whoever
-//! expects them. A body on which the pass has no verdict keeps the checker's:
-//! its first rejection is raised (`loan_body_checker_error`), and a line on
-//! stderr says that the pass gave none.
+//! pass says what is wrong with the body: its errors (`decide.yo`) end the
+//! body's evaluation (`loan_errors_take`). A body that the pass accepts, or on
+//! which it has no verdict, keeps the checker's first rejection
+//! (`loan_body_checker_error`): both must accept (`checker_decides_too`, §8.5).
 //!
 //! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
 //! alone, every rejection is raised and the pass does not run. `errors`: as
-//! with the knob unset. Any other value: neither decides, and each body that
+//! with the knob unset. `pass`: the pass alone, whose accept drops the
+//! checker's rejections. Any other value: neither decides, and each body that
 //! one of them refuses has a `[loan-facts]` line with both verdicts.
 //!
 //! The raise sites come here through `raise_flow_violation` and
@@ -39,10 +39,15 @@
 /// The loan-facts pass runs: always, but under `YO_BORROW_FACTS=off`.
 borrow_facts_on :: (fn(ensures(on == g_borrow_facts)) -> (on : bool))(g_borrow_facts);
 // Read once, as `g_borrow_facts` is.
-(g_pass_decides : bool) = (env.var("YO_BORROW_FACTS").unwrap_or(String.from("errors")) == "errors");
-/// The pass's rejections are the program's errors and the checker's are
-/// dropped: with the knob unset, or `errors`.
+(g_both_decide : bool) = (env.var("YO_BORROW_FACTS").unwrap_or(String.from("errors")) == "errors");
+(g_pass_decides : bool) = (g_both_decide || (env.var("YO_BORROW_FACTS").unwrap_or(String.new()) == "pass"));
+/// The pass's rejections are the program's errors: with the knob unset,
+/// `errors` or `pass`.
 pass_decides :: (fn(ensures(on == g_pass_decides)) -> (on : bool))(g_pass_decides);
+/// The checker's first rejection of a body that the pass accepts is the
+/// program's error too: with the knob unset, or `errors`. It is dropped under
+/// `pass`.
+checker_decides_too :: (fn(ensures(!on || pass_decides(), on == g_both_decide)) -> (on : bool))(g_both_decide);
 // The errors the pass gave the body whose hook runs now.
 (g_loan_errors : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
 /// Keep `errors` for the body whose hook runs, a literal's inside it included.
@@ -209,8 +214,8 @@ _set_pass_in :: (fn(bodies : &mut ArrayList(_LoanBody), root : ExprId, instance 
   false
 });
 /// What the checker refused first in the body rooted at `root` in `instance`:
-/// the body's error where the pass decides and has no verdict on it, so that
-/// such a body is never accepted in silence.
+/// the body's error where the pass has no verdict on it, so that such a body is
+/// never accepted in silence, and where the pass accepts it and both decide.
 loan_body_checker_error :: (fn(root : ExprId, instance : &String, ensures(err.is_none() || g_borrow_facts)) -> (err : Option(YoError)))({
   if(!g_borrow_facts, {
     return(.None);
@@ -485,4 +490,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(borrow_facts_on, pass_decides, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_trial_settled, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_trial_settled, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
