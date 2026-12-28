@@ -2810,6 +2810,35 @@ first_flow_record_in :: (fn(var_id : usize, start : usize, end : usize) -> Optio
   );
   found
 });
+/// The variables that the flow log's records from `next` on name, read as the
+/// log grows: a join asks for each binding in scope whether an arm touched it.
+FlowRecordIds :: struct(
+  ids : ArrayList(usize),
+  /// One bit per id, its low six bits: most bindings are told apart without
+  /// reading `ids`.
+  mask : u64,
+  next : usize
+);
+impl(
+  FlowRecordIds,
+  since : (fn(start : usize, ensures(r.ids.is_empty())) -> (r : Self))(Self(ids : ArrayList(usize).new(), mask : u64(0), next : start)),
+  /// Read the records logged since the last call.
+  catch_up : (fn(self : &mut Self, ensures(self.next >= old(self.next))) -> unit)(
+    g_branch_init_log.with({ self : &mut self.* }(xs) => {
+      while(self.next < xs.len(), {
+        id := xs(self.next).var_id;
+        self.next = (self.next + usize(1));
+        if(!self.contains(id), {
+          self.ids.push(id);
+          self.mask = (self.mask | (u64(1) << u64(id & usize(63))));
+        });
+      });
+    })
+  ),
+  contains : (fn(self : &Self, id : usize, ensures(!r || !self.ids.is_empty())) -> (r : bool))(
+    ((self.mask & (u64(1) << u64(id & usize(63)))) != u64(0)) && self.ids.contains(&id)
+  )
+);
 register_struct_ctor_fid :: (fn(struct_id : &String, ctor_fid : &String) -> unit)({
   ctor_fid_owned := ctor_fid.clone();
   struct_id_owned := struct_id.clone();
@@ -3630,6 +3659,7 @@ export(
   first_flow_records_in,
   first_flow_record_in,
   last_flow_record_in,
+  FlowRecordIds,
   branch_init_log_len,
   get_branch_init_record,
   push_arm_init_range,

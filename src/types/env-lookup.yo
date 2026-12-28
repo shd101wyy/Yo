@@ -26,7 +26,7 @@
 { is_opaque_value_type, is_type_variable } :: import("./utils.yo");
 { type_to_string } :: import("./string.yo");
 { EvalValue } :: import("../value.yo");
-{ Environment, Variable, find_variable_in_env, get_variables_from_env, variable_bound_some_id } :: import("../env.yo");
+{ Environment, Variable, find_variable_in_env, get_variables_from_env, get_variables_from_frame, variable_bound_some_id } :: import("../env.yo");
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -161,7 +161,7 @@ _lookup_by_frame :: (fn(env : &Environment, fl : usize, name : &String, some_id 
       match(
         env.frame_at(fl),
         .Some(frame) => {
-          vars := frame.variables();
+          vars := get_variables_from_frame(&frame, name);
           m := vars.len();
           (result : Option(TypeValue)) = .None;
           (i : usize) = usize(0);
@@ -170,7 +170,7 @@ _lookup_by_frame :: (fn(env : &Environment, fl : usize, name : &String, some_id 
               vars.get(i).cloned(),
               .Some(var) =>
                 cond(
-                  ((var.*.name == name.*) && _binding_may_be_for(&var, some_id)) =>
+                  _binding_may_be_for(&var, some_id) =>
                     match(
                       var.*.value().get(usize(0)),
                       .Some(val) =>
@@ -433,13 +433,13 @@ _last_type_binding_frame :: (fn(env : &Environment, name : &String) -> Option(us
     match(
       env.frame_at(fi),
       .Some(frame) => {
-        vars := frame.variables();
+        vars := get_variables_from_frame(&frame, name);
         (vi : usize) = usize(0);
         while((vi < vars.len()) && !hit, {
           match(
             vars.get(vi).cloned(),
             .Some(var) =>
-              if((var.*.name == name.*) && _is_type_eval_value_or_empty(&var), {
+              if(_is_type_eval_value_or_empty(&var), {
                 hit = true;
               }),
             .None => ()

@@ -20,7 +20,7 @@
 { is_function_type, type_decl_module } :: import("../types/guards.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, lookup_enum_cfid } :: import("../value.yo");
-{ Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
+{ Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
   AstExpr,
   ExprId,
@@ -902,10 +902,8 @@ track_variable_usage_resolved :: (
       // has its own `io`), so the parameter-frame test below never fired and
       // the outer name was captured as well
       // (issues/fixed/io-async-param-shadowing-an-outer-name-still-captures-it.md).
-      // Per-frame, use the name index when available (see Frame.name_index /
-      // _frame_first_position — the same fast path get_variables_from_env
-      // uses) with the linear scan as the small-frame fallback: this walk runs
-      // once per tracked identifier read under scope-end drop evaluation.
+      // This walk runs once per tracked identifier read under scope-end drop
+      // evaluation.
       var_found := Option(Variable).None;
       actual_frame_level := usize(0);
       (fi : usize) = (frame_level + usize(1));
@@ -917,7 +915,7 @@ track_variable_usage_resolved :: (
           .Some(frame) => {
             match(
               _frame_first_position(&frame, variable_name),
-              .At(pos) => match(
+              .Some(pos) => match(
                 frame.variable_at(pos),
                 .Some(v) => {
                   var_found = Option(Variable).Some(v);
@@ -926,26 +924,7 @@ track_variable_usage_resolved :: (
                 },
                 .None => ()
               ),
-              .Absent => (),
-              .Unindexed => {
-                vi := usize(0);
-                n_vars := frame.variables_len();
-                while(vi < n_vars, {
-                  match(
-                    frame.variable_at(vi),
-                    .Some(v) => {
-                      if(v.*.name == variable_name.*, {
-                        var_found = Option(Variable).Some(v);
-                        actual_frame_level = fi;
-                        vi = n_vars; // break inner loop
-                        fi = usize(0); // break outer loop
-                      });
-                    },
-                    .None => ()
-                  );
-                  vi = (vi + usize(1));
-                });
-              }
+              .None => ()
             );
           },
           .None => ()
@@ -1981,10 +1960,6 @@ reset_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
     vi = (vi + usize(1));
   });
   f.set_variables(kept);
-  // The side-table index assumes frames only append — a shrink must drop the
-  // frame's entry or lookups read stale positions (env.yo
-  // `invalidate_frame_index`).
-  invalidate_frame_index(&f);
   def.*.*.set_state(PendingDefState.Unforced);
   def.*.*.set_failure(Option(String).None);
   def.*.*.set_phase_a_value(Option(EvalValue).None);

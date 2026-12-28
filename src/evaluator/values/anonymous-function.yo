@@ -92,7 +92,7 @@
   get_variables_from_env,
   mint_funcval_env_key,
   register_funcval_cap_slices,
-  CaptureSlice,
+  capture_slices_of,
   variable_value_type,
   variable_set_is_ref,
   variable_set_reference_mut,
@@ -2089,42 +2089,8 @@ evaluate_anonymous_function_implementation :: (
   // env by sharing them instead of re-minting one Variable per binding. They
   // are recorded as slices of the frames' own lists (`CaptureSlice`, memory
   // plan §0.14), not copied.
-  cap_slices := ArrayList(CaptureSlice).new();
   n_cap_fr := env.frames_len();
-  (cap_fi : usize) = usize(0);
-  while(cap_fi < n_cap_fr, {
-    match(
-      env.frame_at(cap_fi),
-      .Some(cap_frame) => {
-        n_cap_v := cap_frame.variables_len();
-        (cap_vi : usize) = usize(0);
-        (cap_run_start : usize) = usize(0);
-        while(cap_vi < n_cap_v, {
-          match(
-            cap_frame.variable_at(cap_vi),
-            .Some(cv) => {
-              cond(
-                !(cv.*.name == "__recur_fn") => (),
-                true => {
-                  if(cap_vi > cap_run_start, {
-                    cap_slices.push(CaptureSlice(vars : cap_frame.variables(), start : cap_run_start, end : cap_vi));
-                  });
-                  cap_run_start = (cap_vi + usize(1));
-                }
-              );
-            },
-            .None => ()
-          );
-          cap_vi = (cap_vi + usize(1));
-        });
-        if(n_cap_v > cap_run_start, {
-          cap_slices.push(CaptureSlice(vars : cap_frame.variables(), start : cap_run_start, end : n_cap_v));
-        });
-      },
-      .None => ()
-    );
-    cap_fi = (cap_fi + usize(1));
-  });
+  cap_slices := capture_slices_of(env);
   fv_env_key := mint_funcval_env_key();
   register_funcval_cap_slices(fv_env_key, &cap_slices);
   // -------------------------------------------------------------------------

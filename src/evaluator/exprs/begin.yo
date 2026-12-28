@@ -1531,11 +1531,10 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
 /// declares them, which holds every later use: a copy whose variable is read
 /// again is printed; one with no later read was the last use, a move.
 _audit_judge_implicit_copies :: (fn(frame : &Frame, begin_args : &ArrayList(AstExpr), ctx : &EvalContext) -> unit)({
-  fvars := frame.variables();
   (i : usize) = usize(0);
-  while(i < fvars.len(), {
+  while(i < frame.variables_len(), {
     match(
-      fvars.get(i).cloned(),
+      frame.variable_at(i),
       .Some(v) => match(
         audit_take_implicit_copy_pending(v.*.id()),
         .Some(sites) => {
@@ -1578,11 +1577,10 @@ audit_judge_arm_copies :: (fn(frame : &Frame, scanned : &ArrayList(AstExpr), ctx
 /// failing guard passes the same payload on to the later arms
 /// (issues/fixed/2026-10-21-explicit-copy-dying-temporary-guard-lists-every-copy-of-a-reused-match-binding.md).
 audit_commit_arm_copies :: (fn(frame : &Frame) -> unit)({
-  fvars := frame.variables();
   (i : usize) = usize(0);
-  while(i < fvars.len(), i = (i + usize(1)), {
+  while(i < frame.variables_len(), i = (i + usize(1)), {
     match(
-      fvars.get(i).cloned(),
+      frame.variable_at(i),
       .Some(v) => match(
         audit_take_implicit_copy_pending(v.*.id()),
         .Some(sites) => {
@@ -1691,12 +1689,11 @@ _schedule_scope_end_drops :: (
   );
   // Collect drop-eligible owning named locals from the frame.
   to_drop := ArrayList(Variable).new();
-  fvars := frame.variables();
-  nv := fvars.len();
+  nv := frame.variables_len();
   (vi : usize) = usize(0);
   while(vi < nv, {
     match(
-      fvars.get(vi).cloned(),
+      frame.variable_at(vi),
       .Some(v) => {
         if(_scope_end_drop_eligible(&v, params_only, result_var_name, &tail_atom_name), {
           to_drop.push(v);
