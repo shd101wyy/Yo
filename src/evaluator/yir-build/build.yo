@@ -69,7 +69,7 @@
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ borrow_facts_on, pass_decides, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_trial_settled } :: import("../loans/rejections.yo");
+{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_trial_settled } :: import("../loans/rejections.yo");
 { YoError } :: import("../../error.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { associated_type_written } :: import("../values/impl.yo");
@@ -1412,6 +1412,19 @@ _trial_by_argument :: (fn(body : &Body, ensures(!trial || (body.locals.len() > u
   });
   false
 });
+/// The checker's first rejection of the body rooted at `root` is kept as an error
+/// of it.
+_keep_checker_error :: (fn(root : &AstExpr, loans : &Option(String)) -> unit)(
+  match(
+    match(loans, .Some(instance) => loan_body_checker_error(ast_expr_id(root), instance), .None => Option(YoError).None),
+    .Some(err) => {
+      mut(errors) := ArrayList(YoError).new();
+      errors.push(err);
+      loan_errors_add(errors);
+    },
+    .None => ()
+  )
+);
 /// The loans pass on the lowered body rooted at `root`, under
 /// `YO_BORROW_FACTS`: its errors are kept for the body when it decides, and
 /// else its half of the body's line is given (`_give_half`).
@@ -1430,6 +1443,7 @@ _judge_loans :: (fn(spec : &BodySpec, loans : &Option(String), body : &Body, lit
       match(
         decided,
         .Ok(decision) => match(decision, { errors : errors, stores : stores } => {
+          if(checker_decides_too() && errors.is_empty(), _keep_checker_error(&spec.root, loans));
           loan_errors_add(errors);
           stores
         }),

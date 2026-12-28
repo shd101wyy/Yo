@@ -1,0 +1,51 @@
+// expect: accept
+// A borrow through an Rc's payload lives across the awaits of a loop: nothing can write what the borrow reaches.
+{ assert } :: import("std/assert");
+{ Stream } :: import("std/async/stream");
+{ String } :: import("std/string");
+Counter :: struct(n : i32, name : Option(String));
+Countdown :: struct(_n : i32);
+impl(
+  Countdown,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self._n <= i32(0)) => Option(i32).None,
+          true => {
+            v := self._n;
+            self._n = (self._n - i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
+_counter :: (fn(n : i32) -> Rc(Counter))(
+  Rc.new(Counter(n : n, name : Option(String).Some(String.from("a name on the heap"))))
+);
+main :: (fn(io : Io) -> unit)({
+  got := io.await(
+    io.async((io : Io) => {
+      c := _counter(i32(4));
+      n := &c.*.n;
+      mut(s) := Countdown(_n : i32(3));
+      mut(sum) := i32(0);
+      while(true, {
+        match(
+          io.await(s.next(io)),
+          .Some(v) => {
+            sum = (sum + v);
+          },
+          .None => {
+            break;
+          }
+        );
+      });
+      sum + n.*
+    })
+  );
+  assert(got == i32(10), "3 + 2 + 1 + 4");
+});
+export(main);
