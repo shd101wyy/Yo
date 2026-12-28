@@ -141,7 +141,8 @@ impl(
 /// cell also observes the value the initializer wrote.
 ///
 /// A move-only value with its state in a private `Box`; threads share one as
-/// `Arc(OnceLock(T))`.
+/// `Arc(OnceLock(T))`. Every thread that shares the cell reads the same value
+/// through `get`, so the cell is `Sync` only when `T` is `Send` and `Sync`.
 _OnceLockState :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
     _once : Once,
@@ -168,10 +169,12 @@ _once_lock_value_ref :: (
 );
 // SAFETY: `_value` is written once, by the initializer under the `Once`'s
 // mutex, before the Release-store of `_done`; every read follows an
-// Acquire-load of `_done`. So threads may share the cell whenever `T` may be
-// moved between them (the initializing thread's value is read by the others).
+// Acquire-load of `_done`. Moving the cell moves its value, so `T <: Send` is
+// enough for `Send`. A shared cell lends `&T` to every thread at once (`get`,
+// `get_or_init`), and the thread that initialized it need not be the reader, so
+// `Sync` asks `T <: (Send, Sync)`.
 unsafe(impl(generic(T : Type), where(T <: Send), OnceLock(T), Send()));
-unsafe(impl(generic(T : Type), where(T <: Send), OnceLock(T), Sync()));
+unsafe(impl(generic(T : Type), where(T <: (Send, Sync)), OnceLock(T), Sync()));
 impl(
   generic(T : Type),
   where(T <: Send),
