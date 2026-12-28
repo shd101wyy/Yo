@@ -1,0 +1,15 @@
+// The same through `AnyError`: right answers, and counted as fallen to it.
+{ AnyError } :: import("std/error");
+{ StoreError, PortError, BindError, read_setting, parse_port, bind_port } :: import("./sources.yo");
+open_service :: (fn(name : &str) -> Result(i32, AnyError))({
+  text := try(read_setting(name));
+  port := try(parse_port(text.as_str()));
+  .Ok(try(bind_port(port)))
+});
+_code_of :: (fn(e : &AnyError) -> i32)({
+  match(downcast(&e.*.*, StoreError), .Some(s) => return(match(s, .Missing => i32(1), .Locked(by) => (i32(100) + by.*))), .None => ());
+  match(downcast(&e.*.*, PortError), .Some(p) => return(match(p, .Empty => i32(2), .OutOfRange(_) => i32(3))), .None => ());
+  match(downcast(&e.*.*, BindError), .Some(b) => match(b, .InUse(owner) => (i32(200) + owner.*), .Denied => i32(4)), .None => i32(-1))
+});
+failure_code :: (fn(r : &Result(i32, AnyError)) -> i32)(match(r, .Ok(_) => i32(0), .Err(e) => _code_of(e)));
+export(open_service, failure_code);
