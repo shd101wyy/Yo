@@ -1,0 +1,86 @@
+// A `Dyn` erases `Self`, so the hidden type may hold a reference, and a method
+// of such a type takes each `&T` by pointer. A vtable slot takes it by pointer
+// for every type behind it
+// (issues/fixed/2026-12-29-a-dyn-passes-a-reference-argument-by-value-to-a-method-of-a-type-over-a-reference.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+G :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
+Wide :: struct(a : i64, b : i64, c : i64);
+Sink :: trait(
+  put : (fn(self : &Self, v : &Rc(i32)) -> i32),
+  text : (fn(self : &Self, s : &String) -> usize),
+  wide : (fn(self : &Self, w : &Wide, k : i32) -> i64),
+  nothing : (fn(self : &Self, u : &unit) -> i32)
+);
+// The type holds a reference: each method takes its `&T` by pointer.
+impl(
+  G(&i32),
+  Sink(
+    put : (fn(self : &Self, v : &Rc(i32)) -> i32)(v.*.* + self.n),
+    text : (fn(self : &Self, s : &String) -> usize)(s.len()),
+    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)((w.a + w.c) + i64(k)),
+    nothing : (fn(self : &Self, u : &unit) -> i32)(self.n)
+  )
+);
+// The type holds none: each method takes the value, and the wrapper passes it.
+impl(
+  G(i32),
+  Sink(
+    put : (fn(self : &Self, v : &Rc(i32)) -> i32)(v.*.* - self.n),
+    text : (fn(self : &Self, s : &String) -> usize)(s.len() + usize(1)),
+    wide : (fn(self : &Self, w : &Wide, k : i32) -> i64)((w.b + w.c) + i64(k)),
+    nothing : (fn(self : &Self, u : &unit) -> i32)(self.n + i32(1))
+  )
+);
+_feed :: (fn(d : &Dyn(Sink), v : &Rc(i32), s : &String, w : &Wide) -> i64)({
+  u := ();
+  (i64(d.put(v)) + i64(d.text(s))) + (d.wide(w, i32(1)) + i64(d.nothing(&u)))
+});
+test("a Dyn over a type that holds a reference passes each reference parameter", {
+  g := G(&i32)(n : i32(1));
+  v := Rc.new(i32(41));
+  s := String.from("abc");
+  w := Wide(a : i64(10), b : i64(20), c : i64(30));
+  assert(_feed(dyn(&g), &v, &s, &w) == i64((42 + 3) + (41 + 1)), "through a borrowed Dyn");
+  assert(v.* == i32(41), "the arguments are lent");
+});
+test("a Dyn over a type that holds none still reads the value", {
+  g := G(i32)(n : i32(1));
+  v := Rc.new(i32(41));
+  s := String.from("abc");
+  w := Wide(a : i64(10), b : i64(20), c : i64(30));
+  assert(_feed(dyn(&g), &v, &s, &w) == i64((40 + 4) + (51 + 2)), "through the wrapper's copy");
+});
+test("Box(Dyn) and Rc(Dyn) receivers pass the same slots", {
+  v := Rc.new(i32(41));
+  s := String.from("abc");
+  w := Wide(a : i64(10), b : i64(20), c : i64(30));
+  (b : Box(Dyn(Sink))) = dyn(Box.new(G(i32)(n : i32(1))));
+  (r : Rc(Dyn(Sink))) = dyn(Rc.new(G(i32)(n : i32(1))));
+  assert(b.*.put(&v) == i32(40), "Box(Dyn)");
+  assert(r.*.text(&s) == usize(4), "Rc(Dyn)");
+  assert(r.*.wide(&w, i32(1)) == i64(51), "Rc(Dyn), a struct");
+  assert(b.*.put(&Rc.new(i32(8))) == i32(7), "a temporary");
+});
+// A trait over a type parameter, at a reference argument, on a generic type
+// over the same reference.
+Seen :: (fn(comptime(T) : Type) -> comptime(Trait))(
+  trait(
+    see : (fn(self : &Self, v : T) -> i32)
+  )
+);
+K :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
+impl(
+  generic(T : Type),
+  K(T),
+  Seen(T)(
+    see : (fn(self : &Self, v : T) -> i32)(self.n)
+  )
+);
+_see :: (fn(d : &Dyn(Seen(&String)), v : &String) -> i32)(d.see(v));
+test("a generic impl at a reference argument", {
+  s := String.from("one");
+  k := K(&String)(n : i32(7));
+  assert(_see(dyn(&k), &s) == i32(7), "through the Dyn");
+});

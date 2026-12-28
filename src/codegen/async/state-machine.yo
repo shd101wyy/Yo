@@ -16,12 +16,12 @@
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { is_io_future_type, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_strip_unsafe, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_strip_unsafe, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_MATCH, BK_WHILE, BK_BEGIN, BK_MUT, BK_BORROW_MUT, BF_DOT, BF_GEN, BF_CORO, BF_YIELD } :: import("../../expr.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { Token, TokenKind } :: import("../../token.yo");
 { lookup_match_arms, pattern_binding_atoms } :: import("../../pattern.yo");
 { Variable, Environment, variable_value_type, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, type_carries_origin } :: import("../../types/utils.yo");
+{ type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr, type_carries_origin, dyn_dispatch_receiver_type, dyn_type_has_vtable_slot, dyn_vtable_slot_param_is_ref } :: import("../../types/utils.yo");
 {
   FunctionGenerationContext,
   InAsyncStateMachine,
@@ -375,6 +375,30 @@ _lv_mark_capture_list_borrows :: (fn(closure : &AstExpr, lhs : &AstExpr, w : &mu
     );
   });
 });
+/// The pointer flags of a call through a `Dyn`'s vtable
+/// (`dyn_vtable_slot_param_is_ref`, the receiver's first). `.None` for any
+/// other call.
+_lv_dyn_slot_flags :: (fn(callee : &AstExpr, context : &FunctionGenerationContext) -> Option(ArrayList(bool)))(
+  match(
+    callee,
+    Rc(.FnCall(_, _, Rc(sides), _, _)) => cond(
+      (ast_expr_is_fn_call_of(callee, BF_DOT, .Some(usize(2))) && ast_expr_is_atom(&sides(usize(1)))) => match(
+        context.base.get_expr_info(&sides(usize(0))),
+        .Some(receiver) => match(
+          dyn_dispatch_receiver_type(&receiver.ty()),
+          .Some(dyn_ty) => {
+            name := ast_expr_token(&sides(usize(1))).*.value.*.clone();
+            if(dyn_type_has_vtable_slot(&dyn_ty, &name), .Some(dyn_vtable_slot_param_is_ref(&dyn_ty, &name)), .None)
+          },
+          .None => .None
+        ),
+        .None => .None
+      ),
+      true => .None
+    ),
+    Rc(.Atom(..)) => .None
+  )
+);
 /// The C-ABI pointer flags of the parameters `call` passes its runtime
 /// arguments to (`fn_abi_param_is_ptr`, the flags `_apply_ref_amp` lowers an
 /// argument to `&(arg)` by): the resolved method of a method call, else the
@@ -413,7 +437,7 @@ _lv_mark_call_lends :: (fn(call : &AstExpr, callee : &AstExpr, w : &mut _LiveWal
     .None => return(())
   );
   if(runtime_args.len() == usize(0), return(()));
-  abi_ptr := _lv_call_abi_ptr_flags(call, callee, context);
+  abi_ptr := match(_lv_dyn_slot_flags(callee, context), .Some(flags) => flags, .None => _lv_call_abi_ptr_flags(call, callee, context));
   (i : usize) = usize(0);
   while(i < runtime_args.len(), i = (i + usize(1)), {
     if(match(abi_ptr.get(i).copied(), .Some(p) => p, .None => false), {

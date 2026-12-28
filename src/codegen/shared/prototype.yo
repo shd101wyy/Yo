@@ -7,7 +7,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, slot_pointee_at, t_slot_is_borrow, fn_param_slots } :: import("../../types/definitions.yo");
 { is_function_type, is_dyn_type } :: import("../../types/guards.yo");
-{ fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+{ fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 /// What a C parameter carries.
 Carries :: enum(
   /// The value of the Yo parameter's own type; a reference is an address, or
@@ -42,13 +42,20 @@ _carries :: (fn(slot : &TypeValue, pointee : &TypeValue, is_ptr : bool, ensures(
 );
 /// The C parameters of a function of type `sig` (a `Func`); `takes_captures`
 /// when it is a closure's.
-c_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))({
+c_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))(
+  _c_params_by(sig, takes_captures, &fn_abi_param_is_ptr(sig))
+);
+/// The C parameters of a `Dyn` vtable slot of the method type `sig`, the
+/// receiver's first (`dyn_method_slot_is_ptr`).
+c_slot_params :: (fn(sig : &TypeValue, ensures(params.len() == fn_param_slots(sig).len())) -> (params : ArrayList(CParam)))(
+  _c_params_by(sig, false, &dyn_method_slot_is_ptr(sig))
+);
+_c_params_by :: (fn(sig : &TypeValue, takes_captures : bool, flags : &ArrayList(bool), ensures(params.len() == (fn_param_slots(sig).len() + if(takes_captures, usize(1), usize(0))))) -> (params : ArrayList(CParam)))({
   mut(params) := ArrayList(CParam).new();
   if(takes_captures, {
     params.push(CParam(yo : .None, carries : Carries.Captures, by_ref : false));
   });
   slots := fn_param_slots(sig);
-  flags := fn_abi_param_is_ptr(sig);
   for(usize(0) .. slots.len(), i => {
     carries := match(
       (slots.get(i), slot_pointee_at(&slots, i)),
@@ -60,4 +67,4 @@ c_params :: (fn(sig : &TypeValue, takes_captures : bool, ensures(params.len() ==
   });
   params
 });
-export(Carries, CParam, c_params);
+export(Carries, CParam, c_params, c_slot_params);

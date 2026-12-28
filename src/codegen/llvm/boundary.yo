@@ -22,7 +22,7 @@
 { CParam, Carries } :: import("../shared/prototype.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { is_erased_type } :: import("../../layout/shape.yo");
-{ Prototype, c_prototype, prototype_of } :: import("./abi.yo");
+{ Prototype, c_prototype, c_slot_prototype, prototype_of } :: import("./abi.yo");
 { Printer, COutside } :: import("./places.yo");
 { type_of_operand } :: import("./ops.yo");
 /// A call IR makes for one that C spells: the function of the C unit, its
@@ -159,8 +159,10 @@ _listed :: (fn(name : &String, args : &ArrayList(String), ensures(text.starts_wi
 _Passed :: struct(carries : ArrayList(CParam), types : ArrayList(TypeValue));
 /// `operands` as the parameters of `sig` from `first` on take them. One beyond
 /// the declared ones is passed as its own type.
-_passed :: (fn(p : &Printer, body : &Body, sig : &TypeValue, first : usize, operands : &ArrayList(Operand), ensures(match(&r, .Ok(passed) => ((passed.types.len() == operands.len()) && (passed.carries.len() == operands.len())), .Err(_) => true))) -> (r : Result(_Passed, Unprinted)))({
-  proto := match(c_prototype(sig, false, &p.target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a call of what is no function")))));
+/// `of_slot`: `sig` is the method type of a `Dyn` vtable slot, not of a function.
+_passed :: (fn(p : &Printer, body : &Body, sig : &TypeValue, of_slot : bool, first : usize, operands : &ArrayList(Operand), ensures(match(&r, .Ok(passed) => ((passed.types.len() == operands.len()) && (passed.carries.len() == operands.len())), .Err(_) => true))) -> (r : Result(_Passed, Unprinted)))({
+  found_proto := if(of_slot, c_slot_prototype(sig, &p.target), c_prototype(sig, false, &p.target));
+  proto := match(found_proto, .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a call of what is no function")))));
   declared := proto.types.len();
   given := (operands.len() + first);
   if((given < declared) || ((given > declared) && !sig_is_variadic(sig)), {
@@ -193,7 +195,7 @@ c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &
   if(is_lowered_by_name(spelling), {
     return(.Err(unprinted(Why.Suspend, `the call of ${spelling.*}`)));
   });
-  mut(passed) := try(_passed(p, body, sig, usize(0), operands));
+  mut(passed) := try(_passed(p, body, sig, false, usize(0), operands));
   result := try(_returned(p, sig));
   name := spelling.clone();
   if(starts_a_thread(spelling) && !operands.is_empty(), {
@@ -219,7 +221,7 @@ c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &
 /// The call of the member `label` of the vtable of the `Dyn` that `recv` points
 /// at. `takes_self`: the receiver is the first parameter of `sig`.
 dyn_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, label : &String, recv : Operand, takes_self : bool, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
-  passed := try(_passed(p, body, sig, if(takes_self, usize(1), usize(0)), operands));
+  passed := try(_passed(p, body, sig, takes_self, if(takes_self, usize(1), usize(0)), operands));
   result := try(_returned(p, sig));
   own := step_base(&try(type_of_operand(body, recv)));
   mut(carries) := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&own)),]);
