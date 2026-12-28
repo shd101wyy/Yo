@@ -429,6 +429,13 @@ On it, in this order:
 G-T runs on every `toolchain.lock` change and on every release. A host's default flips after ten develop batteries
 with G-T green there.
 
+**What runs today (S1).** `scripts/toolchain/gate.sh`, started by hand through `toolchain.yml` with `gate=true`, on both
+architectures, in `debian:stable-slim` and Alpine, in six parts: `smoke` (steps 1, 2, 4 and 5), `self` (step 6, with the
+C of `src/main.yo` that `yo` emits there; `prove-yo-cc.sh` builds the released `yo.c`) and the test suites in four
+(step 3). Step 1 is the half with copied archives until they are published; `YO_TAG=<tag>` runs the half with the
+install script. A program for the other architecture is linked and not run. Before the default changes, the workflow
+that runs on every develop push must run it.
+
 ## 11. Measurements, and how to repeat them
 
 Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the tree. Machine: Linux x86_64, glibc
