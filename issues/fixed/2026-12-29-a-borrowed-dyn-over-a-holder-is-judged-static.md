@@ -38,5 +38,13 @@ The hidden type under a `&Dyn` or `&mut Dyn` has an elided origin (`_node`, `src
 `k` holds is held at `d` too. `dyn-over-a-holder-changed` and `dyn-over-a-holder-outlives` are the refused twins
 (E0911).
 
+A trait that writes an origin keeps the `static` rule: `&Dyn(Give(Option(&(str, static))))` promises a `static` string,
+the impl of `k`'s type may give what `k` holds, and nothing compares the two
+(`issues/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`). `_writes_origin` asks it
+of the trait's members, its associated types and the traits it requires. The programs are
+`tests/origins/unsound/dyn-over-a-holder-*`. So a right program is still refused (E0912) when a value that borrows is
+made a `&Dyn` of a trait that writes `static` or an origin's name in a member's signature, even where the impl gives just
+that. v0.2.95 accepts it.
+
 What a method keeps that is called through a `&Dyn` is another matter, and open:
-`issues/2026-12-29-a-loan-given-to-a-bounds-method-is-not-tied-to-the-value-that-keeps-it.md`.
+`issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 1.

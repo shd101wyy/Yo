@@ -491,6 +491,88 @@ _push_labels :: (fn(out : &mut ArrayList(String), labels : &SharedList(String), 
     match(labels.get(i), .Some(l) => out.push(l), .None => ());
   });
 });
+/// `t` writes an origin, `static` or a name that is none of `binders` (a member
+/// function's own), at a place where an impl may have another: in a type
+/// argument, a member's signature, an associated type, or a trait that one of
+/// these requires. An elided origin is not written. `seen` has the traits and
+/// the type variables read before.
+_writes_origin :: (fn(t : &TypeValue, binders : &ArrayList(String), seen : &mut ArrayList(String), ensures(!writes || !is_unit_type(t))) -> (writes : bool))(
+  match(
+    t,
+    Rc(.OriginSet(places, elided)) => cond(
+      elided.* => false,
+      true => {
+        (own : bool) = !places.is_empty();
+        (i : usize) = usize(0);
+        while(i < places.len(), i = (i + usize(1)), {
+          own = (own && match(places.get(i), .Some(n) => binders.contains(&n), .None => false));
+        });
+        !own
+      }
+    ),
+    Rc(.Reference(pointee, _, origin)) => (_writes_origin(origin, binders, seen) || _writes_origin(pointee, binders, seen)),
+    Rc(.Pointer(inner)) => _writes_origin(inner, binders, seen),
+    Rc(.ValueSlot(inner)) => _writes_origin(inner, binders, seen),
+    Rc(.RefineT(inner, _)) => _writes_origin(inner, binders, seen),
+    Rc(.Array(element, _, _)) => _writes_origin(element, binders, seen),
+    Rc(.SliceT(element)) => _writes_origin(element, binders, seen),
+    Rc(.ComptimeListT(element)) => _writes_origin(element, binders, seen),
+    Rc(.Tuple(_, fields)) => _any_writes_origin(fields, binders, seen),
+    Rc(.Union(_, _, fields)) => _any_writes_origin(fields, binders, seen),
+    // What a definition writes in a field is the definition's, whoever names it.
+    Rc(.Struct({ type_arguments })) => _any_writes_origin(type_arguments, binders, seen),
+    Rc(.EnumT({ type_arguments })) => _any_writes_origin(type_arguments, binders, seen),
+    Rc(.Func({ param_types, implicit_types, result, meta, variadic_types })) => {
+      mut(names) := binders.clone();
+      _push_labels(&mut names, &meta.*.*.param_labels);
+      match(&meta.*.*.origin_labels, .Some(ls) => _push_labels(&mut names, ls), .None => ());
+      cond(
+        _any_writes_origin(param_types, &names, seen) => true,
+        _any_writes_origin(implicit_types, &names, seen) => true,
+        _any_writes_origin(variadic_types, &names, seen) => true,
+        true => _writes_origin(result, &names, seen)
+      )
+    },
+    Rc(.FnTraitT({ call_param_labels, call_param_types, call_result })) => {
+      mut(names) := binders.clone();
+      _push_labels(&mut names, call_param_labels);
+      _any_writes_origin(call_param_types, &names, seen) || _writes_origin(call_result, &names, seen)
+    },
+    Rc(.FutureTraitT(_, output, origin)) => (_writes_origin(origin, binders, seen) || _writes_origin(output, binders, seen)),
+    Rc(.DynT(traits, _, _, _)) => _any_writes_origin(traits, binders, seen),
+    Rc(.TraitT({ id, body, assoc_constraint_types })) => cond(
+      _any_writes_origin(assoc_constraint_types, binders, seen) => true,
+      seen.contains(id) => false,
+      true => {
+        seen.push(id.clone());
+        _one_writes_origin(&body.field_types(), binders, seen) || _one_writes_origin(&body.self_constraints(), binders, seen)
+      }
+    ),
+    Rc(.SomeT({ id, name, parent_type, bounds, resolution })) => cond(
+      is_origin_kind(parent_type) => match(resolution, .Some(o) => _writes_origin(o, binders, seen), .None => !binders.contains(name)),
+      seen.contains(id) => false,
+      true => {
+        seen.push(id.clone());
+        match(resolution, .Some(hidden) => _writes_origin(hidden, binders, seen), .None => false) || _one_writes_origin(&bounds.required(), binders, seen)
+      }
+    ),
+    // Not known until the constructor is.
+    Rc(.TypeAppT(..)) => true,
+    _ => false
+  )
+);
+_any_writes_origin :: (fn(ts : &SharedList(TypeValue), binders : &ArrayList(String), seen : &mut ArrayList(String), ensures(!any || !ts.is_empty())) -> (any : bool))(
+  _one_writes_origin(&ts.*.*.items, binders, seen)
+);
+_one_writes_origin :: (fn(ts : &ArrayList(TypeValue), binders : &ArrayList(String), seen : &mut ArrayList(String), ensures(!any || !ts.is_empty())) -> (any : bool))({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(_writes_origin(&ts(i), binders, seen), {
+      return(true);
+    });
+  });
+  false
+});
 /// The tree of `t`: the one `match` over the type constructors. A new
 /// constructor does not compile until it has an arm here.
 _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.key.is_empty(), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))(
@@ -537,8 +619,21 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       children := ArrayList(Rc(_Node)).new();
       // `&Dyn(Trait)` made of a `&K` erases nothing: the `K` stays where it is, and
       // what it holds is held at the reference too. Only a `Dyn` that owns its
-      // payload holds nothing that ends.
-      children.push(match(pointee, Rc(.DynT(..)) => _opaque(pointee, &t_origin_elided(), &inside), _ => try(_node(pointee, &inside))));
+      // payload holds nothing that ends. A trait that writes an origin
+      // (`Dyn(Give(&(T, static)))`) promises it of a `K` whose impl may give
+      // another, and nothing compares the two, so a `K` under it holds nothing
+      // that ends either. That refuses some right programs.
+      children.push(
+        match(
+          pointee,
+          Rc(.DynT(traits, _, _, _)) => {
+            mut(seen) := ArrayList(String).new();
+            hidden := if(_any_writes_origin(traits, &ArrayList(String).new(), &mut seen), t_origin_static(), t_origin_elided());
+            _opaque(pointee, &hidden, &inside)
+          },
+          _ => try(_node(pointee, &inside))
+        )
+      );
       .Ok(_inner(_Head.Reference, if(mutable.*, String.from("&mut"), String.from("&")), t, own, children, cx))
     },
     Rc(.Array(element, _, _)) => _one_child(_Head.Array, String.from("array"), t, element, cx),

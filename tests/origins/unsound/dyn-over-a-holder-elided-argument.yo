@@ -1,0 +1,17 @@
+// expect: E0911
+// `Dyn(Give(Option(&str)))` writes no origin: what `give` gives is what `k` holds, and
+// `r` is read after the string is replaced
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
+get2 :: (fn(s : &Dyn(Give(Option(&str)))) -> Option(&str))(s.give());
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello heap string");
+  k := K(Option(&str))(c : .Some(x.as_str()));
+  r := get2(dyn(&k));
+  x = String.from("o");
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);
