@@ -31,6 +31,7 @@
 { cast, as_held } :: import("./casts.yo");
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
+{ async_literal } :: import("./starts.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -219,20 +220,17 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
     ),
     .None => ()
   );
+  value := try(_rvalue(p, n, body, rv));
   // The record of an `async`, a `gen` or a `coro` literal lies in the block of
   // what it makes, whose type is another.
   match(
-    rv,
-    .Aggregate(.Captures, ty, _) => match(
-      &into,
-      .Some(at) => if(try(c_type_of(n, ty)) != try(c_type_of(n, &at.ty)), {
-        return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal"))));
-      }),
-      .None => ()
-    ),
+    (rv, &into),
+    (.Aggregate(.Captures, ty, _), .Some(at)) => if(try(c_type_of(n, ty)) != try(c_type_of(n, &at.ty)), {
+      record := match(value, .Code(code) => Option(String).Some(code), .Effect(_) => .None, .Nothing => .None);
+      return(async_literal(p, n, at, &record));
+    }),
     _ => ()
   );
-  value := try(_rvalue(p, n, body, rv));
   given := match(rv, .Use(o) => Option(TypeValue).Some(try(type_of_operand(body, o.*))), .Aggregate(_, ty, _) => .Some(Rc.clone(ty)), _ => .None);
   match(
     (value, into),
