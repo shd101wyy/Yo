@@ -93,6 +93,21 @@ mark_uses_tls :: (fn() -> unit)({
   g_uses_tls = true;
 });
 get_uses_tls :: (fn() -> bool)(g_uses_tls);
+/// Whether `get_function_entry` notes the ids it is asked for: the C a tree
+/// becomes names a function only through it.
+(mut(g_notes_lookups) : bool) = false;
+/// The ids asked for since the last `take_lookups`.
+(g_lookups : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
+note_lookup :: (fn(func_id : &FuncId, ensures(g_notes_lookups == old(g_notes_lookups))) -> unit)(
+  if(g_notes_lookups, {
+    _new := g_lookups.with_mut({ func_id }(ids) => ids.insert(func_id.clone()));
+  })
+);
+/// The ids asked for since the last call, and whether to note from now on.
+take_lookups :: (fn(go_on : bool, ensures(g_notes_lookups == go_on)) -> (ids : HashSet(FuncId)))({
+  g_notes_lookups = go_on;
+  g_lookups.with_mut(ids => replace(ids, HashSet(FuncId).new()))
+});
 { ExprInfoTable, ExprInfo, expr_info_table_get, get_extern_c_global_types, extern_c_global_c_name, is_module_level_global, module_global_c_suffix, is_thread_local, some_resolution, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release, CORO_ARG_SNAPSHOT_PREFIX, CONTRACT_RET_PREFIX } :: import("../../expr-info.yo");
 {
   AstExpr,
@@ -845,7 +860,8 @@ impl(
     self.functions.contains_key(func_id.text())
   ),
   /// Look up a registered function entry by func_id.
-  get_function_entry : (fn(self : &Self, func_id : &FuncId) -> Option(CodegenFunctionEntry))(
+  get_function_entry : (fn(self : &Self, func_id : &FuncId) -> Option(CodegenFunctionEntry))({
+    note_lookup(func_id);
     // Return an entry whose c_name is a CLONE, never the registry's own
     // String — Yo String is reference-semantics, so handing out the
     // stored buffer lets any consumer that builds on it (e.g. the index-call
@@ -859,7 +875,7 @@ impl(
       .Some(fe) => Option(CodegenFunctionEntry).Some(CodegenFunctionEntry(value : Rc.clone(fe.value), c_name : fe.c_name.clone(), def_module : fe.def_module.clone())),
       .None => Option(CodegenFunctionEntry).None
     )
-  ),
+  }),
   /// True if any registered function already uses this C name (collision check
   /// for plain-name exports).
   has_function_with_c_name : (fn(self : &Self, c_name : &String) -> bool)({
@@ -3084,6 +3100,7 @@ export(
   is_self_named_atom,
   _checked_index_expr,
   guard_path_text,
+  take_lookups,
   _idx_c_string_literal,
   _fixed_array_len_literal,
   _checked_fixed_array_subscript,
