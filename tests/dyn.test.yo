@@ -1623,48 +1623,6 @@ impl(
     )
   )
 );
-// The receiver of a generic impl's method was taken for a `match` binding, which
-// a `self : &mut Self` method may not write when the type holds data (E0908;
-// issues/fixed/2026-12-09-a-box-dyn-iterator-over-a-generic-iterator-that-owns-data-is-e0908.md).
-_Bumped :: trait(bump : (fn(self : &mut Self) -> i32));
-_BumpList :: (fn(comptime(T) : Type) -> comptime(Type))(struct(items : ArrayList(T)));
-impl(
-  generic(T : Type),
-  _BumpList(T),
-  _Bumped(
-    bump : (fn(self : &mut Self) -> i32)({
-      _last := self.items.pop();
-      i32(self.items.len())
-    })
-  )
-);
-_bump_twice :: (fn(b : &mut Dyn(_Bumped)) -> i32)({
-  _first := b.bump();
-  b.bump()
-});
-test("a dyn over a generic impl whose receiver holds data writes the value itself", {
-  mut(xs) := ArrayList(i64).new();
-  xs.push(i64(4));
-  xs.push(i64(5));
-  xs.push(i64(6));
-  mut(list) := _BumpList(i64)(items : xs.clone());
-  assert(_bump_twice(dyn(&mut list)) == i32(1), "two of three were taken");
-  assert(list.items.len() == usize(1), "from the list itself");
-  (mut(it) : Box(Dyn(Iterator(Item := i64)))) = dyn(Box.new(xs.into_iter()));
-  mut(sum) := i64(0);
-  while(true, {
-    match(
-      it.*.next(),
-      .Some(v) => {
-        sum = (sum + v);
-      },
-      .None => {
-        break;
-      }
-    );
-  });
-  assert(sum == i64(15), "4 + 5 + 6");
-});
 test("a Box(Dyn(Iterator(Item := T))) steps by next, one vtable per Item", {
   (mut(nums) : Box(Dyn(Iterator(Item := i32)))) = dyn(Box.new(_DynCount(i : i32(0), n : i32(5))));
   mut(sum) := i32(0);

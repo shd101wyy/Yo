@@ -100,3 +100,31 @@ but not a call of `g` (or of `mk(n - 1)`) in the body, which dispatches on
 the SomeT (`issues/2026-12-10-a-recursive-calls-impl-iterator-result-has-no-methods-in-the-functions-own-body.md`).
 Both need the evaluator to type the body's uses of the recursive call by the
 hidden type once the body has resolved it.
+
+## The future is not awaited (2026-12-29)
+
+No box and no `await` is needed: a function that binds a future of itself and drops it fails in the C
+compiler the same way (`initializing '__yo_t_… *' with an expression of incompatible type '…_fut_t'`).
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+mk :: (fn(s : &String, n : i32, io : Io) -> Impl(Future(usize)))({
+  if(n > i32(0), {
+    mut(t) := String.from("hello heap string");
+    g := mk(&t, n - i32(1), io);
+    t = String.from("other");
+    println(&t);
+  });
+  io.async({ s }(_io : Io) => s.len())
+});
+main :: (fn(io : Io) -> unit)({
+  s := String.from("outer heap string");
+  println(io.await(mk(&s, i32(1), io)));
+});
+export(main);
+```
+
+`yo check` accepts it, as it should: the future captured a plain reference. It is the control that
+`tests/origins/unsound/future-drop-reads-of-the-function-itself.yo` lacks, since a control there has to
+compile and run. Add it as `future-drop-reads-of-the-function-itself-pos.yo` with the fix of this issue.

@@ -483,6 +483,11 @@ that borrows:
   Future's type is `Future(T, p)`, with `p` the origin of what it borrows). A function may also return a Future that another
   call made over its own parameters (`f(c : &mut C, io)` returning
   `bump(&mut c.*, io)`);
+- dropping it drops what its body captured. When a captured value has a `Drop`
+  that can read what it borrows (a struct with a reference field and an `impl`
+  of `Drop`), that drop is the Future's last use: a Future that nothing awaits
+  then freezes its places to the end of its block. Await it before the write, or
+  bind it in an inner block;
 - a Future that borrows also holds what its lent places and the function's
   parameters hold. With `H :: struct(r : &String)`, `h := H(r : &y)` and a
   method `go : (fn(self : &Self, io : Io) -> Impl(Future(unit)))`,
