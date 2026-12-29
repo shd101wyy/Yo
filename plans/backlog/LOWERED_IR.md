@@ -1093,6 +1093,28 @@ Decided with the cut:
   tree emitter's C too, where it saves up to 20 % (gcc) on `scripts/bench/async-chain.yo` and 5 % of its code.
 - **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
   the failing path alone kept clang from inlining a small function with four checks.
+- **A task's `Io` ends with the first suspension where no later code reads it** (F7, `Frame.param_ends`). Its field
+  then has the memory of the children that the frame embeds, and a wrapper of a wait has little else. The cell of a
+  task holds the `Io` too, since a join asks a running task for it. With this no frame of the async tests is larger
+  than the tree emitter's.
+- **A new frame is not cleared, and the release of a finished one is a test** (F7). The step writes a field before it
+  reads it, so the constructor writes only the state and what a release reads in every state. The drop of what an
+  aborted task left is a cold function: as an inline copy in the dispose it made each decrement of a count dearer.
+- **How the bar of 3 % is read** (F7). It holds for each cell of the benchmarks with clang, and for each mode of
+  `scripts/bench-async-chain.sh` with gcc. For gcc's cells of `scripts/bench-generators.sh` and
+  `scripts/bench-coroutines.sh` it holds for the sum of a column, and no coroutine cell is more than 15 % over. All of
+  it holds: the generator columns with gcc go from 408 to 351 instructions an item (hand-written, inlined) and from
+  1,839 to 1,589 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
+  generator cells are over 3 %: the hand-written tree walks W5 (63 to 99) and W8 (63 to 101), the hand-written W4
+  (45.5 to 48.5) and the generator W6 (21 to 26). W4 and W6 were not traced.
+- **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
+  follow gcc's inliner, whose limit is 70. The lowered `try_push` needs neither the zeroed payload of `.Ok(())` nor the
+  copy of its result, and without the two gcc counts 55 instead of 80. The loops call `push`, though, which holds
+  `try_push` and `_buf_resize` and stays at 81 to 89 (`u8`), so no cell but W6 falls. A shorter call for a failed check
+  made `try_push` small enough to go into `push`, and `push` then too large for the loops: gcc's coroutine cells went
+  up to 89 % over the tree emitter's, so it was taken out. Splitting the growth out of `try_push`, in a copy of std,
+  took the tree emitter's own W5 from 63 to 88. So there is no `always_inline` for gcc's sake and no change of std for
+  one inliner. At `-O3` (`release-fast`) the same C is far ahead: W5 33.4 and W8 36.3 against 59.1 for both.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 

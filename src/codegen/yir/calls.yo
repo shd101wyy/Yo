@@ -15,12 +15,12 @@
 { Body, FnRef, Callee, Operand, OperandList, DynMember, Linkage, RuntimeFn } :: import("../../yir/body.yo");
 { step_base, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ CNames, CSymbol } :: import("./names.yo");
+{ CNames, CSymbol, CHECK_REPORT } :: import("./names.yo");
 { Carries, CParam, c_params, c_slot_params } :: import("../shared/prototype.yo");
 { CValue, Printer, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, address_of } :: import("./places.yo");
 { pointee_of } :: import("./constants.yo");
-{ operand, operand_code, type_of_operand, site_arguments } :: import("./values.yo");
+{ operand, operand_code, type_of_operand, site_arguments, literal_bytes } :: import("./values.yo");
 { starts_or_waits, start_or_wait, future_start, alloc_scope } :: import("./starts.yo");
 _other :: (fn(detail : String, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail));
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
@@ -315,7 +315,8 @@ _count :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, nam
   .Ok(CValue.Effect(code : if(c_type.ends_with("*"), `${name}((void*)${code})`, `${through}((void*)${code}.data, (const void*)${code}.vtable)`)))
 });
 /// `__yo_panic(message, location, detail)`: the last two may be left out, and
-/// either may stand alone.
+/// either may stand alone. As for a check, a report that is known when the
+/// program is built is a static record.
 _panic :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, args : &ArrayList(Operand), ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   if(args.len() == usize(0), {
     return(.Ok(CValue.Effect(code : String.from("__yo_abort()"))));
@@ -323,6 +324,7 @@ _panic :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, args : &Arra
   at := match(&p.at, .Some(token) => token.clone(), .None => return(.Err(_form(String.from("a panic without a position")))));
   mut(location) := Option(Operand).None;
   mut(texts) := ArrayList(String).new();
+  mut(is_fixed) := true;
   for(args.indices(), i => {
     ty := step_base(&try(type_of_operand(body, args(i))));
     code := if(is_source_location_type(&ty), String.new(), try(operand_code(p, n, body, args(i))));
@@ -330,19 +332,36 @@ _panic :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, args : &Arra
     cond(
       is_source_location_type(&ty) => {
         location = .Some(args(i));
+        is_fixed = false;
       },
-      is_text => texts.push(`${code}.ptr, ${code}.len`),
-      pointee_of(&ty).is_some() => texts.push(`(const uint8_t*)${code}, strlen((const char*)${code})`),
+      is_text => match(
+        literal_bytes(body, args(i)),
+        .Some(text) => texts.push(text),
+        .None => {
+          is_fixed = false;
+          texts.push(`${code}.ptr, ${code}.len`);
+        }
+      ),
+      pointee_of(&ty).is_some() => {
+        is_fixed = false;
+        texts.push(`(const uint8_t*)${code}, strlen((const char*)${code})`);
+      },
       true => return(.Err(unprinted(Why.Call, `a panic with a message of type ${type_to_string_for_message(&ty)}`)))
     );
   });
-  failed := n.check_failed();
   site := try(site_arguments(p, n, body, location, &at, true));
   if((texts.len() == usize(0)) || (texts.len() > usize(2)), {
     return(.Err(_form(String.from("a panic has one message and one detail at most"))));
   });
   detail := if(texts.len() == usize(1), String.from("NULL, 0"), texts(usize(1)).clone());
-  .Ok(CValue.Effect(code : `${failed}(${texts(usize(0))}, ${detail}, ${site}, 0, 0, 0)`))
+  report := `${texts(usize(0))}, ${detail}, ${site}, 0`;
+  if(!is_fixed, {
+    return(.Ok(CValue.Effect(code : `${n.check_failed()}(${report}, 0, 0)`)));
+  });
+  record := `__yo_t${p.temps}`;
+  p.temps = (p.temps + usize(1));
+  p.line(`static const ${CHECK_REPORT} ${record} = { ${report} };`.as_str());
+  .Ok(CValue.Effect(code : `${n.check_failed_with()}(&${record}, 0, 0)`))
 });
 /// `args` as they are, with commas between.
 _plain :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, args : &ArrayList(Operand), ensures(match(&r, .Ok(text) => (args.is_empty() || (text.len() > usize(0))), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
