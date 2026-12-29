@@ -155,7 +155,7 @@
 { is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
+{ pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_captures, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, has_free_type_variable, value_parameter_names, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
@@ -5847,6 +5847,7 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
   });
   _note_await_graph(expr, ret_ty, args, ctx);
   if(is_io_async_call(expr), {
+    match(args.get(usize(0)), .Some(body) => _note_future_captures(ret_ty, body, ctx), .None => ());
     return(
       match(
         args.get(usize(0)),
@@ -5870,6 +5871,27 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     true => .Ok(ArrayList(String).new())
   )
 });
+/// What the future `fut_ty`, the result of an `io.async` call with the argument
+/// `body`, captured: its drop drops that, and the drop checks read it here
+/// (`type_reaches_user_drop`). A closure value's own type holds its captures.
+_note_future_captures :: (fn(fut_ty : &TypeValue, body : &AstExpr, ctx : &EvalContext) -> unit)(
+  match(
+    fut_ty,
+    Rc(.SomeT({ id : fut_id })) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(body))),
+      .Some(info) => note_future_captures(
+        fut_id,
+        match(
+          info.value(),
+          .Some(Rc(.FuncVal(fv, _))) => match(get_closure_capture_info(&fv.*.func_id), .Some(cci) => Rc.clone(cci.capture_type), .None => t_unit()),
+          _ => resolution_chain_end(&info.ty())
+        )
+      ),
+      .None => ()
+    ),
+    _ => ()
+  )
+);
 /// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): an
 /// `io.async` call is an instance, an `io.await` (or an `io.spawn_scoped`, whose
 /// child is a field of the frame) an edge from the body it is evaluated in to
