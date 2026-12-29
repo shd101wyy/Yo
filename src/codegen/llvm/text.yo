@@ -60,6 +60,7 @@ Construct :: enum(
   ByVal,
   AlignStack,
   NoUnwind,
+  UwTable,
   NoReturn,
   Cold
 );
@@ -73,7 +74,7 @@ derive(Spelling, Copy, Clone);
 /// first or to read it as something else, and for no other reason. There is
 /// none: clang 18, 19, 20, 21 and 22 read one text and its programs gave the
 /// same answers (`tests/internal/llvm-text-clang.test.yo`).
-SPELLINGS :: Array(Spelling, usize(19))(
+SPELLINGS :: Array(Spelling, usize(20))(
   Spelling(what : Construct.SAddOverflow, since : CLANG_FLOOR, text : "llvm.sadd.with.overflow"),
   Spelling(what : Construct.UAddOverflow, since : CLANG_FLOOR, text : "llvm.uadd.with.overflow"),
   Spelling(what : Construct.SSubOverflow, since : CLANG_FLOOR, text : "llvm.ssub.with.overflow"),
@@ -91,6 +92,7 @@ SPELLINGS :: Array(Spelling, usize(19))(
   Spelling(what : Construct.ByVal, since : CLANG_FLOOR, text : "byval"),
   Spelling(what : Construct.AlignStack, since : CLANG_FLOOR, text : "alignstack"),
   Spelling(what : Construct.NoUnwind, since : CLANG_FLOOR, text : "nounwind"),
+  Spelling(what : Construct.UwTable, since : CLANG_FLOOR, text : "uwtable"),
   Spelling(what : Construct.NoReturn, since : CLANG_FLOOR, text : "noreturn"),
   Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold")
 );
@@ -450,6 +452,9 @@ _fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize
   });
   text.push_str(")");
   text.push_str(_fn_attrs(f, clang).as_str());
+  if(w.unwind_tables && f.body.is_some(), {
+    text.push_str(` ${spelling(Construct.UwTable, clang)}`.as_str());
+  });
   text
 });
 _write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.len() >= old(o.text.len()))) -> unit)({

@@ -271,15 +271,16 @@ nothing to IR). So:
 | --- | --- | --- |
 | `nounwind` on every function | a panic ends the process; nothing unwinds (`ERRORS_AS_VALUES` E-5) | the first printer |
 | `noreturn`, `cold` on the panic entry | its definition | the first printer |
+| `uwtable` on every definition, on Windows | the x64 and the arm64 ABI: the system walks a stack through these tables, and takes a function without one for a function without a frame (M: 3 frames found of 26 on x64, §9). `llvm-body.test.yo` checks that each definition has it | the Windows probe, v0.2.97 |
 | `sanitize_address`, `sanitize_thread` | the build's flag | the first printer |
 | `zeroext`, `signext`, `sret`, `byval` | the C ABI, checked by §3.4's oracle | the first printer |
 
 Everything in §3.7 becomes such a row when its time comes.
 
-**Open, for `ll-debug` and the Windows gate:** a function with `nounwind` and without `uwtable` gets no unwind table (M:
-clang 21.1.8 for x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable`
-and for C). clang's C front end adds the attribute there; the writer does not. Whoever needs a backtrace without debug
-information, or Windows x64's stack walk, adds it as a row.
+**Open, for `ll-debug`:** a function with `nounwind` and without `uwtable` gets no unwind table (M: clang 21.1.8 for
+x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C).
+clang's C front end adds the attribute there; the writer adds it on Windows alone. Whoever needs a backtrace without
+debug information elsewhere adds it as a row.
 
 ### 3.7 Speed: what was missed, and why it waits
 
@@ -546,7 +547,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 1. `--backend llvm`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file CI runs, the CLI
    cases and the example projects (OL4, OL8).
 2. OL5 and OL6 on that platform. OL1 and OL2 green for its triples, with no type skipped but those the probe answers.
-3. The ASan and TSan batteries through LLVM; the suite under `YO_IR_CHECK`; OL7.
+3. The ASan and TSan batteries through LLVM; the suite under `YO_IR_CHECK`; OL7. **On Windows** ASan on x64 alone, and
+   no TSan: LLVM ships no TSan runtime for Windows and no sanitizer runtime at all for Windows arm64
+   ([`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) BT-D6 has the same table). In exchange the ASan and TSan batteries of
+   Linux are a condition of the Windows flip too, and OL7 runs on both Windows chips (*ruled 2026-12-29*).
 4. Debug rungs 1 and 2: a breakpoint on a Yo line and a named local in gdb or lldb; a sanitizer report with Yo
    positions.
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
@@ -638,10 +642,12 @@ days), v0.2.100 as the default (4 to 7 days). That is 18 to 32 days after L6, wh
 upper half.
 
 **Windows is a link of that path since 2026-12-29**, and may be its last one. If it flips in v0.2.101 and not in v0.2.100,
-v0.3.0 comes about a week later, so the range ends on 2027-03-18. That week is a judgment with little under it: nothing was
-run on Windows yet (§9). So the unknowns are met early and not at the end: a program printed as IR is linked and run on
-`windows-latest` and `windows-11-arm` as soon as a lane is free, before v0.2.98's legs need it. It covers what §9 lists as
-read and not tried: linking for the MSVC triples, unwind tables, stack probes and thread-local storage.
+v0.3.0 comes about a week later, so the range ends on 2027-03-18. The first programs ran on both chips on 2026-12-29 (§9),
+and no blocker was found. **Left for G-L on Windows, after Linux passes it: 4 to 8 lane days**, a judgment. The driver, under
+1 day; the suite and std with no fallback on both chips, the internal tests and the CLI cases, 1 to 3 days (the suite ran
+there the same day, §9, and no failure was one of Windows; the internal tests and the CLI cases have not run); the twin
+compilers and the fixpoint, 1 day; debug information as CodeView, 1 to 2 days on top of `ll-debug`,
+which is not begun. The 20 batteries over 4 days come after. So plan on v0.2.101, and not on v0.2.100.
 
 **What moves or is cut because of it.**
 
@@ -675,8 +681,27 @@ count of G-L starts again and the missing oracle is added first; a second one ho
   0.5 s to build the tables and 1.9 s to write the text (one run, a load of about 25). Small programs, where the headers and the process start weigh more, and the
   ThinLTO link are not measured either.
 - **A bundle of our own**: a clang and lld built from source for the targets Yo has. §3.9 has LLVM's own binaries.
-- **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
-  storage are read, not tried.
+- **Windows, beyond the first programs.** Tried on 2026-12-29, on x64 with clang 20.1.8 and on arm64 with clang 23.1.3: five
+  programs whose IR was written on Linux with `--target`, linked and run at `-O0` and `-O2`, with Microsoft's linker, with
+  lld, and with ThinLTO through lld. They have panics, drops, trait objects, threads with thread-local variables, tasks,
+  generators, frames of 48 KB, and structs of 1 to 24 bytes with floats that cross between IR and C. They print what
+  they print on Linux, but for one line that showed a fault of every platform (a literal had no NUL at its end), and the
+  one with the structs and the frames prints what it prints through C on the same machine. What the plan had read and not
+  tried:
+  - *Linking for the MSVC triples* works with both linkers. clang refuses ThinLTO without `-fuse-ld=lld`.
+  - *Unwind tables* are needed (§3.6). On arm64 the system's walk found 2 frames in the program built through C as well, so
+    that check says nothing there; the tables are in the object.
+  - *Stack probes*: LLVM calls `__chkstk` where a frame needs it, with nothing in the IR.
+  - *Thread-local storage*: a function of the C unit gives the address, so the IR has none.
+
+  *The language suite and std* ran on 2026-12-29 with `YO_BACKEND=auto` at `-O0` and no sanitizer, with the printer of
+  `ll-async`. On x64 (all of it), 110,187 of 110,236 functions came from IR and 8,468 tests passed. On arm64 (one shard of
+  four, and std), 29,663 of 29,679, and 1,896 tests passed, with the same file not compiling. The 49 that x64 left to C: 41 with no lowered body (31 of them
+  abstract trials), 4 calls of `BCryptGenRandom` (printed since), 2 with an open type variable, 1 call of a variadic C
+  function value, and 1 enum whose tag Microsoft's `int` cannot hold, which C keeps by design. 49 tests did not pass on
+  x64, 48 of them in one file that did not compile. Both causes are in the printer for every platform and reproduce on Linux.
+
+  Not tried: `yo` itself built through LLVM there, ASan, debug information, `windows-gnu`.
 - **A clang driver older than 18** (LLVM 15 and 17 were tried through `llc` and `llvm-as` only), LLVM 16, and
   Apple's clang beyond one file. That one text compiles on eight versions does not show that it means the same on
   each.
