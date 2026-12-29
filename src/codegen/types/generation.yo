@@ -482,13 +482,13 @@ generate_enum_declaration :: (fn(enum_type : &TypeValue, c_name : &String, conte
     _ => ()
   )
 );
-/// Emit the runtime preamble that opens `generate_type_declarations`: the
+/// Emit the runtime preamble that comes before `generate_type_declarations`: the
 /// debug macros, the target-specific thread-synchronization
 /// types/macros, the atomic wrappers, mutex/cond constructors, the
 /// `__yo_ref_header_t`, and the generic Future /
 /// I/O Future struct types — a fixed-template head; the type-walk (forward
 /// decls + topological emission) follows it.
-_emit_type_runtime_preamble :: (fn(context : &mut CodeGenContext) -> unit)({
+emit_type_runtime_preamble :: (fn(context : &mut CodeGenContext, ensures(context.emitter.declarations.len() > old(context.emitter.declarations.len()))) -> unit)({
   debug_par_define := if(context.debug_parallelism, String.from("#define __YO_DEBUG_PARALLELISM 1"), String.from("// #define __YO_DEBUG_PARALLELISM 1"));
   debug_async_define := if(context.debug_async_await, String.from("#define __YO_DEBUG_ASYNC_AWAIT 1"), String.from("// #define __YO_DEBUG_ASYNC_AWAIT 1"));
   context.emitter.emit_declaration_string_line(
@@ -1914,7 +1914,6 @@ _deferred_newtype_cnames :: (fn(context : &CodeGenContext, ensures(r.len() <= co
 /// no-ops (see above).
 generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   context.type_declaration_passes_started = true;
-  _emit_type_runtime_preamble(context);
   note_declared_type(&`__yo_ref_header_t`, &rc_header_shape(), .None);
   // Forward declarations for structs / enums / future traits.
   // A snapshot of the registry's keys, in bucket order: the body writes
@@ -2348,7 +2347,7 @@ export(
   generate_union_declaration,
   generate_enum_declaration,
   generate_future_trait_declaration,
-  _emit_type_runtime_preamble,
+  emit_type_runtime_preamble,
   generate_type_declarations,
   register_gen_frame_fields,
   emit_dyn_box_declaration,

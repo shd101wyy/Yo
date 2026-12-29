@@ -16,13 +16,15 @@
 //! Two field lists are codegen's to make and are registered here once made: a
 //! generator's frame (`register_gen_frame_fields`) and the value of an
 //! `io.async` future (`register_named_shape`). Asked before that, both are
-//! `Unknown`.
+//! `Unknown`. So is a type that only a C header lays out, until a build that
+//! writes LLVM IR has asked the C compiler for it (`register_foreign_shape`).
 //!
 //! `src/layout/` imports `std/`, `src/types/` and `src/target.yo`, nothing of
 //! the evaluator and nothing of a backend.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { TypeValue, TypeValueNode, SharedList, t_refine_inner, get_struct_field_comptime_flags, no_types, no_labels } :: import("../types/definitions.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
@@ -159,6 +161,24 @@ register_named_shape :: (fn(key : &String, shape : TypeShape) -> unit)({
 });
 /// The shape recorded for the type whose key is `key`.
 named_shape :: (fn(key : &String) -> Option(TypeShape))(g_named_shapes.with({ key : &key.* }(m) => m.get(key.clone()).cloned()));
+/// The keys of the types that C lays out as signed integers.
+(g_signed_foreign : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Record the shape of the type `key`, which only a C header lays out, as the C
+/// compiler gave it (`src/codegen/llvm/probe.yo`). `signed`: it is a signed
+/// integer, which a shape does not say.
+register_foreign_shape :: (fn(key : &String, shape : TypeShape, signed : bool) -> unit)({
+  register_named_shape(key, shape);
+  if(signed, {
+    g_signed_foreign.with_mut({ k : key.clone() }(all) => {
+      _new := all.insert(k);
+    });
+  });
+});
+foreign_is_signed :: (fn(key : &String, ensures(!r || named_shape(key).is_some())) -> (r : bool))(g_signed_foreign.with({ key : &key.* }(all) => all.contains(key)));
+/// The shape of the type `t`, which C lays out under the name `c_name`.
+_foreign_shape :: (fn(t : &TypeValue, c_name : &String, laid_out_by : &str, ensures(match(&r, .Unknown(why) => why.contains(c_name.as_str()), _ => true))) -> (r : TypeShape))(
+  match(named_shape(&type_key(t)), .Some(shape) => shape, .None => TypeShape.Unknown(why : `${c_name} is laid out by ${laid_out_by}`))
+);
 // ---------------------------------------------------------------------------
 // Records
 // ---------------------------------------------------------------------------
@@ -547,7 +567,7 @@ type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erase
       is_source_namespace.* => TypeShape.Unknown(why : String.from("a module is not a value")),
       true => match(
         get_adopted_extern_c_type(&t),
-        .Some(adopted) => TypeShape.Unknown(why : `${adopted.c_name} is laid out by ${adopted.c_header}`),
+        .Some(adopted) => _foreign_shape(&t, &adopted.c_name, adopted.c_header.as_str()),
         .None => cond(
           (is_gen_struct_type(&t) && _gen_frame_fields(&t).is_none()) => TypeShape.Unknown(why : `the frame of ${name} is not laid out yet`),
           true => declared_shape(&t)
@@ -556,7 +576,7 @@ type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erase
     ),
     Rc(.EnumT({ is_reference_semantics })) => cond(
       is_reference_semantics.* => _scalar(.Pointer),
-      true => match(get_adopted_extern_c_type(&t), .Some(adopted) => TypeShape.Unknown(why : `${adopted.c_name} is laid out by ${adopted.c_header}`), .None => declared_shape(&t))
+      true => match(get_adopted_extern_c_type(&t), .Some(adopted) => _foreign_shape(&t, &adopted.c_name, adopted.c_header.as_str()), .None => declared_shape(&t))
     ),
     // An unresolved variable: the value of an `io.async` future that codegen
     // registered, the pointer to a future's block for any other future.
@@ -568,7 +588,7 @@ type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erase
     // The runtime's operation cell is used through its pointer only.
     Rc(.ExternOpaqueT(_, c_name)) => cond(
       (c_name.* == "__yo_io_future_t") => _scalar(.Pointer),
-      true => TypeShape.Unknown(why : `${c_name} is laid out by the C compiler`)
+      true => _foreign_shape(&t, c_name, "the C compiler")
     ),
     Rc(.SliceT(_)) => TypeShape.Unknown(why : `${type_to_string(&t)} is unsized`),
     _ => TypeShape.Unknown(why : `${type_to_string(&t)} has no representation at run time`)
@@ -584,6 +604,8 @@ export(
   declared_struct_fields,
   register_named_shape,
   named_shape,
+  register_foreign_shape,
+  foreign_is_signed,
   slice_pointer_shape,
   dyn_pointer_shape,
   rc_header_shape,
