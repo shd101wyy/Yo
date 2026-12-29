@@ -29,6 +29,7 @@ env_mod :: import("std/env");
 { profile_record_module, module_text } :: import("./utils.yo");
 {
   AstExpr,
+  ast_expr_id,
   ast_expr_to_string,
   ast_expr_token,
   ast_expr_first_token,
@@ -43,7 +44,7 @@ env_mod :: import("std/env");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry, expr_info_table_drop_tree } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
-{ source_text } :: import("./lexer.yo");
+{ source_text, tokenize } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
 {
@@ -59,6 +60,7 @@ env_mod :: import("std/env");
   def_key_module,
   def_key_index,
   finished_walk_for,
+  ModuleWalk,
   module_walk_key,
   reset_pending_def,
   graft_pending_def,
@@ -647,6 +649,71 @@ DefDiff :: struct(
   /// and export-alias scans walk it.
   fresh_exprs : ArrayList(AstExpr)
 );
+/// One hash per statement of the module text `src`, in order, over the text of
+/// its tokens without white space and comments.
+_statement_token_hashes :: (fn(src : &String, module : &String, ensures(r.len() <= (src.len() + usize(1)))) -> (r : ArrayList(u64)))({
+  mut(out) := ArrayList(u64).new();
+  mut(text) := String.new();
+  (mut(depth) : usize) = usize(0);
+  toks := match(tokenize(src, module), .Ok(ts) => ts, .Err(_) => return(out));
+  for(&toks, t => {
+    match(
+      t.*.*.kind,
+      (.Whitespace | .SingleLineComment | .MultiLineComment | .DocLineComment | .InnerDocLineComment | .DocBlockComment | .InnerDocBlockComment) => (),
+      (.Semicolon && (depth == usize(0))) => {
+        out.push(fnv1a64(&text));
+        text = String.new();
+      },
+      kind => {
+        match(
+          kind,
+          (.LParen | .LBracket | .LCurlyBracket) => {
+            depth = (depth + usize(1));
+          },
+          (.RParen | .RBracket | .RCurlyBracket) => if(depth > usize(0), {
+            depth = (depth - usize(1));
+          }),
+          _ => ()
+        );
+        text.push_str(t.*.*.value.*.as_str());
+        text.push_str("\n");
+      }
+    );
+  });
+  out.push(fnv1a64(&text));
+  out
+});
+/// Whether the statements whose tokens differ between the text `walk` stands
+/// for and `src` are as many as the `changed` definitions. They are more when
+/// an edit does not show in the tree: `mut(x)` parses to `x` and a note of
+/// where it stood.
+_tree_shows_every_edit :: (fn(walk : &ModuleWalk, src : &String, changed : usize, ensures(!r || (changed <= (src.len() + usize(1))))) -> (r : bool))({
+  // A round puts the statements it parsed again into the walk, so the
+  // youngest statement holds the text of the last round.
+  (mut(youngest) : Option(AstExpr)) = .None;
+  for(walk.*.*.begin_exprs_snapshot(), e => {
+    if(match(&youngest, .Some(y) => (ast_expr_id(&e) > ast_expr_id(y)), .None => true), {
+      youngest = .Some(e);
+    });
+  });
+  match(
+    &youngest,
+    .Some(y) => {
+      at := ast_expr_token(y);
+      before := _statement_token_hashes(&at.*.input.*, &walk.*.*.module_path);
+      fresh := _statement_token_hashes(src, &walk.*.*.module_path);
+      mut(differ) := usize(0);
+      (mut(i) : usize) = usize(0);
+      while((i < fresh.len()) && (i < before.len()), i = (i + usize(1)), {
+        if(fresh(i) != before(i), {
+          differ = (differ + usize(1));
+        });
+      });
+      (before.len() == fresh.len()) && (differ == changed)
+    },
+    .None => false
+  )
+});
 mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   // The stored hashes are keyed by the WALK's module path. Demand loads walk
   // under the `file://` cache key; entry modules under the path as typed —
@@ -765,6 +832,9 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       fallback = true;
     }
   );
+  if(!fallback, {
+    fallback = match(finished_walk_for(&walk_key), .Some(w) => !_tree_shows_every_edit(&w, &src, changed.len()), .None => true);
+  });
   if(env_mod.env.var("YO_DEBUG_P3DIFF").is_ok(), {
     eprintln(`[p3diff] ${fs_path}: fallback=${fallback.to_string()} changed=${changed.len().to_string()}`);
   });
