@@ -2,10 +2,12 @@
 //! step 2): the functions and the types that have to be in the C program for
 //! the body's text to compile, read from its tables and not from the tree.
 //!
-//! Written so far, as the example: the functions.
+//! Written so far, as the example: the functions; and which functions a program
+//! calls when each body names what it says (`all_called`).
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
 { Body, linkage_is_extern } :: import("../../yir/body.yo");
 /// The instances of the program's functions that `body` calls or takes the
 /// address of, each once, in the order the body first names them.
@@ -22,4 +24,26 @@ reached_functions :: (fn(body : &Body, ensures(instances.len() <= body.fns.len()
   });
   instances
 });
-export(reached_functions);
+/// What one body of the function `by` names.
+Calls :: struct(by : FuncId, names : HashSet(FuncId));
+/// The functions a program calls when it calls `known` and its bodies name
+/// what `calls` says.
+all_called :: (fn(known : HashSet(FuncId), calls : &ArrayList(Calls), ensures(called.len() >= old(known.len()))) -> (called : HashSet(FuncId)))({
+  mut(called) := known;
+  mut(followed) := HashSet(usize).new();
+  (mut(grows) : bool) = true;
+  while(grows, {
+    grows = false;
+    for(calls.indices(), i => {
+      row := calls.index(i);
+      if(called.contains(&row.by) && followed.insert(i), {
+        grows = true;
+        for(&row.names, id => {
+          _new := called.insert(id.clone());
+        });
+      });
+    });
+  });
+  called
+});
+export(reached_functions, Calls, all_called);
