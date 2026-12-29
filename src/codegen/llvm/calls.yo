@@ -19,7 +19,7 @@
 { is_function_type, is_dyn_type } :: import("../../types/guards.yo");
 { dyn_type_lists_clone, closure_fn_trait_of } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ MemberName, is_erased_type } :: import("../../layout/shape.yo");
+{ MemberName, is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
 { pointee_of } :: import("../yir/constants.yo");
 { _held_by } :: import("../yir/casts.yo");
@@ -72,10 +72,15 @@ _returns_its_type :: (fn(n : &mut Dyn(CNames), symbol : &CSymbol, ensures(!same 
     .None => false
   )
 );
+/// Whether a function of type `sig` returns what `io.async` makes, before
+/// anything starts it. Its bytes are the frame's to say.
+_returns_a_future :: (fn(sig : &TypeValue, ensures(!r || sig_result(sig).is_some())) -> (r : bool))(
+  match(sig_result(sig), .Some(slot) => some_t_requires_future(&t_slot_pointee(&slot)), .None => false)
+);
 /// Declare the function `symbol` with the convention `way`.
 declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), symbol : &CSymbol, way : &Convention, ensures(p.w.current == old(p.w.current))) -> Result(IrFn, Unprinted))({
   if(!_returns_its_type(n, symbol), {
-    return(.Err(unprinted(Why.Abi, `${symbol.name} returns ${symbol.result}`)));
+    return(.Err(if(_returns_a_future(&symbol.sig), unprinted(Why.Suspend, String.from("a function that returns an async literal")), unprinted(Why.Abi, `${symbol.name} returns ${symbol.result}`))));
   });
   _known_fn(p, &symbol.name, way.abi.sig)
 });
@@ -260,6 +265,17 @@ name_functions :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensu
     )
   );
   for(&body.operands, o => note(o.*, &mut taken));
+  // The entries of a table of functions, which is a static.
+  for(
+    &body.data,
+    row => match(
+      &row.kind,
+      .Func(f) => {
+        taken(usize(f.*)) = true;
+      },
+      _ => ()
+    )
+  );
   for(&body.stmts, s => match(s, .Assign(_, .Use(o)) => note(o.*, &mut taken), .Assign(_, .Cast(_, o, _)) => note(o.*, &mut taken), _ => ()));
   for(body.fns.indices(), i => {
     at := if(taken(i), try(_address_of(p, n, body.fns.index(i))), Option(IrValue).None);
@@ -457,7 +473,7 @@ _direct :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef,
   way := try(convention(p, &symbol.sig, false));
   wanted := try(convention(p, &f.sig, false));
   if((way.abi.sig != wanted.abi.sig) || !_pass_alike(&way.carries, &wanted.carries), {
-    return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
+    return(.Err(unprinted(if(_returns_a_future(&symbol.sig), Why.Suspend, Why.Abi), `the call and the definition of ${f.name} pass differently`)));
   });
   _checked(p, n, body, &symbol, &way, args)
 });
@@ -469,11 +485,12 @@ _through_c :: (fn(p : &mut Printer, body : &Body, spelled : Result(Bridge, Unpri
   _call(p, body, CallTarget.Direct(f), &way, .None, &bridge.args)
 });
 /// The two words of the text `operand` is, after `args`; of none, an empty one.
+/// The length of a text that ends in a NUL is -1: C's `%.*s` reads it to its end.
 _text_words :: (fn(p : &mut Printer, body : &Body, operand : Option(Operand), args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
   (first, second) := match(
     operand,
     .None => (p.text(&String.new()), p.size(usize(0))),
-    .Some(o) => match(try(operand_value(p, body, o)), .Pair(at, len) => (at, len), _ => return(.Err(unprinted(Why.Form, String.from("a panic's text is no string")))))
+    .Some(o) => match(try(operand_value(p, body, o)), .Pair(at, len) => (at, len), .Word(at) => (at, p.w.const_int(p.word, i64(-1))), _ => return(.Err(unprinted(Why.Form, String.from("a panic's text is no string")))))
   );
   args.push(first);
   args.push(second);

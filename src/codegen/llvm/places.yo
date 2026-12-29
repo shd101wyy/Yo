@@ -20,8 +20,8 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TargetInfo, get_current_target } :: import("../../target.yo");
-{ TypeValue, TypeValueNode, SharedList, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
-{ is_unit_type, cell_handle_view } :: import("../../types/guards.yo");
+{ TypeValue, TypeValueNode, SharedList, get_struct_field_comptime_flags, shared_list, t_slot_pointee } :: import("../../types/definitions.yo");
+{ cell_handle_view, is_dyn_cell_type, is_unit_type } :: import("../../types/guards.yo");
 { CaptureMode, capture_mode, has_lent_capture, integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { ScalarKind, MemberName, TypeShape, type_shape, declared_shape, is_erased_type } :: import("../../layout/shape.yo");
@@ -388,6 +388,17 @@ _member_named :: (fn(names : &ArrayList(MemberName), label : &String, ensures(ma
   });
   found
 });
+/// Whether field `i` of the struct `base` is compile time's alone
+/// (`name :: value`): no value has it.
+is_compile_time_field :: (
+  fn(
+    base : &TypeValue,
+    i : usize,
+    ensures(!r || match(base, Rc(.Struct({ id : _ })) => true, _ => false))
+  ) -> (r : bool)
+)(
+  match(base, Rc(.Struct({ id })) => get_struct_field_comptime_flags(id).is_some_and(flags => flags.get(i).copied().unwrap_or(false)), _ => false)
+);
 /// The byte of a value of the struct, tuple or union `base` its field `i`
 /// starts at, `field` being that field's type. A field with no storage
 /// (`unit`) is at byte 0.
@@ -609,8 +620,13 @@ _step :: (fn(p : &mut Printer, body : &Body, spot : &Spot, step : Step, ensures(
       },
       _ => {
         cell := try(_through(p, &base, spot.at, &next));
+        // The data word of a counted `Dyn` is the payload's address (decision
+        // 49 S2).
+        if(is_dyn_cell_type(&match(cell_handle_view(&base), .Some(view) => step_base(&view.cell), .None => Rc.clone(base))), {
+          return(.Ok(Spot(at : cell.at, more : cell.more, ty : next)));
+        });
         if(cell.more.is_some(), {
-          return(.Err(unprinted(Why.Dyn, String.from("the payload of a counted Dyn"))));
+          return(.Err(unprinted(Why.Dyn, `the payload of a counted ${type_to_string_for_message(&next)}`)));
         });
         bytes := try(_cell_payload_offset(p, &base));
         .Ok(Spot(at : offset_from(p, cell.at, bytes), more : .None, ty : next))
@@ -804,4 +820,4 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
 });
 export(KnownObject, StaticObject, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(field_offset, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
+export(field_offset, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
