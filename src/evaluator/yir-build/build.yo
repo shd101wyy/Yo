@@ -57,7 +57,7 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ type_carries_origin, is_future_value_type, kept_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
+{ type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
@@ -835,8 +835,8 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
 /// `io.async` instance (an opaque type the await graph names) nor an
 /// `Impl(...)` whose hidden type is not known yet. What `_open_reason`
 /// counts as a trial, asked of one type.
-_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))({
-  somes := kept_some_types(t);
+_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))({
+  somes := kept_free_some_types(t);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     chain_end := resolution_chain_end(&somes(i));
@@ -1204,7 +1204,7 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
 /// an `io.async` instance: a type variable bound to nothing, or an `Impl(...)`
 /// with no hidden type. A hidden type is read for the variables it names in
 /// turn (a closure that captured the parameter).
-_open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t).len() > usize(0)))) -> (ends : ArrayList(TypeValue)))({
+_open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_free_some_types(t).len() > usize(0)))) -> (ends : ArrayList(TypeValue)))({
   mut(ends) := ArrayList(TypeValue).new();
   mut(work) := ArrayList(TypeValue).new();
   work.push(Rc.clone(t.*));
@@ -1214,7 +1214,7 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
     match(
       work.pop(),
       .Some(part) => {
-        somes := kept_some_types(&part);
+        somes := kept_free_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           chain_end := resolution_chain_end(&somes(i));
@@ -1237,7 +1237,7 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
   ends
 });
 /// Whether `t` names such a variable.
-_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
 /// Why codegen has no closed body of a function that holds a function value
 /// with a future as its result (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`):
 /// nothing says which future a call of it gives, so the run time holds a handle
@@ -1367,7 +1367,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
       work.pop(),
       .Some(part) => {
         at := match(from.pop(), .Some(l) => l, .None => usize(0));
-        somes := kept_some_types(&part);
+        somes := kept_free_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           hidden := resolution_chain_end(&somes(i));
