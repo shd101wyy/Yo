@@ -8,6 +8,7 @@
 { abs } :: import("std/libc/stdlib");
 { snprintf } :: import("std/libc/stdio");
 { atomic_bool, atomic_store_explicit, atomic_load_explicit, memory_order_release, memory_order_acquire } :: import("std/libc/stdatomic");
+{ arch, Arch } :: import("std/process");
 { Mutex } :: import("std/sync/mutex");
 { time, gmtime, strftime } :: import("std/libc/time");
 Pair :: struct(x : f64, y : f64);
@@ -148,6 +149,21 @@ counted :: (fn(n : i64) -> i64)({
   t.join();
   shared.*.with_lock(v => v.*)
 });
+/// Inline assembly: outputs and inputs in registers, one in memory, one tied to
+/// its input, a constant in the text and a dollar sign.
+assembled :: (fn(a : i32, b : i32) -> i32)(
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl {a}, {sum}", "addl {b}, {sum}", "addl ${five}, {twice}", "addl {twice}, {twice}", out("sum", reg, i32), in("a", reg, a), in("b", mem, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("add {sum:w}, {a:w}, {b:w}", "add {twice:w}, {twice:w}, #{five}", "add {twice:w}, {twice:w}, {twice:w}", out("sum", reg, i32), in("a", reg, a), in("b", reg, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    true => (a + b + ((b + i32(5)) * i32(2)))
+  )
+);
 /// A `match` on the text a call answers: what it compares is held as `str`.
 picked :: (fn(text : &String) -> i32)(match(text.as_str(), "north" => i32(1), "south" => i32(2), _ => i32(0)));
 /// A trait object's method with a `unit` parameter, which C keeps as one byte.
@@ -188,5 +204,6 @@ main :: (fn() -> unit)({
   three := i32(3);
   println(`asked ${asked(dyn(&three))}`);
   println(`picked ${picked(&`south`)} ${picked(&`up`)}`);
+  println(`assembled ${assembled(i32(1), i32(3))}`);
 });
 export(main);
