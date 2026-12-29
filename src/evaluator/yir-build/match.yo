@@ -73,7 +73,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { is_unsized_str_type } :: import("../../types/guards.yo");
 { t_bool, t_usize } :: import("../../types/creators.yo");
-{ type_requires_explicit_copy, type_requires_comptime_modifier, type_carries_origin } :: import("../../types/utils.yo");
+{ type_requires_explicit_copy, type_requires_comptime_modifier, type_holds_no_reference } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { variable_is_reference_binding } :: import("../utils.yo");
 {
@@ -976,8 +976,8 @@ _run_switch :: (
 ///   which dies right after the match.
 /// - A consumed or a `Copy` scrutinee: `scrut = use(move e)`,
 ///   `scrut = use(copy e)`, with the temporaries of `e` dropped right after,
-///   as those of a one-expression block, unless the value may point into
-///   them: then they die after the match.
+///   as those of a one-expression block, unless its type may hold a
+///   reference (`type_holds_no_reference`): then they die after the match.
 /// - Any other (a value that stays where it is and is not lent by the
 ///   source): its own place.
 _scrutinee :: (
@@ -1008,7 +1008,7 @@ _scrutinee :: (
     taken => {
       s := lx.hidden(LocalKind.Hidden, &ty, &ast_expr_token(subject));
       held := lx.b.place_of(s);
-      if(type_carries_origin(&ty) || lowers_to_no_statement(&lx.*, &seen), {
+      if(!type_holds_no_reference(&ty) || lowers_to_no_statement(&lx.*, &seen), {
         try(lower_into(lx, held, subject));
       }, {
         _got := try(lower_scoped(lx, subject, RegionKind.Block, Want.Into(dest : held)));
