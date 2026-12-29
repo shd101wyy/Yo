@@ -30,10 +30,10 @@ import("std/fmt");
 { Environment } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { create_type_value, is_type_value } :: import("../../value.yo");
-{ TypeValue, TypeValueNode, t_reference } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_reference, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_fn_trait } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ note_move_only_possible } :: import("../../types/utils.yo");
+{ note_move_only_possible, type_is_sized, unsized_by_value_error } :: import("../../types/utils.yo");
 { format_error_message } :: import("../../error.yo");
 { Token } :: import("../../token.yo");
 { AnyError } :: import("std/error");
@@ -185,6 +185,10 @@ evaluate_fn_trait_type :: (
       )
     }
   );
+  // A by-value result is a value (decision 49, E0619), as a function type's is.
+  if(!ret_is_ref && !t_slot_is_borrow(&return_type) && !type_is_sized(&return_type), {
+    return(.Err(dyn(Box.new(unsized_by_value_error(&return_type, &String.from("a by-value result"), &Option(String).None, &ast_expr_token(&return_type_expr))))));
+  });
   // Pop the parameters frame
   env_mut.pop_frame();
   // Build the FnTraitT from the params_result

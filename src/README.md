@@ -24,6 +24,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |
 | `error.yo`, `diagnostics.yo`, `diagnostics-registry.yo` | Structured errors, their renderers, and the `yo explain` texts (en, zh-CN) |
 | `utils.yo`, `logger.yo`, `naming-checker.yo` | Shared helpers |
+| `source-display.yo` | The path of a source file as a program prints it |
 | `asm-registers.yo` | The registers an `asm` operand may name, per architecture: read by the evaluator's checks and by both C printers |
 
 ## Evaluator, verifier, codegen
@@ -37,10 +38,12 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `evaluator/trait-checking.yo` | Whether a type implements a trait |
 | `evaluator/utils.yo` | Moves, borrows, origins, branch joins |
 | `evaluator/memory-safety.yo` | The unsafe gate |
+| `evaluator/error-enum.yo` | The declared error enum that E0935 and E0642 print |
 | `evaluator/effects/`, `ctfe/`, `async/`, `shared/` | Mutation summaries, compile-time execution, suspension analyses |
 | `evaluator/yir-build/` | The lowering of an evaluated body to YIR ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md)), run from `evaluate_begin_expression` under `YO_YIR=loans\|all\|dump\|dump:<name>`: `kinds.yo`, what it makes of each builtin call head (`scripts/check-yir-kinds.sh`); `walk.yo`, the lowering context every family imports; `places.yo` and `drops.yo`, places, blocks and where a local dies; `static-data.yo`, what a body's statics hold; `build.yo`, the hook, the knob, the dispatch and the checks of a built body; one file per family of forms |
 | `evaluator/context.yo`, `index.yo`, `module-loader.yo` | The evaluation context, the entry point, the module cache for `check` |
-| `verifier/` | The count of clauses nothing checks (`unchecked_clause_ids`, `driver.yo`), and contract proofs, which only `tests/internal/verifier*.test.yo` reach (PROOF_KERNEL K0): `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)) |
+| `yir/` | YIR itself ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md)): `body.yo`, the tables of a body; `graph.yo` and `liveness.yo`, its control flow and where a place is still used; `dump.yo`, its text; `validate.yo`, the rules V1 to V13; `erase.yo`, a body without some of its checks |
+| `verifier/` | The count of clauses nothing checks (`unchecked_clause_ids`, `driver.yo`), and contract proofs, which only `tests/internal/verifier*.test.yo` reach (PROOF_KERNEL K0): `terms.yo` (VC IR), `vc.yo`, `encode.yo` (SMT-LIB 2), `z3.yo`, `driver.yo` ([`FORMAL_VERIFICATION.md`](../plans/backlog/FORMAL_VERIFICATION.md)); `prove.yo` and `yir/`, the proofs that `--report` prints, from obligations read off YIR; `erasable.yo`, which proved checks a build may leave out |
 | `verifier/lean/` | An obligation proved by `kernel/`, reached by `tests/internal/verifier-lean*.test.yo` alone: `graph.yo` and `data.yo` (a query as nodes over integers and truth values), `search.yo`, `simplex.yo`, `num.yo` (linear integer arithmetic; its answer is a certificate), `emit.yo` (the proposition over Lean core and the proof term), `prove.yo` (`Prover.shipped`, `Prover.prove`), `slice.yo` (the sha256 of `std/spec/lean-slice.ndjson`, which it proves on, and the theorems that file states). The certificate's checker and its soundness proof are `scripts/lean-slice/Yo/Lia.lean` ([`PROOF_KERNEL.md`](../plans/backlog/PROOF_KERNEL.md), KS) |
 | `kernel/`, `kernel-command.yo` | `yo kernel check`: a proof kernel for Lean 4's type theory, over Lean's exports: `json.yo` and `reader.yo` (the export format), `store.yo`, `level.yo`, `subst.yo` (hash-consed terms), `env.yo`, `check.yo` (types, reduction, conversion), `numeral.yo` and `native.yo` (the operations on naturals, and what must hold before they are computed), `inductive.yo`, `nested.yo` and `block.yo` (inductive types and the recursors derived from them), `quot.yo`, `driver.yo`, `compare.yo` (whether one checked export is part of another) ([`PROOF_KERNEL.md`](../plans/backlog/PROOF_KERNEL.md), K2) |
 | `emitter.yo` | The header, declaration and code buffers |

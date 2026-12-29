@@ -474,7 +474,7 @@ _scrutinee_root_variable :: (fn(scr : &AstExpr, env : &Environment) -> Option(Va
     );
   });
   cond(
-    (ast_expr_is_atom(&cur) && (ast_expr_token(&cur).*.kind == TokenKind.Identifier)) => get_variables_from_env(env, ast_expr_token(&cur).*.value.*.clone()).last().cloned(),
+    (ast_expr_is_atom(&cur) && (ast_expr_token(&cur).*.kind == TokenKind.Identifier)) => find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone()),
     true => Option(Variable).None
   )
 });
@@ -490,7 +490,7 @@ _scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
       // `xs(i)`: a call whose callee is a runtime variable, not a function.
       Rc(.FnCall(_, callee, _, _, _)) => (
         ast_expr_is_atom(&callee.*) && match(
-          get_variables_from_env(env, ast_expr_token(&callee.*).*.value.*.clone()).last().cloned(),
+          find_variable_in_env(env, ast_expr_token(&callee.*).*.value.*.clone()),
           .Some(cv) => !cv.*.is_compile_time_only(),
           .None => false
         )
@@ -503,7 +503,7 @@ _scrutinee_is_projection :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
 _variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(variable_is_mut_borrow(v));
 /// The scrutinee is a reference binding named bare (`match(r, …)`).
 _scrutinee_is_reference_binding :: (fn(scr : &AstExpr, env : &Environment) -> bool)(
-  ast_expr_is_atom(scr) && match(get_variables_from_env(env, ast_expr_token(scr).*.value.*.clone()).last().cloned(), .Some(sv) => variable_is_reference_binding(&sv), .None => false)
+  ast_expr_is_atom(scr) && match(find_variable_in_env(env, ast_expr_token(scr).*.value.*.clone()), .Some(sv) => variable_is_reference_binding(&sv), .None => false)
 );
 /// A binding that holds an `imm` borrow (`variable_is_imm_borrow`).
 _variable_is_imm_borrow :: (fn(v : &Variable) -> bool)(variable_is_imm_borrow(v));
@@ -1344,7 +1344,7 @@ _evaluate_match_impl :: (
   // redundant.
   if(ast_expr_is_atom(&scrutinee_expr) && (borrowed_match_scrutinee_kind(ast_expr_token(expr)) != u8(0)), {
     match(
-      get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()),
       .Some(sb_v) => if(variable_is_reference_binding(&sb_v) && deref_rule_applies(ast_expr_token(&scrutinee_expr), ctx), {
         try(reject_reference_without_deref(&sb_v, ast_expr_token(&scrutinee_expr), u8(3), ctx));
       }),
@@ -1944,7 +1944,7 @@ _evaluate_match_impl :: (
           // A reference binding's own loan entries are what it borrows
           // (`y := &x`'s pins, a projection binding's, `bind`'s).
           a3_roots := match(
-            cond(ast_expr_is_atom(&scrutinee_expr) => get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), true => Option(Variable).None),
+            cond(ast_expr_is_atom(&scrutinee_expr) => find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), true => Option(Variable).None),
             .Some(a3_v) => if(variable_is_reference_binding(&a3_v), variable_holder_roots(&a3_v), origin_of(&scrutinee_expr, &env, ctx)),
             .None => origin_of(&scrutinee_expr, &env, ctx)
           );
@@ -2035,7 +2035,7 @@ _evaluate_match_impl :: (
       // G-E: a binding that holds an origin holds the scrutinee's; a
       // parameter scrutinee's declared type is its record, and a reference
       // payload's holding is `origin_held_by`'s computation just above.
-      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(get_variables_from_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()).last().cloned(), .Some(sv) => sv.*.is_parameter(), .None => false)), {
+      if(!ct_known && ref_payload.is_none() && type_carries_origin(&b.ty) && !(ast_expr_is_atom(&scrutinee_expr) && match(find_variable_in_env(&env, ast_expr_token(&scrutinee_expr).*.value.*.clone()), .Some(sv) => sv.*.is_parameter(), .None => false)), {
         audit_origin_totality_elided("match-binding", &scrutinee_expr, ctx);
       });
     });

@@ -27,6 +27,12 @@ Square :: struct(side : i32);
 Named :: struct(name : String);
 impl(Square, Shape(area : (self -> (self.side * self.side))));
 impl(Named, Shape(area : (self -> i32(self.name.len()))));
+Term :: enum(Bits(n : u32), Other(s : String));
+term :: (fn(k : i32) -> Result(Rc(Term), String))(
+  cond((k == i32(0)) => .Ok(Rc.new(Term.Bits(u32(7)))), (k == i32(1)) => .Ok(Rc.new(Term.Other(`other`))), true => .Err(`bad`))
+);
+/// The payload of a `try` is lent to the `match` and dropped after it.
+bits :: (fn(k : i32) -> Result(u32, String))(match(&try(term(k)), Rc(.Bits(n)) => .Ok(n.*), _ => .Err(`no bits`)));
 // The header's `toupper` returns an `int`: the value of this one is a function
 // that widens it.
 Wide :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
@@ -50,6 +56,10 @@ main :: (fn() -> unit)({
   println(`threads ${handle.join()}`);
   (square : Box(Dyn(Shape))) = dyn(Box.new(Square(side : i32(3))));
   (word : Box(Dyn(Shape))) = dyn(Box.new(Named(name : `four`)));
+  (mut(k) : i32) = i32(0);
+  while(k < i32(3), k = (k + i32(1)), {
+    println(`tried ${match(bits(k), .Ok(n) => `${n}`, .Err(why) => why)}`);
+  });
   println(`dyn ${square.*.area()} ${word.*.area()}`);
   println(`wide ${through(unsafe(Wide.toupper), b.n - i32(3))}`);
   room :: size_of(int);

@@ -28,7 +28,7 @@
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
-{ is_temp_variable_name, debug_knob, site_text } :: import("../../utils.yo");
+{ is_temp_variable_name, debug_knob, site_text, trace_warm } :: import("../../utils.yo");
 { is_target_posix, is_target_windows } :: import("../../target.yo");
 { get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { declare_c_var_name, push_declared_scope, get_type_string, pointer_c_type_string, sanitize_for_c_identifier, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, handle_word_label, entry_param_c_value } :: import("../utils/index.yo");
@@ -848,7 +848,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
         // Truncate at the marker, in place. stub_mark_b is a byte offset taken
         // at an emission point (a char boundary), so this is byte-exact with
         // the former `substring(0, stub_mark)` and copies nothing.
-        if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+        if(trace_warm(), {
           pb := &context.base.emitter.code;
           // The rewrite below TRUNCATES the body at the marker, destroying the
           // evidence of WHICH expression failed — print a window AROUND the
@@ -954,7 +954,7 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
   });
   generate_atomic_gc_runtime_functions(context);
   // Chunked emission: the constructor/traverse block is routed VERBATIM into
-  // the shared header (per-TU `static` copies — constructors are called from
+  // the shared declarations (per-TU `static` copies — constructors are called from
   // every chunk, and each TU's constructors take the address of that TU's own
   // traverse copy, which is only ever CALLED through the stored pointer).
   ctor_block_start := if(context.base.chunk_mode, context.base.emitter.code.len(), usize(0));
@@ -1065,7 +1065,7 @@ _std_io_vtable :: (fn(io : &TypeValue) -> Option(TypeValue))(
 /// `__yo_io_native`, which every entry point that hands an `io : Io` to its
 /// body calls (`entry_param_c_value`), and the native table
 /// `__yo_io_native_vtable` (`extern("Yo", __yo_io_native_vtable :
-/// IoVTable)`; extern in the shared header under chunked emission, defined
+/// IoVTable)`; extern in the shared declarations under chunked emission, defined
 /// in chunk 0). Nothing without an `Io` type.
 emit_io_native_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   io := match(_registered_std_io_type(context), .Some(t) => t, .None => return());

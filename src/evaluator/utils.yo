@@ -149,7 +149,7 @@
 { get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData, tokens_of_one_source } :: import("../token.yo");
 { constant_object_key, is_constant_data } :: import("../constant-object.yo");
-{ EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
+{ EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context, bindings_sig_text } :: import("./context.yo");
 { atof, strtof } :: import("std/libc/stdlib");
 {
   format_error_message,
@@ -176,7 +176,7 @@
 { get_func_type, get_func_param_comptime, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
 { specialized_base_of } :: import("./builtins/contracts.yo");
 { are_types_compatible, are_types_compatible_exact, impl_dispatch_hint } :: import("../types/compatibility.yo");
-{ type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
+{ type_to_string, type_to_string_for_message, type_answers_epoch } :: import("../types/string.yo");
 { TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
 { pointee_is_function, is_type_variable, fn_is_instantiated_by_calls, fn_impl_parameter, type_identity_slot, type_identity_slot_holds, type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, opaque_results, note_opaque_result_origins, get_all_some_types, type_is_sized, unsized_by_value_error, type_spells_checked_static, closure_fn_trait_of, is_scoped_task_borrow, type_holds_scoped_handle, type_holds_unsafe_cell } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_lowering, is_reference_self_place, unsize_reference_mode, yield_reference_mode, yield_reference_decl, mark_fnonce_capture_drop, mark_arm_keep_drop, self_lend_operand_mode } :: import("../expr-info.yo");
@@ -977,7 +977,7 @@ gbc_note_duck_clause :: (fn(duck_expr : &AstExpr, env : &Environment) -> unit)({
       .Some(e) => match(
         _duck_entry_name(&e),
         .Some(name) => match(
-          get_variables_from_env(env, &name).last().cloned(),
+          find_variable_in_env(env, &name),
           .Some(v) => match(
             v.*.value().get(usize(0)),
             .Some(Rc(.TypeVal(gbc_st))) => gbc_note_duck(&gbc_st),
@@ -4338,7 +4338,7 @@ note_second_class_binding :: (
           (cl_i : usize) = usize(0);
           while(cl_i < rts.len(), {
             match(
-              get_variables_from_env(env, rts(cl_i).place.root_name.clone()).last().cloned(),
+              find_variable_in_env(env, rts(cl_i).place.root_name.clone()),
               .Some(rv) => match(
                 _find_var_by_id(env, rv.*.id()),
                 .Some(root_at2) => match(
@@ -4411,7 +4411,7 @@ reject_second_class_result_outliving :: (
         while(ri < roots.len(), ri = (ri + usize(1)), {
           rp := roots(ri).place.clone();
           match(
-            get_variables_from_env(env, rp.root_name.clone()).last().cloned(),
+            find_variable_in_env(env, rp.root_name.clone()),
             .Some(rv) => match(
               _find_var_by_id(env, rv.*.id()),
               .Some(root_at) => if(root_at.1 >= scope_frame, {
@@ -4579,7 +4579,7 @@ _arg_places :: (fn(arg : &AstExpr, named : bool, env : &Environment, ctx : &Eval
   });
   if(named && is_place && ast_expr_is_atom(&cur), {
     match(
-      get_variables_from_env(env, ast_expr_token(&cur).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone()),
       .Some(rv) => if(!rv.*.is_compile_time_only(), {
         path := ArrayList(String).new();
         (ri : usize) = fields_rev.len();
@@ -5458,7 +5458,7 @@ place_root_binding :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalConte
     });
     cur = ast_rewritten_node(&next);
   });
-  get_variables_from_env(env, ast_expr_token(&cur).*.value.*.clone()).last().cloned()
+  find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone())
 });
 /// E0908: a write of `place` that goes through a `&` reference field
 /// (`v.at.* = x`, `v.at.f = x` or `&mut v.at` with `at : &(T, p)`, decision
@@ -6536,7 +6536,7 @@ note_constant_instance :: (fn(v : &Variable, ctx : &EvalContext) -> unit)({
         Rc(.FuncVal(data, _)) => {
           body := _extent_of(&data.*.*.body);
           if(tokens_of_one_source(&body.first, &at) && (body.first.*.character <= at.*.character) && (at.*.character <= body.last.*.character), {
-            key.push_str(` of ${sf.*.specialized_func_id} ${sf.*.impl_bindings_sig}`.as_str());
+            key.push_str(` of ${sf.*.specialized_func_id} ${bindings_sig_text(&sf.*.impl_bindings_sig)}`.as_str());
           });
         },
         _ => ()
@@ -7234,7 +7234,7 @@ _skipped_operand_drops_value :: (fn(v : &Variable, env : &Environment) -> bool)(
     return(false);
   });
   match(
-    get_variables_from_env(env, v.*.*.name.clone()).last().cloned(),
+    find_variable_in_env(env, v.*.*.name.clone()),
     .Some(sv) => ((sv.*.id() == v.*.*.id()) || _is_param_rebind_of(env, &sv, v)),
     .None => false
   )
@@ -9061,7 +9061,7 @@ ref_chain_leaves_of :: (fn(written : &AstExpr, env : &Environment, atoms_ok : bo
           comp := t_args(ti).clone();
           if(ast_expr_is_atom(&comp) && !is_reference_deref_site(ast_expr_token(&comp)), {
             match(
-              get_variables_from_env(env, ast_expr_token(&comp).*.value.*.clone()).last().cloned(),
+              find_variable_in_env(env, ast_expr_token(&comp).*.value.*.clone()),
               .Some(tv) => if(variable_is_reference_binding(&tv), {
                 out.push(comp);
               }),
@@ -9151,7 +9151,7 @@ _ref_chain_collect :: (fn(written : &AstExpr, env : &Environment, out : &mut Arr
       // on `a : &mut &i32`, `t := a.*` copies the reference `a.*` holds.
       is_reference_deref_site(ast_expr_token(e)) => false,
       true => match(
-        get_variables_from_env(env, ast_expr_token(e).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(e).*.value.*.clone()),
         .Some(av) => if(variable_is_reference_binding(&av), {
           out.push(e.clone());
           true
@@ -9165,7 +9165,7 @@ _ref_chain_collect :: (fn(written : &AstExpr, env : &Environment, out : &mut Arr
         infix.* || !ast_expr_is_atom(&callee.*),
         false,
         match(
-          get_variables_from_env(env, ast_expr_token(&callee.*).*.value.*.clone()).last().cloned(),
+          find_variable_in_env(env, ast_expr_token(&callee.*).*.value.*.clone()),
           .Some(fv) => if(is_function_type(&variable_value_type(&fv)) && fn_result_is_ref(&variable_value_type(&fv)), {
             out.push(e.clone());
             true
@@ -9294,7 +9294,7 @@ chain_leaf_moved_variable :: (fn(leaf : &AstExpr, ctx : &EvalContext) -> Option(
       .Some(li) => if(
         t_slot_is_mut_ref(&li.ty()),
         match(
-          match(li.source_variable(), .Some(sv) => Option(Variable).Some(sv), .None => get_variables_from_env(&li.env(), ast_expr_token(leaf).*.value.*.clone()).last().cloned()),
+          match(li.source_variable(), .Some(sv) => Option(Variable).Some(sv), .None => find_variable_in_env(&li.env(), ast_expr_token(leaf).*.value.*.clone())),
           .Some(lv) => if(variable_is_reference_binding(&lv), Option(Variable).Some(lv), Option(Variable).None),
           .None => Option(Variable).None
         ),
@@ -9646,7 +9646,7 @@ note_ctfe_reference_params :: (fn(names : &ArrayList(String), ft : &TypeValue, e
   while(i < names.len(), {
     if(match(slots.get(i), .Some(s) => t_slot_is_borrow(&s), .None => false), {
       match(
-        get_variables_from_env(env, &names(i)).last().cloned(),
+        find_variable_in_env(env, &names(i)),
         .Some(pv) => if(pv.*.is_compile_time_only(), note_ctfe_reference_param(pv.*.id())),
         .None => ()
       );
@@ -9890,7 +9890,7 @@ local_borrow_place_of :: (fn(e0 : &AstExpr, env : &Environment, ctx : &EvalConte
   if(tok.*.kind != TokenKind.Identifier, {
     return(Option(LocalBorrowPlace).None);
   });
-  root := match(get_variables_from_env(env, tok.*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(Option(LocalBorrowPlace).None));
+  root := match(find_variable_in_env(env, tok.*.value.*.clone()), .Some(v) => v, .None => return(Option(LocalBorrowPlace).None));
   if(root.*.is_compile_time_only(), {
     return(Option(LocalBorrowPlace).None);
   });
@@ -9964,7 +9964,7 @@ local_borrow_value_place_of :: (fn(e : &AstExpr, env : &Environment, ctx : &Eval
   if(p.module_root, {
     return(Option(LocalBorrowPlace).None);
   });
-  root := match(get_variables_from_env(env, &p.root_name).last().cloned(), .Some(v) => v, .None => return(Option(LocalBorrowPlace).None));
+  root := match(find_variable_in_env(env, &p.root_name), .Some(v) => v, .None => return(Option(LocalBorrowPlace).None));
   if(_lb_is_cell_type(&variable_value_type(&root)) || is_pointer_type(&variable_value_type(&root)), {
     return(Option(LocalBorrowPlace).None);
   });
@@ -10045,7 +10045,7 @@ cell_rooted_place_of :: (fn(e0 : &AstExpr, env : &Environment, ctx : &EvalContex
   if(tok.*.kind != TokenKind.Identifier, {
     return(Option(CellRootedPlace).None);
   });
-  root := match(get_variables_from_env(env, tok.*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(Option(CellRootedPlace).None));
+  root := match(find_variable_in_env(env, tok.*.value.*.clone()), .Some(v) => v, .None => return(Option(CellRootedPlace).None));
   if(root.*.is_compile_time_only() || root.*.is_module_level(), {
     return(Option(CellRootedPlace).None);
   });
@@ -10790,7 +10790,7 @@ local_borrow_result_borrow_of :: (fn(e : &AstExpr, env : &Environment, ctx : &Ev
 /// (issues/fixed/2026-12-16-a-holder-of-a-parameters-lend-cannot-be-returned-by-its-name.md).
 _lb_root_is_bound_holder :: (fn(p : &LocalBorrowPlace, env : &Environment) -> bool)(
   match(
-    get_variables_from_env(env, p.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, p.root_name.clone()),
     .Some(hv) => (_lb_same_decl(hv.*.name.clone(), &hv.*.token, p.root_name.clone(), &p.root_decl) && (_is_bound_holder(hv.*.id()) && !variable_is_reference_binding(&hv))),
     .None => false
   )
@@ -10808,7 +10808,7 @@ _lb_places_are_str_parameter_referents :: (fn(info : &LocalBorrowInfo, env : &En
   (i : usize) = usize(0);
   while(i < info.places.len(), i = (i + usize(1)), {
     ok := match(
-      match(info.places.get(i).cloned(), .Some(p) => get_variables_from_env(env, p.root_name.clone()).last().cloned(), .None => Option(Variable).None),
+      match(info.places.get(i).cloned(), .Some(p) => find_variable_in_env(env, p.root_name.clone()), .None => Option(Variable).None),
       .Some(rv) => (rv.*.is_parameter() && variable_is_reference_binding(&rv) && is_str_reference_type(&variable_slot_type(&rv))),
       .None => false
     );
@@ -12669,7 +12669,7 @@ _future_value_roots_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCon
           );
         }, {
           match(
-            get_variables_from_env(env, fr.name.clone()).last().cloned(),
+            find_variable_in_env(env, fr.name.clone()),
             .Some(rv) => {
               mut(place) := local_borrow_place_of_variable(&rv);
               place.own_storage = fr.own_storage;
@@ -13119,7 +13119,7 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
         Rc(.FnCall(_, cr_callee, _, _, _)) => match(
           cr_callee,
           Rc(.Atom(..)) => match(
-            get_variables_from_env(env, ast_expr_token(cr_callee).*.value.*.clone()).last().cloned(),
+            find_variable_in_env(env, ast_expr_token(cr_callee).*.value.*.clone()),
             .Some(sv) => !sv.*.is_compile_time_only(),
             .None => false
           ),
@@ -13202,7 +13202,7 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     (root_is_ref_binding : bool) = match(
       &stripped,
       Rc(.Atom(..)) => match(
-        get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&stripped).*.value.*.clone()),
         .Some(cnr_sv) => variable_is_reference_binding(&cnr_sv),
         .None => false
       ),
@@ -13268,7 +13268,7 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
     // A holder `bind` registered (`c := o`) holds exactly its entries and
     // joins: an empty set holds nothing of this function's.
     no_own_place := match(
-      get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&stripped).*.value.*.clone()),
       .Some(pv) => (!variable_is_reference_binding(&pv) && (pv.*.is_parameter() || _is_bound_holder(pv.*.id()))),
       .None => false
     );
@@ -13462,7 +13462,7 @@ reference_value_root_held :: (fn(arg : &AstExpr, env : &Environment, ctx : &Eval
   if(ast_expr_is_atom(&a), {
     return(
       match(
-        get_variables_from_env(env, ast_expr_token(&a).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&a).*.value.*.clone()),
         // A shared one only (its slot is `&T`: a `&` payload, a binding of
         // such a call's result); a `&mut` payload is reborrowed.
         .Some(rv) => if(variable_is_reference_binding(&rv) && match(variable_slot_type(&rv), Rc(.Reference(_, false, _)) => true, _ => false), _ref_payload_held_of(&a, env), Option(ArrayList(OriginRootPlace)).None),
@@ -13517,7 +13517,7 @@ origin_held_by :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> A
   stripped := ast_expr_strip_borrow_marker(e);
   if(ast_expr_is_atom(&stripped), {
     match(
-      get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&stripped).*.value.*.clone()),
       .Some(sv) => if(sv.*.is_parameter() || !variable_is_reference_binding(&sv), {
         held := ArrayList(OriginRootPlace).new();
         _holder_roots_into(&stripped, env, ctx, &mut held);
@@ -13545,7 +13545,7 @@ _origin_held_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, o
   match(
     _place_chain_root_atom(e),
     .Some(root) => match(
-      get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&root).*.value.*.clone()),
       .Some(rv) => if(rv.*.is_parameter() || !variable_is_reference_binding(&rv), {
         _holder_roots_into(&root, env, ctx, out);
         return(());
@@ -13572,7 +13572,7 @@ _origin_of_reference_arg_into :: (fn(e : &AstExpr, is_mut : bool, env : &Environ
   stripped := ast_expr_strip_borrow_marker(e);
   if(ast_expr_is_atom(&stripped) && !is_reference_read(ast_expr_id(&stripped)), {
     match(
-      get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&stripped).*.value.*.clone()),
       // A by-value binding whose value is a reference with a recorded held
       // set (`f(link)`, `link` a match arm's static view) passed bare passes
       // the reference it holds, as a reference binding does: its held
@@ -13727,7 +13727,7 @@ _deref_read_held_into :: (
           _holder_join_roots_into(&rp.place.root_name, &rp.place.root_decl, &mut in_referent);
         });
         for(&in_referent, held => _origin_push(held.clone(), out));
-        rp_param := match(get_variables_from_env(env, rp.place.root_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false);
+        rp_param := match(find_variable_in_env(env, rp.place.root_name.clone()), .Some(pv) => pv.*.is_parameter(), .None => false);
         // A parameter's own slot (rule O) holds the caller's reference, which
         // the parameter's name stands for.
         if((in_referent.len() == usize(0)) && (!rp_param || rp.place.own_storage), {
@@ -13794,7 +13794,7 @@ _field_read_rooted_at_parameter :: (
 )(
   ast_expr_is_fn_call_of(node, BF_DOT, Option(usize).Some(usize(2))) && match(
     _pos_place_path(node, &mut ArrayList(String).new()),
-    .Some(root) => match(get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(), .Some(rv) => is_body_parameter(&rv, env), .None => false),
+    .Some(root) => match(find_variable_in_env(env, ast_expr_token(&root).*.value.*.clone()), .Some(rv) => is_body_parameter(&rv, env), .None => false),
     .None => false
   )
 );
@@ -13828,7 +13828,7 @@ _field_read_instance_names :: (
   match(
     _pos_place_path(node, &mut steps),
     .Some(root) => match(
-      get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&root).*.value.*.clone()),
       .Some(rv) => match(
         _pos_type_path_names(&variable_slot_type(&rv), &String.new(), &steps),
         .Some(walked) => return(Option(ArrayList(String)).Some(walked.names.clone())),
@@ -13885,7 +13885,7 @@ _origin_bound_names_into :: (
   (ni : usize) = usize(0);
   while(ni < names.len(), ni = (ni + usize(1)), {
     match(
-      get_variables_from_env(env, names(ni).clone()).last().cloned(),
+      find_variable_in_env(env, names(ni).clone()),
       .Some(nv) => if(!nv.*.is_compile_time_only(), {
         _origin_push(OriginRootPlace(place : local_borrow_place_of_variable(&nv), is_mut : is_mut), out);
       }),
@@ -13905,7 +13905,7 @@ _origin_names_into :: (fn(names : &ArrayList(String), is_mut : bool, env : &Envi
     match(
       names.get(ni).cloned(),
       .Some(n) => match(
-        get_variables_from_env(env, n.clone()).last().cloned(),
+        find_variable_in_env(env, n.clone()),
         .Some(nv) => if(!nv.*.is_compile_time_only(), {
           _origin_push(OriginRootPlace(place : local_borrow_place_of_variable(&nv), is_mut : is_mut), out);
         }),
@@ -14193,7 +14193,7 @@ _slot_held_into :: (
       .None => {
         before := out.len();
         _holder_roots_into(s, env, ctx, out);
-        is_param := match(get_variables_from_env(env, ast_expr_token(s).*.value.*.clone()).last().cloned(), .Some(v) => v.*.is_parameter(), .None => false);
+        is_param := match(find_variable_in_env(env, ast_expr_token(s).*.value.*.clone()), .Some(v) => v.*.is_parameter(), .None => false);
         if((out.len() == before) && is_param, {
           _origin_push_place(s, false, env, ctx, out);
         });
@@ -14224,7 +14224,7 @@ lent_place_held_roots :: (
   if(!carries, {
     return(out);
   });
-  is_binding := (ast_expr_is_atom(place) && match(get_variables_from_env(env, ast_expr_token(place).*.value.*.clone()).last().cloned(), .Some(v) => variable_is_reference_binding(&v), .None => false));
+  is_binding := (ast_expr_is_atom(place) && match(find_variable_in_env(env, ast_expr_token(place).*.value.*.clone()), .Some(v) => variable_is_reference_binding(&v), .None => false));
   if(is_binding, {
     _known := _deref_read_held_into(place, env, ctx, &mut out);
     return(out);
@@ -14256,7 +14256,7 @@ _element_held_into :: (
     ),
     Rc(.Atom(..)) => written.clone()
   );
-  base_var := match(&node, Rc(.Atom(_, eh_tok)) => get_variables_from_env(env, eh_tok.*.*.value.*.clone()).last().cloned(), Rc(.FnCall(..)) => Option(Variable).None);
+  base_var := match(&node, Rc(.Atom(_, eh_tok)) => find_variable_in_env(env, eh_tok.*.*.value.*.clone()), Rc(.FnCall(..)) => Option(Variable).None);
   is_local_reference := match(&base_var, .Some(v) => (variable_is_reference_binding(v) && !v.*.*.is_parameter()), .None => false);
   if(!is_local_reference || !_deref_read_held_into(&node, env, ctx, out), {
     _origin_held_into(&node, env, ctx, out);
@@ -14444,7 +14444,7 @@ origin_scope_close :: (fn(roots_in : &ArrayList(OriginRootPlace), scope : &AstEx
       // refers to has its own entry.
     }, if(!r.place.path_only, {
       is_ref_binding := match(
-        get_variables_from_env(env, r.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, r.place.root_name.clone()),
         // Its own slot (rule O) is storage of the scope, gone with it.
         .Some(rv) => (!r.place.own_storage && (_lb_same_decl(rv.*.name.clone(), &rv.*.token, r.place.root_name.clone(), &r.place.root_decl) && variable_is_reference_binding(&rv))),
         .None => false
@@ -15038,7 +15038,7 @@ _holder_roots_into :: (fn(a : &AstExpr, env : &Environment, ctx : &EvalContext, 
   // An atom whose binding is no longer in scope (a match arm binding whose
   // frame ended) falls back to the name-and-module lookup.
   match(
-    get_variables_from_env(env, h_name.clone()).last().cloned(),
+    find_variable_in_env(env, h_name.clone()),
     .Some(hv) => {
       _lb_loop_note_read(&h_name, &hv.*.token, &h_tok);
       _holder_roots_of_name(h_name, &hv.*.token, out, strict : true);
@@ -15216,7 +15216,7 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
   // that borrow no place — `bind` is the `:=`/typed-declaration chokepoint,
   // reached whatever `type_carries_origin` says of a static-only holder.
   match(
-    get_variables_from_env(env, var_name.clone()).last().cloned(),
+    find_variable_in_env(env, var_name.clone()),
     .Some(sb_v) => if(type_spells_checked_static(&variable_value_type(&sb_v)), {
       sb_pv := byvalue_param_origin_names(rhs, env, ctx);
       (mut(sb_roots) : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
@@ -15226,7 +15226,7 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
     .None => ()
   );
   match(
-    get_variables_from_env(env, var_name.clone()).last().cloned(),
+    find_variable_in_env(env, var_name.clone()),
     .Some(bv) => if(!variable_is_reference_binding(&bv), {
       bv_id := bv.*.id();
       g_bound_holders.with_mut({ bv_id }(m) => {
@@ -15246,7 +15246,7 @@ bind :: (fn(binding : &AstExpr, rhs : &AstExpr, var_name : &String, name_tok : &
   // range, as an unarmed binding's.
   rhs_s := ast_expr_strip_borrow_marker(rhs);
   rp_name := ast_expr_token(&rhs_s).*.value.*.clone();
-  (reads_param : bool) = (ast_expr_is_atom(&rhs_s) && is_reference_deref_site(ast_expr_token(&rhs_s)) && (roots.len() > usize(0)) && match(get_variables_from_env(env, rp_name.clone()).last().cloned(), .Some(pv) => pv.*.is_parameter(), .None => false));
+  (reads_param : bool) = (ast_expr_is_atom(&rhs_s) && is_reference_deref_site(ast_expr_token(&rhs_s)) && (roots.len() > usize(0)) && match(find_variable_in_env(env, rp_name.clone()), .Some(pv) => pv.*.is_parameter(), .None => false));
   (rpi : usize) = usize(0);
   while(reads_param && (rpi < roots.len()), rpi = (rpi + usize(1)), {
     if(roots(rpi).place.root_name != rp_name, {
@@ -15456,7 +15456,7 @@ lb_holder_moved :: (fn(variable : &Variable, tok : &Token) -> unit)({
 /// there, while the root is still alive. `end` otherwise.
 _lb_join_root_end :: (fn(variable : &Variable, root_name : &String, end : &Token, at : &Token, env : &Environment) -> Token)(
   match(
-    get_variables_from_env(env, root_name.clone()).last().cloned(),
+    find_variable_in_env(env, root_name.clone()),
     .Some(root_v) => match(
       _lb_binding_site_of(&root_v),
       .Some(root_site) => {
@@ -16385,7 +16385,7 @@ _PosParamPlace :: struct(param : Variable, place : _PosPlaceNames);
 _pos_param_place :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(_PosParamPlace))({
   steps := ArrayList(String).new();
   root := match(_pos_place_path(e, &mut steps), .Some(r) => r, .None => return(Option(_PosParamPlace).None));
-  rv := match(get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(Option(_PosParamPlace).None));
+  rv := match(find_variable_in_env(env, ast_expr_token(&root).*.value.*.clone()), .Some(v) => v, .None => return(Option(_PosParamPlace).None));
   if(!is_body_parameter(&rv, env) || rv.*.is_module_level(), {
     return(Option(_PosParamPlace).None);
   });
@@ -16402,7 +16402,7 @@ _pos_value_names :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalContext
   while(ri < roots.len(), ri = (ri + usize(1)), {
     rt := roots(ri).clone();
     match(
-      get_variables_from_env(env, rt.place.root_name.clone()).last().cloned(),
+      find_variable_in_env(env, rt.place.root_name.clone()),
       .Some(rv) => cond(
         is_body_parameter(&rv, env) => {
           steps := if(rt.place.through_cell, ArrayList(String).new(), rt.place.steps.clone());
@@ -16448,7 +16448,7 @@ _pos_byvalue_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
     match(
       _pos_place_path(e, &mut steps),
       .Some(root) => match(
-        get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&root).*.value.*.clone()),
         .Some(bv) => if(is_body_parameter(&bv, env), {
           match(
             _pos_place_names(&bv, &steps, env, ctx),
@@ -16648,7 +16648,7 @@ value_origin_names :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) 
     match(
       roots.get(ri).cloned(),
       .Some(rt) => match(
-        get_variables_from_env(env, rt.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, rt.place.root_name.clone()),
         .Some(rv) => cond(
           _is_own_frame_parameter_place(&rv, &rt.place, env) => if(!out.contains(&rv.*.name), {
             out.push(rv.*.name.clone());
@@ -17082,7 +17082,7 @@ _subset_root_names_into :: (
 )({
   (is_local : bool) = false;
   match(
-    get_variables_from_env(env, at.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, at.root_name.clone()),
     .Some(rv) => cond(
       _is_own_frame_parameter_place(&rv, at, env) => {
         names.push(rv.*.name.clone());
@@ -17344,7 +17344,7 @@ _byvalue_param_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : 
   match(
     e,
     Rc(.Atom(_, bp_tok)) => match(
-      get_variables_from_env(env, bp_tok.*.*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, bp_tok.*.*.value.*.clone()),
       .Some(bp_v) => if(is_body_parameter(&bp_v, env) && !variable_is_reference_binding(&bp_v) && !t_slot_is_borrow(&variable_slot_type(&bp_v)), {
         match(
           param_declared_origin_slot(&bp_v, env, ctx),
@@ -17411,7 +17411,7 @@ _static_offending_root :: (fn(roots : &ArrayList(OriginRootPlace), skip : &Strin
     match(
       roots.get(ri).cloned(),
       .Some(rt) => if((rt.place.root_name != skip.*) && match(
-        get_variables_from_env(env, rt.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, rt.place.root_name.clone()),
         .Some(rv) => !(_static_module_level(&rv) || (!rt.place.own_storage && (rv.*.is_parameter() && _static_slot_param(&rv, env, ctx)))),
         // A hidden temporary, a lost or a scrutinee pseudo-place: never
         // static.
@@ -17592,7 +17592,7 @@ _static_value_offense :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalCo
   // with: `slot.replace(g)` for `g : &(X, static)` stores what the caller was
   // checked to pass
   // (issues/fixed/2026-11-27-a-static-reference-parameter-passed-on-to-a-static-holders-method-is-e0923.md).
-  if(ast_expr_is_atom(value) && match(get_variables_from_env(env, ast_expr_token(value).*.value.*.clone()).last().cloned(), .Some(sp_v) => (sp_v.*.is_parameter() && _static_slot_param(&sp_v, env, ctx)), .None => false), {
+  if(ast_expr_is_atom(value) && match(find_variable_in_env(env, ast_expr_token(value).*.value.*.clone()), .Some(sp_v) => (sp_v.*.is_parameter() && _static_slot_param(&sp_v, env, ctx)), .None => false), {
     return(Option(String).None);
   });
   pv := byvalue_param_origin_names(value, env, ctx);
@@ -17866,7 +17866,7 @@ _capture_store :: (fn(variable : &Variable, bco : &BorrowCaptureOuter, roots : &
       ground.get(gi).cloned(),
       .Some(gr) => if(gr.place.root_name != variable.*.*.name, {
         match(
-          get_variables_from_env(env, gr.place.root_name.clone()).last().cloned(),
+          find_variable_in_env(env, gr.place.root_name.clone()),
           .Some(rv) => cond(
             is_body_parameter(&rv, env) => try(
               raise_flow_violation(
@@ -17933,7 +17933,7 @@ _capture_state_store :: (fn(variable : &Variable, roots : &ArrayList(OriginRootP
       ground.get(gi).cloned(),
       .Some(gr) => if(gr.place.root_name != variable.*.*.name, {
         match(
-          get_variables_from_env(env, gr.place.root_name.clone()).last().cloned(),
+          find_variable_in_env(env, gr.place.root_name.clone()),
           .Some(rv) => cond(
             (rv.*.is_module_level() || rv.*.is_compile_time_only()) => (),
             borrow_capture_outer(rv.*.id()).is_some() => (),
@@ -18062,7 +18062,7 @@ store_through_mut_join :: (fn(targets : &ArrayList(OriginRootPlace), own : &Stri
     t := targets(ti).clone();
     if(t.is_mut && !t.place.module_root && (t.place.root_name != own.*), {
       match(
-        get_variables_from_env(env, t.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, t.place.root_name.clone()),
         .Some(rv) => if(!rv.*.is_module_level() && !rv.*.is_compile_time_only() && !_variables_contain(&holders, &rv.*.name), {
           whole.push((t.place.steps.len() == usize(0)) && !t.place.through_cell && variable_is_reference_binding(&rv));
           holders.push(rv);
@@ -18110,7 +18110,7 @@ flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &Str
     // store lands in too. `shared_cell` is false for every non-cell call.
     if((t.is_mut || (shared_cell && !t.place.module_root)) && (t.place.root_name != own.*), {
       match(
-        get_variables_from_env(env, t.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, t.place.root_name.clone()),
         // A shared target whose type carries no origin holds no reference
         // the store could land in (an arena's slots are raw storage, which
         // carries none: R0), so it takes no join: a cell store through a
@@ -18207,7 +18207,7 @@ store_via_mut_reference :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalCo
     if(ast_expr_is_atom(&n), {
       return(
         match(
-          get_variables_from_env(env, ast_expr_token(&n).*.value.*.clone()).last().cloned(),
+          find_variable_in_env(env, ast_expr_token(&n).*.value.*.clone()),
           .Some(av) => match(local_borrow_info_of_variable(&av), .Some(ai) => if(ai.is_mut, Option(AstExpr).Some(n.clone()), Option(AstExpr).None), .None => Option(AstExpr).None),
           .None => Option(AstExpr).None
         )
@@ -18225,7 +18225,7 @@ store_via_mut_reference :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalCo
 store_via_targets :: (fn(via : &AstExpr, env : &Environment, ctx : &EvalContext) -> ArrayList(OriginRootPlace))(
   cond(
     ast_expr_is_atom(via) => match(
-      get_variables_from_env(env, ast_expr_token(via).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(via).*.value.*.clone()),
       .Some(vv) => variable_holder_roots(&vv),
       .None => ArrayList(OriginRootPlace).new()
     ),
@@ -18294,7 +18294,7 @@ reference_reborrow_chain :: (fn(start : &Variable, max_links : usize, env : &Env
             pl := places(pi).place.clone();
             if((pl.steps.len() == usize(0)) && !pl.through_cell && !pl.module_root, {
               match(
-                get_variables_from_env(env, pl.root_name.clone()).last().cloned(),
+                find_variable_in_env(env, pl.root_name.clone()),
                 .Some(nv) => if(variable_is_reference_binding(&nv) && (nv.*.name != cur.*.name), {
                   (seen : bool) = false;
                   (si : usize) = usize(0);
@@ -18400,7 +18400,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
     match(
       ground.get(di).cloned(),
       .Some(gr) => match(
-        get_variables_from_env(env, gr.place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, gr.place.root_name.clone()),
         .Some(dv) => {
           is_hidden = for_desugar_site_of(&dv.*.token).is_some();
         },
@@ -18433,7 +18433,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
       ground.get(gi).cloned(),
       .Some(gr) => {
         match(
-          get_variables_from_env(env, gr.place.root_name.clone()).last().cloned(),
+          find_variable_in_env(env, gr.place.root_name.clone()),
           .Some(root_v) => {
             root_live_to := _lb_join_root_end(variable, &gr.place.root_name, &range.end, at, env);
             match(
@@ -18573,7 +18573,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
 /// evaluated (a reborrow through it).
 _lb_root_is_body_parameter :: (fn(root : &OriginRootPlace, env : &Environment, ensures(!r || !root.place.module_root)) -> (r : bool))(
   match(
-    get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, root.place.root_name.clone()),
     .Some(rv) => (!root.place.module_root && (is_body_parameter(&rv, env) && _lb_same_decl(rv.*.name.clone(), &rv.*.token, root.place.root_name.clone(), &root.place.root_decl))),
     .None => false
   )
@@ -19110,8 +19110,8 @@ _lb_loop_judge_scope :: (
   if(place.module_root, {
     return(.Ok(()));
   });
-  holder := match(get_variables_from_env(env, c.name.clone()).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
-  root := match(get_variables_from_env(env, place.root_name.clone()).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  holder := match(find_variable_in_env(env, c.name.clone()), .Some(v) => v, .None => return(.Ok(())));
+  root := match(find_variable_in_env(env, place.root_name.clone()), .Some(v) => v, .None => return(.Ok(())));
   root_site := match(_lb_binding_site_of(&root), .Some(site) => site, .None => return(.Ok(())));
   if(_lb_tok_after(&_lb_join_root_end(&holder, &place.root_name, end, loop_last, env), &root_site.scope_end), {
     try(
@@ -19402,7 +19402,7 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
     return(());
   });
   through_reference := match(
-    get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, root.place.root_name.clone()),
     .Some(gv) => (variable_is_reference_binding(&gv) || for_desugar_site_of(&gv.*.token).is_some()),
     .None => true
   );
@@ -19416,7 +19416,7 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
   // Rule P: the join keeps what a `&mut` reference binding borrows, not the
   // binding, so the binding is pinned while the stored reborrow may live.
   match(
-    get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, root.place.root_name.clone()),
     .Some(pv) => if(variable_is_reference_binding(&pv) && for_desugar_site_of(&pv.*.token).is_none(), {
       _pin_reference_handle(&pv, root.is_mut, at, env);
     }),
@@ -19743,7 +19743,7 @@ _return_check_drop_param :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCon
           .Some(operand) => match(
             _place_path_segments(&operand),
             .Some(segs) => match(
-              get_variables_from_env(env, segs(usize(0)).clone()).last().cloned(),
+              find_variable_in_env(env, segs(usize(0)).clone()),
               .Some(lv) => try(_check_drop_param_yield(&lv, &segs, e, &drop_res_ty, ctx)),
               .None => ()
             ),
@@ -19776,7 +19776,7 @@ _reject_returned_parameter_slot :: (
   while(i < roots.len(), i = (i + usize(1)), {
     if(roots(i).place.own_storage, {
       match(
-        get_variables_from_env(env, roots(i).place.root_name.clone()).last().cloned(),
+        find_variable_in_env(env, roots(i).place.root_name.clone()),
         .Some(rv) => if(rv.*.is_parameter(), {
           try(
             raise_flow_violation(
@@ -19885,7 +19885,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Res
       (oi : usize) = usize(0);
       while(oi < roots.len(), {
         match(
-          get_variables_from_env(env, roots(oi).place.root_name.clone()).last().cloned(),
+          find_variable_in_env(env, roots(oi).place.root_name.clone()),
           .Some(rv) => if(rv.*.is_parameter(), {
             // A by-value parameter's slot is a local of this function — the
             // callee's own frame, which the call ends — so a result holding
@@ -20054,7 +20054,7 @@ origin_holding_parameters :: (
   while(i < labels.len(), i = (i + usize(1)), {
     name := match(labels.get_cloned(i), .Some(l) => l, .None => continue);
     match(
-      get_variables_from_env(env, name.clone()).last().cloned(),
+      find_variable_in_env(env, name.clone()),
       .Some(v) => if(_parameter_holds_origins(&v), {
         out.push(name);
       }),
@@ -20101,7 +20101,7 @@ _note_fn_future_result_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &
   while(ri < roots.len(), ri = (ri + usize(1)), {
     rn := roots(ri).place.root_name.clone();
     match(
-      get_variables_from_env(env, rn.clone()).last().cloned(),
+      find_variable_in_env(env, rn.clone()),
       .Some(rv) => if(rv.*.is_parameter() && !names.contains(&rn), {
         names.push(rn);
       }),
@@ -20727,7 +20727,7 @@ _name_occurs_invariant_args :: (fn(inst : &TypeValue, tas : &SharedList(TypeValu
 /// site of a function: the answer is memoized by the type's IDENTITY — the
 /// `type_key` memos' discipline (`types/type-key.yo`; also
 /// `g_lacks_copy_fast` in trait-checking.yo) — handles sorted by address, a
-/// parallel answer list, both lists cleared whenever the type-key epoch
+/// parallel answer list, both lists cleared whenever the type-answers epoch
 /// moves (a registration may change what `_ctor_param_name_at` reads) or
 /// the list reaches `TYPE_IDENTITY_CACHE_CAP`. EVERY handle is recorded,
 /// not only `type_identity_cacheable` ones: this walk reads no field that
@@ -20807,10 +20807,10 @@ invariant_origin_names :: (fn(ty : &TypeValue) -> ArrayList(String))({
     });
     return(ArrayList(String).new());
   });
-  if(g_invariant_names_epoch != type_key_epoch(), {
+  if(g_invariant_names_epoch != type_answers_epoch(), {
     g_invariant_names_handles.with_mut(xs => xs.clear());
     g_invariant_names_answers.with_mut(xs => xs.clear());
-    g_invariant_names_epoch = type_key_epoch();
+    g_invariant_names_epoch = type_answers_epoch();
   });
   (slot : usize) = g_invariant_names_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_invariant_names_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
@@ -20827,7 +20827,7 @@ invariant_origin_names :: (fn(ty : &TypeValue) -> ArrayList(String))({
   // Record the answer only when the epoch it was computed in still holds:
   // the walk reads the constructor registry (`_ctor_param_name_at`), and a
   // registration since the lookup would change what it reads.
-  if(g_invariant_names_epoch == type_key_epoch(), {
+  if(g_invariant_names_epoch == type_answers_epoch(), {
     if(g_invariant_names_handles.with(xs => xs.len()) >= TYPE_IDENTITY_CACHE_CAP, {
       g_invariant_names_handles.with_mut(xs => xs.clear());
       g_invariant_names_answers.with_mut(xs => xs.clear());
@@ -20938,7 +20938,7 @@ _payload_gen_held_into :: (fn(var_id : usize, out : &mut ArrayList(OriginRootPla
 /// pattern gave it, and what the stores into it joined since.
 _ref_payload_held_of :: (fn(a : &AstExpr, env : &Environment) -> Option(ArrayList(OriginRootPlace)))(
   match(
-    get_variables_from_env(env, ast_expr_token(a).*.value.*.clone()).last().cloned(),
+    find_variable_in_env(env, ast_expr_token(a).*.value.*.clone()),
     .Some(v) => {
       held := ArrayList(OriginRootPlace).new();
       if(!_payload_gen_held_into(v.*.id(), &mut held), {
@@ -21019,7 +21019,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
         root.place.own_storage,
         Option(AstExpr).None,
         match(
-          get_variables_from_env(env, root.place.root_name.clone()).last().cloned(),
+          find_variable_in_env(env, root.place.root_name.clone()),
           .Some(v) => if(!v.*.is_parameter() && !v.*.is_compile_time_only() && v.*.is_borrow_match_binding() && (depth < u32(8)), borrow_match_source(v.*.id()), Option(AstExpr).None),
           .None => Option(AstExpr).None
         )
@@ -21032,7 +21032,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
         // scrutinee. A reference (`a : &T`) is read as written; a place that
         // is not a reference is lent (R-LEND: `o` gives `[o]`, which its own
         // origin, empty for an owned local, would lose).
-        scr_is_ref := (match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&scr_e)), .Some(si) => match(&si.ty(), Rc(.Reference(..)) => true, _ => false), .None => false) || (ast_expr_is_atom(&scr_e) && match(get_variables_from_env(env, ast_expr_token(&scr_e).*.value.*.clone()).last().cloned(), .Some(sv) => (sv.*.is_ref() || variable_is_reference_binding(&sv)), .None => false)));
+        scr_is_ref := (match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&scr_e)), .Some(si) => match(&si.ty(), Rc(.Reference(..)) => true, _ => false), .None => false) || (ast_expr_is_atom(&scr_e) && match(find_variable_in_env(env, ast_expr_token(&scr_e).*.value.*.clone()), .Some(sv) => (sv.*.is_ref() || variable_is_reference_binding(&sv)), .None => false)));
         scr_lend := if(!scr_is_ref && local_borrow_place_of(&scr_e, env, ctx).is_some(), {
           lent := ArrayList(OriginRootPlace).new();
           _origin_push_lend(&scr_e, false, env, ctx, &mut lent);

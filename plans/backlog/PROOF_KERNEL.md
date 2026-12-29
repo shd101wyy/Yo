@@ -212,8 +212,8 @@ one.*
 | K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; the kernel's evaluation speed on Lean's LRAT checker over a mid-size certificate (§8, question 2); mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
 | K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). A clause that calls a function with a contract is never proved from that contract until the call is shown to return: it stays an assert ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md)). While `encode.yo` can follow the walk, the fixtures' Z3 verdicts test K4's changes to it before and after. *(Amended by K-D12: the deletion that follows happens at K6, and the Lean encoder joins `encode.yo` instead of replacing it.)* **Z3 leaves CI in the change that replaces `encode.yo`:** each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted. `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export; the record is made and no solver is left in the tree | after K2 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel. K5 decides how a call inside a clause is shown to return | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
-| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). Z3 went at K4; if K4 kept `encode.yo`, it goes here at the latest | the count at 100% for a week | when it holds |
-| after K6 | Written specs by default (DEFAULT_ON_VERIFICATION S6d, on its conditions T1 to T3); proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | not before K6 |
+| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). Z3 went at K4; if K4 kept `encode.yo`, it goes here at the latest | the count at 100% for a week | v0.3.4 |
+| after K6 | Written specs by default (DEFAULT_ON_VERIFICATION S6d, on its conditions T1 to T3); proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | S6d v0.3.5, S7 v0.3.8 |
 
 **K1 as built (branch `v0292/k1`, 2026-12-21).** `std/big-nat` holds `BigNat`, a natural with no width: base 2^32
 limbs, least significant first, no leading zero limb, so `==` compares limbs. The surface is the kernel's list.
@@ -660,8 +660,8 @@ this section is the later one; the rows it amends say so.
 | **KR** | **The builds report.** `yo check`, `yo compile` and `yo build` end with one line, for example `contracts: 1,840 checks, 412 proved, 1,428 checked at run time; 57 clauses unchecked`. `yo check --report` (with `--format json` and `--explain <fn>`, K-D7's names) lists every check of the package with one status: `proved`, `runs`, `cannot run`. The binary is the same as without it. `yo test` proves nothing and keeps every check. A check whose obligation has a counter-example is not an error: the generator over-approximates, so `--explain` shows it as a counter-example of the obligation | Nets N1 to N6 of §11.6 hold; the proved set of `./std` and of `./src` has the same hash on the Linux box, the Mac and CI, cold and warm; cost published (cold, warm, memory), not a gate | v0.2.98; v0.2.97 if KY and KS both land by about 2027-01-10 |
 | **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | KR's gate has held on ten consecutive develop batteries with no proved check failing; nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
 | **KE2** | **A proved `requires` is skipped by the call.** A function with a running `requires` is printed with a checked and an unchecked entry. A direct call whose `requires` are all proved under §11.5 calls the unchecked one. A function value, a `dyn` table, a closure, an exported symbol and every C caller name the checked one | KE's, and twin fixtures for each kind of indirect call | v0.3.1 |
-| **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.2) run against kept twins with no proved check failing | not before v0.3.2 |
-| **K6**, then **S7** | Parity; a clause nothing runs must be proved, and `unchecked` ends; Z3 leaves CI. Then proved by default (PROVED_BY_DEFAULT S7) | §5's K6 row; PROVED_BY_DEFAULT's | when it holds |
+| **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.1) run against kept twins with no proved check failing | not before v0.3.2 |
+| **K6**, then **S7** | Parity; a clause nothing runs must be proved, and `unchecked` ends; Z3 leaves CI. Then proved by default (PROVED_BY_DEFAULT S7) | §5's K6 row; PROVED_BY_DEFAULT's | K6 v0.3.4, S7 v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5) |
 
 K4 and K5 are no longer steps in front of the builds. K4 is what is left of the encoder after KS: the sorts of the
 ghost collections, `logic` as Lean definitions, `lemma` as theorems, and `yo check --lean-export`. K5 is the passes
@@ -708,21 +708,46 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      copy of every fact before it, so one function with 900 checks passed 20 GB
 >      ([issue](../../issues/fixed/2026-12-27-the-obligations-of-one-large-body-take-gigabytes.md)).
 
-> **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover).
+> **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover). In the order of the work:
 >
-> - **The emitter.** Erasing is a pass over YIR (`src/yir/erase.yo`, not written), so it reaches the program only when the C
->   or the LLVM IR is printed from YIR ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98).
->   The pass and its net N7 need only the lowered bodies and can be written before.
-> - **The rows it reads.** It has them: a row is one `check`, `proved` only when every obligation of that `check` is. An
->   `invariant` is such a check since #2790. KE's row above does not name it among what is erased. Proposed: it is erased
->   too, under that rule.
-> - **The evidence.** Ten consecutive develop batteries in which no proved check fails (`proved-checks`, net N4), counted from
->   #2797, and the twin fixtures of N8.
-> - **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a memory
->   that CI has. The memory is there:
->   it stayed at 8.6 GB. The time is not: a run (2026-12-28) was stopped after 3 hours of CPU time without an end, so a
->   budget of steps for each function comes first.
-> - **Not in the way:** a cache. It makes the second build cheap and changes no verdict.
+> 1. **The statements of a check (Y2): written.** A `check` names the first statement that is there for it alone
+>    (`CheckFail.from`), rule V13 of the validator asks that they are, and `erase_checks` (`src/yir/erase.yo`) gives a body without
+>    given checks and their statements. `tests/internal/yir-erase.test.yo` is net N7 on every kind of check that is lowered.
+>    Nothing calls the pass yet.
+> 2. **Which checks may go: written.** Not every proved one. `prove_checks` (`src/verifier/prove.yo`) answers pairs of a body and a
+>    statement beside its rows, without a check that was proved through the body of a callee with a contract (the note under
+>    §11.5), and `erasable_checks` (`src/verifier/erasable.yo`) takes from these every `requires` and each check whose own
+>    statements can end a run (the next note), unless what could end it is proved as well. `tests/internal/prove-erase.test.yo`
+>    asks it on `tests/yir/erase/stops.yo`.
+> 3. **The callee's contract in place of its body.** Until the generator reads a contracted callee by its `requires` and its
+>    `ensures` alone, item 2 leaves out the checks that were proved through one.
+> 4. **`old` (Y3).** The copy that `old(...)` takes at the entry stays when the last check that reads it goes. That is a cost and no
+>    error, so it can come after the first version.
+> 5. **The printer.** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed from YIR
+>    ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
+>    evaluation and given up then; with `erase` they go on to the printer.
+> 6. **The setting**: `--proved-checks erase`, `proved_checks` in `build.yo`, and the line that names the erased set.
+> 7. **The evidence.** Ten develop batteries one after the other in which no proved check fails (`proved-checks`, net N4), counted
+>    from #2797, and the twin fixtures of N8.
+> 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a
+>    memory that CI has. The memory is there: it stayed at 8.6 GB. No run over all of `src` has come to its end yet: with a
+>    budget of steps for each function, one was stopped after 5 h 22 min of CPU time (2026-12-28). A part at a time ends:
+>    `src/kernel` takes 5 minutes, `src/yir` 4.
+>
+> An `invariant` is one check at the head of its loop since #2790, and its row is `proved` only when each way in is. KE's row
+> above does not name it among what is erased. Proposed: it is erased too, under that rule. A result cache is not in the
+> way: it makes the second build cheap and changes no verdict.
+
+> **A clause can end a run before its check is reached** (2026-12-27, found while Y2 was written). The obligation of a check assumes
+> what the path went through, and the statements of the clause are on that path. `ensures((n + u8(1)) == r)` has an
+> addition with an overflow check of its own; `ensures(f(r))` calls `f`, which may panic, fail a check or not return. The
+> proof says that the clause is true in the runs that get past these. With the clause gone the other runs go on too, and there
+> nothing was proved: a later check that was proved from this one would rest on nothing. So a clause goes only when nothing in
+> it can end a run: its inner checks are proved and go with it, and each function that it calls is one that always returns
+> (no `requires`, no panic, no loop, no recursion, every check in it proved, no write through a pointer, and the same of what it
+> calls). A clause that writes through a pointer itself stays as well, because what it writes is read later.
+> `Ranges.holds`
+> lists what a range has. §11.4's Y2 says "the calls inside a clause go with it"; that holds under this rule only.
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
@@ -772,7 +797,7 @@ and Y6 are wanted by about 2027-01-02 for KY, Y2 and Y3 by v0.2.98 for KE.
 | # | Addition | Why |
 | --- | --- | --- |
 | Y1 | A `check` carries a stable id: the function's definition id and instance, the kind, and the clause's index in the signature; a guard carries its node's token and its kind. Today it has the node id of one process | the cache key, the report, the proved set's hash and the oracle of N7 must mean the same in two processes |
-| Y2 | **A clause range.** The statements that compute one check's operand are consecutive and the `check` names the first. A validator rule: the range assigns only temporaries that nothing outside it reads, takes no `&mut` of an outside place, drops only its own temporaries, and holds no `suspend` | erasure is then a deletion the validator can re-check, the calls inside a clause go with it, and a callee's clause can be evaluated at a call site |
+| Y2 | **A clause range.** The statements that compute one check's operand are consecutive and the `check` names the first. A validator rule: the range assigns only temporaries that nothing outside it reads, takes no `&mut` of an outside place, drops only its own temporaries, and holds no `suspend` | erasure is then a deletion the validator can re-check, the calls inside a clause go with it (under the rule of the note in §11.2), and a callee's clause can be evaluated at a call site |
 | Y3 | An `old` snapshot is a local of kind `old` (§5.2 of LOWERED_IR has the kind; today only the name `__yo_contract_old_N` marks it), its statements are a range with the reason `old-value`, and it lists the checks that read it | the copy `old` keeps is removed when every check that reads it is |
 | Y4 | The body names its function (definition id and instance), and its signature has a table of the written clauses: id, kind, whether it runs (the classifier `_contract_clause_runs`), whether the function is `assumed()`, and the statements of its checks | the callee's contract at a call site; the status `cannot run` in the report; the rule of §11.5 for a trusted clause |
 | Y5 | A `loop` region carries its loop's node and the ids of its `invariant` and `decreases` clauses | the loop rule finds the invariant that cannot run, which has no statement (the row says which: `runs`) |
@@ -844,7 +869,7 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | N1 | Every "proved" has a term the kernel accepted for exactly that proposition; a pass is never believed | a pass | KS |
 | N2 | Z3 judges KY's obligations on the fixtures: no negative fixture is fully proved. This does not depend on how strong the search is | the generator | KY |
 | N3 | Every obligation the kernel path proves is `unsat` for Z3 through `encode.yo`: two translations of one VC IR term | the Lean encoder, the kernel | KS |
-| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. From v0.3.2 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
+| N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
 | N5 | The terms of std's and the fixtures' proved obligations are exported and checked by a second checker of Lean's format, nightly | the kernel | KR |
 | N6 | The table that gives each `prim` operator its VC IR term is compared with the C the emitter prints for it, on the edge values of every integer type, by a generated program | the generator's arithmetic | KY |
 | N7 | The dump of a body with `erase` differs from the one with `keep` only by removed clause ranges whose ids are in the proved set (SAFE_MODE_5B §5.3's oracle, on YIR) | the erasure pass | KE |

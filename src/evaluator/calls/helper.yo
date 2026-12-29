@@ -186,6 +186,8 @@
   LoopBodyCtx,
   CapturedVarInfo,
   SpecializingFunctionInfo,
+  bindings_sig_new,
+  bindings_sig_text,
   SpecializedFunctionCache,
   SpecializedFunctionCacheEntry,
   in_def_time_trial,
@@ -285,7 +287,7 @@
 } :: import("../../function-value.yo");
 { enrich_captured_variables, create_capture_type_and_value, FuncCapturedVarInfo, alias_closure_some_id, note_closure_for_some_id } :: import("../utils/closure.yo");
 { AnyError } :: import("std/error");
-{ debug_knob, module_text } :: import("../../utils.yo");
+{ debug_knob, module_text, trace_impl_origins, trace_warm } :: import("../../utils.yo");
 { registration_owner } :: import("../values/type-trait-methods.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -915,7 +917,7 @@ _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
     Rc(.Atom(_, tok)) => cond(
       (tok.*.*.kind != TokenKind.Identifier) => _MarkerPlace.NotAPlace,
       true => match(
-        get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+        find_variable_in_env(env, &tok.*.*.value.*),
         .Some(v) => cond(
           v.*.is_compile_time_only() => _MarkerPlace.NotAPlace,
           // A `match` binding that borrows the part it binds (`match(&o, …)`,
@@ -3137,6 +3139,9 @@ compute_compile_time_signature :: (
 /// by the stable func_id shares one cache across every caller for the whole
 /// process lifetime.
 (g_specialized_fn_caches : RefCell(ArrayList(SpecializedFunctionCacheEntry))) = RefCell(ArrayList(SpecializedFunctionCacheEntry)).new(ArrayList(SpecializedFunctionCacheEntry).new());
+/// Where `g_specialized_fn_caches` holds the entry of each function: an entry
+/// is added once and keeps its place.
+(g_specialized_fn_at : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
 /// Look up a cached specialization by `func_id` and compile-time args.
 ///
 /// Returns `Some(specialized_func_val)` if a matching cache entry is found,
@@ -3203,6 +3208,20 @@ _compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &Array
   });
   true
 });
+/// The first specialization of table entry `ei`, from index `from` on, that was
+/// made for these compile-time arguments; the number of its specializations
+/// when none was. The table is borrowed once for the search, not once for each
+/// specialization.
+_next_specialization_for :: (fn(ei : usize, from : usize, compile_time_arg_values : &ArrayList(EvalValue), ensures(r >= from)) -> (r : usize))(
+  g_specialized_fn_caches.with({ compile_time_arg_values, ei, from }(xs) => {
+    entry := xs.index(ei);
+    (ci : usize) = from;
+    while((ci < entry.caches.len()) && !_compile_time_args_equal(&entry.caches(ci).compile_time_arg_values, compile_time_arg_values), {
+      ci = (ci + usize(1));
+    });
+    ci
+  })
+);
 _find_specialization_cache :: (
   fn(
     ctx : &EvalContext,
@@ -3211,161 +3230,154 @@ _find_specialization_cache :: (
     runtime_parameter_types : &ArrayList(TypeValue)
   ) -> Option(EvalValue)
 )({
-  n_entries := g_specialized_fn_caches.with(_c_len_2);
-  (ei : usize) = usize(0);
-  (result : Option(EvalValue)) = Option(EvalValue).None;
-  while((ei < n_entries) && result.is_none(), {
-    // Each entry's id and compile-time arguments are compared in place, and
-    // only a specialization that matches them is copied: copying the entry
-    // copies every specialization of the function, for each lookup.
-    is_entry := g_specialized_fn_caches.with({ func_id, ei }(xs) => (xs(ei).func_id == func_id.*));
-    n_caches := if(is_entry, g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len()), usize(0));
-    (ci : usize) = usize(0);
-    while((ci < n_caches) && result.is_none(), {
-      ct_match := g_specialized_fn_caches.with({ compile_time_arg_values, ei, ci }(xs) => _compile_time_args_equal(&xs(ei).caches(ci).compile_time_arg_values, compile_time_arg_values));
-      if(ct_match, {
-        cache := g_specialized_fn_caches.with({ ei, ci }(xs) => xs(ei).caches(ci).clone());
-        if(debug_knob(`YO_DEBUG_CLFID`).is_some(), {
-          eprintln(`[clf-hit] fid=${func_id} ci=${ci.to_string()} of ${n_caches.to_string()}`);
-        });
-        // Check runtime parameter types match (exact match)
-        n_rt := cache.runtime_parameter_types.len();
-        n_cur_rt := runtime_parameter_types.len();
-        rt_match := (n_rt == n_cur_rt);
-        if(rt_match, {
-          (rti : usize) = usize(0);
-          while((rti < n_rt) && rt_match, {
-            cached_ty := match(cache.runtime_parameter_types.get(rti).cloned(), .Some(t) => t, .None => t_unit());
-            current_ty := match(runtime_parameter_types.get(rti).cloned(), .Some(t) => t, .None => t_unit());
-            // ABSTRACT-vs-CONCRETE never matches: the compat check
-            // accepts an existential SomeT against a concrete type
-            // (trait subsumption), which returned the def-era
-            // TYPE-ERASED spec (param minted from the bare declared
-            // SomeT → void*) to a caller whose arg RESOLVES to the
-            // concrete capture struct — `(void*)(<struct value>)`,
-            // the stage-2 dyn-capture cluster. Runtime param types
-            // here are post-_spec_resolve_arg_ty, so requiring the
-            // same SomeT-ness keeps def-era reuse (bare↔bare) and
-            // concrete reuse (struct↔struct) intact.
-            cached_is_some := is_some_type(&cached_ty);
-            current_is_some := is_some_type(&current_ty);
-            // A closure's CAPTURE STRUCT is its identity: two closures
-            // capturing the same variables have structurally identical
-            // (anonymous) capture structs that `are_types_compatible_exact`
-            // cannot tell apart, so a forwarded closure param hit the
-            // FIRST closure's specialization
-            // (issues/fixed/forwarded-closure-param-shares-specialization.md).
-            // The same holds ONE POINTER DEEP: the payload-taking
-            // helpers of a boxed closure (`Box(T)._free_cell(cell : *T,
-            // ...)`, prelude `drop_in_place(p : *T)`) compare their
-            // `*capture` argument structurally, so the second closure's
-            // box-dispose trial reused the first's spec and passed the
-            // second's capture struct to the first's parameter
-            // (two `dyn(Box.new(closure))` of one `Dyn(FnOnce(...))`,
-            // incompatible-pointer-types C error).
-            // Each side is read at its resolution chain's end: the
-            // `cell : *T` of a specialized generic body is `*T` with
-            // `T` a type variable resolved to the capture struct, so
-            // the bare-`Struct` match never saw it.
-            _cap_ids_differ :: (
-              fn(c_in : &TypeValue, n_in : &TypeValue) -> bool
-            )({
-              c := resolution_chain_end(c_in);
-              n := resolution_chain_end(n_in);
-              match(
-                &c,
-                Rc(.Struct({ id : cap_cid })) => match(
-                  &n,
-                  Rc(.Struct({ id : cap_nid })) => ((cap_cid.starts_with("capture_") || cap_nid.starts_with("capture_")) && (cap_cid.* != cap_nid.*)),
-                  _ => false
-                ),
-                _ => false
-              )
-            });
-            cap_ids_differ := cond(
-              (is_pointer_type(&cached_ty) && is_pointer_type(&current_ty)) => match(
-                &cached_ty,
-                Rc(.Pointer(cached_cap_pt)) => match(
-                  &current_ty,
-                  Rc(.Pointer(current_cap_pt)) => _cap_ids_differ(&cached_cap_pt.*, &current_cap_pt.*),
-                  _ => false
-                ),
+  ei := match(g_specialized_fn_at.with({ func_id }(m) => m.get(func_id).copied()), .Some(at) => at, .None => return(Option(EvalValue).None));
+  {
+    // The compile-time arguments are compared in place, and only a
+    // specialization that matches them is copied: copying the entry copies
+    // every specialization of the function, for each lookup.
+    n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
+    (ci : usize) = _next_specialization_for(ei, usize(0), compile_time_arg_values);
+    while(ci < n_caches, {
+      cache := g_specialized_fn_caches.with({ ei, ci }(xs) => xs(ei).caches(ci).clone());
+      if(debug_knob(`YO_DEBUG_CLFID`).is_some(), {
+        eprintln(`[clf-hit] fid=${func_id} ci=${ci.to_string()} of ${n_caches.to_string()}`);
+      });
+      // Check runtime parameter types match (exact match)
+      n_rt := cache.runtime_parameter_types.len();
+      n_cur_rt := runtime_parameter_types.len();
+      rt_match := (n_rt == n_cur_rt);
+      if(rt_match, {
+        (rti : usize) = usize(0);
+        while((rti < n_rt) && rt_match, {
+          cached_ty := match(cache.runtime_parameter_types.get(rti).cloned(), .Some(t) => t, .None => t_unit());
+          current_ty := match(runtime_parameter_types.get(rti).cloned(), .Some(t) => t, .None => t_unit());
+          // ABSTRACT-vs-CONCRETE never matches: the compat check
+          // accepts an existential SomeT against a concrete type
+          // (trait subsumption), which returned the def-era
+          // TYPE-ERASED spec (param minted from the bare declared
+          // SomeT → void*) to a caller whose arg RESOLVES to the
+          // concrete capture struct — `(void*)(<struct value>)`,
+          // the stage-2 dyn-capture cluster. Runtime param types
+          // here are post-_spec_resolve_arg_ty, so requiring the
+          // same SomeT-ness keeps def-era reuse (bare↔bare) and
+          // concrete reuse (struct↔struct) intact.
+          cached_is_some := is_some_type(&cached_ty);
+          current_is_some := is_some_type(&current_ty);
+          // A closure's CAPTURE STRUCT is its identity: two closures
+          // capturing the same variables have structurally identical
+          // (anonymous) capture structs that `are_types_compatible_exact`
+          // cannot tell apart, so a forwarded closure param hit the
+          // FIRST closure's specialization
+          // (issues/fixed/forwarded-closure-param-shares-specialization.md).
+          // The same holds ONE POINTER DEEP: the payload-taking
+          // helpers of a boxed closure (`Box(T)._free_cell(cell : *T,
+          // ...)`, prelude `drop_in_place(p : *T)`) compare their
+          // `*capture` argument structurally, so the second closure's
+          // box-dispose trial reused the first's spec and passed the
+          // second's capture struct to the first's parameter
+          // (two `dyn(Box.new(closure))` of one `Dyn(FnOnce(...))`,
+          // incompatible-pointer-types C error).
+          // Each side is read at its resolution chain's end: the
+          // `cell : *T` of a specialized generic body is `*T` with
+          // `T` a type variable resolved to the capture struct, so
+          // the bare-`Struct` match never saw it.
+          _cap_ids_differ :: (
+            fn(c_in : &TypeValue, n_in : &TypeValue) -> bool
+          )({
+            c := resolution_chain_end(c_in);
+            n := resolution_chain_end(n_in);
+            match(
+              &c,
+              Rc(.Struct({ id : cap_cid })) => match(
+                &n,
+                Rc(.Struct({ id : cap_nid })) => ((cap_cid.starts_with("capture_") || cap_nid.starts_with("capture_")) && (cap_cid.* != cap_nid.*)),
                 _ => false
               ),
-              true => _cap_ids_differ(&cached_ty, &current_ty)
-            );
-            // Two FUTURE WRAPPERS are one argument type only when
-            // their resolution chains end in one future: two
-            // producers' `Impl(Future(i32))` results are
-            // compat-equal by traits, but one may borrow (§3.13 A2)
-            // and the other not. A combinator specialized for the
-            // first-class one never registered its future as
-            // borrowing the operand, so reusing that spec for a
-            // borrowing operand skipped every check on the call's
-            // future: a later argument could move or overwrite the
-            // lent place (E0910), and the combinator's future could
-            // be bound
-            // (issues/fixed/2026-10-20-a-combinator-specialized-for-a-first-class-future-skips-the-borrow-checks-of-a-borrowing-one.md).
-            fw_ends_differ := (
-              cached_is_some && current_is_some &&
-                extract_future_trait_from_type(&cached_ty).is_some() &&
-                  extract_future_trait_from_type(&current_ty).is_some() &&
-                    !(type_key(&resolution_chain_end(&cached_ty)) == type_key(&resolution_chain_end(&current_ty)))
-            );
-            if((cached_is_some && !current_is_some) || (!cached_is_some && current_is_some) || cap_ids_differ || fw_ends_differ, {
+              _ => false
+            )
+          });
+          cap_ids_differ := cond(
+            (is_pointer_type(&cached_ty) && is_pointer_type(&current_ty)) => match(
+              &cached_ty,
+              Rc(.Pointer(cached_cap_pt)) => match(
+                &current_ty,
+                Rc(.Pointer(current_cap_pt)) => _cap_ids_differ(&cached_cap_pt.*, &current_cap_pt.*),
+                _ => false
+              ),
+              _ => false
+            ),
+            true => _cap_ids_differ(&cached_ty, &current_ty)
+          );
+          // Two FUTURE WRAPPERS are one argument type only when
+          // their resolution chains end in one future: two
+          // producers' `Impl(Future(i32))` results are
+          // compat-equal by traits, but one may borrow (§3.13 A2)
+          // and the other not. A combinator specialized for the
+          // first-class one never registered its future as
+          // borrowing the operand, so reusing that spec for a
+          // borrowing operand skipped every check on the call's
+          // future: a later argument could move or overwrite the
+          // lent place (E0910), and the combinator's future could
+          // be bound
+          // (issues/fixed/2026-10-20-a-combinator-specialized-for-a-first-class-future-skips-the-borrow-checks-of-a-borrowing-one.md).
+          fw_ends_differ := (
+            cached_is_some && current_is_some &&
+              extract_future_trait_from_type(&cached_ty).is_some() &&
+                extract_future_trait_from_type(&current_ty).is_some() &&
+                  !(type_key(&resolution_chain_end(&cached_ty)) == type_key(&resolution_chain_end(&current_ty)))
+          );
+          if((cached_is_some && !current_is_some) || (!cached_is_some && current_is_some) || cap_ids_differ || fw_ends_differ, {
+            rt_match = false;
+          }, {
+            if(!are_types_compatible_exact(&cached_ty, &current_ty), {
               rt_match = false;
             }, {
-              if(!are_types_compatible_exact(&cached_ty, &current_ty), {
-                rt_match = false;
-              }, {
-                // A nominal instantiation whose type_arguments carry a
-                // SomeT (`IterFilter(CountIter, F)` — the per-call
-                // closure-`F` family) compares compat-EQUAL across
-                // calls: the shared def-era `F` matches by id while the
-                // per-call resolution lives in its resolution chain. codegen's
-                // type_key resolves that chain (`_tk_resolve_arg_slot`),
-                // so two receivers with different capture structs get
-                // DIFFERENT C types — sharing one spec across them
-                // passes `__yo_t14*` to a `__yo_t2*` param (2 clang
-                // diagnostics on native, hard errors on emcc 6: the
-                // iter_filter_closure wasm-leg break; only the blanket
-                // `next` collapsed — `filter` itself is protected by
-                // the clfid cache-key extras, which cover closure
-                // ARGUMENTS but not closures buried in a receiver's
-                // type arguments).
-                // Require type_key equality — the exact identity the
-                // emitted C is keyed by — before reusing the spec.
-                //
-                // The same holds for any instantiation with type
-                // arguments: substitution keeps an instance's
-                // def-era struct id, and `are_types_compatible_exact`
-                // judges two instances of one id equal without
-                // their arguments, so `StreamMap(StreamMap(…), …)`
-                // reused the spec built for `StreamMap(Channel, …)`
-                // and a third `map` in a chain returned the second's
-                // type (issues/fixed/a-stream-combinator-used-twice-in-one-chain-emits-two-c-types.md).
-                ck_tyargs := ArrayList(TypeValue).new();
-                _collect_type_arg_somes(&cached_ty, &mut ck_tyargs, ArrayList(String).new());
-                ck_has_args := match(&cached_ty, Rc(.Struct({ type_arguments : ck_tas })) => (ck_tas.len() > usize(0)), _ => false);
-                if((ck_tyargs.len() > usize(0)) || ck_has_args, {
-                  if(!(type_key(&cached_ty) == type_key(&current_ty)), {
-                    rt_match = false;
-                  });
+              // A nominal instantiation whose type_arguments carry a
+              // SomeT (`IterFilter(CountIter, F)` — the per-call
+              // closure-`F` family) compares compat-EQUAL across
+              // calls: the shared def-era `F` matches by id while the
+              // per-call resolution lives in its resolution chain. codegen's
+              // type_key resolves that chain (`_tk_resolve_arg_slot`),
+              // so two receivers with different capture structs get
+              // DIFFERENT C types — sharing one spec across them
+              // passes `__yo_t14*` to a `__yo_t2*` param (2 clang
+              // diagnostics on native, hard errors on emcc 6: the
+              // iter_filter_closure wasm-leg break; only the blanket
+              // `next` collapsed — `filter` itself is protected by
+              // the clfid cache-key extras, which cover closure
+              // ARGUMENTS but not closures buried in a receiver's
+              // type arguments).
+              // Require type_key equality — the exact identity the
+              // emitted C is keyed by — before reusing the spec.
+              //
+              // The same holds for any instantiation with type
+              // arguments: substitution keeps an instance's
+              // def-era struct id, and `are_types_compatible_exact`
+              // judges two instances of one id equal without
+              // their arguments, so `StreamMap(StreamMap(…), …)`
+              // reused the spec built for `StreamMap(Channel, …)`
+              // and a third `map` in a chain returned the second's
+              // type (issues/fixed/a-stream-combinator-used-twice-in-one-chain-emits-two-c-types.md).
+              ck_tyargs := ArrayList(TypeValue).new();
+              _collect_type_arg_somes(&cached_ty, &mut ck_tyargs, ArrayList(String).new());
+              ck_has_args := match(&cached_ty, Rc(.Struct({ type_arguments : ck_tas })) => (ck_tas.len() > usize(0)), _ => false);
+              if((ck_tyargs.len() > usize(0)) || ck_has_args, {
+                if(!(type_key(&cached_ty) == type_key(&current_ty)), {
+                  rt_match = false;
                 });
               });
             });
-            rti = (rti + usize(1));
           });
-        });
-        if(rt_match, {
-          result = Option(EvalValue).Some(Rc.clone(cache.specialized_func_value));
+          rti = (rti + usize(1));
         });
       });
-      ci = (ci + usize(1));
+      if(rt_match, {
+        return(Option(EvalValue).Some(Rc.clone(cache.specialized_func_value)));
+      });
+      ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values);
     });
-    ei = (ei + usize(1));
-  });
-  result
+  };
+  Option(EvalValue).None
 });
 /// Store a specialization in the cache, with its body result
 /// (`SpecializedFunctionCache.body_result`): the body's stamp is in `ctx`'s
@@ -3410,25 +3422,18 @@ _store_specialization_cache :: (
   );
   // Push into the existing entry for this func_id, or add one, in place: an
   // entry is a value, so a copy's push would be lost.
-  g_specialized_fn_caches.with_mut({ want : func_id.clone(), c : new_cache }(xs) => {
-    (found : Option(usize)) = Option(usize).None;
-    (i : usize) = usize(0);
-    while((i < xs.len()) && found.is_none(), {
-      if(xs(i).func_id == want, {
-        found = Option(usize).Some(i);
-      });
-      i = (i + usize(1));
-    });
-    match(
-      found,
-      .Some(fi) => xs(fi).caches.push(c),
-      .None => {
-        new_caches := ArrayList(SpecializedFunctionCache).new();
-        new_caches.push(c);
-        xs.push(SpecializedFunctionCacheEntry(func_id : want.clone(), caches : new_caches));
-      }
-    );
-  });
+  match(
+    g_specialized_fn_at.with({ func_id }(m) => m.get(func_id).copied()),
+    .Some(ei) => g_specialized_fn_caches.with_mut({ ei, c : new_cache }(xs) => xs(ei).caches.push(c)),
+    .None => {
+      at := g_specialized_fn_caches.with(_c_len_2);
+      new_caches := ArrayList(SpecializedFunctionCache).new();
+      new_caches.push(new_cache);
+      entry := SpecializedFunctionCacheEntry(func_id : func_id.clone(), caches : new_caches);
+      g_specialized_fn_caches.with_mut({ entry }(xs) => xs.push(entry));
+      _prev := g_specialized_fn_at.with_mut({ key : func_id.clone(), at }(m) => m.insert(key, at));
+    }
+  );
 });
 /// The body result recorded for the specialization whose function id is
 /// `spec_func_id` (`SpecializedFunctionCache.body_result`); `.None` when no
@@ -3821,7 +3826,7 @@ _find_mutual_specializing_info :: (
 )({
   top_is_fid := match(
     &ctx.currently_specializing_function,
-    .Some(si) => ((si.original_func_id == fid.*) && (si.impl_bindings_sig == bindings_sig.*)),
+    .Some(si) => ((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*)),
     .None => false
   );
   if(
@@ -3835,14 +3840,14 @@ _find_mutual_specializing_info :: (
         while(i < stk.len(), {
           match(
             stk.get(i).cloned(),
-            .Some(si) => if((si.original_func_id == fid.*) && (si.impl_bindings_sig == bindings_sig.*) && found.is_none(), {
+            .Some(si) => if((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*) && found.is_none(), {
               found = Option(SpecializingFunctionInfo).Some(
                 SpecializingFunctionInfo(
                   original_func_id : si.original_func_id.clone(),
                   specialized_func_id : si.specialized_func_id.clone(),
                   specialized_return_type : si.specialized_return_type.clone(),
                   original_func_value : Rc.new(EvalValueNode.UnitVal),
-                  impl_bindings_sig : si.impl_bindings_sig.clone()
+                  impl_bindings_sig : Rc.clone(si.impl_bindings_sig)
                 )
               );
             }),
@@ -3901,7 +3906,7 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &Fu
             if(bindings_sig.is_none(), {
               bindings_sig = Option(String).Some(_impl_type_captures_sig(callee_fv));
             });
-            if(match(&bindings_sig, .Some(bs) => (si.impl_bindings_sig == bs.*), .None => false), {
+            if(match(&bindings_sig, .Some(bs) => (bindings_sig_text(&si.impl_bindings_sig) == bs.*), .None => false), {
               found = Option(TypeValue).Some(si.specialized_return_type.clone());
             });
           }),
@@ -5313,14 +5318,14 @@ create_specialized_function_inline :: (
           // instantiation" (true recursion) from "same trait method, DIFFERENT
           // instantiation" (a nested call that must mint its own spec) — see
           // _impl_type_captures_sig.
-          push_bindings_sig := _impl_type_captures_sig(original_func_val);
+          push_bindings_sig := bindings_sig_new(original_func_val, _impl_type_captures_sig);
           spec_stack.push(
             SpecializingFunctionInfo(
               original_func_id : func_id.clone(),
               specialized_func_id : specialized_func_id.clone(),
               specialized_return_type : spec_ret_ty.clone(),
               original_func_value : Rc.clone(original_func_val.*),
-              impl_bindings_sig : push_bindings_sig.clone()
+              impl_bindings_sig : Rc.clone(push_bindings_sig)
             )
           );
           ctx.currently_specializing_function_stack = Option(ArrayList(SpecializingFunctionInfo)).Some(spec_stack);
@@ -6012,7 +6017,7 @@ create_specialized_function_inline :: (
             match(
               spec_pointer_borrows(spb_i),
               .Some(spb_ptr) => match(
-                get_variables_from_env(callee_env, &params(spb_i)).last().cloned(),
+                find_variable_in_env(callee_env, &params(spb_i)),
                 .Some(spb_v) => if((spb_v.*.is_ref() != spb_ptr) && !spb_v.*.is_compile_time_only(), {
                   variable_set_is_ref(&spb_v, spb_ptr);
                 }),
@@ -6113,7 +6118,7 @@ create_specialized_function_inline :: (
               );
             });
           });
-          if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+          if(trace_warm(), {
             st_dbg := match(&ctx.self_type, .Some(t) => type_key(&t.*), .None => String.from("<none>"));
             st_prev := match(&prev_self_type_spec, .Some(t) => type_key(&t.*), .None => String.from("<none>"));
             eprintln(`[specself] fid=${func_id.clone()} src=${spec_self_src} self=${st_dbg} prev=${st_prev}`);
@@ -7560,7 +7565,7 @@ _check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &FuncId,
   if(!match(&wce.trait_ty, Rc(.TraitT({ assoc_constraint_types : at })) => (at.len() > usize(0)), _ => false), {
     return(.Ok(()));
   });
-  target := match(get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  target := match(find_variable_in_env(callee_env, &wce.lhs_label), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
   func_ty := get_func_type(func_id);
   labels := match(&func_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
   shared := fn_param_slots(&func_ty);
@@ -7569,9 +7574,9 @@ _check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &FuncId,
   (i : usize) = usize(0);
   while(i < shared.len(), i = (i + usize(1)), {
     slots.push(shared.get(i).unwrap_or(t_unit()));
-    args.push(match(get_variables_from_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())).last().cloned(), .Some(v) => variable_slot_type(&v), .None => t_unit()));
+    args.push(match(find_variable_in_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())), .Some(v) => variable_slot_type(&v), .None => t_unit()));
   });
-  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+  if(trace_impl_origins(), {
     (di : usize) = usize(0);
     while(di < slots.len(), di = (di + usize(1)), {
       eprintln(`[bound-item] ${type_to_string(&wce.trait_ty)} param ${type_to_string(&slots(di))} arg ${type_to_string(&args(di))}`);
@@ -7655,7 +7660,7 @@ validate_where_constraints_for_call :: (
     // requires a bound, whatever the trait (marker or not).
     if(generic_bounds_check_on() && !wce.is_negated, {
       match(
-        get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(),
+        find_variable_in_env(callee_env, &wce.lhs_label),
         .Some(gbc_lhs) => match(
           gbc_lhs.*.value().get(usize(0)),
           .Some(Rc(.TypeVal(gbc_bound))) => gbc_callee_site(&wce.lhs_label, &wce.trait_ty, &gbc_bound, callee_env, tok, ctx),
@@ -8004,7 +8009,7 @@ _decided_requires_error :: (
   while(vi < seen.len(), vi = (vi + usize(1)), {
     nm := match(seen.get(vi).cloned(), .Some(n) => n, .None => String.new());
     match(
-      get_variables_from_env(callee_env, &nm).last().cloned(),
+      find_variable_in_env(callee_env, &nm),
       .Some(nv) => match(
         nv.*.value().get(usize(0)),
         .Some(val) => {

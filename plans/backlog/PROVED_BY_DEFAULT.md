@@ -8,6 +8,8 @@
 
 > **Amended 2026-12-24 (design adviser; [`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md); PROOF_KERNEL §11):** the builds report what they proved from PROOF_KERNEL's step KR and erase on request from KE, both before K6; S6b (erase by default) has its own gates. S7 is unchanged: it waits for K6. A proof this plan counts is a proof of the obligations generated over YIR (step KY), and the growth of "the subset" is that generator's reach, not the tree walk's.
 
+> **Amended 2026-12-29 (maintainer: "Can we plan K6 S6d and S7 for v0.3.x in roadmap?"):** the stages have releases again, as targets: C ends in v0.3.6, D in v0.3.7 and S7 is v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5). The gates are unchanged, and so is "no list": S7 waits for std and for `src/`.
+
 **Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance
@@ -207,10 +209,10 @@ v0.3.0 is cut right after S6c. Stages are gated, and the releases are *Judgment*
 | --- | --- | --- | --- |
 | **UW** | before the freeze, as steps UA-A and UA-B of VERDICTS-112 (v0.2.93 to v0.2.95) | Every raw operation is inside `unsafe(...)`; an empty wrap is an error; `yo unsafe-report` lists functions; `Pragma.AllowUnsafe` is deleted. It changes what compiles, so it belongs in 0.3's surface | PD9's first two clauses |
 | **A. Measure** | v0.3.1 to v0.3.2 | No behaviour change: reports gain `rlimit_used` and `brittle`; RV-1 counts functions that are not `ok` per package, and the count may not rise; an unsafe function is skipped by rule and listed. Beside it, as planned: std's D11a sweep, RV-2 | PD1's, PD5's and PD7's numbers are printed by every develop battery |
-| **B. Subset** | v0.3.x | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
-| **C. std clean** | 0.3.x, after K6 (it read "v0.4.x") | S6b when G1a, G1b and G2 hold. L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
-| **D. The compiler** | 0.3.x, after stage C (it read "v0.5.x on") | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
-| **E. S7** | the first 0.3.x release after PD1 to PD9 hold (it read "the first `x.y.0`", target about v0.6.0) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
+| **B. Subset** | from v0.3.1, complete for v0.3.6 | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
+| **C. std clean** | v0.3.6, after K6 (it read "v0.4.x") | S6b when G1a, G1b and G2 hold. L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
+| **D. The compiler** | v0.3.7, after stage C (it read "v0.5.x on") | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
+| **E. S7** | v0.3.8, or the first release after PD1 to PD9 hold (it read "the first `x.y.0`", target about v0.6.0) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
 
 **When.** SELF_VERIFICATION estimates M1 at 4 to 6 weeks, M2 and M3 at a quarter each, and M4 at two to four quarters: 4.3 to 6.5 quarters from M1's start. If M1 starts in January 2027, S7 falls in 2028. *Judgment*, from cited estimates that predate every lever.
 

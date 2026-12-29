@@ -42,6 +42,8 @@ import("std/fmt");
   type_requires_comptime_modifier,
   type_prohibits_comptime_modifier,
   type_needs_drop,
+  type_is_sized,
+  unsized_annotation_error,
   get_all_some_types
 } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_repair, format_error_messages, TokenAndError, format_eval_failure, with_code } :: import("../../error.yo");
@@ -356,6 +358,11 @@ evaluate_binding :: (
       );
     });
     return(.Err(dyn(Box.new(trait_as_value_type_error(ast_expr_token(&lhs), &bt_trait, &`the binding \`${bt_name}\``)))));
+  });
+  // `(a : str) = s.as_str()`, `a : [i32];` (E0619): the binding would hold the
+  // reference it is given under a type that says nothing of the borrow.
+  if(!is_compile_time_only && !type_is_sized(&user_defined_type), {
+    return(.Err(dyn(Box.new(unsized_annotation_error(&user_defined_type, &ast_expr_to_string(&lhs), &ast_expr_token(&lhs))))));
   });
   // A binding typed `fn(...) -> Impl(Future(...))` (rejection 4 of
   // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0632).

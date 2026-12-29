@@ -1,0 +1,16 @@
+{ String } :: import("std/string");
+{ NetError, fetch_page } :: import("./sources.yo");
+ShowError :: enum(Net(e : NetError), Render(line : i32));
+page_or_default :: (fn(id : i32) -> Result(String, ShowError))(
+  match(
+    fetch_page(id),
+    .Ok(text) => .Ok(text),
+    .Err(.NotFound(_)) => .Ok(`no such page`),
+    .Err(.Net(e)) => .Err(.Net(e)),
+    .Err(.Render(line)) => .Err(.Render(line))
+  )
+);
+failure_code :: (fn(r : &Result(String, ShowError)) -> i32)(
+  match(r, .Ok(_) => i32(0), .Err(.Net(.Down)) => i32(1), .Err(.Net(.Slow(ms))) => (i32(1000) + ms.*), .Err(.Render(line)) => (i32(200) + line.*))
+);
+export(page_or_default, failure_code);

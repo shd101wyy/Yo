@@ -1049,6 +1049,24 @@ _with_instance :: (fn(def_slot : &TypeValue, slot : &TypeValue, args : &ArrayLis
   );
   body
 });
+/// `walk` whose `ensures` check says that its range starts at `from(s)`, for the
+/// check's statement `s`.
+_with_range :: (fn(from : Impl(Fn(s : u32) -> u32)) -> Body)({
+  mut(body) := _walk(Break.Nothing);
+  for(body.stmts.indices(), s => {
+    was := body.stmts(s).clone();
+    match(
+      &was,
+      .Check(kind, operand, fail) => if(kind.* == CheckKind.Ensures, {
+        (mut(says) : CheckFail) = fail.*;
+        says.from = .Some(from(u32(s)));
+        body.stmts(s) = Stmt.Check(kind : kind.*, operand : operand.*, fail : says);
+      }),
+      _ => ()
+    );
+  });
+  body
+});
 /// `T := str`.
 _t_is_str :: (fn() -> ArrayList(TypeArg))({
   mut(args) := ArrayList(TypeArg).new();
@@ -1145,6 +1163,10 @@ _cases :: (fn() -> ArrayList(_Case))({
   says_incomplete.complete = false;
   _case(&mut cases, "V11", "a body that says incomplete and has no opaque", says_incomplete);
   cases.push(_Case(name : "V11", what : "a built body validated for phase checked", body : _walk(Break.Nothing), phase : Phase.Checked));
+  // V13: a check's own statements.
+  _case(&mut cases, "V13", "a check whose range starts after it", _with_range(s => (s + u32(1))));
+  _case(&mut cases, "V13", "a check whose range assigns the result, which the return reads", _with_range(s => (s - u32(1))));
+  _case(&mut cases, "V13", "a check whose range starts at the body's first statement, before two returns and a loop", _with_range(_s => u32(0)));
   // V12: resolved callees (a report over the instances that exist: none).
   _case(&mut cases, "V12", "a direct call of an instance that does not exist", _walk(Break.Nothing));
   cases

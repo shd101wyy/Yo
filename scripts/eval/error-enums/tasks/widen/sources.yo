@@ -1,0 +1,45 @@
+//! Users, and how their profile is shown. Do not change this file.
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+{ String } :: import("std/string");
+/// The store failed.
+StoreError :: enum(Offline, Corrupt(block : i32));
+/// A user cannot be loaded.
+UserError :: enum(Store(e : StoreError), NotFound(id : i32), Suspended(days : i32));
+/// A profile cannot be rendered.
+RenderError :: enum(TooLong(len : i32));
+/// A text cannot be sent.
+SendError :: enum(Refused, Full(waiting : i32));
+derive(StoreError, Clone);
+derive(UserError, Clone);
+derive(RenderError, Clone);
+derive(SendError, Clone);
+impl(StoreError, Display(fmt : ((self, f) -> f.write(&match(self, .Offline => `offline`, .Corrupt(block) => `block ${block} is corrupt`)))), Error());
+impl(
+  UserError,
+  Display(fmt : ((self, f) -> f.write(&match(self, .Store(e) => `store: ${e}`, .NotFound(id) => `no user ${id}`, .Suspended(days) => `suspended for ${days} days`)))),
+  Error()
+);
+impl(RenderError, Display(fmt : ((self, f) -> f.write(&match(self, .TooLong(len) => `${len} is too long`)))), Error());
+impl(SendError, Display(fmt : ((self, f) -> f.write(&match(self, .Refused => `refused`, .Full(waiting) => `${waiting} are waiting`)))), Error());
+User :: struct(id : i32, name : String);
+load_user :: (fn(id : i32) -> Result(User, UserError))(
+  cond(
+    (id == i32(1)) => .Ok(User(id : id, name : `Ada`)),
+    (id == i32(2)) => .Ok(User(id : id, name : `Bartholomew the Long`)),
+    (id == i32(3)) => .Ok(User(id : id, name : `Eve`)),
+    (id == i32(4)) => .Ok(User(id : id, name : `Max`)),
+    (id == i32(5)) => .Err(.Suspended(days : i32(30))),
+    (id == i32(6)) => .Err(.Store(.Offline)),
+    (id == i32(7)) => .Err(.Store(.Corrupt(block : i32(9)))),
+    true => .Err(.NotFound(id))
+  )
+);
+render_profile :: (fn(user : &User) -> Result(String, RenderError))(
+  cond((user.name.len() > usize(10)) => .Err(.TooLong(len : i32(user.name.len()))), true => .Ok(`<b>${user.name}</b>`))
+);
+/// Send `text`, and give the number of bytes sent.
+send_text :: (fn(text : &str) -> Result(i32, SendError))(
+  cond(text.contains("Eve") => .Err(.Refused), text.contains("Max") => .Err(.Full(waiting : i32(12))), true => .Ok(i32(text.len())))
+);
+export(StoreError, UserError, RenderError, SendError, User, load_user, render_profile, send_text);

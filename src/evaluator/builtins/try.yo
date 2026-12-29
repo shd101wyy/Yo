@@ -50,8 +50,8 @@
   note_try_returns
 } :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_lowered_to, record_lowering, note_chain_ref_leaves } :: import("../../expr-info.yo");
-{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ Environment, find_variable_in_env, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{ EvalContext, ExpectedTypeCtx, force_pending_impls_of_trait, type_head_of } :: import("../context.yo");
 { TypeValue, instance_payload_types, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { resolve_enum_shell } :: import("../../types/creators.yo");
 { resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
@@ -59,12 +59,13 @@
 { type_to_string } :: import("../../types/string.yo");
 { Token, TokenData, token_after } :: import("../../token.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
-{ format_error_message, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE, E_TRY_IN_GEN_BODY } :: import("../../diagnostics.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_contracted_lowering, inherit_contracted_site } :: import("./contracts.yo");
 { apply_type_ctor_via } :: import("../values/dyn.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
+{ ErrorSource, error_enum_code, is_leaf_error_enum } :: import("../error-enum.yo");
 { result_chain_names, in_compile_time_fn_body } :: import("../utils.yo");
 { gen_body_item, gen_body_yields_checks, gen_body_yields_item_type, fill_yields_checks, coro_body_completes_checks, coro_body_return_type } :: import("./gen.yo");
 /// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
@@ -577,23 +578,37 @@ _variants_holding :: (fn(dst : &TypeValue, src : &TypeValue) -> ArrayList(String
 /// `Box(Dyn(Error))`), so the repair can spell it by that name.
 _is_scope_any_error :: (fn(dst : &TypeValue, env : &Environment) -> bool)(
   match(
-    get_variables_from_env(env, &String.from("AnyError")).last().cloned(),
+    find_variable_in_env(env, &String.from("AnyError")),
     .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => are_types_compatible_exact(dst, &t), _ => false),
     .None => false
   )
 );
-/// E0935's first repair (VERDICTS-103): the whole `impl` line when one is
-/// determined, the wrapper variant that holds `src`, or — for `AnyError`,
-/// which converts every `Error` + `Clone` type through std/error's blanket
-/// `From` — the bounds `src` is missing; otherwise the skeleton, and for an
-/// enum with no such variant the suggestion to add one.
-_from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, env : &Environment) -> String)({
+/// E0935's repair, a sentence of the message and what the help shows
+/// (VERDICTS-103; COMPOSABLE_EFFECTS CE-2′).
+_Repair :: struct(advice : String, help : Option(String));
+/// E0935's first repair: the whole `impl` line when one is determined, the
+/// wrapper variant that holds `src`, or — for `AnyError`, which converts every
+/// `Error` + `Clone` type through std/error's blanket `From` — the bounds
+/// `src` is missing. A leaf enum (`is_leaf_error_enum`) stays as it is, and
+/// the help declares the enum over both failures. Otherwise the skeleton, and
+/// for an enum that takes in other failures the suggestion to add a variant.
+_from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String, at : &Token, env : &Environment) -> _Repair)({
   if(_is_scope_any_error(dst, env), {
-    return(`Give \`${s}\` \`Error\` and \`Clone\`: every such type converts into \`AnyError\` (std/error's blanket \`From\`)`);
+    return(_Repair(advice : `Give \`${s}\` \`Error\` and \`Clone\`: every such type converts into \`AnyError\` (std/error's blanket \`From\`)`, help : .None));
   });
   holders := _variants_holding(dst, src);
   is_enum := match(&_resolved(dst), Rc(.EnumT(..)) => true, _ => false);
-  cond(
+  if(holders.is_empty() && is_leaf_error_enum(&_resolved(dst)), {
+    source := if(_is_scope_any_error(src, env), String.from("AnyError"), s.clone());
+    code := error_enum_code(&ArrayList(ErrorSource).from([ErrorSource(spelled : d.clone(), ty : _resolved(dst)), ErrorSource(spelled : source, ty : _resolved(src))]), at, env);
+    return(
+      _Repair(
+        advice : `\`${d}\` holds no other failure: leave it as it is, and return an enum with a variant for each of the two from this body`,
+        help : .Some(`declare the enum, and make it this body's error type:\n${code}`)
+      )
+    );
+  });
+  advice := cond(
     (holders.len() == usize(1)) => {
       v := match(holders.get(usize(0)).cloned(), .Some(n) => n, .None => String.new());
       `\`${d}.${v}\` holds a \`${s}\`: implement the conversion, \`impl(${d}, From(${s})(from : (e -> .${v}(e))));\` (one \`impl\` statement can list every \`From\` of \`${d}\`)`
@@ -601,8 +616,23 @@ _from_repair :: (fn(dst : &TypeValue, src : &TypeValue, d : &String, s : &String
     (is_enum && (holders.len() == usize(0))) =>
       `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, give \`${d}\` a variant that holds a \`${s}\``,
     true => `Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\``
-  )
+  );
+  _Repair(advice : advice, help : .None)
 });
+/// `dst` implements the trait `from_src`, a `From`, here or further down in its
+/// module: the pending `From` impls of `dst` are forced on a miss.
+_converts_from :: (fn(dst : &TypeValue, from_src : &TypeValue, env : &Environment) -> Result(bool, AnyError))(
+  if(
+    type_implements_trait_bool(dst, from_src, env),
+    .Ok(true),
+    match(
+      force_pending_impls_of_trait(&type_head_of(dst), &String.from("From")),
+      .Error({ msg }) => .Err(dyn(Box.new(msg))),
+      .Forced => .Ok(type_implements_trait_bool(dst, from_src, env)),
+      .NoneForced => .Ok(false)
+    )
+  )
+);
 /// E0935 unless `dst <: From(src)`. A type still open (a generic body's
 /// definition-time trial) is left to the specialization.
 _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
@@ -613,16 +643,12 @@ _require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Env
   srcs.push(Rc.clone(src.*));
   match(
     try(apply_type_ctor_via(&String.from("From"), &srcs, env, ctx)),
-    .Some(from_src) => if(!type_implements_trait_bool(dst, &from_src, env), {
+    .Some(from_src) => if(!try(_converts_from(dst, &from_src, env)), {
       d := type_to_string(dst);
       s := type_to_string(src);
-      try(
-        _throw_try(
-          at,
-          `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. ${_from_repair(dst, src, &d, &s, env)}, or convert at the call: \`try(x.map_err(e => …))\`.`,
-          E_TRY_ERROR_NOT_CONVERTIBLE
-        )
-      );
+      repair := _from_repair(dst, src, &d, &s, at, env);
+      message := `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. ${repair.advice}, or convert at the call: \`try(x.map_err(e => …))\`.`;
+      return(.Err(dyn(Box.new(with_code(format_error_message_with_help(at, &message, &repair.help), E_TRY_ERROR_NOT_CONVERTIBLE)))));
     }),
     .None => ()
   );

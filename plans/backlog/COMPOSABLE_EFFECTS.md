@@ -1,6 +1,6 @@
 # Composable effects in the Effect-TS sense: a future of a `Result`, a declared enum for the failures, bounds for the requirements
 
-> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is built except the decided row. Three things to re-check before any step starts. CE-4 (`yo fix` writes the bound E0634 names) overlaps `yo fix --generic-bounds` (v0.2.86, `src/fix-generic-bounds.yo`); whether that already covers CE-4's case was not run. CE-E names LH-E's harness, which does not exist ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-E has not run). Every measure stated as "`ok` under `yo verify`" (§5, CE-0, CE-E) has lapsed: `yo verify` left the product at PROOF_KERNEL K0 (v0.2.92). CE-V1 was closed by v0.2.95 (note of 2026-12-28 in §5.6); CE-V2 is an open issue: `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md`. std already has `join_all`, `race_first` and `timeout` (`std/async/index.yo`); CE-1's `TaskScope`, `try_join_all`, `map_concurrent`, `Backoff` and `retry` are not built.
+> **Trued 2026-12-22 (backlog cleanup, against `origin/develop` `3a4b8df9ab`):** Nothing here is built except the decided row, CE-V1 (v0.2.95) and CE-2′ (v0.2.97). Three things to re-check before any step starts. CE-4 (`yo fix` writes the bound E0634 names) overlaps `yo fix --generic-bounds` (v0.2.86, `src/fix-generic-bounds.yo`); whether that already covers CE-4's case was not run. CE-E names LH-E's harness, which does not exist ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md) LH-E has not run). Every measure stated as "`ok` under `yo verify`" (§5, CE-0, CE-E) has lapsed: `yo verify` left the product at PROOF_KERNEL K0 (v0.2.92). CE-V1 was closed by v0.2.95 (note of 2026-12-28 in §5.6); CE-V2 is an open issue: `issues/2026-12-18-a-bound-member-that-returns-a-result-is-outside-the-verifier-subset.md`. std already has `join_all`, `race_first` and `timeout` (`std/async/index.yo`); CE-1's `TaskScope`, `try_join_all`, `map_concurrent`, `Backoff` and `retry` are not built.
 
 **Status:** BACKLOG — research/design (Fable, 2026-12-18); nothing adopted until the maintainer decides, except the error channel (next paragraph). Written at the maintainer's request: "I mean completely composable effects like in effect-ts. Is that possible to do? Can we ask Fable to audit that and make a backlog design doc? Also including the code examples and syntaxes." The maintainer added one constraint the same day, and this document treats it as a requirement, not a weight: "Let's make sure it won't break our verification. That's the bottom line."
 
@@ -41,7 +41,7 @@ Related: [`EFFECT_TS_ADOPTION_CANDIDATES`](EFFECT_TS_ADOPTION_CANDIDATES.md) (th
 | --- | --- | --- |
 | **Library over today's Yo** (no compiler change) | The effect value (a cold `Impl(Future(Result(T, E)))`); generator-style bodies (`io.async`, `try`, `io.await`); the `R` channel as trait bounds on one context parameter, resolved by monomorphisation; scopes as `Drop`; a schedule as an iterator of delays and a `retry` written over it; `timeout`, `race_first`, `select`; streams, channels, mutexes; testing by passing another context | **measured**: the three programs of §4 check, compile and run on v0.2.90 in this form |
 | **std pieces that are designed and not built** | `TaskScope` (K1) and `map_concurrent` (FX4) for a run-time number of owned children; `Backoff` and `retry` (FX2); the virtual clock (EX-3, FX3) | **measured**: without `TaskScope`, the fan-out of §4.3 detaches the child it is joining when it is interrupted |
-| **Diagnostics** (no new concept) | E0935 prints the composite enum and its `impl` when the destination is a leaf enum; `A \| B` on two types gets a coded diagnostic with the same repair (CE-2′) | **measured**: today E0935 advises giving the leaf enum a variant (`u01`), and `A \| B` on two types is the generic E0610 (`p03`) |
+| **Diagnostics** (no new concept) | E0935 prints the composite enum and its `impl` when the destination is a leaf enum; `A \| B` on two types is E0642 with the same repair (CE-2′, landed in v0.2.97) | **measured**: `tests/cli-cases/try-into-a-leaf-error-enum`, `tests/cli-cases/union-of-types`. In v0.2.90 E0935 advised giving the leaf enum a variant (`u01`), and `A \| B` was the generic E0610 (`p03`) |
 | **Verifier work the design needs** | The gaps of the released verifier that §5.6 lists, and the "suspended bodies" family of PROVED_BY_DEFAULT PD1, specified here as a future's `completes` clause (§5.4) | **measured**: a function with an `Io` parameter is outside the subset today, with or without this design |
 | **Rejected** | Inference of `E` and `R` across function boundaries; services found by tag, `Layer` resolution, fiber-local state; effectful finalizers and uninterruptible regions; caught defects; an `Effect` type with an `R` parameter; rows with variables; `Effect.gen`'s unmarked propagation; one colour | §5.5, §7 |
 | **Declined** (decided 2026-12-18) | A union type former `A \| B` for the `E` channel. It does not break verification; it is a second sum type for the whole language | §3.2, §7 |
@@ -201,11 +201,22 @@ export(main);
 | `catchTag` removes a member from `E` | **Narrowing.** A `match` that handles one failure and returns the rest in a smaller declared enum (`RestError` above) |
 | A failure added in a leaf changes every type on the path, and handlers stop compiling | **A gained member is caught.** With a variant added to `GetUserError`, the widening `From` is E0607, "Missing case: .Banned" (**measured**, `u02b`) |
 
-**The gap is a diagnostic, and CE-2′ closes it.** **Measured** (`u01`): a second failure `try`d in a body whose error type is a leaf enum gets E0935 with the advice "give `ParseError` a variant that holds a `NetError`", which is the wrong repair for a type the author does not own. And `A | B` on two types is the generic E0610 (`p03`). CE-2′ (§8):
+**The gap was a diagnostic, and CE-2′ closed it in v0.2.97.** **Measured** on v0.2.90 (`u01`): a second failure `try`d in a body whose error type is a leaf enum got E0935 with the advice "give `ParseError` a variant that holds a `NetError`", which is the wrong repair for a type the author does not own. And `A | B` on two types was the generic E0610 (`p03`). CE-2′ (§8):
 
-- E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum.
-- `A | B` on two types gets a coded diagnostic with the same repair.
-- `docs/*/ERROR_HANDLING.md` and the pack gain the widening and narrowing patterns above.
+- E0935 prints the composite, the enum and its one `impl`, when the destination is a leaf enum. The code can be pasted as it is: a missing
+  import is a line of it, and its names are free in the module.
+- `A | B` on two types is E0642, with the same repair for all the types of the chain.
+- `docs/*/ERROR_HANDLING.md` and the pack have the widening and narrowing patterns above.
+
+**What a leaf is** (`is_leaf_error_enum`, `src/evaluator/error-enum.yo`). An enum is a leaf when it takes in no other failure, and it takes one in
+when one of these holds:
+
+1. A `From` of an enum or a struct is written for it. A `From(i32)` does not count: a number is a code and no failure.
+2. A variant has one field, and that field's type implements `Error`.
+
+An enum in a payload is not enough (`Unexpected(token : Token)` says what was read), and neither is the enum's name. If the rule is wrong, the repair is still
+a correct program: a composite taken for a leaf is nested in the new enum. When a variant already holds the operand's error, E0935 prints the missing `impl`
+line, whatever the enum is. A composite keeps the advice it had: write the `From`, or add a variant.
 
 **Why not a union type.** The ruling's reasons, in its order.
 
@@ -232,6 +243,8 @@ export(main);
 - **A sugar that desugars to a named enum, or a `From` derive:** no. Both generate declarations; REMOVE_MACROS D7 and VERDICTS-103's tests refuse them at a count of 1.
 
 **What would reopen it.** VERDICTS-103 §6's count (30 wrapper-shaped `From` impls, or 10 enums with three or more sources), or more than 15% of CE-E's combining functions still falling to `AnyError` or failing after one repair round (the maintainer sets the number). Then a pattern syntax, and a name that is not "union", are designed first.
+
+**CE-E's declared-enum arm was run on 2026-12-28:** 0 of 60 combining functions bad (the limit is 9), all 80 samples right at the first attempt, no `AnyError`; two strong models with the pack, so a ceiling and not a comparison ([record](../archive/ERROR_ENUM_EVAL.md)).
 
 **For the verifier** the declared enum needed one thing, CE-V1, and has it since v0.2.95: `yo check --report` proves an `ensures` through a `try` that converts by a written `From`, a wrapper or a variant-to-variant `match`, and leaves the false twins unproved (`tests/prove-yir/errors.yo`). In v0.2.90 it was a `subset-error` (`v01`), and only the conversion written in place proved (`v02`). So the enum proves what a union would have, and nothing new is trusted.
 
@@ -541,7 +554,7 @@ handle :: (
 );
 ```
 
-What the plan changes for this program is not in its text. CE-2′ makes E0935 print `GetUserError` and its `impl` when `get_user` is first written with `DbError` as its error and then gains the second failure. The `try` that converts is provable since v0.2.95 (CE-V1).
+What the plan changes for this program is not in its text. CE-2′ made E0935 print such an enum and its `impl` when `get_user` is first written with `DbError` as its error and then gains the second failure. The `try` that converts is provable since v0.2.95 (CE-V1).
 
 **Today's Yo** (`e1_r1`; output `200 ada`, `404 no user 8`, `500 db: connection lost`, each after a `[1] get_user` line):
 
@@ -1261,14 +1274,14 @@ Sizes are *Judgment*, in lane-weeks. Lanes are those of `plans/README.md`. No pi
 | **CE-1** | std: `TaskScope` and `try_join_all` (K1); `map_concurrent` and `try_map_concurrent` (FX4); `Backoff`, `retry`, `retry_if` (FX2, adopted). SK1's check that a `Drop` body reaches no blocking await | 2–3, F and A | 0.3.1 | AFA-9 done | §4.3's proposed program runs under ASan and prints no line after `interrupted`; the abort corpus |
 | **CE-D** | One manual page in both languages, "Composing capabilities": the three forms of §3.3, the fiber table, the scope table, and §4's programs as examples CI compiles | 1, D | with CE-1 | — | `scripts/check-docs.py` |
 | **CE-E** | The authorship eval, on LH-E's harness. Five tasks (§4's three, a two-service library function reused under a test context, a handler that narrows two failures). Two arms: one parameter per service, and a bounded context; both with declared enums. Three model sizes, ten samples per cell. Reported: first-attempt pass, repair rounds, lines, **the share of functions `ok` under `yo verify`**, the count of functions that are futures only because a callee is, how often a combining function falls to `AnyError` or to a `map_err` chain, and the repair rounds after an E0935 | 1, D | after CE-2′ and CE-1 | CE-2′ | The maintainer sets the thresholds before the run. The run also reads §3.2's reopening number |
-| **CE-2′** | The diagnostics piece, with no new concept (§3.2). E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum. `A \| B` on two types gets a coded diagnostic with the same repair. `docs/*/ERROR_HANDLING.md` in both languages and the pack gain the widening and narrowing patterns | 0.5–1, A and D | before the freeze; no surface | — | A cli-case for each message (the `A \| B` case is the future check of the decision row); `u01` prints the skeleton; `scripts/check-docs.py` |
+| **CE-2′** | **Landed in v0.2.97.** The diagnostics piece, with no new concept (§3.2). E0935 prints the composite skeleton, the enum and its one `impl`, when the destination is a leaf enum. `A \| B` on two types gets a coded diagnostic with the same repair. `docs/*/ERROR_HANDLING.md` in both languages and the pack gain the widening and narrowing patterns | 0.5–1, A and D | no surface | — | A cli-case for each message (the `A \| B` case is the future check of the decision row); `u01` prints the skeleton; `scripts/check-docs.py` |
 | **CE-4** | The `R`-channel repair: `yo fix` writes the bound E0634 names when a callee's bound is not entailed. It has nothing to do with errors | 0.5, D | any time | — | `p07` repaired in one pass per function |
 
-**Order.** CE-0 with CE-V2 (CE-V1 is done); CE-2′ before the freeze; then CE-1 and CE-D (no surface, usable at once); then CE-E. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
+**Order.** CE-0 with CE-V2 (CE-V1 and CE-2′ are done); then CE-1 and CE-D (no surface, usable at once); then CE-E. CE-V3 runs beside them on lane E's own schedule; it is PD1's work with or without this plan.
 
 **Dropped with the union** (decided 2026-12-18): CE-2 (union types), CE-3 (the projection `ErrorOf(f)`) and CE-5 (unions over type variables).
 
-**Decision rows.** One is decided and is in `plans/DECISIONS.tsv`: `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum` (§3.2), checked today by E0935, E0607 and `tests/try.test.yo`; the cli-case for `A | B` on two types joins its check when CE-2′ lands. The four below are proposed, for the maintainer to adopt with the rest of the design, and are not in the registry:
+**Decision rows.** One is decided and is in `plans/DECISIONS.tsv`: `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum` (§3.2), checked by E0935, E0607, E0642, `tests/try.test.yo` and the two cli-cases of CE-2′. The four below are proposed, for the maintainer to adopt with the rest of the design, and are not in the registry:
 
 | Id | Rule | Check |
 | --- | --- | --- |
@@ -1323,6 +1336,5 @@ Effect, read 2026-12-18: [services](https://effect.website/docs/requirements-man
 ## Maintenance
 
 - If the rest of the design is adopted: add §8's four proposed rows to `plans/DECISIONS.tsv`, give CE-0 a roadmap line, and revise the `R`-channel row of the catalogue's §5 that §7 names.
-- When CE-2′ lands: add its `A | B` cli-case to the check of `COMPOSABLE_EFFECTS.error-channel-is-a-declared-enum`.
 - If the rest is declined: add a closing banner and move this file to `plans/archive/`. The decided row keeps its anchor through the move, and the three issues filed stand on their own.
 - §5.2 and §6 are measurements of v0.2.90. A later reader re-runs the probe before citing a number.

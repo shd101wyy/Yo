@@ -31,7 +31,7 @@
 { RefCell } :: import("std/sync/refcell");
 { HashMap } :: import("std/collections/hash-map");
 { OrderedMap } :: import("std/collections/ordered-map");
-{ fnv1a64, stable_id_module_path, map_type_variable_numbers, TYPE_VARIABLE_MARK, names_no_directory, module_key_display, module_text } :: import("../../utils.yo");
+{ fnv1a64, stable_id_module_path, map_type_variable_numbers, without_made_before_counts, TYPE_VARIABLE_MARK, names_no_directory, module_key_display, module_text } :: import("../../utils.yo");
 { TypeValue, TypeValueNode, no_labels, t_slot_pointee, fn_param_slots, fn_result_pointee, fn_result_is_ref, t_refine_inner, t_slot_is_borrow } :: import("../../types/definitions.yo");
 {
   can_optimize_as_nullable_pointer,
@@ -43,12 +43,14 @@
   is_dyn_cell_type,
   cell_handle_view,
   is_box_future_type,
+  is_unit_type,
   box_future_output
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 { resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
+{ get_func_type, get_closure_capture_info } :: import("../../function-value.yo");
 { Environment, Variable, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { Emitter } :: import("../../emitter.yo");
 { Token } :: import("../../token.yo");
@@ -138,6 +140,9 @@ take_lookups :: (fn(go_on : bool, ensures((g_notes_lookups == go_on) && (ids.len
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(String)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
+/// What the C calls each number a counter gave to a minted name in this
+/// emission, by the name up to the end of the number.
+(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 // ===========================================================================
 // CodeGenContext — the BASE generation context; the FunctionGenerationContext
 // extends it.
@@ -163,6 +168,10 @@ FfiCheckForm :: enum(Call, Value, Global, Field(owner : TypeValue));
 FfiCheck :: struct(form : FfiCheckForm, c_name : String, ty : TypeValue, token : Token, header : String, const_args : ArrayList(Option(EvalValue)));
 derive(FfiCheckForm, Clone);
 derive(FfiCheck, Clone);
+/// What tells one check from another: its form, its place and its C name.
+ffi_check_key :: (fn(check : &FfiCheck, ensures(key.ends_with(&check.c_name))) -> (key : String))(
+  `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`
+);
 CodegenExternFnEntry :: struct(ty : TypeValue, c_name : String, c_include : Option(String));
 impl(
   CodegenExternFnEntry,
@@ -539,7 +548,7 @@ CodeGenContext :: struct(
   /// Per-function `code`-buffer byte ranges (chunk_mode only), recorded
   /// around each generate_function call in emission order.
   chunk_fn_ranges : ArrayList(ChunkRange),
-  /// `code`-buffer byte ranges routed VERBATIM into the shared header
+  /// `code`-buffer byte ranges routed VERBATIM into the shared declarations
   /// (chunk_mode only): the constructor/traverse block — per-TU `static`
   /// copies, called from every chunk.
   chunk_header_ranges : ArrayList(ChunkRange),
@@ -721,7 +730,7 @@ impl(
       self.comptime_pointer_statics.get(key.clone()).cloned(),
       .Some(name) => name,
       .None => {
-        name := `__yo_cptr_${self.comptime_pointer_statics.len()}`;
+        name := _distinct_key(&`__yo_cptr_${fnv1a64(&emitted_ids(&key))}`, &key);
         self.comptime_pointer_statics.insert(key, name.clone());
         if(!object.is_empty(), {
           self.constant_statics.insert(object.clone(), name.clone());
@@ -927,8 +936,7 @@ impl(
   /// Record one header check, unless `check.token`'s declaration already has
   /// one of its form.
   add_ffi_check : (fn(self : &mut Self, check : FfiCheck, ensures(self.ffi_checks.len() >= old(self.ffi_checks.len()))) -> unit)({
-    key := `${match(&check.form, .Call => "call", .Value => "value", .Global => "global", .Field(_) => "field")}:${check.token.*.module_path.*}:${check.token.*.row.to_string()}:${check.token.*.column.to_string()}:${check.c_name}`;
-    if(self.ffi_check_keys.insert(key), {
+    if(self.ffi_check_keys.insert(ffi_check_key(&check)), {
       self.ffi_checks.push(check);
     });
   }),
@@ -1052,9 +1060,6 @@ _is_c_identifier_byte :: (fn(b : u8) -> bool)(
 (g_fresh_local_counts : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
 /// The number the names of this emission give to each expression, by its id.
 (g_node_numbers : RefCell(HashMap(usize, usize))) = RefCell(HashMap(usize, usize)).new(HashMap(usize, usize).new());
-/// What the C calls each number a counter gave to a minted name in this
-/// emission, by the name up to the end of the number.
-(g_counted_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Reset the fresh-local counters — per-EMISSION state (see
 /// ref_spill_counter_reset for the reasoning).
 fresh_local_counts_reset :: (fn() -> unit)({
@@ -1283,6 +1288,7 @@ _counted_name_role_len :: (fn(s : &String, ensures(n <= s.len())) -> (n : usize)
     !s.starts_with("__") => usize(0),
     s.starts_with("__yo_tpl_") => usize(9),
     s.starts_with("__yo_spec_") => usize(10),
+    s.starts_with("__yo_pat_s") => usize(10),
     s.starts_with("__yo_return_await_") => usize(18),
     (s.starts_with("__yo_try_s_") || s.starts_with("__yo_try_v_") || s.starts_with("__yo_try_e_")) => usize(11),
     s.starts_with("__yo_contract_old_") => usize(18),
@@ -1330,46 +1336,99 @@ emitted_minted_name :: (fn(s : String, ensures(_counted_name_end(&r) == usize(0)
   );
   `${spelled}${s.substring(end, s.len())}`
 });
-/// The key or id `s` as a name in the C is made from it. Two numbers in it are
-/// replaced by their order among those this emission has asked about, for the
-/// reason `emitted_minted_name` gives: that of each type variable a call made,
-/// and that of each function id, which counts what was evaluated at the
-/// function's position (`stable_func_id`).
+/// The key or id `s` as a name in the C is made from it. Two numbers in it count
+/// what the compiler made before, so they would change with a module or an
+/// instance that has nothing to do with `s`: that of each type variable a call
+/// made, which becomes its order in `s`, and that of each function id
+/// (`_emitted_function_ids`). Two keys that differ in the first alone get a
+/// suffix, in the order this emission asks about them.
 emitted_ids :: (fn(s : &String, ensures(s.contains(TYPE_VARIABLE_MARK) || s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
-  spelled := _emitted_function_ids(
-    &map_type_variable_numbers(
-      s,
-      number => _emitted_number(`${TYPE_VARIABLE_MARK}${number.*}`, &String.from(TYPE_VARIABLE_MARK))
-    )
+  seen := RefCell(ArrayList(String)).new(ArrayList(String).new());
+  named := _emitted_function_ids(
+    &map_type_variable_numbers(s, { &seen }(number) => {
+      known := seen.with({ number : &number.* }(l) => l.iter().position(n => (n.* == number.*)));
+      match(
+        known,
+        .Some(k) => k.to_string(),
+        .None => {
+          next := seen.with(l => l.len());
+          seen.with_mut({ number : number.clone() }(l) => l.push(number));
+          next.to_string()
+        }
+      )
+    })
   );
+  spelled := if(s.contains(TYPE_VARIABLE_MARK), _distinct_key(&named, s), named);
   if(g_debug_mg && (spelled != s.*), {
     eprintln(`[id] ${fnv1a64(&spelled).to_string()} ${spelled}`);
   });
   spelled
 });
-/// The order of `raw` among the names of the family `family` that this emission
-/// has asked about.
-_emitted_number :: (
-  fn(
-    raw : &String,
-    family : &String,
-    ensures(g_counted_names.with({ raw : &raw.*, r : &r }(m) => (m.get(raw) == .Some(r))))
-  ) -> (r : String)
-)(
-  match(
-    g_counted_names.with({ raw : &raw.* }(m) => m.get(raw).cloned()),
-    .Some(known) => known,
-    .None => {
-      spelled := fresh_local_name(&String.new(), family);
-      g_counted_names.with_mut({ raw : raw.clone(), spelled : spelled.clone() }(m) => m.insert(raw, spelled));
-      spelled
-    }
-  )
-);
+/// `named`, or with a suffix when it stands for another key than `raw` already.
+_distinct_key :: (fn(named : &String, raw : &String, ensures(r.starts_with(named))) -> (r : String))({
+  owner := fnv1a64(raw).to_string();
+  mut(spelled) := named.clone();
+  (mut(k) : usize) = usize(0);
+  while(true, {
+    key := `=${fnv1a64(&spelled).to_string()}`;
+    match(
+      g_counted_names.with({ &key }(m) => m.get(key).cloned()),
+      .Some(taken_by) => if(taken_by == owner, break),
+      .None => {
+        g_counted_names.with_mut({ key, owner : owner.clone() }(m) => m.insert(key, owner));
+        break;
+      }
+    );
+    k = (k + usize(1));
+    spelled = `${named}_again${k.to_string()}`;
+  });
+  spelled
+});
 /// What stands before the digits of a function id: the hash of its position and
 /// six digits of a count (`stable_func_id`).
 _FUNCTION_ID_MARK :: "yo_id_";
 _FUNCTION_ID_COUNT :: usize(6);
+_FUNCTION_NUMBERS :: u64(1000000);
+/// What tells the function `id` from the others made at its position: the hash of
+/// its type and of what it captures, without the numbers in them that count.
+/// `.None` for an id that no function has.
+_function_identity :: (fn(id : &FuncId, ensures(r.is_none() || !id.is_empty())) -> (r : Option(u64)))({
+  ty := get_func_type(id);
+  if(id.is_empty() || is_unit_type(&ty), return(Option(u64).None));
+  captures := match(get_closure_capture_info(id), .Some(info) => type_key(&info.capture_type), .None => String.new());
+  .Some(fnv1a64(&without_made_before_counts(&`${type_key(&ty)} ${captures}`)))
+});
+/// The number this emission gives the function id that `s` holds from `mark` to
+/// `end`, in place of its count: below a million, from what the function is
+/// (`_function_identity`), and the next free one when another function of that
+/// position has it.
+_emitted_function_number :: (fn(s : &String, mark : usize, end : usize, requires((mark < end) && (end <= s.len())), ensures(r.len() == _FUNCTION_ID_COUNT)) -> (r : String))({
+  digits := s.substring(mark + _FUNCTION_ID_MARK.len(), end);
+  known := g_counted_names.with({ &digits }(m) => m.get(digits).cloned());
+  match(known, .Some(number) => return(number), .None => ());
+  // `stable_func_id` puts one of these before the mark.
+  before := s.substring(usize(0), mark);
+  role_len := cond(before.ends_with("closure_") => usize(8), before.ends_with("fn_") => usize(3), true => usize(0));
+  identity := match(
+    _function_identity(&FuncId.new(s.substring(mark - role_len, end))),
+    .Some(h) => Option(u64).Some(h),
+    .None => _function_identity(&FuncId.new(s.substring(mark, end)))
+  );
+  position := digits.substring(usize(0), digits.len() - _FUNCTION_ID_COUNT);
+  (mut(k) : u64) = (identity.unwrap_or(u64(0)) % _FUNCTION_NUMBERS);
+  mut(number) := String.new();
+  while(true, {
+    plain := k.to_string();
+    number = `${"0".repeat(_FUNCTION_ID_COUNT.saturating_sub(plain.len()))}${plain}`;
+    place := `${position}#${number}`;
+    if(g_counted_names.with_mut({ place }(m) => m.insert(place, String.new()).is_none()), break);
+    k = ((k + u64(1)) % _FUNCTION_NUMBERS);
+  });
+  g_counted_names.with_mut({ digits, number : number.clone() }(m) => m.insert(digits, number));
+  number
+});
+/// `s` with the count of each function id in it replaced
+/// (`_emitted_function_number`).
 _emitted_function_ids :: (fn(s : &String, ensures(s.contains(_FUNCTION_ID_MARK) || (r == s.*))) -> (r : String))({
   if(!s.contains(_FUNCTION_ID_MARK), {
     return(s.clone());
@@ -1378,15 +1437,13 @@ _emitted_function_ids :: (fn(s : &String, ensures(s.contains(_FUNCTION_ID_MARK) 
   mut(out) := String.new();
   (mut(from) : usize) = usize(0);
   while(true, {
-    start := match(s.find(_FUNCTION_ID_MARK, from), .Some(at) => (at + _FUNCTION_ID_MARK.len()), .None => break);
+    mark := match(s.find(_FUNCTION_ID_MARK, from), .Some(at) => at, .None => break);
+    start := (mark + _FUNCTION_ID_MARK.len());
     (mut(end) : usize) = start;
     while((end < n) && (s.byte_at(end) >= u8(48)) && (s.byte_at(end) <= u8(57)), end = (end + usize(1)), {});
     if((end - start) > _FUNCTION_ID_COUNT, {
-      count_at := (end - _FUNCTION_ID_COUNT);
-      out.push_str(s.substring(from, count_at).as_str());
-      order := _emitted_number(&s.substring(start, end), &s.substring(start, count_at));
-      out.push_str("0".repeat(_FUNCTION_ID_COUNT.saturating_sub(order.len())).as_str());
-      out.push_str(order.as_str());
+      out.push_str(s.substring(from, end - _FUNCTION_ID_COUNT).as_str());
+      out.push_str(_emitted_function_number(s, mark, end).as_str());
     }, {
       out.push_str(s.substring(from, end).as_str());
     });
@@ -3190,6 +3247,7 @@ export(
   get_uses_parallelism,
   get_needs_intel_asm_syntax,
   FfiCheck,
+  ffi_check_key,
   FfiCheckForm,
   set_ffi_check_errors,
   get_ffi_check_errors,

@@ -3,9 +3,8 @@
 { FuncId } :: import("../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ HashMap } :: import("std/collections/hash-map");
 { Instant } :: import("std/time/instant");
-{ ast_expr_token, ExprId } :: import("../expr.yo");
+{ ast_expr_token } :: import("../expr.yo");
 { profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { raise_codegen_error, clear_codegen_error, codegen_user_error } :: import("./constants.yo");
@@ -15,7 +14,7 @@
 { type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { TargetInfo, Os, is_target_wasm } :: import("../target.yo");
-{ scope_release_report, ExprInfoTable, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
+{ scope_release_report, ExprInfoTable, ExprInfoPages, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
@@ -49,20 +48,19 @@
 { emit_inline_await } :: import("./async/state-machine.yo");
 { assemble_chunks } :: import("./chunk-assembly.yo");
 { registered_func_type_count } :: import("../function-value.yo");
-{ ExprInfo } :: import("../expr-info.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `HashMap(ExprId, ExprInfo)` (1 use)
-_c_len_1 :: (fn(m : &HashMap(ExprId, ExprInfo)) -> usize)(m.len());
+/// `ExprInfoPages` (1 use)
+_c_len_1 :: (fn(m : &ExprInfoPages) -> usize)(m.len());
 /// File-scope `__asm__` declarations for the program's `global_asm(...)` calls.
 /// Each text starts in the text section. GCC at -O0 emits the file in its
 /// written order and does not see a section that an `__asm__` switches to, so on
 /// ELF the section in force is restored after it; the other targets have no such
 /// directive in every assembler. A chunked emission defines the texts in chunk
-/// 0: in the shared header each translation unit would define their symbols.
+/// 0: in the shared declarations each translation unit would define their symbols.
 /// WebAssembly has none.
 emit_global_asms :: (fn(context : &mut CodeGenContext, ensures(context.chunk_globals.len() >= old(context.chunk_globals.len()))) -> unit)(
   if(!is_target_wasm(&context.target_info), {
@@ -679,7 +677,7 @@ static Slice_uint8_t_u42_ __yo_args;
   // `_value_enum_rc_fn`): the prototypes name no type, so they go to the
   // headers, ahead of every caller; the definitions need the complete enum
   // types, so they close the declarations section. Both are `static inline`:
-  // in chunked emission they stay in the shared header as per-TU copies, like
+  // in chunked emission they are shared declarations, a copy in each unit that calls them, like
   // the other RC helpers.
   if(ctx.base.value_enum_rc_protos.len() > usize(0), {
     ctx.base.emitter.emit_header_string(&ctx.base.value_enum_rc_protos);
@@ -698,9 +696,8 @@ static Slice_uint8_t_u42_ __yo_args;
   // Last: the runtimes above include some of the headers.
   emit_ffi_header_checkers(&mut ctx.base);
   // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2): assemble the
-  // shared header + N linkable translation units from the recorded ranges;
-  // hand them to the driver as parts[0] = header, parts[1..] = chunk bodies
-  // (without the #include line — the driver knows the header's file name).
+  // N linkable translation units from the recorded ranges; hand them to the
+  // driver as parts[1..]. parts[0] is the text their declarations came from.
   if(ctx.base.chunk_mode, {
     (n_chunks : usize) = emit_chunks;
     if(chunk_auto_cap >= usize(1), {

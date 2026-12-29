@@ -42,7 +42,7 @@
   is_type_hierarchy_type
 } :: import("../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact, set_compat_type_implements_trait_fn } :: import("../types/compatibility.yo");
-{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple, t_unit } :: import("../types/creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple, t_unit, trial_flag_get } :: import("../types/creators.yo");
 { is_box_future_type, box_future_output } :: import("../types/guards.yo");
 { BK_FUTURE, BK_TUPLE, BK_ARRAY_VAL, ast_expr_id, ast_rewritten_node } :: import("../expr.yo");
 {
@@ -74,6 +74,7 @@
   set_type_lacks_copy_fn,
   set_type_lacks_clone_fn,
   bump_trait_impl_epoch,
+  types_moved_since_impl_epoch,
   trait_impl_epoch,
   is_drop_trait_name,
   buffer_element_types,
@@ -88,9 +89,9 @@
   resolution_chain_end,
   type_contains_some_type_deep
 } :: import("../types/utils.yo");
-{ type_to_string, type_key_epoch } :: import("../types/string.yo");
+{ type_to_string, type_parts_epoch, type_answers_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, TypeHead, declaring_module, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn, force_pending_impls_of_trait, negative_impl_pending_of } :: import("./context.yo");
-{ Environment, get_where_clause_constraints_for_some_type, new_environment, get_variables_from_env } :: import("../env.yo");
+{ Environment, get_where_clause_constraints_for_some_type, new_environment, find_variable_in_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
 { EvalValue } :: import("../value.yo");
 { expr_info_table_get, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
@@ -111,6 +112,18 @@
   generic_instantiation_declares_drop,
   nominal_drop_uses_roots,
   is_concrete_impl_being_registered,
+  concrete_impls_being_registered,
+  note_question_cut,
+  question_cuts,
+  open_question,
+  close_question,
+  meet_question,
+  meet_questions,
+  is_any_question_open,
+  begin_question_search,
+  end_question_search,
+  impl_clause_depth_is_counted,
+  any_generic_impl,
   mark_concrete_impl_being_registered : impl_mark_concrete_impl_being_registered,
   unmark_concrete_impl_being_registered : impl_unmark_concrete_impl_being_registered,
   has_negative_impl,
@@ -166,7 +179,17 @@ _c_len_3 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// TypeValue can't carry the field without a definitions↔env-style coupling)
 /// and step 4 matches by trait id. This supersedes the earlier name-keyed
 /// registry, which was unqueryable because trait values are nameless.
-(g_type_trait_registry : RefCell(HashMap(String, ArrayList(TypeValue)))) = RefCell(HashMap(String, ArrayList(TypeValue))).new(HashMap(String, ArrayList(TypeValue)).new());
+(g_type_trait_registry : RefCell(HashMap(String, _RegisteredTraits))) = RefCell(HashMap(String, _RegisteredTraits)).new(HashMap(String, _RegisteredTraits).new());
+/// The traits registered for a type id, and whether a question about the id has
+/// been answered with "not registered".
+_RegisteredTraits :: struct(traits : ArrayList(TypeValue), missed : bool);
+/// What each of `_TRAITS_BY_NAME` means for the remembered answers.
+(g_usual_traits : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_impl_answers : RefCell(HashMap(String, _ImplAnswers))) = RefCell(HashMap(String, _ImplAnswers)).new(HashMap(String, _ImplAnswers).new());
+/// The epochs `g_impl_answers` holds for: an impl that registers, or one that
+/// becomes pending, moves the first; a type completed in place the second.
+(mut(g_impl_answers_impl_epoch) : u64) = u64(0);
+(mut(g_impl_answers_type_epoch) : u64) = u64(0);
 // Decision 36's flip state (`type_lacks_copy_for_flip` below): the prelude
 // environment its `Copy` question is asked in, and the memo the trait-impl
 // epoch (`types/utils.yo`) invalidates.
@@ -187,7 +210,7 @@ _c_len_3 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 (mut(g_lacks_copy_memo_epoch) : u64) = u64(0);
 /// The identity front cache of `g_lacks_copy_memo` (see `type_identity_slot`,
 /// types/type-key.yo): handles sorted by address, their answers, and the
-/// type-key epoch they were keyed in. Cleared with the memo.
+/// epoch of the types' parts they were found in. Cleared with the memo.
 (g_lacks_copy_fast : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_lacks_copy_fast_answers : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
 (mut(g_lacks_copy_fast_epoch) : u64) = u64(0);
@@ -195,7 +218,8 @@ _c_len_3 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// `trait_name`, resolved to its canonical env trait VALUE. If the trait isn't in
 /// scope yet (rare — e.g. a struct defined before the marker trait), skip
 /// silently.
-/// Called during struct/enum/union construction by `evaluator/types/utils.yo`.
+/// A generator type's verdicts are recorded with it (`builtins/gen.yo`); the markers
+/// derived from a type's fields with `register_derived_marker`.
 register_type_trait :: (fn(type_id_ : &String, trait_name : &(str, static), env : &Environment) -> unit)({
   match(
     get_trait_type_from_env(env, String.from(trait_name)),
@@ -211,15 +235,45 @@ register_type_trait :: (fn(type_id_ : &String, trait_name : &(str, static), env 
 /// `Type.impls(T, SomeTrait)` resolves by id at step 4 — the base trait id
 /// `trait_ty` carries matches the id the query evaluates `SomeTrait` to.
 register_type_trait_value :: (fn(type_id_ : &String, trait_ty : &TypeValue) -> unit)({
+  _was_missed := _add_registered_trait(type_id_, trait_ty);
+  bump_trait_impl_epoch();
+});
+/// Add `trait_ty` to what is registered for `type_id_`; true when a question about
+/// the id was answered with "not registered" before.
+_add_registered_trait :: (fn(type_id_ : &String, trait_ty : &TypeValue, ensures(!was_missed || (g_type_trait_registry.with(m => m.len()) > usize(0)))) -> (was_missed : bool))({
   // Taken out of the registry and stored back: a `get` copy is not the stored
   // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-  type_id_owned := type_id_.clone();
-  list := match(g_type_trait_registry.with_mut({ type_id_owned }(m) => m.remove(type_id_owned.clone())), .Some(l) => l, .None => ArrayList(TypeValue).new());
-  list.push(Rc.clone(trait_ty));
-  type_id_owned2 := type_id_.clone();
-  list_owned := list.clone();
-  g_type_trait_registry.with_mut({ type_id_owned2, list_owned }(m) => m.insert(type_id_owned2.clone(), list_owned));
-  bump_trait_impl_epoch();
+  key := type_id_.clone();
+  entry := match(g_type_trait_registry.with_mut({ key }(m) => m.remove(&key)), .Some(e) => e, .None => _RegisteredTraits(traits : ArrayList(TypeValue).new(), missed : false));
+  entry.traits.push(Rc.clone(trait_ty));
+  was_missed := entry.missed;
+  id := type_id_.clone();
+  _prev := g_type_trait_registry.with_mut({ id, entry }(m) => m.insert(id, entry));
+  was_missed
+});
+/// Register the marker `trait_name` derived for the type `type_id_` from its fields.
+/// A type is asked about before its markers are derived only through its `Self`, so
+/// nearly every one is news to nobody, and the remembered answers stand: the registry
+/// is read by `is_type_registered_as_trait` alone, which notes what it misses.
+/// `bump_trait_impl_epoch` moves for the others, and when a type changed since it
+/// moved last, for the memos that read both and carry one epoch.
+register_derived_marker :: (fn(type_id_ : &String, trait_name : &(str, static), env : &Environment, ensures(trait_impl_epoch() >= old(trait_impl_epoch()))) -> unit)({
+  match(
+    get_trait_type_from_env(env, String.from(trait_name)),
+    .Some(trait_ty) => {
+      was_missed := _add_registered_trait(type_id_, &trait_ty);
+      if(was_missed || types_moved_since_impl_epoch(), {
+        bump_trait_impl_epoch();
+      });
+    },
+    .None => ()
+  );
+});
+/// The traits registered for `ty`: its derived markers, and the traits of its
+/// concrete impls.
+registered_traits_of :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+  id := type_id_or_empty(ty);
+  g_type_trait_registry.with({ id }(m) => match(m.get(&id), .Some(e) => e.traits.clone(), .None => ArrayList(TypeValue).new()))
 });
 /// Extract a trait's stable identity string: the `id` field for `TraitT`, the
 /// `base_name` for Fn/Future traits.
@@ -241,26 +295,25 @@ _trait_type_id :: (fn(ty : &TypeValue) -> String)(
 /// `are_types_compatible`: `TraitT` compatibility is name-based and
 /// every marker is nameless (empty name), so it would treat EVERY marker as
 /// mutually compatible — wrongly reporting e.g. a plain object as `Send`.
-is_type_registered_as_trait :: (fn(type_id_ : &String, query_trait : &TypeValue, env : &Environment) -> bool)(
-  match(
-    g_type_trait_registry.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
-    .None => false,
-    .Some(list) => {
-      n := list.len();
-      (i : usize) = usize(0);
-      (found : bool) = false;
-      query_id := _trait_type_id(query_trait);
-      while((i < n) && !found, {
-        reg := match(list.get(i).cloned(), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        if(query_id == _trait_type_id(&reg), {
-          found = true;
-        });
-        i = (i + usize(1));
-      });
-      found
-    }
-  )
-);
+is_type_registered_as_trait :: (fn(type_id_ : &String, query_trait : &TypeValue, env : &Environment, ensures(!found || (g_type_trait_registry.with(m => m.len()) > usize(0)))) -> (found : bool))({
+  query_id := _trait_type_id(query_trait);
+  (registered, noted) := g_type_trait_registry.with({ type_id_ : &type_id_.*, &query_id }(m) => match(
+    m.get(type_id_),
+    .Some(entry) => (
+      entry.traits.iter().any({ query_id }(reg) => (_trait_type_id(reg) == query_id.*)),
+      entry.missed
+    ),
+    .None => (false, false)
+  ));
+  if(!registered && !noted, {
+    key := type_id_.clone();
+    entry := match(g_type_trait_registry.with_mut({ key }(m) => m.remove(&key)), .Some(e) => e, .None => _RegisteredTraits(traits : ArrayList(TypeValue).new(), missed : true));
+    entry.missed = true;
+    id := type_id_.clone();
+    _prev := g_type_trait_registry.with_mut({ id, entry }(m) => m.insert(id, entry));
+  });
+  registered
+});
 // ---------------------------------------------------------------------------
 // TraitCheckResult
 // ---------------------------------------------------------------------------
@@ -290,6 +343,23 @@ AssocTypeCheckResult :: struct(
 // ---------------------------------------------------------------------------
 /// The auto-derived marker traits, in the order `_marker_name_of` tries them.
 MARKER_TRAITS :: ["Send", "Sync", "Comptime", "Acyclic", "Runtime"];
+/// The ids that the traits of `_TRAITS_BY_NAME` have in the prelude, or empty while it
+/// is being evaluated.
+(g_usual_trait_ids : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// May the trait with the id `tid` be one of `_TRAITS_BY_NAME`? A declaration cannot take
+/// a prelude name, so any other trait needs no lookup of them.
+_may_be_usual_trait :: (fn(tid : &String, ensures(r || !g_usual_trait_ids.with(xs => xs.is_empty()))) -> (r : bool))({
+  if(g_usual_trait_ids.with(xs => xs.is_empty()), {
+    env := match(g_flip_env.clone(), .Some(e) => e, .None => return(true));
+    ids := ArrayList(String).new();
+    (i : usize) = usize(0);
+    while(i < _TRAITS_BY_NAME.len(), i = (i + usize(1)), {
+      ids.push(match(get_trait_type_from_env(&env, String.from(_TRAITS_BY_NAME(i))), .Some(t) => _trait_type_id(&t), .None => return(true)));
+    });
+    g_usual_trait_ids.with_mut({ ids }(xs) => xs.extend(ids));
+  });
+  g_usual_trait_ids.with({ tid : &tid.* }(xs) => xs.contains(tid))
+});
 /// Extract the nominal ID string from a trait TypeValue.
 /// Only `TraitT` has an explicit `id` field; `FnTraitT`/`FutureTraitT` use
 /// their `base_name` as a key (they cannot be the `Comptime`/`Runtime` traits).
@@ -300,7 +370,7 @@ MARKER_TRAITS :: ["Send", "Sync", "Comptime", "Acyclic", "Runtime"];
 /// itself matches by trait VALUE, not name — see `is_type_registered_as_trait`.)
 _marker_name_of :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
   tid := _trait_type_id(trait_type);
-  if(tid.is_empty(), {
+  if(tid.is_empty() || !_may_be_usual_trait(&tid), {
     return(String.from(""));
   });
   (i : usize) = usize(0);
@@ -338,6 +408,7 @@ _denied_trait_name :: (fn(trait_type : &TypeValue, env : &Environment) -> String
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
 /// self-referential types.
 _ondemand_guard_contains :: (fn(key : &String) -> bool)({
+  meet_question(key);
   (i : usize) = usize(0);
   (found : bool) = false;
   while((i < g_ondemand_marker_guard.with(_c_len_1)) && !found, {
@@ -350,6 +421,7 @@ _ondemand_guard_contains :: (fn(key : &String) -> bool)({
     );
     i = (i + usize(1));
   });
+  if(found, note_question_cut());
   found
 });
 /// Extract the unique structural ID from a struct/enum/union TypeValue.
@@ -843,10 +915,196 @@ _acyclic_by_reach :: (fn(target : &TypeValue, at : &TypeValue, env : &Environmen
 // ---------------------------------------------------------------------------
 // Phase 3 stubs
 // ---------------------------------------------------------------------------
-/// Checks if any registered generic impl matches the (target, trait_ty) pair.
-_find_matching_generic_impl :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment) -> bool)(
-  find_matching_generic_impl(target, trait_ty, env)
+/// The traits that trait checking looks up by name. A remembered answer stands
+/// for the environments where each name means what it meant when the answer was
+/// found: a module may define its own `Send`.
+_TRAITS_BY_NAME :: ["Copy", "Clone", "Drop", "Send", "Sync", "Comptime", "Runtime", "Acyclic", "Escapable", "Sized", "TrivialDrop", "Deref", "DerefMut", "BitNot"];
+/// Does each name of `_TRAITS_BY_NAME` mean in `env` what it means for the
+/// remembered answers? The first environment that knows them all decides that.
+_names_the_usual_traits :: (fn(env : &Environment, ensures(!r || (g_usual_traits.with(_c_len_3) == _TRAITS_BY_NAME.len()))) -> (r : bool))({
+  known := g_usual_traits.with(_c_len_3);
+  found := ArrayList(TypeValue).new();
+  (i : usize) = usize(0);
+  while(i < _TRAITS_BY_NAME.len(), i = (i + usize(1)), {
+    t := match(get_trait_type_from_env(env, String.from(_TRAITS_BY_NAME(i))), .Some(t) => t, .None => return(false));
+    if(known > usize(0), {
+      if(!g_usual_traits.with({ i, &t }(xs) => type_identity_slot_holds(xs, i, t)), {
+        return(false);
+      });
+    }, {
+      found.push(t);
+    });
+  });
+  if(known == usize(0), {
+    g_usual_traits.with_mut({ found }(xs) => xs.extend(found));
+  });
+  true
+});
+/// Whether the generic impls give a type a trait, by the trait's id: type
+/// handles sorted by address (`type_identity_slot`) and their answers.
+_ImplAnswers :: struct(handles : ArrayList(TypeValue), answers : ArrayList(_ImplAnswer));
+/// `whole`: no cycle was cut while the answer was found. It is given below an open
+/// question too when that one is none of `met`, the questions whose guard the
+/// search read: the search there would do the same.
+_ImplAnswer :: struct(holds : bool, whole : bool, met : ArrayList(u64));
+derive(_ImplAnswer, Clone);
+/// Where the answers about the trait `trait_ty` are kept. Two types unify more
+/// loosely while a definition's body is tried, so those answers are kept apart.
+_impl_answers_key :: (fn(trait_ty : &TypeValue, ensures(!trial_flag_get() || !key.is_empty())) -> (key : String))({
+  key := _trait_type_id(trait_ty);
+  key.push_str(if(trial_flag_get(), " in a trial", ""));
+  key
+});
+_impl_answers_are_current :: (fn(ensures(!r || (g_impl_answers_impl_epoch == trait_impl_epoch()))) -> (r : bool))((g_impl_answers_impl_epoch == trait_impl_epoch()) && (g_impl_answers_type_epoch == type_answers_epoch()));
+/// May the answer to "do the generic impls give `target` the trait
+/// `trait_ty`?" be remembered, and a remembered one be given? It has to depend
+/// on the two and on what is registered, and on nothing else:
+///
+/// - `target` mentions no type variable, so no binding of `env` is read for it;
+/// - `trait_ty` is known by its id: it is no application (`Eq(T)`), whose id
+///   an impl states for its own binder, and asks for no associated type;
+/// - no `Send` is being derived, which is assumed for its type;
+/// - no clause of an impl is being judged, where the search ends at a depth;
+/// - no impl is being registered, which answers `true` for its type;
+/// - the traits looked up by name are the usual ones.
+_impl_answer_is_reusable :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment, ensures(!r || type_identity_cacheable(target))) -> (r : bool))(
+  match(
+    trait_ty,
+    Rc(.TraitT({ id, assoc_constraint_labels })) => ((assoc_constraint_labels.len() == usize(0)) && lookup_trait_ctor_fid(&id.*).is_none()),
+    _ => false
+  )
+  && type_identity_cacheable(target)
+  && g_send_derivation_in_progress.with(_c_is_empty_2)
+  && !impl_clause_depth_is_counted()
+  && !concrete_impls_being_registered()
+  && _names_the_usual_traits(env)
 );
+/// Is no trait question open? Below an open one a cycle is cut by an answer that
+/// is not the question's own.
+_no_question_is_open :: (fn(ensures(!r || g_trait_check_recursion_guard.with(_c_is_empty_2))) -> (r : bool))(
+  g_trait_check_recursion_guard.with(_c_is_empty_2) && g_ondemand_marker_guard.with(_c_is_empty_2) && g_lacks_copy_in_progress.with(_c_is_empty_2)
+);
+_remembered_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, ensures(r.is_none() || _impl_answers_are_current())) -> (r : Option(bool)))({
+  if(!_impl_answers_are_current(), {
+    return(.None);
+  });
+  id := _impl_answers_key(trait_ty);
+  g_impl_answers.with({ &id, target : &target.* }(m) => match(
+    m.get(id),
+    .Some(a) => {
+      slot := type_identity_slot(&a.handles, target);
+      if(type_identity_slot_holds(&a.handles, slot, target) && (_no_question_is_open() || (a.answers(slot).whole && !is_any_question_open(&a.answers(slot).met))), {
+        meet_questions(&a.answers(slot).met);
+        Option(bool).Some(a.answers(slot).holds)
+      }, Option(bool).None)
+    },
+    .None => Option(bool).None
+  ))
+});
+_remember_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, answer : _ImplAnswer) -> unit)({
+  if(!_impl_answers_are_current(), {
+    g_impl_answers.with_mut(m => m.clear());
+    g_impl_answers_impl_epoch = trait_impl_epoch();
+    g_impl_answers_type_epoch = type_answers_epoch();
+  });
+  id := _impl_answers_key(trait_ty);
+  // Taken out and put back: `get` hands out a copy (as `register_type_trait_value`).
+  key := id.clone();
+  of_trait := match(g_impl_answers.with_mut({ key }(m) => m.remove(&key)), .Some(a) => a, .None => _ImplAnswers(handles : ArrayList(TypeValue).new(), answers : ArrayList(_ImplAnswer).new()));
+  if(of_trait.handles.len() >= TYPE_IDENTITY_CACHE_CAP, {
+    of_trait.handles.clear();
+    of_trait.answers.clear();
+  });
+  slot := type_identity_slot(&of_trait.handles, target);
+  if(!type_identity_slot_holds(&of_trait.handles, slot, target), {
+    of_trait.handles.insert(slot, Rc.clone(target));
+    of_trait.answers.insert(slot, answer);
+  });
+  _prev := g_impl_answers.with_mut({ id, of_trait }(m) => m.insert(id, of_trait));
+});
+/// Does a registered generic impl give `target` the trait `trait_ty`? A field
+/// or method access asks it of `Deref`, a binding of `Comptime`, and the search
+/// unifies the receiver pattern of each impl of the trait, so the answers are
+/// remembered. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` searches again on each hit.
+_find_matching_generic_impl :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment, ensures(!r || any_generic_impl())) -> (r : bool))({
+  if(!_impl_answer_is_reusable(target, trait_ty, env), {
+    return(_search_generic_impls(target, trait_ty, env));
+  });
+  match(
+    _remembered_impl_answer(target, trait_ty),
+    .Some(known) => {
+      if(type_key_memo_check_enabled() && (_search_generic_impls(target, trait_ty, env) != known), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: ${type_to_string(target)} <: ${_trait_type_id(trait_ty)}: the remembered answer is ${known.to_string()}, the generic impls give the other`);
+      });
+      return(known);
+    },
+    .None => ()
+  );
+  // The search may register pending impls: the answer is recorded for the
+  // epochs it ends in only when they are those it started in.
+  (impl_epoch, type_epoch) := (trait_impl_epoch(), type_answers_epoch());
+  waited_before := pending_answers_waited();
+  cuts_before := question_cuts();
+  met_from := begin_question_search();
+  answer := _search_generic_impls(target, trait_ty, env);
+  met := end_question_search(met_from);
+  whole := (cuts_before == question_cuts());
+  if((whole || _no_question_is_open()) && (impl_epoch == trait_impl_epoch()) && (type_epoch == type_answers_epoch()) && (waited_before == pending_answers_waited()), {
+    _remember_impl_answer(target, trait_ty, _ImplAnswer(holds : answer, whole : whole, met : met));
+  });
+  answer
+});
+/// Guard key: `_trait_type_id` renders "" for STRUCT/enum
+/// targets, so every struct-vs-<trait> check shared ONE key — any nested
+/// check of the same trait through a chained combinator record
+/// (`IterTake(IterSkip(MyRange)) <: Iterator` → where-pass →
+/// `IterSkip(MyRange) <: Iterator`) self-collided and returned false
+/// (iterator_combinators arms 16-18). `_type_id_for_trait_check` supplies
+/// the unique-per-type-instance nominal id instead. NOT type_key: type_key is
+/// STATEFUL codegen machinery (it registers g_struct_cfid_keys entries);
+/// calling it from eval-phase trait checks poisoned the cfid registry and
+/// split the whole imm-container family's C identities (measured
+/// 2026-08-03: imm_map/imm_set/imm_sorted_*/linked_list all RED).
+/// A generic enum instance keys by its id AND its type arguments, as the
+/// marker guard does: `Option(Option(i32))` built inside a generic body
+/// (`wrap(wrap(x))`) nests two `Option` instances under one def-era id, and
+/// an id-only key cut the inner `Option(i32) <: Copy` as recursion, so the
+/// outer read as not `Copy` (decision 36's flip rejected its copy;
+/// `_ww_thrice`, tests/generic-instantiation-compat.test.yo).
+/// A STRUCTURAL type — an array, a tuple, a raw pointer, or a `[T]`/`&T`
+/// whose element is itself one — has no nominal id, so the id arms render
+/// "" and every such check shared the single key `":<trait>"`: a nested
+/// structural type checking the SAME trait (`Array(Array(i32, 2), 2) <:
+/// Hash` → the Array impl's where pass → `Array(i32, 2) <: Hash`, and a
+/// slice over an array from the slice side) found its own ancestor's entry
+/// and was cut as a cycle, answering false. Key it by the structural
+/// rendering, exactly as the marker guard's `ondemand_key` (step 4b above)
+/// already does for the same measured class (`*(*(i32))` is not Send,
+/// `Tuple(Tuple(i32))` is not Comptime): a structural type is a finite
+/// tree and cannot recurse without going through a NOMINAL type (which
+/// keeps its own id in the guard), so the rendering is terminating and
+/// precise. This arm subsumes the array-only one
+/// (issues/fixed/2026-11-17-an-array-of-arrays-is-not-hash-to-the-trait-check.md).
+_impl_question_key :: (fn(target : &TypeValue, trait_type : &TypeValue, ensures(!r.is_empty())) -> (r : String))({
+  guard_id := _type_id_for_trait_check(target);
+  cond(
+    is_enum_type(target) => enum_instance_node_id(target),
+    guard_id.is_empty() => type_to_string(target),
+    true => guard_id
+  ).concat(":").concat(_trait_type_id(trait_type).as_str())
+});
+/// The search itself. The pair is marked while it runs: the same question
+/// inside it is a cycle.
+_search_generic_impls :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment, ensures(!r || any_generic_impl())) -> (r : bool))({
+  guard_key := _impl_question_key(target, trait_ty);
+  open_question(&guard_key);
+  g_trait_check_recursion_guard.with_mut({ guard_key }(xs) => xs.push(guard_key));
+  result := find_matching_generic_impl(target, trait_ty, env);
+  last_idx := (g_trait_check_recursion_guard.with(_c_len_1) - usize(1));
+  g_trait_check_recursion_guard.with_mut({ last_idx }(xs) => xs.remove(last_idx));
+  close_question();
+  result
+});
 /// Returns true if (type_id, trait_id) is currently being registered.
 /// Delegates to the registry in `evaluator/values/impl.yo`.
 /// Used to handle recursive
@@ -1427,6 +1685,7 @@ _copy_without_clone_msg :: (fn(target_type : &TypeValue, env : &Environment) -> 
 /// and its impls are global; the environment only resolves the trait name.
 set_flip_prelude_env :: (fn(env : &Environment) -> unit)({
   g_flip_env = Option(Environment).Some(Rc.clone(env));
+  g_usual_trait_ids.with_mut(xs => xs.clear());
 });
 /// The cached prelude environment (`set_flip_prelude_env`), or `.None` while
 /// the prelude itself is being evaluated. `derive` resolves the identity of
@@ -1548,6 +1807,10 @@ _clone_runs_no_user_code_inner :: (fn(ty_in : &TypeValue, clone_tt : &TypeValue,
     _ => true
   )
 });
+/// Is the closed type `ty`, whose values exist at run time, no `Copy` type?
+_is_no_copy_type :: (fn(ty : &TypeValue, env : &Environment, requires(!is_some_type(ty)), ensures(!r || !is_some_type(ty))) -> (r : bool))(
+  !type_is_comptime_only_full(ty, env) && match(get_trait_type_from_env(env, String.from("Copy")), .Some(copy_tt) => !type_implements_trait(ty, &copy_tt, env).implemented, .None => false)
+);
 /// True when a value of the plain-data type `ty` is NOT implicitly copyable
 /// under decision 36's flip: it is not `Copy`. Compile-time-only types (their
 /// copies never reach run time), unions and C opaque types answer false and
@@ -1601,24 +1864,25 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   // The identity cache answers only while no derive is pending: the pending
   // check below needs the key.
   if(g_copy_pending_keys.with(_c_is_empty_2), {
-    if(g_lacks_copy_fast_epoch != type_key_epoch(), {
+    if(g_lacks_copy_fast_epoch != type_parts_epoch(), {
       g_lacks_copy_fast.with_mut(xs => xs.clear());
       g_lacks_copy_fast_answers.with_mut(xs => xs.clear());
-      g_lacks_copy_fast_epoch = type_key_epoch();
+      g_lacks_copy_fast_epoch = type_parts_epoch();
     });
     (slot : usize) = g_lacks_copy_fast.with({ &ty }(xs) => type_identity_slot(xs, ty));
     if(g_lacks_copy_fast.with({ &ty, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
       fast := match(g_lacks_copy_fast_answers.with({ slot }(xs) => xs.get(slot).copied()), .Some(a) => a, .None => false);
       if(type_key_memo_check_enabled(), {
-        slow := g_lacks_copy_memo.with({ &ty }(m) => m.get(type_key(&ty.*)).copied());
-        if(match(slow, .Some(m) => (m != fast), .None => true), {
-          panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_lacks_copy_for_flip(${type_to_string(&ty)}): the identity cache answers ${if(fast, "true", "false")}, the type_key memo ${match(slow, .Some(m) => if(m, "answers true", "answers false"), .None => "has no entry")}`);
+        // The type may have another key by now, under which nothing is remembered.
+        slow := match(g_lacks_copy_memo.with({ &ty }(m) => m.get(type_key(&ty.*)).copied()), .Some(m) => m, .None => _is_no_copy_type(&ty, &env));
+        if(slow != fast, {
+          panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_lacks_copy_for_flip(${type_to_string(&ty)}): the identity cache answers ${fast.to_string()}, the search ${slow.to_string()}`);
         });
       });
       return(fast);
     });
   });
-  key_epoch := type_key_epoch();
+  parts_epoch := type_parts_epoch();
   key := type_key(&ty);
   // Not memoized: the answer changes once the derive registers `Copy`.
   (pi : usize) = usize(0);
@@ -1631,14 +1895,16 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   match(
     g_lacks_copy_memo.with({ &key }(m) => m.get(key.clone()).copied()),
     .Some(known) => {
-      _record_lacks_copy_fast(&ty, key_epoch, known);
+      _record_lacks_copy_fast(&ty, parts_epoch, known);
       return(known);
     },
     .None => ()
   );
+  meet_question(&key);
   (ipi : usize) = usize(0);
   while(ipi < g_lacks_copy_in_progress.with(_c_len_1), {
     if(match(g_lacks_copy_in_progress.with({ ipi }(xs) => xs.get(ipi).cloned()), .Some(ik) => (ik == key), .None => false), {
+      note_question_cut();
       return(false);
     });
     ipi = (ipi + usize(1));
@@ -1650,18 +1916,10 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   _ := force_pending_copy_kind_impls_of(&ty);
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
-  answer := cond(
-    type_is_comptime_only_full(&ty, &env) => false,
-    true => match(
-      get_trait_type_from_env(&env, String.from("Copy")),
-      .Some(copy_tt) => {
-        copy_check := type_implements_trait(&ty, &copy_tt, &env);
-        !copy_check.implemented
-      },
-      .None => false
-    )
-  );
+  open_question(&key);
+  answer := _is_no_copy_type(&ty, &env);
   _ := g_lacks_copy_in_progress.with_mut(xs => xs.pop());
+  close_question();
   // An impl of the type, or of a part of it, is being registered with its
   // `Copy` derive still pending: the answer is asked again after that.
   if(pending_answers_waited() != waited_before, {
@@ -1675,20 +1933,19 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   });
   memo_key := key.clone();
   g_lacks_copy_memo.with_mut({ memo_key, answer }(m) => m.insert(memo_key, answer));
-  _record_lacks_copy_fast(&ty, key_epoch, answer);
+  _record_lacks_copy_fast(&ty, parts_epoch, answer);
   answer
 });
-/// Record `ty`'s answer in the identity cache, when the key it is memoized
-/// under was computed in the current type-key epoch (else `ty`'s key may have
-/// changed since).
-_record_lacks_copy_fast :: (fn(ty : &TypeValue, key_epoch : u64, answer : bool) -> unit)({
-  if((key_epoch != type_key_epoch()) || !type_identity_cacheable(ty), {
+/// Record `ty`'s answer in the identity cache, when the type is what it was when the
+/// answer was found (`parts_epoch`).
+_record_lacks_copy_fast :: (fn(ty : &TypeValue, parts_epoch : u64, answer : bool) -> unit)({
+  if((parts_epoch != type_parts_epoch()) || !type_identity_cacheable(ty), {
     return(());
   });
-  if(g_lacks_copy_fast_epoch != key_epoch, {
+  if(g_lacks_copy_fast_epoch != parts_epoch, {
     g_lacks_copy_fast.with_mut(xs => xs.clear());
     g_lacks_copy_fast_answers.with_mut(xs => xs.clear());
-    g_lacks_copy_fast_epoch = key_epoch;
+    g_lacks_copy_fast_epoch = parts_epoch;
   });
   if(g_lacks_copy_fast.with(_c_len_3) >= TYPE_IDENTITY_CACHE_CAP, {
     g_lacks_copy_fast.with_mut(xs => xs.clear());
@@ -1995,9 +2252,10 @@ type_implements_trait :: (
   if(_is_denied(&target, trait_type, env), {
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
+  may_be_usual := _may_be_usual_trait(&_trait_type_id(trait_type));
   // 1. Comptime builtin fast path.
   match(
-    get_trait_type_from_env(env, String.from("Comptime")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Comptime")), Option(TypeValue).None),
     .None => (),
     .Some(ct) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&ct), {
@@ -2013,7 +2271,7 @@ type_implements_trait :: (
   );
   // 2. Runtime builtin fast path.
   match(
-    get_trait_type_from_env(env, String.from("Runtime")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Runtime")), Option(TypeValue).None),
     .None => (),
     .Some(rt) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&rt), {
@@ -2047,7 +2305,7 @@ type_implements_trait :: (
   // `Acyclic` is never implemented by hand, and no auto-derived `Acyclic` is
   // registered.
   match(
-    get_trait_type_from_env(env, String.from("Acyclic")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Acyclic")), Option(TypeValue).None),
     .None => (),
     .Some(at) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&at), {
@@ -2284,6 +2542,7 @@ type_implements_trait :: (
       match(
         fields_opt,
         .Some(fields) => {
+          open_question(&ondemand_key);
           g_ondemand_marker_guard.with_mut(xs => xs.push(ondemand_key.clone()));
           (all_pass : bool) = true;
           (fi : usize) = usize(0);
@@ -2297,6 +2556,7 @@ type_implements_trait :: (
             fi = (fi + usize(1));
           });
           g_ondemand_marker_guard.with_mut(xs => xs.drain((xs.len() - usize(1)) .. xs.len()));
+          close_question();
           if(all_pass, {
             return(TraitCheckResult(implemented : true, env : Rc.clone(env)));
           });
@@ -2531,43 +2791,8 @@ type_implements_trait :: (
     return(TraitCheckResult(implemented : true, env : Rc.clone(env)));
   });
   // 8. Generic impl registry — delegated to impl.yo via _find_matching_generic_impl.
-  // Guard key: `_trait_type_id` renders "" for STRUCT/enum
-  // targets, so every struct-vs-<trait> check shared ONE key — any nested
-  // check of the same trait through a chained combinator record
-  // (`IterTake(IterSkip(MyRange)) <: Iterator` → where-pass →
-  // `IterSkip(MyRange) <: Iterator`) self-collided and returned false
-  // (iterator_combinators arms 16-18). `_type_id_for_trait_check` supplies
-  // the unique-per-type-instance nominal id instead. NOT type_key: type_key is
-  // STATEFUL codegen machinery (it registers g_struct_cfid_keys entries);
-  // calling it from eval-phase trait checks poisoned the cfid registry and
-  // split the whole imm-container family's C identities (measured
-  // 2026-08-03: imm_map/imm_set/imm_sorted_*/linked_list all RED).
-  // A generic enum instance keys by its id AND its type arguments, as the
-  // marker guard does: `Option(Option(i32))` built inside a generic body
-  // (`wrap(wrap(x))`) nests two `Option` instances under one def-era id, and
-  // an id-only key cut the inner `Option(i32) <: Copy` as recursion, so the
-  // outer read as not `Copy` (decision 36's flip rejected its copy;
-  // `_ww_thrice`, tests/generic-instantiation-compat.test.yo).
-  // A STRUCTURAL type — an array, a tuple, a raw pointer, or a `[T]`/`&T`
-  // whose element is itself one — has no nominal id, so the id arms render
-  // "" and every such check shared the single key `":<trait>"`: a nested
-  // structural type checking the SAME trait (`Array(Array(i32, 2), 2) <:
-  // Hash` → the Array impl's where pass → `Array(i32, 2) <: Hash`, and a
-  // slice over an array from the slice side) found its own ancestor's entry
-  // and was cut as a cycle, answering false. Key it by the structural
-  // rendering, exactly as the marker guard's `ondemand_key` (step 4b above)
-  // already does for the same measured class (`*(*(i32))` is not Send,
-  // `Tuple(Tuple(i32))` is not Comptime): a structural type is a finite
-  // tree and cannot recurse without going through a NOMINAL type (which
-  // keeps its own id in the guard), so the rendering is terminating and
-  // precise. This arm subsumes the array-only one
-  // (issues/fixed/2026-11-17-an-array-of-arrays-is-not-hash-to-the-trait-check.md).
-  guard_id := _type_id_for_trait_check(&target);
-  guard_key := cond(
-    is_enum_type(&target) => enum_instance_node_id(&target),
-    guard_id.is_empty() => type_to_string(&target),
-    true => guard_id
-  ).concat(":").concat(_trait_type_id(trait_type).as_str());
+  guard_key := _impl_question_key(&target, trait_type);
+  meet_question(&guard_key);
   // Recursion guard: return false if already checking this pair.
   (already_checking : bool) = false;
   gn := g_trait_check_recursion_guard.with(_c_len_1);
@@ -2587,13 +2812,10 @@ type_implements_trait :: (
     gi = (gi + usize(1));
   });
   if(already_checking, {
+    note_question_cut();
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
-  g_trait_check_recursion_guard.with_mut(xs => xs.push(guard_key.clone()));
   result := _find_matching_generic_impl(&target, trait_type, env);
-  // Pop the guard key.
-  last_idx := (g_trait_check_recursion_guard.with(_c_len_1) - usize(1));
-  g_trait_check_recursion_guard.with_mut(xs => xs.remove(last_idx));
   if(!result, {
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
@@ -2976,7 +3198,7 @@ type_implements_dispose :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
 /// (issues/fixed/2026-11-08-type-impls-answers-false-for-escapable-for-every-type.md).
 _is_prelude_marker_trait :: (fn(trait_type : &TypeValue, name : &(str, static), env : &Environment) -> bool)({
   tid := _trait_type_id(trait_type);
-  if(tid.is_empty(), {
+  if(tid.is_empty() || !_may_be_usual_trait(&tid), {
     return(false);
   });
   in_env := match(get_trait_type_from_env(env, String.from(name)), .Some(mt) => (_trait_type_id(&mt) == tid), .None => false);
@@ -2998,7 +3220,7 @@ is_coroutine_trait :: (fn(trait_type : &TypeValue) -> bool)({
   match(
     g_flip_env.clone(),
     .Some(pe) => match(
-      get_variables_from_env(&pe, &String.from("Coroutine")).last().cloned(),
+      find_variable_in_env(&pe, &String.from("Coroutine")),
       .Some(v) => {
         bound := v.*.value().get(usize(0));
         match(&bound, .Some(Rc(.FuncVal(fvd, _))) => (fvd.*.*.func_id.text().* == ctor), _ => false)
@@ -4371,4 +4593,4 @@ export(type_is_comptime_only_full);
 
 export(find_some_type_missing_comptime_constraint);
 export(mark_concrete_impl_being_registered, unmark_concrete_impl_being_registered);
-export(register_type_trait, register_type_trait_value, is_type_registered_as_trait);
+export(register_type_trait, register_derived_marker, register_type_trait_value, registered_traits_of, is_type_registered_as_trait);

@@ -153,6 +153,11 @@ in every module parsed after an edit, churning all chunks regardless of
 grouping. The defining module path exists in the evaluator but is not recorded
 on `CodegenFunctionEntry`, so this is a design choice, not a limitation.
 
+**There is no shared header since v0.2.97** ([`COMPILE_TIME`](../backlog/COMPILE_TIME.md) §5.6). What this document
+calls the header is a text that `assemble_chunks` gathers and no file holds: each unit begins with the declarations
+of it that the unit reaches (`src/codegen/unit-declarations.yo`). In the self-build a unit carries 0.04 to 3.7 MB of
+the 8 MB. The next two paragraphs are the measurements of the shared one.
+
 **The shared-header tax (measured, changed the design's assumptions):** every
 TU `#include`s the whole shared header, so aggregate compiler input is
 `bodies + N x header`. Self-build: header 9 MB, bodies 134 MB, single-file

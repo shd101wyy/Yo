@@ -2,7 +2,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { StringBuilder } :: import("std/string/string-builder");
-{ AstExpr, ast_expr_to_string, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
+{ AstExpr, ast_expr_to_string, ast_expr_as_written, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
 { parse, extract_source_line, make_parse_error, generate_expr_from_code } :: import("../../src/parser.yo");
 { render_diagnostics_human } :: import("../../src/diagnostics.yo");
 { Token, TokenKind, TokenData } :: import("../../src/token.yo");
@@ -1562,4 +1562,26 @@ test("same-text tokens share one interned value cell", {
   assert(_all_share_cell(&parens, &paren_cell), "two ( tokens share one cell");
   assert(_all_share_cell(&_value_cells_of(&toks_b, "("), &paren_cell), "( tokens share across lexings");
   assert(!unsafe(__yo_ptr_eq(&foo_cell, &paren_cell)), "different texts hold different cells");
+});
+// A message to the user names no local that the parser makes.
+test("A template string is printed as it is written", {
+  mut(sources) := ArrayList(String).new();
+  sources.push("text == `<${x:>4}> \"\\${x}\" \\` ${f(\"a\")}`".to_string());
+  sources.push("`${a:?}${b:08.3?}`".to_string());
+  sources.push("f(a, `${`in ${n}`} out`)".to_string());
+  sources.push("`${a + b} c`".to_string());
+  for(sources, source => {
+    prog := match(
+      parse(source.clone(), `test.yo`),
+      .Ok(v) => v,
+      .Err(_) => {
+        assert(false, "unexpected parse error");
+        return(());
+      }
+    );
+    // The import of `std/fmt` that a template needs stands before it.
+    e := prog(prog.len() - usize(1)).clone();
+    assert(ast_expr_to_string(&e).contains("__yo_tpl_"), "the parser makes calls of a template");
+    assert_str_eq(ast_expr_as_written(&e), &source, "as written");
+  });
 });
