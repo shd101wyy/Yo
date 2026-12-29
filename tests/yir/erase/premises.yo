@@ -1,0 +1,27 @@
+{ rand } :: c_include("<stdlib.h>", rand : (fn() -> i32));
+// One addition, whose overflow check is proved from what stands before it. In `goes_` that is
+// enforced: the program checks it on the path. In `stays_` it is only said, and nothing checks it
+// (an `assumed()` clause here is false for a large `n`), so the addition keeps its check.
+_small :: logic((fn(n : i32) -> bool)(n < i32(100)));
+goes_on_a_requires :: (fn(n : i32, requires(n < i32(100))) -> (r : i32))(n + i32(1));
+stays_on_a_refinement :: (fn(n : refine(i32, _small)) -> (r : i32))(n + i32(1));
+stays_on_a_clause_that_cannot_run :: (fn(n : i32, requires(_small(n))) -> (r : i32))(n + i32(1));
+_said_below :: (fn(n : i32, ensures(_small(r)), assumed()) -> (r : i32))(n);
+stays_on_an_assumed_ensures :: (fn(n : i32) -> (r : i32))(_said_below(n) + i32(1));
+goes_on_a_branch :: (fn(n : i32) -> (r : i32))(if(n < i32(100), n + i32(1), i32(0)));
+stays_on_an_extern :: (fn() -> (r : i32))(unsafe(rand()) + i32(1));
+_always_small :: lemma((fn(n : i32, ensures(_small(n)), assumed()) -> unit)(()));
+stays_on_an_assumed_lemma :: (fn(n : i32) -> (r : i32))({
+  ghost(_always_small(n));
+  n + i32(1)
+});
+main :: (fn() -> unit)({
+  _a := goes_on_a_requires(i32(3));
+  _b := stays_on_a_refinement(i32(3));
+  _c := stays_on_a_clause_that_cannot_run(i32(3));
+  _d := stays_on_an_assumed_ensures(i32(3));
+  _e := goes_on_a_branch(i32(3));
+  _f := stays_on_an_extern();
+  _g := stays_on_an_assumed_lemma(i32(3));
+});
+export(main);
