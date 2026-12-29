@@ -5178,6 +5178,22 @@ _fmg_cache_put :: (
   g_fmg_method_cache.with_mut({ key, cands : cands.clone() }(m) => m.insert(key, cands));
   _fmg_cache_record_fast(resolved, method_name, owner, cands);
 });
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` scans again on each hit: the same impls must
+/// give the method, in the same order.
+_check_fmg_hit :: (fn(cached : &ArrayList(MethodCandidate), resolved : &TypeValue, method_name : &String, wanted : &Option(TypeValue), env : &Environment, ensures(type_key_memo_check_enabled() || (cached.len() == old(cached.len())))) -> unit)({
+  if(!type_key_memo_check_enabled(), {
+    return(());
+  });
+  again := _find_methods_from_generic_impls_scan(resolved, method_name, wanted, env);
+  (same : bool) = (again.len() == cached.len());
+  (i : usize) = usize(0);
+  while(same && (i < cached.len()), i = (i + usize(1)), {
+    same = ((cached(i).source_trait_id == again(i).source_trait_id) && (cached(i).owner == again(i).owner));
+  });
+  if(!same, {
+    panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: ${type_to_string(resolved)}.${method_name.*}: ${cached.len().to_string()} candidates remembered, ${again.len().to_string()} found again`);
+  });
+});
 /// Search ALL registered generic impls for matching entries that have a field
 /// with `method_name`. Returns candidates, with the impl's `generic` bindings
 /// injected into each `FuncVal` method's captures (see `_inject_forall_captures`).
@@ -5207,7 +5223,10 @@ find_methods_from_generic_impls :: (
   if(_fmg_cache_usable(), {
     match(
       _fmg_cache_get(&resolved, method_name, &owner, epoch),
-      .Some(cached) => return(cached),
+      .Some(cached) => {
+        _check_fmg_hit(&cached, &resolved, method_name, &Option(TypeValue).None, env);
+        return(cached);
+      },
       .None => ()
     );
   });
@@ -5256,7 +5275,10 @@ find_trait_methods_from_generic_impls :: (
   if(_fmg_cache_usable(), {
     match(
       _fmg_cache_get(&resolved, &cache_name, &owner, epoch),
-      .Some(cached) => return(cached),
+      .Some(cached) => {
+        _check_fmg_hit(&cached, &resolved, method_name, &Option(TypeValue).Some(Rc.clone(wanted_trait.*)), env);
+        return(cached);
+      },
       .None => ()
     );
   });
