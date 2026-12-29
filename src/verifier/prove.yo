@@ -26,7 +26,7 @@
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_file } :: import("../utils.yo");
-{ BodyKind, Callee, CheckKind, Rvalue, Stmt } :: import("../yir/body.yo");
+{ BodyKind, Callee, CheckKind, Rvalue, Stmt, StmtId } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
@@ -359,7 +359,11 @@ Proofs :: struct(
   /// or "" when they were not asked for.
   records : String,
   /// The verdicts of the obligations this process asked, one line for each.
-  verdicts : ArrayList(String)
+  verdicts : ArrayList(String),
+  /// For each body of the run, the statements that are its proved checks. One
+  /// that was proved through the body of a callee with a contract is not among
+  /// them (§11.5's note), nor is any after the way to another process.
+  proved_at : ArrayList(ArrayList(StmtId))
 );
 derive(Proofs, Clone);
 /// The type of the instance `text` names (`BodyKey.instance` is an id of one
@@ -534,6 +538,9 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
     id : `${places.portable(&c.at)} ${kind} ${nth} ${instance} ${asked.key}`
   )
 });
+/// Whether the check of `row` is proved, belongs to the body itself, and rests
+/// on contracts alone (`Proofs.proved_at`).
+_erasable_row :: (fn(row : &CheckRow, ensures(!r || row.through.is_empty())) -> (r : bool))((row.status == CheckStatus.Proved) && row.callee.is_none() && row.through.is_empty());
 /// A row whose check ran out of steps in its first try.
 _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
@@ -552,6 +559,8 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   mut(seen) := HashSet(String).new();
   names := _names_of(bodies, which);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
+  mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
+  for(&bodies.all, _ => proved_at.push(ArrayList(StmtId).new()));
   for(which.indices(), k => {
     found := body_obligations(bodies, which(k));
     judge.left = FUNCTION_WORK;
@@ -585,6 +594,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
         });
       });
       row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found, &ways);
+      if(_erasable_row(&row), proved_at(which(k)).push(found.checks(nth).stmt));
       if(seen.insert(row.id.clone()), {
         if((row.status == CheckStatus.Runs) && row.why.contains("(limit: "), later.push(_Again(row : rows.len(), nth : nth, ways : ways)));
         rows.push(row);
@@ -595,10 +605,12 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       if(judge.left == usize(0), {
         break;
       });
-      rows(a.row) = _row_of(&mut judge, &mut places, bodies, which(k), a.nth, &names(k), false, &found, &a.ways);
+      row := _row_of(&mut judge, &mut places, bodies, which(k), a.nth, &names(k), false, &found, &a.ways);
+      if(_erasable_row(&row), proved_at(which(k)).push(found.checks(a.nth).stmt));
+      rows(a.row) = row;
     });
   });
-  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone())
+  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), proved_at : proved_at)
 });
 _count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter({ status }(row) => (row.status == status)).count()
@@ -894,7 +906,7 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ens
   .None
 });
 no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proofs))(
-  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new())
+  Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new())
 );
 export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, proved_set);
 export(proofs_summary, report_text);

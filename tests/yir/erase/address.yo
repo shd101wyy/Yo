@@ -1,0 +1,24 @@
+// Clauses that reach a place outside: one takes an address, one lends as
+// `&mut`, one writes through a pointer.
+Slot :: struct(value : u32);
+_peek :: (fn(s : &mut Slot) -> bool)(s.value < u32(9));
+place_of :: (fn(s : &mut Slot, ensures(r == unsafe(addr_of(s.value)))) -> (r : *u32))(unsafe(addr_of(s.value)));
+lent :: (fn(s : &mut Slot, ensures(_peek(r))) -> (r : &mut(Slot, s)))(&mut s.*);
+written :: (
+  fn(
+    p : *u32,
+    ensures(
+      unsafe({
+        p.* = u32(1);
+        true
+      })
+    )
+  ) -> unit
+)(());
+main :: (fn() -> unit)({
+  mut(s) := Slot(value : u32(3));
+  _p := place_of(&mut s);
+  _q := lent(&mut s);
+  unsafe(written(addr_of(s.value)));
+});
+export(main);

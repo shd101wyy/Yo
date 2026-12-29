@@ -1,0 +1,43 @@
+{ panic } :: import("std/assert");
+// Each `ensures` is proved. `goes_` and `stays_` say whether it may be left out:
+// not when the clause itself can end a run that reaches it, or writes what is read later.
+_small :: (fn(n : u32) -> bool)((n % u32(16)) < u32(16));
+_picky :: (fn(n : u32) -> bool)({
+  if(n > u32(100), {
+    panic("too large");
+  });
+  true
+});
+_turns :: (fn(n : u32) -> bool)({
+  (mut(i) : u32) = u32(0);
+  while(i < n, i = (i + u32(1)), ());
+  true
+});
+goes_plain :: (fn(n : u32, ensures(r <= n)) -> (r : u32))(n / u32(2));
+goes_with_its_guard :: (fn(n : u8, requires(n < u8(200)), ensures((n + u8(1)) == r)) -> (r : u8))(n + u8(1));
+goes_with_a_call :: (fn(n : u32, ensures(_small(r) || (r == n))) -> (r : u32))(n);
+stays_for_a_guard :: (fn(n : u8, m : u8, ensures((n + m) >= n)) -> (r : u8))(n);
+stays_for_a_panic :: (fn(n : u32, ensures(_picky(r) || (r == n))) -> (r : u32))(n);
+stays_for_a_loop :: (fn(n : u32, ensures(_turns(r) || (r == n))) -> (r : u32))(n);
+stays_for_a_write :: (
+  fn(
+    p : *u32,
+    ensures(
+      unsafe({
+        p.* = u32(1);
+        true
+      })
+    )
+  ) -> unit
+)(());
+main :: (fn() -> unit)({
+  _a := goes_plain(u32(3));
+  _b := goes_with_its_guard(u8(4));
+  _c := goes_with_a_call(u32(5));
+  _d := stays_for_a_guard(u8(6), u8(7));
+  _e := stays_for_a_panic(u32(8));
+  _f := stays_for_a_loop(u32(9));
+  mut(cell) := u32(0);
+  unsafe(stays_for_a_write(addr_of(cell)));
+});
+export(main);
