@@ -8,6 +8,30 @@
 { abs } :: import("std/libc/stdlib");
 { snprintf } :: import("std/libc/stdio");
 { atomic_bool, atomic_store_explicit, atomic_load_explicit, memory_order_release, memory_order_acquire } :: import("std/libc/stdatomic");
+{ arch, Arch } :: import("std/process");
+{ Mutex } :: import("std/sync/mutex");
+{ time, gmtime, strftime } :: import("std/libc/time");
+Pair :: struct(x : f64, y : f64);
+Partly :: struct(tag : char, n : i32);
+derive(Partly, Copy, Clone);
+{ Three, Large, kind, pair_swapped, partly_seen, partly_next, three_of, three_sum, large_of, large_sum, kind_of, kind_wide, kind_name } :: c_include(
+  "\"kinds.h\"",
+  Pair : Type,
+  Partly : Type,
+  Three : Type,
+  Large : Type,
+  kind : c_type("enum kind"),
+  pair_swapped : (fn(p : Pair) -> Pair),
+  partly_seen : (fn(p : Partly) -> i64),
+  partly_next : (fn(p : Partly) -> Partly),
+  three_of : (fn(n : i32) -> Three),
+  three_sum : (fn(t : Three) -> i32),
+  large_of : (fn(n : i64) -> Large),
+  large_sum : (fn(l : Large) -> i64),
+  kind_of : (fn(n : i32) -> kind),
+  kind_wide : (fn(k : kind) -> i64),
+  kind_name : (fn(k : kind) -> ?*char)
+);
 Point :: struct(x : f64, y : f64);
 derive(Point, Copy, Clone);
 Row :: struct(id : i64, name : String, at : Point);
@@ -79,6 +103,73 @@ elsewhere :: (fn(n : i64) -> i64)({
 });
 /// A clause with a message of its own.
 small :: (fn(n : i32, requires(n < i32(10), "one digit")) -> i32)(n + i32(1));
+/// Structs that a header lays out, by value both ways: two floats, one with a
+/// field this program does not declare, one of 12 bytes, one in memory, and an
+/// enumerator.
+swapped :: (fn(x : f64) -> f64)({
+  p := unsafe(pair_swapped(Pair(x : x, y : f64(1.0))));
+  p.x - p.y
+});
+hidden :: (fn(n : i32) -> i64)({
+  p := unsafe(partly_next(partly_next(Partly(tag : char(u8(1)), n : n))));
+  unsafe(partly_seen(p)) + i64(p.n)
+});
+opaque :: (fn(n : i32) -> i64)({
+  three := unsafe(three_of(n));
+  large := unsafe(large_of(i64(n)));
+  i64(unsafe(three_sum(three))) + unsafe(large_sum(large))
+});
+/// The enumerator is signed: -3 stays -3 in 64 bits.
+wide :: (fn(n : i32) -> i64)({
+  k := unsafe(kind_of(n));
+  unsafe(kind_wide(k))
+});
+/// The header's result is a `const char*` that may be null.
+named :: (fn(n : i32) -> bool)(unsafe(kind_name(kind_of(n))).is_some());
+/// `struct tm`, copied out of C's own object: the length of its month.
+broken_down :: (fn() -> usize)({
+  now := unsafe(time(.None));
+  match(
+    unsafe(gmtime(addr_of(now))),
+    .Some(at) => {
+      parts := unsafe(at.*);
+      mut(room) := Array(u8, usize(16)).fill(u8(0));
+      unsafe(strftime((*char)(addr_of(room(usize(0)))), usize(16), (*char)("%m".ptr()), addr_of(parts)))
+    },
+    .None => usize(0)
+  )
+});
+/// A mutex of the run time inside a counted block, and atomic counts.
+counted :: (fn(n : i64) -> i64)({
+  shared := Arc.new(Mutex(i64).new(n));
+  other := shared.clone();
+  t := Thread(unit).spawn({ other }(_io) => other.*.with_lock(v => {
+    v.* = (v.* * i64(2));
+  }));
+  t.join();
+  shared.*.with_lock(v => v.*)
+});
+/// Inline assembly: outputs and inputs in registers, one in memory, one tied to
+/// its input, a constant in the text and a dollar sign.
+assembled :: (fn(a : i32, b : i32) -> i32)(
+  cond(
+    (arch == Arch.X86_64) => {
+      r := unsafe(asm("movl {a}, {sum}", "addl {b}, {sum}", "addl ${five}, {twice}", "addl {twice}, {twice}", out("sum", reg, i32), in("a", reg, a), in("b", mem, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    (arch == Arch.Aarch64) => {
+      r := unsafe(asm("add {sum:w}, {a:w}, {b:w}", "add {twice:w}, {twice:w}, #{five}", "add {twice:w}, {twice:w}, {twice:w}", out("sum", reg, i32), in("a", reg, a), in("b", reg, b), inout("twice", reg, b), const_val("five", i32(5)), clobber("cc")));
+      r.0 + r.1
+    },
+    true => (a + b + ((b + i32(5)) * i32(2)))
+  )
+);
+/// A `match` on the text a call answers: what it compares is held as `str`.
+picked :: (fn(text : &String) -> i32)(match(text.as_str(), "north" => i32(1), "south" => i32(2), _ => i32(0)));
+/// A trait object's method with a `unit` parameter, which C keeps as one byte.
+Adds :: trait(add : (fn(self : &Self, a : i32, u : unit) -> i32));
+impl(i32, Adds(add : ((self, a, _u) -> (self.* + a))));
+asked :: (fn(d : &Dyn(Adds)) -> i32)(d.add(i32(4), ()));
 main :: (fn() -> unit)({
   p := moved(moved(Point(x : f64(3.0), y : f64(4.0)), false), true);
   println(`moved ${p.x} ${p.y}`);
@@ -103,5 +194,16 @@ main :: (fn() -> unit)({
   println(`cloned ${twice(&shown)}`);
   println(`elsewhere ${elsewhere(i64(14))}`);
   println(`small ${small(i32(9))}`);
+  println(`swapped ${swapped(f64(4.0))}`);
+  println(`hidden ${hidden(i32(30))}`);
+  println(`opaque ${opaque(i32(5))}`);
+  println(`wide ${wide(i32(-1))} ${wide(i32(1))}`);
+  println(`named ${named(i32(-1))} ${named(i32(1))}`);
+  println(`month ${broken_down()}`);
+  println(`counted ${counted(i64(21))}`);
+  three := i32(3);
+  println(`asked ${asked(dyn(&three))}`);
+  println(`picked ${picked(&`south`)} ${picked(&`up`)}`);
+  println(`assembled ${assembled(i32(1), i32(3))}`);
 });
 export(main);

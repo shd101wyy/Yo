@@ -13,7 +13,7 @@
 { Diagnostic, E_C_HEADER_MISMATCH } :: import("../../diagnostics.yo");
 { generate_function_prototype } :: import("./declarations.yo");
 { generate_comptime_value } :: import("../exprs/comptime-value.yo");
-{ CodeGenContext, FfiCheck, FfiCheckForm, get_type_string, pointer_c_type_string, get_storage_type_string, set_ffi_check_errors } :: import("../utils/index.yo");
+{ CodeGenContext, FfiCheck, ffi_check_key, FfiCheckForm, get_type_string, pointer_c_type_string, get_storage_type_string, set_ffi_check_errors } :: import("../utils/index.yo");
 /// The C parameter list `a0, a1, …` of a header checker for the function
 /// type `ft`, each parameter spelled as a prototype spells it.
 _ffi_checker_params :: (
@@ -158,7 +158,11 @@ _ffi_check_error :: (fn(check : &FfiCheck, ensures(refusal.code.is_some())) -> (
 emit_ffi_header_checkers :: (
   fn(context : &mut CodeGenContext, ensures(context.emitter.code.len() >= old(context.emitter.code.len()))) -> unit
 )({
-  checks := context.ffi_checks.clone();
+  mut(checks) := context.ffi_checks.clone();
+  if(context.chunk_mode, {
+    // An edit elsewhere changes the order in which the program reaches them.
+    checks.sort_by((a, b) => ffi_check_key(a).cmp(&ffi_check_key(b)));
+  });
   errors := ArrayList(Diagnostic).new();
   if(checks.len() == usize(0), {
     set_ffi_check_errors(errors);

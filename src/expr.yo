@@ -1269,6 +1269,118 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
     }
   )
 );
+/// The receiver, the name and the arguments of the method call `e`.
+_method_call_of :: (fn(e : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(e))) -> (r : Option(Tuple(AstExpr, String, ArrayList(AstExpr)))))(
+  match(
+    e,
+    Rc(.FnCall(_, Rc(.FnCall(_, Rc(.Atom(_, dot)), Rc(sides), true, _)), Rc(args), _, _)) => if(
+      (dot.*.*.kind == TokenKind.Dot) && (sides.len() == usize(2)),
+      .Some((sides(usize(0)).clone(), ast_expr_to_string(&sides(usize(1))), args.clone())),
+      .None
+    ),
+    _ => .None
+  )
+);
+/// What stands between the quotes of the string literal `lit`, as a template has it.
+_template_literal_text :: (fn(lit : &AstExpr, ensures(ast_expr_is_atom(lit) || r.is_empty())) -> (r : String))({
+  quoted := if(ast_expr_is_atom(lit), ast_expr_to_string(lit), String.new());
+  if(quoted.len() < usize(2), {
+    return(String.new());
+  });
+  quoted.substring(usize(1), quoted.len() - usize(1)).replace("\\\"", "\"").replace("`", "\\`").replace("${", "\\${")
+});
+/// The template string that `e` was made from, as it is written; none when `e` is not
+/// the block that the parser makes of one (`parse_template_string`, parser.yo).
+_template_as_written :: (fn(e : &AstExpr, ensures(r.is_none() || ast_expr_is_fn_call(e))) -> (r : Option(String)))({
+  parts := match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(), Rc(.Atom(..)) => return(.None));
+  if(!ast_expr_is_fn_call_of(e, BK_BEGIN, .None) || (parts.len() < usize(2)), {
+    return(.None);
+  });
+  // `mut(__yo_tpl_N) := "".formatter()`, whose `mut` the desugar takes off.
+  opening := ast_expr_to_string(&parts(usize(0)));
+  if(!opening.starts_with("__yo_tpl_") && !opening.starts_with("mut(__yo_tpl_"), {
+    return(.None);
+  });
+  written := StringBuilder.new();
+  written.write_str("`");
+  (spec : String) = String.new();
+  for(usize(1) .. (parts.len() - usize(1)), i => {
+    part := parts(i).clone();
+    (call : Option(Tuple(AstExpr, String, ArrayList(AstExpr)))) = match(
+      &part,
+      // `__yo_spec_M := __yo_tpl_N.spec_begin("spec")`
+      Rc(.FnCall(_, _, Rc(sides), true, _)) => _method_call_of(&sides(sides.len() - usize(1))),
+      _ => _method_call_of(&part)
+    );
+    match(
+      call,
+      .Some((receiver, name, args)) => cond(
+        (name == "write_str") => written.write_str(_template_literal_text(&args(usize(0))).as_str()),
+        (name == "spec_begin") => {
+          spec = _template_literal_text(&args(usize(0)));
+        },
+        (name == "spec_end") => {
+          spec = String.new();
+        },
+        true => {
+          marks := if(name == "debug_fmt", `${spec}?`, spec.clone());
+          written.write_str("${");
+          written.write_str(ast_expr_as_written(&receiver).as_str());
+          if(!marks.is_empty(), {
+            written.write_str(":");
+            written.write_str(marks.as_str());
+          });
+          written.write_str("}");
+        }
+      ),
+      .None => return(.None)
+    );
+  });
+  written.write_str("`");
+  .Some(written.to_string())
+});
+/// `e` with each template string in it as one atom.
+_with_templates_as_written :: (fn(e : &AstExpr, ensures(!ast_expr_is_atom(e) || ast_expr_is_atom(&r))) -> (r : AstExpr))(
+  match(
+    _template_as_written(e),
+    .Some(text) => {
+      at := ast_expr_token(e);
+      Rc.new(
+        AstExprNode.Atom(
+          ast_expr_id(e),
+          Rc.new(
+            TokenData(
+              kind : TokenKind.TemplateString,
+              value : Rc.new(text),
+              row : at.*.row,
+              column : at.*.column,
+              character : at.*.character,
+              byte_offset : at.*.byte_offset,
+              module_path : Rc.clone(at.*.module_path),
+              input : Rc.clone(at.*.input)
+            )
+          )
+        )
+      )
+    },
+    .None => match(
+      e,
+      Rc(.FnCall(id, callee, Rc(args), is_infix, tok)) => {
+        written := ArrayList(AstExpr).new();
+        for(args, arg => written.push(recur(arg)));
+        Rc.new(AstExprNode.FnCall(id.*, recur(&callee.*), Rc.new(written), is_infix.*, Rc.clone(tok.*)))
+      },
+      Rc(.Atom(..)) => Rc.clone(e)
+    )
+  )
+);
+/// `ast_expr_to_string` for a message to the user: a template string in `e` is
+/// printed as it is written, not as the calls the parser makes of it.
+ast_expr_as_written :: (fn(e : &AstExpr, ensures(!text.contains("__yo_tpl_") || ast_expr_to_string(e).contains("__yo_tpl_"))) -> (text : String))({
+  printed := ast_expr_to_string(e);
+  if(printed.contains("__yo_tpl_"), ast_expr_to_string(&_with_templates_as_written(e)), printed)
+});
+export(ast_expr_as_written);
 export(AstExpr, AstExprNode, ExprId, BK_TUPLE, BK_TUPLE_TYPE, BK_ARRAY, BK_SLICE, BK_ARRAY_VAL, BK_BEGIN, BK_IMPORT, BK_ANON_STRUCT, BK_EXPORT);
 export(BF_RUNTIME, BF_RECUR, BF_DOT);
 export(BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_UNSIZE, BF_SLICE_LEN, BF_SLICE_PTR, BF_SLICE_FROM_RAW_PARTS, BF_TYPE_OF, BF_TYPE_ID, BF_ADDR_OF, BK_MUT, BK_IMM, BK_BORROW_MUT);
@@ -1826,6 +1938,20 @@ ast_expr_names_a_slot :: (
 )({
   operand := ast_expr_strip_unsafe(e);
   ast_expr_is_atom(&operand) || ast_expr_is_fn_call_of(&operand, BF_DOT, Option(usize).Some(usize(2)))
+});
+/// The object of the member access `e` when it is computed: `f()` and `xs(i)`
+/// of `f().name` and `xs(i).a.name`. `.None` for an access path of names, and
+/// for what is no member access.
+ast_expr_computed_object :: (fn(e : &AstExpr, ensures(object.is_none() || !ast_expr_is_atom(e))) -> (object : Option(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+    return(.None);
+  });
+  object := match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(&args(usize(0)))), Rc(.Atom(..)) => return(.None));
+  cond(
+    ast_expr_is_atom(&object) => .None,
+    ast_expr_is_fn_call_of(&object, BF_DOT, Option(usize).Some(usize(2))) => recur(&object),
+    true => .Some(object)
+  )
 });
 /// A call's arguments with each call-site borrow marker read through
 /// (`ast_expr_strip_borrow_marker`). The evaluator peels a lending marker
@@ -4143,7 +4269,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_computed_object, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);

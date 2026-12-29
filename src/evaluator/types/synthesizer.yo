@@ -79,7 +79,7 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
 { Error, AnyError } :: import("std/error");
-{ debug_knob, module_text } :: import("../../utils.yo");
+{ debug_knob, module_text, trace_dispatch, trace_warm } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Public data types
@@ -185,6 +185,38 @@ synthesis_type_id :: (fn(ty : &TypeValue) -> String)(
     Rc(.TraitT(_, _, id, _, _, _)) => id.clone(),
     Rc(.SomeT(id, _, _, _, _, _, _)) => id.clone(),
     _ => type_to_string_key(ty)
+  )
+);
+/// Is `ty` a type without parts, in whose place nothing can be bound?
+_has_no_parts :: (fn(ty : &TypeValue, ensures(!r || !is_some_type(ty))) -> (r : bool))(
+  match(
+    ty,
+    Rc(.Unit) => true,
+    Rc(.BoolT) => true,
+    Rc(.Void) => true,
+    Rc(.Str) => true,
+    Rc(.Int(..)) => true,
+    Rc(.Float(_)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.CChar) => true,
+    Rc(.CInt) => true,
+    Rc(.ComptimeInt) => true,
+    Rc(.ComptimeFloat) => true,
+    Rc(.ComptimeString) => true,
+    _ => false
+  )
+);
+/// Do `a` and `b` have one part each, at the same place: two pointers, two slices, two
+/// references of one mode? Such a pair needs no place in the checked list, for its
+/// parts have one.
+_have_one_part :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || !is_some_type(a))) -> (r : bool))(
+  match(
+    a,
+    Rc(.Pointer(_)) => match(b, Rc(.Pointer(_)) => true, _ => false),
+    Rc(.SliceT(_)) => match(b, Rc(.SliceT(_)) => true, _ => false),
+    Rc(.Reference(_, am, _)) => match(b, Rc(.Reference(_, bm, _)) => (am.* == bm.*), _ => false),
+    _ => false
   )
 );
 /// Check if a `TypePair` is already in the checked-pairs list. Reads each
@@ -387,31 +419,18 @@ _bind_some_type :: (
 /// Prevents infinite types like T = Option(T).
 /// `visited` is a list of type IDs already being checked (prevents cycles).
 _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &TypeValue, visited : &mut ArrayList(String)) -> Result(bool, AnyError))({
-  ty_id := synthesis_type_id(ty);
-  // Prevent infinite recursion on cyclic types
-  (found_visited : bool) = false;
-  {
-    vi := usize(0);
-    n := visited.len();
-    while((vi < n) && !found_visited, {
-      v := match(
-        visited.get(vi).cloned(),
-        .Some(s) => s,
-        .None => {
-          vi = n;
-          break;
-        }
-      );
-      if(v == ty_id, {
-        found_visited = true;
+  // A cycle goes through a struct, an enum or a trait: only those are remembered.
+  nominal := match(ty, Rc(.Struct({ id })) => Option(String).Some(id.clone()), Rc(.EnumT({ id })) => Option(String).Some(id.clone()), Rc(.TraitT({ id })) => Option(String).Some(id.clone()), _ => Option(String).None);
+  match(
+    nominal,
+    .Some(id) => {
+      if(visited.contains(&id), {
+        return(.Ok(false));
       });
-      vi = (vi + usize(1));
-    });
-  };
-  if(found_visited, {
-    return(.Ok(false));
-  });
-  visited.push(ty_id);
+      visited.push(id);
+    },
+    .None => ()
+  );
   match(
     ty,
     Rc(.SomeT(sid, _, _, _, _, _, _)) => .Ok(some_type_id.* == sid.*),
@@ -698,7 +717,7 @@ _anchor :: (fn(tok : &Option(Token), fallback_name : &String, module_path : &Str
 _Refusal :: struct();
 impl(_Refusal, Display(fmt : ((self, f) -> f.write(&`the types do not unify`))), Error());
 _text_is_unread :: (fn(opts : &Option(SynthesizeOptions), ensures(!r || opts.is_none())) -> (r : bool))(
-  opts.is_none() && debug_knob(`YO_DEBUG_DISPATCH`).is_none()
+  opts.is_none() && !trace_dispatch()
 );
 /// "Cannot unify incompatible `what` types".
 _incompatible :: (
@@ -915,15 +934,21 @@ _synthesize_types_impl :: (
     opts : &Option(SynthesizeOptions)
   ) -> Result(SynthesizeResult, AnyError)
 )({
-  exp_id := synthesis_type_id(expected_ty);
   (ee : Environment) = Rc.clone(expected_env);
   (ge : Environment) = Rc.clone(given_env);
-  giv_id := synthesis_type_id(given_ty);
-  // Anti-circularity check
-  if(_has_type_pair(checked, &exp_id, &giv_id), {
+  // `i32` against `i32`: nothing to bind, and nothing to compare below.
+  if(_has_no_parts(expected_ty) && _has_no_parts(given_ty) && (type_value_tag(expected_ty) == type_value_tag(given_ty)), {
     return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
-  checked.push(TypePair(expected_id : exp_id, given_id : giv_id));
+  // Anti-circularity check
+  if(!_have_one_part(expected_ty, given_ty), {
+    exp_id := synthesis_type_id(expected_ty);
+    giv_id := synthesis_type_id(given_ty);
+    if(_has_type_pair(checked, &exp_id, &giv_id), {
+      return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
+    });
+    checked.push(TypePair(expected_id : exp_id, given_id : giv_id));
+  });
   tok := opts_token(opts, &ee);
   // Case: both are SomeTypes
   if(is_some_type(expected_ty) && is_some_type(given_ty), {
@@ -1268,7 +1293,7 @@ _synthesize_types_impl :: (
       });
     });
     if((exp_id3 != giv_id3) && !same_constructor3 && !same_shape3, {
-      if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+      if(trace_warm(), {
         eprintln(
           `[unify-struct] exp_id=${exp_id3.clone()} giv_id=${giv_id3.clone()} exp_cfid=${exp_eff_cfid.clone()} giv_cfid=${giv_eff_cfid.clone()} exp_key=${type_key(expected_ty)} giv_key=${type_key(given_ty)} mod=${module_text(&ee.module_path().*)}`
         );

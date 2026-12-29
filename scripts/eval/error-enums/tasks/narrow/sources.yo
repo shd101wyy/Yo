@@ -1,0 +1,23 @@
+//! Pages of a site. Do not change this file.
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+{ String } :: import("std/string");
+/// The network failed.
+NetError :: enum(Down, Slow(ms : i32));
+/// A page cannot be shown.
+PageError :: enum(Net(e : NetError), NotFound(id : i32), Render(line : i32));
+derive(NetError, Clone);
+derive(PageError, Clone);
+impl(NetError, Display(fmt : ((self, f) -> f.write(&match(self, .Down => `down`, .Slow(ms) => `no answer in ${ms} ms`)))), Error());
+impl(PageError, Display(fmt : ((self, f) -> f.write(&match(self, .Net(e) => `net: ${e}`, .NotFound(id) => `no page ${id}`, .Render(line) => `line ${line}`)))), Error());
+/// The text of the page `id`.
+fetch_page :: (fn(id : i32) -> Result(String, PageError))(
+  cond(
+    (id == i32(1)) => .Ok(`welcome`),
+    (id == i32(2)) => .Err(.Net(.Down)),
+    (id == i32(3)) => .Err(.Net(.Slow(ms : i32(250)))),
+    (id == i32(4)) => .Err(.Render(line : i32(8))),
+    true => .Err(.NotFound(id))
+  )
+);
+export(NetError, PageError, fetch_page);

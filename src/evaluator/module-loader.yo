@@ -33,6 +33,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { canonical_module_path } :: import("../utils.yo");
+{ Diagnostic } :: import("../diagnostics.yo");
 // ---------------------------------------------------------------------------
 // In-progress (currently-loading) registry — enables CIRCULAR imports under
 // demand-driven loading (main.yo `demand_load_module`). When module A is mid-
@@ -276,6 +277,31 @@ _drop_edges_from :: (fn(importer : &String) -> unit)({
     });
   });
 });
+/// The error of a module.
+FailedModule :: struct(
+  error : String,
+  /// The structured form of the error; each importer adds its own note to it.
+  diagnostics : Option(ArrayList(Diagnostic))
+);
+derive(FailedModule, Clone);
+/// The modules whose evaluation failed, with the error. Every file that imports
+/// one asks for it, and evaluating it again took as long as the first time: a
+/// check of 54 files over a failing module of 10,000 lines ran for a quarter of
+/// an hour (issues/fixed/2026-12-28-a-module-that-fails-is-evaluated-again-for-each-file-that-imports-it.md).
+(g_failed_modules : RefCell(HashMap(String, FailedModule))) = RefCell(HashMap(String, FailedModule)).new(HashMap(String, FailedModule).new());
+/// How many times a module was given the exports of one that was not finished.
+(mut(g_partial_loads) : usize) = usize(0);
+note_partial_load :: (fn() -> unit)({
+  g_partial_loads = (g_partial_loads + usize(1));
+});
+partial_loads :: (fn(ensures(n == g_partial_loads)) -> (n : usize))(g_partial_loads);
+register_failed_module :: (fn(path : &String, failed : FailedModule, ensures(failed_module(path).is_some())) -> unit)({
+  _old := g_failed_modules.with_mut({ path, failed }(m) => m.insert(path.clone(), failed));
+});
+/// The error of a module that failed before, `.None` for any other.
+failed_module :: (fn(path : &String, ensures(r.is_none() || !g_failed_modules.with(m => m.is_empty()))) -> (r : Option(FailedModule)))(g_failed_modules.with({ path }(m) => m.get(path).cloned()));
+/// A file has changed: each of them may evaluate now.
+forget_failed_modules :: (fn(ensures(g_failed_modules.with(m => m.is_empty()))) -> unit)(g_failed_modules.with_mut(m => m.clear()));
 /// Reset the cache. Call between independent `check` runs so module
 /// values from a previous file don't leak into the next.
 clear_module_cache :: (fn() -> unit)({
@@ -288,6 +314,7 @@ clear_module_cache :: (fn() -> unit)({
   g_import_edge_imports.with_mut(xs => xs.clear());
   g_imports_of.with_mut(m => m.clear());
   _clear_import_closure_memo();
+  forget_failed_modules();
   set_registration_owner(String.new());
   ()
 });
@@ -321,7 +348,7 @@ module_cache_has :: (fn(path : &String) -> bool)(
 /// re-registration (a duplicate push would still be harmless because
 /// `_module_cache_index` returns the first match).
 { eprintln } :: import("std/fmt");
-{ debug_knob } :: import("../utils.yo");
+{ trace_warm } :: import("../utils.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -334,7 +361,7 @@ _c_last_cloned_str :: (fn(xs : &ArrayList(String)) -> Option(String))(xs.last().
 /// `ArrayList(String)` (10 uses)
 _c_len_1 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 register_module :: (fn(path : &String, module_value : &EvalValue, module_type : &TypeValue) -> unit)({
-  if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+  if(trace_warm(), {
     eprintln(`[warmcache] register ${path.clone()}`);
   });
   if(!module_cache_has(path.clone()), {
@@ -509,6 +536,7 @@ remove_module :: (fn(path : &String) -> unit)({
 /// they are unchanged. Returns the removed abs paths (the Phase B2 registry
 /// purge consumes this). plans/reference/INCREMENTAL_COMPILATION.md Phase B1.
 invalidate_module :: (fn(path : &String) -> ArrayList(String))({
+  forget_failed_modules();
   removed := ArrayList(String).new();
   worklist := ArrayList(String).new();
   worklist.push(path.clone());
@@ -558,6 +586,12 @@ invalidate_module :: (fn(path : &String) -> ArrayList(String))({
 });
 export(
   clear_module_cache,
+  FailedModule,
+  register_failed_module,
+  failed_module,
+  forget_failed_modules,
+  note_partial_load,
+  partial_loads,
   module_cache_has,
   module_cache_keys,
   register_module,

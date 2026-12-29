@@ -9,7 +9,7 @@
 { assert, panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_origin_static, t_origin_elided, t_origin_kind, is_static_origin, t_maybe_sized_kind, t_slice } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor } :: import("../../src/types/creators.yo");
-{ type_to_string } :: import("../../src/types/string.yo");
+{ bump_type_shape_epoch, type_fact_added, type_to_string } :: import("../../src/types/string.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct } :: import("../../src/types/utils.yo");
 { PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, TypePart, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
@@ -642,6 +642,23 @@ _kept_apart :: (fn(first : &TypeView, then : &TypeView, what : &(str, static)) -
   _before := _answers(&mut both, first);
   _same(_answers(&mut both, then), alone.as_str(), what);
 });
+/// One more bound of `t`, recorded as `_add_where_clause_constraint`
+/// (evaluator/types/function.yo) does.
+_add_bound :: (fn(t : &TypeValue, bound : &TypeValue) -> unit)(
+  match(
+    t,
+    Rc(.SomeT({ id, bounds })) => {
+      one := Rc.clone(bound);
+      bounds.*.*.with_mut({ one }(b) => {
+        b.required.push(Rc.clone(one));
+        b.required_levels.push(usize(0));
+      });
+      bump_type_shape_epoch();
+      type_fact_added(.Bounds, id);
+    },
+    _ => ()
+  )
+);
 _marked_ref :: (fn(text : &(str, static)) -> TypeValue)(
   Rc.new(TypeValueNode.Reference(pointee : t_i32(), mutable : false, origin : Rc.new(TypeValueNode.OriginSet(places : shared_list(_strs(text)), is_elided : true))))
 );
@@ -697,6 +714,51 @@ test("§3 one walk: what a registry says of a type later is read again", {
   before2 := said(&mut w, &frame);
   note_gen_struct(&String.from("late_gen"));
   again(&mut w, &frame, before2, "a generator's record");
+  // A capture record: the mode of a field, and its borrows, again when they differ.
+  cap := _struct("capture_late", "", "", "r", _one(&t_ptr(&t_i32())), none.clone(), false);
+  before3 := said(&mut w, &cap);
+  register_capture_mode(&String.from("capture_late"), &String.from("r"), CaptureMode.ByValue);
+  again(&mut w, &cap, before3, "a capture's mode");
+  mut(bs) := ArrayList(CaptureBorrow).new();
+  bs.push(_borrow_of("elsewhere", false));
+  before4 := said(&mut w, &cap);
+  register_capture_borrows(&String.from("capture_late"), &bs);
+  again(&mut w, &cap, before4, "a capture's borrows");
+  // What a captured value holds: the borrows of the closure inside it.
+  inner := _struct("capture_late_in", "", "", "rx", _one(&t_ptr(&t_i32())), none.clone(), false);
+  outer := _struct("capture_late_out", "", "", "f", _one(&inner), none.clone(), false);
+  mut(of_rx) := ArrayList(CaptureBorrow).new();
+  of_rx.push(_borrow_of("rx", false));
+  register_capture_borrows(&String.from("capture_late_out"), &of_rx);
+  before5 := said(&mut w, &outer);
+  register_capture_borrows(&String.from("capture_late_in"), &of_rx);
+  again(&mut w, &outer, before5, "the borrows of a captured closure");
+  // The bounds of an `Impl(...)`.
+  slot := t_some_t(&String.from("Impl"), usize(1));
+  before6 := said(&mut w, &slot);
+  _add_bound(&slot, &t_future_trait_with_origin(&String.from("Future"), &t_i32(), &_origin("p")));
+  origin_of := (fn(w : &mut TypeWalk, t : &TypeValue) -> String)(match(positions(w, &type_view(t)), .Ok(ps) => type_to_string(&ps.positions(usize(0)).origin), .Err(e) => shape_error_text(&e)));
+  mut(anew) := _new_walk();
+  _same(origin_of(&mut w, &slot), origin_of(&mut anew, &slot).as_str(), "an `Impl` that got a bound");
+  assert(before6 == said(&mut w, &slot), "one position before and after");
+});
+test("§3 one walk: what is recorded of a type that no body has met forgets nothing", {
+  mut(w) := _new_walk();
+  none := ArrayList(TypeValue).new();
+  _ := positions(&mut w, &type_view(&_struct("met", "S", "ctor_met", "v", _one(&_ref(&t_i32(), "p")), _one(&_origin("p")), false)));
+  known := w.read.len();
+  assert(known == usize(1), "one type is known");
+  mut(bs) := ArrayList(CaptureBorrow).new();
+  bs.push(_borrow_of("elsewhere", false));
+  register_capture_borrows(&String.from("capture_unmet"), &bs);
+  register_capture_mode(&String.from("capture_unmet"), &String.from("r"), CaptureMode.ByValue);
+  note_gen_struct(&String.from("unmet_gen"));
+  register_struct_final(&String.from("unmet_final"), &_struct("unmet_final", "S", "", "v", _one(&t_i32()), none.clone(), false));
+  stamp_struct_final_type_arguments(&String.from("unmet_final"), &shared_list(_one(&t_i32())));
+  // A bound of a variable that is no `Impl(...)`.
+  _add_bound(&t_some_t(&String.from("T"), usize(1)), &t_trait_simple(&String.from("Tr")));
+  _ := positions(&mut w, &type_view(&_struct("met_too", "S", "ctor_met_too", "v", _one(&t_i32()), none.clone(), false)));
+  assert(w.read.len() == usize(2), "both types are known");
 });
 // ---------------------------------------------------------------------------
 // Recursive types

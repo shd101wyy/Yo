@@ -8,8 +8,9 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
-{ type_to_string, bump_type_key_epoch, type_key_epoch } :: import("./string.yo");
+{ type_to_string, bump_type_key_epoch, type_key_epoch, type_finals_epoch, type_cells_read } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
@@ -24,6 +25,18 @@
 /// `ArrayList(TypeValue)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 (g_struct_cfid_keys : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The struct ids a render asked `g_struct_cfid_keys` about and found no key
+/// for: only their keys change when one is recorded.
+(g_struct_cfid_missed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The key recorded for struct id `sid`, as a render reads it.
+_recorded_cfid_key :: (fn(sid : &String, ensures(r.is_some() || (g_struct_cfid_missed.with(m => m.len()) > usize(0)))) -> (r : Option(String)))({
+  key := g_struct_cfid_keys.with({ sid : &sid.* }(m) => m.get(sid).cloned());
+  if(key.is_none() && !g_struct_cfid_missed.with({ sid : &sid.* }(m) => m.contains(sid)), {
+    missed := sid.clone();
+    _ := g_struct_cfid_missed.with_mut({ missed }(m) => m.insert(missed));
+  });
+  key
+});
 
 // Enum structural-signature dedup (the enum analogue of g_struct_cfid_keys).
 // `Struct` carries a `constructor_func_id` + `type_arguments` that give every
@@ -103,6 +116,10 @@ _enum_key_head :: (fn(eid : &String, ensures(eid.starts_with(&r))) -> (r : Strin
 /// The canonical key for an enum of shape `shape` (variant names and
 /// discriminants), field suffix `fields` and declaration identity `decl` (""
 /// = none recorded), whose id is `eid`.
+// Each table is asked and filled here alone, so a first entry changes no key
+// given before: an earlier enum of that signature would have made the entry,
+// and a claim takes over the key the unclaimed one had. So a new entry leaves
+// the type-key epoch alone.
 // The returned canonical is always a CLONE: a returned String shares the map
 // value's buffer, so an in-place push by any caller would corrupt the
 // canonical (the IoError stage-2 typedef split). Same hardening on the
@@ -121,7 +138,6 @@ _lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &S
             head := match(g_prelude_enum_heads.with({ shape : &shape.* }(m) => m.get(shape).cloned()), .Some(h) => h, .None => _enum_key_head(eid));
             canonical := _claim_enum_key(&`${head}${fields.*}`, &bare);
             g_enum_bare_unclaimed.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
-            bump_type_key_epoch();
             canonical
           }
         )
@@ -146,7 +162,6 @@ _lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &S
         g_enum_bare_claims.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
       });
       g_enum_sig_keys.with_mut({ sig : sig.clone(), canonical : canonical.clone() }(m) => m.insert(sig, canonical));
-      bump_type_key_epoch();
       canonical
     }
   )
@@ -450,7 +465,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
       });
       if((sid.len() > usize(0)) && _tk_seen(&tk_node), {
         cyc_inner := match(
-          g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned()),
+          _recorded_cfid_key(&sid),
           // A POISONED slot ("!AMBIG" — multiple instantiations share this
           // sid) must NOT leak the sentinel as a key: two different nested
           // types would both render "!AMBIG" and collide (the sentinel
@@ -548,7 +563,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 sid_owned2 := sid.clone();
                 key_owned := key.clone();
                 g_struct_cfid_keys.with_mut({ sid_owned2, key_owned }(m) => m.insert(sid_owned2.clone(), key_owned));
-                bump_type_key_epoch();
+                if(g_struct_cfid_missed.with({ &sid }(m) => m.contains(sid)), bump_type_key_epoch(), ());
               }
             );
           });
@@ -568,7 +583,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
         // must get its own visit fn. Unpoisoned REGISTERED sids
         // (.Some non-poison) behave exactly as before.
         (sid.len() > usize(0)) => {
-          slot := g_struct_cfid_keys.with({ &sid }(m) => m.get(sid).cloned());
+          slot := _recorded_cfid_key(&sid);
           need_structural := match(
             &slot,
             .Some(k) => (k.* == "!AMBIG"),
@@ -997,23 +1012,29 @@ TYPE_IDENTITY_CACHE_CAP :: usize(16384);
 (g_tk_cacheable_handles : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_tk_cacheable_answers : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
 (mut(g_tk_cacheable_epoch) : u64) = u64(0);
+(mut(g_type_key_memo_check) : u8) = u8(0);
 /// Whether an identity cache may record `ty`: it mentions no `SomeT`
 /// (`type_mentions_some_type`), so no part of it grows in place. Judged once
-/// per handle and type-key epoch (whether a type mentions a type variable
-/// does not change as a SomeT's trait lists grow).
+/// per handle and epoch of the finals: the walk reads the nodes and the finals of
+/// the shells, and no name; one that read a cell is not remembered (`type_cells_read`). `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each
+/// hit.
 type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
-  if(g_tk_cacheable_epoch != type_key_epoch(), {
+  if(g_tk_cacheable_epoch != type_finals_epoch(), {
     g_tk_cacheable_handles.with_mut(xs => xs.clear());
     g_tk_cacheable_answers.with_mut(xs => xs.clear());
-    g_tk_cacheable_epoch = type_key_epoch();
+    g_tk_cacheable_epoch = type_finals_epoch();
   });
   (slot : usize) = g_tk_cacheable_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_tk_cacheable_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
-    return(match(g_tk_cacheable_answers.with(xs => xs.get(slot).copied()), .Some(a) => a, .None => false));
+    known := match(g_tk_cacheable_answers.with(xs => xs.get(slot).copied()), .Some(a) => a, .None => false);
+    if(type_key_memo_check_enabled() && (known == type_mentions_some_type(ty)), {
+      panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_identity_cacheable(${type_to_string(ty)}): remembered ${known.to_string()}, found again the other`);
+    });
+    return(known);
   });
-  key_epoch := type_key_epoch();
+  (epoch, cells_before) := (type_finals_epoch(), type_cells_read());
   answer := !type_mentions_some_type(ty);
-  if(key_epoch == type_key_epoch(), {
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
     if(g_tk_cacheable_handles.with(_c_len_1) >= TYPE_IDENTITY_CACHE_CAP, {
       g_tk_cacheable_handles.with_mut(xs => xs.clear());
       g_tk_cacheable_answers.with_mut(xs => xs.clear());
@@ -1024,7 +1045,6 @@ type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
   });
   answer
 });
-(mut(g_type_key_memo_check) : u8) = u8(0);
 /// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1`: every identity-cache hit is checked
 /// against the string-keyed memo it fronts, and a mismatch aborts.
 type_key_memo_check_enabled :: (fn() -> bool)({

@@ -48,7 +48,7 @@
 }
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, adopt_receiver_struct_instance, some_resolution, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../../expr-info.yo");
-{ Environment, make_environment, Variable, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
+{ Environment, make_environment, Variable, find_variable_in_env, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_of, call_function_value_marker, is_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
@@ -95,7 +95,7 @@
 { note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
-{ type_to_string, bump_type_shape_epoch } :: import("../../types/string.yo");
+{ type_to_string, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { extract_fn_trait_from_type, type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
@@ -1556,7 +1556,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
   // An origin parameter of the enclosing impl, `impl(generic(p : Origin),
   // H(p), …)`: in scope in every method's signature.
   match(
-    get_variables_from_env(env, &r_name).last().cloned(),
+    find_variable_in_env(env, &r_name),
     .Some(ov) => if(is_origin_kind(&variable_value_type(&ov)), {
       (opi : usize) = usize(0);
       (named : bool) = false;
@@ -1955,7 +1955,7 @@ _add_where_clause_constraint :: (
 )(
   match(
     some_ty,
-    Rc(.SomeT(_, _, _, _, wcc_bounds, _, _)) => {
+    Rc(.SomeT(bounded_id, _, _, _, wcc_bounds, _, _)) => {
       // Dedup by trait id before appending. A SomeT's bounds are shared by
       // every holder of the SomeT (`SomeTBounds`, one cell; this is one of its
       // two writers), so re-validating the same where clause used to append
@@ -1981,6 +1981,7 @@ _add_where_clause_constraint :: (
           });
         });
         bump_type_shape_epoch();
+        type_fact_added(.Bounds, bounded_id);
       });
     },
     _ => ()
@@ -5715,7 +5716,7 @@ evaluate_function_type :: (
       }
     );
     match(
-      get_variables_from_env(&env_mut, &wfp.label).last().cloned(),
+      find_variable_in_env(&env_mut, &wfp.label),
       .Some(wfp_var) => {
         wfp_val := wfp_var.*.value().get(usize(0));
         _collect_func_binder_var(&wfp.label, &wfp_val, &mut binder_vars);

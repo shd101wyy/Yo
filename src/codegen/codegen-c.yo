@@ -3,9 +3,8 @@
 { FuncId } :: import("../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ HashMap } :: import("std/collections/hash-map");
 { Instant } :: import("std/time/instant");
-{ ast_expr_token, ExprId } :: import("../expr.yo");
+{ ast_expr_token } :: import("../expr.yo");
 { profile_record_phase, profile_record_function_census, profile_memory_mark, debug_knob, is_std_module_key } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { raise_codegen_error, clear_codegen_error, codegen_user_error } :: import("./constants.yo");
@@ -15,7 +14,7 @@
 { type_key } :: import("../types/type-key.yo");
 { EvalValue } :: import("../value.yo");
 { TargetInfo, Os, is_target_wasm } :: import("../target.yo");
-{ scope_release_report, ExprInfoTable, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
+{ scope_release_report, ExprInfoTable, ExprInfoPages, get_global_asm_texts, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, global_allocator_decl } :: import("../expr-info.yo");
 { HashSet } :: import("std/collections/hash-set");
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
@@ -28,7 +27,7 @@
 { collect_required_functions, collect_module_level_init_functions, collect_dispose_methods, register_find_function_calls_in_expr, collect_global_allocator_functions, register_all_ffi_decls } :: import("./functions/collection.yo");
 { collect_named_type, collect_required_types, collect_types_of_registered_functions, SkipEmissionFn, collect_pointer_pointees, register_collect_type } :: import("./types/collection.yo");
 { collect_c_includes, emit_c_includes } :: import("./c/collection.yo");
-{ emit_task_io_reader, generate_type_declarations, generate_dyn_box_types, generate_struct_declaration, generate_enum_declaration, generate_tuple_declaration, generate_union_declaration, generate_future_trait_declaration } :: import("./types/generation.yo");
+{ emit_task_io_reader, emit_type_runtime_preamble, generate_type_declarations, generate_dyn_box_types, generate_struct_declaration, generate_enum_declaration, generate_tuple_declaration, generate_union_declaration, generate_future_trait_declaration } :: import("./types/generation.yo");
 { fixup_dyn_impl_keys, register_dyn_upcast_targets } :: import("./utils/fixup.yo");
 { generate_function_declarations, should_skip_function_codegen } :: import("./functions/declarations.yo");
 { judge_drops } :: import("./utils/record-check.yo");
@@ -36,7 +35,9 @@
 { generate_all_functions, generate_main_wrapper, emit_module_level_variable_declarations, emit_thread_local_accessors, io_native_needs_reactor, emit_io_native_declarations } :: import("./functions/generation.yo");
 { emit_layout_assertions } :: import("./types/layout-check.yo");
 { dump_prototypes } :: import("./functions/abi-check.yo");
-{ c_half, ir_module_text } :: import("./llvm/driver.yo");
+{ types_in_bodies } :: import("./yir/switch.yo");
+{ c_half, ir_module_symbols } :: import("./llvm/driver.yo");
+{ CProbe, is_foreign, learn_foreign_types } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
 { register_generate_expr } :: import("./exprs/generation.yo");
 { set_panic_std_root } :: import("./exprs/panic.yo");
@@ -49,20 +50,19 @@
 { emit_inline_await } :: import("./async/state-machine.yo");
 { assemble_chunks } :: import("./chunk-assembly.yo");
 { registered_func_type_count } :: import("../function-value.yo");
-{ ExprInfo } :: import("../expr-info.yo");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `HashMap(ExprId, ExprInfo)` (1 use)
-_c_len_1 :: (fn(m : &HashMap(ExprId, ExprInfo)) -> usize)(m.len());
+/// `ExprInfoPages` (1 use)
+_c_len_1 :: (fn(m : &ExprInfoPages) -> usize)(m.len());
 /// File-scope `__asm__` declarations for the program's `global_asm(...)` calls.
 /// Each text starts in the text section. GCC at -O0 emits the file in its
 /// written order and does not see a section that an `__asm__` switches to, so on
 /// ELF the section in force is restored after it; the other targets have no such
 /// directive in every assembler. A chunked emission defines the texts in chunk
-/// 0: in the shared header each translation unit would define their symbols.
+/// 0: in the shared declarations each translation unit would define their symbols.
 /// WebAssembly has none.
 emit_global_asms :: (fn(context : &mut CodeGenContext, ensures(context.chunk_globals.len() >= old(context.chunk_globals.len()))) -> unit)(
   if(!is_target_wasm(&context.target_info), {
@@ -372,7 +372,16 @@ _global_allocator_method_c_name :: (fn(method : &EvalValue, context : &mut CodeG
     _ => String.from("/* not a GlobalAlloc method */")
   )
 );
-compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, debug_allocator : bool, max_frame_size : usize, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
+/// Learn the program's types that only C lays out (`learn_foreign_types`);
+/// `YO_EMIT_REPORT=1` prints those it cannot say anything of.
+_ask_c_for_types :: (fn(base : &CodeGenContext, probe : &CProbe) -> unit)({
+  mut(types) := base.types.values().map(e => Rc.clone(e.ty)).collect(ArrayList(TypeValue));
+  // One that is in no declaration: a `memory_order`, the result of `div`.
+  types.extend(types_in_bodies(is_foreign));
+  why := learn_foreign_types(probe, &`${base.emitter.headers}\n${base.emitter.declarations}`, &types, &base.target_info);
+  if(debug_knob(`YO_EMIT_REPORT`).is_some(), for(&why, line => eprintln(`[emit] llvm: a type of C: ${line}`)));
+});
+compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, debug_allocator : bool, max_frame_size : usize, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, probe : &Option(CProbe), code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
   // Emitters record their errors (codegen_fatal, codegen_user_error); each
   // emission phase below ends with `try(raise_codegen_error())`, which
   // returns the first one as this compile's `Err` (a clean rc=1).
@@ -568,6 +577,9 @@ typedef enum {
     ctx.uses_async = true;
   });
   // Second pass: type declarations (runtime preamble + topo-sorted types).
+  emit_type_runtime_preamble(&mut ctx.base);
+  // The C so far declares every type that a header or the run time lays out.
+  match(probe, .Some(p) => _ask_c_for_types(&ctx.base, p), .None => ());
   generate_type_declarations(&mut ctx.base);
   try(raise_codegen_error());
   profile_memory_mark("emit: type declarations");
@@ -664,7 +676,7 @@ static Slice_uint8_t_u42_ __yo_args;
   // `_value_enum_rc_fn`): the prototypes name no type, so they go to the
   // headers, ahead of every caller; the definitions need the complete enum
   // types, so they close the declarations section. Both are `static inline`:
-  // in chunked emission they stay in the shared header as per-TU copies, like
+  // in chunked emission they are shared declarations, a copy in each unit that calls them, like
   // the other RC helpers.
   if(ctx.base.value_enum_rc_protos.len() > usize(0), {
     ctx.base.emitter.emit_header_string(&ctx.base.value_enum_rc_protos);
@@ -683,9 +695,8 @@ static Slice_uint8_t_u42_ __yo_args;
   // Last: the runtimes above include some of the headers.
   emit_ffi_header_checkers(&mut ctx.base);
   // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2): assemble the
-  // shared header + N linkable translation units from the recorded ranges;
-  // hand them to the driver as parts[0] = header, parts[1..] = chunk bodies
-  // (without the #include line — the driver knows the header's file name).
+  // N linkable translation units from the recorded ranges; hand them to the
+  // driver as parts[1..]. parts[0] is the text their declarations came from.
   if(ctx.base.chunk_mode, {
     (n_chunks : usize) = emit_chunks;
     if(chunk_auto_cap >= usize(1), {
@@ -710,7 +721,7 @@ static Slice_uint8_t_u42_ __yo_args;
       n_chunks,
       ctx.base.chunk_by_module,
       .Some(chunk_name_base.clone()),
-      ir_module_text()
+      ir_module_symbols()
     );
     chunk_parts_out.push(asm2.header_text.clone());
     (ci2 : usize) = usize(0);

@@ -41,9 +41,9 @@
 # Usage (from the repository root):
 #   YO=<yo binary> bash scripts/origins-corpus.sh [today|target]
 #   PHASES="N1" YO=... bash scripts/origins-corpus.sh target
-# Each check is one `yo check` of a small program (about five seconds, the
-# prelude dominating); the whole run takes about five minutes on one core
-# and needs no heavy-lock slot.
+# JOBS=<n> programs at once (default 2), each in a process of its own. QUICK=1 is a
+# quick look and no gate: they share processes (scripts/check-programs.sh), and a
+# row that does not behave as the manifest says is checked again on its own.
 
 set -uo pipefail
 
@@ -53,7 +53,6 @@ YO=${YO:-yo}
 # (plans/backlog/LOAN_FACTS_PASS.md §8.5).
 export YO_BORROW_FACTS=${YO_BORROW_FACTS:-pass}
 PHASES=${PHASES:-"N1 N2 N3"}
-ROOT=$PWD
 MANIFEST=tests/origins/corpus.tsv
 CORPUS=tests/origins/corpus
 MODEL_TEST=tests/origins/model-corpus.test.yo
@@ -90,49 +89,67 @@ rcount=$(wc -l <<<"$ids" | tr -d ' ')
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 pass=0
-while IFS=$'\t' read -r id anchor kind phase expect today; do
-  [ -z "$id" ] && continue
-  case "$id" in \#*) continue ;; esac
-  log="$OUT/$id.log"
-  "$YO" check "$CORPUS/$id.yo" --std-path "$ROOT/std" > "$log" 2>&1
-  rc=$?
+RUNS="$OUT/runs.tsv"
+while IFS=$'\t' read -r id _anchor _kind phase _rest; do
+  case "$id" in '' | \#*) continue ;; esac
+  [ "$MODE" = today ] || grep -qw -- "$phase" <<<"$PHASES" || continue
+  [ -f "$CORPUS/$id.yo" ] && printf '%s\t%s\n' "$CORPUS/$id.yo" "$OUT/$id.log" >> "$RUNS"
+done < "$MANIFEST"
+GROUP=1
+[ -z "${QUICK:-}" ] || GROUP=100
+[ ! -s "$RUNS" ] || YO=$YO GROUP=$GROUP bash scripts/check-programs.sh "$RUNS"
+
+# Prints why the log of a row is not what the manifest says, or nothing.
+judge() { # <id> <expect> <today> <log>
+  local id=$1 expect=$2 today=$3 log=$4 rc first block code text want rule
+  rc=$(sed -n '$s/^rc=//p' "$log")
   first=$(grep -m1 -oE '^error(\[E[0-9]+\])?' "$log" | sed -E 's/^error\[?//; s/\]$//')
   # The first diagnostic: its `error` line through the line before the next one.
   block=$(awk '/^error/ { n++ } n == 1' "$log")
   if [ "$MODE" = today ]; then
     if [ "$today" = accept ]; then
-      [ $rc -eq 0 ] && { pass=$((pass + 1)); continue; }
-      problem "$id: recorded as accepted today, check rc=$rc: $(grep -m1 '^error' "$log")"
-    else
-      code=${today%%|*}
-      text=${today#*|}
-      if [ $rc -eq 0 ]; then
-        problem "$id: recorded as rejected today ($today), check accepted it"
-      elif [ "$first" != "${code#-}" ]; then
-        problem "$id: today's first error is '${first:-uncoded}', recorded '$code': $(grep -m1 '^error' "$log")"
-      elif ! grep -qF -- "$text" <<<"$block"; then
-        problem "$id: today's first error no longer says '$text': $(grep -m1 '^error' "$log")"
-      else
-        pass=$((pass + 1))
-      fi
+      [ "$rc" = 0 ] || echo "$id: recorded as accepted today, check rc=$rc: $(grep -m1 '^error' "$log")"
+      return
     fi
-  else
-    grep -qw -- "$phase" <<<"$PHASES" || continue
-    case "$expect" in
-      ACCEPT)
-        [ $rc -eq 0 ] && pass=$((pass + 1)) || problem "$id: expected accepted, check rc=$rc: $(grep -m1 '^error' "$log")" ;;
-      E[0-9]*)
-        want=${expect%@spec}
-        if [ $rc -ne 0 ] && [ "$first" = "$want" ]; then pass=$((pass + 1)); else problem "$id: expected $expect, got rc=$rc first='${first:-none}'"; fi ;;
-      *)
-        rule=${expect%@spec}
-        rule=${rule%%/*}
-        want=${RULE_CODES[$rule]-}
-        case "$expect" in */*) want=${expect#*/}; want=${want%@spec} ;; esac
-        if [ $rc -ne 0 ] && { [ -z "$want" ] || [ "$first" = "$want" ]; }; then pass=$((pass + 1)); else problem "$id: expected $expect${want:+ ($want)}, got rc=$rc first='${first:-none}'"; fi ;;
-    esac
+    code=${today%%|*}
+    text=${today#*|}
+    if [ "$rc" = 0 ]; then
+      echo "$id: recorded as rejected today ($today), check accepted it"
+    elif [ "$first" != "${code#-}" ]; then
+      echo "$id: today's first error is '${first:-uncoded}', recorded '$code': $(grep -m1 '^error' "$log")"
+    elif ! grep -qF -- "$text" <<<"$block"; then
+      echo "$id: today's first error no longer says '$text': $(grep -m1 '^error' "$log")"
+    fi
+    return
   fi
+  case "$expect" in
+    ACCEPT)
+      [ "$rc" = 0 ] || echo "$id: expected accepted, check rc=$rc: $(grep -m1 '^error' "$log")" ;;
+    E[0-9]*)
+      want=${expect%@spec}
+      { [ "$rc" != 0 ] && [ "$first" = "$want" ]; } || echo "$id: expected $expect, got rc=$rc first='${first:-none}'" ;;
+    *)
+      rule=${expect%@spec}
+      rule=${rule%%/*}
+      want=${RULE_CODES[$rule]-}
+      case "$expect" in */*) want=${expect#*/}; want=${want%@spec} ;; esac
+      { [ "$rc" != 0 ] && { [ -z "$want" ] || [ "$first" = "$want" ]; }; } || echo "$id: expected $expect${want:+ ($want)}, got rc=$rc first='${first:-none}'" ;;
+  esac
+}
+
+while IFS=$'\t' read -r id anchor kind phase expect today; do
+  case "$id" in '' | \#*) continue ;; esac
+  [ "$MODE" = today ] || grep -qw -- "$phase" <<<"$PHASES" || continue
+  log="$OUT/$id.log"
+  [ -f "$log" ] || continue # no fixture: reported above
+  why=$(judge "$id" "$expect" "$today" "$log")
+  if [ -n "$why" ] && [ "$GROUP" -gt 1 ]; then
+    "$YO" check "$CORPUS/$id.yo" --std-path ./std > "$log" 2>&1 < /dev/null
+    echo "rc=$?" >> "$log"
+    why=$(judge "$id" "$expect" "$today" "$log")
+  fi
+  if [ -n "$why" ]; then problem "$why"; else pass=$((pass + 1)); fi
 done < <(grep -v '^#' "$MANIFEST")
 
-echo "origins corpus ($MODE): $pass passed, $fail failed"
+echo "origins corpus ($MODE): $pass passed, $fail failed$([ "$GROUP" -le 1 ] || echo " (QUICK: shared processes, this is no gate)")"
 [ $fail -eq 0 ]

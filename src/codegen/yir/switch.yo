@@ -72,7 +72,7 @@
 { Backend, backend_for, print_as_ir } :: import("../llvm/driver.yo");
 { panic_site_path } :: import("../exprs/panic.yo");
 { guard_path_text } :: import("../utils/index.yo");
-import("./context.yo");
+{ ContextNames } :: import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
 EmitVia :: enum(Tree, Auto, Yir);
 derive(EmitVia, Copy, Clone, Eq(EmitVia));
@@ -341,6 +341,30 @@ _entries_of :: (fn(bodies : &mut _Bodies, root : &AstExpr, func_id : &FuncId, en
   });
   bodies.by_root.remove(&roots(usize(0)))
 });
+/// The types that `wanted` takes of the locals and the constants of all lowered
+/// bodies that are still to be written.
+types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_empty() || wanted(found.index(usize(0))))) -> (found : ArrayList(TypeValue)))({
+  mut(found) := ArrayList(TypeValue).new();
+  fresh := yir_take_kept();
+  g_bodies.with_mut({ fresh, found : &mut found, wanted }(bodies) => {
+    for(fresh, entry => _add_entry(bodies, entry));
+    for(
+      bodies.by_root.values(),
+      entries => for(
+        entries,
+        entry => match(
+          entry,
+          .Lowered(body, _) => {
+            for(&body.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
+            for(&body.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+          },
+          .Not(..) => ()
+        )
+      )
+    );
+  });
+  found
+});
 /// Where the entry of the function `func_id` is in `found`, the entries of one
 /// root. An operand of `io.async` that is a function is two bodies under one
 /// id, the function and the future's: the function is the one.
@@ -497,8 +521,9 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
       _note_named(&body);
       result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
       symbol := CSymbol(name : c_name.clone(), sig : Rc.clone(function_type), result : result, takes_captures : is_closure_fn(func_id));
+      mut(names_of_context) := ContextNames.over(&mut context.*);
       match(
-        print_as_ir(dyn(&mut context.*), &body, &symbol, _site_path),
+        print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
         .Ok(_) => {
           for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
           g_llvm_report.with_mut(r => {
@@ -526,7 +551,8 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
   mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   _note_named(&body);
-  _settle_futures(dyn(&mut context.*), &mut body);
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  _settle_futures(dyn(&mut names_of_context), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {
@@ -534,7 +560,7 @@ _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, co
   });
   result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
   frame := CFrame(sig : Rc.clone(function_type), param_names : names, result : result, takes_captures : is_closure_fn(func_id));
-  printed := print_body(dyn(&mut context.*), &body, &frame);
+  printed := print_body(dyn(&mut names_of_context), &body, &frame);
   if(printed.is_ok(), {
     for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
   });
@@ -637,8 +663,9 @@ _count_printed :: (fn(body : &Body, ensures(body.stmts.len() == old(body.stmts.l
 /// struct id `id`, which `lay_out_step` accepted.
 write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
+  mut(names_of_context) := ContextNames.over(&mut context.*);
   match(
-    print_step(dyn(&mut context.*), &body),
+    print_step(dyn(&mut names_of_context), &body),
     .Ok(lines) => {
       _write(&lines, context);
       _count_printed(&body);
@@ -653,8 +680,9 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
 /// step was written.
 write_release :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
+  mut(names_of_context) := ContextNames.over(&mut context.*);
   match(
-    print_release(dyn(&mut context.*), &body),
+    print_release(dyn(&mut names_of_context), &body),
     .Ok(drops) => {
       if(!drops.is_empty(), context.base.emitter.emit_string_line(`  int s = sm->${STATE_FIELD};`));
       for(&drops, lines => _write(lines, context));
@@ -697,8 +725,9 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
     }
   );
   _note_named(&body);
-  _settle_futures(dyn(&mut context.*), &mut body);
-  at_once := awaits_at_once(dyn(&mut context.*), &body);
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  _settle_futures(dyn(&mut names_of_context), &mut body);
+  at_once := awaits_at_once(dyn(&mut names_of_context), &body);
   match(
     lay_out_frame(&mut body, &at_once),
     .Ok(_) => (),
@@ -707,8 +736,8 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
       return(.None);
     }
   );
-  step := print_step(dyn(&mut context.*), &body);
-  drops := print_release(dyn(&mut context.*), &body);
+  step := print_step(dyn(&mut names_of_context), &body);
+  drops := print_release(dyn(&mut names_of_context), &body);
   match(
     (step, drops),
     (.Ok(lines), .Ok(entries)) => {
@@ -756,5 +785,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, types_in_bodies, print_emit_report);
 export(lay_out_step, write_step, write_release, print_task, write_task);

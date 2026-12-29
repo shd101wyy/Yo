@@ -1,7 +1,10 @@
 //! Chunked C emission assembly — plans/reference/CHUNKED_C_EMISSION.md step 2.
 //!
 //! Turns the emitter's three buffers + the byte ranges recorded under
-//! `chunk_mode` into ONE shared header and N translation-unit bodies:
+//! `chunk_mode` into N translation units. What several of them need is
+//! gathered in one text, called the header here though no file holds it:
+//! each unit begins with the declarations of it that the unit reaches
+//! (`unit-declarations.yo`).
 //!
 //!   header  = headers ++ dequalified declarations ++ the header-routed code
 //!             ranges (the constructor/traverse block verbatim and the
@@ -14,7 +17,7 @@
 //!             original order: runtimes, dyn scaffolding, deferred async
 //!             blocks, the main wrapper, the dispose dispatch) ++ its share
 //!             of the functions
-//!   chunk i = the functions whose fnv1a(c_name) % n == i, emission order
+//!   chunk i = the functions whose fnv1a(c_name) % n == i, by name
 //!
 //! Linkage rule (the auto-dequalifier): a file-scope `static` FUNCTION whose
 //! name is NOT defined in the header text loses its `static` prefix —
@@ -39,9 +42,10 @@
 { hash_one } :: import("std/hash");
 { ChunkRange } :: import("./utils/index.yo");
 { line_restore_marker } :: import("../emitter.yo");
-/// The assembled chunked emission: the shared header text and one body text
-/// per translation unit (without the `#include` line — the driver knows the
-/// header's file name). NOTE the field is `header_text`, not `header`: a ref
+{ split_declarations, unit_text } :: import("./unit-declarations.yo");
+{ note_counted_names, number_locals } :: import("./unit-locals.yo");
+/// The assembled chunked emission: the text of declarations the units took
+/// theirs from, and the whole text of each translation unit. NOTE the field is `header_text`, not `header`: a ref
 /// struct field named `header` collides with the RC header member in the
 /// emitted C (issues/fixed/ref-struct-field-named-header-collides-with-rc-header.md).
 ChunkAssembly :: struct(header_text : String, chunks : ArrayList(String));
@@ -324,9 +328,9 @@ _ca_take_prototypes :: (fn(text : &String, homes : &HashMap(String, usize), n : 
   hash_pat := String.from("#");
   bytes := text.to_bytes();
   len := bytes.len();
-  mut(taken) := ArrayList(String).new();
+  mut(taken) := ArrayList(ArrayList(String)).new();
   while(taken.len() < n, {
-    taken.push(String.new());
+    taken.push(ArrayList(String).new());
   });
   mut(rest) := String.new();
   (if_depth : usize) = usize(0);
@@ -356,15 +360,27 @@ _ca_take_prototypes :: (fn(text : &String, homes : &HashMap(String, usize), n : 
     // A `#` line between the attribute and its declaration changes nothing.
     attributed = (_ca_matches(&bytes, ls, &attr_pat) || (attributed && _ca_matches(&bytes, ls, &hash_pat)));
     if(home < n, {
-      taken(home).push_str(_ca_slice(&bytes, ls, le).as_str());
+      match(taken.get_mut(home), .Some(protos) => protos.push(_ca_slice(&bytes, ls, le)), .None => ());
     }, {
       rest.push_str(_ca_slice(&bytes, ls, le).as_str());
     });
     ls = le;
   });
-  _TakenPrototypes(rest : rest, per_chunk : taken)
+  // By name, as the functions are.
+  mut(per_chunk) := ArrayList(String).new();
+  while(per_chunk.len() < n, {
+    match(
+      taken.get_mut(per_chunk.len()),
+      .Some(protos) => {
+        protos.sort();
+        per_chunk.push(protos.join(""));
+      },
+      .None => per_chunk.push(String.new())
+    );
+  });
+  _TakenPrototypes(rest : rest, per_chunk : per_chunk)
 });
-/// True iff `name` is a per-type RC helper, routed into the shared header:
+/// True iff `name` is a per-type RC helper, routed into the shared declarations:
 /// the dispose of a dyn box (`__yo_dispose___yo_dyn_box_<T>`) or the drop of
 /// a `Dyn` value (`__yo_drop_<T>`), the names `functions/dyn.yo` emits. Both
 /// are emitted outside `generate_function`, so no recorded function range
@@ -384,10 +400,10 @@ DeclSplit :: struct(header_part : String, moved_part : String);
 ///
 /// The async state-machine emitter writes its `_resume` /
 /// `_dispose` BODIES into the declarations buffer with EXTERNAL linkage (80 of
-/// them in a self-build). A definition in the shared header is compiled by
-/// every TU — "duplicate symbol" at link time — and unlike a `static` header
+/// them in a self-build). A definition in the shared declarations is compiled by
+/// every TU that reaches it — "duplicate symbol" at link time — and unlike a `static` header
 /// definition it cannot be made per-TU. So each such block moves to chunk 0
-/// and leaves `<signature>;` behind in the header, which is exactly what the
+/// and leaves `<signature>;` behind in the declarations, which is exactly what the
 /// other chunks need to reference it.
 ///
 /// Block extent: emitted C closes a file-scope body with `}` at COLUMN 0 and
@@ -653,10 +669,9 @@ _ca_pad3 :: (fn(i : usize) -> String)({
   )
 });
 /// [`#line` directives] Rewrite every restore marker in an assembled chunk
-/// body to the chunk's own file and HONEST line (plans/reference/
-/// LINE_DIRECTIVES.md chunking). The chunk file is the `#include` line (1)
-/// plus the body, so a marker at body line L is file line L+1 and `#line N`
-/// names the line after it: N = L+2, with L = newlines-before + 1. The name
+/// to the chunk's own file and HONEST line (plans/reference/
+/// LINE_DIRECTIVES.md chunking). `#line N` names the line after it, so a
+/// marker at line L says N = L+1, with L = newlines-before + 1. The name
 /// is rewritten too — the emitter wrote the monolithic `<out>.c` name it
 /// knows; only the driver's chunk naming is real here. Returns `.None` when no
 /// marker is present (the body stands as is), so a flag-off compile pays
@@ -705,10 +720,9 @@ _ca_patch_chunk_markers :: (fn(body : &String, chunk_file : &String) -> Option(S
       is_marker = all_eq;
     });
     if(is_marker, {
-      // Body line L = b_nl + 1; the chunk FILE adds the `#include` line, so
-      // the line after this directive is file line L+2. Digits unpadded (a
-      // zero-padded number reads as octal to a pre-C99 pp-token reader).
-      value := (b_nl + usize(1) + usize(2));
+      // This is line b_nl + 1. Digits unpadded (a zero-padded number reads as
+      // octal to a pre-C99 pp-token reader).
+      value := (b_nl + usize(2));
       if(value > usize(99999999), {
         value = usize(99999999);
       });
@@ -795,8 +809,8 @@ _ca_merge_ranges :: (
 });
 /// The chunk of each `static` function that only its own chunk names, among
 /// the functions the code buffer defines; a function that another chunk or the
-/// header names maps to `n`, and so does one that `outside` names, the text of a
-/// unit that is no chunk. `assigned` holds the chunk of each range of
+/// header names maps to `n`, and so does one of `outside`, the names of a unit
+/// that is no chunk. `assigned` holds the chunk of each range of
 /// `fn_ranges` (`n`: header-routed), and `residue` belongs to chunk 0 with
 /// `globals`.
 _ca_function_homes :: (
@@ -809,7 +823,7 @@ _ca_function_homes :: (
     header_texts : &ArrayList(String),
     declarations : &String,
     header_defined : &HashSet(String),
-    outside : &Option(String),
+    outside : &Option(ArrayList(String)),
     n : usize,
     requires(assigned.len() == fn_ranges.len()),
     ensures(!(residue.is_empty() && fn_ranges.is_empty()) || r.is_empty())
@@ -844,7 +858,16 @@ _ca_function_homes :: (
   for(header_texts, text => {
     _ca_mark_uses(text, n, n, &mut homes);
   });
-  match(outside, .Some(text) => _ca_mark_uses(text, n, n, &mut homes), .None => ());
+  match(
+    outside,
+    .Some(names) => for(
+      names,
+      name => if(homes.contains_key(name), {
+        homes.insert(name.clone(), n);
+      })
+    ),
+    .None => ()
+  );
   _ca_mark_uses(&_ca_take_prototypes(declarations, &homes, n).rest, n, n, &mut homes);
   homes
 });
@@ -868,9 +891,9 @@ assemble_chunks :: (
     /// restore marker to its chunk's real file and line. Empty (directives
     /// off) leaves the bodies untouched.
     (chunk_base_opt : &Option(String)) ?= .None,
-    /// The text of the unit that is linked beside the chunks (the LLVM IR of
-    /// `YO_BACKEND`): a function it names keeps external linkage.
-    (outside : &Option(String)) ?= .None
+    /// The symbols of the unit that is linked beside the chunks (the LLVM IR of
+    /// `YO_BACKEND`): a function among them keeps external linkage.
+    (outside : &Option(ArrayList(String))) ?= .None
   ) -> ChunkAssembly
 )({
   chunk_base := match(chunk_base_opt, .Some(b) => b.clone(), .None => String.new());
@@ -972,21 +995,25 @@ assemble_chunks :: (
     });
   });
   residue_deq := _ca_dequalify_statics(&residue_text, &keeps_static);
+  // In a chunk the functions are in the order of their names. The order of the
+  // emission is that in which the program reaches them, which an edit of
+  // another module changes.
+  mut(by_name) := ArrayList(String).new();
+  (mut(range) : usize) = usize(0);
+  while(range < fn_ranges.len(), range = (range + usize(1)), {
+    by_name.push(`${fn_ranges(range).c_name} ${(range + usize(100000000)).to_string()}`);
+  });
+  by_name.sort();
+  in_order := by_name.iter().map(key => usize(key.substring(key.len() - usize(8), key.len()).parse(u64).unwrap_or(u64(0)))).collect(ArrayList(usize));
   fns_texts := ArrayList(String).new();
   (mi : usize) = usize(0);
   while(mi < n, {
     body := String.new();
     body.push_str("\n");
-    (gi : usize) = usize(0);
-    while(gi < fn_ranges.len(), {
-      if(match(assigned.get(gi).cloned(), .Some(x) => (x == mi), .None => false), {
-        match(
-          fn_ranges.get(gi).cloned(),
-          .Some(fr) => body.push_str(_ca_dequalify_statics(_ca_slice(&code_bytes, fr.start_b, fr.end_b), &keeps_static).as_str()),
-          .None => ()
-        );
+    for(&in_order, k => {
+      if(assigned(k.*) == mi, {
+        body.push_str(_ca_dequalify_statics(_ca_slice(&code_bytes, fn_ranges(k.*).start_b, fn_ranges(k.*).end_b), &keeps_static).as_str());
       });
-      gi = (gi + usize(1));
     });
     fns_texts.push(body);
     mi = (mi + usize(1));
@@ -1069,7 +1096,22 @@ assemble_chunks :: (
     );
     r2 = (r2 + usize(1));
   });
-  // 6. Final chunk bodies: chunk 0 = split globals + residue + its share.
+  // 6. The units: the declarations each reaches, then its body; that of
+  //    chunk 0 = split globals + residue + its share.
+  //    A local that the compiler numbered over the program is numbered in its
+  //    function, so another instance elsewhere does not rename it.
+  mut(named_outside) := HashSet(u64).new();
+  note_counted_names(&header_text, true, &mut named_outside);
+  note_counted_names(globals, true, &mut named_outside);
+  note_counted_names(&residue_deq, true, &mut named_outside);
+  note_counted_names(&decl_split.moved_part, true, &mut named_outside);
+  for(&taken.per_chunk, protos_of_chunk => {
+    note_counted_names(protos_of_chunk, true, &mut named_outside);
+  });
+  for(&fns_texts, functions => {
+    note_counted_names(functions, false, &mut named_outside);
+  });
+  shared := split_declarations(header_text.clone());
   chunks := ArrayList(String).new();
   (ci2 : usize) = usize(0);
   while(ci2 < n, {
@@ -1088,9 +1130,10 @@ assemble_chunks :: (
     });
     match(
       fns_texts.get(ci2).cloned(),
-      .Some(ft) => body.push_str(ft.as_str()),
+      .Some(ft) => body.push_str(number_locals(&ft, &named_outside).as_str()),
       .None => ()
     );
+    body = unit_text(&shared, &body, ci2 == usize(0));
     if(chunk_base.len() > usize(0), {
       cfile := chunk_base.clone();
       cfile.push_str(_ca_pad3(ci2).as_str());

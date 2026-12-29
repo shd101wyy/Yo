@@ -35,7 +35,7 @@
 { get_all_some_types, resolution_chain_end, is_type_variable } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
 { lookup_struct_ctor_fid } :: import("./types/creators.yo");
-{ type_to_string } :: import("./types/string.yo");
+{ type_to_string, note_type_fact_missing, type_fact_added, type_fact_changed } :: import("./types/string.yo");
 { EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
 {
   AstExpr,
@@ -1190,6 +1190,88 @@ expr_info_set_closure_function_value :: (
 // ---------------------------------------------------------------------------
 // ExprInfoTable
 // ---------------------------------------------------------------------------
+/// How many ids a page of `ExprInfoPages` has.
+_PAGE_IDS :: usize(256);
+/// One page: an info for each of its ids, or empty when none of them has one.
+_InfoPage :: ArrayList(Option(ExprInfo));
+/// The ExprInfos by expression id. Ids are handed out one after the other
+/// (`alloc_global_expr_id`), and a table holds a few ranges of them, so the table is a
+/// list of pages, from the page `first` on: a lookup hashes nothing. `used` counts the
+/// infos of each page; a page is released with its last one.
+ExprInfoPages :: struct(first : usize, pages : ArrayList(_InfoPage), used : ArrayList(usize), count : usize);
+impl(
+  ExprInfoPages,
+  new : (fn(ensures(m.count == usize(0))) -> (m : Self))(ExprInfoPages(first : usize(0), pages : ArrayList(_InfoPage).new(), used : ArrayList(usize).new(), count : usize(0))),
+  /// How many ids have an info.
+  len : (fn(self : &Self) -> usize)(self.count),
+  get : (fn(self : &Self, id : &ExprId, ensures(r.is_none() || (self.count > usize(0)))) -> (r : Option(ExprInfo)))({
+    page := (id.* / _PAGE_IDS);
+    if((page < self.first) || ((page - self.first) >= self.pages.len()), {
+      return(Option(ExprInfo).None);
+    });
+    match(self.pages(page - self.first).get(id.* % _PAGE_IDS), .Some(info) => info.clone(), .None => Option(ExprInfo).None)
+  }),
+  /// Make the list of pages reach from `first` to `page`.
+  _reach : (fn(self : &mut Self, page : usize, ensures((self.first <= page) && ((page - self.first) < self.pages.len()))) -> unit)({
+    if(self.pages.is_empty(), {
+      self.first = page;
+    });
+    if(page < self.first, {
+      pages := ArrayList(_InfoPage).with_capacity(self.pages.len() + (self.first - page));
+      used := ArrayList(usize).with_capacity(self.pages.len() + (self.first - page));
+      while(pages.len() < (self.first - page), {
+        pages.push(_InfoPage.new());
+        used.push(usize(0));
+      });
+      pages.append(&mut self.pages);
+      used.append(&mut self.used);
+      self.pages = pages;
+      self.used = used;
+      self.first = page;
+    });
+    while((page - self.first) >= self.pages.len(), {
+      self.pages.push(_InfoPage.new());
+      self.used.push(usize(0));
+    });
+  }),
+  /// Record `info` for `id`, in the place of what was there.
+  insert : (fn(self : &mut Self, id : ExprId, info : ExprInfo, ensures(self.count > usize(0))) -> unit)({
+    self._reach(id / _PAGE_IDS);
+    at := ((id / _PAGE_IDS) - self.first);
+    if(self.pages(at).is_empty(), {
+      infos := _InfoPage.with_capacity(_PAGE_IDS);
+      while(infos.len() < _PAGE_IDS, infos.push(Option(ExprInfo).None));
+      self.pages(at) = infos;
+    });
+    if(self.pages(at)(id % _PAGE_IDS).is_none(), {
+      self.used(at) = (self.used(at) + usize(1));
+      self.count = (self.count + usize(1));
+    });
+    self.pages(at)(id % _PAGE_IDS) = Option(ExprInfo).Some(info);
+  }),
+  /// Forget what is recorded for `id`.
+  remove : (fn(self : &mut Self, id : &ExprId, ensures(self.count <= old(self.count))) -> unit)({
+    if(self.get(id).is_none(), {
+      return(());
+    });
+    at := ((id.* / _PAGE_IDS) - self.first);
+    self.used(at) = (self.used(at) - usize(1));
+    self.count = (self.count - usize(1));
+    if(self.used(at) == usize(0), {
+      self.pages(at) = _InfoPage.new();
+    }, {
+      self.pages(at)(id.* % _PAGE_IDS) = Option(ExprInfo).None;
+    });
+  }),
+  /// Forget what is recorded for the ids that `keep` does not have.
+  retain : (fn(self : &mut Self, keep : &HashSet(usize), ensures(self.count <= old(self.count))) -> unit)({
+    (id : usize) = (self.first * _PAGE_IDS);
+    end := ((self.first + self.pages.len()) * _PAGE_IDS);
+    while(id < end, id = (id + usize(1)), {
+      if(!keep.contains(&id), self.remove(&id));
+    });
+  })
+);
 /// Side-table storing evaluation results for each expression node.
 /// Keys are ExprId values assigned during parsing. The AST is immutable, so
 /// results live in this side-table instead of on the node.
@@ -1198,7 +1280,7 @@ expr_info_set_closure_function_value :: (
 /// copies the handle). The map therefore sits in an `Rc`, so a copy of the
 /// table stays the same table once collections are values
 /// (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-ExprInfoTable :: newtype(data : Rc(RefCell(HashMap(ExprId, ExprInfo))));
+ExprInfoTable :: newtype(data : Rc(RefCell(ExprInfoPages)));
 derive(ExprInfoTable, Clone);
 // ---------------------------------------------------------------------------
 // Scope-exit release (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §6). When an outermost
@@ -1626,7 +1708,7 @@ _scope_has_id :: (fn(vs : &ArrayList(Variable), id : usize) -> bool)({
 });
 /// What the records say for (`key`, `name`); `husk` is the body's entry env.
 _scope_record_answer :: (fn(key : ExprId, husk : &Environment, name : &String) -> ArrayList(Variable))({
-  info_opt := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
+  info_opt := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key)), .None => Option(ExprInfo).None);
   match(
     info_opt,
     .Some(info) => match(
@@ -1699,7 +1781,7 @@ _scope_shadow_lookup :: (fn(key : ExprId, env : &Environment, name : &String) ->
   // Released only while the table still holds the object that was released:
   // a later unlogged write replaces it with an info that keeps its env (as
   // release mode would read it).
-  cur_info := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
+  cur_info := match(g_scope_table.with(_vh_scope_table_clone), .Some(t) => t.data.*.with(m => m.get(&key)), .None => Option(ExprInfo).None);
   still_released := match(
     g_scope_shadow_objs.with(m => m.get(&key).cloned()),
     .Some(o) => match(cur_info, .Some(ci) => unsafe(__yo_ptr_eq(&o, &ci)), .None => false),
@@ -1725,7 +1807,7 @@ _scope_shadow_lookup :: (fn(key : ExprId, env : &Environment, name : &String) ->
         g_scope_mismatch = (g_scope_mismatch + usize(1));
         pk := match(g_scope_path, usize(1) => "sv", usize(2) => "exc", usize(3) => "rec", _ => "fallback");
         tk := if(name.starts_with(String.from("_file_")), "temp", "named");
-        kinfo := match(g_scope_table.with({ &key }(st) => st.clone()), .Some(t) => t.data.*.with(m => m.get(&key).cloned()), .None => Option(ExprInfo).None);
+        kinfo := match(g_scope_table.with({ &key }(st) => st.clone()), .Some(t) => t.data.*.with(m => m.get(&key)), .None => Option(ExprInfo).None);
         has_cf := match(&kinfo, .Some(ki) => has_any_control_flow(ki.control_flow()), .None => false);
         has_vn := match(&kinfo, .Some(ki) => ki.variable_name().is_some(), .None => false);
         has_pc := match(&kinfo, .Some(ki) => (ki.path_collection().len() > usize(0)), .None => false);
@@ -1783,7 +1865,7 @@ scope_release_report :: (fn() -> unit)(
 export(scope_release_note_query, scope_release_mode, scope_release_note_mismatch, scope_release_note_binding, scope_release_set_table, scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, scope_release_report);
 /// Create a new empty ExprInfoTable.
 expr_info_table_new :: (fn() -> ExprInfoTable)(
-  ExprInfoTable(data : Rc.new(RefCell(HashMap(ExprId, ExprInfo)).new(HashMap(ExprId, ExprInfo).new())))
+  ExprInfoTable(data : Rc.new(RefCell(ExprInfoPages).new(ExprInfoPages.new())))
 );
 /// The one-path collection `[[name]]`, shared by every ExprInfo that names
 /// `name` (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 6): identifiers and the
@@ -1869,7 +1951,7 @@ codegen_read_log_set :: (fn(on : bool) -> unit)({
 codegen_read_keys :: (fn() -> HashSet(usize))(g_codegen_read_keys.take());
 _logged_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo))({
   _i := g_codegen_read_keys.with_mut(s => s.insert(id));
-  table.data.*.with({ &id }(m) => m.get(&id.*).cloned())
+  table.data.*.with({ &id }(m) => m.get(id))
 });
 /// Retrieve the ExprInfo for the given expression id, or None. Stays
 /// expression-bodied: a block body on this hot accessor's shape is what
@@ -1877,7 +1959,7 @@ _logged_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo
 expr_info_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprInfo))(
   cond(
     g_codegen_read_log_on => _logged_table_get(table, id),
-    true => table.data.*.with({ &id }(m) => m.get(&id.*).cloned())
+    true => table.data.*.with({ &id }(m) => m.get(id))
   )
 );
 /// Drop every entry whose key `keep` does not hold; returns how many went.
@@ -1886,7 +1968,7 @@ expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize
   keep_own := keep.clone();
   table.data.*.with_mut({ keep_own }(m) => {
     before := m.len();
-    m.retain((k, _v) => keep_own.contains(k));
+    m.retain(&keep_own);
     before - m.len()
   })
 });
@@ -2993,12 +3075,20 @@ register_trait_ctor_fid :: (fn(trait_id : &String, ctor_fid : &String) -> unit)(
       trait_id_owned := trait_id.clone();
       ctor_fid_owned := ctor_fid.clone();
       g_trait_ctor_fids.with_mut({ trait_id_owned, ctor_fid_owned }(m) => m.insert(trait_id_owned.clone(), ctor_fid_owned));
+      type_fact_added(.Constructor, trait_id);
     }
   );
 });
 /// The constructor funcId stamped for `trait_id`, if any.
 lookup_trait_ctor_fid :: (fn(trait_id : &String) -> Option(String))(
-  g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
+  match(
+    g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Constructor, trait_id);
+      Option(String).None
+    }
+  )
 );
 /// The type arguments a parameterized trait was instantiated with, by trait
 /// id (the companion of `g_trait_ctor_fids` above). A constructor
@@ -3017,13 +3107,21 @@ register_trait_type_args :: (fn(trait_id : &String, args : &ArrayList(TypeValue)
       trait_id_owned := trait_id.clone();
       args_owned := args.clone();
       g_trait_type_args.with_mut({ trait_id_owned, args_owned }(m) => m.insert(trait_id_owned.clone(), args_owned));
+      type_fact_added(.Arguments, trait_id);
     }
   );
 });
 /// The type arguments the trait with id `trait_id` was instantiated with
 /// (`register_trait_type_args`), when it is a parameterized trait's mint.
 lookup_trait_type_args :: (fn(trait_id : &String) -> Option(ArrayList(TypeValue)))(
-  g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
+  match(
+    g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(known) => Option(ArrayList(TypeValue)).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Arguments, trait_id);
+      Option(ArrayList(TypeValue)).None
+    }
+  )
 );
 /// The name a parameterized trait's constructor was called by, by trait id
 /// (`Same` for the trait `Same(Q)` mints): the head of the written call, which
@@ -3055,6 +3153,7 @@ register_trait_value_args :: (fn(trait_id : &String, values : &ArrayList(String)
     trait_id_owned := trait_id.clone();
     values_owned := values.clone();
     g_trait_value_args.with_mut({ trait_id_owned, values_owned }(m) => m.insert(trait_id_owned, values_owned));
+    type_fact_added(.Arguments, trait_id);
   });
 });
 /// The value arguments of the trait `trait_id` (`register_trait_value_args`);
@@ -3065,7 +3164,14 @@ lookup_trait_value_args :: (
     ensures(r.is_empty() || g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)))
   ) -> (r : ArrayList(String))
 )(
-  g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(String).new())
+  match(
+    g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(values) => values,
+    .None => {
+      _ := note_type_fact_missing(.Arguments, trait_id);
+      ArrayList(String).new()
+    }
+  )
 );
 /// The id of each trait instance over concrete arguments, by
 /// `trait_instance_key` (`types/type-key.yo`): `Conv(u8)`'s id, which an
@@ -3611,7 +3717,7 @@ export(
 );
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
-export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
+export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
@@ -3989,14 +4095,14 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
     return(());
   });
   defines_fn := match(
-    table.data.*.with({ &id }(m) => m.get(&id.*).cloned()),
+    table.data.*.with({ &id }(m) => m.get(id)),
     .Some(info) => match(info.value(), .Some(v) => match(v, Rc(.FuncVal(..)) => true, _ => false), .None => false),
     .None => false
   );
   if(defines_fn, {
     return(());
   });
-  _e := table.data.*.with_mut(m => m.remove(&id));
+  table.data.*.with_mut(m => m.remove(&id));
   _purge_expr_side_tables_at(id);
   match(
     root,

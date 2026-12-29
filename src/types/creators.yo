@@ -18,7 +18,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { some_t_bounds, trait_t_body, TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_levels, t_refine_inner, t_reference, t_slot_pointee, t_slot_with_pointee, t_origin_elided, t_origin_kind } :: import("./definitions.yo");
 { TypeTag } :: import("./tags.yo");
-{ type_to_string, bump_type_ctor_epoch, bump_type_key_epoch, bump_type_shape_epoch } :: import("./string.yo");
+{ type_to_string, bump_type_walk_epoch, bump_type_key_epoch, type_key_epoch, bump_type_finals_epoch, note_type_cell_read, type_cells_read, note_type_fact_missing, type_fact_added, type_fact_changed } :: import("./string.yo");
 { debug_knob, TYPE_VARIABLE_MARK } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { RefCell } :: import("std/sync/refcell");
@@ -577,27 +577,27 @@ t_some_t_with_kind :: (fn(name : &String, frame_level : usize, kind : &TypeValue
 // ---------------------------------------------------------------------------
 type_value_tag :: (fn(t : &TypeValue) -> TypeTag)(
   match(
-    t_refine_inner(t),
+    t,
     Rc(.Unit) => TypeTag.TUnit,
     Rc(.BoolT) => TypeTag.TBool,
     Rc(.Void) => TypeTag.TVoid,
     Rc(.Never) => TypeTag.TNever,
     Rc(.Int(bits, signed)) => cond(
-      signed => cond(
-        (bits == u8(8)) => TypeTag.TI8,
-        (bits == u8(16)) => TypeTag.TI16,
-        (bits == u8(32)) => TypeTag.TI32,
+      signed.* => cond(
+        (bits.* == u8(8)) => TypeTag.TI8,
+        (bits.* == u8(16)) => TypeTag.TI16,
+        (bits.* == u8(32)) => TypeTag.TI32,
         true => TypeTag.TI64
       ),
       true => cond(
-        (bits == u8(8)) => TypeTag.TU8,
-        (bits == u8(16)) => TypeTag.TU16,
-        (bits == u8(32)) => TypeTag.TU32,
+        (bits.* == u8(8)) => TypeTag.TU8,
+        (bits.* == u8(16)) => TypeTag.TU16,
+        (bits.* == u8(32)) => TypeTag.TU32,
         true => TypeTag.TU64
       )
     ),
     Rc(.Float(bits)) => cond(
-      (bits == u8(32)) => TypeTag.TF32,
+      (bits.* == u8(32)) => TypeTag.TF32,
       true => TypeTag.TF64
     ),
     Rc(.Usize) => TypeTag.TUsize,
@@ -622,7 +622,7 @@ type_value_tag :: (fn(t : &TypeValue) -> TypeTag)(
     Rc(.Tuple(..)) => TypeTag.TTuple,
     Rc(.Func({ result : _ })) => TypeTag.TFunction,
     // Source-namespace structs keep the TModule tag (TypeTag is internal).
-    Rc(.Struct({ is_source_namespace : sns_tag })) => cond(sns_tag => TypeTag.TModule, true => TypeTag.TStruct),
+    Rc(.Struct({ is_source_namespace : sns_tag })) => cond(sns_tag.* => TypeTag.TModule, true => TypeTag.TStruct),
     Rc(.EnumT(..)) => TypeTag.TEnum,
     Rc(.Union(..)) => TypeTag.TUnion,
     Rc(.TraitT(name : _)) => TypeTag.TTrait,
@@ -633,11 +633,11 @@ type_value_tag :: (fn(t : &TypeValue) -> TypeTag)(
     Rc(.FnTraitT(base_name : _)) => TypeTag.TTrait,
     Rc(.FutureTraitT(base_name : _)) => TypeTag.TTrait,
     // V6 task 3: a refinement's tag IS its inner's tag (erasure).
-    Rc(.RefineT(inner, _)) => type_value_tag(&inner),
+    Rc(.RefineT(inner, _)) => type_value_tag(&inner.*),
     Rc(.ExternOpaqueT(..)) => TypeTag.TExternOpaque,
     Rc(.Reference(..)) => TypeTag.TReference,
     // A binder-typed by-value slot (R3) is the type it carries.
-    Rc(.ValueSlot(vs_tag_inner)) => type_value_tag(&vs_tag_inner),
+    Rc(.ValueSlot(vs_tag_inner)) => type_value_tag(&vs_tag_inner.*),
     Rc(.OriginKind) => TypeTag.TOrigin,
     Rc(.OriginSet(..)) => TypeTag.TOrigin,
     Rc(.SliceT(_)) => TypeTag.TSlice,
@@ -883,14 +883,34 @@ patch_self_shell_reporting :: (
 /// own id (first stamp wins, as in `g_enum_finals`): `type_key` reads them
 /// for every enum node, so the lookup builds no key string.
 (g_enum_final_args : RefCell(HashMap(String, SharedList(TypeValue)))) = RefCell(HashMap(String, SharedList(TypeValue))).new(HashMap(String, SharedList(TypeValue)).new());
+/// The ids of struct and enum finals that somebody asked for: a struct's, a
+/// struct's or an enum's arguments, and found missing, or an enum's at all. Only
+/// what was asked for can have entered an answer, so a final registered or
+/// stamped under another id moves no epoch (`_final_moved`).
+(g_finals_asked : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Note that the final of `id` was asked for; true when it is the first time.
+_note_final_asked :: (fn(id : &String, ensures(!first || (g_finals_asked.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  first := !g_finals_asked.with({ id : &id.* }(m) => m.contains(id));
+  if(first, {
+    asked := id.clone();
+    _ := g_finals_asked.with_mut({ asked }(m) => m.insert(asked));
+  });
+  first
+});
+/// The final registered under `id` is new or has changed.
+_final_moved :: (fn(id : &String, ensures(type_key_epoch() >= old(type_key_epoch()))) -> unit)(
+  if(g_finals_asked.with({ id : &id.* }(m) => m.contains(id)), {
+    bump_type_key_epoch();
+    bump_type_finals_epoch();
+  })
+);
 register_enum_final :: (fn(enum_id : &String, ty : &TypeValue) -> unit)({
   if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()).is_none(), {
     // Owned captures (`with_mut`'s callback is a by-value parameter).
     ef_key := enum_id.clone();
     ef_val := Rc.clone(ty);
     g_enum_finals.with_mut({ ef_key, ef_val : Rc.clone(ef_val) }(m) => m.insert(ef_key, ef_val));
-    bump_type_key_epoch();
-    bump_type_shape_epoch();
+    _final_moved(enum_id);
   });
 });
 /// Substituted finals by `shell_subst_key` (see `shell_subst_key` below).
@@ -915,6 +935,7 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
           .None => ()
         );
       });
+      _ := _note_final_asked(&eid.*);
       match(g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(f) => f, .None => Rc.clone(t))
     },
     _ => Rc.clone(t)
@@ -926,7 +947,14 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
 /// records no arguments of its own; it is the same instance, so it reads
 /// these (VERDICTS-77).
 enum_final_recorded_args :: (fn(eid : &String) -> SharedList(TypeValue))(
-  match(g_enum_final_args.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(rtas) => rtas, .None => no_types())
+  match(
+    g_enum_final_args.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
+    .Some(rtas) => rtas,
+    .None => {
+      _ := _note_final_asked(eid);
+      no_types()
+    }
+  )
 );
 // Type-constructor phantom positions: `constructor func id -> one flag per
 // collected argument` (forall arguments, then parameters, the order of the
@@ -1025,8 +1053,8 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
         _ := g_enum_finals.with_mut({ ef_key, ef_fid, efnm, efsvn, efvns : Rc.clone(efvns), efvfs : Rc.clone(efvfs), efvfl : Rc.clone(efvfl), efdis : Rc.clone(efdis), firs, fiar, args : Rc.clone(args) }(m) => m.insert(ef_key, Rc.new(TypeValueNode.EnumT(ef_fid, efnm, efvns, efvfs, efsvn, efvfl, efdis, firs, fiar, Rc.clone(args)))));
         fa_key := enum_id.clone();
         _ := g_enum_final_args.with_mut({ fa_key, args : Rc.clone(args) }(m) => m.insert(fa_key, Rc.clone(args)));
-        bump_type_key_epoch();
-        bump_type_shape_epoch();
+        _final_moved(&shell_key);
+        _final_moved(enum_id);
       }),
       _ => ()
     ),
@@ -1054,8 +1082,7 @@ register_struct_final :: (fn(struct_id : &String, ty : &TypeValue) -> unit)({
     sf_key := struct_id.clone();
     sf_val := Rc.clone(ty);
     g_struct_finals.with_mut({ sf_key, sf_val : Rc.clone(sf_val) }(m) => m.insert(sf_key, sf_val));
-    bump_type_key_epoch();
-    bump_type_shape_epoch();
+    _final_moved(struct_id);
   });
 });
 // Constructor-funcId stamp side-table, keyed by STRUCT ID. When a comptime
@@ -1070,24 +1097,37 @@ register_struct_final :: (fn(struct_id : &String, ty : &TypeValue) -> unit)({
 // id is the object-identity surrogate: keying the stamp by id lets any
 // holder — the synthesizer's same-constructor unification in particular —
 // recover the constructor fid.
-(g_struct_ctor_fids : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+// `.None` is an id that somebody asked for before it had one, so that asking
+// again costs one lookup.
+(g_struct_ctor_fids : RefCell(HashMap(String, Option(String)))) = RefCell(HashMap(String, Option(String))).new(HashMap(String, Option(String)).new());
 /// Record the constructor funcId stamped onto the struct with `struct_id`.
 register_struct_ctor_fid :: (fn(struct_id : &String, ctor_fid : &String, ensures(lookup_struct_ctor_fid(struct_id).is_some())) -> unit)({
   ctor_fid_owned := ctor_fid.clone();
   struct_id_owned := struct_id.clone();
-  _prev := g_struct_ctor_fids.with_mut({ ctor_fid_owned, struct_id_owned }(m) => m.insert(struct_id_owned, ctor_fid_owned.clone()));
+  before := g_struct_ctor_fids.with_mut({ ctor_fid_owned, struct_id_owned }(m) => m.insert(struct_id_owned, Option(String).Some(ctor_fid_owned.clone())));
+  match(before, .Some(.Some(old_fid)) => if(old_fid != ctor_fid.*, type_fact_changed(), ()), _ => type_fact_added(.Constructor, struct_id));
 });
 /// The constructor funcId stamped for `struct_id`, if any.
-lookup_struct_ctor_fid :: (fn(struct_id : &String, ensures(fid.is_none() || !g_struct_ctor_fids.with(m => m.is_empty()))) -> (fid : Option(String)))(
-  g_struct_ctor_fids.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned())
-);
+lookup_struct_ctor_fid :: (fn(struct_id : &String, ensures(fid.is_none() || !g_struct_ctor_fids.with(m => m.is_empty()))) -> (fid : Option(String)))({
+  match(
+    g_struct_ctor_fids.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()),
+    .Some(known) => known,
+    .None => {
+      _ := note_type_fact_missing(.Constructor, struct_id);
+      asked := struct_id.clone();
+      _ := g_struct_ctor_fids.with_mut({ asked }(m) => m.insert(asked, Option(String).None));
+      Option(String).None
+    }
+  )
+});
 /// The function ids of the prelude's `ScopedJoinHandle`, whose instances have no
 /// name of their own. More than one when the prelude is evaluated again (`yo lsp`).
 (g_scoped_handle_ctors : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Record that `ctor_fid` makes the prelude's `ScopedJoinHandle(T)`.
 note_scoped_handle_ctor :: (fn(ctor_fid : &String, ensures(!g_scoped_handle_ctors.with(m => m.is_empty()))) -> unit)({
   made_by := ctor_fid.clone();
-  _old := g_scoped_handle_ctors.with_mut({ made_by }(m) => m.insert(made_by, true));
+  before := g_scoped_handle_ctors.with_mut({ made_by }(m) => m.insert(made_by, true));
+  if(before.is_none(), bump_type_walk_epoch());
 });
 /// Whether `ty` is a `ScopedJoinHandle(T)`, by its declaration, at any `T`: such
 /// a value holds what its task borrows, though no field's type says so.
@@ -1112,7 +1152,7 @@ stamp_struct_final_type_arguments :: (fn(struct_id : &String, args : &SharedList
     sfa_key := struct_id.clone();
     sfa_val := Rc.clone(args);
     _prev := g_struct_final_args.with_mut({ sfa_key, sfa_val : Rc.clone(sfa_val) }(m) => m.insert(sfa_key, sfa_val));
-    bump_type_ctor_epoch();
+    type_fact_added(.Arguments, struct_id);
   });
 });
 /// The text recorded for a value argument that does not name one value
@@ -1121,21 +1161,32 @@ stamp_struct_final_type_arguments :: (fn(struct_id : &String, args : &SharedList
 OPEN_VALUE_ARGUMENT :: "?";
 /// The value arguments of a generic struct's or enum's instance, by its id: one
 /// text per constructor parameter, empty at a type's position (`_Grid(u8, 4)`:
-/// "", "4"). A type's arguments hold only `unit` at a value's position.
+/// "", "4"). A type's arguments hold only `unit` at a value's position. An empty list
+/// is an id that somebody asked for and that has none.
 (g_nominal_value_args : RefCell(HashMap(String, SharedList(String)))) = RefCell(HashMap(String, SharedList(String))).new(HashMap(String, SharedList(String)).new());
 /// Record the value arguments of the instance `id`; the first record wins.
 register_nominal_value_args :: (fn(id : &String, values : &ArrayList(String), ensures(id.is_empty() || (nominal_value_args(id).len() > usize(0)) || values.is_empty())) -> unit)({
-  if(!id.is_empty() && !g_nominal_value_args.with({ id : &id.* }(m) => m.contains_key(id)), {
+  if(!id.is_empty() && !g_nominal_value_args.with({ id : &id.* }(m) => match(m.get(id), .Some(v) => (v.len() > usize(0)), .None => false)), {
     key := id.clone();
     list := shared_list(values.clone());
     _prev := g_nominal_value_args.with_mut({ key, list }(m) => m.insert(key, Rc.clone(list)));
+    type_fact_added(.Arguments, id);
     // `type_key` renders the known ones.
     if(values.iter().any(v => (!v.is_empty() && (v.* != OPEN_VALUE_ARGUMENT))), bump_type_key_epoch());
   });
 });
 /// What `register_nominal_value_args` recorded for `id`; empty when nothing was.
 nominal_value_args :: (fn(id : &String, ensures(!id.is_empty() || (r.len() == usize(0)))) -> (r : SharedList(String)))(
-  match(g_nominal_value_args.with({ id : &id.* }(m) => m.get(id).cloned()), .Some(v) => v, .None => no_labels())
+  match(
+    g_nominal_value_args.with({ id : &id.* }(m) => m.get(id).cloned()),
+    .Some(v) => v,
+    .None => {
+      _ := note_type_fact_missing(.Arguments, id);
+      asked := id.clone();
+      _ := g_nominal_value_args.with_mut({ asked }(m) => m.insert(asked, no_labels()));
+      no_labels()
+    }
+  )
 );
 /// Whether two instances were recorded with the same value arguments, one that is
 /// not known being the same as another such one only. True without a record.
@@ -1194,11 +1245,18 @@ forget_type_finals :: (fn(gone : Impl(Fn(ty : &TypeValue) -> bool)) -> unit)({
     })
   );
   bump_type_key_epoch();
-  bump_type_shape_epoch();
+  bump_type_finals_epoch();
 });
 /// The type arguments stamped for struct id `struct_id`, or none.
 struct_final_type_arguments :: (fn(struct_id : &String) -> SharedList(TypeValue))(
-  match(g_struct_final_args.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()), .Some(a) => a, .None => no_types())
+  match(
+    g_struct_final_args.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()),
+    .Some(a) => a,
+    .None => {
+      _ := note_type_fact_missing(.Arguments, struct_id);
+      no_types()
+    }
+  )
 );
 /// Resolve an empty-field Struct shell to its finalized form (no-op for
 /// non-structs, populated structs, and unknown ids). A substituted shell (one
@@ -1215,7 +1273,10 @@ resolve_struct_shell :: (fn(t : &TypeValue) -> TypeValue)(
           ((stas.len() > usize(0)) && _struct_has_fields(&f)) => match(shell_subst_final(&shell_subst_key(&sid.*, &stas.*)), .Some(sf) => sf, .None => f),
           true => f
         ),
-        .None => Rc.clone(t)
+        .None => {
+          _ := _note_final_asked(&sid.*);
+          Rc.clone(t)
+        }
       )
     ),
     _ => Rc.clone(t)
@@ -1257,9 +1318,10 @@ shell_subst_key :: (fn(shell_id : &String, list : &SharedList(TypeValue)) -> Str
   key
 });
 /// The substituted final registered under `key` (`shell_subst_key`).
-shell_subst_final :: (fn(key : &String) -> Option(TypeValue))(
+shell_subst_final :: (fn(key : &String, ensures(found.is_none() || (type_cells_read() > old(type_cells_read())))) -> (found : Option(TypeValue)))({
+  note_type_cell_read();
   g_shell_subst_finals.with({ key : &key.* }(m) => m.get(key).cloned())
-);
+});
 /// Register the substituted final for `key`; the first registration wins.
 register_shell_subst_final :: (fn(key : &String, ty : &TypeValue) -> unit)({
   if(g_shell_subst_finals.with({ key : &key.* }(m) => m.get(key).cloned()).is_none(), {
@@ -1267,7 +1329,7 @@ register_shell_subst_final :: (fn(key : &String, ty : &TypeValue) -> unit)({
     ssf_val := Rc.clone(ty);
     g_shell_subst_finals.with_mut({ ssf_key, ssf_val : Rc.clone(ssf_val) }(m) => m.insert(ssf_key, ssf_val));
     bump_type_key_epoch();
-    bump_type_shape_epoch();
+    bump_type_finals_epoch();
   });
 });
 /// The final a self-shell's id names in its registry: an empty-variant
@@ -1280,14 +1342,20 @@ shell_base_final :: (fn(t : &TypeValue) -> Option(TypeValue))(
     t,
     Rc(.EnumT(eid, _, vns, _, _, _, _, _, _, _)) => cond(
       (vns.len() > usize(0)) => Option(TypeValue).None,
-      true => g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned())
+      true => {
+        _ := _note_final_asked(&eid.*);
+        g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned())
+      }
     ),
     Rc(.Struct({ id : sid, field_types : fts })) => cond(
       (fts.len() > usize(0)) => Option(TypeValue).None,
       true => match(
         g_struct_finals.with({ sid : &sid.* }(m) => m.get(sid).cloned()),
         .Some(f) => if(_struct_has_fields(&f), Option(TypeValue).Some(f), Option(TypeValue).None),
-        .None => Option(TypeValue).None
+        .None => {
+          _ := _note_final_asked(&sid.*);
+          Option(TypeValue).None
+        }
       )
     ),
     _ => Option(TypeValue).None
@@ -1345,7 +1413,7 @@ update_struct_final_fields :: (fn(struct_id : &String, field_types : &SharedList
         nval := Rc.new(TypeValueNode.Struct(uf_id.clone(), uf_nm.clone(), Rc.clone(uf_fl), Rc.clone(field_types), uf_ref.clone(), uf_atomic.clone(), uf_nt.clone(), uf_cfid.clone(), Rc.clone(uf_tas), uf_sns.clone()));
         g_struct_finals.with_mut({ nkey, nval }(m) => m.insert(nkey, nval));
         bump_type_key_epoch();
-        bump_type_shape_epoch();
+        bump_type_finals_epoch();
       },
       _ => ()
     ),
@@ -1381,7 +1449,7 @@ update_enum_final_variant_fields :: (fn(shell_id : &String, variant_fields : &Sh
         nval := Rc.new(TypeValueNode.EnumT(uf_eid.clone(), uf_enm.clone(), Rc.clone(uf_evns), Rc.clone(variant_fields), uf_esvn.clone(), Rc.clone(uf_evfl), Rc.clone(uf_edis), uf_eirs.clone(), uf_eiar.clone(), Rc.clone(uf_etas)));
         g_enum_finals.with_mut({ nkey, nval }(m) => m.insert(nkey, nval));
         bump_type_key_epoch();
-        bump_type_shape_epoch();
+        bump_type_finals_epoch();
       },
       _ => ()
     ),
@@ -1403,14 +1471,23 @@ register_type_binding_name :: (fn(type_id_ : &String, name : &String) -> unit)({
     name_owned := name.clone();
     type_id_owned := type_id_.clone();
     g_type_binding_names.with_mut({ name_owned, type_id_owned }(m) => m.insert(type_id_owned, name_owned.clone()));
+    type_fact_added(.BindingName, type_id_);
   });
 });
 type_binding_name :: (fn(type_id_ : &String) -> Option(String))(
-  g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned())
+  match(
+    g_type_binding_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.BindingName, type_id_);
+      Option(String).None
+    }
+  )
 );
 /// Drop every binding name (a reset of the evaluator universe).
 clear_type_binding_names :: (fn() -> unit)({
   g_type_binding_names.with_mut(m => m.clear());
+  type_fact_changed();
 });
 
 /// Impl-level generic VALUE-binder kinds (`N : usize` in

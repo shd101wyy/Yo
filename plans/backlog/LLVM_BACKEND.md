@@ -169,14 +169,20 @@ be `size_of(T)` left for it.
   compile error on the leg whose triple it is wrong for: Linux, musl, macOS, Windows, arm64, both wasm targets. This
   starts in v0.2.95, weeks before an IR function runs. (M: the compiler's own C declares about 13,800 structs, and
   20,000 such asserts of size and alignment over its types added 1.3% to `clang -fsyntax-only` of it, 0.1 s.)
-- **The facts probe.** An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted under a `c_type` spelling and a
-  type of the runtime's own header have the layout the header gives them. `yo` writes a C file that includes the
-  headers and holds one array of `sizeof`, `_Alignof` and `offsetof` values, runs `clang -S -emit-llvm` on it and
-  reads one line (M: `@yo_probe = … constant [17 x i64] [i64 144, i64 8, i64 48, …]`, the same line from clang 18, 21,
-  22 and `zig cc`, 0.2 to 0.4 s on a loaded machine; for a Windows target the numbers differ, as they should). The
-  result is cached by compiler, triple, flags and header set. An async frame embeds runtime types (R:
-  `__YO_IO_OP_SLOT_SIZE`, `_Alignas(T) unsigned char slot[…]` in `exprs/async.yo`), so most programs need the probe
-  once.
+- **The facts probe** (`src/codegen/llvm/probe.yo`). An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted
+  under a `c_type` spelling and a type of the run time (its mutex, its atomics) have the layout the header gives them.
+  `yo` asks the C compiler once per program: one C file that begins with the includes and the run time's declarations
+  as they stand in the program's own C, then for each type one array (`sizeof`, `_Alignof`, its kind from `_Generic`,
+  and the size and `offsetof` of each field the program declares) and one function that returns it. It is compiled to
+  IR (`clang -S -emit-llvm`), of which the arrays and the `define` lines are read: a floating-point number in the
+  return type says that C passes some of the type in such a register, which no size tells. A type C refuses (an
+  incomplete struct) is left out and the rest are asked again. The answer becomes the type's shape, so `layout_of` and
+  the ABI treat it like a type of the language; bytes that no declared field covers are integers in it. The program's
+  body stays C, counted, for a type C says too little of: an aggregate of at most 32 bytes with a floating-point
+  number that no declared field names, one aligned to more than 8 bytes, a field whose declared size is not C's. The
+  answer is kept in the shared cache under the compiler, the flags and what the preprocessor makes of the file, so a
+  changed header asks again. (The first measurement: one array, the same line from clang 18, 21, 22 and `zig cc`, 0.2
+  to 0.4 s on a loaded machine.)
 
 So `--emit-llvm` needs a clang at emission time for a program that lays out a C type, where `--emit-c` needs none.
 That is accepted: Zig's `@cImport` needs the headers at compile time for the same reason.
@@ -473,13 +479,13 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob. **Landed** for v0.2.94: `YO_LAYOUT_CHECK` on the language suites of every leg, `scripts/check-layout.sh` for every triple | `src/layout/`, `src/codegen/types/layout-check.yo`; `types/generation.yo` prints from the shape, byte-identical C | nothing | 1,045, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple. **Landed** for v0.2.96, for all thirteen triples: System V x86-64 (Linux, FreeBSD, macOS), AAPCS64 with what macOS and Windows change, Windows x64 (MSVC, MinGW) and wasm32 (WASI, Emscripten), as `lower_signature` in `abi.yo`. `scripts/abi-oracle.sh` compares them on random shapes, and on every prototype of a program compiled with `YO_ABI_CHECK=dump`. The body printer does not ask for a signature yet | `src/codegen/llvm/abi*.yo`, `src/codegen/functions/abi-check.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,013, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
-| `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue. **Family 1 landed** for v0.2.95: places, operands, constants, `prim`, the numeric and pointer casts, aggregates, `check`, and `print_body`, which prints a whole function or gives back an `Unprinted` with a `Why` to count. **Family 2 landed** for v0.2.95: the object of a static and of a constant of an aggregate type, written from the form's data (`Static.value`, `Const.value`; `data.yo`), and a program (`tests/llvm/values.yo`) whose functions both backends answer. The object of a static is private to its module and writable; `ll-driver` gives modules that name one `Static.id` one object. Not in it: a function's address in a static. **Family 3** for v0.2.96: calls of every kind (`calls.yo`), a value of any type crossing one by §3.4, drops as calls of the glue, the address of a function, a closure's body, its record and its call. Left to C, each counted with its reason: suspending bodies, `asm`, and a body with a value of a type that a header lays out | `src/codegen/llvm/{places,data,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
+| `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue. **Family 1 landed** for v0.2.95: places, operands, constants, `prim`, the numeric and pointer casts, aggregates, `check`, and `print_body`, which prints a whole function or gives back an `Unprinted` with a `Why` to count. **Family 2 landed** for v0.2.95: the object of a static and of a constant of an aggregate type, written from the form's data (`Static.value`, `Const.value`; `data.yo`), and a program (`tests/llvm/values.yo`) whose functions both backends answer. The object of a static is private to its module and writable; `ll-driver` gives modules that name one `Static.id` one object. Not in it: a function's address in a static. **Family 3** for v0.2.96: calls of every kind (`calls.yo`), a value of any type crossing one by §3.4, drops as calls of the glue, the address of a function, a closure's body, its record and its call. Left to C, each counted with its reason: suspending bodies | `src/codegen/llvm/{places,data,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | **Written** for v0.2.96 behind `YO_BACKEND=c\|auto\|llvm`: one module per program, beside the chunked C (`driver.yo`). Not yet: more than one IR unit, and its cache. The whole lane: chunk 0's `__yo_ll_check_failed`, which a failed `check` calls (its C prototype is the comment of `check_failed` in `ops.yo`), IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
-| `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). Not yet: the facts probe, so a body that holds a type only a header lays out is left to C. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
+| `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). For v0.2.97: the facts probe and its cache (§3.3, `probe.yo`), so a body may hold a type that only a header lays out. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
 | `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
 | `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
-| `ll-asm` | the translation to LLVM's inline assembly | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
+| `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
 | `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
@@ -576,6 +582,32 @@ A test that fails through LLVM and passes through C: `YO_BACKEND_C=<range>` prin
 into the range as C inside the LLVM build (LB-D3 makes that a legal link). `scripts/backend-bisect.sh` halves the
 range until one function is left, then prints its IR beside clang's IR for its C twin (`clang -S -emit-llvm`). A
 failure that needs two functions is found the same way with two ranges.
+
+### 7.5 What is left to C
+
+`YO_BACKEND=auto` leaves a function to C and says why. `scripts/count-llvm-left.sh <yo> <directory>` counts that over
+every file of the language suite and of std (Linux x86-64; the files are emitted 16 to a program, and a function of std
+counts once in each program that has it). A row that grows is a regression, and a PR that takes a reason away writes
+its column here.
+
+| What is left, of 55,385 functions in 32 programs | v0.2.96 | v0.2.97: types of a header, panics, `asm` |
+| --- | --- | --- |
+| It suspends, or starts or returns what suspends | 3,283 | 3,287 |
+| A type that a C header or the run time lays out | 1,414 | 0 |
+| A trait object: its count, its payload, its size | 192 | 0 |
+| A type variable is open | 93 | 94 |
+| A panic whose message is a `*(u8)` | 63 | 0 |
+| Its body was not lowered | 42 | 42 |
+| Another reason (35 of 40: the address of a function in a static) | 40 | 0 |
+| An `asm` | 11 | 1 |
+| Its C result is not what its signature says: a closure's record | 9 | 9 |
+| **Left to C** | **5,147** | **3,433** |
+| Without the first row | 1,864 | 146 |
+
+A function that left with one reason may stay with another: the first and the fourth row grew by functions that have a
+type of a header too. The rows that are left wait for others: every suspending one for the frames in the lowered body
+(`ll-frames`); a type variable that the signature of an opaque `Impl(...)` result leaves open, a closure's record as a
+result, and a body that was not lowered, for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)).
 
 ## 8. The schedule
 

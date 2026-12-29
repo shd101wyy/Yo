@@ -296,6 +296,13 @@ export(main);
   line that builds it. A missing conversion is E0935 at the `try`, which
   prints the line to add when one variant holds the operand's error:
   `` impl(AppError, From(ParseError)(from : (e -> .Parse(e)))); ``.
+- **A leaf stays a leaf.** `ParseError` takes in no other failure: no `From`
+  of an enum or a struct is written for it, and no variant holds a type that
+  implements `Error`. When the body's error type is such an enum, E0935 does
+  not ask for a variant in it; it prints the enum over both failures and its
+  `impl`, ready to paste.
+- **There is no `ParseError | NetError`.** `|` between two types is E0642,
+  and its help prints the same two lines.
 - **Handling stays a `match`.** A caller that handles one member and passes
   the rest on matches that member and returns everything else as it came.
 - **A nested result flattens with one `try` per layer.** A timeout over a
@@ -304,6 +311,66 @@ export(main);
   `try(try(io.await(timeout(f, d, io))))` passes either failure on.
 - When the set of sources is open, or a caller only reports the failure,
   return `AnyError` instead and keep the typed enums underneath.
+
+### Widening and narrowing
+
+A caller of a function that already combines failures often adds one of its own, or
+handles one and passes the rest on. Both are declared enums again:
+
+```yo
+{ println } :: import("std/fmt");
+
+DbError :: enum(ConnectionLost);
+RenderError :: enum(BadTemplate);
+UserError :: enum(Db(e : DbError), NotFound(id : i32));
+impl(UserError, From(DbError)(from : (e -> .Db(e))));
+
+// Widening: the variants of `UserError` and one more. The `From` of `UserError`
+// matches variant to variant, so no enum is nested in another.
+PageError :: enum(Db(e : DbError), NotFound(id : i32), Render(e : RenderError));
+impl(
+  PageError,
+  From(UserError)(from : (e -> match(e, .Db(d) => .Db(d), .NotFound(id) => .NotFound(id)))),
+  From(RenderError)(from : (e -> .Render(e)))
+);
+
+find :: (fn(id : i32) -> Result(i32, DbError))(cond((id < i32(0)) => .Err(.ConnectionLost), true => .Ok(id)));
+user :: (fn(id : i32) -> Result(i32, UserError))({
+  v := try(find(id));
+  cond((v == i32(7)) => .Ok(v), true => .Err(.NotFound(id)))
+});
+render :: (fn(u : i32) -> Result(i32, RenderError))(cond((u > i32(100)) => .Err(.BadTemplate), true => .Ok(u + i32(1))));
+page :: (fn(id : i32) -> Result(i32, PageError))({
+  u := try(user(id));
+  .Ok(try(render(u)))
+});
+
+// Narrowing: `NotFound` is handled, and the type says that it is gone.
+RestError :: enum(Db(e : DbError), Render(e : RenderError));
+page_or_404 :: (fn(id : i32) -> Result(i32, RestError))(
+  match(
+    page(id),
+    .Ok(v) => .Ok(v),
+    .Err(.NotFound(_)) => .Ok(i32(404)),
+    .Err(.Db(e)) => .Err(.Db(e)),
+    .Err(.Render(e)) => .Err(.Render(e))
+  )
+);
+
+main :: (fn() -> unit)({
+  println(`${page_or_404(i32(7)).is_ok()} ${page_or_404(i32(8)).is_ok()} ${page_or_404(i32(-1)).is_err()}`);
+});
+export(main);
+```
+
+- **Widening** can also nest the enum, `User(e : UserError)` with
+  `` From(UserError)(from : (e -> .User(e))) ``. That is one line instead of a
+  `match`, and a caller then looks one level deeper, `.Err(.User(.NotFound(_)))`.
+- **A new failure is caught.** With one more variant in `UserError`, the
+  `match` of the `From` is E0607 until it says what the variant becomes.
+- **Narrowing** is worth an enum when callers rely on the failure being gone.
+  When they do not, return the wide enum and hand the rest on with
+  `other => other`.
 
 ## One kind of exit
 

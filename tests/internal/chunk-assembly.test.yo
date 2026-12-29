@@ -5,7 +5,7 @@
 //! C `print()` would have produced.
 //!
 //! `assemble_chunks` takes the emitter's three buffers plus the recorded byte
-//! ranges and produces one shared header + N linkable translation units. Every
+//! ranges and produces the declarations + N linkable translation units. Every
 //! rule of the linkage split is checked here on SYNTHETIC C text, so a
 //! regression is caught in seconds instead of via a 15-minute chunked
 //! self-build:
@@ -200,7 +200,8 @@ test("chunked emission: a function that the unit beside the chunks names is not 
   fn_ranges.push(ChunkRange(c_name : String.from("ir_fn"), start_b : usize(0), end_b : text.len(), module : String.new()));
   none := ArrayList(ChunkRange).new();
   no_base := Option(String).None;
-  ir := Option(String).Some(String.from("; it's c_fn's caller\ndeclare i32 @ir_fn(i32)\n"));
+  // `printf` is no function of the chunks.
+  ir := Option(ArrayList(String)).Some(ArrayList(String).from([`printf`, `ir_fn`]));
   asm1 := assemble_chunks(
     String.from(_HEADERS),
     String.from("static int ir_fn(int x);\nstatic int c_fn(int x);\n"),
@@ -215,7 +216,7 @@ test("chunked emission: a function that the unit beside the chunks names is not 
   );
   assert(asm1.header_text.contains("\nint ir_fn(int x);\n"), "the header should declare ir_fn without static");
   assert(asm1.chunks(usize(0)).contains("int ir_fn(int x) {") && !asm1.chunks(usize(0)).contains("static int ir_fn(int x) {"), "ir_fn should lose static");
-  assert(asm1.chunks(usize(0)).contains("static int c_fn(int x) {"), "a name in a comment of the unit is no use");
+  assert(asm1.chunks(usize(0)).contains("static int c_fn(int x) {"), "the unit does not name c_fn");
 });
 test("chunked emission: N=1 is degenerate — one unit holding everything", {
   mut(code) := String.new();

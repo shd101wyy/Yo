@@ -1,0 +1,30 @@
+//! What a shop needs for an order. Do not change this file.
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+{ String } :: import("std/string");
+/// A line is no order.
+LineError :: enum(NoComma);
+/// An article cannot be sold.
+StockError :: enum(Unknown, SoldOut);
+/// The customer did not pay.
+PayError :: enum(Declined(limit : i32), Offline);
+derive(LineError, Clone);
+derive(StockError, Clone);
+derive(PayError, Clone);
+impl(LineError, Display(fmt : ((_self, f) -> f.write(&`no comma`))), Error());
+impl(StockError, Display(fmt : ((self, f) -> f.write(&match(self, .Unknown => `unknown`, .SoldOut => `sold out`)))), Error());
+impl(PayError, Display(fmt : ((self, f) -> f.write(&match(self, .Declined(limit) => `the limit is ${limit}`, .Offline => `offline`)))), Error());
+/// The two parts of an order `<article>,<quantity>`, as text.
+OrderLine :: struct(article : String, quantity : String);
+split_order :: (fn(line : &str) -> Result(OrderLine, LineError))(
+  match(line.split_once(","), .Some((article, quantity)) => .Ok(OrderLine(article : String.from(article), quantity : String.from(quantity))), .None => .Err(.NoComma))
+);
+/// The price of one piece of `article`, in cents.
+price_of :: (fn(article : &str) -> Result(i32, StockError))(
+  cond((article == "tea") => .Ok(i32(300)), (article == "pot") => .Ok(i32(2500)), (article == "cup") => .Err(.SoldOut), true => .Err(.Unknown))
+);
+/// Take `cents` from the customer, and give the number of the receipt.
+charge :: (fn(cents : i32) -> Result(i32, PayError))(
+  cond((cents == i32(900)) => .Err(.Offline), (cents > i32(9000)) => .Err(.Declined(limit : i32(9000))), true => .Ok(cents + i32(1)))
+);
+export(LineError, StockError, PayError, OrderLine, split_order, price_of, charge);

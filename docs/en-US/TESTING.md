@@ -27,6 +27,8 @@ test("With io", {
 
 The second argument is the code that runs, of type `unit`: a block, or a call that returns `unit`. Any other value there is E0601, since nothing would use it: a function, `test("...", (fn() -> unit)(...))` or `test("...", my_fn)`, which nothing would call, a future nothing would await, a `Result` nothing would read.
 
+A `test` is a top-level form of its file. One inside another expression, in an arm of an `if`, `cond` or `match`, in a function body or in another test, is E0410: the runner would never run it. For a test that depends on a condition, put the condition inside its body.
+
 ## Running Tests
 
 Tests can be run using the Yo CLI:

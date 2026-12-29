@@ -27,7 +27,7 @@
   is_contract_exit_name
 } :: import("../../expr-info.yo");
 { note_rewritten_node, ast_expr_is_atom } :: import("../../expr.yo");
-{ Variable, Environment, get_variables_from_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
+{ Variable, Environment, find_variable_in_env, find_variable_in_env_at, variable_value_type, variable_slot_type } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
 {
   EvalValue,
@@ -251,7 +251,7 @@ _join_names :: (fn(names : &SharedList(String)) -> String)({
 /// `_projection_root_error` of the place the binding `name` names.
 _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(_ProjRootError))(
   match(
-    get_variables_from_env(env, name.clone()).last().cloned(),
+    find_variable_in_env(env, name.clone()),
     .Some(v) => cond(
       // A closure's result origin is per-call (O2): its own reference
       // parameters, never a capture, which outlives the call.
@@ -408,7 +408,7 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
           rb_param := match(
             ast_rewritten_node(&base),
             Rc(.Atom(_, rb_tok)) => match(
-              get_variables_from_env(env, rb_tok.*.value.*.clone()).last().cloned(),
+              find_variable_in_env(env, rb_tok.*.value.*.clone()),
               .Some(rb_v) => if(rb_v.*.is_parameter() && !rb_v.*.is_compile_time_only(), Option(String).Some(rb_tok.*.value.*.clone()), Option(String).None),
               .None => Option(String).None
             ),
@@ -636,7 +636,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
 /// (rule U3), which a parameter reaches whatever origin it spells.
 _held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &AstExpr, env : &Environment, ctx : &EvalContext, (stored : bool) ?= false) -> Option(_ProjRootError))(
   match(
-    get_variables_from_env(env, hp.place.root_name.clone()).last().cloned(),
+    find_variable_in_env(env, hp.place.root_name.clone()),
     .Some(v) => cond(
       // The held place's root is a destructured holder's reference field
       // (`{ _map, _key } := self`, no place of this frame): it points where
@@ -746,7 +746,7 @@ _by_value_borrow_param_root :: (fn(place : &AstExpr, env : &Environment, ctx : &
   match(
     br_rw,
     Rc(.Atom(_, br_tok)) => match(
-      get_variables_from_env(env, br_tok.*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, br_tok.*.value.*.clone()),
       .Some(v) => _by_value_borrow_param_of(&v, ctx),
       .None => Option(Variable).None
     ),
@@ -825,7 +825,7 @@ evaluate_address_call :: (
       Rc(.FnCall(_, _, Rc(pr_args), _, _)) => match(pr_args.get(usize(0)).cloned(), .Some(n) => n, .None => make_err_expr()),
       Rc(.Atom(..)) => make_err_expr()
     );
-    pr_var := get_variables_from_env(env, ast_expr_token(&pr_name).*.value.*.clone()).last().cloned();
+    pr_var := find_variable_in_env(env, ast_expr_token(&pr_name).*.value.*.clone());
     pr_ref := match(&pr_var, .Some(v) => variable_is_reference_binding(v), .None => false);
     if(!pr_ref, {
       mut(pr_out) := ArrayList(AstExpr).new();

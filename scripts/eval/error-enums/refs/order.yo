@@ -1,0 +1,33 @@
+{ ParseIntError } :: import("std/string");
+{ LineError, StockError, PayError, split_order, price_of, charge } :: import("./sources.yo");
+OrderError :: enum(Line(e : LineError), Quantity(e : ParseIntError), TooFew(quantity : i32), Stock(e : StockError), Pay(e : PayError));
+impl(
+  OrderError,
+  From(LineError)(from : (e -> .Line(e))),
+  From(ParseIntError)(from : (e -> .Quantity(e))),
+  From(StockError)(from : (e -> .Stock(e))),
+  From(PayError)(from : (e -> .Pay(e)))
+);
+place_order :: (fn(line : &str) -> Result(i32, OrderError))({
+  order := try(split_order(line));
+  quantity := try(order.quantity.parse(i32));
+  if(quantity < i32(1), {
+    return(.Err(.TooFew(quantity)));
+  });
+  price := try(price_of(order.article.as_str()));
+  .Ok(try(charge(price * quantity)))
+});
+failure_code :: (fn(r : &Result(i32, OrderError)) -> i32)(
+  match(
+    r,
+    .Ok(_) => i32(0),
+    .Err(.Line(_)) => i32(1),
+    .Err(.Quantity(_)) => i32(2),
+    .Err(.TooFew(_)) => i32(3),
+    .Err(.Stock(.Unknown)) => i32(4),
+    .Err(.Stock(.SoldOut)) => i32(5),
+    .Err(.Pay(.Offline)) => i32(6),
+    .Err(.Pay(.Declined(limit))) => (i32(1000) + limit.*)
+  )
+);
+export(place_order, failure_code);

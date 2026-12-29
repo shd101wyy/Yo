@@ -4,6 +4,7 @@
 /// ComptimeRef construction, RuntimeDestructuring, ExprInfo creation.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
 { AstExpr } :: import("../../src/expr.yo");
 { TypeValue, TypeValueNode } :: import("../../src/types/definitions.yo");
 { EvalValue, value_cell_new } :: import("../../src/value.yo");
@@ -26,6 +27,7 @@
   ComptimeRef,
   RuntimeDestructuring,
   ExprInfo,
+  ExprInfoPages,
   new_expr_info
 } :: import("../../src/expr-info.yo");
 // ---------------------------------------------------------------------------
@@ -225,4 +227,41 @@ test("new_expr_info env field is set", {
   info := new_expr_info(&env, Rc.new(TypeValueNode.Int(u8(32), true)));
   ty_ok := match(&info.ty(), Rc(.Int(bits, signed)) => ((bits.* == u8(32)) && signed.*), _ => false);
   assert(ty_ok, "ty is i32");
+});
+// ---------------------------------------------------------------------------
+// ExprInfoPages
+// ---------------------------------------------------------------------------
+_info_of_type :: (fn(ty : TypeValueNode) -> ExprInfo)(new_expr_info(new_environment(Rc.new(String.from("m"))), Rc.new(ty)));
+_is_bool_info :: (fn(info : &Option(ExprInfo)) -> bool)(match(info, .Some(i) => match(i.ty(), Rc(.BoolT) => true, _ => false), .None => false));
+test("ExprInfoPages: an id gives what was recorded for it last, on any page", {
+  mut(m) := ExprInfoPages.new();
+  assert(m.get(&usize(7)).is_none() && (m.len() == usize(0)), "empty");
+  m.insert(usize(70000), _info_of_type(.BoolT));
+  m.insert(usize(70001), _info_of_type(.Unit));
+  // Below the first page, and above the last one.
+  m.insert(usize(3), _info_of_type(.Unit));
+  m.insert(usize(90000), _info_of_type(.BoolT));
+  assert(m.len() == usize(4), "four ids");
+  assert(_is_bool_info(&m.get(&usize(70000))) && _is_bool_info(&m.get(&usize(90000))), "their own infos");
+  assert(m.get(&usize(3)).is_some() && !_is_bool_info(&m.get(&usize(3))), "the lowest id");
+  assert(m.get(&usize(4)).is_none() && m.get(&usize(40000)).is_none() && m.get(&usize(900000)).is_none(), "ids without an info");
+  m.insert(usize(3), _info_of_type(.BoolT));
+  assert(_is_bool_info(&m.get(&usize(3))) && (m.len() == usize(4)), "recorded again");
+});
+test("ExprInfoPages: a removed id has no info, and its neighbours keep theirs", {
+  mut(m) := ExprInfoPages.new();
+  m.insert(usize(512), _info_of_type(.BoolT));
+  m.insert(usize(513), _info_of_type(.BoolT));
+  m.remove(&usize(512));
+  m.remove(&usize(512));
+  m.remove(&usize(5));
+  assert(m.get(&usize(512)).is_none() && _is_bool_info(&m.get(&usize(513))) && (m.len() == usize(1)), "one of two");
+  m.remove(&usize(513));
+  assert(m.get(&usize(513)).is_none() && (m.len() == usize(0)), "both");
+  m.insert(usize(513), _info_of_type(.BoolT));
+  m.insert(usize(2000), _info_of_type(.BoolT));
+  mut(keep) := HashSet(usize).new();
+  _ := keep.insert(usize(2000));
+  m.retain(&keep);
+  assert(m.get(&usize(513)).is_none() && _is_bool_info(&m.get(&usize(2000))) && (m.len() == usize(1)), "what is kept");
 });

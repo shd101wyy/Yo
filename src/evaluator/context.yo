@@ -14,10 +14,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
-{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
-{ note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module } :: import("../types/guards.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow, t_refine_inner, SharedList, shared_list } :: import("../types/definitions.yo");
+{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
+{ note_move_only_possible, is_drop_trait_name, bump_trait_impl_epoch } :: import("../types/utils.yo");
+{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type } :: import("../types/guards.yo");
+{ type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
@@ -59,12 +60,13 @@
   BF_LEMMA,
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
-{ fnv1a64, debug_knob, canonical_module_path, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
+{ fnv1a64, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -312,6 +314,31 @@ derive(CapturedVarInfo, Clone);
 /// type.
 CallerSelf :: struct(self_type : Option(TypeValue));
 derive(CallerSelf, Clone);
+/// The impl-binding signature of a function value, rendered when it is first
+/// read: `render` reads every type in the scope the function captured, and most
+/// specializations end before anything compares their signature.
+BindingsSigData :: struct(
+  of : EvalValue,
+  render : (fn(of : &EvalValue) -> String),
+  text : RefCell(Option(String))
+);
+BindingsSig :: Rc(BindingsSigData);
+bindings_sig_new :: (fn(of : &EvalValue, render : (fn(of : &EvalValue) -> String), ensures(sig.*.text.with(t => t.is_none()))) -> (sig : BindingsSig))(
+  Rc.new(BindingsSigData(of : Rc.clone(of), render : render, text : RefCell(Option(String)).new(Option(String).None)))
+);
+bindings_sig_text :: (
+  fn(
+    sig : &BindingsSig,
+    ensures(sig.*.*.text.with({ &r }(t) => match(t, .Some(kept) => (kept.* == r.*), .None => false)))
+  ) -> (r : String)
+)({
+  match(sig.*.*.text.with(t => t.clone()), .Some(known) => return(known), .None => ());
+  render := sig.*.*.render;
+  text := render(&sig.*.*.of);
+  kept := Option(String).Some(text.clone());
+  _prev := sig.*.*.text.with_mut({ kept }(t) => replace(t, kept));
+  text
+});
 /// Tracks a single in-progress generic function specialization.
 SpecializingFunctionInfo :: struct(
   original_func_id : FuncId,
@@ -328,7 +355,7 @@ SpecializingFunctionInfo :: struct(
   /// a nested call to `Eq(i32).==` (same func_id, different
   /// instantiation). Empty for plain generic functions — their guard stays
   /// bare-func_id, including for polymorphic recursion.
-  impl_bindings_sig : String,
+  impl_bindings_sig : BindingsSig,
   /// The call bound every type variable concretely (its forall bindings and
   /// runtime parameter types mention none). The body is then judged as
   /// concrete code: an operator on a `unit` operand with no impl is an
@@ -1410,7 +1437,7 @@ _vh_mwd_ctx_has_ctx :: (fn(c : &Option(EvalContext)) -> bool)(c.is_some());
 _vh_mwd_ctx_copy :: (fn(c : &Option(EvalContext)) -> Option(EvalContext))(match(c, .Some(wc) => Option(EvalContext).Some(copy_eval_context(&wc.*)), .None => Option(EvalContext).None));
 _vh_mwd_ctx_expr_info_table :: (fn(c : &Option(EvalContext)) -> Option(ExprInfoTable))(match(c, .Some(wc) => Option(ExprInfoTable).Some(wc.expr_info_table.clone()), .None => Option(ExprInfoTable).None));
 _vh_ctx_expr_info_count :: (fn(c : &Option(EvalContext)) -> Option(usize))(match(c, .Some(wc) => Option(usize).Some(wc.expr_info_table.data.*.with(_vh_eit_len)), .None => Option(usize).None));
-_vh_eit_len :: (fn(m : &HashMap(ExprId, ExprInfo)) -> usize)(m.len());
+_vh_eit_len :: (fn(m : &ExprInfoPages) -> usize)(m.len());
 _vh_forcing_stack_last :: (fn(xs : &ArrayList(PendingDef)) -> Option(PendingDef))(xs.last().cloned());
 _vh_forcing_stack_len :: (fn(xs : &ArrayList(PendingDef)) -> usize)(xs.len());
 impl(
@@ -1550,6 +1577,8 @@ ModuleWalkData :: struct(
   /// (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md F1).
   ctx : RefCell(Option(EvalContext)),
   defs : ArrayList(PendingDef),
+  /// The `impl` and `derive` statements among `defs`, in their order.
+  impls : ArrayList(PendingDef),
   /// index in begin_exprs → its entry (the walker's per-statement check).
   by_index : HashMap(usize, PendingDef),
   /// The statement that the walker is at; those above it have run or are in
@@ -1595,8 +1624,15 @@ _push_module_walk :: (fn(walk : &ModuleWalk, ensures(g_module_walks.with(_c_len_
   if(g_module_walks.with(_c_len_1) == usize(0), {
     g_outermost_walks = (g_outermost_walks + usize(1));
   });
+  bump_trait_impl_epoch();
   pushed := Rc.clone(walk);
   g_module_walks.with_mut({ pushed }(xs) => xs.push(pushed));
+});
+/// The impls that a question can register are those of the innermost walk, so a
+/// remembered answer does not outlive a change of it (`_push_module_walk`).
+_pop_module_walk :: (fn() -> unit)({
+  bump_trait_impl_epoch();
+  _popped := g_module_walks.with_mut(xs => xs.pop());
 });
 /// Entries currently being forced, outermost first — the cycle chain
 /// (`a → b → a`) and the phase-A publication target.
@@ -1960,6 +1996,7 @@ reset_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
     vi = (vi + usize(1));
   });
   f.set_variables(kept);
+  bump_trait_impl_epoch();
   def.*.*.set_state(PendingDefState.Unforced);
   def.*.*.set_failure(Option(String).None);
   def.*.*.set_phase_a_value(Option(EvalValue).None);
@@ -2600,10 +2637,22 @@ _register_pending_answers :: (
 });
 /// The type that pending impls are looked for: the name that a receiver of it
 /// starts with, and the module that declares it, where that is recorded. Two
-/// modules can each declare a `P`.
-TypeHead :: struct(name : String, module : Option(String));
+/// modules can each declare a `P`. A built-in type has no `name`: `builtin` is
+/// what it is written as (`str`, `i32`), for a member missed on it, which
+/// forces only the impls of that name that declare the member.
+TypeHead :: struct(name : String, module : Option(String), builtin : String);
 type_head_of :: (fn(ty : &TypeValue, ensures(h.name == type_head_name_for_impl_forcing(ty))) -> (h : TypeHead))(
-  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty))
+  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty), builtin : _builtin_head_name(ty))
+);
+/// The written name of the built-in type `ty`, looked up through pointers as
+/// `type_head_name_for_impl_forcing` does. Empty for every other type.
+_builtin_head_name :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .EnumT(..)) => r.is_empty(), _ => true))) -> (r : String))(
+  match(
+    ty,
+    Rc(.Pointer(pointee)) => recur(&pointee.*),
+    Rc(.Str) => String.from("str"),
+    _ => cond(is_primitive_type(ty) => type_to_string(&t_refine_inner(ty)), true => String.new())
+  )
 );
 /// The module that declares the type `ty`; an instance of a type constructor is
 /// declared where the constructor's body is. None for a type that no module
@@ -2619,6 +2668,48 @@ declaring_module :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .Enu
     _ => Option(String).None
   )
 );
+/// Is a type that one of `modules` declares part of `ty`: the type itself, a type
+/// argument, the target of a pointer or a reference, an element, a parameter or
+/// result, or the trait of a `Dyn`? Fields are not walked: a type's module
+/// imports what they name.
+type_has_a_part_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(match(&ty, Rc(.ExternOpaqueT(..)) => true, _ => false), {
+    for(modules, m => {
+      if(declares_extern_type(&ty, m), {
+        return(true);
+      });
+    });
+    return(false);
+  });
+  is_in := (fn(module : &Option(String), modules : &HashSet(String)) -> bool)(match(module, .Some(m) => (modules.contains(m) || modules.contains(&canonical_module_path(m))), .None => false));
+  match(
+    ty,
+    Rc(.Struct({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.EnumT({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.Union({ name })) => is_in(&type_decl_module(&name), modules),
+    Rc(.TraitT({ id })) => (is_in(&stable_type_id_owner(&id), modules) || match(lookup_trait_type_args(&id), .Some(args) => _any_has_a_part_in(&shared_list(args), modules), .None => false)),
+    Rc(.DynT({ required_trait_types : traits })) => _any_has_a_part_in(&traits, modules),
+    Rc(.Tuple({ field_types : fields })) => _any_has_a_part_in(&fields, modules),
+    Rc(.TypeAppT({ args })) => _any_has_a_part_in(&args, modules),
+    Rc(.Pointer(inner)) => recur(&inner, modules),
+    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
+    Rc(.RefineT(inner : inner)) => recur(&inner, modules),
+    Rc(.SliceT(inner)) => recur(&inner, modules),
+    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
+    Rc(.Func({ param_types : params, result })) => (_any_has_a_part_in(&params, modules) || recur(&result, modules)),
+    _ => false
+  )
+});
+_any_has_a_part_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    if(match(tys.get(i), .Some(t) => type_has_a_part_in(&t, modules), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// Whether the name `head.name` stands in `walk` for another type than `head`:
 /// the module declares a type of its own by it (`declared`), and `head` is
 /// declared elsewhere, or that declaration is not evaluated yet, while a type
@@ -2691,6 +2782,15 @@ _stands_below_an_open_binding :: (fn(walk : &ModuleWalk, def : &PendingDef, ensu
 });
 /// Whether any move-only impl head is pending: lets a caller skip naming the
 /// type.
+/// How many pending impls that declare `Drop` were noted. While the count and what is
+/// recorded beside the types stay (`type_facts_epoch`, which a type's name rests on), a
+/// type that no pending impl named is named by none.
+(mut(g_move_only_impls_noted) : u64) = u64(0);
+move_only_impls_noted :: (fn(ensures(n == g_move_only_impls_noted)) -> (n : u64))(g_move_only_impls_noted);
+/// Whether one of them is of a type called `type_name`.
+move_only_impl_pending_of :: (fn(type_name : &String, ensures(!r || (g_pending_move_only_heads.with(_c_len_2) > usize(0)))) -> (r : bool))(
+  g_pending_move_only_heads.with({ type_name }(m) => (m.contains_key(type_name) || _pending_heads_has_empty(m)))
+);
 move_only_impls_pending :: (fn() -> bool)(g_pending_move_only_heads.with(_c_len_2) > usize(0));
 /// Register the pending impls of `head` that declare `Drop`
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.4): a type's move-only status
@@ -2757,9 +2857,12 @@ _impl_expr_names_copy_kind :: (fn(e : &AstExpr) -> bool)(
 /// Note the receiver name `name` of the pending `impl` or `derive` `e` among
 /// the types whose move-only status or copy kind a pending statement decides.
 _note_pending_impl_head :: (fn(name : &String, e : &AstExpr) -> unit)({
+  // A question about the type registers it: no remembered answer stands.
+  bump_trait_impl_epoch();
   if(_impl_expr_declares_move_only(e), {
     name_owned := name.clone();
     g_pending_move_only_heads.with_mut({ name_owned }(m) => m.insert(name_owned.clone(), true));
+    g_move_only_impls_noted = (g_move_only_impls_noted + u64(1));
     note_move_only_possible();
   });
   if(_impl_expr_names_copy_kind(e), {
@@ -3302,6 +3405,8 @@ begin_module_walk :: (
     i = (i + usize(1));
   });
   _resolve_impl_receivers(&defs, begin_exprs);
+  impls := ArrayList(PendingDef).new();
+  for(&defs, d => if(d.*.*.is_impl, impls.push(Rc.clone(d.*))));
   // The module frame OBJECT (the walker pushed it immediately before calling
   // here — it is `env`'s last frame and carries `module_frame_id`). Held for
   // Phase 3b's post-walk re-forces: the walker pops the frame from `env` when
@@ -3320,6 +3425,7 @@ begin_module_walk :: (
       module_frame : module_frame,
       ctx : RefCell(Option(EvalContext)).new(Option(EvalContext).Some(copy_eval_context(ctx))),
       defs : defs.clone(),
+      impls : impls,
       by_index : by_index,
       reached : RefCell(usize).new(usize(0))
     )
@@ -3371,7 +3477,7 @@ begin_module_walk :: (
 /// fallback. Pops the TOP entry — walks nest strictly (an import evaluates
 /// inside its importer's walk and returns before it continues).
 end_module_walk :: (fn(walk : &ModuleWalk) -> unit)({
-  g_module_walks.with_mut(xs => xs.pop());
+  _pop_module_walk();
   if(!walk_context_retained_for(&walk.*.*.module_path), {
     walk.*.*.clear_ctx();
   });
@@ -3699,7 +3805,7 @@ module_frame_variable :: (fn(walk : &ModuleWalk, name : &String) -> Option(Varia
 /// through it) resets the stacks to what they were when it started.
 truncate_module_walks :: (fn(depth : usize) -> unit)({
   while(g_module_walks.with(_c_len_1) > depth, {
-    g_module_walks.with_mut(xs => xs.pop());
+    _pop_module_walk();
   });
 });
 truncate_forcing_stack :: (fn(depth : usize) -> unit)({
@@ -3781,7 +3887,7 @@ revalidate_walk_defs :: (fn(walk : &ModuleWalk, defs : &ArrayList(PendingDef)) -
     );
     i = (i + usize(1));
   });
-  _ := g_module_walks.with_mut(xs => xs.pop());
+  _pop_module_walk();
   failures
 });
 /// Outcome of a lookup-miss resolution. `Resolved` carries the defining
@@ -3978,8 +4084,15 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
 /// `missed` is the method or operator name whose lookup missed, when the
 /// caller has one (a trait-satisfaction check passes `.None`).
 force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(String)) -> PendingImplOutcome)({
-  // An unnamed receiver (SomeT, primitive, tuple, …) cannot select an impl.
   if(head.name.len() == usize(0), {
+    // A built-in type is unnamed to a trait check, which would force every
+    // impl of `i32`; a member missed on it is looked for under the name it is
+    // written with, or `impl(str, …)` further down is never found
+    // (issues/fixed/2026-12-29-a-method-of-a-primitive-declared-further-down-is-not-found-from-code-forced-early.md).
+    if(missed.is_some() && !head.builtin.is_empty(), {
+      return(recur(&TypeHead(name : head.builtin.clone(), module : .None, builtin : head.builtin.clone()), missed));
+    });
+    // Any other unnamed receiver (SomeT, tuple, …) cannot select an impl.
     return(PendingImplOutcome.NoneForced);
   });
   if(debug_knob(`YO_DEBUG_LAZY`).is_some(), {
@@ -4040,14 +4153,17 @@ force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(Stri
     missed,
     .Some(m) => {
       declaring := _force_pending_impls_pass(head, Option(String).Some(m.clone()), false, Option(String).None);
-      match(&declaring, .NoneForced => _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), _ => declaring)
+      // A built-in type has no derive and its impls are spread over `std`:
+      // forcing them all for a name none declares evaluates `impl(i32, …)`
+      // before what it needs is registered.
+      match(&declaring, .NoneForced => if(head.builtin.is_empty(), _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), declaring), _ => declaring)
     },
     .None => _force_pending_impls_pass(head, Option(String).None, false, Option(String).None)
   )
 });
 /// The name an `impl(...)`/`derive(...)` argument spells a trait with: `Clone`
-/// for `Clone`, `Clone(...)`, `Eq(T)`, and the member of a qualified
-/// `IoTraits.Read(...)`. Empty for any other shape.
+/// for `Clone`, `Clone(...)`, `Eq(T)`, `Eq(T)(...)`, and the member of a
+/// qualified `IoTraits.Read(...)`.
 _impl_arg_trait_name :: (fn(arg : &AstExpr) -> String)(
   cond(
     ast_expr_is_atom(arg) => ast_expr_token(arg).*.value.*.clone(),
@@ -4058,10 +4174,7 @@ _impl_arg_trait_name :: (fn(arg : &AstExpr) -> String)(
     ),
     true => match(
       arg,
-      Rc(.FnCall(_, callee, _, _, _)) => cond(
-        (ast_expr_is_atom(&callee.*) || ast_expr_is_fn_call_of(&callee.*, BF_DOT, .Some(usize(2)))) => recur(&callee.*),
-        true => String.new()
-      ),
+      Rc(.FnCall(_, callee, _, _, _)) => recur(&callee.*),
       Rc(.Atom(..)) => String.new()
     )
   )
@@ -4175,31 +4288,37 @@ _force_pending_impls_pass :: (fn(head : &TypeHead, declaring : &Option(String), 
     wi = (wi - usize(1));
     match(
       g_module_walks.with({ wi }(xs) => xs.get(wi).cloned()),
-      .Some(walk) => if(((wi + usize(1)) == innermost) || _find_def_by_name(&walk.*.defs, &head.name, false).is_some(), {
-        another := _name_is_another_type(&walk, &_find_def_by_name(&walk.*.defs, &head.name, false), head);
+      .Some(walk) => {
+        // Asked at the first statement that could be meant: most questions
+        // are about a type whose impls are all registered.
+        (another : Option(bool)) = .None;
         (di : usize) = usize(0);
-        while((di < walk.*.defs.len()) && err.is_none(), {
-          match(
-            walk.*.defs.get(di).cloned(),
-            .Some(def) => {
-              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (def.*.name.len() == usize(0))) && !(another && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
-              if(is_target, {
-                match(
-                  force_pending_def(&walk, &def),
-                  .Some(msg) => {
-                    err = Option(String).Some(msg);
-                  },
-                  .None => {
-                    forced = true;
-                  }
-                );
-              });
-            },
-            .None => ()
-          );
-          di = (di + usize(1));
+        while((di < walk.*.impls.len()) && err.is_none(), di = (di + usize(1)), {
+          def := Rc.clone(walk.*.impls(di));
+          if(!(match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (head.builtin.is_empty() && def.*.name.is_empty())) && (!derives_only || def.*.is_derive())), {
+            continue;
+          });
+          if(another.is_none(), {
+            declared := _find_def_by_name(&walk.*.defs, &head.name, false);
+            if(((wi + usize(1)) != innermost) && declared.is_none(), {
+              break;
+            });
+            another = .Some(_name_is_another_type(&walk, &declared, head));
+          });
+          is_target := (!(another.unwrap_or(false) && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
+          if(is_target, {
+            match(
+              force_pending_def(&walk, &def),
+              .Some(msg) => {
+                err = Option(String).Some(msg);
+              },
+              .None => {
+                forced = true;
+              }
+            );
+          });
         });
-      }),
+      },
       .None => ()
     );
   });
@@ -5050,6 +5169,9 @@ export(
   CaptureUsage,
   CapturedVarInfo,
   SpecializingFunctionInfo,
+  BindingsSig,
+  bindings_sig_new,
+  bindings_sig_text,
   ImplConcreteTypeInfo,
   CalledComptimeFnCache,
   CtfeArgFacts,
@@ -5223,6 +5345,8 @@ export(
   negative_impl_pending_of,
   pending_impl_denies,
   move_only_impls_pending,
+  move_only_impls_noted,
+  move_only_impl_pending_of,
   force_pending_copy_kind_impls_of,
   note_borrowing_argument,
   closure_literal_is_borrowed,
@@ -5233,6 +5357,7 @@ export(
   TypeHead,
   type_head_of,
   declaring_module,
+  type_has_a_part_in,
   note_unlabeled_ensures_atom,
   is_unlabeled_ensures_atom,
   note_derived_impl,

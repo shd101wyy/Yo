@@ -24,6 +24,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { Token, TokenKind } :: import("../../token.yo");
+{ loan_errors_swallowed } :: import("../loans/rejections.yo");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -44,7 +45,13 @@
   capture_slices_of,
   bind_parameter,
   find_variable_in_env,
-  make_frame,
+  make_frame_of_list,
+  next_type_variable_in,
+  next_unfilled_in,
+  variable_list,
+  variable_list_of_runs,
+  CaptureSlice,
+  clone_env,
   make_environment,
   variable_value_type,
   snapshot_env,
@@ -190,12 +197,20 @@ _pred_eval_message :: (fn() -> String)(g_pred_eval_message.with(m => m.clone()))
 /// paths: an error return can skip `evaluated_for_verify`'s own restore.
 /// (The handler this replaces had the same two-fn shape, for the reason in
 /// issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md.)
+///
+/// It is a trial, as that of the function's body is: the clause is read at the
+/// function's own type variables, and an impl's binder is bound to one only in a
+/// trial. Outside, `s.len()` of an `s : &[T]` was no method, and the function
+/// counted as one that states nothing
+/// (issues/fixed/2026-12-28-an-ensures-that-calls-a-method-of-a-second-open-parameter-counts-as-none.md).
 _soft_evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
 )({
   _reset_pred_eval_failed();
   saved_ghost := ctx.spec_context;
+  prev_trial := set_in_def_time_trial(true);
   out := _soft_evaluated_for_verify_inner(p, env, ctx);
+  _in_trial := set_in_def_time_trial(prev_trial);
   ctx.spec_context = saved_ghost;
   out
 });
@@ -667,7 +682,14 @@ _record_ctor_phantom_positions :: (
 /// comptime method binding (the LHS atom's recorded env predates the local's
 /// own binding, so the method was the ONLY match) and silently skipped the
 /// statement — emitted C referenced an undeclared `fd`.
-_share_def_time_frames :: (fn(env : &Environment, strip : bool) -> Environment)({
+///
+/// A frame that keeps every binding takes them as a run of the caller's list, so the
+/// names are looked up in the index that list has: a copy of the module's scope,
+/// some 2,000 names, was hashed again for each function defined there.
+_share_def_time_frames :: (fn(env : &Environment, strip : bool, ensures(shared.frames_len() == env.frames_len())) -> (shared : Environment))({
+  if(!strip, {
+    return(clone_env(env));
+  });
   new_frames := ArrayList(Frame).new();
   n := env.frames_len();
   (i : usize) = usize(0);
@@ -675,40 +697,33 @@ _share_def_time_frames :: (fn(env : &Environment, strip : bool) -> Environment)(
     match(
       env.frame_at(i),
       .Some(frame) => {
-        new_vars := ArrayList(Variable).new();
         m := frame.variables_len();
+        new_vars := ArrayList(Variable).new();
         (j : usize) = usize(0);
-        while(j < m, {
+        while((i > usize(0)) && (j < m), {
           match(
             frame.variable_at(j),
-            .Some(v) => {
-              keep := cond(
-                !strip => true,
-                (i == usize(0)) => true,
-                v.*.is_compile_time_only() => true,
-                v.*.is_module_level() => true,
-                true => false
-              );
-              if(keep, {
-                new_vars.push(v);
-              });
-            },
+            .Some(v) => if(v.*.is_compile_time_only() || v.*.is_module_level(), {
+              new_vars.push(v);
+            }),
             .None => ()
           );
           j = (j + usize(1));
         });
+        whole := ArrayList(CaptureSlice).new();
+        if(i == usize(0), {
+          whole.push(CaptureSlice(vars : frame.binding_list(), start : usize(0), end : m));
+        });
         new_frames.push(
-          make_frame(
+          make_frame_of_list(
             id : frame.id(),
-            variables : new_vars,
+            variables : if(i == usize(0), variable_list_of_runs(&whole), variable_list(new_vars)),
             is_begin_block : frame.is_begin_block(),
             // A snapshot of the frame's where-clause map (a value since
             // B9): the entries are handle copies, so a constraint added to
             // an existing entry is still seen; a NEW key added to the live
             // frame later is not, like a later binding (see above).
             where_clause_constraints : frame.where_clause_constraints(),
-            // Fresh key: this rebuilt frame gets its OWN lazy index
-            // entry (see Frame.index_key doc in env.yo).
             index_key : generate_variable_id(String.from(""), String.from("fidx"))
           )
         );
@@ -900,8 +915,13 @@ _build_def_time_body_env :: (
     match(
       fresh_env.frame_at(rk_fi),
       .Some(rk_frame) => {
+        rk_list := rk_frame.binding_list();
         (rk_vi : usize) = usize(0);
         while(rk_vi < rk_frame.variables_len(), {
+          // Until one is recorded, only a type variable can be.
+          if(rk_names.is_empty(), {
+            rk_vi = next_type_variable_in(&rk_list, rk_vi);
+          });
           match(
             rk_frame.variable_at(rk_vi),
             .Some(rv) => {
@@ -1238,10 +1258,12 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
         set_fn_def_site(&mut rp_ctx, Option(FnDefSite).None);
         rp_out := ArrayList(AstExpr).new();
         rp_prev_trial := set_in_def_time_trial(true);
+        rp_prev_loans := loan_errors_swallowed(false);
         rp_depths := forcing_depths();
         _trial_eval_fn_body(pd.body.clone(), &rp_env, &mut rp_ctx, &mut rp_out);
         truncate_forcing_depths(rp_depths);
         ___rp_tr := set_in_def_time_trial(rp_prev_trial);
+        ___rp_ln := loan_errors_swallowed(rp_prev_loans);
         // Every forward declaration this body saw is filled now?
         (rp_all_filled : bool) = true;
         (rp_fi : usize) = usize(0);
@@ -1616,11 +1638,7 @@ try_to_implement_function_by_function_type :: (
             cap_list := cap_frame.binding_list();
             (cap_vi : usize) = usize(0);
             while(cap_vi < n_cap_v, {
-              // Read in place: most bindings are filled.
-              if(!cap_list.*.items.with({ cap_vi }(xs) => (xs(cap_vi).*.is_compile_time_only() && match(xs(cap_vi).*.value().get(usize(0)), .Some(v) => is_unknown_val(&v), .None => true))), {
-                cap_vi = (cap_vi + usize(1));
-                continue;
-              });
+              cap_vi = next_unfilled_in(&cap_list, cap_vi);
               match(
                 cap_frame.variable_at(cap_vi),
                 .Some(cv) => {
@@ -2652,6 +2670,7 @@ try_to_implement_function_by_function_type :: (
             };
             push_active_where_trait_ids(&dg_where_ids);
             dg_prev_trial := set_in_def_time_trial(true);
+            dg_prev_loans := loan_errors_swallowed(true);
             // A swallowed error strands whatever the body pushed on the forcing
             // stacks (an impl abandoned inside the body) — truncate back.
             dg_depths := forcing_depths();
@@ -2687,6 +2706,7 @@ try_to_implement_function_by_function_type :: (
               _record_ctor_phantom_positions(fn_val_id.text(), &dg_binders, &dg_out, ctx);
             });
             ___dg_tr := set_in_def_time_trial(dg_prev_trial);
+            ___dg_ln := loan_errors_swallowed(dg_prev_loans);
             pop_active_where_trait_ids();
             // A `:=` in a compile-time body (E1104) is wrong whatever the call's
             // arguments are, so it is raised now, at its own span and with its

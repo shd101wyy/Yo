@@ -39,7 +39,7 @@
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types } :: import("../../types/definitions.yo");
 { t_unit, t_extern_opaque, t_type } :: import("../../types/creators.yo");
 { type_needs_drop } :: import("../../types/utils.yo");
-{ register_adopted_extern_c_type, type_decl_id } :: import("../../types/guards.yo");
+{ register_adopted_extern_c_type, register_extern_type_decl, type_decl_id } :: import("../../types/guards.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { AnyError } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -569,7 +569,11 @@ evaluate_c_include :: (
             // Yo type is an extern-C OPAQUE type exactly like
             // `extern("Yo", X : Type)`: a nominal `ExternOpaqueT` named by its
             // C spelling (types/definitions.yo).
-            .None => Rc.new(EvalValueNode.TypeVal(t_extern_opaque(result.label.clone(), &c_spelling)))
+            .None => {
+              opaque := t_extern_opaque(result.label.clone(), &c_spelling);
+              register_extern_type_decl(&opaque, &decl_token.*.module_path.*);
+              Rc.new(EvalValueNode.TypeVal(opaque))
+            }
           )
         },
         true => create_unknown_val_with_name(&result.field_type, result.label.clone())

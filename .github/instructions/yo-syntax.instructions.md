@@ -50,8 +50,9 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
   and for `derive_rule` to write the `impl`). A `quote(...)` parameter (also spelled `:(x)`), a variadic
   `...(quote(name))` and an `unquote(...)` or `quote(...)` result, labeled or not, are E0011 in every
   function signature (`macro_signature_error`, `src/evaluator/types/function.yo`). `#` is a lex error.
-- `impl(...)` at top level is a statement and needs its trailing `;` (without it the next line fails as a
-  paren-less call, E0008).
+- `impl(...)` at top level is a statement and needs its trailing `;`, as every statement followed by another
+  does. A missing one is E0008 at the end of the statement, "missing `;`", which `yo fix` inserts; where the
+  next line begins with `{`, or with a `(` that is not assigned to, the message names the `;` and you edit.
 
 ### `if` is sugar for `cond`
 

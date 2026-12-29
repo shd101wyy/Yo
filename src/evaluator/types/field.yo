@@ -109,6 +109,16 @@ register_struct_fields :: (fn(id : &String, fields : &ArrayList(TypeField)) -> u
 get_struct_fields :: (fn(id : &String) -> Option(ArrayList(TypeField)))(
   g_struct_field_registry.with({ id : &id.* }(m) => m.get(id).cloned())
 );
+/// The value that the struct type `ty` gives its field `i` where it is declared
+/// (`tag :: "counter"`), the same in every value of the type. `.None` for a
+/// field that each value has its own of.
+declared_field_value :: (fn(ty : &TypeValue, i : usize, ensures(match(ty, Rc(.Struct(..)) => true, _ => value.is_none()))) -> (value : Option(EvalValue)))(
+  match(
+    ty,
+    Rc(.Struct({ id, is_source_namespace : false })) => match(get_struct_fields(id).and_then(fields => fields.get(i).cloned()), .Some(field) => if(field.is_comptime, field.assigned_value.clone(), .None), .None => .None),
+    _ => .None
+  )
+);
 /// The bindings a closure capture struct's fields hold, by declaration site:
 /// `<struct id>|<label>|<decl site>` per field, and every struct id with a
 /// record. A capture struct is name-keyed, so its labels alone cannot tell the
@@ -854,7 +864,7 @@ evaluate_type_field :: (
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
-export(register_struct_fields, get_struct_fields);
+export(register_struct_fields, get_struct_fields, declared_field_value);
 export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
 export(type_implements_fn);
 export(evaluate_type_field);

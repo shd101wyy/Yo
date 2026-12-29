@@ -2,7 +2,7 @@
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { StringBuilder } :: import("std/string/string-builder");
-{ AstExpr, ast_expr_to_string, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
+{ AstExpr, ast_expr_to_string, ast_expr_as_written, ast_expr_is_atom, ast_expr_is_fn_call, make_err_expr, ast_expr_token, is_mut_binding, is_thread_local_binding } :: import("../../src/expr.yo");
 { parse, extract_source_line, make_parse_error, generate_expr_from_code } :: import("../../src/parser.yo");
 { render_diagnostics_human } :: import("../../src/diagnostics.yo");
 { Token, TokenKind, TokenData } :: import("../../src/token.yo");
@@ -1021,6 +1021,94 @@ _expect_e0003 :: (fn(src : &String, want : &String) -> unit)({
     });
   });
 });
+// ─── A missing `;` (E0008, issue #2882) ─────────────────────────────────────
+// issues/fixed/2026-12-29-a-missing-semicolon-is-reported-as-another-mistake.md
+/// `src` lacks a `;` whose insertion is the only repair.
+_expect_missing_semicolon :: (fn(src : &String) -> unit)({
+  s := _parse_error_text(src);
+  if(!s.contains(`error[E0008]: missing \`;\`: the statement before the next line must end with \`;\``), {
+    println(`missing-\`;\` diagnostic expected for ${src}, got: ${s}`);
+    assert(false, "a missing `;` must be named");
+  });
+  r := _parse_error_repair(src);
+  if(r != ";", {
+    println(`repair for ${src}: ${r}`);
+    assert(false, "inserting `;` must be the repair");
+  });
+});
+/// `src` fails with a message holding `want`, and nothing repairs it.
+_expect_no_repair :: (fn(src : &String, want : &String) -> unit)({
+  s := _parse_error_text(src);
+  if(!s.contains(want), {
+    println(`expected "${want}" for ${src}, got: ${s}`);
+    assert(false, "wrong diagnostic");
+  });
+  r := _parse_error_repair(src);
+  if(r != "<no repair>", {
+    println(`repair for ${src}: ${r}`);
+    assert(false, "no single edit fixes this");
+  });
+});
+/// `src` fails, and the diagnostic does not speak of a `;`.
+_expect_no_semicolon_advice :: (fn(src : &String) -> unit)({
+  s := _parse_error_text(src);
+  assert(s.len() > usize(0), "expected a parse error");
+  if(s.contains(`\`;\``), {
+    println(`\`;\` advised for ${src}: ${s}`);
+    assert(false, "the missing token is not a `;`");
+  });
+  assert(_parse_error_repair(src) == "<no repair>", "no repair");
+});
+test("a missing `;` is named and repaired where a line break ends the statement", {
+  _expect_missing_semicolon(&`main :: (fn() -> unit)({\n  println("a")\n  println("b")\n});`);
+  _expect_missing_semicolon(&`a :: i32(1)\nb :: i32(2)`);
+  _expect_missing_semicolon(&`f({ x := i32(1)\n  return(x); })`);
+  _expect_missing_semicolon(&`{ a(); b()\n\n  c() }`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (y : i32) = i32(2);\n}`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (a, b) := pair;\n}`);
+  _expect_missing_semicolon(&`{ x := i32(1)\n  (*p).x = x;\n}`);
+});
+test("the diagnostic of a missing `;` stands at the end of the statement", {
+  s := _parse_error_text(&`main :: (fn() -> unit)({\n  println("a")\n  println("b")\n});`);
+  assert(s.contains(`--> test.yo:2:15`), "points after `println(\"a\")`");
+});
+test("a missing `;` is named without a repair where another edit is possible", {
+  _expect_no_repair(&`{ x := i32(1) // one\n  y();\n}`, &`must end with \`;\`, written before the comment`);
+  _expect_no_repair(&`{ a()\n  // the second\n  b();\n}`, &`written before the comment`);
+  _expect_no_repair(&`{ println("a")\n  { b(); }\n}`, &`if it begins a block of its own, the statement before it must end with \`;\``);
+  _expect_no_repair(&`main :: (fn() -> unit)\n({ a(); });`, &`if this \`(\` begins a statement of its own`);
+  _expect_no_repair(&`{ x := i32(1)\n  (x + 1).to_string();\n}`, &`whitespace before '(' is not allowed in function calls`);
+});
+test("where `;` is not the missing token the call-syntax messages stay", {
+  // The same line.
+  _expect_no_semicolon_advice(&`{ helper (); }`);
+  _expect_no_semicolon_advice(&`{ println("a") println("b"); }`);
+  // Inside parentheses, a list, a record and a field list.
+  _expect_no_semicolon_advice(&`f(a()\n  b())`);
+  _expect_no_semicolon_advice(&`f(a(),\n  b()\n  c())`);
+  _expect_no_semicolon_advice(&`x := [a()\n  b()];`);
+  _expect_no_semicolon_advice(&`x := .{ a : f()\n  b : g() };`);
+  _expect_no_semicolon_advice(&`x := { a(),\n  b()\n  c() };`);
+  _expect_no_semicolon_advice(&`{ a\n  b } := s;`);
+  _expect_no_semicolon_advice(&`{ a : c\n  b } := s;`);
+  // A template string's interpolation holds one expression.
+  _expect_no_semicolon_advice(&`x := \`v \${a()\n  b()}\`;`);
+  // A foreign function head: `{` is no statement of its own.
+  _expect_no_semicolon_advice(&`add :: (a : i32) -> i32\n{ return a; }`);
+});
+test("E0003 adds the missing-`;` hint when a prefix operator begins a line", {
+  hint := `If \`-i32(2)\` is its own statement, end the line before it with \`;\`.`;
+  s := _parse_error_text(&`{ x := i32(1)\n  -i32(2)\n}`);
+  assert(s.contains(`error[E0003]`), "E0003");
+  assert(s.contains(&hint), "the hint names the line's operand");
+  assert(_parse_error_repair(&`{ x := i32(1)\n  -i32(2)\n}`) == "<no repair>", "a chain may be meant");
+  assert(_parse_error_text(&`{ a()\n  *p = v;\n}`).contains(`If \`*p\` is its own statement`), "the left operator");
+  // Not where the operator does not begin a line, cannot begin a statement,
+  // or stands inside parentheses.
+  assert(!_parse_error_text(&`x := i32(1) -i32(2);`).contains(`its own statement`), "one line");
+  assert(!_parse_error_text(&`x := i32(1)\n  + i32(2);`).contains(`its own statement`), "`+` begins no statement");
+  assert(!_parse_error_text(&`f(x := a\n  -b)`).contains(`its own statement`), "a call argument");
+});
 // ─── E0010: compound assignment ─────────────────────────────────────────────
 // issues/fixed/2026-11-25-compound-assignment-is-reported-as-a-paren-less-call.md
 /// The replacement of the diagnostic's repair: "<no repair>" when it has
@@ -1562,4 +1650,26 @@ test("same-text tokens share one interned value cell", {
   assert(_all_share_cell(&parens, &paren_cell), "two ( tokens share one cell");
   assert(_all_share_cell(&_value_cells_of(&toks_b, "("), &paren_cell), "( tokens share across lexings");
   assert(!unsafe(__yo_ptr_eq(&foo_cell, &paren_cell)), "different texts hold different cells");
+});
+// A message to the user names no local that the parser makes.
+test("A template string is printed as it is written", {
+  mut(sources) := ArrayList(String).new();
+  sources.push("text == `<${x:>4}> \"\\${x}\" \\` ${f(\"a\")}`".to_string());
+  sources.push("`${a:?}${b:08.3?}`".to_string());
+  sources.push("f(a, `${`in ${n}`} out`)".to_string());
+  sources.push("`${a + b} c`".to_string());
+  for(sources, source => {
+    prog := match(
+      parse(source.clone(), `test.yo`),
+      .Ok(v) => v,
+      .Err(_) => {
+        assert(false, "unexpected parse error");
+        return(());
+      }
+    );
+    // The import of `std/fmt` that a template needs stands before it.
+    e := prog(prog.len() - usize(1)).clone();
+    assert(ast_expr_to_string(&e).contains("__yo_tpl_"), "the parser makes calls of a template");
+    assert_str_eq(ast_expr_as_written(&e), &source, "as written");
+  });
 });

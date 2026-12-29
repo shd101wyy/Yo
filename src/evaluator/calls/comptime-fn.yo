@@ -23,9 +23,9 @@
 { panic } :: import("std/assert");
 { trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
-{ Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
+{ Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
-{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name } :: import("../../types/creators.yo");
+{ t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name, type_value_tag } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_identical } :: import("../../types/compatibility.yo");
 { type_decl_module, is_some_type, is_unit_type, is_type_hierarchy_type, is_type_0, is_struct_type, is_shared_cell_type_name, is_numeric_type, is_array_type, is_enum_type, is_trait_type, mark_enum_recursive } :: import("../../types/guards.yo");
 { comptime_value_at_type } :: import("../values/integer.yo");
@@ -58,7 +58,8 @@
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
   ImplConcreteTypeInfo,
-  in_def_time_trial
+  in_def_time_trial,
+  type_has_a_part_in
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
@@ -153,38 +154,10 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
     });
   })
 );
-/// Is a type that one of `modules` declares part of `ty`? No field is walked: a
-/// module that is not in `modules` does not import one that is, so it reaches
-/// such a type only as an argument of a generic type of its own.
-_declared_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
-  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
-  here := (fn(id : &String, modules : &HashSet(String)) -> bool)(match(type_decl_module(id), .Some(m) => modules.contains(&m), .None => false));
-  match(
-    ty,
-    Rc(.Struct({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
-    Rc(.EnumT({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
-    Rc(.Tuple({ field_types : fields })) => _any_declared_in(&fields, modules),
-    Rc(.Pointer(inner)) => recur(&inner, modules),
-    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
-    Rc(.SliceT(inner)) => recur(&inner, modules),
-    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
-    Rc(.Func({ param_types : params, result })) => (_any_declared_in(&params, modules) || recur(&result, modules)),
-    _ => false
-  )
-});
-_any_declared_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
-  (mut(i) : usize) = usize(0);
-  while(i < tys.len(), i = (i + usize(1)), {
-    if(match(tys.get(i), .Some(t) => _declared_in(&t, modules), .None => false), {
-      return(true);
-    });
-  });
-  false
-});
 /// Is one of a call's arguments a type with such a part?
 _any_argument_declared_in :: (fn(args : &ArrayList(EvalValue), modules : &HashSet(String), ensures(!r || (args.len() > usize(0)))) -> (r : bool))({
   for(args, a => {
-    if(match(a, Rc(.TypeVal(t)) => _declared_in(t, modules), _ => false), {
+    if(match(a, Rc(.TypeVal(t)) => type_has_a_part_in(t, modules), _ => false), {
       return(true);
     });
   });
@@ -210,7 +183,7 @@ purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
       });
     });
   });
-  forget_type_finals({ modules }(ty) => _declared_in(ty, modules));
+  forget_type_finals({ modules }(ty) => type_has_a_part_in(ty, modules));
 });
 // Internal helper: compare two EvalValues for CTFE cache lookup.
 //
@@ -607,6 +580,15 @@ _cfc_entry_facts_refresh :: (fn(bi : usize, ci : usize) -> unit)({
     });
   });
 });
+/// Are the two type arguments of different kinds (a pointer and a struct, two
+/// integer types)? Then no rule of `_ctfe_args_equal_with` finds them equal: each
+/// asks for one id, one constructor, or the identity relation, which compares
+/// like with like. A bucket like `Option`'s holds types of every kind, so this
+/// answers most comparisons. Under YO_DEBUG_CTFE_MEMO_CHECK the rules are asked
+/// all the same.
+_type_args_differ_in_kind :: (fn(cached_av : &EvalValue, given_av : &EvalValue, ensures(!r || !ctfe_memo_check_enabled() || !_ctfe_args_equal(cached_av, given_av))) -> (r : bool))(
+  match(cached_av, Rc(.TypeVal(aty)) => match(given_av, Rc(.TypeVal(bty)) => (type_value_tag(aty) != type_value_tag(bty)), _ => false), _ => false)
+);
 /// Whether memo entry `ci` of bucket `bi` holds `args` (`_ctfe_args_equal`
 /// per argument). The walks the comparison needs are read from `given` (the
 /// facts of `args`) and from the entry's own facts, each walked once per
@@ -628,6 +610,9 @@ _cfc_entry_matches :: (fn(bi : usize, ci : usize, args : &ArrayList(EvalValue), 
     cached_av := match(g_comptime_fn_caches.with({ bi, ci, ami }(xs) => xs(bi).caches(ci).arg_values.get(ami).cloned()), .Some(v) => v, .None => return(false));
     given_av := match(args.get(ami).cloned(), .Some(v) => v, .None => return(false));
     if(is_type_val(&cached_av) && is_type_val(&given_av), {
+      if(_type_args_differ_in_kind(&cached_av, &given_av), {
+        return(false);
+      });
       // The structure first. `pre_s` decides nothing, so the two fact tests of
       // `_ctfe_args_equal_with` read no walk and its answer is the structure's
       // own; an entry it rejects (the full answer implies this one) costs no
@@ -1121,7 +1106,7 @@ _origin_type_args :: (
     t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
     if(type_carries_origin(&t) || type_has_origin_position(&t), {
       match(
-        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        find_variable_in_env(callee_env, &params(i)),
         .Some(binding) => {
           own := ArrayList(TypeValue).new();
           origins_in_order(&t, &mut own, u32(0));
@@ -1177,7 +1162,7 @@ _refined_type_args :: (
     match(
       _plain_type_argument(&Option(EvalValue).Some(Rc.clone(arg_vals(i)))),
       .Some(plain) => match(
-        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        find_variable_in_env(callee_env, &params(i)),
         .Some(binding) => {
           found.bindings.push(binding);
           found.given.push(Rc.clone(arg_vals(i)));

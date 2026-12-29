@@ -50,14 +50,16 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
+{ panic } :: import("std/assert");
 { ExprId } :: import("../../expr.yo");
 { step_base, sig_params, sig_result } :: import("../../yir/place-type.yo");
 { TypeValue, SharedList, is_origin_kind, is_static_origin, origin_argument_mark, t_origin_elided, t_origin_spelled_names, t_origin_static, t_reference, t_reference_with_origin } :: import("../../types/definitions.yo");
 { is_scoped_handle_instance, lookup_struct_ctor_fid, resolve_enum_shell, resolve_struct_shell, struct_final_type_arguments, enum_final_recorded_args, is_substituted_shell } :: import("../../types/creators.yo");
 { cell_handle_view, enum_decl_identity, is_cell_primitive_type, is_some_type, is_unit_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
-{ CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
+{ CaptureBorrow, CaptureMode, capture_mode, capture_struct_borrows, collect_type_borrows_noted, get_all_some_types, is_closure_capture_struct, is_gen_struct_type, resolution_chain_end, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ type_ctor_epoch, type_shape_epoch, type_to_string } :: import("../../types/string.yo");
+{ type_key, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
+{ note_type_fact_missing, type_cells_read, type_facts_epoch, type_finals_epoch, type_shape_epoch, type_to_string, type_walk_epoch } :: import("../../types/string.yo");
 // ---------------------------------------------------------------------------
 // What the callers read
 // ---------------------------------------------------------------------------
@@ -288,6 +290,9 @@ _Instance :: struct(
   /// arguments' positions first, then what it holds, by index.
   inside : ArrayList(_Pair)
 );
+/// How many types the walk knows by identity before it starts anew: an entry shifts
+/// those above it, and most type objects are one body's. The instances, by key, stay.
+_TYPES_BY_IDENTITY :: usize(1024);
 /// The state of the walk: what is known of each instance. One for a whole
 /// compilation serves every body.
 TypeWalk :: struct(
@@ -303,11 +308,23 @@ TypeWalk :: struct(
   /// A type read with bindings is not here: it is another type at each.
   read : ArrayList(TypeValue),
   tables : ArrayList(TypePositions),
-  epoch : u64,
-  ctor_epoch : u64,
+  /// What the walk rests on when it last forgot (`_refresh`).
+  finals_epoch : u64,
+  facts_epoch : u64,
+  shape_epoch : u64,
+  cells_read : u64,
   origin_params : Option(OriginParamsFn),
   associated : Option(AssociatedTypeFn)
 );
+/// Each part only grows, so the sum is the same only when each part is.
+_facts_epoch :: (fn(ensures(e >= type_facts_epoch())) -> (e : u64))(type_facts_epoch() + type_walk_epoch());
+/// How many times a walk resolved a substituted shell, whose key spells the bounds of
+/// the variables in its arguments (`shell_subst_key`, types/creators.yo).
+(mut(g_cells_read) : u64) = u64(0);
+/// Count one when `type_cells_read` was `before` and has moved.
+_note_cells :: (fn(before : u64, ensures(g_cells_read >= old(g_cells_read))) -> unit)({
+  g_cells_read = (g_cells_read + if(type_cells_read() == before, u64(0), u64(1)));
+});
 /// A new walk. Without `origin_params`, a field that spells an origin parameter
 /// of a constructor with several is read as holding all of them: the field has
 /// the parameter's name, and only the evaluator's registry maps it to an argument.
@@ -323,8 +340,10 @@ type_walk_new :: (fn(origin_params : Option(OriginParamsFn), associated : Option
     met_at : ArrayList(usize).new(),
     read : ArrayList(TypeValue).new(),
     tables : ArrayList(TypePositions).new(),
-    epoch : type_shape_epoch(),
-    ctor_epoch : type_ctor_epoch(),
+    finals_epoch : type_finals_epoch(),
+    facts_epoch : _facts_epoch(),
+    shape_epoch : type_shape_epoch(),
+    cells_read : g_cells_read,
     origin_params : origin_params,
     associated : associated
   )
@@ -338,15 +357,22 @@ _forget :: (fn(w : &mut TypeWalk, ensures(w.instances.is_empty() && (w.settled =
   w.met_at = ArrayList(usize).new();
   w.read = ArrayList(TypeValue).new();
   w.tables = ArrayList(TypePositions).new();
-  w.epoch = type_shape_epoch();
-  w.ctor_epoch = type_ctor_epoch();
+  w.finals_epoch = type_finals_epoch();
+  w.facts_epoch = _facts_epoch();
+  w.shape_epoch = type_shape_epoch();
+  w.cells_read = g_cells_read;
 });
-/// Forget what is known when a declaration has finished since: a type read
-/// through its shell has fields now. The same when a registry about one type
-/// has a new entry (`type_ctor_epoch`): a constructor `origin_params` answers
-/// for, the borrows of a capture record.
-_refresh :: (fn(w : &mut TypeWalk, ensures((w.epoch == type_shape_epoch()) && (w.ctor_epoch == type_ctor_epoch()))) -> unit)(
-  if((w.epoch != type_shape_epoch()) || (w.ctor_epoch != type_ctor_epoch()), _forget(w))
+/// Forget what is known when something that a type was read by is there now and was
+/// not then: the final of a shell, whose fields nobody had, or a fact beside a type
+/// (`TypeFact`), such as the constructor `origin_params` answers for or the borrows
+/// of a capture record. Each was noted where it was asked for, so what is recorded of
+/// a type that no body has met forgets nothing.
+///
+/// The bounds of a variable and the members of a trait grow with nearly every
+/// declaration. The walk reads them in two places: an `Impl(...)`'s, which `_node`
+/// notes, and in the key of a substituted shell, where any of them forgets all.
+_refresh :: (fn(w : &mut TypeWalk, ensures((w.finals_epoch == type_finals_epoch()) && (w.facts_epoch == _facts_epoch()))) -> unit)(
+  if((w.finals_epoch != type_finals_epoch()) || (w.facts_epoch != _facts_epoch()) || ((w.cells_read != g_cells_read) && (w.shape_epoch != type_shape_epoch())), _forget(w))
 );
 /// The walk no body has now. It is the evaluator's, whose `origin_params` and
 /// `associated` are one function each for the whole run
@@ -573,7 +599,10 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       is_source_namespace.* => .Ok(_leaf(_Head.Plain, `module:${id}`, t, cx)),
       is_closure_capture_struct(t) => _record(t, cx),
       is_gen_struct_type(t) => .Ok(_opaque(t, &t_origin_elided(), cx)),
-      true => _struct_node(t, cx)
+      true => {
+        _ := note_type_fact_missing(.Generator, id);
+        _struct_node(t, cx)
+      }
     ),
     Rc(.EnumT({ id : _ })) => _enum_node(t, cx),
     // A trait types a value only as what hides it.
@@ -587,7 +616,10 @@ _node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => !n.*.*.
       is_origin_kind(parent_type) => .Ok(_origin_node(t, &_origin_variable(t, id, resolution, cx), cx)),
       // `Impl(...)`, and the nameless wrapper of a `dyn(...)` payload: opaque
       // whether or not the hidden type is known.
-      ((name.* == "Impl") || name.is_empty()) => .Ok(_opaque(t, &_future_origin(&bounds.required()), cx)),
+      ((name.* == "Impl") || name.is_empty()) => {
+        _ := note_type_fact_missing(.Bounds, id);
+        .Ok(_opaque(t, &_future_origin(&bounds.required()), cx))
+      },
       true => _variable_node(t, id, resolution, cx)
     ),
     Rc(.TypeAppT(constructor, args)) => {
@@ -705,10 +737,18 @@ _record :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.
     Rc(.Struct({ id : r_id, field_labels, field_types })) => (r_id.clone(), Rc.clone(field_labels), Rc.clone(field_types)),
     _ => return(.Err(ShapeError.Unfinished(ty : Rc.clone(t))))
   );
-  borrows := match(capture_struct_borrows(&id), .Some(bs) => bs, .None => ArrayList(CaptureBorrow).new());
+  borrows := match(
+    capture_struct_borrows(&id),
+    .Some(bs) => bs,
+    .None => {
+      _ := note_type_fact_missing(.Borrows, &id);
+      ArrayList(CaptureBorrow).new()
+    }
+  );
   children := ArrayList(Rc(_Node)).new();
   // The borrows a captured value came with: they are its field's.
   carried := ArrayList(CaptureBorrow).new();
+  cells := type_cells_read();
   (i : usize) = usize(0);
   while(i < types.len(), i = (i + usize(1)), {
     label := labels.get(i).unwrap_or(String.new());
@@ -723,6 +763,7 @@ _record :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.
             .Some(.Lent) => Rc.clone(field),
             .Some(.Borrowed(is_mut, is_static)) => if(is_static, t_reference_with_origin(to, is_mut, &t_origin_static()), t_reference(to, is_mut)),
             .None => {
+              _ := note_type_fact_missing(.CaptureModes, &id);
               borrow := _label_borrow(&borrows, &label);
               t_reference(to, borrow.exclusive || !borrow.recorded)
             }
@@ -730,12 +771,13 @@ _record :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.
           _ => Rc.clone(field)
         );
         child := try(_node(&held, cx));
-        if(!borrows.is_empty() && _has_position(&child), collect_type_borrows(&field, &mut carried));
+        if(!borrows.is_empty() && _has_position(&child), collect_type_borrows_noted(&field, &mut carried));
         children.push(child);
       },
       .None => ()
     );
   });
+  _note_cells(cells);
   // A borrow that no field shows is held by the record all the same.
   own := ArrayList(_Own).new();
   (b : usize) = usize(0);
@@ -851,7 +893,9 @@ _joined :: (fn(labels : &SharedList(String), ensures(!labels.is_empty() || text.
 /// constructor it is known by its id, and without an id (a type read off a value) by its fields' names.
 _struct_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.*.head == _Head.Nominal), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
   own := match(t, Rc(.Struct({ type_arguments })) => Rc.clone(type_arguments), _ => return(.Err(ShapeError.Unfinished(ty : Rc.clone(t)))));
+  cells := type_cells_read();
   whole := resolve_struct_shell(t);
+  _note_cells(cells);
   (tag, id) := match(
     &whole,
     Rc(.Struct({ id : s_id, constructor_func_id, field_labels })) => (
@@ -869,7 +913,9 @@ _struct_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => 
 /// An enum is known by its declaration, as a struct by its constructor.
 _enum_node :: (fn(t : &TypeValue, cx : &_Context, ensures(match(&r, .Ok(n) => (n.*.*.head == _Head.Nominal), .Err(_) => true))) -> (r : Result(Rc(_Node), ShapeError)))({
   own := match(t, Rc(.EnumT({ type_arguments })) => Rc.clone(type_arguments), _ => return(.Err(ShapeError.Unfinished(ty : Rc.clone(t)))));
+  cells := type_cells_read();
   whole := resolve_enum_shell(t);
+  _note_cells(cells);
   (tag, id) := match(
     &whole,
     Rc(.EnumT({ id : e_id, variant_names })) => {
@@ -962,10 +1008,20 @@ _instance_of :: (fn(w : &mut TypeWalk, n : &Rc(_Node), ensures(match(&r, .Ok(at)
       fresh
     }
   );
-  if(by_identity, {
-    w.met.insert(slot, Rc.clone(n.*.*.ty));
-    w.met_at.insert(slot, at);
-  });
+  cond(
+    !by_identity => (),
+    type_identity_slot_holds(&w.met, slot, &n.*.*.ty) => {
+      w.met_at(slot) = at;
+    },
+    (w.met.len() >= _TYPES_BY_IDENTITY) => {
+      w.met = ArrayList(TypeValue).new();
+      w.met_at = ArrayList(usize).new();
+    },
+    true => {
+      w.met.insert(slot, Rc.clone(n.*.*.ty));
+      w.met_at.insert(slot, at);
+    }
+  );
   .Ok(at)
 });
 // ---------------------------------------------------------------------------
@@ -1764,6 +1820,35 @@ _table :: (fn(slots : &ArrayList(_Slot), ensures((t.order.len() == slots.len()) 
   });
   TypePositions(positions : table, order : order)
 });
+_table_of :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) => (t.positions.len() <= t.order.len()), .Err(_) => true))) -> (r : Result(TypePositions, ShapeError)))({
+  n := try(_node(&view.ty, &_top(&view.bindings)));
+  .Ok(_table(&try(_slots(w, &n, &_no_frame()))))
+});
+/// A table as text, for `_check_table`. The type of a position stands there by its
+/// key: two objects of one instance may print unlike, for a substituted copy keeps
+/// the id of its definition, and its name with it.
+_table_text :: (fn(t : &TypePositions, ensures((t.order.len() == usize(0)) || !text.is_empty())) -> (text : String))({
+  mut(text) := String.new();
+  for(&t.positions, p => {
+    slot := match(&p.variable, .Some(v) => `${v.id}.${v.at}`, .None => String.new());
+    text.push_str(`${type_to_string(&p.origin)} in ${type_key(&p.of)} ${p.invariant} ${p.lent} ${p.shared} ${p.per_call} ${slot}; `.as_str());
+  });
+  for(&t.order, o => text.push_str(`${o.position} ${o.invariant}, `.as_str()));
+  text
+});
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` reads the type again with a walk that knows nothing:
+/// what `w` has learnt from earlier bodies must give the same table.
+_check_table :: (fn(w : &TypeWalk, view : &TypeView, table : &TypePositions, ensures(type_key_memo_check_enabled() || (table.order.len() == old(table.order.len())))) -> unit)({
+  if(!type_key_memo_check_enabled(), {
+    return(());
+  });
+  mut(anew) := type_walk_new(w.origin_params.clone(), w.associated.clone());
+  again := match(_table_of(&mut anew, view), .Ok(t) => _table_text(&t), .Err(e) => shape_error_text(&e));
+  known := _table_text(table);
+  if(known != again, {
+    panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: positions(${type_to_string(&view.ty)}): remembered ${known}, found again ${again}`);
+  });
+});
 /// The origin positions of a type, in the walk's order.
 positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) => (t.positions.len() <= t.order.len()), .Err(_) => true))) -> (r : Result(TypePositions, ShapeError)))({
   _refresh(w);
@@ -1771,13 +1856,18 @@ positions :: (fn(w : &mut TypeWalk, view : &TypeView, ensures(match(&r, .Ok(t) =
   if(by_identity, {
     known := type_identity_slot(&w.read, &view.ty);
     if(type_identity_slot_holds(&w.read, known, &view.ty), {
-      return(.Ok(w.tables(known).clone()));
+      table := w.tables(known).clone();
+      _check_table(w, view, &table);
+      return(.Ok(table));
     });
   });
-  n := try(_node(&view.ty, &_top(&view.bindings)));
-  slots := try(_slots(w, &n, &_no_frame()));
-  table := _table(&slots);
+  table := try(_table_of(w, view));
+  _check_table(w, view, &table);
   if(by_identity, {
+    if(w.read.len() >= _TYPES_BY_IDENTITY, {
+      w.read = ArrayList(TypeValue).new();
+      w.tables = ArrayList(TypePositions).new();
+    });
     slot := type_identity_slot(&w.read, &view.ty);
     w.read.insert(slot, Rc.clone(view.ty));
     w.tables.insert(slot, table.clone());
