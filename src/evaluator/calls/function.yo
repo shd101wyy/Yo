@@ -9942,7 +9942,7 @@ _funcval_bind_foralls :: (
   (fa_synth_env : Option(Environment)) = Option(Environment).None;
   (fa_i : usize) = usize(0);
   while(fa_i < n_forall, {
-    fa_name := match(forall_names.get(fa_i).cloned(), .Some(n) => n, .None => String.from(""));
+    fa_name := forall_names.get(fa_i).cloned().unwrap_or(String.new());
     n_ptn := param_type_names.len();
     (ptn_i : usize) = usize(0);
     (fa_bound : bool) = false;
@@ -9952,8 +9952,7 @@ _funcval_bind_foralls :: (
     {
       (pfa_i : usize) = usize(0);
       while((pfa_i < pre_forall_names.len()) && !fa_bound, {
-        pf_name := match(pre_forall_names.get(pfa_i).cloned(), .Some(n) => n, .None => String.from(""));
-        if(pf_name == fa_name, {
+        if(pre_forall_names(pfa_i) == fa_name, {
           pf_val := match(pre_forall_vals.get(pfa_i).cloned(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
           pf_ty := match(pre_forall_types.get(pfa_i).cloned(), .Some(t) => t, .None => t_unit());
           // A TYPE argument binds as a `TypeVal` at `Type` (the same shape the
@@ -9984,13 +9983,13 @@ _funcval_bind_foralls :: (
     (fa_first_ty : Option(TypeValue)) = if(fa_bound, match(fa_bound_types.last().cloned(), .Some(t) => Option(TypeValue).Some(t), .None => Option(TypeValue).None), Option(TypeValue).None);
     (fa_first_arg : Option(usize)) = Option(usize).None;
     while(ptn_i < n_ptn, {
-      ptn := match(param_type_names.get(ptn_i).cloned(), .Some(n) => n, .None => String.from(""));
+      names_it := (param_type_names(ptn_i) == fa_name);
       // A LATER parameter spelled with the same binder: its argument must
       // agree with the first binding. The name-match used to stop at the
       // first match, so `pair_same(String.from("a"), i32(2))` with
       // `fn(generic(A), x : A, y : A)` bound A = String and never looked at
       // y (issues/fixed/generic-type-var-rebinds-per-argument.md).
-      if((ptn == fa_name) && fa_bound, {
+      if(names_it && fa_bound, {
         match(
           &fa_first_ty,
           .Some(fa_prev) => {
@@ -10011,7 +10010,7 @@ _funcval_bind_foralls :: (
           .None => ()
         );
       });
-      if((ptn == fa_name) && !fa_bound, {
+      if(names_it && !fa_bound, {
         arg_info := match(
           evaled_arg_infos.get(ptn_i).cloned(),
           .Some(i) => i,

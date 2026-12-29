@@ -89,7 +89,7 @@
   resolution_chain_end,
   type_contains_some_type_deep
 } :: import("../types/utils.yo");
-{ type_to_string, type_key_epoch, type_answers_epoch } :: import("../types/string.yo");
+{ type_to_string, type_parts_epoch, type_answers_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, TypeHead, declaring_module, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn, force_pending_impls_of_trait, negative_impl_pending_of } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, find_variable_in_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
@@ -210,7 +210,7 @@ _RegisteredTraits :: struct(traits : ArrayList(TypeValue), missed : bool);
 (mut(g_lacks_copy_memo_epoch) : u64) = u64(0);
 /// The identity front cache of `g_lacks_copy_memo` (see `type_identity_slot`,
 /// types/type-key.yo): handles sorted by address, their answers, and the
-/// type-key epoch they were keyed in. Cleared with the memo.
+/// epoch of the types' parts they were found in. Cleared with the memo.
 (g_lacks_copy_fast : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_lacks_copy_fast_answers : RefCell(ArrayList(bool))) = RefCell(ArrayList(bool)).new(ArrayList(bool).new());
 (mut(g_lacks_copy_fast_epoch) : u64) = u64(0);
@@ -337,6 +337,23 @@ AssocTypeCheckResult :: struct(
 // ---------------------------------------------------------------------------
 /// The auto-derived marker traits, in the order `_marker_name_of` tries them.
 MARKER_TRAITS :: ["Send", "Sync", "Comptime", "Acyclic", "Runtime"];
+/// The ids that the traits of `_TRAITS_BY_NAME` have in the prelude, or empty while it
+/// is being evaluated.
+(g_usual_trait_ids : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// May the trait with the id `tid` be one of `_TRAITS_BY_NAME`? A declaration cannot take
+/// a prelude name, so any other trait needs no lookup of them.
+_may_be_usual_trait :: (fn(tid : &String, ensures(r || !g_usual_trait_ids.with(xs => xs.is_empty()))) -> (r : bool))({
+  if(g_usual_trait_ids.with(xs => xs.is_empty()), {
+    env := match(g_flip_env.clone(), .Some(e) => e, .None => return(true));
+    ids := ArrayList(String).new();
+    (i : usize) = usize(0);
+    while(i < _TRAITS_BY_NAME.len(), i = (i + usize(1)), {
+      ids.push(match(get_trait_type_from_env(&env, String.from(_TRAITS_BY_NAME(i))), .Some(t) => _trait_type_id(&t), .None => return(true)));
+    });
+    g_usual_trait_ids.with_mut({ ids }(xs) => xs.extend(ids));
+  });
+  g_usual_trait_ids.with({ tid : &tid.* }(xs) => xs.contains(tid))
+});
 /// Extract the nominal ID string from a trait TypeValue.
 /// Only `TraitT` has an explicit `id` field; `FnTraitT`/`FutureTraitT` use
 /// their `base_name` as a key (they cannot be the `Comptime`/`Runtime` traits).
@@ -347,7 +364,7 @@ MARKER_TRAITS :: ["Send", "Sync", "Comptime", "Acyclic", "Runtime"];
 /// itself matches by trait VALUE, not name — see `is_type_registered_as_trait`.)
 _marker_name_of :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
   tid := _trait_type_id(trait_type);
-  if(tid.is_empty(), {
+  if(tid.is_empty() || !_may_be_usual_trait(&tid), {
     return(String.from(""));
   });
   (i : usize) = usize(0);
@@ -1662,6 +1679,7 @@ _copy_without_clone_msg :: (fn(target_type : &TypeValue, env : &Environment) -> 
 /// and its impls are global; the environment only resolves the trait name.
 set_flip_prelude_env :: (fn(env : &Environment) -> unit)({
   g_flip_env = Option(Environment).Some(Rc.clone(env));
+  g_usual_trait_ids.with_mut(xs => xs.clear());
 });
 /// The cached prelude environment (`set_flip_prelude_env`), or `.None` while
 /// the prelude itself is being evaluated. `derive` resolves the identity of
@@ -1783,6 +1801,10 @@ _clone_runs_no_user_code_inner :: (fn(ty_in : &TypeValue, clone_tt : &TypeValue,
     _ => true
   )
 });
+/// Is the closed type `ty`, whose values exist at run time, no `Copy` type?
+_is_no_copy_type :: (fn(ty : &TypeValue, env : &Environment, requires(!is_some_type(ty)), ensures(!r || !is_some_type(ty))) -> (r : bool))(
+  !type_is_comptime_only_full(ty, env) && match(get_trait_type_from_env(env, String.from("Copy")), .Some(copy_tt) => !type_implements_trait(ty, &copy_tt, env).implemented, .None => false)
+);
 /// True when a value of the plain-data type `ty` is NOT implicitly copyable
 /// under decision 36's flip: it is not `Copy`. Compile-time-only types (their
 /// copies never reach run time), unions and C opaque types answer false and
@@ -1836,24 +1858,25 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   // The identity cache answers only while no derive is pending: the pending
   // check below needs the key.
   if(g_copy_pending_keys.with(_c_is_empty_2), {
-    if(g_lacks_copy_fast_epoch != type_key_epoch(), {
+    if(g_lacks_copy_fast_epoch != type_parts_epoch(), {
       g_lacks_copy_fast.with_mut(xs => xs.clear());
       g_lacks_copy_fast_answers.with_mut(xs => xs.clear());
-      g_lacks_copy_fast_epoch = type_key_epoch();
+      g_lacks_copy_fast_epoch = type_parts_epoch();
     });
     (slot : usize) = g_lacks_copy_fast.with({ &ty }(xs) => type_identity_slot(xs, ty));
     if(g_lacks_copy_fast.with({ &ty, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
       fast := match(g_lacks_copy_fast_answers.with({ slot }(xs) => xs.get(slot).copied()), .Some(a) => a, .None => false);
       if(type_key_memo_check_enabled(), {
-        slow := g_lacks_copy_memo.with({ &ty }(m) => m.get(type_key(&ty.*)).copied());
-        if(match(slow, .Some(m) => (m != fast), .None => true), {
-          panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_lacks_copy_for_flip(${type_to_string(&ty)}): the identity cache answers ${if(fast, "true", "false")}, the type_key memo ${match(slow, .Some(m) => if(m, "answers true", "answers false"), .None => "has no entry")}`);
+        // The type may have another key by now, under which nothing is remembered.
+        slow := match(g_lacks_copy_memo.with({ &ty }(m) => m.get(type_key(&ty.*)).copied()), .Some(m) => m, .None => _is_no_copy_type(&ty, &env));
+        if(slow != fast, {
+          panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: type_lacks_copy_for_flip(${type_to_string(&ty)}): the identity cache answers ${fast.to_string()}, the search ${slow.to_string()}`);
         });
       });
       return(fast);
     });
   });
-  key_epoch := type_key_epoch();
+  parts_epoch := type_parts_epoch();
   key := type_key(&ty);
   // Not memoized: the answer changes once the derive registers `Copy`.
   (pi : usize) = usize(0);
@@ -1866,7 +1889,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   match(
     g_lacks_copy_memo.with({ &key }(m) => m.get(key.clone()).copied()),
     .Some(known) => {
-      _record_lacks_copy_fast(&ty, key_epoch, known);
+      _record_lacks_copy_fast(&ty, parts_epoch, known);
       return(known);
     },
     .None => ()
@@ -1888,17 +1911,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
   open_question(&key);
-  answer := cond(
-    type_is_comptime_only_full(&ty, &env) => false,
-    true => match(
-      get_trait_type_from_env(&env, String.from("Copy")),
-      .Some(copy_tt) => {
-        copy_check := type_implements_trait(&ty, &copy_tt, &env);
-        !copy_check.implemented
-      },
-      .None => false
-    )
-  );
+  answer := _is_no_copy_type(&ty, &env);
   _ := g_lacks_copy_in_progress.with_mut(xs => xs.pop());
   close_question();
   // An impl of the type, or of a part of it, is being registered with its
@@ -1914,20 +1927,19 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   });
   memo_key := key.clone();
   g_lacks_copy_memo.with_mut({ memo_key, answer }(m) => m.insert(memo_key, answer));
-  _record_lacks_copy_fast(&ty, key_epoch, answer);
+  _record_lacks_copy_fast(&ty, parts_epoch, answer);
   answer
 });
-/// Record `ty`'s answer in the identity cache, when the key it is memoized
-/// under was computed in the current type-key epoch (else `ty`'s key may have
-/// changed since).
-_record_lacks_copy_fast :: (fn(ty : &TypeValue, key_epoch : u64, answer : bool) -> unit)({
-  if((key_epoch != type_key_epoch()) || !type_identity_cacheable(ty), {
+/// Record `ty`'s answer in the identity cache, when the type is what it was when the
+/// answer was found (`parts_epoch`).
+_record_lacks_copy_fast :: (fn(ty : &TypeValue, parts_epoch : u64, answer : bool) -> unit)({
+  if((parts_epoch != type_parts_epoch()) || !type_identity_cacheable(ty), {
     return(());
   });
-  if(g_lacks_copy_fast_epoch != key_epoch, {
+  if(g_lacks_copy_fast_epoch != parts_epoch, {
     g_lacks_copy_fast.with_mut(xs => xs.clear());
     g_lacks_copy_fast_answers.with_mut(xs => xs.clear());
-    g_lacks_copy_fast_epoch = key_epoch;
+    g_lacks_copy_fast_epoch = parts_epoch;
   });
   if(g_lacks_copy_fast.with(_c_len_3) >= TYPE_IDENTITY_CACHE_CAP, {
     g_lacks_copy_fast.with_mut(xs => xs.clear());
@@ -2234,9 +2246,10 @@ type_implements_trait :: (
   if(_is_denied(&target, trait_type, env), {
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
+  may_be_usual := _may_be_usual_trait(&_trait_type_id(trait_type));
   // 1. Comptime builtin fast path.
   match(
-    get_trait_type_from_env(env, String.from("Comptime")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Comptime")), Option(TypeValue).None),
     .None => (),
     .Some(ct) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&ct), {
@@ -2252,7 +2265,7 @@ type_implements_trait :: (
   );
   // 2. Runtime builtin fast path.
   match(
-    get_trait_type_from_env(env, String.from("Runtime")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Runtime")), Option(TypeValue).None),
     .None => (),
     .Some(rt) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&rt), {
@@ -2286,7 +2299,7 @@ type_implements_trait :: (
   // `Acyclic` is never implemented by hand, and no auto-derived `Acyclic` is
   // registered.
   match(
-    get_trait_type_from_env(env, String.from("Acyclic")),
+    if(may_be_usual, get_trait_type_from_env(env, String.from("Acyclic")), Option(TypeValue).None),
     .None => (),
     .Some(at) => {
       if(_trait_type_id(trait_type) == _trait_type_id(&at), {
@@ -3179,7 +3192,7 @@ type_implements_dispose :: (fn(ty : &TypeValue, env : &Environment) -> bool)(
 /// (issues/fixed/2026-11-08-type-impls-answers-false-for-escapable-for-every-type.md).
 _is_prelude_marker_trait :: (fn(trait_type : &TypeValue, name : &(str, static), env : &Environment) -> bool)({
   tid := _trait_type_id(trait_type);
-  if(tid.is_empty(), {
+  if(tid.is_empty() || !_may_be_usual_trait(&tid), {
     return(false);
   });
   in_env := match(get_trait_type_from_env(env, String.from(name)), .Some(mt) => (_trait_type_id(&mt) == tid), .None => false);
