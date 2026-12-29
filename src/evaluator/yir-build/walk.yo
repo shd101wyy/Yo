@@ -78,10 +78,10 @@
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, t_slot_pointee, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_pointee, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, t_origin_static, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, VariableFlow, variables_of_signature, variables_in, one_with, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, ShapeError, shape_error_text } :: import("../loans/relate.yo");
-{ own_ties, member_ties } :: import("../loans/ties.yo");
+{ impl_bounds, own_ties, member_ties, ties_of } :: import("../loans/ties.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
@@ -1666,15 +1666,40 @@ impl(
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl))))
     );
     slot := TypeView(ty : Rc.clone(sig.*), bindings : self.bindings.clone());
-    same_shape := match(positions(&mut self.types, &slot), .Ok(declared) => (declared.positions.len() == own.positions.len()), .Err(_) => false);
-    if(!same_shape, {
-      self.note("origin rows read from the variable: the slot in the function type has another shape");
-      self._enter_table(l, &own);
-      return(.Ok(()));
-    });
-    declared := match(positions(&mut self.types, &slot), .Ok(t) => t, .Err(_) => own);
-    self._enter_table(l, &declared);
+    said := if(local.kind == LocalKind.Param, self._said_static(sig, &local.ty), Result(ArrayList(usize), ShapeError).Ok(ArrayList(usize).new()));
+    static_at := match(said, .Ok(at) => at, .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : Rc.clone(local.decl)))));
+    count := own.positions.len();
+    declared := match(positions(&mut self.types, &slot), .Ok(t) => if(t.positions.len() == count, Option(TypePositions).Some(t), Option(TypePositions).None), .Err(_) => Option(TypePositions).None);
+    if(declared.is_none(), self.note("origin rows read from the variable: the slot in the function type has another shape"));
+    mut(table) := declared.unwrap_or(own);
+    for(
+      &static_at,
+      k => if(k.* < count, {
+        table.positions(k.*).origin = t_origin_static();
+      })
+    );
+    self._enter_table(l, &table);
     .Ok(())
+  }),
+  /// The positions of a parameter of the type `ty` that the bounds of its `Impl(...)` say
+  /// are `static`, where its slot `sig` has one: the text in the `K(&str)` behind an
+  /// `Impl(Give(&(str, static)))`. Each caller makes it true (`_behind_impl`,
+  /// `loans/derive.yo`).
+  _said_static : (fn(self : &mut Self, sig : &TypeValue, ty : &TypeValue, ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(ArrayList(usize), ShapeError))({
+    out := ArrayList(usize).new();
+    (mut(slot) : TypeValue) = Rc.clone(sig.*);
+    (mut(hidden) : TypeValue) = step_base(ty);
+    (first : usize) = usize(0);
+    (mut(traits) : ArrayList(TypeValue)) = impl_bounds(&slot);
+    while(traits.is_empty(), {
+      (slot_to, hidden_to) := match((step_base(&slot), Rc.clone(hidden)), (Rc(.Reference(a, _, _)), Rc(.Reference(b, _, _))) => (Rc.clone(a), step_base(&b)), _ => return(.Ok(out)));
+      slot = slot_to;
+      hidden = hidden_to;
+      first = (first + usize(1));
+      traits = impl_bounds(&slot);
+    });
+    for(&traits, of => for(&try(ties_of(&mut self.types, impls_written, &hidden, of, false, &ArrayList(String).new())), tie => match((tie.from, tie.into), (.Some(from), .None) => out.push(first + from), _ => ())));
+    .Ok(out)
   }),
   /// Enter the rows of the local `l` for the positions of `table`.
   _enter_table : (

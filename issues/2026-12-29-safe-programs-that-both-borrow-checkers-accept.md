@@ -7,6 +7,11 @@ programs here have no `unsafe`, read a freed or replaced string, and pass both. 
 who only tried to break the pass. v0.2.95 accepts q04, n03b, n03e, z12 and ze1 of the tester's list as well (`yo check`
 of each), so they are older than the pass. Target: v0.2.97. A program goes into `tests/origins/unsound/` with its fix.
 
+**What is left.** v0.2.97 refuses every program here but two: the second of section 1 (`go`, a bound that says an associated type) and
+the one of section 2. The others are closed by
+`issues/fixed/2026-12-29-a-bound-of-an-elided-origin-is-met-by-a-type-that-keeps-one-origin.md` and
+`issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`.
+
 ## 1. A loan given to a method of a bound, a `Dyn` or an `Impl` is not tied to the value that keeps it
 
 A trait `Sink2(T)` has a method that takes a `T`, and an impl keeps it. A function that knows the value by its trait
@@ -161,5 +166,4 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-**Cause.** `issues/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`, whose other
-four forms the tree checker refuses.
+**Cause.** `issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`. Closed.
