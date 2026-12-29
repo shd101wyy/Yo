@@ -1,0 +1,86 @@
+// Nothing coerces a reference to a reference into a reference to its referent
+// (issues/fixed/2026-12-29-a-reference-to-a-reference-passed-for-a-reference-is-c-that-does-not-compile.md).
+// A bare binding `b : &&i32` at a `&i32` parameter passed the bits of its
+// pointer as the number.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+_plus :: (fn(p : &i32) -> i32)(p.* + i32(1));
+_len :: (fn(p : &str) -> usize)(p.len());
+_long :: (fn(p : &String) -> bool)(p.len() > usize(2));
+_two :: (fn(p : &i32, q : &i32) -> i32)(p.* + q.*);
+_N :: struct(n : i32);
+impl(_N, get : (fn(self : &Self) -> i32)(self.n + i32(1)));
+comptime_expect_error(
+  _rr_bare :: (fn() -> i32)({
+    x := i32(1);
+    a := &x;
+    b := &a;
+    _plus(b)
+  }),
+  "nothing coerces a reference to a reference"
+);
+comptime_expect_error(
+  _rr_named_argument :: (fn() -> i32)({
+    x := i32(1);
+    a := &x;
+    b := &a;
+    _two(q : b, p : a)
+  }),
+  "nothing coerces a reference to a reference"
+);
+comptime_expect_error(
+  _rr_str :: (fn() -> usize)({
+    s := "ab";
+    b := &s;
+    _len(b)
+  }),
+  "nothing coerces a reference to a reference"
+);
+comptime_expect_error(
+  _rr_string :: (fn() -> bool)({
+    s := String.from("abc");
+    a := &s;
+    b := &a;
+    _long(b)
+  }),
+  "nothing coerces a reference to a reference"
+);
+comptime_expect_error(
+  _rr_generic_body :: (fn(generic(T : Type), v : &T) -> i32)({
+    x := i32(1);
+    a := &x;
+    b := &a;
+    _plus(b)
+  }),
+  "nothing coerces a reference to a reference"
+);
+test("the referent of a reference to a reference is passed with `.*`", {
+  x := i32(1);
+  a := &x;
+  b := &a;
+  assert(_plus(b.*) == i32(2), "the number, through `b.*`");
+  assert(_plus(a) == i32(2), "and a reference passed whole");
+  assert(b.*.* == i32(1), "two derefs");
+  s := "ab";
+  sb := &s;
+  assert(_len(sb.*) == usize(2), "a str");
+  t := String.from("abc");
+  ta := &t;
+  tb := &ta;
+  assert(_long(tb.*), "a String");
+});
+test("a method call reads through a reference to a reference", {
+  k := _N(n : i32(1));
+  a := &k;
+  b := &a;
+  assert(b.get() == i32(2), "the receiver");
+});
+test("a `cond` arm of a reference type gives the number", {
+  x := i32(1);
+  y := i32(5);
+  a := &x;
+  c := &y;
+  b := &a;
+  (r : &i32) = cond(false => c, true => b);
+  assert(r.* == i32(1), "what `b` refers to refers to");
+});
