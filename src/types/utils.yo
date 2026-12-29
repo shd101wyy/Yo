@@ -2799,7 +2799,7 @@ pointee_has_size :: (fn(ty : &TypeValue, ensures(!r || !is_void_type(ty))) -> (r
 /// such as "a local", "the argument of `Option`'s `T : Type`"), which needs a
 /// size. `binder` names the `generic(T : Type)` binder to relax when the
 /// position is one, so the help can name `?Sized`.
-unsized_by_value_error :: (fn(ty : &TypeValue, position : &String, binder : &Option(String), tok : &Token) -> YoError)({
+unsized_by_value_error :: (fn(ty : &TypeValue, position : &String, binder : &Option(String), tok : &Token, ensures(error.diagnostics.len() > usize(0))) -> (error : YoError))({
   help := match(
     binder,
     .Some(b) => `\`${b}\` is a \`Type\` binder, which implies \`where(${b} <: Sized)\`; declare it \`${b} : ?Sized\` if the body uses it only behind a pointer`,
@@ -2809,11 +2809,11 @@ unsized_by_value_error :: (fn(ty : &TypeValue, position : &String, binder : &Opt
 });
 /// `unsized_by_value_error` for the variable `name` that is declared with the
 /// type `ty`: the repair is to leave the type out, or to write the reference's.
-unsized_annotation_error :: (fn(ty : &TypeValue, name : &String, tok : &Token) -> YoError)(
+unsized_annotation_error :: (fn(ty : &TypeValue, name : &String, tok : &Token, ensures(error.diagnostics.len() > usize(0))) -> (error : YoError))(
   _unsized_error(ty, &`the variable \`${name}\``, `write \`${name} := ...\`, which takes the type of its value, or \`(${name} : &${type_to_string(ty)})\``, tok)
 );
 /// E0619 at `position`, with `written` and what holds a value of `ty` as its help.
-_unsized_error :: (fn(ty : &TypeValue, position : &String, written : String, tok : &Token) -> YoError)({
+_unsized_error :: (fn(ty : &TypeValue, position : &String, written : String, tok : &Token, ensures(error.diagnostics.len() > usize(0))) -> (error : YoError))({
   held := cond(
     is_dyn_type(ty) => String.from("; a trait object is held through the pointer that owns or lends it: `Box(Dyn(...))`, `Rc(Dyn(...))` or `&Dyn(...)`"),
     is_unsized_str_type(ty) => String.from("; a string is held through a reference: `&str` lends one, a string literal is `&(str, static)` (write that type where the value outlives every borrow: a result, a field, a collection element), and `String` owns its bytes"),
