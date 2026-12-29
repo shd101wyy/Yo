@@ -1,0 +1,62 @@
+//! A constant field of a struct (`tag :: "counter"`): the type gives its value,
+//! a value of the struct does not hold it, and a run-time read of it is the
+//! constant, off a value and off the type.
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Tagged :: struct(a : i32, tag :: "counter", n :: i32(3), bare :: 7, b : i32);
+Of :: (fn(comptime(T) : Type, comptime(k) : i32) -> comptime(Type))(struct(value : T, twice :: (k * i32(2))));
+_tagged :: (fn(a : i32) -> Tagged)(Tagged(a : a, b : i32(2)));
+_plus_one :: (fn(x : i32) -> i32)(x + i32(1));
+_lent_plus_one :: (fn(x : &i32) -> i32)(x.* + i32(1));
+(mut(g_made) : i32) = i32(0);
+_counted :: (fn() -> Tagged)({
+  g_made = (g_made + i32(1));
+  _tagged(g_made)
+});
+test("a constant field is read off a value", {
+  s := _tagged(runtime(i32(1)));
+  n := s.n;
+  assert(n == i32(3), "bound");
+  assert((s.n + s.a) == i32(4), "in an operator, beside a run-time field");
+  assert(_plus_one(s.n) == i32(4), "as an argument");
+  assert(_lent_plus_one(&s.n) == i32(4), "lent");
+  assert(`${s.n} ${s.tag} ${s.b}` == "3 counter 2", "in a template");
+  (bare : i64) = s.bare;
+  assert(bare == i64(7), "an untyped number has the type it is bound at");
+  t := s.tag;
+  assert(t == "counter", "a string");
+});
+test("a constant field is read through a reference and a handle", {
+  s := _tagged(runtime(i32(1)));
+  r := &s;
+  assert(r.n == i32(3), "a reference");
+  h := Rc.new(_tagged(runtime(i32(5))));
+  assert((h.*.n + h.*.a) == i32(8), "a handle");
+  mut(list) := ArrayList(Tagged).new();
+  list.push(_tagged(runtime(i32(6))));
+  assert((list(0).n + list(0).a) == i32(9), "an element");
+});
+test("a constant field is read off its type at run time", {
+  _k := _tagged(runtime(i32(1)));
+  assert(_plus_one(Tagged.n) == i32(4), "as an argument");
+  assert(`${Tagged.tag} ${Tagged.n}` == "counter 3", "in a template");
+  n := Tagged.n;
+  assert(n == i32(3), "bound");
+});
+test("a constant field of a type constructor's instance", {
+  a := Of(u8, i32(2))(value : runtime(u8(1)));
+  b := Of(u8, i32(5))(value : runtime(u8(1)));
+  assert((a.twice + b.twice) == i32(14), "each instance has its own");
+  assert(Of(u64, i32(4)).twice == i32(8), "off the type");
+});
+test("a value that a read of a constant field makes is still made", {
+  g_made = i32(0);
+  n := _counted().n;
+  assert((n == i32(3)) && (g_made == i32(1)), "the call runs once");
+});
+test("a constant field stays a compile-time value", {
+  comptime_assert(Tagged.n == i32(3));
+  k :: Tagged(a : i32(1), b : i32(2));
+  comptime_assert(k.n == i32(3));
+});
