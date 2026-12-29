@@ -106,6 +106,28 @@ test("try converts two error enums through one impl statement", {
   assert(name == "too big", "TooBig through Num");
 });
 
+/// The conversions stand below their uses in the module, and below another
+/// `impl` of the type whose method needs them.
+fetch_early :: (fn(x : i32) -> Result(i32, LateError))({
+  v := try(checked(x));
+  .Ok(try(lookup(v)))
+});
+impl(
+  LateError,
+  of : (fn(x : i32) -> Result(i32, Self))({
+    v := try(lookup(x));
+    .Ok(v)
+  })
+);
+LateError :: enum(Num(e : NumError), Lookup(e : LookupError));
+impl(LateError, From(NumError)(from : (e -> .Num(e))));
+impl(LateError, From(LookupError)(from : (e -> .Lookup(e))));
+test("try finds a conversion that is written below its use", {
+  assert(match(fetch_early(i32(4)), .Ok(v) => (v == i32(5)), .Err(_) => false), "Ok passes");
+  assert(match(fetch_early(i32(-3)), .Err(.Num(.Negative(n))) => (n == i32(-3)), _ => false), "the first conversion");
+  assert(match(LateError.of(i32(7)), .Err(.Lookup(.Absent(key))) => (key == i32(7)), _ => false), "the second, from a method");
+});
+
 /// `AnyError` converts every `Error` + `Clone` error by boxing (FX1-b,
 /// VERDICTS-103): std/error's one blanket `From` impl, so no per-type impl is
 /// written.

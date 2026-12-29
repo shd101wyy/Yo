@@ -1,0 +1,41 @@
+$ ! for f in of-std names converts holds; do echo "# $f"; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" check $f.yo 2>&1 | sed -n '/^error/p; /^help: declare/,/^help: run/p' | grep -v '^help: run'; done
+# of-std
+error[E0935]: `try` returns this `.Err` from a body whose error type is `SyntaxError`, but the operand's error is a `ParseIntError` and `SyntaxError` does not implement `From(ParseIntError)`. `SyntaxError` holds no other failure: leave it as it is, and return an enum with a variant for each of the two from this body, or convert at the call: `try(x.map_err(e => …))`.
+help: declare the enum, and make it this body's error type:
+  { ParseIntError } :: import("std/string");
+  AppError :: enum(Syntax(e : SyntaxError), ParseInt(e : ParseIntError));
+  impl(AppError, From(SyntaxError)(from : (e -> .Syntax(e))), From(ParseIntError)(from : (e -> .ParseInt(e))));
+# names
+error[E0935]: `try` returns this `.Err` from a body whose error type is `SendError(i32)`, but the operand's error is a `_SendError` and `SendError(i32)` does not implement `From(_SendError)`. `SendError(i32)` holds no other failure: leave it as it is, and return an enum with a variant for each of the two from this body, or convert at the call: `try(x.map_err(e => …))`.
+help: declare the enum, and make it this body's error type:
+  AppError2 :: enum(Send(e : SendError(i32)), Send2(e : _SendError));
+  impl(AppError2, From(SendError(i32))(from : (e -> .Send(e))), From(_SendError)(from : (e -> .Send2(e))));
+# converts
+error[E0935]: `try` returns this `.Err` from a body whose error type is `LoadError`, but the operand's error is a `NetError` and `LoadError` does not implement `From(NetError)`. Implement it, `impl(LoadError, From(NetError)(from : (e -> …)))`, give `LoadError` a variant that holds a `NetError`, or convert at the call: `try(x.map_err(e => …))`.
+# holds
+error[E0935]: `try` returns this `.Err` from a body whose error type is `LoadError`, but the operand's error is a `NetError` and `LoadError` does not implement `From(NetError)`. Implement it, `impl(LoadError, From(NetError)(from : (e -> …)))`, give `LoadError` a variant that holds a `NetError`, or convert at the call: `try(x.map_err(e => …))`.
+rc=0
+$ ! for f in main of-std names; do YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" check $f.yo 2>&1 | sed -n '/^help: declare/,/^help: run/s/^  //p' > code; n=$(sed -n 's/^\([A-Za-z0-9]*\) :: enum(.*/\1/p' code); { cat code; sed -E "/^(run|number) ::/s/(Result\(i32, )[A-Za-z]+(\(i32\))?/\1$n/" $f.yo; } > fixed.yo; YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" compile fixed.yo -o app > log.txt 2>&1 && ./app || cat log.txt; done; rm -f code fixed.yo app log.txt
+main: true true
+of-std: true true
+names: true true 3
+rc=0
+$ yo check main.yo
+error[E0935]: `try` returns this `.Err` from a body whose error type is `ParseError`, but the operand's error is a `NetError` and `ParseError` does not implement `From(NetError)`. `ParseError` holds no other failure: leave it as it is, and return an enum with a variant for each of the two from this body, or convert at the call: `try(x.map_err(e => …))`.
+   --> main.yo:10:8
+   |
+10 |   b := try(fetch(a));
+   |        ^^^
+help: declare the enum, and make it this body's error type:
+  AppError :: enum(Parse(e : ParseError), Net(e : NetError));
+  impl(AppError, From(ParseError)(from : (e -> .Parse(e))), From(NetError)(from : (e -> .Net(e))));
+help: run `yo explain E0935` for more information
+yo: error: check: 1 file(s) failed evaluator coverage
+check: parsing <REPO>/std/prelude.yo
+check: parsed <PRELUDE_EXPRS> top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs (prelude)
+check: <REPO>/std/prelude.yo — evaluator OK
+check: parsing main.yo
+check: parsed 10 top-level exprs
+check: invoking evaluate_anonymous_module_begin_exprs
+rc=1

@@ -274,6 +274,12 @@ export(main);
   构造它的那一行就会出错。缺少转换是 `try` 处的 E0935；当恰好有一个变体持有操作数
   的错误时，它会打印要添加的那一行：
   `` impl(AppError, From(ParseError)(from : (e -> .Parse(e)))); ``。
+- **叶子枚举保持不变。** `ParseError` 不接收任何其他失败：没有为它编写来自枚举或
+  结构体的 `From`，也没有变体持有实现了 `Error` 的类型。当外围体的错误类型是这样的
+  枚举时，E0935 不会要求给它加变体，而是打印覆盖两种失败的枚举和它的 `impl`，可以
+  直接粘贴。
+- **没有 `ParseError | NetError` 这种写法。** 两个类型之间的 `|` 是 E0642，它的帮助
+  信息会打印同样的两行。
 - **处理仍然是 `match`。** 只处理一个成员、其余继续传出的调用者，匹配那个成员，
   其他一切原样返回。
 - **嵌套的结果每层一个 `try` 展平。** 对可失败 future 加超时得到
@@ -281,6 +287,65 @@ export(main);
   `From(TimeoutError)`，`try(try(io.await(timeout(f, d, io))))` 会把任一失败传出。
 - 当源的集合是开放的，或调用者只需报告失败时，改为返回 `AnyError`，下面仍保留
   有类型的枚举。
+
+### 扩大与缩小
+
+调用一个已经合并了多种失败的函数时，调用者常常会再加上自己的一种，或者处理其中一种、
+把其余的继续传出。两者同样都是声明的枚举：
+
+```yo
+{ println } :: import("std/fmt");
+
+DbError :: enum(ConnectionLost);
+RenderError :: enum(BadTemplate);
+UserError :: enum(Db(e : DbError), NotFound(id : i32));
+impl(UserError, From(DbError)(from : (e -> .Db(e))));
+
+// 扩大：`UserError` 的各个变体，再加一个。`UserError` 的 `From` 逐个变体地匹配，
+// 因此没有枚举嵌套在另一个枚举里。
+PageError :: enum(Db(e : DbError), NotFound(id : i32), Render(e : RenderError));
+impl(
+  PageError,
+  From(UserError)(from : (e -> match(e, .Db(d) => .Db(d), .NotFound(id) => .NotFound(id)))),
+  From(RenderError)(from : (e -> .Render(e)))
+);
+
+find :: (fn(id : i32) -> Result(i32, DbError))(cond((id < i32(0)) => .Err(.ConnectionLost), true => .Ok(id)));
+user :: (fn(id : i32) -> Result(i32, UserError))({
+  v := try(find(id));
+  cond((v == i32(7)) => .Ok(v), true => .Err(.NotFound(id)))
+});
+render :: (fn(u : i32) -> Result(i32, RenderError))(cond((u > i32(100)) => .Err(.BadTemplate), true => .Ok(u + i32(1))));
+page :: (fn(id : i32) -> Result(i32, PageError))({
+  u := try(user(id));
+  .Ok(try(render(u)))
+});
+
+// 缩小：`NotFound` 已被处理，类型表明它不会再出现。
+RestError :: enum(Db(e : DbError), Render(e : RenderError));
+page_or_404 :: (fn(id : i32) -> Result(i32, RestError))(
+  match(
+    page(id),
+    .Ok(v) => .Ok(v),
+    .Err(.NotFound(_)) => .Ok(i32(404)),
+    .Err(.Db(e)) => .Err(.Db(e)),
+    .Err(.Render(e)) => .Err(.Render(e))
+  )
+);
+
+main :: (fn() -> unit)({
+  println(`${page_or_404(i32(7)).is_ok()} ${page_or_404(i32(8)).is_ok()} ${page_or_404(i32(-1)).is_err()}`);
+});
+export(main);
+```
+
+- **扩大** 也可以嵌套枚举：`User(e : UserError)`，配上
+  `` From(UserError)(from : (e -> .User(e))) ``。这是一行而不是一个 `match`，
+  调用者则要多看一层，`.Err(.User(.NotFound(_)))`。
+- **新增的失败会被发现。** 给 `UserError` 再加一个变体，`From` 里的 `match` 就是
+  E0607，直到写明这个变体变成什么。
+- **缩小** 在调用者依赖“这种失败已经不存在”时值得单独声明一个枚举。否则就返回较宽的
+  枚举，用 `other => other` 把其余的传出。
 
 ## 只有一种退出
 

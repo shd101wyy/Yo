@@ -162,6 +162,7 @@
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ is_alternatives, union_of_types_error } :: import("../error-enum.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { try_to_implement_function_by_function_type } :: import("./function-type.yo");
@@ -15623,7 +15624,18 @@ _evaluate_function_call_unanchored :: (
     // operand type must come from the operand itself, not from the
     // bool/etc. type the outer context expects of the operator result.
     saved_et := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-    evaluated_first := try(evaluate_expression_raw(&first_arg, env, ctx));
+    evaluated_first := match(
+      evaluate_expression_raw(&first_arg, env, ctx),
+      .Ok(done) => done,
+      .Err(e) => {
+        // `A | B | C` on types: the inner `A | B` failed, and the message
+        // names all of them.
+        if((op_name == "|") && is_alternatives(&first_arg), {
+          match(union_of_types_error(expr, env, ctx), .Some(whole) => return(.Err(dyn(Box.new(whole)))), .None => ());
+        });
+        return(.Err(e));
+      }
+    );
     ctx.expected_type = saved_et.clone();
     // Evaluated once here to pick the overload; argument matching below must
     // reuse that (see `mark_node_preevaluated`). Unmarked after the call. The
@@ -15758,6 +15770,9 @@ _evaluate_function_call_unanchored :: (
     // `&str` was `unit`, which `check` accepted
     // (issues/fixed/runtime-str-plus-str-passes-check-and-fails-compile.md).
     if((op_methods.len() == usize(0)) && ((is_primitive_type(&receiver_ty) && (!is_unit_type(&receiver_ty) || !op_unit_is_placeholder)) || is_type_hierarchy_type(&receiver_ty) || _is_concrete_nominal_operand(&receiver_ty) || is_opaque_value_type(&receiver_ty) || (_is_closed_operand(&receiver_ty) && get_variables_from_env(env, &op_name).is_empty())), {
+      if((op_name == "|") && is_type_hierarchy_type(&receiver_ty), {
+        match(union_of_types_error(expr, env, ctx), .Some(e) => return(.Err(dyn(Box.new(e)))), .None => ());
+      });
       return(
         .Err(
           dyn(
