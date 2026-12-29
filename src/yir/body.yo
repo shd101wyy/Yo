@@ -317,6 +317,10 @@ derive(CObject, Clone);
 /// holds, none for a result that borrows nothing. `.None` when no body was
 /// read, and then the result may hold what every parameter does. The dump
 /// leaves it out.
+///
+/// `of_trait` is the trait whose member an impl's function is, as that impl
+/// writes the trait: a `def_sig` that is the trait's own has a `Self` with no
+/// bound, and this is the one it has. The dump leaves it out.
 FnRef :: struct(
   name : String,
   def : FuncId,
@@ -326,7 +330,8 @@ FnRef :: struct(
   type_arg_count : u32,
   instance : Option(FuncId),
   (linkage : Linkage) ?= .Yo,
-  (result_holds : Option(ArrayList(String))) ?= .None
+  (result_holds : Option(ArrayList(String))) ?= .None,
+  (of_trait : Option(TypeValue)) ?= .None
 );
 derive(FnRef, Clone);
 /// A static object a body takes the address of: a string literal's bytes, a
@@ -1875,6 +1880,10 @@ impl(
   /// What the opaque result of `f` holds (`FnRef.result_holds`).
   set_fn_result_holds : (fn(self : &mut Self, f : FnRefId, names : ArrayList(String), requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
     self.body.fns(usize(f)).result_holds = .Some(names);
+  }),
+  /// The trait whose member `f` is (`FnRef.of_trait`).
+  set_fn_trait : (fn(self : &mut Self, f : FnRefId, of : TypeValue, requires(usize(f) < self.body.fns.len()), ensures(self.body.fns.len() == old(self.body.fns.len()))) -> unit)({
+    self.body.fns(usize(f)).of_trait = .Some(of);
   }),
   /// The `global` local `local` stands for a C object whose linkage is
   /// `linkage` (`CObject`): said once, when the local is entered.

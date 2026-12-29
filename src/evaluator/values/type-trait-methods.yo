@@ -1010,6 +1010,20 @@ register_trait_default :: (fn(trait_id : &String, label : &String, value : &Eval
   tmd_val := value.clone();
   _trait_method_defaults.with_mut({ tmd_key, tmd_val }(m) => m.insert(tmd_key, tmd_val));
 });
+/// The trait that declares each default member, by the member's function: `Self` in the
+/// member's own type is a variable without a bound, and it has this trait.
+(_default_member_traits : RefCell(HashMap(FuncId, TypeValue))) = RefCell(HashMap(FuncId, TypeValue)).new(HashMap(FuncId, TypeValue).new());
+note_default_member :: (fn(member : &EvalValue, trait_ty : &TypeValue) -> unit)(
+  match(
+    member,
+    Rc(.FuncVal(made, _)) => {
+      (fid, of) := (made.*.*.func_id.clone(), Rc.clone(trait_ty.*));
+      _prev := _default_member_traits.with_mut({ fid, of }(m) => m.insert(fid, of));
+    },
+    _ => ()
+  )
+);
+default_member_trait :: (fn(def : &FuncId) -> Option(TypeValue))(_default_member_traits.with({ def }(m) => m.get(def).cloned()));
 /// A bound that a trait's own `where` puts on one of its associated types:
 /// `where(Self.X <: Bound)`.
 _AssocTypeBound :: struct(label : String, bound : TypeValue);
@@ -1374,6 +1388,8 @@ export(
   get_assoc_type_entries,
   find_associated_const_usize,
   register_trait_default,
+  note_default_member,
+  default_member_trait,
   reset_trait_assoc_bounds,
   register_trait_assoc_bound,
   trait_assoc_bounds,

@@ -1,0 +1,41 @@
+//! A function bound in the `where` of an impl decides what the impl is for, as a trait's does
+//! (`issues/fixed/2026-12-29-a-function-bound-in-the-where-of-an-impl-is-dropped.md`).
+{ assert } :: import("std/assert");
+W :: (fn(comptime(F) : Type) -> comptime(Type))(struct(f : F));
+Tag :: trait(tag : (fn(self : &Self) -> i32));
+impl(generic(F : Type), where(F <: (Fn(v : i32) -> i32)), W(F), Tag(tag : (fn(self : &Self) -> i32)((self.f)(i32(2)))));
+P :: (fn(comptime(A) : Type, comptime(B) : Type, comptime(F) : Type) -> comptime(Type))(struct(a : A, b : B, f : F));
+impl(
+  generic(A : Type, B : Type, F : Type),
+  where(A <: Copy),
+  where(F <: (Fn(v : A) -> B)),
+  P(A, B, F),
+  Tag(
+    tag : (fn(self : &Self) -> i32)({
+      _b := (self.f)(self.a);
+      i32(3)
+    })
+  )
+);
+tag_of :: (fn(generic(T : Type), t : &T, where(T <: Tag)) -> i32)(t.tag());
+w_of :: (fn(generic(F : Type), f : F, where(F <: (Fn(v : i32) -> i32))) -> W(F))(W(F)(f : f));
+p_of :: (fn(generic(A : Type, B : Type, F : Type), a : A, b : B, f : F, where(F <: (Fn(v : A) -> B))) -> P(A, B, F))(P(A, B, F)(a : a, b : b, f : f));
+twice :: (fn(v : i32) -> i32)(v * i32(2));
+test("a function and a closure that the bound takes have the trait", {
+  assert(tag_of(&w_of(twice)) == i32(4), "a named function");
+  k := i32(5);
+  assert(tag_of(&w_of((v : i32) => (v + k))) == i32(7), "a closure");
+  assert(tag_of(&p_of(i32(1), true, (v : i32) => (v > i32(0)))) == i32(3), "a bound over the impl's other binders");
+});
+test("a value that is no function, or another one, does not", {
+  no_function :: Type.impls(W(bool), Tag);
+  comptime_assert(!no_function, "bool");
+  other_result :: Type.impls(W(fn(v : i32) -> bool), Tag);
+  comptime_assert(!other_result, "another result");
+  other_parameter :: Type.impls(W(fn(v : bool) -> i32), Tag);
+  comptime_assert(!other_parameter, "another parameter");
+  a_function :: Type.impls(W(fn(v : i32) -> i32), Tag);
+  comptime_assert(a_function, "the one it asks for");
+  a_mismatch :: Type.impls(P(i32, bool, fn(v : i32) -> i32), Tag);
+  comptime_assert(!a_mismatch, "a result that is not `B`");
+});

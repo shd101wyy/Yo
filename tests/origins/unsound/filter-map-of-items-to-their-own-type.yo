@@ -1,0 +1,23 @@
+// expect: E0911
+// The result of a `filter_map` that wraps the item holds what the item borrows, and outlives it.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+H :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+main :: (fn() -> unit)({
+  y := i32(1);
+  mut(got) := H(y)(r : &y);
+  {
+    x := i32(7);
+    mut(l) := ArrayList(H(x)).new();
+    l.push(H(x)(r : &x));
+    match(
+      l.into_iter().filter_map(h => Option(H(x)).Some(h)).next(),
+      .Some(h) => {
+        got = h;
+      },
+      .None => ()
+    );
+  };
+  println(&got.r.*);
+});
+export(main);

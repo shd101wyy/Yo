@@ -11,7 +11,7 @@
 { t_unit, t_bool, t_void, t_never, t_str, t_i32, t_i64, t_f64, t_usize, t_isize, t_type, t_comptime_int, t_comptime_float, t_comptime_string, t_c_char, t_c_short, t_c_ushort, t_c_int, t_c_uint, t_c_long, t_c_ulong, t_c_longlong, t_c_ulonglong, t_c_longdouble, t_ptr, t_array, t_comptime_list, t_type_app, t_dyn_simple, t_trait, t_trait_simple, t_module_simple, t_fn_trait_simple, t_future_trait_simple, t_future_trait_with_origin, t_some_t, t_with_resolution, t_extern_opaque, register_struct_final, register_enum_final, stamp_struct_final_type_arguments, note_scoped_handle_ctor, t_fn_trait } :: import("../../src/types/creators.yo");
 { bump_type_shape_epoch, type_fact_added, type_to_string } :: import("../../src/types/string.yo");
 { CaptureBorrow, CaptureMode, capture_mode, register_capture_mode, register_capture_borrows, note_gen_struct } :: import("../../src/types/utils.yo");
-{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, TypePart, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, bound_flows, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
+{ PositionKind, Position, TypePositions, PositionPair, TypeStep, ShapeError, TypeBinding, TypeView, TypeWalk, TypePart, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, type_binding, bind_by_name, bind_from_instance, bound_flows, type_walk_new, type_view, positions, static_positions, relate, part, inside_pairs, holds_only_static, result_unions, capture_stores, is_exclusive_capture, shape_error_text } :: import("../../src/evaluator/loans/relate.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
 { Body, BodyBuilder, BodyKey, BodyKind, LocalKind, OriginKind, PlaceId, Step } :: import("../../src/yir/body.yo");
 { Facts, FactsError, Loan, STATIC_VAR, var_text, known_inside, facts_text } :: import("../../src/evaluator/loans/facts.yo");
@@ -606,6 +606,58 @@ test("§3 a field's positions: a mark says which argument's origin it is", {
   // Without marks the two are told apart by nothing.
   plain := _struct("pair_p", "Pair", "ctor_pair_p", "b a", _two(&x, &x), _two(&x, &y), false);
   _same(_part_of(&plain, TypeStep.Field(at : usize(0))), "[0 1 ]", "either");
+});
+/// `Mapped(I, B)`, `Mapped(I, B) :: struct(inner : I, last : Option(B))`.
+_mapped_over_variables :: (fn(ty : &TypeValue) -> Option(TypeValue))({
+  i := t_some_t(&String.from("MI"), usize(1));
+  b := t_some_t(&String.from("MB"), usize(1));
+  match(ty, Rc(.Struct({ id : _ })) => .Some(_struct("mapped_o", "Mapped", "ctor_mapped", "inner last", _two(&i, &_opt(&b)), _two(&i, &b), false)), _ => .None)
+});
+test("§3 a field's positions: a field that is a type variable holds what the argument of that variable does", {
+  // `Mapped(I, B) :: struct(inner : I, last : B)` at `I := Option(&(i32, x))`,
+  // `B := &(i32, x)`: the item of `I` has the shape and the origin of `B`.
+  i := t_some_t(&String.from("I"), usize(1));
+  b := t_some_t(&String.from("B"), usize(1));
+  x := _ref(&t_i32(), "x");
+  mut(binds) := ArrayList(TypeBinding).new();
+  binds.push(type_binding(_id_of(&i), &_opt(&x)));
+  binds.push(type_binding(_id_of(&b), &x));
+  body := TypeView(ty : _struct("mapped_v", "Mapped", "ctor_mapped", "inner last", _two(&i, &b), _two(&i, &b), false), bindings : binds);
+  holders :=
+    (fn(view : &TypeView, at : usize) -> String)({
+      mut(w) := _new_walk();
+      match(part(&mut w, view, &TypeStep.Field(at : at)), .Ok(p) => _holders(&p), .Err(e) => shape_error_text(&e))
+    });
+  _same(holders(&body, usize(0)), "[0 ]", "inner is I's");
+  _same(holders(&body, usize(1)), "[1 ]", "last is B's");
+  // Also where the variable is inside of the field's type.
+  within := TypeView(ty : _struct("mapped_i", "Mapped", "ctor_mapped", "inner last", _two(&_opt(&i), &_opt(&b)), _two(&i, &b), false), bindings : body.bindings.clone());
+  _same(holders(&within, usize(0)), "[0 ]", "I is in inner");
+  _same(holders(&within, usize(1)), "[1 ]", "B is in last");
+  mut(alike) := ArrayList(TypeBinding).new();
+  alike.push(type_binding(_id_of(&i), &x));
+  alike.push(type_binding(_id_of(&b), &x));
+  of_one_shape := TypeView(ty : _struct("mapped_s", "Mapped", "ctor_mapped", "inner last", _two(&_opt(&i), &_opt(&b)), _two(&i, &b), false), bindings : alike);
+  _same(holders(&of_one_shape, usize(0)), "[0 ]", "I is in inner, of one shape");
+  _same(holders(&of_one_shape, usize(1)), "[1 ]", "B is in last, of one shape");
+  // Where the arguments stand in the variables' places nothing says which it is.
+  written := _struct("mapped_w", "Mapped", "ctor_mapped", "inner last", _two(&_opt(&x), &x), _two(&_opt(&x), &x), false);
+  _same(holders(&type_view(&written), usize(0)), "[1 0 ]", "either");
+  // A call can substitute the fields and keep the variables as the arguments. Only the
+  // constructor says then that a field is one of them.
+  mut(same) := ArrayList(TypeBinding).new();
+  same.push(type_binding(_id_of(&i), &_opt(&x)));
+  same.push(type_binding(_id_of(&b), &x));
+  called := TypeView(ty : _struct("mapped_c", "Mapped", "ctor_mapped", "inner last", _two(&_opt(&x), &_opt(&x)), _two(&i, &b), false), bindings : same);
+  asked :=
+    (fn(view : &TypeView, at : usize, ask : Option(OverVariablesFn)) -> String)({
+      mut(w) := type_walk_new(Option(OriginParamsFn).None, .None, ask);
+      match(part(&mut w, view, &TypeStep.Field(at : at)), .Ok(p) => _holders(&p), .Err(e) => shape_error_text(&e))
+    });
+  _same(asked(&called, usize(0), .None), "[1 0 ]", "nothing says that inner is I's");
+  _same(asked(&called, usize(0), .Some(_mapped_over_variables)), "[0 ]", "inner is I's");
+  _same(asked(&called, usize(1), .None), "[1 0 ]", "nor that B is in last");
+  _same(asked(&called, usize(1), .Some(_mapped_over_variables)), "[1 ]", "B is in last");
 });
 test("§3 a field's positions: a mark inside what a type variable is bound to is another instance's", {
   // `Option(&T)` at `T := S(&str)`. The payload's own mark is the option's; the
