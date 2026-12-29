@@ -28,10 +28,18 @@ build :: import("std/build");
 // comptime recursion (AGENTS.md "Common Pitfalls").
 // The heap is not chosen here: `src/main.yo` declares it per compile target
 // (`global_allocator`; plans/verdicts/VERDICTS-113-c0-genb-roots.md).
+// `-Dunits=512`: the C in 512 units, compiled at once and linked with ThinLTO. On
+// a machine with many cores the C is built about five times sooner, after an edit
+// up to 25 times, and `check ./src` with the compiler runs 3.8% more instructions
+// (plans/backlog/COMPILE_TIME.md §7.3). What is released and measured is one file.
+// The default waits for the seed (plans/backlog/SEED_VERSION_AUTOMATION.md).
+units :: build.option(.{ name : "units", description : "C units of the compiler: 1, or 512 for a local build on many cores (sooner, 3.8% slower compiler)", default : "1" });
+comptime_assert((units == "1") || (units == "512"), "-Dunits takes 1 or 512");
 yo_exe :: build.executable(.{
   name : "yo",
   root : "./src/main.yo",
-  optimize : build.Optimize.ReleaseSafe
+  optimize : build.Optimize.ReleaseSafe,
+  emit_chunks : if(units == "512", 512, 0)
 });
 
 tests :: build.test(.{
