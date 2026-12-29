@@ -69,7 +69,7 @@
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled } :: import("../loans/rejections.yo");
+{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed } :: import("../loans/rejections.yo");
 { YoError } :: import("../../error.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { associated_type_written } :: import("../values/impl.yo");
@@ -722,6 +722,11 @@ _lower_atom :: (fn(lx : &mut Lower, node : &AstExpr, want : Want, requires(lx.sc
   // A C function named as a value (`f := toupper`): the address of the
   // symbol, an entry of the body's table (`extern_ref`).
   match(extern_ref(lx, node), .Some(f) => return(.Ok(Lowered.Value(operand : Operand.Func(f : f)))), .None => ());
+  // A body that is left out (`{ ... }`), the one place where the evaluator takes `...`: it
+  // does nothing.
+  if(head_of(node) == "...", {
+    return(.Ok(Lowered.Value(operand : lx.unit_const(node))));
+  });
   info := try(lx.info(node));
   match(
     info.source_variable(),
@@ -1318,6 +1323,11 @@ _leave_trial :: (fn(spec : &BodySpec, loans : &Option(String)) -> unit)(
     true => _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None)
   )
 );
+/// The evaluator swallows what the body `spec` raises: the trial of a generic
+/// definition, whose instances are lowered and judged each.
+_is_swallowed_trial :: (fn(spec : &BodySpec, loans : &Option(String), ensures(!yes || loans.is_some())) -> (yes : bool))(
+  match(loans, .Some(instance) => loan_body_is_swallowed(ast_expr_id(&spec.root), instance), .None => false)
+);
 /// The pass decides and has no verdict on the body rooted at `root`. The
 /// checker's first rejection of the body is then its error. A line on stderr
 /// names the body when a knob asks for the counts (`g_counts_asked`).
@@ -1589,6 +1599,13 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
     },
     .Err(stop) => match(
       stop,
+      // The lowering of a generic definition's trial can stop before a local shows
+      // that it is one (`_open_reason`): the evaluator knows it.
+      (_ && _is_swallowed_trial(spec, loans)) => {
+        _stopped := unlowered_at_take();
+        _count_none(spec, String.from("skipped: abstract trial"));
+        _leave_trial(spec, loans);
+      },
       .Unlowered(head) => {
         met := unlowered_at_take();
         if(g_survey, {
