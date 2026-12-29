@@ -239,7 +239,9 @@ PendingDefEval :: struct(
   /// The valueless forward-declared comptime fn variables this body saw.
   /// Once every one is filled, a re-run that still fails is a real error
   /// in the body (Phase 6 step 2, census site #4), not a forward reference.
-  fwd_vars : ArrayList(Variable)
+  fwd_vars : ArrayList(Variable),
+  /// The id the function was published under, by which its callers name it.
+  fn_id : FuncId
 );
 derive(PendingDefEval, Clone);
 (g_pending_def_evals : RefCell(ArrayList(PendingDefEval))) = RefCell(ArrayList(PendingDefEval)).new(ArrayList(PendingDefEval).new());
@@ -1236,6 +1238,7 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
         // filled, not where the body was defined, and the first evaluation,
         // at the definition, already checked the body's names.
         set_fn_def_site(&mut rp_ctx, Option(FnDefSite).None);
+        set_published_fn_id(&mut rp_ctx, &pd.fn_id);
         rp_out := ArrayList(AstExpr).new();
         rp_prev_trial := set_in_def_time_trial(true);
         rp_depths := forcing_depths();
@@ -2261,7 +2264,7 @@ try_to_implement_function_by_function_type :: (
           // mutual recursion).
           if(has_fwd_comptime_fn_cap, {
             pde_strip_outer := ctx.is_evaluating_function_body_or_async_block.is_some();
-            g_pending_def_evals.with_mut({ body_expr : Rc.clone(body_expr), pde_strip_outer, def_ct_flags, def_param_toks, def_where_entries, function_type : Rc.clone(function_type), fwd_cap_vars, param_labels : Rc.clone(param_labels), param_types : Rc.clone(param_types), result_box : Rc.clone(result_box) }(xs) => xs.push(
+            g_pending_def_evals.with_mut({ body_expr : Rc.clone(body_expr), pde_strip_outer, def_ct_flags, def_param_toks, def_where_entries, function_type : Rc.clone(function_type), fwd_cap_vars, param_labels : Rc.clone(param_labels), param_types : Rc.clone(param_types), result_box : Rc.clone(result_box), fn_id : fn_val_id.clone() }(xs) => xs.push(
               PendingDefEval(
                 body : body_expr.clone(),
                 param_labels : param_labels.*.items.clone(),
@@ -2273,7 +2276,8 @@ try_to_implement_function_by_function_type :: (
                 strip_outer : pde_strip_outer,
                 attempts : usize(3),
                 param_decl_tokens : def_param_toks.clone(),
-                fwd_vars : fwd_cap_vars
+                fwd_vars : fwd_cap_vars,
+                fn_id : fn_id
               )
             ));
           });
