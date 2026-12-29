@@ -116,6 +116,9 @@ The 2026-12-16 backlog audit moved three finished plans to `reference/`
 `MACRO_AND_ISO_REMOVAL` and `MACRO_POLICY` (both superseded by
 `REMOVE_MACROS`, its RM-5) and `AGENT_ONLY_A1_RESULTS` (stage A1's results).
 
+`ERROR_ENUM_EVAL` (2026-12-28) is the result of COMPOSABLE_EFFECTS' eval of how
+models combine failures.
+
 `AGENT_LOOP_NEXT` was folded into `BEND_LAWS_AND_AGENT_LOOP_LESSONS`, and the
 backlog copy of `ASYNC_ITERATION_STREAM` was deleted in favour of the
 `reference/` copy.

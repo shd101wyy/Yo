@@ -244,6 +244,8 @@ line, whatever the enum is. A composite keeps the advice it had: write the `From
 
 **What would reopen it.** VERDICTS-103 §6's count (30 wrapper-shaped `From` impls, or 10 enums with three or more sources), or more than 15% of CE-E's combining functions still falling to `AnyError` or failing after one repair round (the maintainer sets the number). Then a pattern syntax, and a name that is not "union", are designed first.
 
+**CE-E's declared-enum arm was run on 2026-12-28:** 0 of 60 combining functions bad (the limit is 9), all 80 samples right at the first attempt, no `AnyError`; two strong models with the pack, so a ceiling and not a comparison ([record](../archive/ERROR_ENUM_EVAL.md)).
+
 **For the verifier** the declared enum needed one thing, CE-V1, and has it since v0.2.95: `yo check --report` proves an `ensures` through a `try` that converts by a written `From`, a wrapper or a variant-to-variant `match`, and leaves the false twins unproved (`tests/prove-yir/errors.yo`). In v0.2.90 it was a `subset-error` (`v01`), and only the conversion written in place proved (`v02`). So the enum proves what a union would have, and nothing new is trusted.
 
 ### 3.3 The requirements channel: bounds on a context, and provision by value

@@ -1,0 +1,15 @@
+// Right answers with the wide type: the result does not say that a page is always found.
+{ String } :: import("std/string");
+{ PageError, fetch_page } :: import("./sources.yo");
+page_or_default :: (fn(id : i32) -> Result(String, PageError))(match(fetch_page(id), .Err(.NotFound(_)) => .Ok(`no such page`), other => other));
+failure_code :: (fn(r : &Result(String, PageError)) -> i32)(
+  match(
+    r,
+    .Ok(_) => i32(0),
+    .Err(.Net(.Down)) => i32(1),
+    .Err(.Net(.Slow(ms))) => (i32(1000) + ms.*),
+    .Err(.Render(line)) => (i32(200) + line.*),
+    .Err(.NotFound(_)) => i32(-1)
+  )
+);
+export(page_or_default, failure_code);

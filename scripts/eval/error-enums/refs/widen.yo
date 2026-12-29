@@ -1,0 +1,27 @@
+{ StoreError, UserError, RenderError, SendError, load_user, render_profile, send_text } :: import("./sources.yo");
+ProfileError :: enum(Store(e : StoreError), NotFound(id : i32), Suspended(days : i32), Render(e : RenderError), Send(e : SendError));
+impl(
+  ProfileError,
+  From(UserError)(from : (e -> match(e, .Store(s) => .Store(s), .NotFound(id) => .NotFound(id), .Suspended(days) => .Suspended(days)))),
+  From(RenderError)(from : (e -> .Render(e))),
+  From(SendError)(from : (e -> .Send(e)))
+);
+show_profile :: (fn(id : i32) -> Result(i32, ProfileError))({
+  user := try(load_user(id));
+  text := try(render_profile(&user));
+  .Ok(try(send_text(text.as_str())))
+});
+failure_code :: (fn(r : &Result(i32, ProfileError)) -> i32)(
+  match(
+    r,
+    .Ok(_) => i32(0),
+    .Err(.Store(.Offline)) => i32(1),
+    .Err(.Store(.Corrupt(block))) => (i32(100) + block.*),
+    .Err(.NotFound(id)) => (i32(2000) + id.*),
+    .Err(.Suspended(days)) => (i32(300) + days.*),
+    .Err(.Render(.TooLong(len))) => (i32(400) + len.*),
+    .Err(.Send(.Refused)) => i32(5),
+    .Err(.Send(.Full(waiting))) => (i32(600) + waiting.*)
+  )
+);
+export(show_profile, failure_code);
