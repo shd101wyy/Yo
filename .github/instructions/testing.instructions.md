@@ -358,8 +358,9 @@ From an edit in `src/` to a tested binary, in this order:
 1. **`bash scripts/dev-build.sh /tmp/yo-mine`** builds the compiler of the worktree. It is not the canonical
    build (that is `yo build` with the seed, CI's `stage1`): the builder is `$YO_BUILDER` (the newest compiler you
    have; it is also the fastest), and the binary is cached by content for all worktrees of the machine, so the same
-   tree is built once. The C is one file at `-O2`: a compiler linked from chunks runs more instructions
-   (`plans/backlog/COMPILE_TIME.md` §7.3).
+   tree is built once. The C is 512 units linked with ThinLTO where the builder and the C compiler can, else one file: on
+   many cores that is about five times sooner, and the compiler runs 3.8% more instructions (`plans/backlog/COMPILE_TIME.md`
+   §7.3). For a measurement of the compiler itself build one file, `YO_DEV_ONE_FILE=1`.
    It takes its own slot of the heavy lock. It prints the errors `yo check` finds in everything `src/main.yo`
    reaches, so do not run `check ./src` just before it.
 2. **`$YO test <file> <file> … --together`** compiles the tests of several files into one binary: a module they
