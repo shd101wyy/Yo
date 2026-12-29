@@ -258,6 +258,38 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   failed_f := _round(lib_path.clone(), &files, std_path.clone(), io);
   assert(failed_f == usize(0), `fixed body must clean the round, failed=${failed_f.to_string()}`);
 });
+// A template string becomes calls on a name that holds a number, and the number is
+// another one in each parse. `text` and its reader are as they were after the edit of
+// `answer`; before the fix every template of an edited file counted as an edit, and the
+// whole file was checked again with its importers.
+_TPL_LIB_V1 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>4}>`);\nanswer :: (fn() -> i32)(i32(41));\nexport(text, answer);\n";
+_TPL_LIB_V2 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>4}>`);\nanswer :: (fn() -> i32)(i32(42));\nexport(text, answer);\n";
+_TPL_LIB_V3 :: "{ String } :: import(\"std/string\");\ntext :: (fn(n : i32) -> String)(`<${n:>5}>`);\nanswer :: (fn() -> i32)(i32(42));\nexport(text, answer);\n";
+_TPL_APP :: "{ text, answer } :: import(\"./lib.yo\");\nreads_text :: (fn() -> usize)(text(i32(1)).len());\nmain :: (fn() -> unit)({\n  _x := answer();\n});\nexport(main, reads_text);\n";
+test("Phase 3b: a template string that nobody edited is not an edit", {
+  set_retain_walk_contexts(true);
+  dir := `/tmp/yo_check_watch_fixture_template`;
+  io.await(create_dir_all(Path.new(dir.as_str()), io)).expect("test io failed");
+  lib_path := `${dir}/lib.yo`;
+  app_path := `${dir}/app.yo`;
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V1, io)).expect("test io failed");
+  io.await(write_string(Path.new(app_path.as_str()), _TPL_APP, io)).expect("test io failed");
+  std_path := resolve_std_path();
+  _p1 := mm_invalidate_document(lib_path.clone());
+  _p2 := mm_invalidate_document(app_path.clone());
+  mut(files) := ArrayList(String).new();
+  files.push(app_path.clone());
+  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io).expect("test io failed").ok, "initial app check should pass");
+  assert(match(mm_definitions_changed(lib_path.clone()), .Some(v) => !v, .None => false), "the file as it was must report no change");
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V2, io)).expect("test io failed");
+  before := force_pending_count();
+  assert(_round(lib_path.clone(), &files, std_path.clone(), io) == usize(0), "the edit of answer must not fail");
+  delta := (force_pending_count() - before);
+  assert(delta == usize(2), `the edit of answer must re-force exactly answer+main, forced ${delta.to_string()}`);
+  // The specification of a template is a part of it.
+  io.await(write_string(Path.new(lib_path.as_str()), _TPL_LIB_V3, io)).expect("test io failed");
+  assert(match(mm_definitions_changed(lib_path.clone()), .Some(v) => v, .None => false), "an edited template must report a change");
+});
 // A per-def round re-evaluates a dependent from a fresh-id clone of its
 // definition, and the clone is the definition as written: its `&m.*` reads as
 // `&m.*`. Before the fix the clone carried the first pass's rewrite of `m.*`
