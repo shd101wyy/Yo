@@ -1,0 +1,18 @@
+{ println } :: import("std/fmt");
+{ RawMutex } :: import("std/sync/mutex");
+// A guard the program writes: it unlocks when it is dropped.
+Guard :: struct(m : Rc(RawMutex));
+impl(Guard, Drop(drop : (fn(self : &mut Self) -> unit)(self.m.*.unlock())));
+lock_it :: (fn(m : Rc(RawMutex)) -> Guard)({
+  m.*.lock();
+  Guard(m : m)
+});
+main :: (fn() -> unit)({
+  m := Rc(RawMutex).new(RawMutex.new());
+  lock_it(m.clone());
+  println("locked and released, locking again");
+  m.*.lock();
+  println("done");
+  m.*.unlock();
+});
+export(main);
