@@ -37,7 +37,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ type_to_string } :: import("../../types/string.yo");
+{ type_to_string, note_type_fact_missing, type_fact_added } :: import("../../types/string.yo");
 { is_fn_trait_type, is_some_type, is_function_type } :: import("../../types/guards.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_TRAIT_NOT_IMPLEMENTED, E_BORROW_ESCAPES } :: import("../../diagnostics.yo");
@@ -438,6 +438,14 @@ record_closure_capture_verdicts :: (
     },
     .None => ()
   );
+  match(
+    capture_ty,
+    .Some(judged_ct) => {
+      judged := _capture_id_of(&judged_ct.*);
+      type_fact_added(.Captures, &judged);
+    },
+    .None => ()
+  );
 });
 /// A closure-typed SomeT that DECLARES `marker` (`Impl(Fn(...), Send)`): the
 /// obligation was discharged where a value was converted into it (a literal
@@ -727,6 +735,9 @@ closure_capture_struct_marker :: (fn(capture_ty : &TypeValue, marker : &String) 
   if(cap_id.is_empty(), {
     return(Option(bool).None);
   });
+  // Noted whether there is a verdict or not: evaluating the closure again may give
+  // another.
+  _ := note_type_fact_missing(.Captures, &cap_id);
   match(
     g_closure_fids_by_capture.with({ &cap_id }(m) => m.get(cap_id).cloned()),
     .Some(ccm_fids) => {

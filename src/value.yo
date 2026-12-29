@@ -697,7 +697,7 @@ eval_value_eq :: (fn(a : &EvalValue, b : &EvalValue) -> bool)(eval_value_node_eq
 // ---------------------------------------------------------------------------
 // value_to_string
 // ---------------------------------------------------------------------------
-{ type_to_string, bump_type_ctor_epoch } :: import("./types/string.yo");
+{ type_to_string, bump_type_ctor_epoch, note_type_fact_missing, type_fact_added } :: import("./types/string.yo");
 /// Convert an `EvalValue` to a human-readable string for debugging.
 ///
 value_to_string :: (fn(v : &EvalValue) -> String)(
@@ -1156,10 +1156,18 @@ register_enum_cfid :: (fn(enum_id : &String, func_id : &String) -> unit)({
     enum_id_owned := enum_id.clone();
     _prev := g_enum_cfids.with_mut({ func_id_owned, enum_id_owned }(m) => m.insert(enum_id_owned, func_id_owned.clone()));
     bump_type_ctor_epoch();
+    type_fact_added(.Constructor, enum_id);
   });
 });
 lookup_enum_cfid :: (fn(enum_id : &String) -> String)(
-  match(g_enum_cfids.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()), .Some(f) => f, .None => String.from(""))
+  match(
+    g_enum_cfids.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()),
+    .Some(f) => f,
+    .None => {
+      _ := note_type_fact_missing(.Constructor, enum_id);
+      String.from("")
+    }
+  )
 );
 // The variants of the enums each type constructor produced, by func_id
 // (`register_enum_cfid`'s reverse): one shared variant-name list per distinct
@@ -1274,7 +1282,17 @@ register_type_ctor_value :: (fn(func_id : &String, v : &EvalValue) -> unit)({
     tc_val := v.clone();
     _prev := g_type_ctor_values.with_mut({ tc_key, tc_val }(m) => m.insert(tc_key, tc_val));
     bump_type_ctor_epoch();
+    type_fact_added(.ConstructorValue, func_id);
   });
 });
-lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(g_type_ctor_values.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()));
+lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(
+  match(
+    g_type_ctor_values.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(known) => Option(EvalValue).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.ConstructorValue, func_id);
+      Option(EvalValue).None
+    }
+  )
+);
 export(register_type_ctor_value, lookup_type_ctor_value);
