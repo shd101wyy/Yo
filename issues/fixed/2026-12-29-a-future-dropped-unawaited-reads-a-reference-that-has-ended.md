@@ -58,4 +58,20 @@ future that borrows cannot be spawned (E0909). So a value that the body makes wh
 it would keep over an `io.await`, does not count
 (`tests/origins/unsound/future-drop-reads-kept-local-pos.yo`).
 
-@@TABLE@@
+## How wide it was
+
+One program for each shape, made by a function that takes `&s`, then a write of `s`. "D" captures a
+value whose `Drop` reads the reference, "plain" captures the reference itself.
+
+| The value dropped at the end of the block | D, before | D, now | plain, now |
+| --- | --- | --- | --- |
+| a future: of a function, of a generic one, of one declared later, passed on by another function, over a closure value, in a tuple, captured by a second future | accepted, use after free | E0911 | accepted, clean |
+| a closure, a generator, a coroutine, an iterator adapter over a closure, an `Impl(Trait)` | E0911 | E0911 | accepted, clean |
+| `BoxFuture`, an `Option`, a list or a struct of a future, a struct of a closure, `Box(Dyn(Fn))` | E0909 | E0909 | E0909: the holder itself is refused |
+| `io.spawn(f)` | E0909 | E0909 | E0909 |
+| `h := io.spawn_scoped(f)`, not joined | E0938 | E0938 | E0938 |
+
+A future awaited in one branch and dropped in the other is right, and the loan-facts pass accepts
+it. The tree checker, which has to accept too until it is deleted, now refuses it, as it does any
+holder with such a `Drop` that moves in one branch
+(`future-drop-reads-one-branch-pos` in `tests/origins/BOTH-REFUSE.tsv`).
