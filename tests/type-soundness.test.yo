@@ -1453,3 +1453,35 @@ test("soundness: `...` is no value", {
   _left_out();
   assert(true, "a body that is left out is a body");
 });
+
+// ---------------------------------------------------------------------------
+// issues/fixed/2026-12-28-a-run-time-value-of-a-struct-with-a-generic-function-field-names-an-undeclared-c-function.md:
+// a generic function has no C function until a call instantiates it, so a type
+// that holds one is compile-time only.
+// ---------------------------------------------------------------------------
+_field_id :: (fn(generic(T : Type), x : T) -> T)(x);
+_HoldsComptimeParam :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
+_comptime_param_id :: (fn(comptime(T) : Type, x : T) -> T)(x);
+_HoldsOriginGeneric :: struct(f : (fn(generic(x : Origin), a : &(i32, x)) -> i32));
+_read_origin :: (fn(generic(x : Origin), a : &(i32, x)) -> i32)(a.*);
+test("soundness: a type that holds a generic function is compile-time only", {
+  comptime_expect_error({
+    h := _HoldsGeneric(f : _field_id);
+  }, "compile-time known value assignment");
+  comptime_expect_error({
+    h := _HoldsComptimeParam(f : _comptime_param_id);
+  }, "compile-time known value assignment");
+  comptime_expect_error({
+    t := (_field_id, i32(1));
+  }, "compile-time known value assignment");
+  comptime_expect_error({
+    U :: union(f : (fn(generic(T : Type), x : T) -> T), n : i32);
+  }, "Union type fields must be runtime types");
+  h :: _HoldsGeneric(f : _field_id);
+  assert(h.f(i32(4)) == i32(4), "a `::` value calls its generic field");
+  c :: _HoldsComptimeParam(f : _comptime_param_id);
+  assert(c.f(i32, i32(5)) == i32(5), "and its comptime-parameter field");
+  o := _HoldsOriginGeneric(f : _read_origin);
+  n := i32(6);
+  assert(o.f(&n) == i32(6), "a function generic only over origins is one C function");
+});
