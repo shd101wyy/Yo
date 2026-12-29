@@ -12,7 +12,7 @@
 //! ends some runs, and with the range they would go on.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, StmtId, FnRefId, Stmt, Rvalue, Callee, CheckFail, Access, AccessKind, Region, Provenance, Step, stmt_accesses } :: import("./body.yo");
+{ Body, StmtId, FnRefId, LocalKind, Stmt, Rvalue, Callee, CheckFail, Access, AccessKind, Region, Provenance, Step, stmt_accesses } :: import("./body.yo");
 { Graph } :: import("./graph.yo");
 _NEVER :: u32(4294967295);
 /// Where each local is used first and last. The end of its storage is no use.
@@ -33,15 +33,29 @@ through_pointer :: (fn(body : &Body, place : u32, requires(usize(place) < body.p
   });
   false
 });
+/// Whether what stands at `place` is there for others than this run of the body: it
+/// is behind a pointer, in a global, or in what a closure captured, which its next
+/// call finds again.
+_is_outside :: (fn(body : &Body, place : u32, requires(usize(place) < body.places.len()), ensures(r || !through_pointer(body, place))) -> (r : bool))({
+  kind := body.locals(usize(body.places(usize(place)).local)).kind;
+  through_pointer(body, place) || (kind == LocalKind.Global) || (kind == LocalKind.GlobalMut) || (kind == LocalKind.Captures)
+});
+/// Whether statement `s` itself changes something outside, by any of its accesses:
+/// the destination of a call is one of them. What a callee does is not asked here.
+changes_outside :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len())) -> (r : bool))({
+  mut(accesses) := ArrayList(Access).new();
+  stmt_accesses(body, s, &mut accesses);
+  accesses.iter().any({ body }(a) => (match(a.kind, .Assign => true, .Move => true, .Drop(_) => true, _ => false) && _is_outside(body, a.place)))
+});
 /// Whether an access changes the local of its place: takes its value away, ends
-/// it or gives it another. A write through a pointer does not, nor do a pointer
-/// and a `&mut` that are only made.
+/// it or gives it another. A write to a place outside does not (`changes_outside`
+/// is the question there), nor do a pointer and a `&mut` that are only made.
 _changes_local :: (fn(body : &Body, a : &Access, requires(usize(a.place) < body.places.len()), ensures(!changes || (a.kind != AccessKind.StorageDead))) -> (changes : bool))(
   match(
     a.kind,
     .Move => true,
     .Drop(_) => true,
-    .Assign => !through_pointer(body, a.place),
+    .Assign => !_is_outside(body, a.place),
     _ => false
   )
 );
@@ -75,7 +89,7 @@ impl(
   /// check alone, `.None` when they are: control enters at the first of them and
   /// leaves at the check, with no way back; a local that they write, move or
   /// drop is used by them and the check and by nothing else; and the body is not
-  /// left or suspended in between. What they do through a pointer is for `holds`.
+  /// left or suspended in between. What they write outside is for `holds`.
   fault : (
     fn(self : &Self, body : &Body, graph : &Graph, from : StmtId, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(match(&why, .Some(w) => !w.is_empty(), .None => (from <= s)))) -> (why : Option(String))
   )({
@@ -121,8 +135,8 @@ impl(
     mut(stops) := Stops(checks : ArrayList(StmtId).new(), calls : ArrayList(FnRefId).new(), other : false);
     (mut(i) : StmtId) = from;
     while(i < s, i = (i + u32(1)), {
-      // What is written through a pointer stays written.
-      if(match(&body.stmts(usize(i)), .Assign(.Some(place), _) => through_pointer(body, place.*), _ => false), {
+      // What is written outside stays written.
+      if(changes_outside(body, i), {
         stops.other = true;
       });
       match(
@@ -232,4 +246,4 @@ _renumbered :: (fn(s : &Stmt, now : &ArrayList(u32), ensures(match(s, .Return =>
     _ => s.clone()
   )
 );
-export(through_pointer, Ranges, Stops, range_of, erase_checks);
+export(through_pointer, changes_outside, Ranges, Stops, range_of, erase_checks);

@@ -858,9 +858,9 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > rule is proved and stays, and the report says why, as it does for a `requires`. The form that E0637 asks of an observer
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
-> *As built (2026-12-29, `src/verifier/erasable.yo`):* 1 and 3 hold. 2 misses a write to a `mut` global
-> ([issue](../../issues/2026-12-29-a-proved-clause-that-writes-a-global-may-be-erased.md)), which has to be repaired before
-> the pass is called. 4 is not built: every copy stays. The report does not say yet why a proved check would stay.
+> *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
+> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report does
+> not say yet why a proved check would stay.
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
 > with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
