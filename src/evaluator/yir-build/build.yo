@@ -938,10 +938,16 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
 /// type the resolution by the first two after the body is evaluated
 /// (calls/function-type.yo), which is after the hook.
 _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(!is_some_type(&opened) || is_some_type(slot))) -> (opened : TypeValue))({
-  if(!is_some_type(slot), {
+  if(!is_some_type(slot) && none_is_open(kept_some_types(slot)), {
     return(Rc.clone(slot));
   });
   given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
+  // An instance whose argument is a closure keeps the declared `Box(V)`
+  // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
+  // Its body has the type at that `V`.
+  if(!is_some_type(slot), {
+    return(if(!is_some_type(&given) && !is_unit_type(&given) && !is_never_type(&given) && none_is_open(kept_some_types(&given)), given, Rc.clone(slot)));
+  });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
   // usize)` hides one capture record for each `U`). A root that ends in
