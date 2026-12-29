@@ -6412,7 +6412,7 @@ dyn_vtable_slot_result_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> boo
   )
 );
 /// The per-parameter pointer flags of the vtable slot `name` of `dyn_ty`
-/// (a `&mut T` parameter, and a projection's `&T` one),
+/// (`dyn_method_slot_is_ptr`; a `Dyn(Fn(...))`'s `&mut T`),
 /// indexed like a method call's runtime arguments: `[receiver, explicit...]`
 /// (an Fn `call` slot has no receiver parameter, so its flag 0 is `false`).
 /// Empty when `dyn_ty` has no such slot.
@@ -6446,11 +6446,10 @@ dyn_vtable_slot_param_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> Arra
                   match(
                     &ft,
                     Rc(.Func({ param_types : fpts })) => {
+                      slot_flags := dyn_method_slot_is_ptr(&ft);
                       (k : usize) = usize(0);
                       while(k < fpts.len(), {
-                        // A projection's `&T` parameter is a pointer too
-                        // (decision 34, `fn_param_is_ptr_borrow`).
-                        out.push(match(fpts.get(k), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false) || fn_param_is_ptr_borrow(&ft, k));
+                        out.push(match(fpts.get(k), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false) || match(slot_flags.get(k).copied(), .Some(b) => b, .None => false));
                         k = (k + usize(1));
                       });
                     },
@@ -7027,7 +7026,25 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
   );
   out
 });
-export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box, pointee_is_function);
+/// The pointer flags of the `Dyn` vtable slot of the method type `member_ty`,
+/// as `fn_abi_param_is_ptr` gives those of a function. `Self` is erased in a
+/// slot: the hidden type may hold a reference, and its method then takes every
+/// `&T` by pointer (`_params_may_store_a_reference` reads the receiver) and may
+/// keep it. So the slot takes each `&T` after the receiver by pointer, and the
+/// wrapper passes the value where the method takes one. A `unit` has nothing to
+/// point at and its argument has no code
+/// (issues/fixed/2026-12-29-a-dyn-passes-a-reference-argument-by-value-to-a-method-of-a-type-over-a-reference.md).
+dyn_method_slot_is_ptr :: (fn(member_ty : &TypeValue, ensures(r.len() <= fn_param_slots(member_ty).len())) -> (r : ArrayList(bool)))({
+  flags := fn_abi_param_is_ptr(member_ty);
+  slots := fn_param_slots(member_ty);
+  out := ArrayList(bool).new();
+  for(usize(0) .. flags.len(), i => {
+    lends := ((i > usize(0)) && match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) && !_dyn_pointee(&s) && !_fn_pointee(&s) && !is_unit_type(&t_slot_pointee(&s))), .None => false));
+    out.push(lends || match(flags.get(i).copied(), .Some(b) => b, .None => false));
+  });
+  out
+});
+export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, dyn_method_slot_is_ptr, pointee_is_unsized_box, pointee_is_function);
 /// The `Fn(...)` trait a closure-typed value carries: the trait itself, the
 /// `Fn` a `Dyn` lists (also through a `Box(Dyn(...))`, which is called
 /// through its payload, decision 49 S2), or a type variable's `Fn` bound,
