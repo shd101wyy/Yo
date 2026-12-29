@@ -239,12 +239,15 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
   names
 });
 /// What the checks of one function may cost together, in the steps of
-/// `Effort.work`. Every check is tried with `FIRST_WORK` steps, in the order of
+/// `Effort.work`: the search, and `TEXT_WORK` steps for each byte of an
+/// obligation's text, for writing it out. An obligation has all that its function says
+/// before the check, so in a large function the texts are the larger part. Every check is tried with `FIRST_WORK` steps, in the order of
 /// the source, and then each that ran out of them with all that `default_limits`
 /// gives, while the function has steps left. So a few dear checks take nothing
 /// from the cheap ones after them. A verdict depends on its own obligation and
 /// on which of the two tries it is of, whichever function asks first.
-FUNCTION_WORK :: usize(2000000000);
+FUNCTION_WORK :: usize(1000000000);
+TEXT_WORK :: usize(5);
 FIRST_WORK :: usize(2000000);
 _first_limits :: (fn(ensures(r.work == FIRST_WORK)) -> (r : Limits))({
   mut(few) := default_limits();
@@ -462,9 +465,12 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
         Graph.of(&posed.query),
         .Err(why) => _unasked(`the prover does not read it: ${why}`),
         .Ok(g) => {
-          key := sha256_hex(&g.text().into_bytes());
+          text := g.text();
+          written := (text.len() * TEXT_WORK);
+          bytes := text.into_bytes();
+          key := sha256_hex(&bytes);
           v := judge.ask(g, &key);
-          judge.left = if(v.work < judge.left, judge.left - v.work, usize(0));
+          judge.left = judge.left.saturating_sub(v.work + written);
           unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
           _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
         }

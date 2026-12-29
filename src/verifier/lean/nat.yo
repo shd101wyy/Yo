@@ -52,8 +52,26 @@ _down :: (fn(a : _Two, n : u32, requires(n < u32(128)), ensures(r.hi <= a.hi)) -
 _twos :: (fn(a : _Two, requires((a.hi != u64(0)) || (a.lo != u64(0))), ensures(r < u32(128))) -> (r : u32))(
   if(a.lo != u64(0), a.lo.trailing_zeros(), u32(64) + a.hi.trailing_zeros())
 );
-/// The greatest odd number that divides both, which are not 0.
+/// The greatest odd number that divides both, which are not 0 and have one word.
+_common_low :: (fn(a0 : u64, b0 : u64, requires((a0 != u64(0)) && (b0 != u64(0))), ensures((r & u64(1)) == u64(1))) -> (r : u64))({
+  (mut(a) : u64) = (a0 >> u64(a0.trailing_zeros()));
+  (mut(b) : u64) = (b0 >> u64(b0.trailing_zeros()));
+  while(a != b, {
+    if(a < b, {
+      d := (b - a);
+      b = (d >> u64(d.trailing_zeros()));
+    }, {
+      d := (a - b);
+      a = (d >> u64(d.trailing_zeros()));
+    });
+  });
+  a
+});
+/// The same of numbers of two words.
 _common :: (fn(a0 : _Two, b0 : _Two, requires(((a0.hi != u64(0)) || (a0.lo != u64(0))) && ((b0.hi != u64(0)) || (b0.lo != u64(0)))), ensures((r.lo & u64(1)) == u64(1))) -> (r : _Two))({
+  if((a0.hi == u64(0)) && (b0.hi == u64(0)), {
+    return(_Two(hi : u64(0), lo : _common_low(a0.lo, b0.lo)));
+  });
   mut(a) := _down(a0, _twos(a0));
   mut(b) := _down(b0, _twos(b0));
   // Both are odd here, and at each turn.
@@ -125,7 +143,7 @@ impl(
     low := n.sub(&high.shl(u32(64)));
     .Word(hi : _word_of(&high), lo : _word_of(&low))
   }),
-  add : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
+  add : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() && other.is_zero()))) -> (r : Self))({
     match(
       _words(self, other),
       .Some(p) => {
@@ -258,6 +276,9 @@ impl(
     });
     if(other.is_zero(), {
       return(self.clone());
+    });
+    if(self.is_one() || other.is_one(), {
+      return(Self.one());
     });
     match(
       _words(self, other),
