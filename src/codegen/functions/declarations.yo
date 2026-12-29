@@ -7,7 +7,7 @@
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_reference_struct_type, is_cell_primitive_type, is_reference_enum_type, is_unit_type, is_some_type, is_function_type_hard_generic, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_box_future_type, is_never_type } :: import("../../types/guards.yo");
 { type_contains_some_type, func_params_have_raw_some_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
-{ type_contains_some_type_for_codegen_param, type_implements_future } :: import("../../evaluator/trait-checking.yo");
+{ type_contains_some_type_for_codegen_param, type_implements_future, extract_future_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME } :: import("../../expr.yo");
 { lookup_method_callee_value, some_resolution } :: import("../../expr-info.yo");
 { EvalValue } :: import("../../value.yo");
@@ -526,8 +526,15 @@ _async_override_return_type :: (
   });
   Option(String).Some(c_name)
 });
+/// The key of the output of the future `ty`.
+_future_output_key :: (fn(ty : &TypeValue, ensures(match(&key, .Some(text) => (text.len() > usize(0)), .None => true))) -> (key : Option(String)))(
+  match(extract_future_trait_from_type(ty), .Some(Rc(.FutureTraitT({ output }))) => .Some(type_key(&output)), _ => .None)
+);
 /// The future that the function `func_id` returns, as its body says, `.None`
-/// for a function that returns none or a box of one.
+/// for a function that returns none or a box of one. `.None` too where the
+/// type of the body has another output than the signature: two instances of a
+/// generic function share the nodes of a literal in it, and the type is the
+/// other's.
 emitted_future_type :: (fn(func_id : &FuncId, context : &mut CodeGenContext, ensures(match(&r, .Some(ty) => !is_unit_type(ty), .None => true))) -> (r : Option(TypeValue)))({
   entry := match(context.get_function_entry(func_id.clone()), .Some(found) => found, .None => return(.None));
   ft := get_func_type(func_id.clone());
@@ -544,7 +551,8 @@ emitted_future_type :: (fn(func_id : &FuncId, context : &mut CodeGenContext, ens
     .Some(t) => t,
     .None => match(context.get_expr_info(&root), .Some(ei) => Rc.clone(ei.ty()), .None => return(.None))
   );
-  if(type_implements_future(&returned) && !is_unit_type(&returned), .Some(returned), .None)
+  output := _future_output_key(&returned);
+  if(output.is_some() && (output == _future_output_key(&ret)), .Some(returned), .None)
 });
 /// The C spelling of the future a DIRECT CALL resolves to, derived from the
 /// CALLEE's own emitted return (`_async_override_return_type`) instead of the
