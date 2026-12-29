@@ -87,3 +87,10 @@ This is more than a day's work at this lane's build cost (about 55 minutes a sta
 left open. Workarounds: return the generator itself (`-> Impl(Iterator(...))`) and signal absence
 some other way, or box it: `-> Option(Box(Dyn(Iterator(Item := i32))))` with `.Some(dyn(Box.new(gen(…))))` compiles,
 and a `for` over the payload walks it.
+
+## The lowered body (2026-12-30)
+
+`check` accepts the body, and nobody drops the payload in it: the local that a `match` binds is typed by an `Impl(...)` with nothing
+behind it. Rule V8 of the validator of lowered bodies leaves such a local out (`_hides_unknown`, `src/evaluator/yir-build/build.yo`),
+and the body is counted `skipped: unresolved Impl`. With the payload's type known the rule judges the local as any other. Test with a payload
+that has a `Drop`. With an `Impl(Fn(...))` payload the same gap is no internal error but a wrong program: `issues/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`.

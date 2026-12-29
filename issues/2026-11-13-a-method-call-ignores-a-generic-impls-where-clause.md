@@ -36,6 +36,7 @@ $ yo check repro.yo        # develop 6c90536aa: accepted
 | `m.show()` on `N(String)`, a hand-written `impl(generic(T : Type), where(T <: Copy), N(T), Show(…))` | accepted | E0610 |
 | `g(&m)` with `g(generic(T : Type), x : &T, where(T <: Clone))` | E0602 | E0602 |
 | no impl at all | E0610 | E0610 |
+| `w.tag()` on `W(bool)`, an impl with `where(F <: (Fn(v : i32) -> i32))` (v0.2.97) | accepted | E0610 |
 
 No memory error was found: a specialized member body is re-evaluated at the instance, so a body that relies on the
 bound (`Self(v : self.v)` under `T <: Copy`) is rejected there (E0901) instead of copying a `String`. A derived

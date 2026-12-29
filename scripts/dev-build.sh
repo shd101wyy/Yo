@@ -9,8 +9,9 @@
 #  - What was built once is not built again, in any worktree of this machine: the binary is kept under a key made of the
 #    content of src/, std/, vendor/, the manifest, the builder, the C compiler and this recipe. YO_DEV_NO_CACHE=1 builds
 #    it again.
-#  - The C is one file at -O2, as in a release. Chunks (--emit-chunks) compile sooner and give a compiler that runs about
-#    18% more instructions (COMPILE_TIME.md §7.3).
+#  - The C is 512 units linked with ThinLTO where the builder knows --chunk-fallback (v0.2.97) and the C compiler has a linker
+#    for it, else one file. On a machine with many cores that is about five times sooner, and the compiler runs 3.8% more
+#    instructions than a release's (COMPILE_TIME.md §7.3). YO_DEV_ONE_FILE=1: one file, for a measurement of the compiler.
 #  - It takes its own slot of the heavy lock when the machine has one (scripts/heavy-lock.sh); take none around it.
 #    YO_DEV_PRIORITY=1 queues it as a release blocker.
 # Every error `yo check` finds in the modules src/main.yo reaches comes out here too.
@@ -27,6 +28,8 @@ export YO_MAIN_STACK_MB=${YO_MAIN_STACK_MB:-4096}
 export NIX_HARDENING_ENABLE=
 command -v clang > /dev/null || { echo "dev-build: no clang on PATH"; exit 2; }
 FLAGS=(--optimize 2 --cc clang)
+[ -z "${YO_DEV_ONE_FILE:-}" ] && "$YOB" compile --help 2> /dev/null | grep -q -- --chunk-fallback &&
+  FLAGS+=(--emit-chunks 512 --chunk-by module --chunk-fallback)
 sha() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 git -c protocol.file.allow=always submodule update --init -q
 key=$({

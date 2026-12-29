@@ -222,6 +222,18 @@ because the builtin requires ten arguments (`__yo_build_doc expects 10 arguments
 carries it):** `std/build.yo` drops the literal and the builtin takes exactly nine. Failure mode if early: LOUD
 (`build.doc` reports too few arguments while the seed evaluates the build file).
 
+## Seed-gated follow-up (2026-12-29): a local `yo build` of the compiler takes 512 C units by default
+
+`build.yo` has `-Dunits=512` since v0.2.97 with `1` as the default, because `yo build` runs with the code of its builder: a
+builder before v0.2.97 has no fallback to one C file, and fails at the link where clang has no linker that reads bitcode. In
+the PR that raises `SEED_VERSION` to v0.2.97:
+
+- `build.yo`: `default : "512"` in the option `units`, on the systems where it was measured to pay (COMPILE_TIME §7.3), and the
+  comment above it.
+- `-Dunits=1` where the released or the measured binary is built with `yo build`: the release workflow, and the fixpoint,
+  memory-ratchet and performance jobs of CI.
+- The build section of `AGENTS.md`: no `-Dunits=512` any more.
+
 ## Seed-gated follow-up (2026-12-25): one clause for each condition in `src/` and `std/` (v0.2.95)
 
 Since #2739 a `requires`, `where` or `duck` states one thing and is repeated for the next (E0957). The v0.2.93 seed

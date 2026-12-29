@@ -23,7 +23,7 @@
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
-{ ImplsFn, own_ties } :: import("./ties.yo");
+{ impl_bounds, ImplsFn, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -276,7 +276,7 @@ _pair_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, equal : bool, s
 /// of positions and an equality for each invariant one. A type with no position
 /// has nothing to carry, whatever it is read as (a `*T` in a `&T` slot), and a
 /// raw pointer takes nothing: unsafe code is outside the model (§4.1).
-_carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+_carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   if(from.at.is_empty() || match(step_base(&into.view.ty), Rc(.Pointer(_)) => true, _ => false), {
     return(.Ok(()));
   });
@@ -286,7 +286,83 @@ _carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, e
     p := pairs(i);
     _pair_all(d, &from.at(p.a), &into.at(p.b), p.invariant, stmt);
   });
+  _behind_impl(d, from, into, stmt)
+});
+/// `from` as the type that the evaluator found behind its `Impl(...)`: each position is
+/// the one that the `Impl(...)` has, and what that type says is `static` holds nothing.
+_unhidden :: (fn(d : &mut _Derive, from : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
+  if(impl_bounds(&from.view.ty).is_empty(), {
+    return(.Ok(from.clone()));
+  });
+  view := TypeView(ty : step_base(&from.view.ty), bindings : from.view.bindings.clone());
+  table := match(positions(&mut d.walk, &view), .Ok(t) => t, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+  all := _all_of(from, usize(0));
+  mut(at) := ArrayList(_Vars).new();
+  for(&table.positions, p => at.push(if(is_static_origin(&p.*.origin), _Vars.new(), all.clone())));
+  .Ok(_Value(view : view, at : at))
+});
+/// `from` goes to `into`: where that is an `Impl(...)`, or a reference to one, its bounds
+/// are all that is known of `from` from here on (`_met_by`).
+_behind_impl :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  traits := impl_bounds(&into.view.ty);
+  if(!traits.is_empty(), {
+    held := try(_unhidden(d, from, stmt));
+    return(_met_by(d, &held, &traits, false, stmt));
+  });
+  match(
+    (step_base(&into.view.ty), step_base(&from.view.ty)),
+    (Rc(.Reference(to, _, _)), Rc(.Reference(..))) => if(impl_bounds(&to).is_empty() && match(&step_base(&to), Rc(.Reference(..)) => false, _ => true), {
+      return(.Ok(()));
+    }),
+    _ => return(.Ok(()))
+  );
+  inner := try(_part_value(d, from, TypeStep.Pointee, stmt));
+  outer := try(_part_value(d, into, TypeStep.Pointee, stmt));
+  recur(d, &inner, &outer, stmt)
+});
+/// What any caller of a member gives it comes to be in `into`: it is good for that call
+/// alone, so nothing that lives on may have it (N5).
+_any_into :: (fn(d : &mut _Derive, into : VarId, stmt : StmtId, ensures(d.facts.vars.len() == (old(d.facts.vars.len()) + usize(1)))) -> unit)({
+  given := d.facts.add_made_var(stmt);
+  d.facts.lend(stmt, given, true);
+  d.facts.add_pair(given, into, false, stmt);
+});
+/// `held` is read from here on by the bounds `traits` alone, those of an `Impl(...)` or
+/// of a `Dyn`: what they say is `static` has to be `static` in it (`ties_of`).
+_met_by :: (fn(d : &mut _Derive, held : &_Value, traits : &ArrayList(TypeValue), in_dyn : bool, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  impls := match(d.impls, .Some(f) => f, .None => return(.Ok(())));
+  (t : usize) = usize(0);
+  while(t < traits.len(), t = (t + usize(1)), {
+    ties := match(ties_of(&mut d.walk, impls, &held.view.ty, &traits(t), in_dyn, &ArrayList(String).new()), .Ok(found) => found, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
+    (k : usize) = usize(0);
+    while(k < ties.len(), k = (k + usize(1)), {
+      tie := ties(k).clone();
+      match(
+        (tie.from, tie.into),
+        (.Some(from), .None) => if(from < held.at.len(), {
+          ends := held.at(from).clone();
+          _flows_into(d, &ends, STATIC_VAR, stmt);
+        }),
+        (.None, .Some(into)) => if(into < held.at.len(), {
+          vars := held.at(into).clone();
+          for(&vars, v => _any_into(d, v.*, stmt));
+        }),
+        (.None, .None) => _any_into(d, STATIC_VAR, stmt),
+        (.Some(_), .Some(_)) => ()
+      );
+    });
+  });
   .Ok(())
+});
+/// `into = dyn(operand)`: what the pointer refers to is behind the traits of the `Dyn`.
+_erase :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  try(_carry(d, operand, into, stmt));
+  whole := step_base(&into.view.ty);
+  is_dyn := (fn(ty : &TypeValue) -> bool)(match(ty, Rc(.DynT({ required_trait_types : _ })) => true, _ => false));
+  behind := if(is_dyn(&whole), whole, step_base(&try(_part_value(d, into, TypeStep.Pointee, stmt)).view.ty));
+  traits := match(&behind, Rc(.DynT({ required_trait_types })) => required_trait_types.*.*.items.clone(), _ => return(.Ok(())));
+  held := try(_part_value(d, operand, TypeStep.Pointee, stmt));
+  _met_by(d, &held, &traits, true, stmt)
 });
 /// What `from` holds may be at every position of `into`: a value that comes out
 /// of a future or of a generator's frame, whose type says one position for all.
@@ -327,7 +403,7 @@ _ref :: (
     activation : Option(StmtId),
     into : &_Value,
     stmt : StmtId,
-    ensures(d.facts.vars.len() <= (old(d.facts.vars.len()) + usize(1)))
+    ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
   ) -> Result(unit, DeriveError)
 )({
   p := try(_place(d, body, place, stmt));
@@ -456,7 +532,7 @@ _is_newtype :: (
 )(match(ty, Rc(.Struct({ is_newtype })) => is_newtype.*, _ => false));
 /// A newtype and what it wraps have one representation and two shapes, so the
 /// wrapped field is related, not the whole.
-_transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+_transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   mut(from) := operand.clone();
   mut(to) := into.clone();
   while(relate(&mut d.walk, &from.view, &to.view, false).is_err(), {
@@ -476,7 +552,7 @@ _transparent :: (fn(d : &mut _Derive, operand : &_Value, into : &_Value, stmt : 
 /// A cast of a number, or to or from a raw pointer, carries no origin, and
 /// neither does C's conversion of an extern type, which has no position; the ones
 /// that change what a reference points to are related by `relate`'s rules.
-_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
+_cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))(
   match(
     kind,
     .IntToInt => .Ok(()),
@@ -490,7 +566,7 @@ _cast :: (fn(d : &mut _Derive, kind : CastKind, operand : &_Value, into : &_Valu
     .RefToPtr => .Ok(()),
     .Foreign => .Ok(()),
     .Unsize => _carry(d, operand, into, stmt),
-    .DynErase => _carry(d, operand, into, stmt),
+    .DynErase => _erase(d, operand, into, stmt),
     .DynUpcast => _carry(d, operand, into, stmt),
     .DynDowncast => _carry(d, operand, into, stmt),
     .Transparent => _transparent(d, operand, into, stmt)
@@ -859,7 +935,7 @@ _bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
 /// Make true, for each type that the call gives a bounded variable of `sig`, what
 /// the impl by which it has the trait puts from one part of it into another
 /// (`own_ties`): the trait's signature says nothing of the parts of a `Self`.
-_impl_ties :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, of : &Option(TypeValue), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+_impl_ties :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, of : &Option(TypeValue), ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   impls := match(d.impls, .Some(f) => f, .None => return(.Ok(())));
   if(c.bindings.is_empty(), {
     return(.Ok(()));
@@ -869,6 +945,8 @@ _impl_ties :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, of : &Option(T
   e := match(own_ties(&mut d.walk, impls, &met, &c.bindings, of), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
   for(&e.flows, f => match(_find_slot(&c.variables, &f.from), .Some(from) => match(_find_slot(&c.variables, &f.into), .Some(into) => _one_into(d, from, into, c.stmt), .None => ()), .None => ()));
   for(&e.into_static, x => match(_find_slot(&c.variables, x), .Some(from) => _one_into(d, from, STATIC_VAR, c.stmt), .None => ()));
+  for(&e.from_any, x => match(_find_slot(&c.variables, x), .Some(into) => _any_into(d, into, c.stmt), .None => ()));
+  if(e.any_into_static, _any_into(d, STATIC_VAR, c.stmt));
   .Ok(())
 });
 _one_into :: (fn(d : &mut _Derive, from : VarId, into : VarId, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
@@ -1103,7 +1181,7 @@ _lend_elided :: (fn(d : &mut _Derive, c : &_Call, first : usize, requires(first 
       if(!c.tables(i).positions(k).per_call && is_elided_reference(&c.tables(i).positions(k)), {
         (mut(v) : usize) = usize(0);
         while(v < c.params(i)(k).len(), v = (v + usize(1)), {
-          d.facts.lend(c.stmt, c.params(i)(k)(v));
+          d.facts.lend(c.stmt, c.params(i)(k)(v), false);
         });
       });
     });
@@ -1234,7 +1312,7 @@ _first :: (fn(operands : &ArrayList(Option(_Value)), ensures(first.is_none() || 
 /// every place of the frame, and its type cannot name a borrow, so all that the
 /// value holds must be `static`. A slot that hides the value holds it as any
 /// such slot does.
-_start :: (fn(d : &mut _Derive, v : &_Value, dest : &_Value, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+_start :: (fn(d : &mut _Derive, v : &_Value, dest : &_Value, stmt : StmtId, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   if(!is_box_future_type(&step_base(&dest.view.ty)), {
     return(_carry(d, v, dest, stmt));
   });

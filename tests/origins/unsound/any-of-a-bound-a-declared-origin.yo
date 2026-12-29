@@ -1,0 +1,25 @@
+// expect: E0923
+// The bound names the origin of the item, and the caller keeps the value longer
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, v : T) -> unit)));
+K :: (fn(comptime(T) : Type) -> comptime(Type))(struct(c : Option(T)));
+impl(
+  generic(T : Type),
+  K(T),
+  Sink(T)(
+    put : (fn(self : &mut Self, v : T) -> unit)({
+      self.c = .Some(v);
+    })
+  )
+);
+feed :: (fn(generic(S : Type, p : Origin), s : &mut S, v : &(str, p), where(S <: Sink(&(str, p)))) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  mut(k) := K(&str)(c : .None);
+  {
+    b := String.from("hello heap string");
+    feed(&mut k, b.as_str());
+  };
+  match(k.c, .Some(s) => println(s), _ => ());
+});
+export(main);
