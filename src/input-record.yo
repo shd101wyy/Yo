@@ -110,6 +110,17 @@ record_input_file :: (fn(path : &String, content_sha256 : &String) -> unit)({
   g_input_files.with_mut({ fs_entry }(xs) => xs.push(fs_entry));
   g_input_hashes.with_mut({ hash_entry }(xs) => xs.push(hash_entry));
 });
+/// The files that `comptime_read_file` read, by key. The import edges do not name them.
+(g_data_files : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+note_data_file :: (
+  fn(
+    path : &String,
+    ensures(g_data_files.with({ key : canonical_module_path(path) }(s) => s.contains(&key)))
+  ) -> unit
+)({
+  _new := g_data_files.with_mut({ key : canonical_module_path(path) }(s) => s.insert(key));
+});
+data_files :: (fn() -> ArrayList(String))(g_data_files.with(s => s.iter().cloned().collect(ArrayList(String))));
 /// Start a fresh record. `yo compile` calls this before evaluating, so a
 /// long-lived process (the LSP, `check --watch`) does not accumulate.
 reset_input_files :: (fn() -> unit)({
@@ -286,6 +297,8 @@ record_env_read :: (fn(name : &String, rendered : &String) -> unit)({
 env_reads :: (fn() -> ArrayList(String))(g_env_reads.with(_c_clone_strings));
 export(
   record_input_file,
+  note_data_file,
+  data_files,
   reset_input_files,
   module_load_begin,
   module_load_end,

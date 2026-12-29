@@ -175,6 +175,12 @@ mark_owner_always_visible :: (fn(module : &String) -> unit)({
   g_always_visible_owners.with_mut({ module_owned }(xs) => xs.push(_canonical(&module_owned).*.clone()));
   _clear_import_closure_memo();
 });
+/// Every import this process knows, as (importer, what it imports), by module key.
+import_edges :: (fn(ensures(r.len() == g_imports_of.with(m => m.len()))) -> (r : ArrayList(Tuple(String, ArrayList(String)))))({
+  mut(out) := ArrayList(Tuple(String, ArrayList(String))).new();
+  g_imports_of.with({ &mut out }(m) => for(m, (importer, imports) => out.push((importer.clone(), imports.iter().map(i => i.*.*.clone()).collect(ArrayList(String))))));
+  out
+});
 /// Every module reachable from `module` through import edges, `module`
 /// included, in canonical spelling, plus the always-visible owners. The
 /// provider behind `owner_visible_from_current` (type-trait-methods.yo).
@@ -568,6 +574,7 @@ export(
   current_loading_module,
   record_import_edge,
   import_closure_of,
+  import_edges,
   loading_key_for_module,
   mark_owner_always_visible,
   remove_module,

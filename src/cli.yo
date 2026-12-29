@@ -144,7 +144,7 @@
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
-{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
+{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
@@ -181,6 +181,7 @@
   mm_set_project_root,
   mm_register_manifest_import_roots,
   mm_invalidate_document,
+  demand_load_module,
   mm_eval_entry_exprs,
   module_load_outcome_ctx,
   mm_load_file,
@@ -222,7 +223,8 @@
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
 { reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
-{ run_check_watch, run_watch_once, watch_snapshot, wait_for_change } :: import("./check-watch.yo");
+{ RoundNotes, watch_snapshot, wait_for_change, read_changed_paths } :: import("./check-watch.yo");
+{ fork_supported, fork_process, wait_for_child, end_child } :: import("./fork.yo");
 {
   lookup_explain,
   registry_entries,
@@ -3815,15 +3817,14 @@ run_check :: (
   // references an undefined name reports "evaluator OK", so only the
   // ~30-minute suite finds out. plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §1.3.
   set_strict_test_bodies(test_bodies);
-  // Only the watch modes re-force definitions after a module's walk finished;
-  // a one-shot check lets each finished walk release its context (F1), and
-  // records no owner logs, since nothing will invalidate a module (§0.15).
+  // Nothing evaluates a module twice, for a round of the watch is a process of its own:
+  // each finished walk releases its context (F1), and no owner logs are kept (§0.15).
   // `check` never generates code, watch or not (§0.21). It proves every
   // target, and the verifier's match walk reads the compiled match arms of
   // ANY module (a spec-transparent callee can live anywhere), so the arms
   // table is on.
-  set_retain_walk_contexts(watch || watch_once);
-  set_owner_logs_enabled(watch || watch_once);
+  set_retain_walk_contexts(false);
+  set_owner_logs_enabled(false);
   if(report, _keep_bodies_to_prove());
   // The YIR builder reads what codegen reads (a destructuring's lends, an
   // arm's entry drops, a match's mode), so the knob keeps those tables.
@@ -3857,6 +3858,21 @@ run_check :: (
     unsafe(exit(int(1)));
   });
   try(_index_std_exports(std_path.clone(), io));
+  // A watch evaluates the project in children only (`_run_check_watch`). Without fork(2) the
+  // first pass is this process and each round a new one.
+  watching := (watch || watch_once);
+  notes_path := `${temp_dir()}/yo-check-watch-${process_id().to_string()}`;
+  mut(stats) := HashMap(String, String).new();
+  (first_child : i32) = i32(-1);
+  if(watching, {
+    watch_snapshot(&files, &mut stats, io);
+    first_child = _fork_round();
+  });
+  if(first_child > i32(0), {
+    _code := _wait_round(first_child);
+    return(_run_check_watch(&files, &std_path, &notes_path, &mut stats, watch_once, poll_ms, io));
+  });
+  mut(failed_files) := ArrayList(String).new();
   (failed : usize) = usize(0);
   (fi : usize) = usize(0);
   total := files.len();
@@ -3867,6 +3883,7 @@ run_check :: (
       .Some(file_path) => {
         if(!try(check_single_file(&file_path, std_path.clone(), io)), {
           failed = (failed + usize(1));
+          failed_files.push(file_path.clone());
         });
       }
     );
@@ -3885,18 +3902,146 @@ run_check :: (
   mut(name_scope) := module_cache_keys();
   name_scope.extend(files.clone());
   warn_module_names(&name_scope, &files(usize(0)));
-  // Watch modes survive a failing initial pass — that is their whole point.
-  // (Phase C, plans/reference/INCREMENTAL_COMPILATION.md; src/check-watch.yo.)
-  if(watch_once, {
-    try(run_watch_once(&files, std_path.clone(), io));
+  if(first_child == i32(0), {
+    try(_end_round(&failed_files, &std_path, &notes_path, io));
+    end_child(i32(0));
   });
-  if(watch, {
-    try(run_check_watch(&files, std_path.clone(), poll_ms, io));
+  // A failing first pass does not end a watch.
+  if(watching, {
+    return(_run_check_watch(&files, &std_path, &notes_path, &mut stats, watch_once, poll_ms, io));
   });
   if(failed > usize(0), {
     return(.Err(dyn(Box.new(`check: ${failed.to_string()} file(s) failed evaluator coverage`))));
   });
   .Ok(())
+});
+/// `yo check --watch` after its first pass: a round after every change of a file that the
+/// check reads. `once` is the test mode: the changed paths come from stdin, there is one round,
+/// and its number of failed files is the exit code.
+///
+/// The process evaluates std and never the project. A round is a copy of it (`fork.yo`) that
+/// checks the files that a change can reach, and those that failed before, and ends; so it says
+/// what a new `yo check` says, whatever the rounds before have seen. In one process, a fact
+/// kept by source position answered for the code that stood there before
+/// (issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md).
+/// Without fork(2) a round is a new `yo check` of every file.
+_run_check_watch :: (
+  fn(
+    files : &ArrayList(String),
+    std_path : &String,
+    notes_path : &String,
+    stats : &mut HashMap(String, String),
+    once : bool,
+    poll_ms : u64,
+    io : Io
+  ) -> Result(unit, AnyError)
+)({
+  mut(notes) := RoundNotes.new();
+  // A file of std that is itself checked is one of the project's.
+  std_is_checked := files.iter().any(f => is_std_module_key(&canonical_module_path(f)));
+  if(!once, {
+    println(`watch: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
+    unsafe(fflush(.Some(stdout)));
+  });
+  while(true, {
+    // There are none without fork(2), and after a round that did not come to its end.
+    match(
+      io.await(read_to_string(Path.new(notes_path.as_str()), io)),
+      .Ok(text) => {
+        notes.add(&text);
+        try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+      },
+      .Err(_) => ()
+    );
+    if(!std_is_checked, _evaluate_std(&notes.std_modules));
+    beside := notes.files_beside(files);
+    mut(fresh) := ArrayList(String).new();
+    for(&beside, f => if(!stats.contains_key(f), fresh.push(f.clone())));
+    watch_snapshot(&fresh, &mut stats.*, io);
+    mut(watched) := files.clone();
+    watched.extend(beside);
+    changed := if(once, try(read_changed_paths(io)), wait_for_change(&watched, &mut stats.*, poll_ms, io));
+    if(changed.iter().any(f => _needs_new_watch(f, std_is_checked)), {
+      println("watch: std or the project's manifest changed — starting anew");
+      _restart_watch();
+    });
+    started := Instant.now();
+    pid := _fork_round();
+    if(pid == i32(0), {
+      code := match(
+        _check_round(&notes.files_to_check(files, &changed), std_path, notes_path, &started, io),
+        .Ok(n) => n,
+        .Err(err) => {
+          eprintln(`watch: ${err.*.to_string()}`);
+          i32(1)
+        }
+      );
+      end_child(code);
+    });
+    (code : i32) = i32(0);
+    if(pid > i32(0), {
+      code = _wait_round(pid);
+    }, {
+      try(_run_watch_round(&_watch_round_args(&args()), io));
+    });
+    if(once, {
+      unsafe(exit(int(code)));
+    });
+  });
+  .Ok(())
+});
+/// One round, in its own process: checks `files`, prints what each said, leaves its notes for
+/// the watch, and gives the exit code, the number of files that failed.
+_check_round :: (
+  fn(
+    files : &ArrayList(String),
+    std_path : &String,
+    notes_path : &String,
+    started : &Instant,
+    io : Io,
+    ensures(match(&r, .Ok(code) => ((code.* >= i32(0)) && (code.* <= i32(255))), .Err(_) => true))
+  ) -> (r : Result(i32, AnyError))
+)({
+  mut(failed) := ArrayList(String).new();
+  (mut(i) : usize) = usize(0);
+  while(i < files.len(), i = (i + usize(1)), {
+    ok := try(check_single_file(&files(i), std_path.clone(), io));
+    if(!ok, failed.push(files(i).clone()));
+    println(`watch: ${files(i)} — ${if(ok, String.from("OK"), String.from("FAILED"))}`);
+  });
+  println(`watch: rechecked ${files.len().to_string()} file(s), ${failed.len().to_string()} failed (${started.elapsed().as_millis().to_string()}ms)`);
+  try(_end_round(&failed, std_path, notes_path, io));
+  .Ok(if(failed.len() > usize(255), i32(255), i32(failed.len())))
+});
+/// The last things a round does: its warnings, and its notes for the watch.
+_end_round :: (fn(failed : &ArrayList(String), std_path : &String, notes_path : &String, io : Io) -> Result(unit, AnyError))({
+  flush_user_warnings(std_path.clone(), get_global_cache_dir());
+  notes := RoundNotes.of_this_process(failed);
+  try(io.await(write_string(Path.new(notes_path.as_str()), notes.to_text().as_str(), io)));
+  .Ok(())
+});
+/// Evaluates the modules `keys` of std in the watch's own process, so that no round has to: the
+/// one place that makes the state a round starts from.
+_evaluate_std :: (fn(keys : &ArrayList(String)) -> unit)(
+  for(keys, key => {
+    _loaded := demand_load_module(key);
+  })
+);
+/// Whether the change of the file `path` asks for a new watch: the process has evaluated std, and
+/// a manifest decides what every import means.
+_needs_new_watch :: (fn(path : &String, std_is_checked : bool, ensures(r || !path.ends_with("yo.toml"))) -> (r : bool))({
+  key := canonical_module_path(path);
+  path.ends_with(MANIFEST_FILENAME) || path.ends_with("yo.lock") || (key == PRELUDE_MODULE_KEY) || (!std_is_checked && is_std_module_key(&key))
+});
+/// Starts the watch anew in this process's place, with the arguments it was given.
+_restart_watch :: (fn() -> unit)({
+  mut(cstrs) := ArrayList(ArrayList(u8)).new();
+  given := args();
+  cstrs.push(match(current_exe(), .Ok(exe) => exe.to_string(), .Err(_) => given(usize(0)).clone()).to_cstr());
+  (mut(i) : usize) = usize(1);
+  while(i < given.len(), i = (i + usize(1)), cstrs.push(given(i).to_cstr()));
+  unsafe(fflush(.Some(stdout)));
+  _exec_argv(&cstrs);
 });
 /// How far the arg cursor advances for a value option: 1 when the value was
 /// attached (`--flag=value`), 2 for the space form.
@@ -8539,14 +8684,6 @@ _exec_argv :: (fn(exec_cstrs : &ArrayList(ArrayList(u8))) -> unit)({
 // its pages go back to the system. Each worker's stdout and stderr go to files
 // the runner replays in file order, so the stream, the totals and the exit
 // code are the sequential runner's. POSIX only (Linux, macOS).
-//
-// `reset_io_backend` is the async runtime's per-thread backend teardown
-// (std/sys/process); `last_errno` reads errno (std/libc/errno).
-{ reset_io_backend } :: import("std/sys/process");
-{ last_errno } :: import("std/libc/errno");
-/// A `YO_TEST_FORK` worker that exited: its pid (-1 when no child is left)
-/// and its raw wait status.
-_TestForkExit :: struct(pid : i32, status : i32);
 /// The verdict a worker hands back in `<base>.res`.
 _TestForkVerdict :: struct(passed : usize, failed : usize, bailed : bool);
 /// The runner's forked workers, one entry per file in file order.
@@ -8567,43 +8704,6 @@ _TestForkPool :: struct(
   /// would never have run their files.
   bailed : bool
 );
-/// Whether this host runs `YO_TEST_FORK` workers.
-_test_fork_supported :: (fn() -> bool)(
-  cond(
-    (platform == Platform.Linux) => true,
-    (platform == Platform.Macos) => true,
-    true => false
-  )
-);
-/// fork(2) for one worker, or -1 on a host without fork (the runner then keeps
-/// its in-process path).
-_test_fork :: (fn() -> i32)(
-  cond(
-    (platform == Platform.Linux) => _test_fork_posix(),
-    (platform == Platform.Macos) => _test_fork_posix(),
-    true => i32(-1)
-  )
-);
-/// Two things happen before the fork:
-/// - stdio is flushed, or a buffered line would print twice, once from each
-///   process;
-/// - this thread's event loop is torn down. An io_uring ring is a shared
-///   mapping plus a descriptor, so a child that kept it would submit into, and
-///   reap from, the parent's ring (a kqueue is not inherited at all). Each
-///   process creates a fresh backend at its next submission.
-///
-/// The runner forks only between files, where no operation is in flight, and
-/// from the only thread that runs: the compiler starts no thread, and the
-/// process's first thread only waits in pthread_join for the big-stack thread
-/// `main` runs on, which is this one. The child has this thread alone, so it
-/// inherits no lock another thread held.
-_test_fork_posix :: (fn() -> i32)({
-  { fork } :: import("std/libc/unistd");
-  unsafe(fflush(.Some(stdout)));
-  unsafe(fflush(.Some(stderr)));
-  reset_io_backend();
-  i32(unsafe(fork()))
-});
 /// In a worker: send stdout and stderr to `<base>.out` and `<base>.err`, the
 /// files the runner replays. A worker that cannot open them exits at once, and
 /// the runner reports the file as ending without a verdict.
@@ -8640,26 +8740,6 @@ _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
   unsafe(fflush(.Some(stdout)));
   unsafe(fflush(.Some(stderr)));
   unsafe(_exit(int(0)));
-});
-/// Block until one worker exits.
-_test_fork_wait_any :: (fn() -> _TestForkExit)(
-  cond(
-    (platform == Platform.Linux) => _test_fork_wait_any_posix(),
-    (platform == Platform.Macos) => _test_fork_wait_any_posix(),
-    true => _TestForkExit(pid : i32(-1), status : i32(0))
-  )
-);
-/// `waitpid(-1)`: while the pool runs, the workers are the runner's only
-/// children (every batch compile and test binary is a worker's own child).
-_test_fork_wait_any_posix :: (fn() -> _TestForkExit)({
-  { waitpid } :: c_include("<sys/wait.h>", waitpid : (fn(pid : int, status : *int, options : int) -> int));
-  { EINTR } :: import("std/libc/errno");
-  (st : int) = int(0);
-  (r : int) = unsafe(waitpid(int(-1), addr_of(st), int(0)));
-  while((r < int(0)) && (last_errno() == i32(EINTR)), {
-    r = unsafe(waitpid(int(-1), addr_of(st), int(0)));
-  });
-  _TestForkExit(pid : i32(r), status : i32(st))
 });
 /// A whole file's bytes as text, or "" when it cannot be read.
 _test_fork_slurp :: (fn(path : &String) -> String)({
@@ -8748,7 +8828,9 @@ _test_fork_replay_ready :: (fn(pool : &mut _TestForkPool, bail : bool) -> unit)(
 _test_fork_settle :: (fn(pool : &mut _TestForkPool, max_running : usize, bail : bool) -> unit)({
   _test_fork_replay_ready(pool, bail);
   while(pool.running > max_running, {
-    ex := _test_fork_wait_any();
+    // While the pool runs, the workers are the runner's only children (every batch
+    // compile and test binary is a worker's own child).
+    ex := wait_for_child(i32(-1));
     (wi : usize) = usize(0);
     while(wi < pool.pids.len(), {
       wpid := match(pool.pids.get(wi).copied(), .Some(p) => p, .None => i32(0));
@@ -9537,7 +9619,7 @@ run_test :: (
     ),
     .Err(_) => ()
   );
-  if((fork_workers > usize(0)) && !_test_fork_supported(), {
+  if((fork_workers > usize(0)) && !fork_supported(), {
     if(human, {
       eprintln(String.from("test: YO_TEST_FORK needs fork(2) (Linux, macOS); running the files without workers"));
     });
@@ -9935,7 +10017,7 @@ run_test :: (
         break;
       });
       wbase := `${fork_dir}/yo-test-fork-${runner_pid}-${fi.to_string()}`;
-      wpid := _test_fork();
+      wpid := fork_process();
       cond(
         (wpid > i32(0)) => {
           fork_pool.pids.push(wpid);
@@ -12137,7 +12219,7 @@ run_update_cmd :: (
 /// Flag contract:
 ///   yo build [steps..] [--cc <c>] [-t|--target <triple>] [--sysroot <dir>]
 ///            [--build-file <path>] [--list-steps] [--list-options] [--dry-run] [--verbose|-v]
-/// The arguments of one round of `yo build --watch`: the command line `argv`,
+/// The arguments of a round that is a new process: the command line `argv`,
 /// without the program's name and the watch's own options. What follows `--`
 /// is the built program's.
 _watch_round_args :: (fn(argv : &ArrayList(String), ensures(r.len() <= argv.len())) -> (r : ArrayList(String)))({
@@ -12150,7 +12232,7 @@ _watch_round_args :: (fn(argv : &ArrayList(String), ensures(r.len() <= argv.len(
       own = false;
     });
     cond(
-      (own && (arg == "--watch")) => (),
+      (own && ((arg == "--watch") || (arg == "--watch-once"))) => (),
       (own && (arg == "--poll-ms")) => {
         i = (i + usize(1));
       },
@@ -12173,37 +12255,77 @@ _end_watch_round :: (fn(signum : i32) -> unit)({
 _on_watch_sighup :: (fn(data : *u8) -> unit)(_end_watch_round(i32(1)));
 _on_watch_sigint :: (fn(data : *u8) -> unit)(_end_watch_round(i32(2)));
 _on_watch_sigterm :: (fn(data : *u8) -> unit)(_end_watch_round(i32(15)));
-/// One round of `yo build --watch`: a `yo build` of its own with the arguments
-/// `round_args`, so that a round is a clean build and nothing of an earlier one
-/// is left in it. It shares the watch's terminal, streams and process group. A
-/// failed build does not end the watch.
-///
-/// A signal that ends the watch ends the round's process first. Ctrl-C reaches
-/// both by itself; a `kill` of the watch does not, so it is passed on. Windows
-/// has only Ctrl-C.
-_run_watch_round :: (fn(round_args : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
-  self_exe := args().get(usize(0)).cloned().unwrap_or(String.from("yo"));
+/// The signals that `_catch_watch_signals` has a handler for now.
+(g_watch_caught : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+/// From here to `_release_watch_signals` a signal that ends the watch ends the round's process
+/// first. Ctrl-C reaches both by itself; a `kill` of the watch does not, so it is passed on.
+/// Windows has only Ctrl-C.
+_catch_watch_signals :: (fn() -> unit)({
   g_watch_round_pid = i32(0);
   g_watch_signal = i32(0);
-  mut(caught) := ArrayList(i32).new();
   if(platform != Platform.Windows, {
+    mut(caught) := ArrayList(i32).new();
     if(_test_catch_signal(i32(1), _on_watch_sighup), caught.push(i32(1)));
     if(_test_catch_signal(i32(2), _on_watch_sigint), caught.push(i32(2)));
     if(_test_catch_signal(i32(15), _on_watch_sigterm), caught.push(i32(15)));
+    _none := g_watch_caught.replace(caught);
   });
-  unsafe(fflush(.Some(stdout)));
-  child := try(io.await(Command.new(self_exe.as_str()).args(round_args).spawn(io)));
-  g_watch_round_pid = child.id();
+});
+/// `pid` is the round's process.
+_round_started :: (fn(pid : i32) -> unit)({
+  g_watch_round_pid = pid;
   // One that came before the process was there.
   if(g_watch_signal != i32(0), _end_watch_round(g_watch_signal));
-  ended := io.await(child.wait(io));
+});
+_release_watch_signals :: (fn() -> unit)({
   g_watch_round_pid = i32(0);
+  caught := g_watch_caught.replace(ArrayList(i32).new());
   for(&caught, signum => {
     _rc := off_signal(signum.*);
   });
   if(g_watch_signal != i32(0), {
     _rc := kill(i32(process_id()), g_watch_signal);
   });
+});
+/// A copy of this process for a round: 0 in it, its pid here, -1 on a host without fork(2).
+_fork_round :: (fn(ensures(fork_supported() || (pid == i32(-1)))) -> (pid : i32))({
+  if(!fork_supported(), {
+    return(i32(-1));
+  });
+  _catch_watch_signals();
+  pid := fork_process();
+  if(pid > i32(0), _round_started(pid), {
+    // One that came before the fork is the watch's to handle, not its copy's.
+    if(pid == i32(0), {
+      g_watch_signal = i32(0);
+    });
+    _release_watch_signals();
+  });
+  pid
+});
+/// The exit code of the round `pid`; 1 when a signal ended it.
+_wait_round :: (fn(pid : i32, ensures((code >= i32(0)) && (code <= i32(255)))) -> (code : i32))({
+  ended := wait_for_child(pid);
+  _release_watch_signals();
+  signum := (ended.status & i32(127));
+  if(signum != i32(0), {
+    eprintln(`watch: the round was ended by signal ${signum.to_string()}`);
+    return(i32(1));
+  });
+  (ended.status >> i32(8)) & i32(255)
+});
+/// One round of `yo build --watch`: a `yo build` of its own with the arguments
+/// `round_args`, so that a round is a clean build and nothing of an earlier one
+/// is left in it. It shares the watch's terminal, streams and process group. A
+/// failed build does not end the watch.
+_run_watch_round :: (fn(round_args : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
+  self_exe := args().get(usize(0)).cloned().unwrap_or(String.from("yo"));
+  _catch_watch_signals();
+  unsafe(fflush(.Some(stdout)));
+  child := try(io.await(Command.new(self_exe.as_str()).args(round_args).spawn(io)));
+  _round_started(child.id());
+  ended := io.await(child.wait(io));
+  _release_watch_signals();
   status := try(ended);
   if(status.signal() != i32(0), {
     eprintln(`build: FAILED — the build was ended by signal ${status.signal().to_string()}`);

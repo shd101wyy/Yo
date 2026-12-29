@@ -1,33 +1,21 @@
-//! `yo check --watch` — Phase C (revised) of plans/reference/INCREMENTAL_COMPILATION.md.
+//! What the watches of `yo check` and `yo build` share: the state of the watched files, and the
+//! wait for a change. And what a round of `yo check --watch` tells the watch (`RoundNotes`);
+//! the loop is `_run_check_watch` in cli.yo.
 //!
-//! Long-lived incremental checking on the Phase B machinery: after the
-//! initial full pass (run by `run_check` in cli.yo), this loop polls the
-//! checked files' mtime/size, and on a change runs ONE incremental round:
-//! `mm_invalidate_document` (B1 reverse-closure drop + B2 registry purge)
-//! for each changed file, then re-checks ONLY the entry files whose module
-//! key fell out of the cache. Everything else is a module-cache hit, so a
-//! leaf edit re-checks in LSP-edit time (~tens of ms) instead of a full
-//! `check ./src` (~95 s).
-//!
-//! v1 scope (deliberate):
-//!   - The file SET is fixed at startup — a newly created `.yo` file needs a
-//!     watch restart. Deleted files are invalidated and dropped from the set.
+//!   - The list of checked files is made at the start: a new one needs a new watch.
 //!   - Polling only (default 200 ms). The `std/sys/events` fs_event layer is
 //!     a wakeup-only signal on macOS (no path in the callback) and per-dir on
-//!     Linux, so the mtime sweep would still be the source of truth — the
-//!     sweep alone is ~1-3 ms for a src/-sized set, so v1 skips the extra
-//!     platform surface.
-//!   - Editing the prelude (or anything under the std path) exits with a
-//!     restart message: the cached prelude env is deliberately outside
-//!     `mm_invalidate_document`'s reach, and an in-process prelude reload
-//!     double-registers the owner-less prelude registrations.
-//!   - `--watch-once`: deterministic test mode — instead of watching, read
-//!     changed filesystem paths from stdin (one per line, EOF-terminated),
-//!     run exactly ONE round, and exit with the round's failure count. Used
-//!     by the cli-case harness, which cannot mutate files concurrently.
+//!     Linux, so the mtime sweep would still be the source of truth, and it
+//!     takes ~1-3 ms for a src/-sized set.
+//!   - A changed file is a file whose time or size changed. What the text means is not
+//!     compared: `mut(x)` made `x` leaves the tree as it was
+//!     (issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md).
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
-{ module_fs_path } :: import("./utils.yo");
+{ module_fs_path, canonical_module_path, is_std_module_key, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ import_edges, module_cache_keys } :: import("./evaluator/module-loader.yo");
+{ data_files } :: import("./input-record.yo");
+{ replace } :: import("std/mem");
 { emit_rendered_text, flush_user_warnings } :: import("./diagnostics.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -35,11 +23,10 @@
 { metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
-{ exit } :: import("std/process");
 { stdout, fflush } :: import("std/libc/stdio");
 env_mod :: import("std/env");
 { get_global_cache_dir } :: import("./cache.yo");
-{ Instant } :: import("std/time/instant");
+{ Instant, SystemTime } :: import("std/time/instant");
 sleep_mod :: import("std/sys/timer");
 { BufReader } :: import("std/io/bufio");
 { Stdin, stdin } :: import("std/io/stdio");
@@ -52,12 +39,13 @@ sleep_mod :: import("std/sys/timer");
   mm_resolve_entry_abs,
   _take_load_error
 } :: import("./module-manager.yo");
-/// `"${mtime}:${size}"` for a path, or `.None` when the stat fails (file
-/// deleted / transient editor rename). One string keeps the sweep's compare
+/// `"${mtime in ns}:${size}"` for a path: two saves can fall into one second.
+/// `.None` when the stat fails (file deleted / transient editor rename). One string keeps the sweep's compare
 /// and store to a single map.
 _stat_key :: (fn(p : &String, io : Io) -> Option(String))({
   md := match(io.await(metadata(Path.new(p.as_str()), io)), .Ok(v) => v, .Err(_e) => return(Option(String).None));
-  Option(String).Some(`${md.modified_time().to_string()}:${md.len().to_string()}`)
+  at := md.modified().duration_since(SystemTime.from_unix_parts(i64(0), i64(0))).map(d => d.as_nanos()).unwrap_or(i64(0));
+  Option(String).Some(`${at.to_string()}:${md.len().to_string()}`)
 });
 /// One incremental round: invalidate every changed path (B1+B2), then
 /// re-check the entry files whose module key fell out of the cache, in the
@@ -279,38 +267,151 @@ watch_round :: (
   flush_user_warnings(std_path.clone(), get_global_cache_dir());
   .Ok(failed)
 });
-/// Read changed paths from stdin (one per line, until EOF), run ONE round,
-/// exit with the round's failure count. The harness-facing `--watch-once`.
-run_watch_once :: (
-  fn(
-    files : &ArrayList(String),
-    std_path : &String,
-    io : Io
-  ) -> Result(unit, AnyError)
-)({
-  changed := ArrayList(String).new();
+/// The changed paths of `--watch-once`, from stdin, one per line.
+read_changed_paths :: (fn(io : Io, ensures(match(&r, .Ok(paths) => paths.iter().all(p => !p.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), AnyError)))({
+  mut(changed) := ArrayList(String).new();
   rd := BufReader(Stdin).new(stdin());
   (eof : bool) = false;
   while(!eof, {
     // A read error propagates rather than silently ending the list of
     // changed files.
     mut(line) := String.new();
-    cond(
-      (try(io.await(rd.read_line(&mut line, io))) == usize(0)) => {
-        eof = true;
-      },
-      true => {
-        t := line.trim().to_string();
-        if(t.len() > usize(0), {
-          changed.push(t);
-        });
-      }
-    );
+    if(try(io.await(rd.read_line(&mut line, io))) == usize(0), {
+      eof = true;
+    }, {
+      t := line.trim().to_string();
+      if(!t.is_empty(), changed.push(t));
+    });
   });
-  failed := try(watch_round(&changed, files, std_path, io));
-  exit(failed);
-  .Ok(())
+  .Ok(changed)
 });
+/// What the rounds so far have told the watch, which evaluates nothing of the project itself:
+/// what each module imports, the files that were read as data, the modules of std, and the files
+/// that failed in the last round.
+RoundNotes :: struct(
+  imports : HashMap(String, ArrayList(String)),
+  data : HashSet(String),
+  /// In the order in which they were loaded: what a module needs stands before it.
+  std_modules : ArrayList(String),
+  failed : HashSet(String)
+);
+impl(
+  RoundNotes,
+  new : (fn(ensures(r.std_modules.is_empty())) -> (r : Self))(
+    Self(
+      imports : HashMap(String, ArrayList(String)).new(),
+      data : HashSet(String).new(),
+      std_modules : ArrayList(String).new(),
+      failed : HashSet(String).new()
+    )
+  ),
+  /// What this process has seen; `failed` are the files it checked that failed.
+  of_this_process : (fn(failed : &ArrayList(String), ensures(r.failed.len() <= failed.len())) -> (r : Self))({
+    mut(out) := Self.new();
+    for(&import_edges(), edge => {
+      _old := out.imports.insert(edge.0.clone(), edge.1.clone());
+    });
+    for(&data_files(), d => {
+      _new := out.data.insert(d.clone());
+    });
+    for(&module_cache_keys(), key => if(is_std_module_key(key), out.std_modules.push(key.clone())));
+    for(failed, f => {
+      _new := out.failed.insert(f.clone());
+    });
+    out
+  }),
+  /// One line each, a letter and a name: `m` a module, `i` what the module above imports, `d`
+  /// data, `s` a module of std, `f` a file that failed.
+  to_text : (fn(self : &Self) -> String)({
+    mut(out) := String.new();
+    for(&self.imports, (module, imports) => {
+      out.push_str(`m ${module}\n`.as_str());
+      for(imports, i => out.push_str(`i ${i}\n`.as_str()));
+    });
+    for(&self.data, d => out.push_str(`d ${d}\n`.as_str()));
+    for(&self.std_modules, s => out.push_str(`s ${s}\n`.as_str()));
+    for(&self.failed, f => out.push_str(`f ${f}\n`.as_str()));
+    out
+  }),
+  /// Takes over what a round wrote (`to_text`). A module that it did not evaluate keeps what
+  /// is known of it; the files that failed are the round's, which checks every one that failed.
+  add : (fn(self : &mut Self, text : &String) -> unit)({
+    mut(module) := String.new();
+    mut(imports) := ArrayList(String).new();
+    self.failed = HashSet(String).new();
+    for(
+      text.split("\n"),
+      line => if(line.len() > usize(2), {
+        name := line.to_string().substring(usize(2), line.len());
+        cond(
+          line.starts_with("m ") => {
+            if(!module.is_empty(), {
+              _old := self.imports.insert(replace(&mut module, String.new()), replace(&mut imports, ArrayList(String).new()));
+            });
+            module = name;
+          },
+          line.starts_with("i ") => imports.push(name),
+          line.starts_with("d ") => {
+            _new := self.data.insert(name);
+          },
+          line.starts_with("s ") => if(!self.std_modules.contains(&name), self.std_modules.push(name)),
+          true => {
+            _new := self.failed.insert(name);
+          }
+        );
+      })
+    );
+    if(!module.is_empty(), {
+      _old := self.imports.insert(module, imports);
+    });
+  }),
+  /// The paths of what the check reads beside `files`: modules they import, std, data.
+  files_beside : (fn(self : &Self, files : &ArrayList(String), ensures(!r.is_empty())) -> (r : ArrayList(String)))({
+    mut(seen) := HashSet(String).new();
+    for(files, f => {
+      _new := seen.insert(canonical_module_path(f));
+    });
+    mut(out) := ArrayList(String).new();
+    mut(names) := ArrayList(String).new();
+    names.push(String.from(PRELUDE_MODULE_KEY));
+    for(&self.imports, (module, imports) => {
+      names.push(module.clone());
+      names.extend(imports.clone());
+    });
+    for(&self.data, d => names.push(d.clone()));
+    for(&names, n => if(seen.insert(n.clone()), out.push(module_fs_path(n))));
+    // The manifests decide what an import means, there or not.
+    mut(dirs) := HashSet(String).new();
+    for(files, f => {
+      dir := match(Path.new(f.as_str()).parent(), .Some(d) => d.to_string(), .None => String.from("."));
+      if(dirs.insert(dir.clone()), {
+        out.push(`${dir}/yo.toml`);
+        out.push(`${dir}/yo.lock`);
+      });
+    });
+    out
+  }),
+  /// Which of `files` the change of `changed` can make say something else: those that reach a
+  /// changed module through imports, and those that failed. The whole list when a data file
+  /// changed, for no edge says who read it.
+  files_to_check : (fn(self : &Self, files : &ArrayList(String), changed : &ArrayList(String), ensures(r.len() <= files.len())) -> (r : ArrayList(String)))({
+    mut(importers) := HashMap(String, ArrayList(String)).new();
+    for(&self.imports, (module, imports) => for(imports, i => importers.entry(i.clone()).or_insert(ArrayList(String).new()).push(module.clone())));
+    mut(reached) := HashSet(String).new();
+    mut(work) := ArrayList(String).new();
+    (mut(all) : bool) = false;
+    for(changed, c => {
+      key := canonical_module_path(c);
+      all = (all || self.data.contains(&key));
+      work.push(key);
+    });
+    while(!work.is_empty(), {
+      key := work.pop().unwrap();
+      if(reached.insert(key.clone()), match(importers.get(&key), .Some(by) => work.extend(by.clone()), .None => ()));
+    });
+    files.iter().filter(f => (all || self.failed.contains(f.*) || reached.contains(&canonical_module_path(f.*)))).cloned().collect(ArrayList(String))
+  })
+);
 /// Fill `stats` with the current `"${mtime}:${size}"` per path.
 watch_snapshot :: (
   fn(files : &ArrayList(String), stats : &mut HashMap(String, String), io : Io) -> unit
@@ -378,44 +479,4 @@ wait_for_change :: (
   });
   ArrayList(String).new()
 });
-/// The live watch loop: poll mtime/size at `poll_ms`, debounce, round.
-run_check_watch :: (
-  fn(
-    files : &ArrayList(String),
-    std_path : &String,
-    poll_ms : u64,
-    io : Io
-  ) -> Result(unit, AnyError)
-)({
-  stats := HashMap(String, String).new();
-  watch_snapshot(files, &mut stats, io);
-  println(`watch: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
-  unsafe(fflush(.Some(stdout)));
-  while(true, {
-    changed := wait_for_change(files, &mut stats, poll_ms, io);
-    // The std path (prelude and everything under it) is outside the
-    // invalidation machinery's reach — restart instead of corrupting.
-    (std_edit : bool) = false;
-    (pi : usize) = usize(0);
-    while(pi < changed.len(), {
-      match(
-        changed.get(pi).cloned(),
-        .Some(p) => {
-          if(p.contains(std_path.clone()) || p.ends_with(String.from("prelude.yo")), {
-            std_edit = true;
-          });
-        },
-        .None => ()
-      );
-      pi = (pi + usize(1));
-    });
-    if(std_edit, {
-      println(String.from("watch: a std/prelude file changed — restart the watch (the cached prelude env cannot be invalidated in-process)"));
-      exit(usize(2));
-    });
-    _r := try(watch_round(&changed, files, std_path, io));
-    ()
-  });
-  .Ok(())
-});
-export(watch_round, run_watch_once, run_check_watch, watch_snapshot, wait_for_change);
+export(watch_round, RoundNotes, read_changed_paths, watch_snapshot, wait_for_change);

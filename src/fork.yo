@@ -1,0 +1,68 @@
+//! fork(2): a copy of this process, with everything it has evaluated so far. The copy goes on
+//! from there and shares the memory until one of the two writes to it, so what it evaluates
+//! costs the first process nothing and is gone with it.
+//!
+//! `YO_TEST_FORK` runs test files in such copies, and `yo check --watch` its rounds. Windows and
+//! WASI have no fork: `fork_supported` says so, and the caller takes a path of its own.
+{ platform, Platform } :: import("std/process");
+{ stdout, stderr, fflush } :: import("std/libc/stdio");
+{ reset_io_backend } :: import("std/sys/process");
+{ last_errno } :: import("std/libc/errno");
+/// A child that ended: its pid (-1 when there is none left) and its raw wait status.
+ChildExit :: struct(pid : i32, status : i32);
+/// Whether this host has fork(2).
+fork_supported :: (fn() -> bool)((platform == Platform.Linux) || (platform == Platform.Macos));
+/// fork(2): 0 in the child, the child's pid in the parent, -1 when there is no child.
+fork_process :: (fn(ensures(fork_supported() || (pid == i32(-1)))) -> (pid : i32))(
+  cond(
+    (platform == Platform.Linux) => _fork_posix(),
+    (platform == Platform.Macos) => _fork_posix(),
+    true => i32(-1)
+  )
+);
+/// Two things happen before the fork:
+/// - stdio is flushed, or a buffered line would print twice, once from each
+///   process;
+/// - this thread's event loop is torn down. An io_uring ring is a shared
+///   mapping plus a descriptor, so a child that kept it would submit into, and
+///   reap from, the parent's ring (a kqueue is not inherited at all). Each
+///   process creates a fresh backend at its next submission.
+///
+/// The caller forks where no operation is in flight, and from the only thread
+/// that runs: the compiler starts no thread, and the process's first thread
+/// only waits in pthread_join for the big-stack thread `main` runs on, which
+/// is this one. The child has this thread alone, so it inherits no lock
+/// another thread held.
+_fork_posix :: (fn() -> i32)({
+  { fork } :: import("std/libc/unistd");
+  unsafe(fflush(.Some(stdout)));
+  unsafe(fflush(.Some(stderr)));
+  reset_io_backend();
+  i32(unsafe(fork()))
+});
+/// Block until the child `pid` ends, or any child when `pid` is -1.
+wait_for_child :: (fn(pid : i32) -> ChildExit)(
+  cond(
+    (platform == Platform.Linux) => _wait_posix(pid),
+    (platform == Platform.Macos) => _wait_posix(pid),
+    true => ChildExit(pid : i32(-1), status : i32(0))
+  )
+);
+_wait_posix :: (fn(pid : i32) -> ChildExit)({
+  { waitpid } :: c_include("<sys/wait.h>", waitpid : (fn(pid : int, status : *int, options : int) -> int));
+  { EINTR } :: import("std/libc/errno");
+  (st : int) = int(0);
+  (r : int) = unsafe(waitpid(int(pid), addr_of(st), int(0)));
+  while((r < int(0)) && (last_errno() == i32(EINTR)), {
+    r = unsafe(waitpid(int(pid), addr_of(st), int(0)));
+  });
+  ChildExit(pid : i32(r), status : i32(st))
+});
+/// End a forked child. `_exit`, not `exit`: what is left to do at exit is the parent's.
+end_child :: (fn(code : i32) -> unit)({
+  { _exit } :: import("std/libc/unistd");
+  unsafe(fflush(.Some(stdout)));
+  unsafe(fflush(.Some(stderr)));
+  unsafe(_exit(int(code)));
+});
+export(ChildExit, fork_supported, fork_process, wait_for_child, end_child);
