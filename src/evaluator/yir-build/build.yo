@@ -57,6 +57,7 @@
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
+{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
@@ -973,9 +974,17 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
   given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
   // An instance whose argument is a closure keeps the declared `Box(V)`
   // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
-  // Its body has the type at that `V`.
+  // Its scope knows `V`.
   if(!is_some_type(slot), {
-    return(if(!is_some_type(&given) && !is_unit_type(&given) && !is_never_type(&given) && none_is_open(kept_some_types(&given)), given, Rc.clone(slot)));
+    mut(bound) := subst_new();
+    for(kept_some_types(slot), variable => {
+      match(
+        _bound_in_scope(&variable, root, infos),
+        .Some(ty) => match(&variable, Rc(.SomeT({ name : name, frame_level : level })) => subst_add(&mut bound, name, level.*, &ty), _ => ()),
+        .None => ()
+      );
+    });
+    return(substitute(&mut bound, slot));
   });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
@@ -997,7 +1006,7 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
     await_graph_instance_of(&given).is_some() => Option(TypeValue).Some(given),
     true => _hidden_in_tail(root, infos)
   );
-  match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => Rc.clone(slot))
+  match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => _bound_in_scope(slot, root, infos).unwrap_or(Rc.clone(slot)))
 });
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
