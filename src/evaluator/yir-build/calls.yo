@@ -119,7 +119,7 @@
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
 { impl_member_trait } :: import("../values/impl.yo");
-{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ BodyKind, Callee, ClosureTrait, DropWhy, FnRefId, Label, Linkage, LocalId, LocalKind, NO_STMT, Operand, OwnKind, PlaceId, PrimOp, Reason, RuntimeFn, Rvalue, Step, Stmt, StmtId, TypeArg, body_is_closed, c_object_of, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { TypeBinding, bind_from_instance, open_variables } :: import("../loans/relate.yo");
 { place_type, operand_type, sig_is_variadic, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { literal_function } :: import("./aggregates.yo");
@@ -362,6 +362,29 @@ _Lends :: struct(activation : Option(Label), refs : ArrayList(StmtId));
 _no_lends :: (fn(ensures(lends.activation.is_none() && (lends.refs.len() == usize(0)))) -> (lends : _Lends))(
   _Lends(activation : Option(Label).None, refs : ArrayList(StmtId).new())
 );
+/// The place a `&` of `place` is taken of. A name that a header declares may
+/// stand for a macro that is a value, which has no address in C (`M_PI`): what
+/// is lent is a copy. A program can write no `&` of such a name itself.
+_addressed :: (
+  fn(
+    lx : &mut Lower,
+    place : PlaceId,
+    ty : &TypeValue,
+    node : &AstExpr,
+    requires((lx.scopes.len() > usize(0)) && (usize(place) < lx.b.body.places.len())),
+    ensures(usize(at) < lx.b.body.places.len())
+  ) -> (at : PlaceId)
+)({
+  row := lx.b.body.places(usize(place));
+  of_header := ((row.step_count == u32(0)) && match(c_object_of(&lx.b.body, row.local), .Some(.CHeader(..)) => true, _ => false));
+  if(!of_header, {
+    return(place);
+  });
+  copy := lx.temp(ty, &ast_expr_token(node));
+  at := lx.b.place_of(copy);
+  _s := lx.assign(at, Rvalue.Use(operand : Operand.Copy(place : place)), lx.node_prov(node));
+  at
+});
 /// Lend `place` for the operand at `node`: `t = ref(mode, place)`, two-phase
 /// when the mode is `&mut`. The operand is `t`.
 _lend :: (
@@ -376,11 +399,12 @@ _lend :: (
   ) -> Result(Operand, Stop)
 )({
   ty := match(place_type(&lx.b.body, place), .Ok(t) => t, .Err(_) => return(.Err(lx.fault("place-type", `a step of the lent place does not fit the type it is applied to`, node))));
+  lent := if(is_mut, place, _addressed(lx, place, &ty, node));
   t := lx.temp(&t_reference(&ty, is_mut), &ast_expr_token(node));
   at := lx.b.place_of(t);
   p := lx.node_prov(node);
   if(!is_mut, {
-    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : place, activation : .None), p);
+    _s := lx.assign(at, Rvalue.Ref(is_mut : false, place : lent, activation : .None), p);
     return(.Ok(Operand.Copy(place : at)));
   });
   label := match(
