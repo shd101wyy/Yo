@@ -37,7 +37,9 @@ import tarfile
 import tempfile
 
 MAX_BYTES = 300_000  # a larger export says nothing more, only later
-TIMEOUT = 600  # the slowest unaltered export takes 40 to 130 s, depending on the load
+# The slowest unaltered export takes 40 to 130 s, depending on the load. Without the name `Nat.add` its sums are made by
+# unfolding a definition, and the verdict takes 1,000 s.
+TIMEOUT = 3600
 FLAGS = {"isImpredicative", "isK", "hasLargeElim", "hasProjections", "hasEta"}  # an exporter's choice, within the rules
 VERDICTS = {0: "accepted", 1: "refused", 2: "not judged", 3: "accepted in part"}
 
