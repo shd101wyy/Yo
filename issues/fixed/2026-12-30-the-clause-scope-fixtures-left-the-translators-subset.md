@@ -24,5 +24,5 @@ imported function without a contract, and the tests ask for exactly those two.
 ## Fix
 
 `Q` takes a type parameter, and each fixture implements `Q(Here)` for `i32` and `u32` with a `Here` of its own,
-which E0643 allows. A new test in the same file counts the tasks outside the subset. It needs no solver, so every
-run of `tests/internal` has it.
+which E0643 allows. Two new tests in the same file count the tasks outside the subset. They need no solver, so every
+run of `tests/internal` has them.
