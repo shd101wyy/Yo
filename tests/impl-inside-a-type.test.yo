@@ -193,3 +193,22 @@ test("a type variable may be such a type", {
   (p, q) := _twice(i64(1), i64(2));
   assert((p + q) == i64(3), "a tuple");
 });
+/// A parameter whose type names what is inside with a type variable.
+_get_in :: (fn(generic(T : Type), q : &Option(T), where(T <: Num)) -> i64)(match(q, .Some(x) => x.get(), .None => i64(0)));
+_call_in :: (fn(generic(F : Type), q : Option(F), where(F <: (Fn() -> i64))) -> i64)(match(q, .Some(f) => f(), .None => i64(0)));
+test("a parameter", {
+  comptime_expect_error({
+    f :: (fn(q : Option(Impl(Num))) -> bool)(q.is_some());
+  }, "The type `Option(Impl(Num))` of parameter \"q\" holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(q : &Option(Impl(Fn() -> i64))) -> bool)(q.is_some());
+  }, "of parameter \"q\" holds an `Impl(...)` inside another type");
+  comptime_expect_error({
+    f :: (fn(q : Tuple(Adder, i32)) -> i32)(q.1);
+  }, "of parameter \"q\" holds an `Impl(...)` inside another type");
+  w := _num(i64(3));
+  assert(_get_in(&Option(type_of(w)).Some(w)) == i64(3), "a value of a trait");
+  a := i64(4);
+  (g : Impl(Fn() -> i64)) = ({ a }() => a);
+  assert(_call_in(Option(type_of(g)).Some(g)) == i64(4), "a closure");
+});
