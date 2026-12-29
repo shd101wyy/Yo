@@ -1,5 +1,5 @@
 export YO_STD="$REPO_ROOT/std" NO_COLOR=1
-trap 'kill $watch 2>/dev/null; wait $watch 2>/dev/null; rm -rf work' EXIT
+trap 'kill $watch 2>/dev/null; wait $watch 2>/dev/null; cd "$top"; rm -rf work' EXIT
 codes() { grep -oE '^error\[E[0-9]+\]|^error:' | sort -u | paste -sd, -; }
 rounds() { grep -c "^watch: rechecked" log.txt; }
 # start: a watch over the files that are there, and its first pass.
