@@ -237,7 +237,7 @@ would save part of that and cost a second code generator for each target, beside
 
 | | Item | Expected | When |
 | --- | --- | --- | --- |
-| **A1** | The evaluated prelude and std are stored once per toolchain, as a process image | `check` of a small program from 10 to 13 s to about 0.5 s (E); a build with nothing to do from 17 s to under 1 s (E) | Linux v0.2.97, macOS and Windows v0.2.98 |
+| **A1** | The evaluated prelude and std are stored once per toolchain, as a process image | `check` of a small program from 10 to 13 s to about 0.5 s (E); a build with nothing to do from 17 s to under 1 s (E) | Linux v0.2.98 (it was v0.2.97), macOS and Windows v0.2.98 |
 | **A2** | Bodies of std checked on demand (EP12) | At most 3 times without A1 (M: 66% of the samples are under a body); with A1, a smaller image and a cheaper first run | v0.2.98 to v0.2.100 |
 | **A3** | lld as the linker, from the bundled toolchain; a runtime template that a program does not use is not in its C. Then ask [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) BT-D8 again (no precompiled runtime): its condition, a C unit above half of an ordinary build, holds once A1 is in | The C step from 1.4 s to 0.65 s with lld alone (M, by parts), to about 0.3 s with less C (E), to about 0.1 s with a precompiled runtime (E) | lld with the bundle, v0.2.97 to v0.2.99; BT-D8 at v0.2.100 |
 | **A4** | Disk: a cap and automatic cleaning (§6) | | v0.2.97 |

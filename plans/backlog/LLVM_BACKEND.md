@@ -511,7 +511,7 @@ adds no twin to any fix, and KY was admitted beside the campaign on those terms 
 | now | check layouts on every C compile; print hand-built bodies and have clang verify them | `src/yir/` is merged |
 | CK1 (v0.2.95) | print every non-suspending body of `./src`, `./std` and the tests, and assemble each (no run) | the bodies are complete |
 | `p-reach` and the switch (v0.2.96) | build and run programs under `auto` | the C printer catches what IR lacks |
-| L6 (v0.2.97) | everything, with no fallback | frames |
+| L6 (v0.2.98; it was v0.2.97) | everything, with no fallback | frames |
 
 ## 7. Gates, oracles, and the C backend afterwards
 
