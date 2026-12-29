@@ -225,10 +225,10 @@ _through_pointer :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : 
   });
   _result(n, sig, called, &Option(String).None, &name)
 });
-/// The call of the member `m` through the `Dyn` that `code` points at.
-_through_vtable :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, label : &String, code : &String, args : OperandList, takes_self : bool, ensures(r.is_err() || sig_result(sig).is_some())) -> (r : Result(CValue, Unprinted)))({
-  params := if(takes_self, c_slot_params(sig), c_params(sig, true));
-  text := try(_arguments(p, n, body, &params, .Some(`${code.*}.data`), args, label));
+/// The call of the member `label` through the `Dyn` that `code` points at;
+/// `params` are those of its slot in the vtable, the receiver's first.
+_through_vtable :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, label : &String, code : &String, args : OperandList, params : &ArrayList(CParam), ensures(r.is_err() || sig_result(sig).is_some())) -> (r : Result(CValue, Unprinted)))({
+  text := try(_arguments(p, n, body, params, .Some(`${code.*}.data`), args, label));
   _result(n, sig, `${code.*}.vtable->${label.*}${text}`, &Option(String).None, label)
 });
 _dyn :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, m : &DynMember, recv : Operand, args : OperandList, ensures(r.is_err() || type_of_operand(body, recv).is_ok())) -> (r : Result(CValue, Unprinted)))({
@@ -254,9 +254,13 @@ _dyn :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, m : &DynMember, re
     into := try(operand_code(p, n, body, body.operands(usize(args.first))));
     return(.Ok(CValue.Effect(code : `${code}.vtable->__yo_clone_into(${code}.data, ${into}.data)`)));
   });
-  // The call of a closure trait is `call` in every vtable that has it.
-  label := if((m.label == "call") && closure_fn_trait_of(&to).is_some(), String.from("call"), n.member(&to, &MemberName.Yo(label : m.label.clone())));
-  _through_vtable(p, n, body, &m.sig, &label, &code, args, true)
+  // The call of a closure trait is `call` in every vtable that has it, and its
+  // slot takes what a closure takes, not what a method's slot does.
+  if((m.label == "call") && closure_fn_trait_of(&to).is_some(), {
+    return(_through_vtable(p, n, body, &m.sig, &m.label, &code, args, &c_params(&m.sig, false)));
+  });
+  label := n.member(&to, &MemberName.Yo(label : m.label.clone()));
+  _through_vtable(p, n, body, &m.sig, &label, &code, args, &c_slot_params(&m.sig))
 });
 /// The call of the closure `recv`: of its function when its type says which
 /// one, through the vtable of a `Dyn(Fn(...))`, or of a function value that
@@ -273,7 +277,7 @@ _closure :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, recv : Operand
   });
   if(is_dyn_type(&callee) && lent.is_some(), {
     code := try(operand_code(p, n, body, recv));
-    return(_through_vtable(p, n, body, sig, &String.from("call"), &code, args, false));
+    return(_through_vtable(p, n, body, sig, &String.from("call"), &code, args, &c_params(sig, true)));
   });
   if(unique_box_payload_type(&callee).is_some(), {
     return(.Err(unprinted(Why.Closure, name)));
