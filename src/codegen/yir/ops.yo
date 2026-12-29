@@ -137,8 +137,13 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
   });
   fits := match(op, .AddFits => "add", .SubFits => "sub", .MulFits => "mul", _ => "");
   if(fits.len() > usize(0), {
-    if(num != Num.Int, {
-      return(.Err(no_meaning));
+    layout := match(integer_layout(&step_base(&a_ty)), .Some(l) => l, .None => return(.Err(no_meaning)));
+    // An unsigned difference is not less than zero where `a >= b`. gcc's
+    // second CSE pass drops the subtraction that `__builtin_sub_overflow` made
+    // while another `a - b` still reads it
+    // (issues/fixed/2026-12-29-gcc-drops-the-difference-of-builtin-sub-overflow.md).
+    if((op == PrimOp.SubFits) && !layout.signed, {
+      return(value(`(${a} >= ${b})`));
     });
     exact := try(c_type_with_bytes(n, &a_ty));
     return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &((${exact}){0})))`));

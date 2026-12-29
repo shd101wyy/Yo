@@ -18,12 +18,14 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
-{ Body, BodyKind, LocalId, Local, Linkage, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
+{ t_unit } :: import("../../types/creators.yo");
+{ Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
 { c_params } :: import("../shared/prototype.yo");
+{ STATE_FIELD, held_places } :: import("../shared/step.yo");
 { CValue, CLocal, CLine, Printer, local_c_name, has_no_bytes, c_type_of, c_type_with_bytes, as_passed } :: import("./core.yo");
 { place, address } :: import("./places.yo");
 { operand, type_of_operand, aggregate, fill, array_of, discriminant, len_of, check, drop_place } :: import("./values.yo");
@@ -31,6 +33,8 @@
 { cast, as_held } :: import("./casts.yo");
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
+{ async_literal } :: import("./starts.yo");
+{ step_local, dispatch, suspend_yield, finish, in_states } :: import("./steps.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -44,6 +48,13 @@ CFrame :: struct(
   takes_captures : bool
 );
 derive(CFrame, Clone);
+/// Some statement of `body` is a `suspend`.
+_suspends :: (fn(body : &Body, ensures(!found || (body.stmts.len() > usize(0)))) -> (found : bool))({
+  for(&body.stmts, stmt => {
+    if(match(stmt, .Suspend(..) => true, _ => false), return(true));
+  });
+  false
+});
 /// Why `body` is not one this printer starts, `.None` when it is.
 _refused :: (fn(body : &Body, frame : &CFrame, g : &Graph, ensures(r.is_some() || (body.closed && body.complete))) -> (r : Option(Unprinted)))(
   cond(
@@ -57,7 +68,12 @@ _refused :: (fn(body : &Body, frame : &CFrame, g : &Graph, ensures(r.is_some() |
       .Init => .None,
       .Test => .None,
       .Closure => if(frame.takes_captures, .None, .Some(unprinted(Why.Closure, String.from("a closure's body in a function that is none")))),
-      .Async => .Some(unprinted(Why.Suspend, String.from("an async body"))),
+      // One without an await is the C function that its future's step calls.
+      .Async => cond(
+        _suspends(body) => .Some(unprinted(Why.Suspend, String.from("an async body with an await"))),
+        frame.takes_captures => .None,
+        true => .Some(unprinted(Why.Closure, String.from("an async body in a function that is no closure")))
+      ),
       .Generator => .Some(unprinted(Why.Suspend, String.from("a gen body"))),
       .Coroutine => .Some(unprinted(Why.Suspend, String.from("a coro body")))
     )
@@ -219,6 +235,7 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
     ),
     .None => ()
   );
+  value := try(_rvalue(p, n, body, rv));
   // The record of an `async`, a `gen` or a `coro` literal lies in the block of
   // what it makes, whose type is another.
   match(
@@ -226,13 +243,20 @@ _assign :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, dest : Opti
     .Aggregate(.Captures, ty, _) => match(
       &into,
       .Some(at) => if(try(c_type_of(n, ty)) != try(c_type_of(n, &at.ty)), {
-        return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal"))));
+        record := match(value, .Code(code) => Option(String).Some(code), .Effect(_) => .None, .Nothing => .None);
+        match(
+          n.start_frame(&at.ty, &at.code, &record),
+          .Some(lines) => {
+            for(&lines, l => p.line(l.as_str()));
+            return(.Ok(()));
+          },
+          .None => return(async_literal(p, n, at, &record))
+        );
       }),
       .None => ()
     ),
     _ => ()
   );
-  value := try(_rvalue(p, n, body, rv));
   given := match(rv, .Use(o) => Option(TypeValue).Some(try(type_of_operand(body, o.*))), .Aggregate(_, ty, _) => .Some(Rc.clone(ty)), _ => .None);
   match(
     (value, into),
@@ -259,7 +283,11 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     .Drop(at, _, _) => drop_place(p, n, body, at.*),
     .StorageDead(_) => .Ok(()),
     .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, fail, &body.provenance.index(usize(s)).token),
-    .Suspend(..) => .Err(unprinted(Why.Suspend, String.from("a suspension"))),
+    .Suspend(kind, state, value, dest) => match(
+      kind.*,
+      .Yield => suspend_yield(p, n, body, state.*, value.*, dest.*),
+      .Await(_) => .Err(unprinted(Why.Suspend, String.from("an await in an async body")))
+    ),
     .Asm(template, ins, outs, noreturn) => asm_statement(p, n, body, template.*, ins.*, outs.*, noreturn.*),
     .Branch(tested, targets) => _branch(p, n, body, s, tested.*, targets.*),
     .Jump(target) => {
@@ -268,6 +296,11 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     },
     .Return => {
       result := p.locals.index(usize(body.signature.result)).clone();
+      if(p.step.is_some(), {
+        code := match(result, .Var(name) => Option(String).Some(name), .At(at) => .Some(at), .Nothing => .None, .Outside => .None);
+        finish(p, &code);
+        return(.Ok(()));
+      });
       match(
         result,
         .Var(name) => {
@@ -391,6 +424,66 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
 });
-export(CFrame, print_body);
+/// The state of the printer for the step of `body`, or for the release of its
+/// frame.
+_step_printer :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(p) => p.step.is_some(), .Err(_) => true))) -> (r : Result(Printer, Unprinted)))({
+  if(body.frame.is_none(), {
+    return(.Err(unprinted(Why.Form, String.from("a body without a frame"))));
+  });
+  mut(p) := Printer.new();
+  p.step = .Some(body.kind);
+  frame := CFrame(sig : t_unit(), param_names : ArrayList(String).new(), result : String.from("int"), takes_captures : false);
+  for(body.locals.indices(), l => {
+    ty := Rc.clone(body.locals.index(l).ty);
+    where_ := cond(
+      (local_role(body, u32(l)) == LocalRole.Global) => try(_outside(n, body, u32(l), &frame)),
+      try(c_type_of(n, &ty)).is_none() => CLocal.Nothing,
+      true => step_local(body, u32(l))
+    );
+    p.locals.push(where_);
+  });
+  .Ok(p)
+});
+/// The lines of the step of `body`, whose frame is laid out, or everything
+/// this printer has no text for in it.
+print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) => body.frame.is_some(), .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
+  mut(missing) := ArrayList(Unprinted).new();
+  mut(p) := match(
+    _step_printer(n, body),
+    .Ok(made) => made,
+    .Err(why) => {
+      missing.push(why);
+      return(.Err(missing));
+    }
+  );
+  g := build_graph(body);
+  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  dispatch(&mut p, body, &g);
+  // The first resume brings the parameter.
+  for(&body.signature.params, l => {
+    match(p.locals.index(usize(l.*)).clone(), .Var(name) => p.line(`${name} = __yo_arg;`.as_str()), .At(code) => p.line(`${code} = __yo_arg;`.as_str()), .Nothing => (), .Outside => ());
+  });
+  _statements(&mut p, n, body, &g, &mut missing);
+  if(missing.len() > usize(0), {
+    return(.Err(missing));
+  });
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
+});
+/// The lines that drop what the frame of `body` holds in its state. A body
+/// that has returned holds nothing.
+print_release :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(r.is_err() || body.frame.is_some())) -> (r : Result(ArrayList(CLine), Unprinted)))({
+  mut(p) := try(_step_printer(n, body));
+  held := held_places(body);
+  if(held.len() > usize(0), p.line(`int s = sm->${STATE_FIELD};`.as_str()));
+  for(&held, row => {
+    p.line(`if (${in_states(&row.states)}) {`.as_str());
+    p.depth = (p.depth + usize(1));
+    try(drop_place(&mut p, n, body, row.place));
+    p.depth = (p.depth - usize(1));
+    p.line("}");
+  });
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _ } => .Ok(lines))
+});
+export(CFrame, print_body, print_step, print_release);
