@@ -185,7 +185,7 @@ Not measured:
   holds all of `Lean`'s.
 - **Substitution that waits.** `casesOn` and a `match` get all their branches substituted, and one is used. A
   machine with environments would not build the others. Its ceiling is the store, the memo tables and the substitution
-  together: 57% of the instructions in `Init` and 77% in the proofs. This is the large one, and a redesign of `whnf_core`.
+  together: 57% of the instructions in `Init` and 77% in the proofs. This is the large one, and a redesign of `whnf_core`: §10.
 - **Threads.** Declarations can be judged in any order once the file is read, and reading is 8 to 11% of the time. Dealt out in turn to
   four workers, the shares differ by 10% at most (M, from the time of each declaration). *Estimate:* a third of the wall time on
   four cores. Row 6 is its first half. Four processes instead of threads would need four times the memory.
@@ -230,3 +230,132 @@ yo check ./std --std-path ./std --report --proofs-to std.ndjson
 - The arena's suite, because the kernel in the tree was not changed.
 - A second run of the times of §3. The machine was busy: read a difference of 15% in CPU time as noise. The
   instructions repeat to within 0.1%.
+
+## 10. How the fastest checkers do it, and what Yo's kernel can take
+
+A design note of 2026-12-30. No code is adopted by it. The numbers of other checkers are the arena's (its results of
+2026-12-29 at revision `e103a07f`). Their sources and notes were read at the revisions that the arena pins. None was run here.
+
+| Checker | Language, lines without comments | Threads | `init` | `mathlib` | Memory, `mathlib` | How |
+| --- | --- | --- | --- | --- | --- | --- |
+| lojok | Mojo, 25,000 | 8 | 4.0 G | 64 G | 7.3 GB | values |
+| lean-meat, bee-lean | Rust, 44,000 | 1 | 4.2 G, 4.5 G | 67 G, 74 G | 14.5, 11.7 GB | nodes of the file with environments |
+| Doppio | x86-64 assembly with a proof in Lean | 1 | 4.6 G | 99 G | 11.4 GB | not read |
+| Diesis | C#, 131,000 | 8 | 5.8 G | 83 G | 9.6 GB | values |
+| Lean.jl | Julia, 10,000 | 1 | 10.5 G | 179 G | 13.4 GB | values |
+| corn | C, 4,200 | 8 | 22 G | 291 G | 0.7 GB | substitution |
+| Pestka | Aver, 34,000 | 8 | 75 G | 1,635 G | 3.9 GB | substitution |
+| Lean's kernel | C++ | 1 | 258 G | 7,245 G | 6.2 GB | substitution |
+| Yo's kernel (this machine, develop) | Yo, 6,700 | 1 | 320 G | – | – | substitution |
+
+"Values" is normalization by evaluation: a term is evaluated in an environment, a function is kept as its body with that
+environment, and nothing is substituted into a body until something looks at it.
+
+### Is the work the same?
+
+**Yes, every declaration is judged.** None of the checkers in the table accepts a bad file of the arena (Doppio, corn and
+Pestka decline some). What they skip is work whose answer they already have:
+
+- **Threads are not the reason.** The arena counts the instructions of all threads. lean-meat, bee-lean, Doppio and Lean.jl
+  use one.
+- **What is found outlives the declaration.** lojok, Lean.jl, corn and Pestka keep it over many declarations, and empty the
+  tables when they are full. Lean's kernel, and ours, start each declaration with empty ones.
+- **A variable has the same name when its binder is met again** (corn, Pestka), so what was found under it holds again. Lean
+  and we make a new one each time.
+- **One entry per term** holds its type, its normal forms and more (corn). We look in ten hash tables.
+- **What cannot matter is not computed:** the branches of a `match` that are not taken, an argument that the body never reads,
+  the comparison of two proofs of one proposition.
+- **The first ones go further.** bee-lean compiles a comparison of two types to a small program and runs it again, does not
+  check a term again that is an earlier one up to its variables, and has 5,900 lines of assembly. lojok gives a definition
+  that is unfolded often a compiled rule. Both read lines with vector instructions, and their builds are trained on a profile.
+
+lojok's record shows what each step is worth. Its first engine is Lean's algorithm in Mojo: 158 G on `init`. The engine on
+values took 21.8 G on 2026-11-28, and a month of tuning brought it to 4.0 G. **corn** shows that the first factor of ten does
+not need values: it substitutes terms in a hash-consed store, as our kernel does, in 4,200 lines of C.
+
+### Tried here
+
+On copies of the kernel, on top of rows 4 and 5 of §6. All declarations are still accepted; the arena's suite was not run.
+"Judging" is without reading the file. The patch is about 200 lines with its switches, and is not in the tree.
+
+| | Change | `Init` prefix, judging | Proofs, judging |
+| --- | --- | --- | --- |
+| | Rows 4 and 5 | 17.5 G | 112.7 G |
+| 7 | What is known is kept across declarations until the store has grown by a number of terms (1 M; 6 M for the proofs), and a binder's variable is named by its type and by how many variables of that type are open | 9.3 G (−47%) | 71.8 G (−36%) |
+| 8 | An application is checked along its whole list of arguments, and a value against its stated type under the binders that the two share | 8.7 G (−50%) | 71.7 G (−36%) |
+| 3 | And no contract clause at run time | 6.5 G (−63%) | 54.4 G (−52%) |
+
+Naming the variables without keeping the tables gains 2% on `Init` and nothing on the proofs. Keeping the tables without the
+names gains 40% on `Init`.
+
+Over the whole of `Init`, with the reading: 277 G instructions and 164 s of CPU with rows 4 and 5, **150 G and 71 s** with
+rows 7 and 8 on top, 119 G without the contracts. All 68,493 declarations are accepted. Over all 2,153 proofs: 194 G and 95 s
+become **124 G and 75 s**. One run each on a busy machine. Lean's own kernel takes 257 G on `Init` (§3).
+
+### What to take, in order
+
+1. **Rows 7 and 8**, by *estimate* 250 lines in `check.yo`, `store.yo` and `driver.yo`. No new rule and no new kind of term.
+   The terms of the file go to a part of the store of their own (row 6 of §6, 2 to 4% more instructions). In the tree they lie
+   among the terms that a check builds, so keeping those would keep them for good; the experiment read the whole file first.
+   What makes a wrong answer possible is a table that answers for another question, so these are the conditions, each with a
+   test that fails without it:
+   - two variables that are open at the same time are never the same one;
+   - an entry that says "checked" is kept under the declaration's universe parameters when the term has any;
+   - the tables are emptied when the environment does more than grow: around an inductive block or a quotient, when an
+     operation on naturals is granted, and when the store is released;
+   - `MAX_STEPS` counts the same with full tables and with empty ones, or the tables are emptied at fixed places. The prover
+     reports the steps of a proof and limits them, and a report must not depend on the order of the proofs.
+2. **Read a line by its shape** and fall back to the JSON reader for any other. A line costs us 7,200 instructions and lojok
+   about 400. *Estimate:* 200 lines, and 40 G less on `Init`. It is nothing for the prover (2%).
+3. **`casesOn` and `match` go straight to their branch.** See below.
+4. **corn's layout:** an application is a head and a list of arguments, what is known of a term is in the term's own entry,
+   and a type is found under a binder without substituting the variable into the body. This is a new `store.yo`, `subst.yo`
+   and most of `check.yo`: 2,700 lines that become, by *estimate*, 3,000. It replaces code and adds little, so the trusted
+   base stays about as large.
+
+**Not to take.** A second engine on values beside the first: it may only accept, so it is trusted for every "yes", and it adds
+2,200 lines (as in Lean.jl) to 8,800 (as in lojok). Compiled rules: AITP's first version of them accepted a false statement,
+by its own notes. Assembly, vector instructions and tables in 146 GB of reserved addresses. Equalities that are chained (corn
+does): the answer then depends on the order of the questions.
+
+### Substitution that waits, in `whnf_core`
+
+Two ways, and they differ much in risk.
+
+- **Straight to the branch.** 73% of the definitions that the proofs unfold are the helpers of a `match` or a recursion (§7).
+  When such a helper's body is a recursor applied to the helper's own parameters, the argument is evaluated first, and only
+  the branch of its constructor is instantiated. It is the same delta, iota and beta steps with the unused results left out.
+  *Estimate:* 100 to 150 lines. Pestka measured a third fewer instructions on the arena's `perf/` tests and a quarter on
+  `reachability`, both heavy on evaluation like our proofs, and 5% for `casesOn` alone. *Estimate:* 20 to 30% of the proofs'
+  judging and 5 to 10% of `Init`'s. The risk is small: a debug mode can take both ways and compare the ids of the results
+  after normalizing.
+- **A term that waits,** a node "this term with these arguments for its variables". It is a new kind of term, and every walk
+  must know it: lifting, abstracting, levels, inference, conversion, the writer. *Estimate:* 300 to 450 lines, and a gain of
+  30 to 50% of what is left (the ceiling is in §6). The risk is high. Equal terms no longer have one id, and an environment
+  that is off by one accepts a wrong proof. lojok's authors planted 28 mistakes in such code: seven accepted a wrong proof, or
+  could have, and **passed every test file there was**. So the arena's suite is not enough of a gate for it.
+
+The first way now. The second only if corn's layout is not built, since that gives most of the same.
+
+### What to expect
+
+Instructions with the contracts running; without them (step KE) take about 21% off. M is measured, E an *estimate*. Each row
+has the rows above it in it.
+
+| | `Init` | The prover's 2,153 proofs | Mathlib |
+| --- | --- | --- | --- |
+| develop today | 311 G (M) | 244 G (E) | 5.2 T (E) |
+| Rows 4 and 5 | 277 G (M) | 194 G (M) | 4.6 T (E) |
+| Rows 7 and 8 | 150 G (M) | 124 G (M) | 2.5 T (E) |
+| Lines by their shape | 110 G (E) | 122 G (E) | 1.8 T (E) |
+| Straight to the branch | 100 to 105 G (E) | 90 to 105 G (E) | 1.7 T (E) |
+| corn's layout | 45 to 70 G (E) | 45 to 70 G (E) | 0.7 to 1.2 T (E) |
+
+Mathlib is `Init` times 16.6, the median of §5; the range there is 12 to 28. The memory for it does not change much: its terms
+are most of it. corn's 22 G is the measure for the last row, with a factor of 2 to 3 for bounds checks, contracts and what we
+would do less well. The proofs do not gain from the reader. What is left in them after this is the number of steps that
+`Lia.lean` asks for.
+
+**The gate for any of it**, besides the arena's suite and the mutants: a mode that computes each answer of a table again
+without the table and stops at a difference, run over `Init` and the proofs, and mistakes planted on purpose in each condition
+above, each found by a test. lojok and bee-lean have both, and each found mistakes that way which a test suite had passed.
