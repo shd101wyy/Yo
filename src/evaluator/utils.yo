@@ -6901,25 +6901,13 @@ reject_guard_moves :: (fn(log_start : usize, arm_frame : usize, env : &Environme
   .Ok(())
 });
 /// The variable with id `id` in `env`, innermost frame first.
-find_variable_by_id :: (fn(env : &Environment, id : usize) -> Option(Variable))({
+find_variable_by_id :: (fn(env : &Environment, id : usize, ensures(match(&r, .Some(v) => (v.*.*.id() == id), .None => true))) -> (r : Option(Variable)))({
   (fi : usize) = env.frames_len();
   while(fi > usize(0), {
     fi = (fi - usize(1));
     match(
       env.frame_at(fi),
-      .Some(frame) => {
-        (vi : usize) = frame.variables_len();
-        while(vi > usize(0), {
-          vi = (vi - usize(1));
-          match(
-            frame.variable_at(vi),
-            .Some(v) => if(v.*.id() == id, {
-              return(Option(Variable).Some(v));
-            }),
-            .None => ()
-          );
-        });
-      },
+      .Some(frame) => match(frame.position_of_id(id), .Some(at) => return(frame.variable_at(at)), .None => ()),
       .None => ()
     );
   });
