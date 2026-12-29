@@ -687,6 +687,12 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      copy of every fact before it, so one function with 900 checks passed 20 GB
 >      ([issue](../../issues/fixed/2026-12-27-the-obligations-of-one-large-body-take-gigabytes.md)).
 
+> **Follow-up, not for v0.2.97: the linear forms of `Lia.lean` by the recursor.** With the search cheaper, the kernel is the larger
+> part of a proof over std: 60 to 90 ms for each. In 129 proofs it took 2.8 million steps and unfolded 420,000 definitions, more than
+> half of them in `Yo.Lia.Lin.*`, whose functions are written with `match` and so go through `casesOn`, `brecOn` and a
+> matcher for each constructor. Written with `Lin.rec` directly they need one step for each constructor. The theorems
+> about them must be proved again, the slice gets a new version, and every kept verdict is asked again once.
+
 > **What still separates KR from KE** (2026-12-27; brought up to date by each step on the prover). In the order of the work:
 >
 > 1. **The statements of a check (Y2): written.** A `check` names the first statement that is there for it alone
