@@ -1757,9 +1757,11 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 ///   of a function whose declared result is `comptime(…)`);
 /// - "skipped: expected error" (a body inside the argument of a
 ///   `comptime_expect_error`, whose error may come after the body ended).
-///   Neither of the two holds for an instance when codegen prints from the
-///   lowered bodies (`g_emits`): the program can call the instance that a
-///   compile-time call or such an argument was the first to ask for;
+///   Neither of the two holds when codegen prints from the lowered bodies
+///   (`g_emits`), for an instance (the program can call the one that a
+///   compile-time call or such an argument was the first to ask for) and for
+///   a method that a type constructor's call defines
+///   (`FuncOrAsyncBlockCtx.executed`);
 /// - "skipped: mistyped body" (a body whose type is not its declared
 ///   result's, which the evaluator refuses after the body ended:
 ///   `_mistyped`);
@@ -1825,7 +1827,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(FuncId).Some(sf.specialized_func_id.clone()), Option(FuncId).None), .None => Option(FuncId).None),
     .None => Option(FuncId).None
   );
-  if((ctx.ctfe_depth > usize(0)) && specialized.is_none(), {
+  // The method of `impl(S, …)` in a type constructor is defined by the call of
+  // the constructor, and runs in the program.
+  if(fb.executed && specialized.is_none(), {
     _count(String.from("skipped: compile-time execution"));
     return(());
   });
