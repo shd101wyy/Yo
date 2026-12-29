@@ -161,7 +161,7 @@ Needed before the nightly job can pass:
 | | Change | Gain |
 | --- | --- | --- |
 | 1 | Read the export as a stream ([issue](../../issues/2026-12-30-yo-kernel-check-holds-the-whole-export-in-memory.md)) | *Estimate:* 6.7 GB less memory. It also saves 5% of the instructions (M, `Init`) |
-| 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refuses every export of core today |
+| 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/fixed/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refused every export of core. **Done in v0.2.98** |
 
 After that, by gain. Each measured row is an experiment on a copy of the kernel, with every declaration still
 accepted. None of them is in the tree, and none was run on the arena's suite, so whether each
