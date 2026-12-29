@@ -32,6 +32,7 @@
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
+{ panic } :: import("std/assert");
 { debug_knob, module_text } :: import("../utils.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1140,6 +1141,8 @@ type_is_second_class :: (fn(ty : &TypeValue) -> bool)(
 (mut(g_origin_types_exist) : bool) = false;
 (g_origin_answers : RefCell(_OriginAnswers)) = RefCell(_OriginAnswers).new(_OriginAnswers(handles : ArrayList(TypeValue).new(), answers : ArrayList(bool).new()));
 (mut(g_origin_walk_met_a_variable) : bool) = false;
+(g_nominal_some_types : RefCell(_NominalSomeTypes)) = RefCell(_NominalSomeTypes).new(_NominalSomeTypes(handles : ArrayList(TypeValue).new(), lists : ArrayList(ArrayList(TypeValue)).new(), epoch : u64(0)));
+(g_nominal_some_types_check : bool) = match(debug_knob(`YO_DEBUG_TYPE_KEY_MEMO_CHECK`), .Some(v) => (v == "1"), .None => false);
 note_origin_types_exist :: (fn() -> unit)({
   g_origin_types_exist = true;
   // A program that names a reference type may hold a `&mut` one (decision 43
@@ -4328,12 +4331,51 @@ _collect_some_types_into :: (
     _ => ()
   );
 });
+/// What `get_all_some_types` answered for a struct or an enum, by type object
+/// (sorted by address, `type_identity_slot`), in one type-shape epoch
+/// (types/string.yo): the walk reads a type's nodes, the finals of its shells
+/// and the bounds of its variables, and each change of those moves the epoch.
+_NominalSomeTypes :: struct(handles : ArrayList(TypeValue), lists : ArrayList(ArrayList(TypeValue)), epoch : u64);
+_SOME_TYPES_CAP :: usize(16384);
 /// Collect all SomeT (generic type variable) instances found anywhere in `ty`.
 /// Returns an ArrayList containing each SomeT found (in pre-order traversal),
 /// except the opaque value types (`is_opaque_value_type`).
-/// Phase 3: does not track visited types (safe for acyclic TypeValue trees).
 ///
+/// A struct's or an enum's answer is remembered: the walk goes through every
+/// type it holds. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
 get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
+  if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
+    return(_walk_some_types(ty));
+  });
+  epoch := type_shape_epoch();
+  known := g_nominal_some_types.with({ ty : &ty.*, epoch }(m) => {
+    slot := type_identity_slot(&m.handles, ty);
+    if((m.epoch == epoch) && type_identity_slot_holds(&m.handles, slot, ty), m.lists.get(slot).cloned(), Option(ArrayList(TypeValue)).None)
+  });
+  match(
+    known,
+    .Some(list) => {
+      if(g_nominal_some_types_check, _check_some_types(ty, &list));
+      return(list);
+    },
+    .None => ()
+  );
+  found := _walk_some_types(ty);
+  if(epoch == type_shape_epoch(), {
+    g_nominal_some_types.with_mut({ ty : Rc.clone(ty), epoch, list : found.clone() }(m) => {
+      if((m.epoch != epoch) || (m.handles.len() >= _SOME_TYPES_CAP), {
+        m.handles.clear();
+        m.lists.clear();
+        m.epoch = epoch;
+      });
+      slot := type_identity_slot(&m.handles, &ty);
+      m.handles.insert(slot, Rc.clone(ty));
+      m.lists.insert(slot, list);
+    });
+  });
+  found
+});
+_walk_some_types :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || (r.len() <= usize(1)))) -> (r : ArrayList(TypeValue)))({
   acc := ArrayList(TypeValue).new();
   visited_ids := ArrayList(TypeValue).new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
@@ -4404,6 +4446,17 @@ has_free_type_variable :: (fn(ty : &TypeValue, ensures(!free || (get_all_some_ty
   visited_ids := ArrayList(TypeValue).new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, true);
   acc.len() > usize(0)
+});
+_check_some_types :: (fn(ty : &TypeValue, remembered : &ArrayList(TypeValue)) -> unit)({
+  found := _walk_some_types(ty);
+  (same : bool) = (found.len() == remembered.len());
+  (i : usize) = usize(0);
+  while(same && (i < found.len()), i = (i + usize(1)), {
+    same = unsafe(__yo_ptr_eq(&found(i), &remembered(i)));
+  });
+  if(!same, {
+    panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: get_all_some_types(${type_to_string(ty)}): ${remembered.len().to_string()} remembered, ${found.len().to_string()} found again`);
+  });
 });
 /// A value with nothing to transfer: no counted payload, implicitly
 /// copyable, and a type of its own (a value typed by a type variable or an

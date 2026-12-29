@@ -186,6 +186,8 @@
   LoopBodyCtx,
   CapturedVarInfo,
   SpecializingFunctionInfo,
+  bindings_sig_new,
+  bindings_sig_text,
   SpecializedFunctionCache,
   SpecializedFunctionCacheEntry,
   in_def_time_trial,
@@ -3814,7 +3816,7 @@ _find_mutual_specializing_info :: (
 )({
   top_is_fid := match(
     &ctx.currently_specializing_function,
-    .Some(si) => ((si.original_func_id == fid.*) && (si.impl_bindings_sig == bindings_sig.*)),
+    .Some(si) => ((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*)),
     .None => false
   );
   if(
@@ -3828,14 +3830,14 @@ _find_mutual_specializing_info :: (
         while(i < stk.len(), {
           match(
             stk.get(i).cloned(),
-            .Some(si) => if((si.original_func_id == fid.*) && (si.impl_bindings_sig == bindings_sig.*) && found.is_none(), {
+            .Some(si) => if((si.original_func_id == fid.*) && (bindings_sig_text(&si.impl_bindings_sig) == bindings_sig.*) && found.is_none(), {
               found = Option(SpecializingFunctionInfo).Some(
                 SpecializingFunctionInfo(
                   original_func_id : si.original_func_id.clone(),
                   specialized_func_id : si.specialized_func_id.clone(),
                   specialized_return_type : si.specialized_return_type.clone(),
                   original_func_value : Rc.new(EvalValueNode.UnitVal),
-                  impl_bindings_sig : si.impl_bindings_sig.clone()
+                  impl_bindings_sig : Rc.clone(si.impl_bindings_sig)
                 )
               );
             }),
@@ -3894,7 +3896,7 @@ _specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &Fu
             if(bindings_sig.is_none(), {
               bindings_sig = Option(String).Some(_impl_type_captures_sig(callee_fv));
             });
-            if(match(&bindings_sig, .Some(bs) => (si.impl_bindings_sig == bs.*), .None => false), {
+            if(match(&bindings_sig, .Some(bs) => (bindings_sig_text(&si.impl_bindings_sig) == bs.*), .None => false), {
               found = Option(TypeValue).Some(si.specialized_return_type.clone());
             });
           }),
@@ -5306,14 +5308,14 @@ create_specialized_function_inline :: (
           // instantiation" (true recursion) from "same trait method, DIFFERENT
           // instantiation" (a nested call that must mint its own spec) — see
           // _impl_type_captures_sig.
-          push_bindings_sig := _impl_type_captures_sig(original_func_val);
+          push_bindings_sig := bindings_sig_new(original_func_val, _impl_type_captures_sig);
           spec_stack.push(
             SpecializingFunctionInfo(
               original_func_id : func_id.clone(),
               specialized_func_id : specialized_func_id.clone(),
               specialized_return_type : spec_ret_ty.clone(),
               original_func_value : Rc.clone(original_func_val.*),
-              impl_bindings_sig : push_bindings_sig.clone()
+              impl_bindings_sig : Rc.clone(push_bindings_sig)
             )
           );
           ctx.currently_specializing_function_stack = Option(ArrayList(SpecializingFunctionInfo)).Some(spec_stack);

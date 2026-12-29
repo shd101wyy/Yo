@@ -16,7 +16,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
-{ note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
+{ note_move_only_possible, is_drop_trait_name, bump_trait_impl_epoch } :: import("../types/utils.yo");
 { is_function_type, type_decl_module } :: import("../types/guards.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
@@ -65,6 +65,7 @@
 { AnyError } :: import("std/error");
 { fnv1a64, debug_knob, canonical_module_path, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -312,6 +313,31 @@ derive(CapturedVarInfo, Clone);
 /// type.
 CallerSelf :: struct(self_type : Option(TypeValue));
 derive(CallerSelf, Clone);
+/// The impl-binding signature of a function value, rendered when it is first
+/// read: `render` reads every type in the scope the function captured, and most
+/// specializations end before anything compares their signature.
+BindingsSigData :: struct(
+  of : EvalValue,
+  render : (fn(of : &EvalValue) -> String),
+  text : RefCell(Option(String))
+);
+BindingsSig :: Rc(BindingsSigData);
+bindings_sig_new :: (fn(of : &EvalValue, render : (fn(of : &EvalValue) -> String), ensures(sig.*.text.with(t => t.is_none()))) -> (sig : BindingsSig))(
+  Rc.new(BindingsSigData(of : Rc.clone(of), render : render, text : RefCell(Option(String)).new(Option(String).None)))
+);
+bindings_sig_text :: (
+  fn(
+    sig : &BindingsSig,
+    ensures(sig.*.*.text.with({ &r }(t) => match(t, .Some(kept) => (kept.* == r.*), .None => false)))
+  ) -> (r : String)
+)({
+  match(sig.*.*.text.with(t => t.clone()), .Some(known) => return(known), .None => ());
+  render := sig.*.*.render;
+  text := render(&sig.*.*.of);
+  kept := Option(String).Some(text.clone());
+  _prev := sig.*.*.text.with_mut({ kept }(t) => replace(t, kept));
+  text
+});
 /// Tracks a single in-progress generic function specialization.
 SpecializingFunctionInfo :: struct(
   original_func_id : FuncId,
@@ -328,7 +354,7 @@ SpecializingFunctionInfo :: struct(
   /// a nested call to `Eq(i32).==` (same func_id, different
   /// instantiation). Empty for plain generic functions — their guard stays
   /// bare-func_id, including for polymorphic recursion.
-  impl_bindings_sig : String,
+  impl_bindings_sig : BindingsSig,
   /// The call bound every type variable concretely (its forall bindings and
   /// runtime parameter types mention none). The body is then judged as
   /// concrete code: an operator on a `unit` operand with no impl is an
@@ -1597,8 +1623,15 @@ _push_module_walk :: (fn(walk : &ModuleWalk, ensures(g_module_walks.with(_c_len_
   if(g_module_walks.with(_c_len_1) == usize(0), {
     g_outermost_walks = (g_outermost_walks + usize(1));
   });
+  bump_trait_impl_epoch();
   pushed := Rc.clone(walk);
   g_module_walks.with_mut({ pushed }(xs) => xs.push(pushed));
+});
+/// The impls that a question can register are those of the innermost walk, so a
+/// remembered answer does not outlive a change of it (`_push_module_walk`).
+_pop_module_walk :: (fn() -> unit)({
+  bump_trait_impl_epoch();
+  _popped := g_module_walks.with_mut(xs => xs.pop());
 });
 /// Entries currently being forced, outermost first — the cycle chain
 /// (`a → b → a`) and the phase-A publication target.
@@ -1962,6 +1995,7 @@ reset_pending_def :: (fn(walk : &ModuleWalk, def : &PendingDef) -> unit)({
     vi = (vi + usize(1));
   });
   f.set_variables(kept);
+  bump_trait_impl_epoch();
   def.*.*.set_state(PendingDefState.Unforced);
   def.*.*.set_failure(Option(String).None);
   def.*.*.set_phase_a_value(Option(EvalValue).None);
@@ -2759,6 +2793,8 @@ _impl_expr_names_copy_kind :: (fn(e : &AstExpr) -> bool)(
 /// Note the receiver name `name` of the pending `impl` or `derive` `e` among
 /// the types whose move-only status or copy kind a pending statement decides.
 _note_pending_impl_head :: (fn(name : &String, e : &AstExpr) -> unit)({
+  // A question about the type registers it: no remembered answer stands.
+  bump_trait_impl_epoch();
   if(_impl_expr_declares_move_only(e), {
     name_owned := name.clone();
     g_pending_move_only_heads.with_mut({ name_owned }(m) => m.insert(name_owned.clone(), true));
@@ -3376,7 +3412,7 @@ begin_module_walk :: (
 /// fallback. Pops the TOP entry — walks nest strictly (an import evaluates
 /// inside its importer's walk and returns before it continues).
 end_module_walk :: (fn(walk : &ModuleWalk) -> unit)({
-  g_module_walks.with_mut(xs => xs.pop());
+  _pop_module_walk();
   if(!walk_context_retained_for(&walk.*.*.module_path), {
     walk.*.*.clear_ctx();
   });
@@ -3704,7 +3740,7 @@ module_frame_variable :: (fn(walk : &ModuleWalk, name : &String) -> Option(Varia
 /// through it) resets the stacks to what they were when it started.
 truncate_module_walks :: (fn(depth : usize) -> unit)({
   while(g_module_walks.with(_c_len_1) > depth, {
-    g_module_walks.with_mut(xs => xs.pop());
+    _pop_module_walk();
   });
 });
 truncate_forcing_stack :: (fn(depth : usize) -> unit)({
@@ -3786,7 +3822,7 @@ revalidate_walk_defs :: (fn(walk : &ModuleWalk, defs : &ArrayList(PendingDef)) -
     );
     i = (i + usize(1));
   });
-  _ := g_module_walks.with_mut(xs => xs.pop());
+  _pop_module_walk();
   failures
 });
 /// Outcome of a lookup-miss resolution. `Resolved` carries the defining
@@ -5061,6 +5097,9 @@ export(
   CaptureUsage,
   CapturedVarInfo,
   SpecializingFunctionInfo,
+  BindingsSig,
+  bindings_sig_new,
+  bindings_sig_text,
   ImplConcreteTypeInfo,
   CalledComptimeFnCache,
   CtfeArgFacts,
