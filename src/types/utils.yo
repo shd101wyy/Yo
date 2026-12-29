@@ -2093,7 +2093,7 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
 /// over the type `C` it hides are one C type and two instantiations, whose
 /// members differ
 /// (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
-_static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+_static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut _SeenTypes, depth : u32) -> unit)({
   if(depth > TYPE_WALK_MAX_DEPTH, {
     return(());
   });
@@ -2125,19 +2125,13 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
     },
     Rc(.Struct({ id : som_sid, field_types : som_fs, type_arguments : som_tas })) => {
       _static_origin_marks_list(&som_tas.*, out, seen, depth);
-      if(!((som_sid.len() > usize(0)) && _id_already_visited_type(seen, &som_sid.*)), {
-        if(som_sid.len() > usize(0), {
-          seen.push(Rc.clone(ty));
-        });
+      if(!_seen_type(seen, &ty, &som_sid.*), {
         _static_origin_marks_list(&som_fs.*, out, seen, depth);
       });
     },
     Rc(.EnumT({ id : som_eid, variant_fields : som_vfs, type_arguments : som_etas })) => {
       _static_origin_marks_list(&som_etas.*, out, seen, depth);
-      if(!((som_eid.len() > usize(0)) && _id_already_visited_type(seen, &som_eid.*)), {
-        if(som_eid.len() > usize(0), {
-          seen.push(Rc.clone(ty));
-        });
+      if(!_seen_type(seen, &ty, &som_eid.*), {
         (som_vi : usize) = usize(0);
         while(som_vi < som_vfs.len(), {
           match(som_vfs.get(som_vi), .Some(som_vf) => _static_origin_marks_list(&som_vf, out, seen, depth), .None => ());
@@ -2148,7 +2142,7 @@ _static_origin_marks :: (fn(ty_in : &TypeValue, out : &mut String, seen : &mut A
     _ => ()
   )
 });
-_static_origin_marks_list :: (fn(ts : &SharedList(TypeValue), out : &mut String, seen : &mut ArrayList(TypeValue), depth : u32) -> unit)({
+_static_origin_marks_list :: (fn(ts : &SharedList(TypeValue), out : &mut String, seen : &mut _SeenTypes, depth : u32) -> unit)({
   (i : usize) = usize(0);
   while(i < ts.len(), {
     match(ts.get(i), .Some(t) => _static_origin_marks(&t, out, seen, depth + u32(1)), .None => ());
@@ -2166,7 +2160,7 @@ static_origin_marks_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 /// `type_key` to append.
 static_origin_marks_text :: (fn(ty : &TypeValue) -> String)({
   m := String.new();
-  seen := ArrayList(TypeValue).new();
+  seen := _seen_types_new();
   _static_origin_marks(ty, &mut m, &mut seen, u32(0));
   m
 });
@@ -4058,19 +4052,39 @@ _reaches_non_atomic_cell_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, de
 /// Compared in place: a `get_cloned` per probe deep-copies every visited id,
 /// and this guard runs at every struct or enum node of every type walk.
 _id_already_visited :: (fn(visited : &ArrayList(String), id : &String) -> bool)(visited.contains(id));
-/// True iff a struct or enum whose nominal `id` is `id` is already in
-/// `visited`, which holds the visited type handles themselves: recording a
-/// handle shares it, while recording its id copied the string at every
-/// struct or enum node a walk entered (the largest allocation site of
-/// `get_all_some_types`).
-_id_already_visited_type :: (fn(visited : &ArrayList(TypeValue), id : &String) -> bool)({
-  mut(found) := false;
-  for(visited, v => {
-    if(!found && match(v, Rc(.Struct({ id : vid })) => (vid.* == id.*), Rc(.EnumT({ id : vid })) => (vid.* == id.*), _ => false), {
-      found = true;
+/// The structs and enums a type walk has entered: the type handles themselves
+/// (recording a handle shares it, recording its id copies the string) and a tag
+/// of each id. A walk asks at every struct and enum node, and nearly every tag
+/// it compares differs, so few ids are compared.
+_SeenTypes :: struct(tags : ArrayList(u32), handles : ArrayList(TypeValue));
+_seen_types_new :: (fn(ensures(r.tags.len() == r.handles.len())) -> (r : _SeenTypes))(_SeenTypes(tags : ArrayList(u32).new(), handles : ArrayList(TypeValue).new()));
+/// The length and the last four bytes of `id`: ids end in the counter or the hash
+/// that tells them apart.
+_id_tag :: (fn(id : &String, ensures(!id.is_empty() || (tag == u32(0)))) -> (tag : u32))({
+  n := id.len();
+  (tag : u32) = u32(n);
+  (i : usize) = if(n > usize(4), n - usize(4), usize(0));
+  while(i < n, i = (i + usize(1)), {
+    tag = ((tag << u32(7)) ^ (tag >> u32(25)) ^ u32(id.byte_at(i)));
+  });
+  tag
+});
+/// Has the walk entered a struct or enum with the nominal id `id`? If not, it
+/// enters `ty` now. A type without an id is always new.
+_seen_type :: (fn(seen : &mut _SeenTypes, ty : &TypeValue, id : &String, ensures(!r || !id.is_empty())) -> (r : bool))({
+  if(id.is_empty(), {
+    return(false);
+  });
+  tag := _id_tag(id);
+  (i : usize) = usize(0);
+  while(i < seen.tags.len(), i = (i + usize(1)), {
+    if((seen.tags(i) == tag) && match(&seen.handles(i), Rc(.Struct({ id : vid })) => (vid.* == id.*), Rc(.EnumT({ id : vid })) => (vid.* == id.*), _ => false), {
+      return(true);
     });
   });
-  found
+  seen.tags.push(tag);
+  seen.handles.push(Rc.clone(ty));
+  false
 });
 /// Extract the element type a container holds behind its `?(*(E))` heap buffer field
 /// — the pointee `E` of the Option-wrapped pointer. Used to see through a
@@ -4207,7 +4221,7 @@ _collect_some_types_into :: (
   fn(
     ty_in : &TypeValue,
     acc : &mut ArrayList(TypeValue),
-    visited_ids : &mut ArrayList(TypeValue),
+    visited_ids : &mut _SeenTypes,
     free_only : bool
   ) -> unit
 )({
@@ -4292,11 +4306,8 @@ _collect_some_types_into :: (
       // graph; an unguarded field walk recurses forever (pure-SIGSEGV,
       // no message). Same class of bug as `substitute()`'s
       // `visited_trait_ids` guard.
-      if(_id_already_visited_type(visited_ids, &st_id.*), {
+      if(_seen_type(visited_ids, &ty, &st_id.*), {
         return(());
-      });
-      if(st_id.len() > usize(0), {
-        visited_ids.push(Rc.clone(ty));
       });
       (i : usize) = usize(0);
       while(i < ftys.len(), {
@@ -4306,11 +4317,8 @@ _collect_some_types_into :: (
     },
     Rc(.EnumT(en_id, _, _, vfs, _, _, _, _, _, _)) => {
       // Cycle guard — see the Struct arm above.
-      if(_id_already_visited_type(visited_ids, &en_id.*), {
+      if(_seen_type(visited_ids, &ty, &en_id.*), {
         return(());
-      });
-      if(en_id.len() > usize(0), {
-        visited_ids.push(Rc.clone(ty));
       });
       (vi : usize) = usize(0);
       while(vi < vfs.len(), {
@@ -4377,7 +4385,7 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
 });
 _walk_some_types :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || (r.len() <= usize(1)))) -> (r : ArrayList(TypeValue)))({
   acc := ArrayList(TypeValue).new();
-  visited_ids := ArrayList(TypeValue).new();
+  visited_ids := _seen_types_new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, false);
   acc
 });
@@ -4443,7 +4451,7 @@ kept_mentions_some_type :: (fn(ty : &TypeValue, ensures(names_one || !is_some_ty
 /// variable of `ty`: a function taking such a struct has one closed signature.
 has_free_type_variable :: (fn(ty : &TypeValue, ensures(!free || (get_all_some_types(ty).len() > usize(0)))) -> (free : bool))({
   acc := ArrayList(TypeValue).new();
-  visited_ids := ArrayList(TypeValue).new();
+  visited_ids := _seen_types_new();
   _collect_some_types_into(ty, &mut acc, &mut visited_ids, true);
   acc.len() > usize(0)
 });
