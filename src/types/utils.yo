@@ -1506,6 +1506,78 @@ type_carries_origin :: (fn(ty : &TypeValue, ensures(!r || g_origin_types_exist))
     }
   )
 );
+/// True when a value of `ty` is known to hold no reference, so that nothing
+/// in it points into a temporary: a scalar, or an array, a tuple, a struct or
+/// an enum made of such values. Every other type may hold one: a reference,
+/// `str`, `[T]`, a raw pointer, a function, a `Dyn`, a union, an opaque type, a
+/// type variable, and whatever kind of type is added next. The release of a
+/// scrutinee's temporaries reads it, where `type_carries_origin`, which counts
+/// origins, is false of a bare `str`
+/// (issues/fixed/2026-12-29-a-match-on-a-str-view-of-a-temporary-releases-the-temporary-before-the-arm.md).
+type_holds_no_reference :: (fn(ty : &TypeValue, ensures(!r || match(ty, Rc(.Str) => false, _ => true))) -> (r : bool))({
+  mut(seen) := ArrayList(String).new();
+  _holds_no_reference(ty, &mut seen, u32(0))
+});
+_holds_no_reference :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32, ensures(!r || match(ty, Rc(.Str) => false, _ => true))) -> (r : bool))({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(false);
+  });
+  shown := resolve_enum_shell(resolve_struct_shell(ty));
+  match(
+    &shown,
+    Rc(.Unit) => true,
+    Rc(.BoolT) => true,
+    Rc(.Never) => true,
+    Rc(.Int(..)) => true,
+    Rc(.Float(..)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.CChar) => true,
+    Rc(.CShort) => true,
+    Rc(.CUShort) => true,
+    Rc(.CInt) => true,
+    Rc(.CUInt) => true,
+    Rc(.CLong) => true,
+    Rc(.CULong) => true,
+    Rc(.CLongLong) => true,
+    Rc(.CULongLong) => true,
+    Rc(.CLongDouble) => true,
+    Rc(.RefineT(inner, _)) => recur(&inner.*, seen, depth + u32(1)),
+    Rc(.Array(element : elem)) => recur(&elem.*, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _all_hold_no_reference(&fields.*, seen, depth),
+    // A recursive type is read once: the walk that met it decides.
+    Rc(.Struct({ id : sid, field_types : fields })) => cond(
+      ((sid.len() > usize(0)) && seen.contains(&sid.*)) => true,
+      true => {
+        seen.push(sid.clone());
+        _all_hold_no_reference(&fields.*, seen, depth)
+      }
+    ),
+    Rc(.EnumT({ id : eid, variant_fields : vfields })) => cond(
+      ((eid.len() > usize(0)) && seen.contains(&eid.*)) => true,
+      true => {
+        seen.push(eid.clone());
+        mut(all) := true;
+        (vi : usize) = usize(0);
+        while(all && (vi < vfields.len()), {
+          all = match(vfields.get(vi), .Some(vf) => _all_hold_no_reference(&vf, seen, depth), .None => false);
+          vi = (vi + usize(1));
+        });
+        all
+      }
+    ),
+    _ => false
+  )
+});
+_all_hold_no_reference :: (fn(types : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(r || (types.len() > usize(0)))) -> (r : bool))({
+  mut(all) := true;
+  (i : usize) = usize(0);
+  while(all && (i < types.len()), {
+    all = match(types.get(i), .Some(t) => _holds_no_reference(&t, seen, depth + u32(1)), .None => false);
+    i = (i + usize(1));
+  });
+  all
+});
 /// True if `ty` may carry an origin at some instantiation: either it
 /// already carries one (`type_carries_origin`) or a type parameter sits in
 /// storage the DEFINITION owns or points to — inline, in a `Box`, behind a
@@ -6162,7 +6234,7 @@ export(note_codegen_layout_struct, enum_tag_is_wide, enum_tag_bytes);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, collect_type_borrows_noted, type_is_second_class, type_first_mut_borrow, type_pointee_second_class, CaptureMode, register_capture_mode, lend_capture, has_lent_capture, capture_mode);
 export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow, opaque_results, note_declared_opaque_results, note_future_captures);
-export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, unsized_annotation_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit, is_static_reference_result);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, unsized_annotation_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit, is_static_reference_result, type_holds_no_reference);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
