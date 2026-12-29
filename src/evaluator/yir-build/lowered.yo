@@ -326,6 +326,19 @@ lower_recorded :: (
     _ => try(lower(lx, became, want))
   );
   _mark_expansion(lx, written, from, kind);
+  // The value stays in the local of `became`. The evaluator can have minted a
+  // temporary for `written` as well and scheduled that one's drop
+  // (`match(&try(e), …)`): both name this local.
+  match(
+    got,
+    .At(place) => {
+      at := lx.b.body.places(usize(place)).clone();
+      if((at.step_count == u32(0)) && (lx.b.body.locals(usize(at.local)).kind == LocalKind.Temp), {
+        lx._bind_minted(written, at.local);
+      });
+    },
+    _ => ()
+  );
   .Ok(got)
 });
 // ---------------------------------------------------------------------------
