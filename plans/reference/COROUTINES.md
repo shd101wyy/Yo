@@ -317,7 +317,7 @@ A `gen` body is the `R = unit`, `Return = unit` `coro` body: one kind of body, o
 | `try(e)` on `.Err` | Yields the `.Err`, then ends (G14) | Leaves through `Return` (C14) |
 | Consumer | `for`, every adapter | `resume` and a `match` |
 
-**There is no blanket impl from `Coroutine(unit)(Yield := Y, Return := unit)` to `Iterator`.** A user can write one today, and `for` works over it (`p03a`), but:
+**There is no blanket impl from `Coroutine(unit)(Yield := Y, Return := unit)` to `Iterator`.** A user could write one until v0.2.96, and `for` worked over it (`p03a`); since v0.2.97 it is E0643 (`TRAIT_COHERENCE.impl-module`). It also has these faults:
 
 - **It is not fused.** A `next` after the `.None` resumes a completed coroutine and traps (`p03a`, exit 134).
 - **It takes `Iterator`'s one blanket slot.** Two blanket impls of one trait with different bounds are E0612 at the second (`p03c`; [`TRAIT_COHERENCE`](TRAIT_COHERENCE.md) rule 3).
@@ -560,7 +560,7 @@ Negative rows:
 | `coro-await-in-body` | `io.await(…)` in a `coro` body | E0934 | C13 | — |
 | `coro-try-non-result-return` | `try(e)` with `Return := i64` | E-1's code | C14 | — |
 | `coro-as-for-source` | `for(c, …)` over a coroutine | E0610, the help names `gen` and the adapter | §4 | E0610, no `into_iter` (`t3`) |
-| `coro-blanket-iterator` | A user's blanket `Iterator` impl over `Coroutine(unit)` beside another blanket or a concrete impl | E0612 | §4 | E0612 (`p03b`, `p03c`) |
+| `coro-blanket-iterator` | A user's blanket impl over `Coroutine(unit)`, of a trait of its own module, beside another blanket or a concrete impl (of `Iterator` it is E0643 there, `TRAIT_COHERENCE.impl-module`) | E0612 | §4 | E0612 (`p03b`, `p03c`) |
 | `coro-arg-stored-in-arg-holder` | The argument stores its own `world` into its own `out` (§3's exit table) | E0923 in the body (ruling 5; the model first gave E0911 at the consumer, reading one ρ for both fields) | C16, O3-3 | — (found by C-0b's model) |
 | `coro-capture-stored-in-arg-holder` | A captured `&World` pushed into the argument's `&mut ArrayList(&World)` | E0923 | C16 | — (found by C-0b's model) |
 | `coro-arg-subexpr-across-yield` | `use_two(first, yield(i64(0)))` with `first : &World` | E0931 | C16 | — (audit #2215) |

@@ -158,7 +158,7 @@ The compiler's builtin derive therefore does not shrink to the mechanism in 0.3.
 **Coherence, orphans and privacy.** Three separate questions:
 
 - *Who may declare the derivation:* the trait's module only (rule 2).
-- *Who may write `derive(T, MyTrait)` for a type defined elsewhere:* anyone, once, if every field is public. Yo's coherence is "a type implements a trait at most once in the whole program" with no orphan rule, and a derived impl is an impl.
+- *Who may write `derive(T, MyTrait)` for a type defined elsewhere:* the module that declares `MyTrait`, `T` or a type argument of one of them (E0643, `TRAIT_COHERENCE.impl-module`, 2026-12-28), if every field is public. A derived impl is an impl.
 - *A type with a private field:* only its declaring module (the directory unit of E0405) may derive for it. A `derive` reads every field and, for a `build` or `map` form, constructs the type; both are E0405 for written code outside the module (`priv/main2`). The owner writing `derive(Counter, Describe)` is the explicit grant of its private fields to `Describe`'s helper. **Today the builtin path has no such check:** `derive(Counter, Clone, Eq(Counter))` from another directory is accepted and runs (`priv/main3`). With user derivations that hole would let any module read any type's private fields through a `Describe`-like trait, so the rule is a precondition of RF-2c and should apply to the builtin ten as well (§9, M-h).
 
 **Marker traits.** A user marker needs no member: `impl(generic(T : Type), where(T <: Fields(Sendable)), derive(T), Sendable())`. Then `derive(P, Sendable)` is exactly the field check, which is the whole content of a structural marker. Without a derivation a marker is one written line anyway.

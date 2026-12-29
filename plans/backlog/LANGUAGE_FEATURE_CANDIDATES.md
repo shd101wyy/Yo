@@ -292,7 +292,7 @@ The audit's eight unintended gaps are filed: G1 to G4 and G6 (G2 split in two: t
 | --- | --- | --- |
 | Linear types | `REFERENCES_AND_ORIGINS.md:1056`; `plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md:36,88` | N3 and the [must-consume question](../../issues/questions/2026-12-16-should-yo-have-must-consume-linear-types.md): both were written with `unwind` and compile-time RC in the language |
 | Integer narrowing truncates | `plans/backlog/SAFE_MODE.md:560`; not in `SAFE_MODE.traps` | N9 and the [narrowing question](../../issues/questions/2026-12-16-should-integer-narrowing-trap-instead-of-truncate.md) |
-| No orphan rule | `plans/reference/TRAIT_COHERENCE.md:25` | N2 and the [package-boundary question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) |
+| An orphan rule, per module since v0.2.97 | `plans/reference/TRAIT_COHERENCE.md` rule 5 | N2 and the [package-boundary question](../../issues/questions/2026-12-16-should-yo-have-a-package-boundary-and-an-orphan-rule.md) |
 | "`Fn` types carry no clauses" | `plans/backlog/LEXICAL_HANDLERS.md:690` (Q6) | Right for handlers; with N1 the `Fn` type stays clause-free and the spec terms are added, so no question doc |
 | Half-open ranges | `plans/reference/INDEX_TRAIT.md:370` | Only for patterns (N14, low priority), so no question doc |
 
@@ -323,6 +323,8 @@ apply :: (fn(generic(F : Type), f : &mut F, x : i32, where(F <: (FnMut(x : i32) 
 - (d) Mechanism 1 alone is small and could ride stage B.
 
 #### N2. A package boundary
+
+**The second rule is decided** (`TRAIT_COHERENCE.impl-module`, 2026-12-28), stricter than below: per module, with no exception for the root package. The first is open.
 
 Today every `export` of every module of a dependency is its API (`import("dep/...")` reaches any module, `pack/context.md`), and coherence is whole-program with no orphan rule (`plans/reference/TRAIT_COHERENCE.md:25`). Both are harmless with one user and become unfixable habits once a registry exists.
 

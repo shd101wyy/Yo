@@ -205,6 +205,26 @@ A type implements a trait at most once, in the whole program. Each of these is e
   share `H(i32, i32)`. One generic impl overlaps itself in the same way: `From(X)` and `From(Y)` for
   `Either(X, Y)` are one impl twice for `Either(i32, i32)`.
 
+A trait impl stands in the module that declares the trait, in the one that declares the type, or in the one
+that declares a type argument of either. Anywhere else it is error E0643:
+
+```yo ignore
+// money.yo
+{ String } :: import("std/string");
+Money :: struct(cents : i64);
+impl(Money, Display(...));          // fine: this module declares Money
+impl(i64, From(Money)(...));        // fine: Money is a type argument of From(Money)
+impl(Box(Money), Summary(...));     // fine: Money is a type argument of Box(Money)
+impl(String, Default(...));         // E0643: std declares both String and Default
+```
+
+Whoever asks whether a type implements a trait names both, and so imports the modules that declare them. An impl that
+stands there is seen by everyone who can ask, whatever the order of the imports, and two libraries cannot bring the same impl
+into one program. A type that no module declares (`i32`, a tuple, a bare `T`) does not count, and `derive(P, ...)` follows the same
+rule. To implement a foreign trait for a foreign type, declare a type of your own that holds the value
+(`Title :: newtype(text : String)`) and write the impl for it. Methods without a trait (`impl(P, m : ...)`) may
+stand in any module. Negative impls and `Drop` impls stand in the type's module only (E0641).
+
 Yo has no specialization, so a more specific impl does not override a general one. Two instantiations of a
 generic trait are different traits (`Eq(String)` and `Eq(str)`), and so are two values of a trait's or a
 type's argument (`Grid(T, usize(3))` and `Grid(T, usize(4))`).

@@ -140,7 +140,8 @@ export(main);
   `${x}`) included, are written `impl`s (E0635). `to_string()` and
   `debug_string()` come with `Display` and `Debug`.
 - `impl(...)` statements end with `;`. Generic:
-  `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
+  `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`. An impl of
+  a trait stands beside the trait, the type or a type argument of one (E0643).
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
@@ -457,7 +458,6 @@ export(main);
   `try(io.await(f))`. `Dyn(Future(...))` is E0614: keep tasks as
   `ArrayList(JoinHandle(T))` (`join_all`).
 - `h.await()` waits on the task's own `Io`: `Option(T)`, `.None` if aborted.
-- `Impl(Future(T))` is one concrete future: differing or recursive futures are boxed, `BoxFuture.new(f)` (E0630, E0936).
 - `io.spawn_scoped(f)`: a child that may borrow its frame; await its `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. What suspends/submits takes it (`File.open`, `sleep`,
