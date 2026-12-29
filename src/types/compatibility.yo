@@ -968,6 +968,16 @@ _compat_impl :: (
       // `_Grid(u8, 4)` is not `_Grid(u8, 5)`. Their type arguments, compared below,
       // do not hold the value, and a field need not mention it.
       ((acfid.len() > usize(0)) && (acfid.* == ecfid.*) && nominal_values_differ(aid, eid)) => false, 
+      // Under the identity rule, a closure's capture struct is one type with
+      // itself alone. It has no name and no constructor, so none of the arms
+      // below tells it apart: two closures of one capture shape shared an
+      // `Rc(V)` instance, and `Box(V)` at a closure over `n : i32` was
+      // `Box(G(i32))` for a `G :: (fn(comptime(T) : Type) ...)(struct(n : i32))`
+      // (issues/fixed/2026-12-29-a-closures-capture-struct-is-one-type-with-a-struct-of-its-fields.md).
+      // Under flow the fields decide: one closure literal of a generic function
+      // has a capture id per specialization, and a lowered body of one is
+      // checked against another's.
+      (require_exact && (aid.* != eid.*) && (aid.starts_with("capture_") || eid.starts_with("capture_"))) => false, 
       // Lenient: name equality, with EMPTY names as wildcards — types
       // reconstructed from values (type_of_eval_value) and pre-stamping
       // instantiations carry "" while `::`-bound types are now STAMPED
@@ -1207,19 +1217,6 @@ _compat_impl :: (
       // their original's id (caught by the id-equality arm). See
       // issues/fixed/yo-self-same-name-local-struct-spec-cache-collision.md.
       ((aname.len() != usize(0)) && (aname.* == ename.*) && (ata.len() == usize(0)) && (eta.len() == usize(0)) && (!type_contains_some_type(actual) && !type_contains_some_type(expected))) => false, 
-      // CAPTURE-STRUCT nominal identity (exact only): each closure's capture
-      // struct is minted ONCE under a deterministic `capture_<id>` struct id
-      // (utils/closure.yo g_capture_struct_ids) and is never re-minted as an
-      // id-churned copy, so different capture ids ARE different types — the
-      // value-semantic equivalent of per-closure object identity.
-      // Capture structs carry empty names and empty cfids, so the
-      // nominal arms above never fire for them; without this rule two
-      // same-shaped captures (`{a : i32}` from two different closures)
-      // compare exact-equal and collide the comptime-fn CTFE cache — the
-      // second `rc(<closure>)`'s `Rc(V)(value)` ctor hit the FIRST
-      // closure's cached Rc instantiation ("passing __yo_t32 to parameter
-      // of incompatible type __yo_t26", the fn dyn-manual-boxing batch).
-      (aid.starts_with("capture_") && eid.starts_with("capture_")) => (aid.* == eid.*), 
       // A NAMED declaration is never the same type as a different,
       // anonymous one, however alike their fields: `A :: struct(x : i32)`
       // and a `struct(x : i32)` expression. Treating them as one let the
