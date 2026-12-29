@@ -40,7 +40,8 @@
 //! them, is a fact of a call that returned, because a false one ended the
 //! process. Its checks are its own obligations and not the caller's, but for
 //! its `requires`, which the call gives as an obligation too. Any other
-//! callee may write what its arguments reach, and its result is unknown. The
+//! callee may write what its arguments reach, and its result is unknown but
+//! for what its running clauses say (`_open_contract`, `_close_contract`). The
 //! borrow checker enforces that for safe code. Nothing enforces it for
 //! `unsafe(...)`, so a callee that may write through a raw pointer, itself or
 //! in what it calls (`_may_write_raw`), is a write through a raw pointer.
@@ -114,6 +115,7 @@
   variant_payloads
 } :: import("./value.yo");
 { Claim, Moving, Side, claim_term, claims_of } :: import("./guess.yo");
+{ ClauseRange, Contract, Held, contract_of } :: import("./contract.yo");
 // ---------------------------------------------------------------------------
 // The result
 // ---------------------------------------------------------------------------
@@ -417,6 +419,9 @@ Walk :: struct(
   turns : HashMap(String, _TurnChange),
   /// The callees with a contract whose bodies were walked, one entry a walk.
   contracted : ArrayList(String),
+  /// What a call may use of a body that it does not walk, by its place in
+  /// `Bodies`.
+  contracts : HashMap(usize, Option(Rc(Contract))),
   /// As in `BodyObligations`.
   work : usize,
   guesses : ArrayList(Guess),
@@ -425,6 +430,10 @@ Walk :: struct(
   epochs : ArrayList(usize),
   out : ArrayList(CheckObligation)
 );
+/// A callee that is not walked and whose contract is: its frame is open.
+/// `at`: its place in `Bodies`. `base`: its first local. `caller`: the
+/// caller's.
+_Opened :: struct(at : usize, contract : Rc(Contract), base : usize, caller : usize);
 /// The call that opened the outermost callee frame: its statement and what
 /// it calls.
 _Call :: struct(stmt : StmtId, at : String, name : String);
@@ -493,6 +502,7 @@ impl(
       turned : usize(0),
       turns : HashMap(String, _TurnChange).new(),
       contracted : ArrayList(String).new(),
+      contracts : HashMap(usize, Option(Rc(Contract))).new(),
       work : usize(0),
       guesses : ArrayList(Guess).new(),
       open : ArrayList(_Open).new(),
@@ -1901,7 +1911,11 @@ impl(
           return(.Some(self.unknown(&ty, "callee")));
         });
         _lose(st, match(callee, .Direct(f) => `callee ${body.fns(usize(f.*)).name}: ${self.declined}`, _ => `callee: ${self.declined}`));
-        match(callee, .Direct(f) => self._owe(bodies, body, f.*), _ => ());
+        opened := match(callee, .Direct(f) => self._open_contract(bodies, body, st, f.*, &vals), _ => Option(_Opened).None);
+        if(st.ended, {
+          return(.Some(self.unknown(&ty, "callee")));
+        });
+        if(opened.is_none(), match(callee, .Direct(f) => self._owe(bodies, body, f.*), _ => ()));
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
@@ -1912,7 +1926,7 @@ impl(
         if(self.raw || self._may_write_raw(bodies, body, callee), {
           self.forget_raw(st);
         });
-        .Some(self.unknown(&ty, "callee"))
+        .Some(match(&opened, .Some(o) => self._close_contract(bodies, st, o, &ty), .None => self.unknown(&ty, "callee")))
       },
       .Discriminant(place) => {
         v := try(self.read_place(body, st, place.*));
@@ -2197,6 +2211,235 @@ impl(
     _done := self.frames.pop();
     if(self.frames.is_empty(), {
       self.call = .None;
+    });
+    result
+  }),
+  // -------------------------------------------------------------------------
+  // Contracts
+  // -------------------------------------------------------------------------
+  /// Whether the statements `from` to `end` of `body` write nothing but whole
+  /// locals of their own, and run no code that may write anything else.
+  _only_reads : (fn(self : &mut Self, bodies : &Bodies, body : &Body, from : usize, end : usize, requires((from <= end) && (end <= body.stmts.len())), ensures(only || (from < end))) -> (only : bool))({
+    mut(only) := true;
+    for(from .. end, s => {
+      only = (
+        only && match(
+          &body.stmts(s),
+          .Assign(dest, rv) => (
+            match(
+              dest,
+              .Some(d) => {
+                pl := body.places(usize(d.*));
+                (pl.step_count == u32(0)) && match(body.locals(usize(pl.local)).kind, (.Temp | .Hidden | .Old | .Named) => true, _ => false)
+              },
+              .None => true
+            ) &&
+              match(
+                rv,
+                .Ref(is_mut, _, _) => !is_mut.*,
+                .AddrOf(_) => false,
+                .Opaque(..) => false,
+                .Call(callee, args) => {
+                  mut(operands) := ArrayList(Operand).new();
+                  call_operands(body, callee, args.*, &mut operands);
+                  mut(quiet) := (!_gives_memory(body, &operands, &mut self.owners) && !self._may_write_raw(bodies, body, callee));
+                  for(&operands, o => {
+                    quiet = (quiet && match(operand_type(body, o.*), .Ok(t) => !_reaches(reach_of(&t)), .Err(_) => false));
+                  });
+                  quiet
+                },
+                _ => true
+              )
+          ),
+          .Drop(..) => !_is_call_or_glue(body, s),
+          (.Read(_) | .StorageDead(_) | .Check(..) | .Branch(..) | .Jump(_) | .Diverge) => true,
+          _ => false
+        )
+      );
+    });
+    only
+  }),
+  /// The contract of the body at `at` for a call that does not walk it, when
+  /// evaluating it writes nothing.
+  _contract_at : (fn(self : &mut Self, bodies : &Bodies, at : usize, requires(at < bodies.all.len()), ensures(match(&c, .Some(k) => (k.*.*.held.len() == bodies.all(at).locals.len()), .None => true))) -> (c : Option(Rc(Contract))))({
+    match(
+      self.contracts.get(&at).cloned(),
+      .Some(known) => {
+        return(known);
+      },
+      .None => ()
+    );
+    body := bodies.all.index(at);
+    usable := (body.complete && body.closed && body.rejections.is_empty() && (body.kind == BodyKind.Function) && body.signature.captures.is_none());
+    mut(found) := if(usable, contract_of(body), Option(Contract).None);
+    if(match(
+      &found,
+      .Some(c) => {
+        mut(only) := self._only_reads(bodies, body, usize(0), c.entry);
+        for(&c.all, r => {
+          only = (only && self._only_reads(bodies, body, r.from, r.check));
+        });
+        !only
+      },
+      .None => false
+    ), {
+      found = .None;
+    });
+    c := match(found, .Some(k) => Option(Rc(Contract)).Some(Rc.new(k)), .None => .None);
+    _old := self.contracts.insert(at, c.clone());
+    c
+  }),
+  /// Run the statements `from` to `end` of a callee whose frame is open, all of
+  /// which only read, from `st`; `.None` when no path comes to `end`.
+  _run_range : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, from : usize, end : usize, requires((from <= end) && (end < body.stmts.len())), ensures(after.is_some() || (from < end))) -> (after : Option(State)))({
+    mut(waiting) := ArrayList(ArrayList(State)).with_capacity(body.stmts.len());
+    for(body.stmts.indices(), _s => waiting.push(ArrayList(State).new()));
+    mut(returned) := ArrayList(State).new();
+    mut(back) := ArrayList(_Back).new();
+    waiting(from).push(st.clone());
+    for(from .. end, s => {
+      if(!waiting(s).is_empty(), {
+        self.work = (self.work + usize(1));
+        now := self.join(body, &waiting(s));
+        self.statement(bodies, body, s, now, &mut waiting, &mut returned, &mut back);
+      });
+    });
+    if(waiting(end).is_empty(), {
+      return(.None);
+    });
+    .Some(self.join(body, &waiting(end)))
+  }),
+  /// Begin the call of the function `f` names with `args`, by its contract:
+  /// open a frame for it in `st`, ask for its `requires`, which are facts
+  /// from then on, and take its `old` snapshots. `.None`, with `st` as it was,
+  /// when it has no contract that a call can use.
+  ///
+  /// These are the first statements of the callee and they write nothing, so
+  /// the caller's places are what they were.
+  _open_contract : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(opened.is_some() || (self.frames.len() == old(self.frames.len())))) -> (opened : Option(_Opened)))({
+    at := try(_body_of(bodies, body, f));
+    id := try(body.fns(usize(f)).instance.clone());
+    callee := bodies.all.index(at);
+    if((self.frames.len() >= _MAX_FRAMES) || (callee.signature.params.len() != args.len()), {
+      return(.None);
+    });
+    contract := try(self._contract_at(bodies, at));
+    mut(cost) := contract.*.entry;
+    for(&contract.*.posts, r => {
+      cost = (cost + (r.check - r.from));
+    });
+    if((self.followed + cost) > _MAX_FOLLOWED, {
+      return(.None);
+    });
+    self.followed = (self.followed + cost);
+    before := st.clone();
+    caller := self.base;
+    base := self.types.len();
+    asked := self.out.len();
+    if(self.frames.is_empty(), {
+      s := self.now_at;
+      self.call = .Some(_Call(stmt : s, at : token_position(&body.provenance(usize(s)).token), name : body.fns(usize(f)).name.clone()));
+    });
+    self.frames.push(id);
+    self.base = base;
+    _note_lends(self, callee);
+    for(&callee.locals, l => {
+      self.types.push(Rc.clone(l.ty));
+      st.vals.push(match(l.kind, .Param => _sym(_UNSET), _ => self.first_val(l.kind, &l.ty)));
+    });
+    for(args.indices(), i => {
+      st.vals(base + usize(callee.signature.params(i))) = Rc.clone(args(i));
+    });
+    opened := _Opened(at : at, contract : contract, base : base, caller : caller);
+    entered := self._run_range(bodies, callee, st, usize(0), opened.contract.*.entry);
+    self.base = caller;
+    match(
+      entered,
+      .Some(e) => if(e.gave_up.is_some() && before.gave_up.is_none(), {
+        self._drop_frame(&opened);
+        self.out.truncate(asked);
+        st.* = before;
+        .None
+      }, {
+        st.* = e;
+        .Some(opened)
+      }),
+      .None => {
+        // One of its `requires` is false.
+        self._drop_frame(&opened);
+        st.* = before;
+        st.ended = true;
+        .None
+      }
+    )
+  }),
+  /// Take back what a frame added to the walk, but for its values.
+  _drop_frame : (fn(self : &mut Self, opened : &_Opened, ensures(self.base == opened.caller)) -> unit)({
+    self.types.truncate(opened.base);
+    self.lent.truncate(opened.base);
+    self.lent_mut.truncate(opened.base);
+    self.base = opened.caller;
+    _done := self.frames.pop();
+    if(self.frames.is_empty(), {
+      self.call = .None;
+    });
+  }),
+  /// End the call that `opened` began, in the state `st` after all that the
+  /// callee may have written is forgotten: its result, a value of type `ty`,
+  /// with each `ensures` that every return passed for a fact of `st`.
+  ///
+  /// At the check the caller's places had the values that `st` describes, and
+  /// the callee's clauses only read. Only a drop may run after it; then the
+  /// facts are about the moment before, and what the drop may have written is
+  /// forgotten once more.
+  _close_contract : (fn(self : &mut Self, bodies : &Bodies, st : &mut State, opened : &_Opened, ty : &TypeValue, ensures(self.frames.len() <= old(self.frames.len()))) -> (v : Val))({
+    callee := bodies.all.index(opened.at);
+    contract := &opened.contract.*;
+    mut(result) := self.unknown(ty, "callee");
+    self.base = opened.base;
+    for(&contract.posts, r => {
+      mut(now) := st.clone();
+      for(
+        contract.held.indices(),
+        l => match(
+          contract.held(l),
+          .Kept => (),
+          .Result => {
+            now.vals(opened.base + l) = Rc.clone(result);
+          },
+          .Unknown => {
+            now.vals(opened.base + l) = self.unknown(&callee.locals(l).ty, "callee");
+          }
+        )
+      );
+      // Its own temporaries have no value yet.
+      for(
+        r.from .. r.check,
+        s => match(
+          &callee.stmts(s),
+          .Assign(.Some(d), _) => {
+            now.vals(opened.base + usize(callee.places(usize(d.*)).local)) = _sym(_UNSET);
+          },
+          _ => ()
+        )
+      );
+      match(
+        self._run_range(bodies, callee, &now, r.from, r.check + usize(1)),
+        .Some(after) => if(after.gave_up.is_none(), {
+          st.facts = after.facts.clone();
+          st.lost = after.lost.clone();
+          st.through = after.through.clone();
+        }),
+        .None => ()
+      );
+    });
+    st.vals.truncate(opened.base);
+    self._drop_frame(opened);
+    if(contract.drops, {
+      self.forget_raw(st);
+      if(owns_memory(ty, &mut self.owners), {
+        result = self.unknown(ty, "callee");
+      });
     });
     result
   }),

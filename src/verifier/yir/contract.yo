@@ -1,0 +1,427 @@
+//! What a call says to its caller by the callee's contract alone: which
+//! statements of the callee's body evaluate it, and what their operands are
+//! at the call (plans/backlog/PROOF_KERNEL.md §11.3, "Contracts").
+//!
+//! This file reads the form of one body. `gen.yo` asks for the rest: that no
+//! statement named here writes anything the caller can see. TRUSTED is
+//! `contract_of`: a clause it lists was checked before every return, and
+//! nothing but drops ran after the check.
+{ ArrayList } :: import("std/collections/array-list");
+{ Access, Body, CheckKind, ClauseId, LocalId, LocalKind, Operand, OperandList, PlaceId, Rvalue, Stmt, StmtId, stmt_accesses } :: import("../../yir/body.yo");
+{ Graph, build_graph } :: import("../../yir/graph.yo");
+{ has_drop_glue, place_type } :: import("../../yir/place-type.yo");
+{ type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ type_to_string } :: import("../../types/string.yo");
+/// The statements `from` up to the check at `check`, which are there for that
+/// check alone (rule V13).
+ClauseRange :: struct(clause : ClauseId, from : usize, check : usize);
+derive(ClauseRange, Copy, Clone);
+/// What a local holds where the clauses are evaluated, for a caller. `Kept`:
+/// what it had after the entry, an argument or a snapshot. `Result`: what the
+/// call returns. `Unknown`: any other.
+Held :: enum(Kept, Result, Unknown);
+derive(Held, Copy, Clone, Eq(Held));
+/// A contract at a call.
+///
+/// `entry`: the statements before this one are the `requires` and the `old`
+/// snapshots. `posts`: the ranges of each `ensures` that every return has
+/// passed, at one of the returns. `all`: those at the other returns too.
+/// `held` has an entry for each local. `drops`: a value with drop glue may end
+/// between a check and its return.
+Contract :: struct(entry : usize, posts : ArrayList(ClauseRange), all : ArrayList(ClauseRange), held : ArrayList(Held), drops : bool);
+derive(Contract, Clone);
+/// What stands before one return: its checks, and the local that holds what is
+/// given back when they run.
+_Exit :: struct(checks : ArrayList(ClauseRange), given : Option(LocalId), drops : bool);
+/// The whole local that `place` is.
+_whole_local :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(l.is_none() || (body.places(usize(place)).step_count == u32(0)))) -> (l : Option(LocalId)))({
+  pl := body.places(usize(place));
+  if(pl.step_count == u32(0), .Some(pl.local), .None)
+});
+/// The last statement up to `t`, and after `from`, that control enters from
+/// outside them; `from` when there is none.
+_entered :: (fn(graph : &Graph, from : usize, t : usize, requires((from <= t) && ((t + usize(1)) < graph.pred_first.len())), ensures((from <= at) && (at <= t))) -> (at : usize))({
+  mut(at) := from;
+  for((from + usize(1)) .. (t + usize(1)), i => {
+    for(usize(0) .. graph.pred_count(u32(i)), k => {
+      p := usize(graph.pred_at(u32(i), k));
+      if((p < from) || (p > t), {
+        at = i;
+      });
+    });
+  });
+  at
+});
+/// What stands before the return at `t`: from there back, the ends of
+/// storage, drops, the store of the result, and checks of `ensures` with their
+/// ranges, up to the first statement of another kind.
+_exit_at :: (fn(body : &Body, graph : &Graph, t : usize, requires((t < body.stmts.len()) && ((t + usize(1)) < graph.pred_first.len())), ensures(exit.checks.len() <= body.stmts.len())) -> (exit : _Exit))({
+  mut(checks) := ArrayList(ClauseRange).new();
+  (mut(given) : Option(LocalId)) = .None;
+  (mut(stored) : Option(usize)) = .None;
+  mut(drops) := false;
+  mut(first) := t;
+  while(first > usize(0), {
+    s := (first - usize(1));
+    before := match(
+      &body.stmts(s),
+      .StorageDead(_) => Option(usize).Some(s),
+      .Drop(place, _, _) => {
+        drops = (drops || match(place_type(body, place.*), .Ok(ty) => has_drop_glue(&ty), .Err(_) => true));
+        Option(usize).Some(s)
+      },
+      .Assign(.Some(d), .Use(op)) => if(stored.is_none() && (_whole_local(body, d.*) == Option(LocalId).Some(body.signature.result)), {
+        stored = .Some(s);
+        given = match(op.*, .Copy(p) => _whole_local(body, p), .Move(p) => _whole_local(body, p), _ => Option(LocalId).None);
+        // The checks run before the result is stored. One after it is left out.
+        checks.clear();
+        Option(usize).Some(s)
+      }, Option(usize).None),
+      .Check(kind, _, fail) => if(
+        kind.* == CheckKind.Ensures,
+        match(
+          fail.id,
+          .Some(c) => match(
+            fail.from,
+            .Some(f) => {
+              checks.push(ClauseRange(clause : c, from : usize(f), check : s));
+              Option(usize).Some(usize(f))
+            },
+            .None => Option(usize).None
+          ),
+          .None => Option(usize).None
+        ),
+        Option(usize).None
+      ),
+      _ => Option(usize).None
+    );
+    match(
+      before,
+      .Some(b) => {
+        first = b.min(s);
+      },
+      .None => break
+    );
+  });
+  // A path that comes in below a check has not passed it.
+  at := _entered(graph, first, t);
+  mut(passed) := ArrayList(ClauseRange).new();
+  for(&checks, c => if(c.from >= at, passed.push(c.*)));
+  held := match(stored, .Some(s) => if(s >= at, given, Option(LocalId).None), .None => .Some(body.signature.result));
+  // A parameter that is given back as it is would be two things in a clause.
+  if(match(held, .Some(g) => (body.locals(usize(g)).kind == LocalKind.Param), .None => false), passed.clear());
+  _Exit(checks : passed, given : held, drops : drops)
+});
+/// Which local of one range stands for which of the other.
+_Pairs :: struct(a : ArrayList(LocalId), b : ArrayList(LocalId));
+impl(
+  _Pairs,
+  /// `x` of the one is `y` of the other: they are a pair, or one local that
+  /// is in no pair.
+  same : (fn(self : &Self, x : LocalId, y : LocalId, ensures(!is || (x == y) || !self.a.is_empty())) -> (is : bool))({
+    for(
+      self.a.indices(),
+      i => if((self.a(i) == x) || (self.b(i) == y), {
+        return((self.a(i) == x) && (self.b(i) == y));
+      })
+    );
+    x == y
+  }),
+  /// The same, where both are given a value: a new pair when neither has one.
+  give : (fn(self : &mut Self, x : LocalId, y : LocalId, ensures(self.a.len() >= old(self.a.len()))) -> (is : bool))({
+    if(!self.a.contains(&x) && !self.b.contains(&y), {
+      self.a.push(x);
+      self.b.push(y);
+    });
+    self.same(x, y)
+  }),
+  place : (fn(self : &Self, body : &Body, x : PlaceId, y : PlaceId, requires((usize(x) < body.places.len()) && (usize(y) < body.places.len())), ensures(!is || (body.places(usize(x)).step_count == body.places(usize(y)).step_count))) -> (is : bool))({
+    p := body.places(usize(x));
+    q := body.places(usize(y));
+    mut(is) := ((p.step_count == q.step_count) && self.same(p.local, q.local));
+    if(
+      is,
+      for(usize(0) .. usize(p.step_count), i => {
+        is = (
+          is && match(
+            body.steps(usize(p.first_step) + i),
+            .Index(k) => match(body.steps(usize(q.first_step) + i), .Index(l) => self.same(k, l), _ => false),
+            step => (step == body.steps(usize(q.first_step) + i))
+          )
+        );
+      })
+    );
+    is
+  }),
+  operand : (fn(self : &Self, body : &Body, x : Operand, y : Operand, ensures(!is || match(x, .Copy(_) => true, .Move(_) => true, _ => (x == y)))) -> (is : bool))(
+    match(
+      x,
+      .Copy(p) => match(y, .Copy(q) => self.place(body, p, q), _ => false),
+      .Move(p) => match(y, .Move(q) => self.place(body, p, q), _ => false),
+      _ => (x == y)
+    )
+  ),
+  operands : (fn(self : &Self, body : &Body, x : OperandList, y : OperandList, ensures(!is || (x.count == y.count))) -> (is : bool))({
+    mut(is) := (x.count == y.count);
+    if(
+      is,
+      for(usize(0) .. usize(x.count), i => {
+        is = (is && self.operand(body, body.operands(usize(x.first) + i), body.operands(usize(y.first) + i)));
+      })
+    );
+    is
+  }),
+  rvalue : (fn(self : &Self, body : &Body, x : &Rvalue, y : &Rvalue, ensures(!is || match(x, .Opaque(..) => false, .AddrOf(_) => false, _ => true))) -> (is : bool))(
+    match(
+      x,
+      .Use(a) => match(y, .Use(b) => self.operand(body, a.*, b.*), _ => false),
+      .Ref(m, a, _) => match(y, .Ref(n, b, _) => ((m.* == n.*) && self.place(body, a.*, b.*)), _ => false),
+      .Aggregate(k, t, a) => match(y, .Aggregate(l, u, b) => ((k.* == l.*) && (type_to_string(t) == type_to_string(u)) && self.operands(body, a.*, b.*)), _ => false),
+      .Call(.Direct(f), a) => match(y, .Call(.Direct(g), b) => ((f.* == g.*) && self.operands(body, a.*, b.*)), _ => false),
+      .Discriminant(a) => match(y, .Discriminant(b) => self.place(body, a.*, b.*), _ => false),
+      .Len(a) => match(y, .Len(b) => self.place(body, a.*, b.*), _ => false),
+      .Prim(o, _, a) => match(y, .Prim(p, _, b) => ((o.* == p.*) && self.operands(body, a.*, b.*)), _ => false),
+      .Cast(k, a, t) => match(y, .Cast(l, b, u) => ((k.* == l.*) && (type_to_string(t) == type_to_string(u)) && self.operand(body, a.*, b.*)), _ => false),
+      _ => false
+    )
+  )
+);
+/// Whether `a` is as far into the range `x` as `b` is into `y`.
+_same_way :: (fn(x : &ClauseRange, y : &ClauseRange, a : StmtId, b : StmtId, ensures(!same || ((usize(a) >= x.from) && (usize(b) >= y.from)))) -> (same : bool))(
+  (usize(a) >= x.from) && (usize(b) >= y.from) && ((usize(a) - x.from) == (usize(b) - y.from))
+);
+/// Whether the check `x` before the return `at_x` and `y` before `at_y` say the
+/// same of what is given back and of everything else: statement by statement,
+/// with the temporaries of the one for those of the other. A range is made
+/// anew for each return, and nothing else says that two are one clause.
+_same_range :: (fn(body : &Body, at_x : &_Exit, x : &ClauseRange, at_y : &_Exit, y : &ClauseRange, requires((x.check < body.stmts.len()) && (y.check < body.stmts.len())), ensures(!same || ((x.check - x.from) == (y.check - y.from)))) -> (same : bool))({
+  if(x.from == y.from, {
+    return(x.check == y.check);
+  });
+  mut(pairs) := _Pairs(a : ArrayList(LocalId).new(), b : ArrayList(LocalId).new());
+  mut(same) := match(at_x.given, .Some(g) => match(at_y.given, .Some(h) => pairs.give(g, h), .None => false), .None => at_y.given.is_none());
+  same = (same && ((x.check - x.from) == (y.check - y.from)));
+  mut(i) := usize(0);
+  while(same && ((x.from + i) <= x.check), i = (i + usize(1)), {
+    other := body.stmts.index(y.from + i);
+    same = match(
+      &body.stmts(x.from + i),
+      .Assign(d, v) => match(
+        other,
+        .Assign(e, w) => (
+          pairs.rvalue(body, v, w) && match(
+            d,
+            .Some(p) => match(
+              e,
+              .Some(q) => match(_whole_local(body, p.*), .Some(k) => match(_whole_local(body, q.*), .Some(l) => pairs.give(k, l), .None => false), .None => false),
+              .None => false
+            ),
+            .None => e.is_none()
+          )
+        ),
+        _ => false
+      ),
+      .Read(p) => match(other, .Read(q) => pairs.place(body, p.*, q.*), _ => false),
+      .Drop(p, _, _) => match(other, .Drop(q, _, _) => pairs.place(body, p.*, q.*), _ => false),
+      .StorageDead(k) => match(other, .StorageDead(l) => pairs.same(k.*, l.*), _ => false),
+      .Check(k, a, _) => match(other, .Check(l, b, _) => ((k.* == l.*) && pairs.operand(body, a.*, b.*)), _ => false),
+      .Jump(a) => match(other, .Jump(b) => _same_way(x, y, a.*, b.*), _ => false),
+      .Branch(a, ts) => match(
+        other,
+        .Branch(b, us) => {
+          mut(all) := (pairs.operand(body, a.*, b.*) && (ts.count == us.count));
+          if(
+            all,
+            for(usize(0) .. usize(ts.count), k => {
+              all = (all && _same_way(x, y, body.targets(usize(ts.first) + k), body.targets(usize(us.first) + k)));
+            })
+          );
+          all
+        },
+        _ => false
+      ),
+      .Diverge => match(other, .Diverge => true, _ => false),
+      _ => false
+    );
+  });
+  same
+});
+/// Whether each local still has at the end what it was given once: a
+/// parameter at the entry, another local by its one assignment, whose
+/// statement `made` gets.
+_unchanged :: (fn(body : &Body, made : &mut ArrayList(Option(usize)), ensures((same.len() == body.locals.len()) && (made.len() == body.locals.len()))) -> (same : ArrayList(bool)))({
+  mut(same) := ArrayList(bool).with_capacity(body.locals.len());
+  made.clear();
+  for(&body.locals, l => {
+    // A cell is written through a `&` too.
+    same.push(!type_holds_unsafe_cell(&l.ty, false));
+    made.push(.None);
+  });
+  for(
+    body.stmts.indices(),
+    s => match(
+      &body.stmts(s),
+      .Assign(dest, rv) => {
+        match(
+          dest,
+          .Some(d) => {
+            l := usize(body.places(usize(d.*)).local);
+            param := (body.locals(l).kind == LocalKind.Param);
+            cond(
+              _leads_elsewhere(body, d.*) => (),
+              (!param && made(l).is_none() && _whole_local(body, d.*).is_some()) => {
+                made(l) = .Some(s);
+              },
+              true => {
+                same(l) = false;
+              }
+            );
+          },
+          .None => ()
+        );
+        match(
+          rv,
+          (.Ref(true, place, _) | .AddrOf(place)) => if(!_leads_elsewhere(body, place.*), {
+            same(usize(body.places(usize(place.*)).local)) = false;
+          }),
+          _ => ()
+        );
+      },
+      .Suspend(..) => {
+        for(same.indices(), l => {
+          same(l) = false;
+        });
+      },
+      _ => ()
+    )
+  );
+  same
+});
+/// Whether `place` lies outside its local, behind a reference or a raw
+/// pointer. A `Box` is the local's own.
+_leads_elsewhere :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!leads || (body.places(usize(place)).step_count > u32(0)))) -> (leads : bool))({
+  pl := body.places(usize(place));
+  mut(leads) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    leads = (leads || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, .DerefRaw => true, _ => false));
+  });
+  leads
+});
+/// Whether control runs through the statements before `end` once, from the
+/// first of them, and leaves them at `end` alone.
+_is_entry :: (fn(body : &Body, graph : &Graph, end : usize, requires((end <= body.stmts.len()) && (body.stmts.len() < graph.pred_first.len())), ensures(is || (end > usize(0)))) -> (is : bool))({
+  mut(is) := true;
+  for(usize(0) .. end, i => {
+    for(usize(0) .. graph.pred_count(u32(i)), k => {
+      is = (is && (usize(graph.pred_at(u32(i), k)) < i));
+    });
+    for(usize(0) .. graph.succ_count(u32(i)), k => {
+      is = (is && (usize(graph.succ_at(u32(i), k)) <= end));
+    });
+  });
+  is
+});
+/// The contract of the function that `body` is, for a caller; `.None` when no
+/// clause of it is checked in a way that a caller can use.
+contract_of :: (fn(body : &Body, ensures(match(&c, .Some(k) => ((k.held.len() == body.locals.len()) && (k.entry <= body.stmts.len())), .None => true))) -> (c : Option(Contract)))({
+  graph := build_graph(body);
+  mut(exits) := ArrayList(_Exit).new();
+  for(body.stmts.indices(), t => if(match(&body.stmts(t), .Return => true, _ => false), exits.push(_exit_at(body, &graph, t))));
+  if(exits.is_empty(), {
+    return(.None);
+  });
+  mut(all) := ArrayList(ClauseRange).new();
+  mut(drops) := false;
+  for(&exits, e => {
+    drops = (drops || e.drops);
+    for(&e.checks, c => all.push(c.*));
+  });
+  // The ranges of a clause say the same at each return, so one will do.
+  last := exits.index(exits.len() - usize(1));
+  mut(ranges) := ArrayList(ClauseRange).new();
+  // They were found from the return back.
+  for(last.checks.indices(), k => {
+    c := last.checks.index(last.checks.len() - usize(1) - k);
+    mut(passed) := true;
+    for(&exits, e => {
+      mut(here) := false;
+      for(&e.checks, o => {
+        here = (here || ((o.clause == c.clause) && _same_range(body, last, c, e, o)));
+      });
+      passed = (passed && here);
+    });
+    if(passed, ranges.push(c.*));
+  });
+  mut(made) := ArrayList(Option(usize)).new();
+  same := _unchanged(body, &mut made);
+  // Up to the last `requires`, and to the last snapshot that a range reads.
+  mut(asked) := usize(0);
+  for(
+    body.stmts.indices(),
+    s => if(match(&body.stmts(s), .Check(kind, _, _) => (kind.* == CheckKind.Requires), _ => false), {
+      asked = (s + usize(1));
+    })
+  );
+  mut(held) := ArrayList(Held).with_capacity(body.locals.len());
+  for(
+    body.locals.indices(),
+    l => held.push(
+      match(
+        body.locals(l).kind,
+        .Param => if(same(l), Held.Kept, Held.Unknown),
+        // Each is read anew, or is one constant.
+        (.Global | .GlobalMut) => Held.Kept,
+        _ => Held.Unknown
+      )
+    )
+  );
+  mut(entry) := asked;
+  mut(accesses) := ArrayList(Access).new();
+  mut(snapshots) := ArrayList(usize).new();
+  first := match(ranges.get(usize(0)), .Some(r) => r.from, .None => usize(0));
+  for(
+    &ranges,
+    r => for(r.from .. (r.check + usize(1)), s => {
+      accesses.clear();
+      stmt_accesses(body, u32(s), &mut accesses);
+      for(&accesses, a => {
+        l := usize(body.places(usize(a.place)).local);
+        match(
+          made(l),
+          .Some(m) => if(
+            (held(l) == Held.Unknown) && same(l) && (m < first) && (last.given != Option(LocalId).Some(u32(l))) && !snapshots.contains(&l),
+            snapshots.push(l)
+          ),
+          .None => ()
+        );
+      });
+    })
+  );
+  for(&snapshots, l => {
+    entry = entry.max(made(l.*).unwrap_or(usize(0)) + usize(1));
+  });
+  if(!_is_entry(body, &graph, entry), {
+    entry = asked;
+    if(!_is_entry(body, &graph, entry), {
+      entry = usize(0);
+    });
+  });
+  for(
+    &snapshots,
+    l => if(match(made(l.*), .Some(m) => (m < entry), .None => false), {
+      held(l.*) = Held.Kept;
+    })
+  );
+  match(
+    last.given,
+    .Some(g) => {
+      held(usize(g)) = Held.Result;
+    },
+    .None => ()
+  );
+  if(ranges.is_empty() && (entry == usize(0)), {
+    return(.None);
+  });
+  .Some(Contract(entry : entry, posts : ranges, all : all, held : held, drops : drops))
+});
+export(Contract, ClauseRange, Held, contract_of);

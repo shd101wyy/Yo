@@ -1,0 +1,205 @@
+// Calls of a body that is not walked: each callee here takes an address, or
+// calls itself. Its running clauses are what is known of the call. The marks
+// are those of straight.yo. `main` runs the false ones, each fails at run time.
+{ Cell } :: import("std/sync/cell");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+// Not walked, and it writes nothing.
+far :: (fn(n : usize) -> unit)({
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+});
+above :: (fn(n : usize, requires(n < usize(100)), ensures(r > n), ensures(r <= (n + usize(9)))) -> (r : usize))({
+  far(n);
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+  if(n < usize(5), {
+    return(usize(7));
+  });
+  x + usize(1)
+});
+says_so :: (fn(n : usize, requires(n < usize(50)), ensures(r > n), ensures(r < usize(59))) -> (r : usize))(above(n));
+// Two calls, and the `requires` of the second needs the first one's `ensures`.
+twice :: (fn(n : usize, requires(n < usize(50)), ensures(r > (n + usize(1)))) -> (r : usize))(above(above(n)));
+says_more_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(50)),
+    ensures(r == (n + usize(1))) // wrong
+  ) -> (r : usize)
+)(above(n));
+asks_wrong :: (fn(n : usize) -> usize)(
+  above(n) // wrong
+);
+// Through a `&mut`, with what was there before.
+raise :: (fn(x : &mut usize, requires(x.* < usize(100)), ensures(x.* > old(x.*))) -> unit)({
+  far(x.*);
+  mut(k) := usize(1);
+  p := unsafe(addr_of(k));
+  consume(p);
+  x.* = (x.* + k);
+});
+raised :: (fn(n : usize, requires(n < usize(100)), ensures(r > n)) -> (r : usize))({
+  mut(x) := n;
+  raise(&mut x);
+  x
+});
+raised_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(100)),
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := n;
+  raise(&mut x);
+  x
+});
+// What was said of `x` is about the moment of the return.
+written_after_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(100)),
+    ensures(r > n) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := n;
+  raise(&mut x);
+  x = usize(0);
+  x
+});
+// The payload of what it gives back, and each of several returns.
+find :: (fn(n : usize, ensures(match(&r, .Some(i) => (i.* < n), .None => true))) -> (r : Option(usize)))({
+  far(n);
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+  cond(
+    (x > usize(9)) => {
+      return(.Some(usize(3)));
+    },
+    (x > usize(5)) => {
+      return(.Some(x - usize(1)));
+    },
+    true => .None
+  )
+});
+found :: (fn(n : usize, ensures((r < n) || (n <= usize(5)) || (r == usize(0)))) -> (r : usize))(
+  match(find(n), .Some(i) => i, .None => usize(0))
+);
+found_wrong :: (
+  fn(
+    n : usize,
+    ensures(r > usize(0)) // wrong
+  ) -> (r : usize)
+)(match(find(n), .Some(i) => i, .None => usize(0)));
+// One way out gives the parameter back, and another does not.
+same_or_next :: (fn(n : usize, requires(n < usize(100)), ensures(r >= n)) -> (r : usize))({
+  far(n);
+  mut(x) := n;
+  p := unsafe(addr_of(x));
+  consume(p);
+  if(x > usize(5), {
+    return(n + usize(1));
+  });
+  n
+});
+same_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(100)),
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)(same_or_next(n));
+// A call of itself: true of a call that returned.
+down :: (fn(n : usize, ensures(r <= n)) -> (r : usize))(if(n < usize(3), n, down(n - usize(3))));
+// After its check the callee drops what it was given, and that writes.
+Keeper :: struct(_p : *usize);
+store :: (fn(k : &Keeper) -> unit)({
+  unsafe(consume(k._p.* = usize(9)));
+});
+Last :: struct(_k : Keeper);
+impl(Last, Drop(drop : (self -> store(&self._k))));
+takes :: (fn(l : Last, y : &mut usize, ensures(y.* == usize(1))) -> unit)({
+  y.* = usize(1);
+});
+dropped_wrong :: (
+  fn(
+    l : Last,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  takes(l, &mut y.*);
+  y.*
+});
+// A clause that writes: what it tested is gone when the call is back.
+spoil :: (fn(k : &Keeper, y : &usize) -> bool)({
+  before := y.*;
+  store(k);
+  before == usize(1)
+});
+tests_and_writes :: (fn(k : &Keeper, y : &mut usize, ensures(y.* == usize(1)), ensures(spoil(k, &y.*))) -> unit)({
+  y.* = usize(1);
+});
+clause_writes_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  tests_and_writes(k, &mut y.*);
+  y.*
+});
+// A cell that the caller holds too.
+filled :: (fn(c : &Cell(usize), ensures(c.get() == usize(1))) -> unit)({
+  c.set(usize(1));
+});
+cell_wrong :: (
+  fn(
+    c : &Cell(usize),
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  filled(c);
+  c.set(usize(2));
+  c.get()
+});
+// In a loop: the callee says something of each turn, and nothing of the sum.
+in_turns_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= usize(100)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(x < usize(1000), {
+      x = (x + above(usize(50)));
+    });
+  });
+  x
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.new());
+  mut(z) := usize(0);
+  k := unsafe(Keeper(_p : addr_of(z)));
+  cond(
+    (which == "1") => println(`${says_more_wrong(usize(1))}`),
+    (which == "2") => println(`${asks_wrong(usize(100))}`),
+    (which == "3") => println(`${raised_wrong(usize(1))}`),
+    (which == "4") => println(`${written_after_wrong(usize(1))}`),
+    (which == "5") => println(`${found_wrong(usize(1))}`),
+    (which == "6") => println(`${same_wrong(usize(7))}`),
+    (which == "7") => println(`${dropped_wrong(Last(_k : unsafe(Keeper(_p : addr_of(z)))), &mut z)}`),
+    (which == "8") => println(`${clause_writes_wrong(&k, &mut z)}`),
+    (which == "9") => println(`${cell_wrong(&Cell(usize).new(usize(0)))}`),
+    true => println(`${in_turns_wrong(usize(9))}`)
+  );
+});
+export(main);
