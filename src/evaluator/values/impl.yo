@@ -106,7 +106,7 @@
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
-{ type_to_string, type_key_epoch, type_facts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
+{ type_to_string, type_facts_epoch, type_parts_epoch, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -867,7 +867,7 @@ derive(MoveOnlyDecl, Clone);
 (g_move_only_memo : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The identity front cache of `g_move_only_memo` (see `type_identity_slot`,
 /// types/type-key.yo): handles sorted by address, their answers, and the
-/// type-key epoch they were keyed in. Cleared with the memo.
+/// epoch of the types' parts they were found in. Cleared with the memo.
 (g_move_only_fast : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_move_only_fast_answers : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (mut(g_move_only_fast_epoch) : u64) = u64(0);
@@ -3972,9 +3972,10 @@ _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Sub
   (out : bool) = false;
   (ci : usize) = usize(0);
   while((ci < g_concrete_trait_impls.with(_c_len_5)) && !out, ci = (ci + usize(1)), {
+    // Copied out only for the trait asked about: the comparison reads the registry.
     match(
-      g_concrete_trait_impls.with({ ci }(xs) => xs.get(ci).cloned()),
-      .Some(cr) => if((cr.base_key == base) && are_types_compatible_exact(&cr.receiver_ty, bound) && _trait_members_agree(&cr.trait_ty, &wanted), {
+      g_concrete_trait_impls.with({ ci, &base }(xs) => if(xs(ci).base_key == base.*, Option(Tuple(TypeValue, TypeValue)).Some((Rc.clone(xs(ci).receiver_ty), Rc.clone(xs(ci).trait_ty))), Option(Tuple(TypeValue, TypeValue)).None)),
+      .Some((receiver_ty, trait_ty)) => if(are_types_compatible_exact(&receiver_ty, bound) && _trait_members_agree(&trait_ty, &wanted), {
         out = true;
       }),
       .None => ()
@@ -4816,7 +4817,9 @@ _find_methods_from_generic_impls_scan :: (
     resolved : &TypeValue,
     method_name : &String,
     wanted_trait : &Option(TypeValue),
-    env : &Environment
+    env : &Environment,
+    // Set when an impl matched that the asking module cannot reach.
+    hidden : &mut bool
   ) -> ArrayList(MethodCandidate)
 )({
   results := ArrayList(MethodCandidate).new();
@@ -4907,6 +4910,7 @@ _find_methods_from_generic_impls_scan :: (
             eprintln(`[visibility] ${registration_owner()} cannot see generic .${method_name} registered by ${fmg_owner}`);
           }, {
             fmg_hidden = true;
+            hidden.* = true;
           });
         });
         if(mb_opt.is_none() || fmg_hidden, {
@@ -5098,14 +5102,16 @@ _find_methods_from_generic_impls_scan :: (
 //                 (`register_type_trait_method`) needs NO bump:
 //                 `type_implements_trait(_full)` never reads it, and an
 //                 inherent method cannot satisfy a where-clause trait bound;
-//   visibility    the CURRENT registration owner (loading-stack top) is part
-//                 of the key, so a `yo test` batch compiling many files in
-//                 one process never serves file A's import-closure answer to
+//   visibility    an answer says for which registration owner (loading-stack
+//                 top) it was found, so a `yo test` batch compiling many files
+//                 in one process never serves file A's import-closure answer to
 //                 file B — a stale hit across modules would be a correctness
-//                 bug, not a slowdown. A closure growth that changes any
-//                 visibility verdict implies module loads, and any module
-//                 carrying impls bumps the epoch, so (owner, epoch) pins the
-//                 verdict;
+//                 bug, not a slowdown. Another module gets it when the search
+//                 hid no impl and that module can reach every candidate's: it
+//                 would have found the same (`_FmgAnswer`). A closure growth
+//                 that changes any visibility verdict implies module loads, and
+//                 any module carrying impls bumps the epoch, so (owner, epoch)
+//                 pins the verdict;
 //   trial         whether a definition's body is being tried, and whether the
 //                 question is about an open pattern: an impl's binder binds to
 //                 an open variable only then (`_abstract_bindings_ok`), and
@@ -5125,7 +5131,28 @@ _find_methods_from_generic_impls_scan :: (
 // audited when this landed (property-access.yo ×4, collection.yo ×2, and the
 // env.yo adapter, which projects into a fresh `MethodEntry` list) — none
 // mutates it.
-(g_fmg_method_cache : RefCell(HashMap(String, ArrayList(MethodCandidate)))) = RefCell(HashMap(String, ArrayList(MethodCandidate))).new(HashMap(String, ArrayList(MethodCandidate)).new());
+(g_fmg_method_cache : RefCell(HashMap(String, ArrayList(_FmgAnswer)))) = RefCell(HashMap(String, ArrayList(_FmgAnswer))).new(HashMap(String, ArrayList(_FmgAnswer)).new());
+/// What one search found: from where it was asked (`_fmg_asked_from`), and whether an
+/// impl matched that is hidden there. A candidate that a failing bound dropped
+/// (`_drop_where_failed_candidates`) is in no list: hidden or not, it changes nothing
+/// while one whose bounds hold remains.
+_FmgAnswer :: struct(asked_from : String, hidden : bool, candidates : ArrayList(MethodCandidate));
+/// The place in `answers` of the one that holds where `asked_from` says, if any.
+_fmg_answer_for :: (fn(answers : &ArrayList(_FmgAnswer), asked_from : &String, ensures(match(at, .Some(i) => (i < answers.len()), .None => true))) -> (at : Option(usize)))({
+  (i : usize) = usize(0);
+  while(i < answers.len(), i = (i + usize(1)), {
+    if(answers(i).asked_from == asked_from.*, {
+      return(Option(usize).Some(i));
+    });
+  });
+  i = usize(0);
+  while(i < answers.len(), i = (i + usize(1)), {
+    if(!answers(i).hidden && answers(i).candidates.iter().all(c => owner_visible_from_current(&c.owner)), {
+      return(Option(usize).Some(i));
+    });
+  });
+  Option(usize).None
+});
 (mut(g_fmg_method_cache_epoch) : u64) = u64(0);
 /// The front cache: receiver handles sorted by address, with the method name
 /// and owner each slot answers and the shared result list. Cleared whenever
@@ -5152,31 +5179,40 @@ _fmg_cache_usable :: (fn() -> bool)(
   && (_currently_registering_concrete_impls.with(_c_len_1) == usize(0))
 );
 /// The composed slow-map key: structural type key, the static bits the type
-/// key leaves out, method name, owner, joined on 0x01 (no type key or file
-/// path contains it). `Box1(&X)` and `Box1(&(X, static))` are two instances
+/// key leaves out, method name, and what a binder may be bound to, joined on 0x01
+/// (no type key contains it). `Box1(&X)` and `Box1(&(X, static))` are two instances
 /// (VERDICTS-74 rule 1) whose specialized methods differ in their slots and
 /// results: sharing one entry typed `Box1(&X).get()` as the static instance's
 /// `Option(&(X, static))`
 /// (issues/fixed/2026-11-25-a-generic-containers-method-result-is-typed-by-whichever-instance-looked-it-up-first.md).
 /// So are an instance over an opaque type and the one over the type it hides.
-_fmg_cache_key :: (fn(resolved : &TypeValue, method_name : &String, owner : &String) -> String)({
+_fmg_cache_key :: (fn(resolved : &TypeValue, method_name : &String, ensures(r.len() > method_name.len())) -> (r : String))({
   key := type_key(resolved);
   key.push_byte(u8(1));
   key.push_str(static_origin_marks_text(resolved).as_str());
   key.push_byte(u8(1));
   key.push_str(method_name.as_str());
   key.push_byte(u8(1));
-  key.push_str(owner.as_str());
+  key.push_str(_fmg_binds_to());
   key
 });
+/// What an impl's binder may be bound to: more while a body is tried, and in a
+/// question about an open pattern.
+_fmg_binds_to :: (fn(ensures(!text.is_empty())) -> (text : &(str, static)))(
+  cond(
+    (in_def_time_trial() && g_open_pattern_query) => "to",
+    in_def_time_trial() => "t-",
+    g_open_pattern_query => "-o",
+    true => "--"
+  )
+);
 /// Where a method is looked up from, as far as the answer depends on it: the
 /// module, whose imports decide which impls are visible, and what a binder may be
 /// bound to.
 _fmg_asked_from :: (fn(ensures(!from.is_empty())) -> (from : String))({
   from := registration_owner();
   from.push_byte(u8(1));
-  from.push_str(if(in_def_time_trial(), "t", "-"));
-  from.push_str(if(g_open_pattern_query, "o", "-"));
+  from.push_str(_fmg_binds_to());
   from
 });
 _fmg_cache_clear_fast :: (fn() -> unit)({
@@ -5222,9 +5258,9 @@ _fmg_cache_get :: (
     g_fmg_method_cache.with_mut(m => m.clear());
     g_fmg_method_cache_epoch = epoch;
   });
-  key := _fmg_cache_key(resolved, method_name, owner);
+  key := _fmg_cache_key(resolved, method_name);
   match(
-    g_fmg_method_cache.with(m => m.get(&key).cloned()),
+    g_fmg_method_cache.with({ &key, owner : &owner.* }(m) => match(m.get(key), .Some(answers) => match(_fmg_answer_for(answers, owner), .Some(at) => Option(ArrayList(MethodCandidate)).Some(answers(at).candidates.clone()), .None => Option(ArrayList(MethodCandidate)).None), .None => Option(ArrayList(MethodCandidate)).None)),
     .Some(cands) => {
       _fmg_cache_record_fast(resolved, method_name, owner, cands.clone());
       Option(ArrayList(MethodCandidate)).Some(cands)
@@ -5233,7 +5269,7 @@ _fmg_cache_get :: (
   )
 });
 _fmg_cache_put :: (
-  fn(resolved : &TypeValue, method_name : &String, owner : &String, epoch : u64, cands : ArrayList(MethodCandidate)) -> unit
+  fn(resolved : &TypeValue, method_name : &String, owner : &String, epoch : u64, hidden : bool, cands : ArrayList(MethodCandidate)) -> unit
 )({
   // The scan registered an impl: its answer is for an epoch that is over, and
   // the front cache may hold the present one's already.
@@ -5244,8 +5280,10 @@ _fmg_cache_put :: (
     g_fmg_method_cache.with_mut(m => m.clear());
     g_fmg_method_cache_epoch = epoch;
   });
-  key := _fmg_cache_key(resolved, method_name, owner);
-  g_fmg_method_cache.with_mut({ key, cands : cands.clone() }(m) => m.insert(key, cands));
+  key := _fmg_cache_key(resolved, method_name);
+  mut(answers) := match(g_fmg_method_cache.with_mut({ &key }(m) => m.remove(key)), .Some(known) => known, .None => ArrayList(_FmgAnswer).new());
+  answers.push(_FmgAnswer(asked_from : owner.clone(), hidden : hidden, candidates : cands.clone()));
+  _ := g_fmg_method_cache.with_mut({ key, answers }(m) => m.insert(key, answers));
   _fmg_cache_record_fast(resolved, method_name, owner, cands);
 });
 /// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` scans again on each hit: the same impls must
@@ -5254,7 +5292,8 @@ _check_fmg_hit :: (fn(cached : &ArrayList(MethodCandidate), resolved : &TypeValu
   if(!type_key_memo_check_enabled(), {
     return(());
   });
-  again := _find_methods_from_generic_impls_scan(resolved, method_name, wanted, env);
+  (hidden : bool) = false;
+  again := _find_methods_from_generic_impls_scan(resolved, method_name, wanted, env, &mut hidden);
   (same : bool) = (again.len() == cached.len());
   (i : usize) = usize(0);
   while(same && (i < cached.len()), i = (i + usize(1)), {
@@ -5300,9 +5339,10 @@ find_methods_from_generic_impls :: (
       .None => ()
     );
   });
-  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).None, env);
+  (hidden : bool) = false;
+  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).None, env, &mut hidden);
   if(_fmg_cache_usable(), {
-    _fmg_cache_put(&resolved, method_name, &owner, epoch, results.clone());
+    _fmg_cache_put(&resolved, method_name, &owner, epoch, hidden, results.clone());
   });
   results
 });
@@ -5352,9 +5392,10 @@ find_trait_methods_from_generic_impls :: (
       .None => ()
     );
   });
-  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).Some(Rc.clone(wanted_trait.*)), env);
+  (hidden : bool) = false;
+  results := _find_methods_from_generic_impls_scan(&resolved, method_name, &Option(TypeValue).Some(Rc.clone(wanted_trait.*)), env, &mut hidden);
   if(_fmg_cache_usable(), {
-    _fmg_cache_put(&resolved, &cache_name, &owner, epoch, results.clone());
+    _fmg_cache_put(&resolved, &cache_name, &owner, epoch, hidden, results.clone());
   });
   results
 });
@@ -11672,6 +11713,17 @@ _move_only_decl_covers :: (fn(i : usize, ty : &TypeValue, tid : &String, require
   (generic, named) := g_move_only_decls.with({ i, tid }(xs) => (xs(i).generic.clone(), xs(i).concrete_id == tid.*));
   match(generic, .Some(ge) => try_match_generic_impl(ty, ge.as_ref(), &ge.*.definition_env, true).is_some(), .None => named)
 });
+/// The trait of the first declaration that covers `ty`, whose nominal id is `tid`, or
+/// `""`.
+_move_only_through :: (fn(ty : &TypeValue, tid : &String, ensures(name.is_empty() || (g_move_only_decls.with(_c_len_6) > usize(0)))) -> (name : String))({
+  (i : usize) = usize(0);
+  while(i < g_move_only_decls.with(_c_len_6), i = (i + usize(1)), {
+    if(_move_only_decl_covers(i, ty, tid), {
+      return(g_move_only_decls.with({ i }(xs) => xs(i).trait_name.clone()));
+    });
+  });
+  String.new()
+});
 /// The `MoveOnlyNominalFn` answer: the trait through which the value nominal
 /// `ty` declares move-only in a recorded impl, or `""`.
 nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
@@ -11709,13 +11761,13 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
     .None => ()
   );
   match(_move_only_answer_by_object(ty), .Some(answer) => return(answer), .None => ());
-  key_epoch := type_key_epoch();
+  parts_epoch := type_parts_epoch();
   key := type_key(ty);
   match(
     g_move_only_memo.with({ &key }(m) => m.get(key.clone()).cloned()),
     .Some(m) => {
       if(pending_answers_waited() == waited_at_first, {
-        _record_move_only_fast(ty, key_epoch, &m);
+        _record_move_only_fast(ty, parts_epoch, &m);
       });
       return(m);
     },
@@ -11731,14 +11783,7 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   open_question(&key);
   waited_before := pending_answers_waited();
   tid := type_id_or_empty(ty);
-  (found : String) = String.new();
-  (i : usize) = usize(0);
-  while((i < g_move_only_decls.with(_c_len_6)) && found.is_empty(), {
-    if(_move_only_decl_covers(i, ty, &tid), {
-      found = g_move_only_decls.with({ i }(xs) => xs(i).trait_name.clone());
-    });
-    i = (i + usize(1));
-  });
+  found := _move_only_through(ty, &tid);
   // Owned key/value per by-value callback (`with_mut`'s callback).
   in_flight_key := key.clone();
   g_move_only_in_flight.with_mut({ in_flight_key }(m) => m.remove(&in_flight_key));
@@ -11751,7 +11796,7 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   memo_found := found.clone();
   g_move_only_memo.with_mut({ memo_key, memo_found }(m) => m.insert(memo_key, memo_found));
   if(pending_answers_waited() == waited_at_first, {
-    _record_move_only_fast(ty, key_epoch, &found);
+    _record_move_only_fast(ty, parts_epoch, &found);
   });
   found
 });
@@ -11999,15 +12044,12 @@ _is_forall_of :: (fn(foralls : &ArrayList(TypeValue), t : &TypeValue) -> bool)({
   });
   false
 });
-/// Record `ty`'s answer in the identity cache, when the key it is memoized
-/// under was computed in the current type-key epoch (else `ty`'s key may have
-/// changed since).
 /// The answer that the identity cache holds for the type object `ty`.
-_move_only_answer_by_object :: (fn(ty : &TypeValue, ensures(r.is_none() || (g_move_only_fast_epoch == type_key_epoch()))) -> (r : Option(String)))({
-  if(g_move_only_fast_epoch != type_key_epoch(), {
+_move_only_answer_by_object :: (fn(ty : &TypeValue, ensures(r.is_none() || (g_move_only_fast_epoch == type_parts_epoch()))) -> (r : Option(String)))({
+  if(g_move_only_fast_epoch != type_parts_epoch(), {
     g_move_only_fast.with_mut(xs => xs.clear());
     g_move_only_fast_answers.with_mut(xs => xs.clear());
-    g_move_only_fast_epoch = type_key_epoch();
+    g_move_only_fast_epoch = type_parts_epoch();
   });
   (slot : usize) = g_move_only_fast.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(!g_move_only_fast.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
@@ -12015,21 +12057,24 @@ _move_only_answer_by_object :: (fn(ty : &TypeValue, ensures(r.is_none() || (g_mo
   });
   fast := match(g_move_only_fast_answers.with(xs => xs.get(slot).cloned()), .Some(a) => a, .None => String.new());
   if(type_key_memo_check_enabled(), {
-    slow := g_move_only_memo.with({ ty : &ty.* }(m) => m.get(type_key(ty)).cloned());
-    if(match(&slow, .Some(m) => (m.* != fast), .None => true), {
-      panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: nominal_declares_move_only(${type_to_string(ty)}): the identity cache answers "${fast}", the type_key memo ${match(slow, .Some(m) => `answers "${m}"`, .None => String.from("has no entry"))}`);
+    // The type may have another key by now, under which nothing is remembered.
+    slow := match(g_move_only_memo.with({ ty : &ty.* }(m) => m.get(type_key(ty)).cloned()), .Some(m) => m, .None => _move_only_through(ty, &type_id_or_empty(ty)));
+    if(slow != fast, {
+      panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: nominal_declares_move_only(${type_to_string(ty)}): the identity cache answers "${fast}", the search "${slow}"`);
     });
   });
   .Some(fast)
 });
-_record_move_only_fast :: (fn(ty : &TypeValue, key_epoch : u64, answer : &String) -> unit)({
-  if((key_epoch != type_key_epoch()) || !type_identity_cacheable(ty), {
+/// Record `ty`'s answer in the identity cache, when the type is what it was when the
+/// answer was found (`parts_epoch`).
+_record_move_only_fast :: (fn(ty : &TypeValue, parts_epoch : u64, answer : &String) -> unit)({
+  if((parts_epoch != type_parts_epoch()) || !type_identity_cacheable(ty), {
     return(());
   });
-  if(g_move_only_fast_epoch != key_epoch, {
+  if(g_move_only_fast_epoch != parts_epoch, {
     g_move_only_fast.with_mut(xs => xs.clear());
     g_move_only_fast_answers.with_mut(xs => xs.clear());
-    g_move_only_fast_epoch = key_epoch;
+    g_move_only_fast_epoch = parts_epoch;
   });
   if(g_move_only_fast.with(_c_len_9) >= TYPE_IDENTITY_CACHE_CAP, {
     g_move_only_fast.with_mut(xs => xs.clear());
