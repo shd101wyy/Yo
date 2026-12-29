@@ -69,7 +69,7 @@
 { Given } :: import("../loans/derive.yo");
 { report_body, drop_lines } :: import("../loans/report.yo");
 { decide } :: import("../loans/decide.yo");
-{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled, loan_trial_settled } :: import("../loans/rejections.yo");
+{ borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_body_set_pass, loan_body_checker_error, loan_body_settled } :: import("../loans/rejections.yo");
 { YoError } :: import("../../error.yo");
 { ctor_origin_param_names } :: import("../utils.yo");
 { associated_type_written } :: import("../values/impl.yo");
@@ -1279,12 +1279,17 @@ _give_half :: (fn(root : &AstExpr, loans : &Option(String), text : String, rejec
     });
   });
 });
-/// `spec` is a trial: each of its instances is judged with its own types, and
-/// what the checker says of the trial does not stand.
+/// `spec` is a trial: the pass judges each of its instances with their types and says
+/// nothing here. What the checker refused in it stands. That a body is a trial is read
+/// off what the lowering met, and a plain function can look the same; what a generic
+/// definition's own trial refuses is not recorded (`loan_errors_swallowed`).
 _leave_trial :: (fn(spec : &BodySpec, loans : &Option(String)) -> unit)(
   cond(
     !borrow_facts_on() => (),
-    pass_decides() => match(loans, .Some(instance) => loan_trial_settled(&spec.root, instance), .None => ()),
+    pass_decides() => {
+      _keep_checker_error(&spec.root, loans);
+      match(loans, .Some(instance) => loan_body_settled(ast_expr_id(&spec.root), instance), .None => ());
+    },
     true => _give_half(&spec.root, loans, String.from("pass=skip:open"), false, &Option(String).None)
   )
 );

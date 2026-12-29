@@ -51,6 +51,7 @@ import("std/fmt");
 }
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
+{ loan_errors_swallowed } :: import("../loans/rejections.yo");
 { Environment, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_to_env, env_adopt, snapshot_env, register_clause_scope, trait_clause_scope_id, clause_env_of_trait } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, InheritedContract, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { inherited_contract_for, reject_clauseless_member_function } :: import("../builtins/contracts.yo");
@@ -1351,7 +1352,9 @@ _check_defaults_as_bounded :: (
     ctx.self_type = .Some(bounded_self);
     ctx.self_trait_type = .Some(Rc.clone(trait_ty));
     checked := ArrayList(AstExpr).new();
+    loans_before := loan_errors_swallowed(true);
     _dropped := evaluate_expression_guarded(&clone_expr_fresh_ids(&default), env, ctx, &mut checked);
+    _on := loan_errors_swallowed(loans_before);
     ctx.expected_type = old_expected_type;
     ctx.self_type = old_self_type;
     ctx.self_trait_type = old_self_trait_type;

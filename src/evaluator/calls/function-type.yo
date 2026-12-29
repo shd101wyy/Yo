@@ -24,6 +24,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { Token, TokenKind } :: import("../../token.yo");
+{ loan_errors_swallowed } :: import("../loans/rejections.yo");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1238,10 +1239,12 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
         set_fn_def_site(&mut rp_ctx, Option(FnDefSite).None);
         rp_out := ArrayList(AstExpr).new();
         rp_prev_trial := set_in_def_time_trial(true);
+        rp_prev_loans := loan_errors_swallowed(false);
         rp_depths := forcing_depths();
         _trial_eval_fn_body(pd.body.clone(), &rp_env, &mut rp_ctx, &mut rp_out);
         truncate_forcing_depths(rp_depths);
         ___rp_tr := set_in_def_time_trial(rp_prev_trial);
+        ___rp_ln := loan_errors_swallowed(rp_prev_loans);
         // Every forward declaration this body saw is filled now?
         (rp_all_filled : bool) = true;
         (rp_fi : usize) = usize(0);
@@ -2652,6 +2655,7 @@ try_to_implement_function_by_function_type :: (
             };
             push_active_where_trait_ids(&dg_where_ids);
             dg_prev_trial := set_in_def_time_trial(true);
+            dg_prev_loans := loan_errors_swallowed(true);
             // A swallowed error strands whatever the body pushed on the forcing
             // stacks (an impl abandoned inside the body) — truncate back.
             dg_depths := forcing_depths();
@@ -2687,6 +2691,7 @@ try_to_implement_function_by_function_type :: (
               _record_ctor_phantom_positions(fn_val_id.text(), &dg_binders, &dg_out, ctx);
             });
             ___dg_tr := set_in_def_time_trial(dg_prev_trial);
+            ___dg_ln := loan_errors_swallowed(dg_prev_loans);
             pop_active_where_trait_ids();
             // A `:=` in a compile-time body (E1104) is wrong whatever the call's
             // arguments are, so it is raised now, at its own span and with its
