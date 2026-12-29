@@ -68,6 +68,7 @@
 { LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
+{ cast_to_handle } :: import("./calls.yo");
 { Backend, backend_for, print_as_ir } :: import("../llvm/driver.yo");
 { panic_site_path } :: import("../exprs/panic.yo");
 { guard_path_text } :: import("../utils/index.yo");
@@ -399,6 +400,11 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
 _value_type :: (fn(ty : &TypeValue, ensures(match(&held, Rc(.ValueSlot(_)) => match(ty, Rc(.ValueSlot(_)) => true, _ => false), _ => true))) -> (held : TypeValue))(
   match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty))
 );
+/// The future that a call of `symbol` returns, when a local of type `ty` cannot
+/// hold it.
+_settled :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, symbol : &CSymbol, ensures(returned.is_none() || symbol.future.is_some())) -> (returned : Option(TypeValue)))(
+  if((n.type_c_name(ty) == symbol.result) || cast_to_handle(n, ty, symbol).is_some(), .None, symbol.future.clone())
+);
 /// The type of the future that a call of `callee` in `body` returns, when it is
 /// not `ty`, the one the body gives it: what the called function returns, and
 /// for a function value a handle that says no more than `Impl(Future(T))`.
@@ -411,14 +417,14 @@ _returned_future :: (fn(n : &mut Dyn(CNames), body : &Body, callee : &Callee, ty
     callee,
     .Direct(f) => {
       row := body.fns.index(usize(f.*));
-      match(n.fn_symbol(&match(&row.instance, .Some(id) => id.clone(), .None => row.def.clone())), .Some(symbol) => if(have != symbol.result, symbol.future_like(ty), .None), .None => .None)
+      match(n.fn_symbol(&match(&row.instance, .Some(id) => id.clone(), .None => row.def.clone())), .Some(symbol) => _settled(n, ty, &symbol), .None => .None)
     },
     .Closure(_, recv, _, _) => match(
       operand_type(body, recv.*),
       .Ok(held) => {
         value := step_base(&held);
         record := match(pointee_of(&value), .Some(to) => step_base(&to), .None => value);
-        match(n.closure_symbol(&record), .Some(symbol) => if(have != symbol.result, symbol.future_like(ty), .None), .None => .None)
+        match(n.closure_symbol(&record), .Some(symbol) => _settled(n, ty, &symbol), .None => .None)
       },
       .Err(_) => .None
     ),
