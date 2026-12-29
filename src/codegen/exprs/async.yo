@@ -845,18 +845,23 @@ emit_max_frame_size_assert :: (fn(frame_t : &String, site : &String, context : &
 ///   - `<prefix>_frame_walk(frame)`: the abort walk (runtime-core.yo
 ///     `__yo_sm_abort_walk`): the retired await slot, the embedded child, then
 ///     the frame's locals, newest first.
+///
+/// They are `static`: a child in a frame is stepped from one place, and the C
+/// compiler puts the step there when it sees that nothing else calls it. A
+/// chunked emission takes the word away where another unit names one
+/// (`_ca_function_homes`).
 emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value : &Option(FutureValueInfo), context : &mut FunctionGenerationContext) -> unit)({
   frame_t := frame_c_type(prefix);
   context.base.emitter.emit_declaration_string_line(`typedef struct ${frame_t.clone()}_struct ${frame_t.clone()};  // the frame of ${prefix.*}`);
-  context.base.emitter.emit_declaration_string_line(`int ${prefix.*}_step(${frame_t.clone()}* sm, ${result_c.*}* __yo_res, __yo_future_header_t* __yo_task);`);
+  context.base.emitter.emit_declaration_string_line(`static int ${prefix.*}_step(${frame_t.clone()}* sm, ${result_c.*}* __yo_res, __yo_future_header_t* __yo_task);`);
   match(
     future_value,
-    .Some(fv) => context.base.emitter.emit_declaration_string_line(`void ${prefix.*}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value);`),
+    .Some(fv) => context.base.emitter.emit_declaration_string_line(`static void ${prefix.*}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value);`),
     .None => ()
   );
-  context.base.emitter.emit_declaration_string_line(`void ${prefix.*}_frame_release(${frame_t.clone()}* sm, int aborted);`);
-  context.base.emitter.emit_declaration_string_line(`int ${prefix.*}_frame_abort(${frame_t.clone()}* sm);`);
-  context.base.emitter.emit_declaration_string_line(`bool ${prefix.*}_frame_walk(void* sm_ptr);`);
+  context.base.emitter.emit_declaration_string_line(`static void ${prefix.*}_frame_release(${frame_t.clone()}* sm, int aborted);`);
+  context.base.emitter.emit_declaration_string_line(`static int ${prefix.*}_frame_abort(${frame_t.clone()}* sm);`);
+  context.base.emitter.emit_declaration_string_line(`static bool ${prefix.*}_frame_walk(void* sm_ptr);`);
 });
 /// The frame of a sync future (no await): its captures and its `Io`, run to
 /// its end by one step (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3). A
@@ -1539,7 +1544,7 @@ generate_async_block_state_dispose_function :: (
   // aborts the child and the walk must wait for it; a finished frame's
   // release drops them only when the walk has not.
   caps_hold_handle := match(capture_type, .Some(ch_ty) => type_holds_scoped_handle(&ch_ty.*), .None => false);
-  context.base.emitter.emit_string_line(`void ${struct_name.clone()}_frame_release(${frame_t.clone()}* sm, int aborted) {`);
+  context.base.emitter.emit_string_line(`static void ${struct_name.clone()}_frame_release(${frame_t.clone()}* sm, int aborted) {`);
   context.base.emitter.emit_line("  (void)sm; (void)aborted;");
   // Drop the capture struct. Every capture with drop glue was moved into it
   // at the call site, so the state machine owns every captured value for its
@@ -1621,7 +1626,7 @@ generate_async_block_state_dispose_function :: (
   // The abort walk: the await slot once it has retired, the embedded child
   // frame of the current state (its locals, then its captures), then this
   // frame's locals, newest first.
-  context.base.emitter.emit_string_line(`bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
+  context.base.emitter.emit_string_line(`static bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${frame_t.clone()}* sm = (${frame_t.clone()}*)sm_ptr;`);
   context.base.emitter.emit_line("  if (sm->__yo_await_slot != NULL) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }");
   // A release that aborted what does not retire at once stops the walk
@@ -1766,7 +1771,7 @@ generate_async_block_constructor :: (
   match(
     &future_value,
     .Some(fv) => {
-      context.base.emitter.emit_string_line(`void ${struct_name.clone()}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value) {`);
+      context.base.emitter.emit_string_line(`static void ${struct_name.clone()}_frame_init(${frame_t.clone()}* sm, ${fv.c_name.clone()} __value) {`);
       context.base.emitter.emit_string_line(`  memset(sm, 0, sizeof(${frame_t.clone()}));`);
       context.base.emitter.emit_string_line(`  ${struct_name.clone()}_init_move_flags(sm);`);
       match(
