@@ -985,11 +985,15 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
 });
-/// A part of a report on stdout, there for a reader at once.
+/// What was printed on stdout is there for a reader at once.
+_flush_stdout :: (fn() -> unit)({
+  unsafe(fflush(.Some(stdout)));
+});
+/// A part of a report on stdout, not kept back until the run ends.
 _print_part :: (fn(text : &String) -> unit)(
   if(!text.is_empty(), {
     println(text);
-    unsafe(fflush(.Some(stdout)));
+    _flush_stdout();
   })
 );
 /// Prove what can be proved of the checks written in the modules the command
@@ -1036,8 +1040,8 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
   proofs
 });
 /// Print what `yo check --report` found on stdout, unless `_prove_kept_bodies`
-/// did, and forget the unchecked clauses, whose rows are part of it. The summary goes to stderr, as the
-/// unchecked count does.
+/// did, and forget the unchecked clauses, whose rows are part of it. The summary
+/// goes to stderr, as the unchecked count does.
 _print_check_report :: (fn(proofs : &Proofs, opts : &_ReportOptions, ensures(g_unchecked_clause_ids.clone().is_empty() || r.is_err())) -> (r : Result(unit, AnyError)))({
   ids := g_unchecked_clause_ids.clone();
   g_unchecked_clause_ids = ArrayList(String).new();
@@ -12194,7 +12198,7 @@ _run_watch_round :: (fn(round_args : &ArrayList(String), io : Io) -> Result(unit
     if(_test_catch_signal(i32(2), _on_watch_sigint), caught.push(i32(2)));
     if(_test_catch_signal(i32(15), _on_watch_sigterm), caught.push(i32(15)));
   });
-  unsafe(fflush(.Some(stdout)));
+  _flush_stdout();
   child := try(io.await(Command.new(self_exe.as_str()).args(round_args).spawn(io)));
   g_watch_round_pid = child.id();
   // One that came before the process was there.
@@ -12232,7 +12236,7 @@ _run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, 
     });
     if(round_no == usize(1), {
       println(`build: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
-      unsafe(fflush(.Some(stdout)));
+      _flush_stdout();
     });
     changed := wait_for_change(&files, &mut stats, poll_ms, io);
     println(`build: ${changed.len().to_string()} file(s) changed — rebuilding`);
