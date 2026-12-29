@@ -1,22 +1,22 @@
 //! Exact numbers of the linear pass: integers and fractions with no width.
-{ BigNat } :: import("std/big-nat");
+{ Nat } :: import("./nat.yo");
 /// An integer: a sign and a size. Zero has no sign.
-Z :: struct(neg : bool, mag : BigNat);
+Z :: struct(neg : bool, mag : Nat);
 derive(Z, Clone, Eq(Z));
 impl(
   Z,
   /// The integer with the size `mag`, below zero when `neg` is set.
-  new : (fn(neg : bool, mag : BigNat, ensures(!(r.neg && r.mag.is_zero()))) -> (r : Self))({
+  new : (fn(neg : bool, mag : Nat, ensures(!(r.neg && r.mag.is_zero()))) -> (r : Self))({
     n := (neg && !mag.is_zero());
     Self(neg : n, mag : mag)
   }),
-  zero : (fn(ensures(r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : BigNat.zero())),
+  zero : (fn(ensures(r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : Nat.zero())),
   /// The integer `n`.
   of : (fn(n : i64, ensures(r.neg == (n < i64(0)))) -> (r : Self))(
-    Self.new(n < i64(0), BigNat.from(n.unsigned_abs()))
+    Self.new(n < i64(0), Nat.of(n.unsigned_abs()))
   ),
   /// `2^n`.
-  pow2 : (fn(n : u32, ensures(!r.neg && !r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : BigNat.one().shl(n))),
+  pow2 : (fn(n : u32, ensures(!r.neg && !r.mag.is_zero())) -> (r : Self))(Self(neg : false, mag : Nat.one().shl(n))),
   is_zero : (fn(self : &Self, ensures(r == self.mag.is_zero())) -> (r : bool))(self.mag.is_zero()),
   negate : (fn(self : &Self, ensures(r.mag == self.mag)) -> (r : Self))(Self.new(!self.neg, self.mag.clone())),
   add : (fn(self : &Self, other : &Self, ensures((r.mag.bits() <= (self.mag.bits() + usize(1))) || (r.mag.bits() <= (other.mag.bits() + usize(1))))) -> (r : Self))(
@@ -31,27 +31,26 @@ impl(
   )
 );
 /// A fraction in lowest terms. The denominator is not zero.
-Q :: struct(num : Z, den : BigNat);
+Q :: struct(num : Z, den : Nat);
 derive(Q, Clone, Eq(Q));
-_is_one :: (fn(n : &BigNat, ensures(!r || !n.is_zero())) -> (r : bool))(n.bits() == usize(1));
 impl(
   Q,
-  zero : (fn(ensures(r.num.is_zero())) -> (r : Self))(Self(num : Z.zero(), den : BigNat.one())),
+  zero : (fn(ensures(r.num.is_zero())) -> (r : Self))(Self(num : Z.zero(), den : Nat.one())),
   /// The integer `n`.
-  int : (fn(n : Z, ensures(_is_one(&r.den))) -> (r : Self))(Self(num : n, den : BigNat.one())),
+  int : (fn(n : Z, ensures(r.den.is_one())) -> (r : Self))(Self(num : n, den : Nat.one())),
   /// `num / den`.
-  ratio : (fn(num : Z, den : BigNat, requires(!den.is_zero()), ensures(r.den <= den)) -> (r : Self))({
-    if(_is_one(&den), {
+  ratio : (fn(num : Z, den : Nat, requires(!den.is_zero()), ensures(r.den <= den)) -> (r : Self))({
+    if(den.is_one(), {
       return(Self(num : num, den : den.clone()));
     });
     g := num.mag.gcd(&den);
-    if(_is_one(&g), {
+    if(g.is_one(), {
       return(Self(num : num, den : den.clone()));
     });
     Self(num : Z.new(num.neg, num.mag.div(&g)), den : den.div(&g))
   }),
   is_zero : (fn(self : &Self, ensures(r == self.num.is_zero())) -> (r : bool))(self.num.is_zero()),
-  is_int : (fn(self : &Self, ensures(r == _is_one(&self.den))) -> (r : bool))(_is_one(&self.den)),
+  is_int : (fn(self : &Self, ensures(r == self.den.is_one())) -> (r : bool))(self.den.is_one()),
   /// 1, 0 or -1.
   sign : (fn(self : &Self, ensures(r == i32(0) == self.num.is_zero())) -> (r : i32))(
     cond(self.num.is_zero() => i32(0), self.num.neg => i32(-1), true => i32(1))
@@ -78,7 +77,7 @@ impl(
   /// The greatest integer that is not above `self`.
   floor : (fn(self : &Self, ensures(r.mag.bits() <= (self.num.mag.bits() + usize(1)))) -> (r : Z))({
     (q, m) := self.num.mag.div_rem(&self.den);
-    if(self.num.neg && !m.is_zero(), Z.new(true, q.add(&BigNat.one())), Z.new(self.num.neg, q))
+    if(self.num.neg && !m.is_zero(), Z.new(true, q.add(&Nat.one())), Z.new(self.num.neg, q))
   })
 );
 export(Z, Q);

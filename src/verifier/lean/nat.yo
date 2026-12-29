@@ -1,0 +1,252 @@
+//! A natural number of any size that needs no heap while it is below 2^128.
+//!
+//! The numbers of the linear pass are mostly small. The large ones among them
+//! are 2^64 and what little sums of it give: the width of a word is a factor of
+//! many facts, so one machine word is not enough. `BigNat` takes a list of
+//! digits for each of them, and a pivot of the simplex makes a few for every
+//! entry of a row.
+//!
+//! The answers are those of `BigNat`, which does the work above 2^128.
+{ BigNat } :: import("std/big-nat");
+{ Display, Formatter } :: import("std/fmt");
+/// `Big` holds what `Word` cannot, and nothing else: equal numbers are equal
+/// values.
+Nat :: enum(
+  /// `hi * 2^64 + lo`.
+  Word(hi : u64, lo : u64),
+  Big(n : BigNat)
+);
+derive(Nat, Clone, Eq(Nat));
+_LOW :: u64(4294967295);
+/// Two words, the higher one first.
+_Two :: struct(hi : u64, lo : u64);
+derive(_Two, Copy, Clone);
+/// `a * b`.
+_wide :: (fn(a : u64, b : u64, ensures(r.lo == a.wrapping_mul(b))) -> (r : _Two))({
+  if((a <= _LOW) && (b <= _LOW), {
+    return(_Two(hi : u64(0), lo : (a * b)));
+  });
+  a0 := (a & _LOW);
+  a1 := (a >> u64(32));
+  b0 := (b & _LOW);
+  b1 := (b >> u64(32));
+  low := (a0 * b0);
+  // Neither sum passes 2^64: a product of halves is at most 2^64 - 2^33 + 1.
+  mid := ((a1 * b0) + (low >> u64(32)));
+  more := ((a0 * b1) + (mid & _LOW));
+  _Two(hi : ((a1 * b1) + (mid >> u64(32)) + (more >> u64(32))), lo : a.wrapping_mul(b))
+});
+/// `a - b`, both of two words.
+_less :: (fn(a : _Two, b : _Two, requires((a.hi > b.hi) || ((a.hi == b.hi) && (a.lo >= b.lo))), ensures(r.hi <= a.hi)) -> (r : _Two))(
+  _Two(hi : (a.hi - b.hi - if(a.lo < b.lo, u64(1), u64(0))), lo : a.lo.wrapping_sub(b.lo))
+);
+/// `a >> n`.
+_down :: (fn(a : _Two, n : u32, requires(n < u32(128)), ensures(r.hi <= a.hi)) -> (r : _Two))(
+  cond(
+    (n == u32(0)) => a,
+    (n >= u32(64)) => _Two(hi : u64(0), lo : (a.hi >> u64(n - u32(64)))),
+    true => _Two(hi : (a.hi >> u64(n)), lo : ((a.lo >> u64(n)) | (a.hi << u64(u32(64) - n))))
+  )
+);
+/// How many times 2 divides `a`.
+_twos :: (fn(a : _Two, requires((a.hi != u64(0)) || (a.lo != u64(0))), ensures(r < u32(128))) -> (r : u32))(
+  if(a.lo != u64(0), a.lo.trailing_zeros(), u32(64) + a.hi.trailing_zeros())
+);
+/// The greatest odd number that divides both, which are not 0.
+_common :: (fn(a0 : _Two, b0 : _Two, requires(((a0.hi != u64(0)) || (a0.lo != u64(0))) && ((b0.hi != u64(0)) || (b0.lo != u64(0)))), ensures((r.lo & u64(1)) == u64(1))) -> (r : _Two))({
+  mut(a) := _down(a0, _twos(a0));
+  mut(b) := _down(b0, _twos(b0));
+  // Both are odd here, and at each turn.
+  while((a.hi != b.hi) || (a.lo != b.lo), {
+    below := ((a.hi < b.hi) || ((a.hi == b.hi) && (a.lo < b.lo)));
+    d := if(below, _less(b, a), _less(a, b));
+    if(below, {
+      b = _down(d, _twos(d));
+    }, {
+      a = _down(d, _twos(d));
+    });
+  });
+  a
+});
+/// The words of two numbers that have them. (`.None` when one is `Big`.)
+_Pair :: struct(a : _Two, b : _Two);
+_words :: (fn(x : &Nat, y : &Nat, ensures(r.is_none() || ((x.* == y.*) == match(&r, .Some(p) => ((p.a.hi == p.b.hi) && (p.a.lo == p.b.lo)), .None => false)))) -> (r : Option(_Pair)))(
+  match(
+    x,
+    .Word(h, l) => match(y, .Word(k, m) => .Some(_Pair(a : _Two(hi : h.*, lo : l.*), b : _Two(hi : k.*, lo : m.*))), .Big(_) => .None),
+    .Big(_) => .None
+  )
+);
+_order :: (fn(a : &Nat, b : &Nat, ensures(r == Ordering.Equal == (a.* == b.*))) -> (r : Ordering))(
+  match(
+    a,
+    .Word(h, l) => match(b, .Word(k, m) => if(h.* == k.*, l.*.cmp(m), h.*.cmp(k)), .Big(_) => Ordering.Less),
+    .Big(x) => match(b, .Word(..) => Ordering.Greater, .Big(y) => x.cmp(y))
+  )
+);
+impl(
+  Nat,
+  Ord(Nat)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(_order(lhs, rhs) == Ordering.Less),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(_order(lhs, rhs) != Ordering.Greater),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(_order(lhs, rhs) == Ordering.Greater),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(_order(lhs, rhs) != Ordering.Less),
+    cmp : (fn(lhs : &Self, rhs : &Self) -> Ordering)(_order(lhs, rhs))
+  )
+);
+impl(
+  Nat,
+  of_words : (fn(hi : u64, lo : u64, ensures(r.is_zero() == ((hi == u64(0)) && (lo == u64(0))))) -> (r : Self))(.Word(hi : hi, lo : lo)),
+  zero : (fn(ensures(r.is_zero())) -> (r : Self))(.Word(hi : u64(0), lo : u64(0))),
+  one : (fn(ensures(!r.is_zero())) -> (r : Self))(.Word(hi : u64(0), lo : u64(1))),
+  of : (fn(n : u64, ensures(r.is_zero() == (n == u64(0)))) -> (r : Self))(.Word(hi : u64(0), lo : n)),
+  is_zero : (fn(self : &Self, ensures(!r || (self.* == Nat.Word(hi : u64(0), lo : u64(0))))) -> (r : bool))(
+    match(self, .Word(h, l) => ((h.* == u64(0)) && (l.* == u64(0))), .Big(_) => false)
+  ),
+  is_one : (fn(self : &Self, ensures(!r || !self.is_zero())) -> (r : bool))(
+    match(self, .Word(h, l) => ((h.* == u64(0)) && (l.* == u64(1))), .Big(_) => false)
+  ),
+  /// How many bits the number has: 0 for 0.
+  bits : (fn(self : &Self, ensures(r == usize(0) == self.is_zero())) -> (r : usize))(
+    match(
+      self,
+      .Word(h, l) => if(h.* == u64(0), usize(u32(64) - l.*.leading_zeros()), usize(u32(128) - h.*.leading_zeros())),
+      .Big(n) => n.bits()
+    )
+  ),
+  big : (fn(self : &Self, ensures(r.is_zero() == self.is_zero())) -> (r : BigNat))(
+    match(self, .Word(h, l) => if(h.* == u64(0), BigNat.from(l.*), BigNat.from(h.*).shl(u32(64)).add(&BigNat.from(l.*))), .Big(n) => n.clone())
+  ),
+  of_big : (fn(n : BigNat, ensures(match(&r, .Big(m) => (m.bits() > usize(128)), .Word(..) => true))) -> (r : Self))({
+    if(n.bits() > usize(128), {
+      return(.Big(n : n));
+    });
+    high := n.shr(u32(64));
+    low := n.sub(&high.shl(u32(64)));
+    .Word(hi : _word_of(&high), lo : _word_of(&low))
+  }),
+  add : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))({
+    match(
+      _words(self, other),
+      .Some(p) => {
+        { a, b } := p;
+        lo := a.lo.wrapping_add(b.lo);
+        carry := if(lo < a.lo, u64(1), u64(0));
+        hi := a.hi.wrapping_add(b.hi);
+        top := hi.wrapping_add(carry);
+        if((hi >= a.hi) && (top >= hi), {
+          return(.Word(hi : top, lo : lo));
+        });
+      },
+      .None => ()
+    );
+    Self.of_big(self.big().add(&other.big()))
+  }),
+  sub : (fn(self : &Self, other : &Self, requires(self.* >= other.*), ensures(r <= self.*)) -> (r : Self))(
+    match(
+      _words(self, other),
+      .Some(p) => {
+        { a, b } := p;
+        d := _less(a, b);
+        .Word(hi : d.hi, lo : d.lo)
+      },
+      .None => Self.of_big(self.big().sub(&other.big()))
+    )
+  ),
+  mul : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() || other.is_zero()))) -> (r : Self))({
+    match(
+      _words(self, other),
+      .Some(p) => if((p.a.hi == u64(0)) || (p.b.hi == u64(0)), {
+        { a, b } := p;
+        low := _wide(a.lo, b.lo);
+        // At most one of the two is not 0.
+        high := if(a.hi == u64(0), _wide(a.lo, b.hi), _wide(a.hi, b.lo));
+        hi := low.hi.wrapping_add(high.lo);
+        if((high.hi == u64(0)) && (hi >= low.hi), {
+          return(.Word(hi : hi, lo : low.lo));
+        });
+      }),
+      .None => ()
+    );
+    Self.of_big(self.big().mul(&other.big()))
+  }),
+  shl : (fn(self : &Self, n : u32, ensures(r.is_zero() == self.is_zero())) -> (r : Self))({
+    match(
+      self,
+      .Word(h, l) => if((self.bits() + usize(n)) <= usize(128), {
+        return(
+          cond(
+            ((n == u32(0)) || self.is_zero()) => self.clone(),
+            (n >= u32(64)) => .Word(hi : (l.* << u64(n - u32(64))), lo : u64(0)),
+            true => .Word(hi : ((h.* << u64(n)) | (l.* >> u64(u32(64) - n))), lo : (l.* << u64(n)))
+          )
+        );
+      }),
+      .Big(_) => ()
+    );
+    Self.of_big(self.big().shl(n))
+  }),
+  /// The quotient and what is left.
+  div_rem : (fn(self : &Self, by : &Self, requires(!by.is_zero()), ensures((r.0 <= self.*) && (r.1 < by.*))) -> (r : Tuple(Self, Self)))({
+    if(by.is_one(), {
+      return((self.clone(), Self.zero()));
+    });
+    match(
+      _words(self, by),
+      .Some(p) => {
+        { a, b : d } := p;
+        if((a.hi == u64(0)) && (d.hi == u64(0)), {
+          return((Self.of(a.lo / d.lo), Self.of(a.lo % d.lo)));
+        });
+        // A power of 2.
+        n := _twos(d);
+        odd := _down(d, n);
+        if((odd.hi == u64(0)) && (odd.lo == u64(1)), {
+          q := _down(a, n);
+          quotient := Self.of_words(q.hi, q.lo);
+          rest := self.sub(&quotient.shl(n));
+          return((quotient, rest));
+        });
+      },
+      .None => ()
+    );
+    (q, rest) := self.big().div_rem(&by.big());
+    (Self.of_big(q), Self.of_big(rest))
+  }),
+  div : (fn(self : &Self, by : &Self, requires(!by.is_zero()), ensures(r <= self.*)) -> (r : Self))({
+    (q, _rest) := self.div_rem(by);
+    q
+  }),
+  /// The greatest common divisor: the other number when one is 0.
+  gcd : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() && other.is_zero()))) -> (r : Self))({
+    if(self.is_zero(), {
+      return(other.clone());
+    });
+    if(other.is_zero(), {
+      return(self.clone());
+    });
+    match(
+      _words(self, other),
+      .Some(p) => {
+        { a, b } := p;
+        odd := _common(a, b);
+        n := _twos(a);
+        m := _twos(b);
+        Self.of_words(odd.hi, odd.lo).shl(if(n < m, n, m))
+      },
+      .None => Self.of_big(self.big().gcd(&other.big()))
+    )
+  })
+);
+/// The number below 2^64 that `n` is.
+_word_of :: (fn(n : &BigNat, requires(n.bits() <= usize(64)), ensures(r == u64(0) == n.is_zero())) -> (r : u64))(u64.try_from(n.clone()).unwrap_or(u64(0)));
+impl(
+  Nat,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      text := self.big().to_string();
+      f.write_str(text.as_str());
+    })
+  )
+);
+export(Nat);

@@ -1,0 +1,46 @@
+//! `Nat`, the numbers of the linear pass, against `BigNat`
+//! (`src/verifier/lean/nat.yo`).
+{ ArrayList } :: import("std/collections/array-list");
+{ BigNat } :: import("std/big-nat");
+{ assert } :: import("std/assert");
+{ Nat } :: import("../../src/verifier/lean/nat.yo");
+/// The numbers where a word ends, and some that have factors in common.
+_edges :: (fn() -> ArrayList(BigNat))({
+  mut(out) := ArrayList(BigNat).new();
+  one := BigNat.one();
+  for([u32(0), u32(1), u32(31), u32(32), u32(33), u32(63), u32(64), u32(65), u32(96), u32(127), u32(128), u32(129), u32(200)], n => {
+    p := one.shl(n);
+    out.push(p.sub(&one));
+    out.push(p.clone());
+    out.push(p.add(&one));
+    out.push(p.mul(&BigNat.from(u64(45))));
+    out.push(p.mul(&BigNat.from(u64(600851475143))));
+  });
+  out
+});
+test("a number of the linear pass is the one that BigNat has, on both sides of 2^64 and of 2^128", {
+  xs := _edges();
+  for(&xs, a => {
+    x := Nat.of_big(a.clone());
+    assert(x.big() == a.*, `${a.*} there and back`);
+    assert(x.bits() == a.bits(), `the bits of ${a.*}`);
+    assert(x.is_zero() == a.is_zero(), `whether ${a.*} is 0`);
+    assert(`${x}` == `${a.*}`, `the text of ${a.*}`);
+    for([u32(0), u32(1), u32(63), u32(64), u32(65), u32(128)], n => assert(x.shl(n).big() == a.shl(n), `${a.*} << ${n}`));
+    for(&xs, b => {
+      y := Nat.of_big(b.clone());
+      assert(Nat.cmp(&x, &y) == BigNat.cmp(a, b), `the order of ${a.*} and ${b.*}`);
+      assert(x == y == (a.* == b.*), `whether ${a.*} is ${b.*}`);
+      // `of_big` gives the one way to write a number, so equal values are asked for.
+      assert(x.add(&y) == Nat.of_big(a.add(b)), `${a.*} + ${b.*}`);
+      assert(x.mul(&y) == Nat.of_big(a.mul(b)), `${a.*} * ${b.*}`);
+      assert(x.gcd(&y) == Nat.of_big(a.gcd(b)), `the common divisor of ${a.*} and ${b.*}`);
+      if(a.* >= b.*, assert(x.sub(&y) == Nat.of_big(a.sub(b)), `${a.*} - ${b.*}`));
+      if(!b.is_zero(), {
+        (q, rest) := x.div_rem(&y);
+        (p, left) := a.div_rem(b);
+        assert((q == Nat.of_big(p)) && (rest == Nat.of_big(left)), `${a.*} / ${b.*}`);
+      });
+    });
+  });
+});
