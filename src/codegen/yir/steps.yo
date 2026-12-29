@@ -1,0 +1,99 @@
+//! What the step of a `gen` or a `coro` has that no other function has: the
+//! places of its frame, the dispatch on its state, a suspension and the end
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3). The order of the statements
+//! and the control flow between them are `printer.yo`'s.
+//!
+//! The step's prototype is `exprs/gen.yo`'s, and these names are its
+//! parameters: `sm`, the frame (`shared/step.yo`); `__yo_res`, where a `gen` leaves its item and
+//! a `coro` its result; `__yo_item` and `__yo_arg`, a `coro`'s item and the
+//! argument of the resume in progress.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, LocalId, Operand, PlaceId } :: import("../../yir/body.yo");
+{ Graph } :: import("../../yir/graph.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ STATE_FIELD, CAPTURE_FIELD, STATE_FINISHED, frame_local_field } :: import("../shared/step.yo");
+{ CNames } :: import("./names.yo");
+{ CLocal, Printer, local_c_name } :: import("./core.yo");
+{ place } :: import("./places.yo");
+{ operand } :: import("./values.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// Where the local `l` of a step is: a field of the frame, or a C local. It
+/// has bytes.
+step_local :: (fn(body : &Body, l : LocalId, ensures(match(&where_, .At(code) => code.starts_with("sm->"), _ => true))) -> (where_ : CLocal))(
+  cond(
+    match(body.signature.captures, .Some(c) => (c == l), .None => false) => CLocal.At(code : `sm->${CAPTURE_FIELD}`),
+    match(&body.frame, .Some(frame) => frame.locals.contains(&l), .None => false) => CLocal.At(code : `sm->${frame_local_field(l)}`),
+    true => CLocal.Var(name : local_c_name(l))
+  )
+);
+/// The jump to where the step goes on, and the label of the body's start. A
+/// finished body answers that it is finished.
+dispatch :: (fn(p : &mut Printer, body : &Body, g : &Graph, ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  p.line(`switch (sm->${STATE_FIELD}) {`.as_str());
+  p.line("case 0: goto __yo_state_0;");
+  match(
+    &body.frame,
+    .Some(frame) => for(frame.states.indices(), k => {
+      match(
+        frame.states.index(k).stmt,
+        .Some(s) => if(g.reachable.get(usize(s)), p.line(`case ${k}: goto __yo_resume_${k};`.as_str())),
+        .None => ()
+      );
+    }),
+    .None => ()
+  );
+  p.line("default: return __YO_STEP_READY;");
+  p.line("}");
+  p.line("__yo_state_0: ;");
+});
+/// `yield` in state `state`: hand out `value`, return, and go on here with the
+/// argument of the resume in `dest`.
+suspend_yield :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state : Option(u32), value : Option(Operand), dest : Option(PlaceId), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+  k := match(state, .Some(number) => number, .None => return(.Err(_form(String.from("a suspension without a number")))));
+  slot := match(p.step, .Some(.Generator) => "__yo_res", .Some(.Coroutine) => "__yo_item", _ => return(.Err(_form(String.from("a yield outside a step")))));
+  match(
+    value,
+    .Some(item) => match(
+      try(operand(p, n, body, item)),
+      .Code(code) => p.line(`*${slot} = ${code};`.as_str()),
+      .Effect(code) => p.line(`${code};`.as_str()),
+      .Nothing => ()
+    ),
+    .None => ()
+  );
+  p.line(`sm->${STATE_FIELD} = ${k};`.as_str());
+  p.line("return __YO_STEP_PENDING;");
+  p.line(`__yo_resume_${k}: ;`.as_str());
+  match(
+    dest,
+    .Some(at) => match(try(place(p, n, body, at)), .Some(into) => p.line(`${into.code} = __yo_arg;`.as_str()), .None => ()),
+    .None => ()
+  );
+  .Ok(())
+});
+/// The end of the step's body: its result is `result`, `.None` for one
+/// without bytes.
+finish :: (fn(p : &mut Printer, result : &Option(String), ensures(p.lines.len() > old(p.lines.len()))) -> unit)({
+  match(result, .Some(code) => p.line(`*__yo_res = ${code};`.as_str()), .None => ());
+  p.line(`sm->${STATE_FIELD} = ${STATE_FINISHED};`.as_str());
+  p.line("return __YO_STEP_READY;");
+});
+/// The condition that the state `s` is one of `states`, which rise.
+in_states :: (fn(states : &ArrayList(usize), requires(states.len() > usize(0)), ensures(text.len() > usize(0))) -> (text : String))({
+  mut(text) := String.new();
+  (mut(i) : usize) = usize(0);
+  while(i < states.len(), {
+    from := states(i);
+    (mut(to) : usize) = from;
+    while(((i + usize(1)) < states.len()) && (states(i + usize(1)) == (to + usize(1))), {
+      i = (i + usize(1));
+      to = states(i);
+    });
+    if(text.len() > usize(0), text.push_str(" || "));
+    text.push_str(if(from == to, `s == ${from}`, `(s >= ${from} && s <= ${to})`).as_str());
+    i = (i + usize(1));
+  });
+  text
+});
+export(step_local, dispatch, suspend_yield, finish, in_states);

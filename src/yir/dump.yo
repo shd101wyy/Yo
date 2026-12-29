@@ -803,6 +803,22 @@ dump_body :: (fn(body : &Body, ensures(text.len() > usize(0))) -> (text : String
     rejection := body.rejections.index(ri);
     text.push_str(`  rejected ${rejection.code} ${token_position(&rejection.token)}\n`.as_str());
   });
+  // The frame: its fields, and what each state holds.
+  match(
+    &body.frame,
+    .Some(frame) => {
+      text.push_str("  frame");
+      for(&frame.locals, l => text.push_str(` _${l.*}`.as_str()));
+      text.push_str("\n");
+      for(frame.states.indices(), k => {
+        state := frame.states.index(k);
+        text.push_str(`  state ${k}  ${match(state.stmt, .Some(s) => `s${s}`, .None => String.from("entry"))}  holds`.as_str());
+        for(&state.holds, p => text.push_str(` ${place_text(body, p.*)}`.as_str()));
+        text.push_str("\n");
+      });
+    },
+    .None => ()
+  );
   // The locals, in aligned columns: id, kind, name, type, region, position.
   mut(heads) := ArrayList(String).new();
   mut(types) := ArrayList(String).new();

@@ -35,6 +35,7 @@
   LocalKind,
   LocalId,
   PlaceId,
+  Step,
   StmtId,
   RegionId,
   Operand,
@@ -2266,34 +2267,24 @@ _run_through :: (
   });
   s
 });
-/// Solve a forward dataflow problem over the statements `s0` reaches, then
-/// report. `init` is the state on entry. Where paths meet the states are
-/// joined by union (`may`: a fact holds on some path) or by intersection (a
-/// fact holds on every path).
+/// What `_states_forward` found: `states(kept(s) - 1)` is the state before
+/// statement `s`. `kept(s)` is 0 for a statement that no path reaches, or one
+/// inside a run.
+_Solved :: struct(states : ArrayList(Bits), kept : ArrayList(usize));
+/// Solve a forward dataflow problem over the statements `s0` reaches. `init`
+/// is the state on entry. Where paths meet the states are joined by union
+/// (`may`: a fact holds on some path) or by intersection (a fact holds on
+/// every path).
 ///
 /// A state is kept for the first statement of each run and not for the
 /// others (`_runs_on`), and the first statement that waits is taken first.
 /// Most jumps are forward, so a place where many arms meet waits until each
 /// of them has reached it, and what follows is not solved once an arm.
-_solve_forward :: (
-  fn(
-    body : &Body,
-    cx : &_Cx,
-    init : &Bits,
-    may : bool,
-    transfer : _Transfer,
-    edge : _Edge,
-    out : &mut ArrayList(Violation),
-    ensures(out.len() >= old(out.len()))
-  ) -> unit
+_states_forward :: (
+  fn(body : &Body, cx : &_Cx, init : &Bits, may : bool, transfer : _Transfer, edge : _Edge, requires(body.stmts.len() > usize(0)), ensures(solved.kept.len() == body.stmts.len())) -> (solved : _Solved)
 )({
   n := body.stmts.len();
-  if(n == usize(0), {
-    return();
-  });
   mut(states) := ArrayList(Bits).new();
-  // One more than the place in `states` of the state before each statement;
-  // 0 for one that no path has reached, or inside a run.
   mut(kept) := ArrayList(usize).with_capacity(n + usize(1));
   (mut(i) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
@@ -2334,6 +2325,26 @@ _solve_forward :: (
     });
     first = waiting.next_set(from);
   });
+  _Solved(states : states, kept : kept)
+});
+/// `_states_forward`, then a run over every statement that reports.
+_solve_forward :: (
+  fn(
+    body : &Body,
+    cx : &_Cx,
+    init : &Bits,
+    may : bool,
+    transfer : _Transfer,
+    edge : _Edge,
+    out : &mut ArrayList(Violation),
+    ensures(out.len() >= old(out.len()))
+  ) -> unit
+)({
+  n := body.stmts.len();
+  if(n == usize(0), {
+    return();
+  });
+  { states, kept } := _states_forward(body, cx, init, may, transfer, edge);
   mut(found) := ArrayList(Violation).new();
   (mut(s) : usize) = usize(0);
   while(s < n, s = (s + usize(1)), {
@@ -2350,7 +2361,7 @@ _solve_forward :: (
   // A run can go on at a later statement than the next run starts at: the
   // violations are told in statement order.
   found.sort_by(&mut ((a, b) => a.stmt.unwrap_or(u32(0)).cmp(&b.stmt.unwrap_or(u32(0)))));
-  i = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < found.len(), i = (i + usize(1)), {
     out.push(found.index(i).clone());
   });
@@ -3310,6 +3321,33 @@ _v8_stores_nothing :: (fn(body : &Body, cx : &_Cx, s : StmtId, requires(usize(s)
     _ => false
   )
 );
+/// The place of field `f` of `place`, or of that field of the payload of
+/// `variant`, when the body has one.
+_v8_field_place :: (
+  fn(body : &Body, cx : &_Cx, place : PlaceId, f : u32, variant : Option(u32), requires(usize(place) < body.places.len()), ensures(match(found, .Some(q) => (usize(q) < body.places.len()), .None => true))) -> (found : Option(PlaceId))
+)({
+  l := usize(body.places(usize(place)).local);
+  depth := body.places(usize(place)).step_count;
+  for(usize(cx.local_places_first(l)) .. usize(cx.local_places_first(l + usize(1))), k => {
+    other := cx.local_places(k);
+    pl := body.places(usize(other));
+    if((pl.step_count == (depth + u32(1))) && _is_prefix(body, place, other), {
+      is_field := match(
+        body.steps(usize(pl.first_step + depth)),
+        .Field(i) => (variant.is_none() && (i == f)),
+        .Payload(v, i) => (match(variant, .Some(wanted) => (wanted == v), .None => false) && (i == f)),
+        .Index(_) => false,
+        .DerefRef(_) => false,
+        .DerefOwn(_) => false,
+        .DerefRaw => false
+      );
+      if(is_field, {
+        return(.Some(other));
+      });
+    });
+  });
+  .None
+});
 /// `_v8_cover` over the fields of `place`: the fields of a struct or a
 /// tuple (`variant` is `.None`), or the payload of variant `variant` of an
 /// enum. A field with no place of its own was never moved out separately,
@@ -3317,32 +3355,10 @@ _v8_stores_nothing :: (fn(body : &Body, cx : &_Cx, s : StmtId, requires(usize(s)
 _v8_cover_fields :: (
   fn(body : &Body, cx : &_Cx, state : &Bits, place : PlaceId, fields : &ArrayList(TypeValue), variant : Option(u32), requires(usize(place) < body.places.len()), ensures(verdict <= usize(2))) -> (verdict : usize)
 )({
-  l := usize(body.places(usize(place)).local);
-  depth := body.places(usize(place)).step_count;
   (mut(worst) : usize) = usize(0);
   (mut(f) : usize) = usize(0);
   while(f < fields.len(), f = (f + usize(1)), {
-    // The place of field `f`, when the body has one.
-    (mut(child) : Option(PlaceId)) = .None;
-    (mut(k) : usize) = usize(cx.local_places_first(l));
-    while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
-      other := cx.local_places(k);
-      other_pl := body.places(usize(other));
-      if((other_pl.step_count == (depth + u32(1))) && _is_prefix(body, place, other), {
-        is_field := match(
-          body.steps(usize(other_pl.first_step + depth)),
-          .Field(i) => (variant.is_none() && (usize(i) == f)),
-          .Payload(v, i) => (match(variant, .Some(wanted) => (wanted == v), .None => false) && (usize(i) == f)),
-          .Index(_) => false,
-          .DerefRef(_) => false,
-          .DerefOwn(_) => false,
-          .DerefRaw => false
-        );
-        if(is_field, {
-          child = .Some(other);
-        });
-      });
-    });
+    child := _v8_field_place(body, cx, place, u32(f), variant);
     verdict := match(
       child,
       .Some(c) => _v8_cover(body, cx, state, c),
@@ -3599,18 +3615,20 @@ _v8_edge :: (
     .None => ()
   );
 });
-/// What rule V8 finds in a body that rules V1 and V3 accept.
-_v8_findings :: (fn(body : &Body, cx : &_Cx, ensures((body.stmts.len() > usize(0)) || (findings.len() == usize(0)))) -> (findings : ArrayList(Violation)))({
-  mut(findings) := ArrayList(Violation).new();
-  // On entry a local the body owns and the result hold nothing.
+/// The state on entry: a local the body owns and the result hold nothing.
+_v8_entry :: (fn(body : &Body, cx : &_Cx, requires(cx.roles.len() == body.locals.len()), ensures(init.size == cx.fact_size)) -> (init : Bits))({
   mut(init) := Bits.new(cx.fact_size);
-  (mut(l) : usize) = usize(0);
-  while(l < body.locals.len(), l = (l + usize(1)), {
+  for(body.locals.indices(), l => {
     if((cx.roles(l) == LocalRole.Owned) || (cx.roles(l) == LocalRole.Result), {
       init.set(usize(body.locals(l).place));
     });
   });
-  _solve_forward(body, cx, &init, false, _v8_transfer, _v8_edge, &mut findings);
+  init
+});
+/// What rule V8 finds in a body that rules V1 and V3 accept.
+_v8_findings :: (fn(body : &Body, cx : &_Cx, ensures((body.stmts.len() > usize(0)) || (findings.len() == usize(0)))) -> (findings : ArrayList(Violation)))({
+  mut(findings) := ArrayList(Violation).new();
+  _solve_forward(body, cx, &_v8_entry(body, cx), false, _v8_transfer, _v8_edge, &mut findings);
   findings
 });
 /// Rule V8, as a report. For every local whose type has drop glue, and
@@ -3640,6 +3658,151 @@ report_v8 :: (fn(body : &Body, ensures((body.regions.len() > usize(0)) || (findi
   });
   cx := _make_cx(body);
   _v8_findings(body, &cx)
+});
+// ---------------------------------------------------------------------------
+// What a suspended body holds
+// ---------------------------------------------------------------------------
+/// A value with drop glue that a body holds: `steps` from the local `local`.
+/// No part of it was moved out.
+HeldValue :: struct(local : LocalId, steps : ArrayList(Step));
+derive(HeldValue, Clone);
+/// What a body holds where it is suspended by statement `stmt`, or before its
+/// first statement (`.None`): the locals newest first, then the parameters
+/// and the captures, the parts of one local in the order of their fields.
+HeldAt :: struct(stmt : Option(StmtId), values : ArrayList(HeldValue));
+derive(HeldAt, Clone);
+/// Some part of `place` that has drop glue was moved out or dropped in
+/// `state`, and the rest was not.
+_parted :: (
+  fn(body : &Body, cx : &_Cx, state : &Bits, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!parted || (body.places.len() > usize(1)))) -> (parted : bool)
+)({
+  l := usize(body.places(usize(place)).local);
+  for(usize(cx.local_places_first(l)) .. usize(cx.local_places_first(l + usize(1))), k => {
+    other := cx.local_places(k);
+    if((other != place) && state.get(usize(other)) && !cx.untracked.get(usize(other)) && _is_prefix(body, place, other), {
+      if(match(&cx.types(usize(other)), .Some(t) => has_drop_glue(&step_base(t)), .None => false), {
+        return(true);
+      });
+    });
+  });
+  false
+});
+/// Push the values that `place`, at `steps` from its local, holds in `state`.
+/// False when the state does not say which variant a parted enum is.
+_push_held :: (
+  fn(body : &Body, cx : &_Cx, state : &Bits, place : PlaceId, steps : &ArrayList(Step), out : &mut ArrayList(HeldValue), requires(usize(place) < body.places.len()), ensures(out.len() >= old(out.len()))) -> (known : bool)
+)({
+  if(_v8_cover(body, cx, state, place) == usize(0), {
+    return(true);
+  });
+  if(!_parted(body, cx, state, place), {
+    out.push(HeldValue(local : body.places(usize(place)).local, steps : steps.clone()));
+    return(true);
+  });
+  ty := match(&cx.types(usize(place)), .Some(t) => step_base(t), .None => return(false));
+  (mut(variant) : Option(u32)) = .None;
+  fields := match(
+    &ty,
+    Rc(.Struct({ field_types })) => _types_of(field_types),
+    Rc(.Tuple(_, field_types)) => _types_of(field_types),
+    Rc(.EnumT({ variant_fields })) => {
+      base := cx.fact_base(usize(place));
+      for(usize(0) .. variant_fields.len(), v => {
+        if((base == _NO_FACT) || !state.get(usize(base) + v), {
+          if(variant.is_some(), {
+            return(false);
+          });
+          variant = .Some(u32(v));
+        });
+      });
+      held := match(variant, .Some(v) => variant_fields.get(usize(v)), .None => return(false));
+      match(held, .Some(list) => _types_of(&list), .None => return(false))
+    },
+    _ => return(false)
+  );
+  for(fields.indices(), f => {
+    step := match(variant, .Some(v) => Step.Payload(variant : v, i : u32(f)), .None => Step.Field(i : u32(f)));
+    mut(path) := steps.clone();
+    path.push(step);
+    match(
+      _v8_field_place(body, cx, place, u32(f), variant),
+      .Some(part) => if(!recur(body, cx, state, part, &path, out), {
+        return(false);
+      }),
+      .None => if(has_drop_glue(fields.index(f)), {
+        out.push(HeldValue(local : body.places(usize(place)).local, steps : path));
+      })
+    );
+  });
+  true
+});
+/// What `body` holds in `state`, `.None` when the state does not say.
+_held_in :: (fn(body : &Body, cx : &_Cx, state : &Bits, stmt : Option(StmtId), ensures(match(&held, .Some(h) => (h.stmt == stmt), .None => true))) -> (held : Option(HeldAt)))({
+  mut(values) := ArrayList(HeldValue).new();
+  whole := ArrayList(Step).new();
+  for([LocalRole.Owned, LocalRole.Result, LocalRole.Param, LocalRole.Captures], role => {
+    for(body.locals.indices(), i => {
+      l := (body.locals.len() - usize(1) - i);
+      if((cx.roles(l) == role) && ((role != LocalRole.Captures) || body.signature.captures_owned) && !((role == LocalRole.Param) && stmt.is_none()), {
+        if(!_push_held(body, cx, state, body.locals(l).place, &whole, &mut values), {
+          return(Option(HeldAt).None);
+        });
+      });
+    });
+  });
+  .Some(HeldAt(stmt : stmt, values : values))
+});
+/// What `body`, whose suspensions give up control, holds before its first
+/// statement, and then at each `suspend` that a path reaches, in statement
+/// order: what must be dropped when the body is abandoned there. A `suspend`
+/// has taken its operand, and its destination has no value yet. A parameter
+/// comes with the first resume, so before it only the captures are held.
+///
+/// Rule V8 makes the list one list: a value is moved out or dropped on every
+/// path or on none. `.None` for a body in which it is not (a parted enum of a
+/// variant that is not known).
+held_at_suspensions :: (fn(body : &Body, requires(body.stmts.len() > usize(0)), ensures(match(&held, .Some(list) => (list.len() > usize(0)), .None => true))) -> (held : Option(ArrayList(HeldAt))))({
+  cx := _make_cx(body);
+  init := _v8_entry(body, &cx);
+  mut(held) := ArrayList(HeldAt).new();
+  match(_held_in(body, &cx, &init, .None), .Some(at) => held.push(at), .None => return(.None));
+  { states, kept } := _states_forward(body, &cx, &init, false, _v8_transfer, _v8_edge);
+  mut(quiet) := ArrayList(Violation).new();
+  for(body.stmts.indices(), first => {
+    if(kept(first) != usize(0), {
+      mut(state) := states(kept(first) - usize(1)).clone();
+      (mut(s) : StmtId) = u32(first);
+      (mut(more) : bool) = true;
+      while(more, {
+        match(
+          &body.stmts(usize(s)),
+          .Suspend(_, _, value, _) => {
+            mut(left) := state.clone();
+            match(
+              value.*,
+              .Some(.Move(taken)) => if(!cx.untracked.get(usize(taken)), {
+                _v8_prove_variants(body, &cx, &mut left, taken);
+                left.set(usize(taken));
+                _v8_close_up(body, &cx, &mut left, taken);
+              }),
+              _ => ()
+            );
+            match(_held_in(body, &cx, &left, .Some(s)), .Some(at) => held.push(at), .None => return(.None));
+          },
+          _ => ()
+        );
+        _v8_transfer(body, &cx, s, &mut state, &mut quiet, false);
+        more = _runs_on(&cx.graph, s);
+        if(more, {
+          next := cx.graph.succ_at(s, usize(0));
+          _v8_edge(body, &cx, s, next, &mut state, &mut quiet, false);
+          s = next;
+        });
+      });
+    });
+  });
+  held.sort_by(&mut ((a, b) => a.stmt.map(s => (s + u32(1))).unwrap_or(u32(0)).cmp(&b.stmt.map(s => (s + u32(1))).unwrap_or(u32(0)))));
+  .Some(held)
 });
 // ---------------------------------------------------------------------------
 // V12: resolved callees (a report)
@@ -3743,3 +3906,4 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(FuncId), ensures(body.compl
   out
 });
 export(Rule, RULE_COUNT, rule_name, all_rules, Violation, Judged, validate, validate_and_report_v8, validate_resolved, report_v8, report_v12, const_needs_data);
+export(HeldValue, HeldAt, held_at_suspensions);

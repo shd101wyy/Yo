@@ -101,6 +101,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
+{ STATE_FIELD, CAPTURE_FIELD, frame_lent_field } :: import("../shared/step.yo");
 { trace_slots, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// One generator type's frame, as `preregister_gen_frames` laid it out.
 GenFrame :: struct(
@@ -136,9 +137,25 @@ GenFrame :: struct(
   /// The parameter is a `&T` the closure takes by value (its C ABI, as any
   /// call of it would): its local holds the referent, read from the
   /// argument's pointer in state 0.
-  param_by_value_ref : bool
+  param_by_value_ref : bool,
+  /// The step is printed from the lowered body (`StepPrinter`), which laid out
+  /// the frame's locals. Such a frame has no move flag, and nothing of the
+  /// analysis above is read.
+  lowered : bool
 );
 derive(GenFrame, Clone);
+/// The printer of steps from their lowered bodies (`codegen/yir/switch.yo`),
+/// which imports this file.
+StepPrinter :: struct(
+  /// The frame fields for the locals of the body `root` of the literal
+  /// `closure`, whose type has the struct id `id`; `.None` when the tree
+  /// emitter prints the step.
+  lay_out : (fn(root : &AstExpr, closure : &FuncId, id : &String) -> Option(ArrayList(RuntimeStructField))),
+  /// Write the statements of the step laid out for `id`.
+  step : (fn(id : &String, context : &mut FunctionGenerationContext) -> unit),
+  /// Write the statements that drop what a frame of `id` holds.
+  release : (fn(id : &String, context : &mut FunctionGenerationContext) -> unit)
+);
 /// The frames laid out, by the generator type's struct id.
 (g_gen_frames : RefCell(HashMap(String, GenFrame))) = RefCell(HashMap(String, GenFrame)).new(HashMap(String, GenFrame).new());
 /// Per generator, by struct id: the generators whose `<G>_next` its step
@@ -160,7 +177,7 @@ _struct_id_of :: (fn(ty : &TypeValue) -> String)(match(ty, Rc(.Struct({ id : sid
 /// The evaluator also makes the types of the generators of every module it
 /// reads, called or not; those have no place in the C. The order is the struct
 /// ids', not the table's, which changes with the number of its entries.
-preregister_gen_frames :: (fn(context : &mut FunctionGenerationContext) -> unit)({
+preregister_gen_frames :: (fn(lowered : &StepPrinter, context : &mut FunctionGenerationContext) -> unit)({
   // A `gen` body is emitted as a step or not at all, never as a closure
   // function (a rejected `gen` in `comptime_expect_error` included).
   fids := all_gen_closure_fids();
@@ -190,7 +207,7 @@ preregister_gen_frames :: (fn(context : &mut FunctionGenerationContext) -> unit)
       struct_id => match(
         gen_type_info(struct_id),
         .Some(info) => if(context.base.get_type_entry(type_key(&info.ty)).is_some(), {
-          _layout_gen_frame(&info, context);
+          _layout_gen_frame(&info, lowered, context);
           laid_out = true;
         }, {
           unreached.push(struct_id.clone());
@@ -256,7 +273,92 @@ _by_alignment :: (fn(fields : &ArrayList(RuntimeStructField)) -> ArrayList(Runti
 /// A type that names a generic function's own parameters: the instance its
 /// definition-time pass made, never run (each specialization has its own).
 _is_abstract :: (fn(t : &TypeValue) -> bool)(type_contains_some_type_deep(t) && !type_somes_all_resolve_concrete(t));
-_layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationContext) -> unit)({
+/// The narrowest signed integer that holds the states 0 to `bound` and -1.
+_state_type :: (fn(bound : usize, ensures(!is_unit_type(&ty))) -> (ty : TypeValue))(cond((bound < usize(127)) => t_i8(), (bound < usize(32767)) => t_i16(), true => t_i32()));
+/// Push the frame's own copy of each `&T` parameter that the capture record
+/// `cap_ty` lends (`_lent_param_capture_fields`), and its label.
+_push_lent_fields :: (fn(cap_ty : &TypeValue, fields : &mut ArrayList(RuntimeStructField), labels : &mut ArrayList(String), ensures(labels.len() >= old(labels.len()))) -> unit)({
+  for(&_lent_param_capture_fields(cap_ty), field => {
+    label := sanitize_for_c_identifier(&field.label, false);
+    match(
+      &field.ty,
+      Rc(.Pointer(pointee)) => fields.push(RuntimeStructField(label : frame_lent_field(&label), ty : Rc.clone(pointee.*))),
+      _ => ()
+    );
+    labels.push(label);
+  });
+});
+/// Record `fields` as the C struct of the type `info` is of. The struct is
+/// written later, with the other types.
+_register_frame_fields :: (fn(info : &GenTypeInfo, struct_id : &String, fields : &ArrayList(RuntimeStructField), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() == old(context.base.emitter.code.len()))) -> unit)({
+  register_gen_frame_fields(struct_id, _by_alignment(fields));
+  // Every type the frame and its functions name is collected before the
+  // type declarations, which declare each after the types it holds. A type
+  // met first here (the resume type of a coroutine nothing calls) is not
+  // declared on demand, ahead of the types its fields point to.
+  named := ArrayList(TypeValue).new();
+  (ti : usize) = usize(0);
+  while(ti < fields.len(), ti = (ti + usize(1)), {
+    named.push(Rc.clone(fields(ti).ty));
+  });
+  named.push(Rc.clone(info.ty));
+  named.push(Rc.clone(info.option_ty));
+  // A coroutine's step and `resume` also name its resume type.
+  named.push(Rc.clone(info.resume));
+  for(&named, t => {
+    collect_type(t, &mut context.base);
+    _c := get_type_string(t, &mut context.base);
+  });
+});
+/// The frame of a body whose step is printed from its lowered form: the state,
+/// the captures, and `locals`, the fields the frames pass chose.
+_register_lowered_frame :: (
+  fn(
+    info : &GenTypeInfo,
+    analysis : AwaitAnalysisResult,
+    capture_type : Option(TypeValue),
+    field_inits : Option(ArrayList(CaptureFieldInit)),
+    locals : &ArrayList(RuntimeStructField),
+    context : &mut FunctionGenerationContext,
+    ensures(context.base.emitter.code.len() == old(context.base.emitter.code.len()))
+  ) -> unit
+)({
+  struct_id := _struct_id_of(&info.ty);
+  mut(fields) := ArrayList(RuntimeStructField).new();
+  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(analysis.await_points.len() * usize(2))));
+  mut(lent_labels) := ArrayList(String).new();
+  match(
+    &capture_type,
+    .Some(cap_ty) => {
+      fields.push(RuntimeStructField(label : String.from(CAPTURE_FIELD), ty : Rc.clone(cap_ty)));
+      _push_lent_fields(cap_ty, &mut fields, &mut lent_labels);
+    },
+    .None => ()
+  );
+  for(locals, field => fields.push(field.clone()));
+  _register_frame_fields(info, &struct_id, &fields, context);
+  frame := GenFrame(
+    info : info.clone(),
+    struct_id : struct_id.clone(),
+    capture_type : capture_type,
+    field_inits : field_inits,
+    analysis : analysis,
+    cross_boundary_ids : HashSet(String).new(),
+    move_flags : ArrayList(String).new(),
+    lent_labels : lent_labels,
+    late_entries : ArrayList(LateFrameEntry).new(),
+    param : .None,
+    param_field : .None,
+    param_flag : .None,
+    param_c_local : .None,
+    param_by_value_ref : false,
+    lowered : true
+  );
+  g_gen_frames.with_mut({ k : struct_id, frame }(m) => {
+    _before := m.insert(k, frame);
+  });
+});
+_layout_gen_frame :: (fn(info : &GenTypeInfo, lowered : &StepPrinter, context : &mut FunctionGenerationContext) -> unit)({
   struct_id := _struct_id_of(&info.ty);
   raw := match(get_gen_yield_analysis(&info.closure_fid), .Some(a) => a, .None => return(()));
   // The body is emitted as the step, never as a closure function of its own.
@@ -271,6 +373,14 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     return(());
   });
   field_inits := match(&cei, .Some(ci) => expr_info_capture_field_inits(ci), .None => Option(ArrayList(CaptureFieldInit)).None);
+  match(
+    (lowered.lay_out)(&info.body, &info.closure_fid, &struct_id),
+    .Some(locals) => {
+      _register_lowered_frame(info, raw, capture_type, field_inits, &locals, context);
+      return(());
+    },
+    .None => ()
+  );
   // The state: the narrowest signed integer that holds every resume state
   // the step can number (two per `yield`, a bound on re-emission) and -1.
   bound := ((raw.await_points.len() * usize(2)) + usize(2));
@@ -314,13 +424,13 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   param_local_id := match(&param_local, .Some(pl) => pl.base.id.to_string(), .None => String.new());
   kept := frame_variables(&kinded.captured_variables, &cbr.cross_boundary_ids, &cbr.await_future_temp_var_aliases, &HashMap(String, String).new());
   fields := ArrayList(RuntimeStructField).new();
-  fields.push(RuntimeStructField(label : String.from("__yo_fs"), ty : cond((bound < usize(127)) => t_i8(), (bound < usize(32767)) => t_i16(), true => t_i32())));
+  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(bound)));
   move_flags := ArrayList(String).new();
   lent_labels := ArrayList(String).new();
   match(
     &capture_type,
     .Some(cap_ty) => {
-      fields.push(RuntimeStructField(label : String.from("__capture"), ty : Rc.clone(cap_ty)));
+      fields.push(RuntimeStructField(label : String.from(CAPTURE_FIELD), ty : Rc.clone(cap_ty)));
       // A capture list the frame owns: a move out of a capture sets its
       // flag, and the drop releases only the unflagged ones.
       owned := _owned_capture_fields(cap_ty);
@@ -330,18 +440,7 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
         note_sm_move_flag_field(&`__capture.${label}`);
         fields.push(RuntimeStructField(label : sm_capture_move_flag_name(label), ty : t_u8()));
       });
-      lent := _lent_param_capture_fields(cap_ty);
-      (li : usize) = usize(0);
-      while(li < lent.len(), li = (li + usize(1)), {
-        field := lent.index(li);
-        label := sanitize_for_c_identifier(&field.label, false);
-        match(
-          &field.ty,
-          Rc(.Pointer(pointee)) => fields.push(RuntimeStructField(label : `__yo_lent_${label}`, ty : Rc.clone(pointee.*))),
-          _ => ()
-        );
-        lent_labels.push(label);
-      });
+      _push_lent_fields(cap_ty, &mut fields, &mut lent_labels);
     },
     .None => ()
   );
@@ -369,24 +468,7 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
   while(hi < holds.len(), hi = (hi + usize(1)), {
     fields.push(RuntimeStructField(label : holds(hi).field(), ty : Rc.clone(holds(hi).ty)));
   });
-  register_gen_frame_fields(&struct_id, _by_alignment(&fields));
-  // Every type the frame and its functions name is collected before the
-  // type declarations, which declare each after the types it holds. A type
-  // met first here (the resume type of a coroutine nothing calls) is not
-  // declared on demand, ahead of the types its fields point to.
-  named := ArrayList(TypeValue).new();
-  (ti : usize) = usize(0);
-  while(ti < fields.len(), ti = (ti + usize(1)), {
-    named.push(Rc.clone(fields(ti).ty));
-  });
-  named.push(Rc.clone(info.ty));
-  named.push(Rc.clone(info.option_ty));
-  // A coroutine's step and `resume` also name its resume type.
-  named.push(Rc.clone(info.resume));
-  for(&named, t => {
-    collect_type(t, &mut context.base);
-    _c := get_type_string(t, &mut context.base);
-  });
+  _register_frame_fields(info, &struct_id, &fields, context);
   // The parameter's local: its field, and its move flag when it has one.
   param_field := match(&param_local, .Some(pl) => if(param_crosses, Option(String).Some(get_state_machine_field_name(&pl.base.id.to_string(), &Option(HashMap(String, String)).None)), Option(String).None), .None => Option(String).None);
   param_c_local := match(&param_local, .Some(pl) => if(param_crosses, Option(String).None, Option(String).Some(sanitize_for_c_identifier(&pl.base.name, false))), .None => Option(String).None);
@@ -410,7 +492,8 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, context : &mut FunctionGenerationC
     param_field : param_field,
     param_flag : param_flag,
     param_c_local : param_c_local,
-    param_by_value_ref : param_by_value_ref
+    param_by_value_ref : param_by_value_ref,
+    lowered : false
   );
   g_gen_frames.with_mut({ k : struct_id, frame }(m) => m.insert(k, frame));
 });
@@ -688,27 +771,50 @@ generate_gen_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   var := fresh_local_name(&String.from("__yo_gen"), &context.base.current_function_name);
   declare_c_var_name(&context.base, var.clone());
   context.base.emitter.emit_string_line(`${indent.*}${c} ${var.clone()} = {0};  // the generator ${frame.info.site.clone()}, not started`);
-  match(
+  record := match(
     &frame.capture_type,
     .Some(cap_ty) => {
       cap_c := _find_capture_type_c_name(cap_ty, context);
-      lit := _build_async_capture_struct_literal(expr, cap_ty, &cap_c, indent, context, &frame.field_inits);
-      context.base.emitter.emit_string_line(`${indent.*}${var.clone()}.__capture = ${lit};`);
-      // A lent parameter is copied while its frame is live; the step points
-      // the capture at the copy each time it runs, as the generator moves.
-      (li : usize) = usize(0);
-      while(li < frame.lent_labels.len(), li = (li + usize(1)), {
-        l := frame.lent_labels(li).clone();
-        context.base.emitter.emit_string_line(`${indent.*}${var.clone()}.__yo_lent_${l.clone()} = *(${var.clone()}.__capture.${l});`);
-      });
+      Option(String).Some(_build_async_capture_struct_literal(expr, cap_ty, &cap_c, indent, context, &frame.field_inits))
+    },
+    .None => .None
+  );
+  for(&_captured_frame(&frame, &var, &record), line => context.base.emitter.emit_string_line(`${indent.*}${line.*}`));
+  var
+});
+/// The statements that give the zeroed frame `at` its capture record.
+///
+/// A lent parameter is copied while its frame is live; the step points the
+/// capture at the copy each time it runs, as the generator moves. A slot with
+/// a move flag holds no value yet.
+_captured_frame :: (fn(frame : &GenFrame, at : &String, record : &Option(String), ensures(record.is_none() || (lines.len() > usize(0)))) -> (lines : ArrayList(String)))({
+  mut(lines) := ArrayList(String).new();
+  match(
+    record,
+    .Some(code) => {
+      lines.push(`${at.*}.__capture = ${code.*};`);
+      for(&frame.lent_labels, l => lines.push(`${at.*}.__yo_lent_${l.*} = *(${at.*}.__capture.${l.*});`));
     },
     .None => ()
   );
-  (fi : usize) = usize(0);
-  while(fi < frame.move_flags.len(), fi = (fi + usize(1)), {
-    context.base.emitter.emit_string_line(`${indent.*}${var.clone()}.${frame.move_flags(fi)} = 1;`);
-  });
-  var
+  for(&frame.move_flags, flag => lines.push(`${at.*}.${flag.*} = 1;`));
+  lines
+});
+/// `CNames.start_frame`: the statements that make the place `at` a new
+/// generator or coroutine of type `ty` over `record`.
+start_gen_frame :: (fn(ty : &TypeValue, at : &String, record : &Option(String), context : &mut FunctionGenerationContext, ensures(match(&lines, .Some(l) => (l.len() > usize(0)), .None => true))) -> (lines : Option(ArrayList(String))))({
+  frame := match(_requested_frame(ty, context), .Some(f) => f, .None => return(.None));
+  mut(lines) := ArrayList(String).from([`${at.*} = (${get_type_string(&frame.info.ty, &mut context.base)}){0};`,]);
+  for(&_captured_frame(&frame, at, record), line => lines.push(line.clone()));
+  .Some(lines)
+});
+/// `CNames.frame_member`: the C function `member` of the generator or
+/// coroutine type `ty`. A step that calls one is an edge of the graph of
+/// steps, but for `drop`, which runs none.
+gen_member_name :: (fn(ty : &TypeValue, member : &str, context : &mut FunctionGenerationContext, ensures(match(&name, .Some(text) => text.ends_with(member), .None => true))) -> (name : Option(String)))({
+  frame := match(_requested_frame(ty, context), .Some(f) => f, .None => return(.None));
+  if(member != "drop", _note_step_callee(frame.struct_id.clone()));
+  .Some(`${get_type_string(&frame.info.ty, &mut context.base)}_${member}`)
 });
 /// The one runtime argument of the builtin call `expr`.
 _only_arg :: (fn(expr : &AstExpr, context : &FunctionGenerationContext) -> Option(AstExpr))(
@@ -898,18 +1004,38 @@ _option_code :: (fn(opt_ty : &TypeValue, variant : &(str, static), payload : &Op
 /// Emit the step, `next` and drop of every generator whose functions were
 /// requested, including those a step requests as it is emitted (a `gen`
 /// written in a `gen` body).
-generate_deferred_gen_steps :: (fn(context : &mut FunctionGenerationContext) -> unit)({
+generate_deferred_gen_steps :: (fn(lowered : &StepPrinter, context : &mut FunctionGenerationContext) -> unit)({
   (i : usize) = usize(0);
   while(i < context.base.gen_steps_pending.len(), i = (i + usize(1)), {
     sid := context.base.gen_steps_pending(i).clone();
-    match(_frame_of(&sid), .Some(f) => _emit_gen_functions(&f, context), .None => ());
+    match(_frame_of(&sid), .Some(f) => _emit_gen_functions(&f, lowered, context), .None => ());
   });
   context.base.gen_steps_pending = ArrayList(String).new();
 });
-_emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext) -> unit)({
+/// The head of the step's definition.
+_emit_step_head :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   c := get_type_string(&frame.info.ty, &mut context.base);
   res_c := _item_slot_c(&frame.info.item, context);
-  site := frame.info.site.clone();
+  if(frame.info.is_coro, {
+    ret_c := _item_slot_c(&frame.info.ret, context);
+    arg_c := _item_slot_c(&frame.info.resume, context);
+    context.base.emitter.emit_string_line(`// Step of the coroutine ${frame.info.site}: runs its body with the resume's argument to the next \`yield\` (pending, the value in *__yo_item) or to its end (ready, the result in *__yo_res)`);
+    context.base.emitter.emit_string_line(`static inline int ${c}_step(${c}* sm, ${ret_c}* __yo_res, ${res_c}* __yo_item, ${arg_c} __yo_arg) {`);
+    context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
+  }, {
+    context.base.emitter.emit_string_line(`// Step of the generator ${frame.info.site}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
+    context.base.emitter.emit_string_line(`static inline int ${c}_step(${c}* sm, ${res_c}* __yo_res) {`);
+    context.base.emitter.emit_string_line(String.from("  (void)__yo_res;"));
+  });
+});
+/// The lent parameters' copies are where the frame is now.
+_emit_lent_installs :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)(
+  for(&frame.lent_labels, l => context.base.emitter.emit_string_line(`  sm->__capture.${l.*} = &sm->__yo_lent_${l.*};`))
+);
+/// The step of `frame` by the tree emitter, and the drops of the locals the
+/// frame holds.
+_emit_tree_step :: (fn(frame : &GenFrame, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> ArrayList(String))({
+  c := get_type_string(&frame.info.ty, &mut context.base);
   // The variables the body reads through the frame: its kept locals and the
   // capture struct's fields.
   sm_var_map := HashMap(String, CapturedVariable).new();
@@ -983,31 +1109,17 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.base.emitter.scope_ref = Option(Rc(RefCell(ArrayList(String)))).Some(Rc.clone(context.base.declared_scopes));
   saved_binding_ids := replace(&mut context.state_machine_binding_ids, Option(HashSet(String)).Some(HashSet(String).new()));
   context.base.emitter.clear_yo_line_position();
-  if(frame.info.is_coro, {
-    ret_c := _item_slot_c(&frame.info.ret, context);
-    arg_c := _item_slot_c(&frame.info.resume, context);
-    context.base.emitter.emit_string_line(`// Step of the coroutine ${site.clone()}: runs its body with the resume's argument to the next \`yield\` (pending, the value in *__yo_item) or to its end (ready, the result in *__yo_res)`);
-    context.base.emitter.emit_string_line(`static inline int ${c.clone()}_step(${c.clone()}* sm, ${ret_c}* __yo_res, ${res_c.clone()}* __yo_item, ${arg_c} __yo_arg) {`);
-    context.base.emitter.emit_string_line(String.from("  (void)__yo_res; (void)__yo_item; (void)__yo_arg;"));
-    match(
-      &frame.param_c_local,
-      .Some(pn) => {
-        declare_c_var_name(&context.base, pn.clone());
-        local_c := if(frame.param_by_value_ref, get_type_string(&t_slot_pointee(&frame.info.resume), &mut context.base), arg_c.clone());
-        context.base.emitter.emit_string_line(`  ${local_c} ${pn};`);
-      },
-      .None => ()
-    );
-  }, {
-    context.base.emitter.emit_string_line(`// Step of the generator ${site.clone()}: runs its body to the next \`yield\` (pending, the item in *__yo_res) or to its end (ready)`);
-    context.base.emitter.emit_string_line(`static inline int ${c.clone()}_step(${c.clone()}* sm, ${res_c}* __yo_res) {`);
-    context.base.emitter.emit_string_line(String.from("  (void)__yo_res;"));
-  });
-  (li : usize) = usize(0);
-  while(li < frame.lent_labels.len(), li = (li + usize(1)), {
-    l := frame.lent_labels(li).clone();
-    context.base.emitter.emit_string_line(`  sm->__capture.${l.clone()} = &sm->__yo_lent_${l};`);
-  });
+  _emit_step_head(frame, context);
+  match(
+    &frame.param_c_local,
+    .Some(pn) => {
+      declare_c_var_name(&context.base, pn.clone());
+      local_c := if(frame.param_by_value_ref, get_type_string(&t_slot_pointee(&frame.info.resume), &mut context.base), _item_slot_c(&frame.info.resume, context));
+      context.base.emitter.emit_string_line(`  ${local_c} ${pn};`);
+    },
+    .None => ()
+  );
+  _emit_lent_installs(frame, context);
   context.base.emitter.emit_string_line(String.from("  goto __yo_dispatch;"));
   context.base.emitter.emit_string_line(String.from("__yo_state_0: ;"));
   // The first resume's argument is the parameter (COROUTINES C3).
@@ -1035,6 +1147,28 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   context.state_machine_field_aliases = saved_field_aliases;
   context.sm_operand_holds = saved_operand_holds;
   context.sm_address_holds = saved_address_holds;
+  local_drops := frame_local_drop_lines(&frame.analysis, &frame.cross_boundary_ids, &HashMap(String, String).new(), &HashMap(String, String).new(), &ArrayList(OverlappingSlot).new(), context);
+  context.state_machine_binding_ids = saved_binding_ids;
+  local_drops
+});
+_emit_gen_functions :: (fn(frame : &GenFrame, lowered : &StepPrinter, context : &mut FunctionGenerationContext) -> unit)({
+  c := get_type_string(&frame.info.ty, &mut context.base);
+  res_c := _item_slot_c(&frame.info.item, context);
+  site := frame.info.site.clone();
+  mut(local_drops) := ArrayList(String).new();
+  if(frame.lowered, {
+    context.base.emitter.clear_yo_line_position();
+    _emit_step_head(frame, context);
+    _emit_lent_installs(frame, context);
+    gen_step_enter(frame.struct_id.clone());
+    (lowered.step)(&frame.struct_id, context);
+    gen_step_leave();
+    context.base.emitter.clear_yo_line_position();
+    context.base.emitter.emit_string_line(String.from("}"));
+    context.base.emitter.emit_string_line(String.new());
+  }, {
+    local_drops = _emit_tree_step(frame, context);
+  });
   opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
   if(frame.info.is_coro, {
     // resume: one step with the argument; a `yield` is `.Yielded`, the end
@@ -1066,23 +1200,28 @@ _emit_gen_functions :: (fn(frame : &GenFrame, context : &mut FunctionGenerationC
   // drop: a frame that has not finished holds the locals its state keeps
   // (each slot's move flag says whether it holds a value); every frame holds
   // the captures it did not move.
-  local_drops := frame_local_drop_lines(&frame.analysis, &frame.cross_boundary_ids, &HashMap(String, String).new(), &HashMap(String, String).new(), &ArrayList(OverlappingSlot).new(), context);
-  context.state_machine_binding_ids = saved_binding_ids;
   context.base.emitter.emit_string_line(`static inline void ${c.clone()}_drop(${c}* sm) {`);
   context.base.emitter.emit_string_line(String.from("  (void)sm;"));
-  if(local_drops.len() > usize(0), {
-    context.base.emitter.emit_string_line(String.from("  if (sm->__yo_fs != -1) {"));
-    (di : usize) = usize(0);
-    while(di < local_drops.len(), di = (di + usize(1)), {
-      context.base.emitter.emit_string_line(&local_drops(di));
+  if(frame.lowered, {
+    (lowered.release)(&frame.struct_id, context);
+  }, {
+    if(local_drops.len() > usize(0), {
+      context.base.emitter.emit_string_line(String.from("  if (sm->__yo_fs != -1) {"));
+      (di : usize) = usize(0);
+      while(di < local_drops.len(), di = (di + usize(1)), {
+        context.base.emitter.emit_string_line(&local_drops(di));
+      });
+      context.base.emitter.emit_string_line(String.from("  }"));
     });
-    context.base.emitter.emit_string_line(String.from("  }"));
+    _emit_frame_capture_drops(&frame.capture_type, context);
   });
-  _emit_frame_capture_drops(&frame.capture_type, context);
   context.base.emitter.emit_string_line(String.from("}"));
   context.base.emitter.emit_string_line(String.new());
 });
 export(
+  StepPrinter,
+  start_gen_frame,
+  gen_member_name,
   preregister_gen_frames,
   generate_gen_expr,
   generate_yield,
