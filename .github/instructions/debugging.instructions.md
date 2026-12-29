@@ -150,7 +150,7 @@ To tell which emitter a miscompile belongs to, compile under both. In the C, a p
 
 ### The LLVM backend: `YO_BACKEND`
 
-`YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`). A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
+`YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and each type of a C header it has no layout for (`[emit] llvm: a type of C: …`): the layouts come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.
 
 ### Naming `yo_id_…` frames: `YO_DEBUG_FN_ORIGIN=1`
 

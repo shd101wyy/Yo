@@ -11,7 +11,7 @@
 { Token } :: import("../../token.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
-{ is_source_location_type } :: import("../../types/guards.yo");
+{ get_adopted_extern_c_type, is_source_location_type } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
@@ -21,7 +21,7 @@
 { IrType, I1, I32, I64, IrValue, IrFn, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
 { plain } :: import("./abi-parts.yo");
 { Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, lent_capture, spot_of, spot_to_read, store_variant, variant_index } :: import("./places.yo");
-{ static_address, known_constant } :: import("./data.yo");
+{ static_address, known_constant, integer_of } :: import("./data.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// What a raw pointer or a reference points at.
 _pointee :: (fn(base : &TypeValue) -> TypeValue)(
@@ -84,7 +84,7 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
         ((word == I1) && (text.* == "true")) => .Ok(Held.Word(v : p.w.const_bool(true))),
         ((word == I1) && (text.* == "false")) => .Ok(Held.Word(v : p.w.const_bool(false))),
         true => match(
-          int_text(text, &base),
+          int_text(text, &integer_of(&base, kept.size)),
           .Some(n) => .Ok(Held.Word(v : p.w.const_decimal(word, if(n.negative, `-${n.magnitude}`, `${n.magnitude}`).as_str()))),
           .None => .Err(_no_text(text, ty))
         )
@@ -589,6 +589,9 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
         if(is_reference_semantics.*, {
           return(.Err(unprinted(Why.Call, `the allocation of ${type_to_string_for_message(ty)}`)));
         });
+        // The header's struct may have fields the program does not declare: C
+        // makes them zero.
+        if(get_adopted_extern_c_type(&base).is_some(), try(store(p, Held.Zero, &kept, at)));
         for(usize(0) .. field_types.len(), i => {
           field := field_types.get(i).unwrap();
           starts.push(try(field_offset(p, &base, i, &field)));

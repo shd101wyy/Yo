@@ -239,6 +239,7 @@
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { Backend, backend_for, take_ir_module } :: import("./codegen/llvm/driver.yo");
+{ CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
 { ref_spill_counter_reset } :: import("./codegen/exprs/other-fn-call.yo");
 { closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
@@ -4533,6 +4534,61 @@ _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : S
     .Err(_) => cc.clone()
   )
 });
+/// `-I` and `-D` of a compile.
+_include_and_define_flags :: (fn(include_paths : &ArrayList(String), defines : &ArrayList(String), ensures(r.len() == (include_paths.len() + defines.len()))) -> (r : ArrayList(String)))({
+  mut(flags) := ArrayList(String).new();
+  for(include_paths, p => flags.push(`-I${p}`));
+  for(defines, d => flags.push(`-D${d}`));
+  flags
+});
+/// The words of `--cflags "a b c"`.
+_cflag_words :: (fn(cflags : &String, ensures(r.len() <= (cflags.len() + usize(1)))) -> (r : ArrayList(String)))(
+  cflags.split(" ").map(piece => piece.to_string()).filter(piece => !piece.is_empty()).collect(ArrayList(String))
+);
+/// Cross-compile target / sysroot pass-through. None for emcc, which handles
+/// its own target internally — it rejects
+/// `--target=wasm32-unknown-emscripten`.
+_target_flags :: (fn(cc : &String, bundled : &Option(BundledCc), target_triple : &String, target : &TargetInfo, sysroot : &String, ensures(r.is_empty() || (cc.* != "emcc"))) -> (r : ArrayList(String)))({
+  mut(flags) := ArrayList(String).new();
+  if(cc.* == "emcc", {
+    return(flags);
+  });
+  match(
+    bundled,
+    .Some(b) => flags.extend(b.flags.clone()),
+    .None => if(cc.* == "zig", {
+      // Zig takes neither LLVM's spelling nor a default for a Windows host:
+      // its own is `windows-gnu`, and the target here is `-msvc`.
+      if(!target_triple.is_empty() || is_target_windows(target), flags.push(`--target=${zig_triple(target)}`));
+    }, if(!target_triple.is_empty(), {
+      // The canonical triple is what LLVM speaks, except MinGW
+      // (`<arch>-w64-mingw32`) and WASI (`wasm32-wasi`) — `clang_triple`
+      // owns those spellings, so never hand clang the raw --target string.
+      flags.push(`--target=${clang_triple(target)}`);
+    }, {
+      // Native compiles trust the C compiler's DEFAULT triple to equal the
+      // host. On Windows that trust is misplaced: an x86_64 LLVM build runs
+      // transparently under Windows-on-ARM emulation and defaults to
+      // x86_64-pc-windows-msvc, so a native compile on an arm64 host would
+      // silently produce an x64 binary while every comptime platform/arch
+      // constant had already folded for arm64 (first hit: suite run
+      // 32413596987, where tests/asm.test.yo's aarch64 inline-asm templates
+      // reached an x64-targeting clang). Pin the resolved host triple
+      // explicitly — clang only; gcc has no --target flag.
+      if(is_target_windows(target) && cc.contains("clang"), flags.push(`--target=${clang_triple(target)}`));
+    }))
+  );
+  if(!sysroot.is_empty(), flags.push(`--sysroot=${sysroot}`));
+  flags
+});
+/// Whether a program for `target` can be linked with this machine's OpenSSL.
+_openssl_is_there :: (fn(target : &TargetInfo, bundled : &Option(BundledCc), io : Io, ensures(!r || !is_target_windows(target))) -> (r : bool))(
+  !is_target_windows(target) && !is_target_wasm(target) && (bundled.is_none() || bundled_links_openssl(target)) && _probe_openssl(io)
+);
+/// The flags the C of a program finds OpenSSL's headers with.
+_openssl_include_flags :: (fn(target : &TargetInfo, bundled : &Option(BundledCc), io : Io, ensures(r.is_empty() || !is_target_windows(target))) -> (r : ArrayList(String)))(
+  if(_openssl_is_there(target, bundled, io), g_openssl_includes.with(dirs => dirs.iter().map(d => `-I${d}`).collect(ArrayList(String))), ArrayList(String).new())
+);
 /// The bundled mimalloc compiled for this plan's compiler and flags:
 /// `<cache>/objects/<key>.o`, compiled on a miss. mimalloc is one C file that
 /// no program changes and that takes clang seconds at `-O2`, so every program
@@ -7275,7 +7331,22 @@ run_compile :: (
     // decision 28's value-root rule rejects once it lands with V2b.
     info_table := ctx.expr_info_table.clone();
     (c_spilled_bytes : usize) = usize(0);
-    c_parts := try(compile_module(&module_value, &mut info_table, &target, debug_allocator, max_frame_size, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes));
+    // What only a C header says of a type is asked of the C compiler
+    // (src/codegen/llvm/probe.yo), under the flags its C is compiled with.
+    probe := if(!with_ir, Option(CProbe).None, {
+      mut(flags) := ArrayList(String).new();
+      match(cc_subcommand(&program), .Some(tool) => flags.push(tool), .None => ());
+      flags.push(String.from("-std=c11"));
+      flags.extend(_include_and_define_flags(&include_paths, &defines));
+      flags.extend(_cflag_words(&cflags));
+      if(is_bundle_linked(&String.from("mimalloc")), flags.push(`-I${_bundled_mimalloc_dir(&resolve_std_path())}/include`));
+      flags.extend(_target_flags(&cc, &bundled, &target_triple, &target, &sysroot));
+      flags.extend(_openssl_include_flags(&target, &bundled, io));
+      // `#include "name.h"` looks beside the C first.
+      flags.push(`-I${match(c_base.rfind("/"), .Some(cut) => c_base.substring(usize(0), cut + usize(1)), .None => String.from("."))}`);
+      Option(CProbe).Some(CProbe(cc : program.clone(), flags : flags, identity : if(no_cache || _object_cache_off(), Option(String).None, .Some(_cc_identity(&program, io))), io : io))
+    });
+    c_parts := try(compile_module(&module_value, &mut info_table, &target, debug_allocator, max_frame_size, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &probe, &mut c_spilled_bytes));
     ctx.expr_info_table = info_table;
     // Whether the code spilled is the emitter's own count, never the state of
     // the path: a file that is missing or holds other bytes is a lost part of
@@ -7643,28 +7714,7 @@ run_compile :: (
     true => ()
   );
   // -I include paths, -D defines, -L library search paths.
-  (ii : usize) = usize(0);
-  while(ii < include_paths.len(), {
-    match(
-      include_paths.get(ii).cloned(),
-      .Some(p) => {
-        _arg_c := cmd.arg(`-I${p}`.as_str());
-      },
-      .None => ()
-    );
-    ii = (ii + usize(1));
-  });
-  (di : usize) = usize(0);
-  while(di < defines.len(), {
-    match(
-      defines.get(di).cloned(),
-      .Some(d) => {
-        _arg_c := cmd.arg(`-D${d}`.as_str());
-      },
-      .None => ()
-    );
-    di = (di + usize(1));
-  });
+  for(&_include_and_define_flags(&include_paths, &defines), flag => cmd.arg(flag.as_str()));
   (li : usize) = usize(0);
   while(li < library_paths.len(), {
     match(
@@ -7677,20 +7727,7 @@ run_compile :: (
     li = (li + usize(1));
   });
   // Arbitrary custom flags (--cflags "a b c").
-  if(cflags != "", {
-    parts := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
-    (ci : usize) = usize(0);
-    while(ci < parts.len(), {
-      match(
-        parts.get(ci).cloned(),
-        .Some(f) => if(f.len() > usize(0), {
-          _arg_c := cmd.arg(f.as_str());
-        }),
-        .None => ()
-      );
-      ci = (ci + usize(1));
-    });
-  });
+  for(&_cflag_words(&cflags), flag => cmd.arg(flag.as_str()));
   // Which heap the program has, for the reader and for the shared build.
   (said : String) = String.new();
   // A module's `link_bundled("mimalloc")`: add static.c + its include path.
@@ -7728,43 +7765,7 @@ run_compile :: (
   });
   println(&said);
   if(!share.key.is_empty(), share.inputs.push(build_input("say", &String.from("-"), &said)));
-  // Cross-compile target / sysroot pass-through. Skipped entirely for emcc,
-  // which handles its own target internally — it
-  // rejects `--target=wasm32-unknown-emscripten`.
-  if(cc != "emcc", {
-    match(
-      &bundled,
-      .Some(b) => for(&b.flags, flag => cmd.arg(flag.as_str())),
-      .None => if(cc == "zig", {
-        // Zig takes neither LLVM's spelling nor a default for a Windows host:
-        // its own is `windows-gnu`, and the target here is `-msvc`.
-        if((target_triple != "") || is_target_windows(&target), {
-          cmd.arg(`--target=${zig_triple(&target)}`.as_str());
-        });
-      }, if(target_triple != "", {
-        // The canonical triple is what LLVM speaks, except MinGW
-        // (`<arch>-w64-mingw32`) and WASI (`wasm32-wasi`) — `clang_triple`
-        // owns those spellings, so never hand clang the raw --target string.
-        cmd.arg(`--target=${clang_triple(&target)}`.as_str());
-      }, {
-        // Native compiles trust the C compiler's DEFAULT triple to equal the
-        // host. On Windows that trust is misplaced: an x86_64 LLVM build runs
-        // transparently under Windows-on-ARM emulation and defaults to
-        // x86_64-pc-windows-msvc, so a native compile on an arm64 host would
-        // silently produce an x64 binary while every comptime platform/arch
-        // constant had already folded for arm64 (first hit: suite run
-        // 32413596987, where tests/asm.test.yo's aarch64 inline-asm templates
-        // reached an x64-targeting clang). Pin the resolved host triple
-        // explicitly — clang only; gcc has no --target flag.
-        if(is_target_windows(&target) && cc.contains("clang"), {
-          cmd.arg(`--target=${clang_triple(&target)}`.as_str());
-        });
-      }))
-    );
-    if(sysroot != "", {
-      cmd.arg(`--sysroot=${sysroot}`.as_str());
-    });
-  });
+  for(&_target_flags(&cc, &bundled, &target_triple, &target, &sysroot), flag => cmd.arg(flag.as_str()));
   // Emscripten-specific link flags.
   if(cc == "emcc", {
     // WASM call_indirect demands exact signature matches, but codegen casts
@@ -7886,16 +7887,8 @@ run_compile :: (
   // program using std/crypto
   // (issues/fixed/chunked-emission-drops-probed-include-flags-and-an-extern-runtime-declaration.md).
   // The `-L`/`-l` half stays with the link flags below.
-  no_openssl := (bundled.is_some() && !bundled_links_openssl(&target));
-  openssl_ok := (!is_target_windows(&target) && !is_target_wasm(&target) && !no_openssl && _probe_openssl(io));
-  if(openssl_ok, {
-    (oii : usize) = usize(0);
-    while(oii < g_openssl_includes.with(_c_len_1), {
-      oinc0 := match(g_openssl_includes.with(xs => xs.get(oii).cloned()), .Some(x) => x, .None => String.new());
-      _arg_c := cmd.arg(`-I${oinc0}`.as_str());
-      oii = (oii + usize(1));
-    });
-  });
+  openssl_ok := _openssl_is_there(&target, &bundled, io);
+  for(&_openssl_include_flags(&target, &bundled, io), flag => cmd.arg(flag.as_str()));
   unit_flags := _program_flags(&cmd.recorded, &link_only_sources);
   // Executable: source + externs, output, then link libraries. Chunked
   // emission passes every chunk `.c` — cc compiles each TU and links them in

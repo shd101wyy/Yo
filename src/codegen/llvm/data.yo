@@ -10,7 +10,11 @@
 //! the same static needs the same object: that is lane `ll-driver`'s.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
+{ t_i32 } :: import("../../types/creators.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ integer_layout } :: import("../../types/utils.yo");
+{ foreign_is_signed } :: import("../../layout/shape.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, StaticId, DataId, DataList, DataKind, AggregateKind } :: import("../../yir/body.yo");
 { step_base, part_type } :: import("../../yir/place-type.yo");
@@ -83,6 +87,17 @@ _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(un
 _no_bytes :: (fn(text : &String, ty : &TypeValue, ensures(u.why == Why.Constant)) -> (u : Unprinted))(
   unprinted(Why.Constant, `the constant ${text.*} of type ${type_to_string_for_message(ty)}`)
 );
+/// The integer type whose digits a constant of type `ty`, of `size` bytes, has.
+/// One that only a header lays out (`atomic_size_t`) has those of its size and
+/// its sign, a compile-time integer in a slot those of an `i32`.
+integer_of :: (fn(ty : &TypeValue, size : usize, ensures(match(ty, Rc(.ExternOpaqueT(..) | .ComptimeInt) => true, _ => (integer_layout(&digits).is_some() == integer_layout(ty).is_some())))) -> (digits : TypeValue))(
+  match(
+    ty,
+    Rc(.ExternOpaqueT(..)) => Rc.new(TypeValueNode.Int(u8(size * usize(8)), foreign_is_signed(&type_key(ty)))),
+    Rc(.ComptimeInt) => t_i32(),
+    _ => Rc.clone(ty)
+  )
+);
 /// The scalar `text` of type `ty` at the byte `at`.
 _scalar :: (fn(p : &Printer, text : &String, ty : &TypeValue, image : &mut _Image, at : usize, ensures(image.links.len() == old(image.links.len()))) -> Result(unit, Unprinted))({
   base := step_base(ty);
@@ -94,7 +109,7 @@ _scalar :: (fn(p : &Printer, text : &String, ty : &TypeValue, image : &mut _Imag
       (text.* == "true") => image.number(at, kept.size, u64(1), u8(0)),
       (text.* == "false") => (),
       true => match(
-        int_text(text, &base),
+        int_text(text, &integer_of(&base, kept.size)),
         .Some(n) => image.number(at, kept.size, if(n.negative, ~n.magnitude + u64(1), n.magnitude), if(n.negative && (n.magnitude != u64(0)), u8(255), u8(0))),
         .None => return(.Err(_no_bytes(text, ty)))
       )
@@ -329,4 +344,4 @@ known_constant :: (fn(p : &mut Printer, body : &Body, value : DataId, ensures(p.
     }
   )
 });
-export(f32_bits, static_address, known_constant);
+export(f32_bits, static_address, known_constant, integer_of);

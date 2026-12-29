@@ -4,6 +4,8 @@
 //!   <key>.o               the object of one C unit
 //!   <key>-<inputs>.inputs what a finished artifact was made from
 //!   <key>-<inputs>.out    the artifact
+//!   <key>.facts           what C says of a program's types, and <key>.c the
+//!                         file that asked (src/codegen/llvm/probe.yo)
 //!
 //! An object's key is the hash of everything it was made from. An artifact is
 //! found in two steps, because its inputs are known only after it was made:
@@ -214,6 +216,25 @@ _put_copy :: (fn(from : &String, to : &String, io : Io) -> bool)(
 _put_text :: (fn(text : &String, to : &String, io : Io) -> bool)(
   io.await(write_string(Path.new(partial_name(to).as_str()), text.as_str(), io)).is_ok() && finish_shared(to, io)
 );
+/// The shared entry `name` as text.
+kept_text :: (fn(name : &String, io : Io, ensures(r.is_none() || !name.is_empty())) -> (r : Option(String)))({
+  dir := try(shared_objects_dir(io));
+  path := `${dir}/${name}`;
+  match(
+    read_file_sync(&path),
+    .Ok(bytes) => {
+      touch_shared(&path);
+      .Some(String.from_bytes(bytes))
+    },
+    .Err(_) => .None
+  )
+});
+/// Keep `text` as the shared entry `name`, and give the path of its file.
+keep_text :: (fn(name : &String, text : &String, io : Io, ensures(match(&r, .Some(path) => path.ends_with(name.as_str()), .None => true))) -> (r : Option(String)))({
+  dir := try(shared_objects_dir(io));
+  path := `${dir}/${name}`;
+  if(_put_text(text, &path, io), .Some(path), .None)
+});
 _SharedEntry :: struct(path : String, bytes : i64, used : i64);
 /// The cap of the shared entries together, in bytes: `YO_CACHE_MAX`
 /// megabytes, 1024 without it.
@@ -688,6 +709,7 @@ share_build :: (
   _put_copy(output, &`${base}.out`, io) && _put_text(&text, &`${base}.inputs`, io)
 });
 export(c_environment, yo_environment, directive_lines, headers_hash, object_key, file_hash, libraries_seen, library_directories, tool_identity, ask_compiler, compiler_content_id);
+export(kept_text, keep_text);
 export(shared_objects_dir, partial_name, finish_shared, touch_shared, prune_shared_cache, nanoseconds_now, written_after);
 export(without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options);
 export(BuildInput, BuildShare, SharedBuild, build_input, record_line, parse_record_line, named_path, header_files, linked_files, beside_the_list, find_shared_build, use_shared_build, share_build);
