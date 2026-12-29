@@ -14,7 +14,7 @@
 { TypeValue, fn_param_slots, slot_pointee_at, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_ptr, t_unit } :: import("../../types/creators.yo");
 { sig_result } :: import("../../yir/place-type.yo");
-{ CParam, c_params } :: import("../shared/prototype.yo");
+{ CParam, c_params, c_slot_params } :: import("../shared/prototype.yo");
 { IrType, IrSig, Slot, Writer } :: import("./writer.yo");
 { CValue, Part, Passing, c_value, dead_byte, is_erased_shape, plain, pointer_value } :: import("./abi-parts.yo");
 { registers, x86_64_result, x86_64_param } :: import("./abi-x86-64.yo");
@@ -51,9 +51,16 @@ prototype_of :: (fn(carries : ArrayList(CParam), types : ArrayList(TypeValue), r
 /// The prototype of a function of type `sig` (a `Func`, or the call of a
 /// closure trait) on `target`; `takes_captures` when it is a closure's. `.None`
 /// when `sig` is no such type.
-c_prototype :: (fn(sig : &TypeValue, takes_captures : bool, target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))({
+c_prototype :: (fn(sig : &TypeValue, takes_captures : bool, target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))(
+  _prototype_over(sig, c_params(sig, takes_captures), target)
+);
+/// The C prototype of a `Dyn` vtable slot of the method type `sig`, the
+/// receiver's parameter first (`c_slot_params`).
+c_slot_prototype :: (fn(sig : &TypeValue, target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))(
+  _prototype_over(sig, c_slot_params(sig), target)
+);
+_prototype_over :: (fn(sig : &TypeValue, carries : ArrayList(CParam), target : &TargetInfo, ensures(match(&r, .Some(p) => ((p.types.len() == p.carries.len()) && (p.params.len() == p.carries.len())), .None => true))) -> (r : Option(Prototype)))({
   result := match(sig_result(sig), .Some(slot) => _slot_type(&slot), .None => return(.None));
-  carries := c_params(sig, takes_captures);
   slots := fn_param_slots(sig);
   address := t_ptr(&t_unit());
   mut(types) := ArrayList(TypeValue).new();
@@ -142,4 +149,4 @@ lower_signature :: (fn(w : &mut Writer, params : &ArrayList(CValue), result : &C
   sig := w.signature(&slots, slot, variadic);
   .Ok(FnAbi(sig : sig, params : passed, result : returned))
 });
-export(Prototype, prototype_of, c_prototype, FnAbi, Family, abi_family, lower_signature);
+export(Prototype, prototype_of, c_prototype, c_slot_prototype, FnAbi, Family, abi_family, lower_signature);
