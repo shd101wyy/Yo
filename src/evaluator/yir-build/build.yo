@@ -47,11 +47,11 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_GLOBAL_ASM, BK_BEGIN, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
-{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_capture_type, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -936,81 +936,36 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
     _ => .None
   )
 });
-/// The type at the end of what `ty` hides, unless that is a type variable too.
-_settled :: (fn(ty : &TypeValue, ensures(match(&end, .Some(t) => !is_some_type(t), .None => true))) -> (end : Option(TypeValue)))({
-  end := resolution_chain_end(&step_base(ty));
-  if(is_some_type(&end), .None, .Some(end))
-});
-/// Whether `a` and `b` are the same type variable.
-_same_variable :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || is_some_type(a))) -> (same : bool))(
-  match(a, Rc(.SomeT({ id : of_a })) => match(b, Rc(.SomeT({ id : of_b })) => (of_a.* == of_b.*), _ => false), _ => false)
-);
-/// `ty` as the survey shows an opaque type: the form, the id, and what is behind.
-_variable_text :: (fn(ty : &TypeValue, ensures(text.len() > usize(0))) -> (text : String))(
-  match(
-    ty,
-    Rc(.ValueSlot(inner)) => `slot of ${recur(inner)}`,
-    Rc(.SomeT({ id : id, resolution : behind })) => match(behind, .Some(b) => `variable ${id} to ${recur(b)}`, .None => `variable ${id}`),
-    _ => `type ${type_to_string(ty)}`
-  )
-);
-/// What the closure or the variable that `root` yields hides: `c` of
-/// `{ c := Counter({ … }); c }`. The evaluator types a block, or a literal, at an
-/// `Impl(...)` that a `::` names (`Counter :: Impl(Fn(…) -> i32)`) by that name
-/// alone; `c` is typed by its value, and the literal has its capture record.
-_hidden_in_tail :: (fn(root : &AstExpr, infos : &ExprInfoTable, ensures(match(&hidden, .Some(_) => expr_info_table_get(infos, ast_expr_id(root)).is_some(), .None => true))) -> (hidden : Option(TypeValue)))({
-  if(expr_info_table_get(infos, ast_expr_id(root)).is_none(), {
-    return(.None);
-  });
-  (mut(tail) : AstExpr) = Rc.clone(root.*);
-  (mut(inside) : bool) = true;
-  while(inside, {
-    (last : Option(AstExpr)) = match(&tail, Rc(.FnCall(_, _, Rc(stmts), _, _)) => if(ast_expr_is_fn_call_of(&tail, BK_BEGIN, .None), stmts.last().cloned(), .None), Rc(.Atom(..)) => .None);
-    match(
-      last,
-      .Some(l) => {
-        tail = l;
-      },
-      .None => {
-        inside = false;
-      }
-    );
-  });
-  info := match(expr_info_table_get(infos, ast_expr_id(&tail)), .Some(i) => i, .None => return(.None));
-  by_variable := match(info.source_variable(), .Some(v) => _settled(&variable_slot_type(&v)), .None => .None);
-  hidden := cond(by_variable.is_some() => by_variable, expr_info_capture_type(&info).is_some() => expr_info_capture_type(&info), true => _settled(&info.ty()));
-  if(g_survey && hidden.is_none(), {
-    held := match(info.source_variable(), .Some(v) => _variable_text(&variable_slot_type(&v)), .None => String.from("no variable"));
-    eprintln(`[yir] nothing hidden behind ${token_position(&ast_expr_token(&tail))}: ${_variable_text(&info.ty())}, ${held}`);
-  });
-  hidden
-});
+/// Whether `ty` is an `Impl(...)`, and no type variable that a call binds.
+_is_impl :: (fn(ty : &TypeValue, ensures(!impl_type || is_some_type(ty))) -> (impl_type : bool))(match(ty, Rc(.SomeT({ name : name })) => (name.* == "Impl"), _ => false));
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
 /// the function's body `root`, or what that one hides, or that type itself
 /// when it is an `io.async` instance. The evaluator gives the function's own
 /// type the resolution by the first two after the body is evaluated
 /// (calls/function-type.yo), which is after the hook.
-_opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(!is_some_type(&opened) || is_some_type(slot))) -> (opened : TypeValue))({
-  if(!is_some_type(slot) && none_is_open(kept_some_types(slot)), {
-    return(Rc.clone(slot));
+///
+/// A result written as a name is a binder's slot (`t_binder_slot`), also where
+/// the name is a `::` of an `Impl(...)`.
+_opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(!is_some_type(&opened) || is_some_type(&step_base(declared)))) -> (opened : TypeValue))({
+  slot := match(declared, Rc(.ValueSlot(held)) => if(_is_impl(held), Rc.clone(held), Rc.clone(declared.*)), _ => Rc.clone(declared.*));
+  if(!is_some_type(&slot) && none_is_open(kept_some_types(&slot)), {
+    return(slot);
   });
-  given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
-  // The body of a function whose result a `::` names may be typed by the slot.
-  is_slot := match(&given, Rc(.ValueSlot(_)) => true, _ => false);
+  given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(slot));
   // An instance whose argument is a closure keeps the declared `Box(V)`
   // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
   // Its scope knows `V`.
-  if(!is_some_type(slot), {
+  if(!is_some_type(&slot), {
     mut(bound) := subst_new();
-    for(kept_some_types(slot), variable => {
+    for(kept_some_types(&slot), variable => {
       match(
         _bound_in_scope(&variable, root, infos),
         .Some(ty) => match(&variable, Rc(.SomeT({ name : name, frame_level : level })) => subst_add(&mut bound, name, level.*, &ty), _ => ()),
         .None => ()
       );
     });
-    return(substitute(&mut bound, slot));
+    return(substitute(&mut bound, &slot));
   });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
@@ -1019,23 +974,20 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
   // keeps what it has then.
   // An instance at `T = unit` ends in a `unit` too, and its scope knows `T`.
   if(is_unit_type(&given) || is_never_type(&given), {
-    return(_bound_in_scope(slot, root, infos).unwrap_or(Rc.clone(slot)));
+    return(_bound_in_scope(&slot, root, infos).unwrap_or(slot));
   });
   // An `io.async(...)` value's type is the instance itself: an opaque type
   // with no resolution that the await graph names. The evaluator leaves
   // such a result unresolved (a caller reads the body's type), and the
   // result local has to name the instance: `future_start_due` asks it.
-  // One that leads back to the slot's own variable says nothing.
-  resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None).filter(ty => !_same_variable(&resolution_chain_end(ty), slot));
+  resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None);
   hidden := cond(
-    (is_slot && _settled(&given).is_some()) => _settled(&given),
-    (is_slot && is_some_type(&step_base(&given))) => _hidden_in_tail(root, infos),
     !is_some_type(&given) => Option(TypeValue).Some(given),
     resolved.is_some() => resolved,
     await_graph_instance_of(&given).is_some() => Option(TypeValue).Some(given),
-    true => _hidden_in_tail(root, infos)
+    true => Option(TypeValue).None
   );
-  match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => _bound_in_scope(slot, root, infos).unwrap_or(Rc.clone(slot)))
+  match(hidden, .Some(h) => t_with_resolution(&slot, &h), .None => _bound_in_scope(&slot, root, infos).unwrap_or(slot))
 });
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
