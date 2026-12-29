@@ -9,7 +9,7 @@ CI runs over the same fixtures, so this page has a column for each. A clause tha
 `unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
 target, not a promise.
 
-**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 24 proved.
+**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 26 proved.
 
 ## What "proved" means
 
