@@ -1143,13 +1143,18 @@ yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g
 _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
 /// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
 /// each violation is a fault that names its rule and its statement. Then
-/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet;
-/// under `survey` each finding is printed with its body and its place.
+/// rule V8's report, counted by class (`V8 leak`, …); under `survey` each
+/// finding is printed with its body and its place.
 /// Returns whether rule V8 found a value that is not dropped, `.None` when the
-/// body broke an enforced rule. A finding of class `variant-not-stated` is
+/// body broke an enforced rule. Such a value is a fault too: a drop that the C
+/// has and the body does not is a use of a loan that nobody judges. The rest
+/// of the body is judged all the same, since a body with no verdict is left to
+/// the checker alone. A finding of class `variant-not-stated` is
 /// none: the body does not say which variant an enum holds there, and an
 /// exhaustive `match` with nested patterns never does on the path its last
-/// arm rules out.
+/// arm rules out. A finding about a local whose type hides an `Impl(...)` that is not
+/// known yet is left out (`_hides_unknown`): the body is counted
+/// "skipped: unresolved Impl".
 _validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults)) -> (found : Option(bool)))({
   { violations, findings } := validate_and_report_v8(body, Phase.Built);
   (mut(i) : usize) = usize(0);
@@ -1163,12 +1168,16 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_ke
   (mut(leaks) : bool) = false;
   (mut(k) : usize) = usize(0);
   while(k < findings.len(), k = (k + usize(1)), {
+    if(match(findings(k).local, .Some(l) => _hides_unknown(&body.locals(usize(l)).ty), .None => false), {
+      continue;
+    });
     _count(`V8 ${findings(k).class}`);
+    where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
     if(findings(k).class != "variant-not-stated", {
       leaks = true;
+      _fault(&String.from("V8"), root, &findings(k).message, &where);
     });
     if(g_survey, {
-      where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
       eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });
@@ -1228,6 +1237,11 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
   });
   ends
 });
+/// Whether `t` names such a variable that is no future: the evaluator does not know
+/// then whether a value of `t` is `Copy` or what its drop runs. The C of such a body is an
+/// internal error for a generator (issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md)
+/// and wrong for a closure (issues/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md).
+_hides_unknown :: (fn(t : &TypeValue, ensures(!unknown || !_open_ends(t).is_empty())) -> (unknown : bool))(_open_ends(t).iter().any(end => !is_future_value_type(end)));
 /// Whether `t` names such a variable.
 _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
 /// Whether all that keeps `body` open is the futures that function values give

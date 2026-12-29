@@ -414,12 +414,34 @@ _counter :: (fn(framed : bool) -> Body)({
   body
 });
 /// `keep :: (fn(o : Opt) -> unit)(())`: the parameter is neither moved out
-/// nor dropped, and nothing states its variant (a finding of rule V8).
-_keep :: (fn() -> Body)({
+/// nor dropped (a leak). With `reads`, the body names the payload of `o`, as
+/// a `match` that takes `o` apart does, and does not say whether `o` has one
+/// (`variant-not-stated`).
+_keep :: (fn(reads : bool) -> Body)({
   opt := _opt(&_cell());
   mut(b) := BodyBuilder.new(_key(), String.from("keep"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
-  b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(13)));
+  o := b.add_local(LocalKind.Param, &opt, .Some(String.from("o")), &_tok(u32(1), u32(13)));
+  if(reads, {
+    whole := b.place_of(o);
+    _payload := b.project(whole, Step.Payload(variant : u32(1), i : u32(0)));
+  });
   b.push(Stmt.Return, prov(usize(40), &_tok(u32(1), u32(30))));
+  b.finish()
+});
+/// `v := unsafe.cast(p, Cell)` where `p : &Cell`, a view of the cell that `p`
+/// lends, or with `owned` where `p : Cell` is moved. Nothing drops `v`.
+_cast_to_cell :: (fn(owned : bool) -> Body)({
+  cell := _cell();
+  from_ty := if(owned, Rc.clone(cell), t_reference(&cell, false));
+  mut(b) := BodyBuilder.new(_key(), String.from("view"), BodyKind.Function, &t_unit(), &_tok(u32(1), u32(20)));
+  p := b.add_local(LocalKind.Param, &from_ty, .Some(String.from("p")), &_tok(u32(1), u32(13)));
+  v := b.add_local(LocalKind.Named, &cell, .Some(String.from("v")), &_tok(u32(2), u32(3)));
+  p_place := b.place_of(p);
+  v_place := b.place_of(v);
+  operand := if(owned, Operand.Move(place : p_place), Operand.Copy(place : p_place));
+  b.assign(v_place, Rvalue.Cast(kind : CastKind.Transparent, operand : operand, ty : Rc.clone(cell)), prov(usize(40), &_tok(u32(2), u32(8))));
+  b.push(Stmt.StorageDead(local : v), prov_synth(&_tok(u32(3), u32(1)), Reason.DropScope));
+  b.push(Stmt.Return, prov(usize(40), &_tok(u32(3), u32(1))));
   b.finish()
 });
 /// An enum `name` with the given variants, each a list of payload types.
@@ -1146,7 +1168,8 @@ _cases :: (fn() -> ArrayList(_Case))({
   _case(&mut cases, "V1", "an await whose io names no constant", no_io);
   // V8: dropped once (a report).
   _case(&mut cases, "V8", "a payload with drop glue that is not dropped", _walk(Break.Leak));
-  _case(&mut cases, "V8", "an enum parameter whose variant nothing states", _keep());
+  _case(&mut cases, "V8", "an enum parameter that is only kept", _keep(false));
+  _case(&mut cases, "V8", "an enum parameter whose variant nothing states", _keep(true));
   // V9: two-phase references.
   _case(&mut cases, "V9", "a two-phase ref that names a statement that is not its call", _walk(Break.NotACall));
   // V10: suspensions.
@@ -1252,7 +1275,9 @@ test("yir validator: every rule has a refused body", {
 test("yir validator: V8 names a leak and an enum whose variant nothing states as two classes", {
   leak := report_v8(&_walk(Break.Leak));
   assert((leak.len() == usize(1)) && (leak(usize(0)).class == "leak"), "the payload that is not dropped is one finding of class `leak`");
-  kept := report_v8(&_keep());
+  whole := report_v8(&_keep(false));
+  assert((whole.len() == usize(1)) && (whole(usize(0)).class == "leak"), "an enum parameter that nothing takes apart is one finding of class `leak`");
+  kept := report_v8(&_keep(true));
   assert((kept.len() == usize(1)) && (kept(usize(0)).class == "variant-not-stated"), "the enum parameter is one finding of class `variant-not-stated`");
 });
 test("yir validator: V10 accepts what the frames pass leaves", {
@@ -1280,7 +1305,7 @@ test("yir validator: V8 is enforced from phase checked on, for a leak and not fo
   mut(accepted) := _walk(Break.Nothing);
   accepted.phase = Phase.Checked;
   assert(validate(&accepted, Phase.Checked).len() == usize(0), "the accepted body is refused in phase checked");
-  mut(unstated) := _keep();
+  mut(unstated) := _keep(true);
   unstated.phase = Phase.Checked;
   assert(validate(&unstated, Phase.Checked).len() == usize(0), "an enum whose variant nothing states is enforced, and it is a report only");
 });
@@ -1359,6 +1384,13 @@ test("yir validator: a bounds check shows the index and the limit it tested, and
     );
   });
   assert(seen == usize(1), "`walk` has one bounds check");
+});
+test("yir validator: a cast of a reference to a counted cell holds nothing to drop, and a cast of the cell does", {
+  view := report_v8(&_cast_to_cell(false));
+  _print(&view);
+  assert(view.len() == usize(0), "V8 wants a drop of a view");
+  owner := report_v8(&_cast_to_cell(true));
+  assert((owner.len() == usize(1)) && (owner(usize(0)).class == "leak"), "a cell that a cast moved and nothing drops is one finding of class `leak`");
 });
 test("yir validator: V8 accepts a match that consumes its scrutinee, whichever way each path empties it", {
   mut(shapes) := ArrayList(Consume).new();

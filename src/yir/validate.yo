@@ -3153,9 +3153,9 @@ _judge :: (fn(body : &Body, phase : Phase, report : bool, ensures((body.regions.
 // they meet. A store to a part clears the bit of every place that contains
 // the part, and the other parts of such a place then hold nothing.
 /// Whether `place` holds nothing with drop glue in `state`: 0 when it holds
-/// nothing, 1 when it may hold a value (a leak), 2 when it is an enum whose
-/// variant the state does not know and the variants that are left differ:
-/// some hold nothing and some a value.
+/// nothing, 1 when it may hold a value (a leak), 2 when it is an enum the body
+/// takes apart, whose variant the state does not know, and the variants that
+/// are left differ: some hold nothing and some a value.
 _v8_cover :: (
   fn(body : &Body, cx : &_Cx, state : &Bits, place : PlaceId, requires(usize(place) < body.places.len()), ensures(verdict <= usize(2))) -> (verdict : usize)
 )({
@@ -3215,11 +3215,26 @@ _v8_cover :: (
           });
         });
       });
-      cond((empty == left) => usize(0), (full == left) => usize(1), true => usize(2))
+      // An enum that no statement takes apart is one value: a body that only
+      // lends it, or never reads it, owes a drop of the whole of it.
+      cond((empty == left) => usize(0), ((full == left) || !_v8_is_taken_apart(body, cx, place)) => usize(1), true => usize(2))
     },
     // A handle, a buffer, a `Dyn`, a closure: one value, dropped whole.
     _ => usize(1)
   )
+});
+/// The body names a place inside `place`: a payload that a `match` by value
+/// binds, moves or tests.
+_v8_is_taken_apart :: (fn(body : &Body, cx : &_Cx, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!apart || (body.places.len() > usize(1)))) -> (apart : bool))({
+  l := usize(body.places(usize(place)).local);
+  (mut(k) : usize) = usize(cx.local_places_first(l));
+  while(k < usize(cx.local_places_first(l + usize(1))), k = (k + usize(1)), {
+    part := cx.local_places(k);
+    if((part != place) && _is_prefix(body, place, part), {
+      return(true);
+    });
+  });
+  false
 });
 /// One of `fields` has drop glue. A struct or an enum that has glue and no
 /// such field has it of its own: its type has a `Drop` impl, or owns a
@@ -3301,11 +3316,14 @@ _v8_empty_operand :: (fn(body : &Body, cx : &_Cx, o : &Operand, ensures(match(o,
   )
 );
 /// Statement `s` stores a value that holds nothing with drop glue: a constant
-/// such as `.None`, or a construction of such operands.
+/// such as `.None`, a construction of such operands, or a cast of one: an
+/// `unsafe.cast(&held, Rc(T))` gives a view of what `held` owns, and nothing
+/// of its own to drop.
 _v8_stores_nothing :: (fn(body : &Body, cx : &_Cx, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!nothing || match(&body.stmts(usize(s)), .Assign(..) => true, _ => false))) -> (nothing : bool))(
   match(
     &body.stmts(usize(s)),
     .Assign(_, .Use(o)) => _v8_empty_operand(body, cx, o),
+    .Assign(_, .Cast(_, o, _)) => _v8_empty_operand(body, cx, o),
     .Assign(_, .Aggregate(_, ty, operands)) => {
       if(!_glue_is_of_parts(ty), {
         return(false);

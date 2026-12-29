@@ -97,8 +97,16 @@ _place_capture_drop :: (
 /// by the block that is the arm's body.
 /// Returns whether a statement was emitted. A drop of a variable with no
 /// local is left out and counted
-/// (`left out: a scheduled drop of a variable with no local`): the
-/// temporary was never made. A variable the body's capture record holds is
+/// (`left out: a scheduled drop of a variable the body holds no value of`).
+/// The evaluator schedules a drop under a name before it knows what becomes of
+/// the value, and four kinds of name have no local: a variable declared after
+/// the exit that lists it, or not made on the path to it; a temporary whose
+/// value a call or a literal wrote where it was going; the old value of an
+/// assignment whose type has no known glue (a trial of a generic body); a name
+/// of a literal nested in the body, which is a body of its own. That it
+/// is one of them is not taken on trust: a value the body does hold is in a
+/// local, and rule V8 makes a fault of a local nothing drops (`_validated`).
+/// A variable the body's capture record holds is
 /// dropped as its field where the body owns the record and the evaluator
 /// tagged the drop as the body's own (`is_fnonce_capture_drop`,
 /// `_place_capture_drop`), or as the release of a captured callee after an
@@ -109,8 +117,7 @@ _place_capture_drop :: (
 /// closure's owner's, as the emitter has it, and is counted apart
 /// (`left out: a scheduled drop of a captured variable`). A
 /// local whose value an operand list moved into a settling temporary is
-/// dropped there (`Lower.settled`). The `ir-records` lane's record 1 will say so,
-/// and a drop with neither a local nor that record then becomes a fault.
+/// dropped there (`Lower.settled`).
 place_drop :: (
   fn(lx : &mut Lower, drop_expr : &AstExpr, why : DropWhy, reason : Reason, at : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(match(&r, .Ok(placed) => (!placed.* || (lx.b.body.stmts.len() > old(lx.b.body.stmts.len()))), .Err(_) => true))) -> (r : Result(bool, Stop))
 )({
@@ -123,7 +130,7 @@ place_drop :: (
       });
       lx.note("left out: a scheduled drop of a captured variable");
     }, {
-      lx.note("left out: a scheduled drop of a variable with no local");
+      lx.note("left out: a scheduled drop of a variable the body holds no value of");
     });
     return(.Ok(false));
   });

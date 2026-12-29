@@ -1672,6 +1672,19 @@ lower_builtin :: (
     taken := ast_expr_strip_borrow_marker(&args(usize(0)));
     args(usize(0)) = taken;
   });
+  // `__yo_ptr_eq(&a, &f(x))` compares the cells of two owning handles and takes
+  // neither: the first is lent while the second is evaluated.
+  lends_first := (match(kind, .Prim(op, _) => _compares(op), _ => false) && (args.len() == usize(2)) && _handle_step(lx, &try(lx.type_of(&args(usize(0))))).is_some() && !lowers_to_no_statement(lx, &args(usize(1))));
+  if(lends_first, {
+    held := try(lower_place(lx, &ast_expr_strip_borrow_marker(&args(usize(0)))));
+    if(!lx.reachable, {
+      return(.Ok(Lowered.Never));
+    });
+    mut(pair) := ArrayList(Operand).with_capacity(usize(2));
+    pair.push(try(_reference_to(lx, node, held)));
+    pair.push(try(lower_value(lx, &args(usize(1)))));
+    return(apply_builtin(lx, node, kind, &pair, want));
+  });
   operands := try(lower_operands(lx, &args));
   apply_builtin(lx, node, kind, &operands, want)
 });

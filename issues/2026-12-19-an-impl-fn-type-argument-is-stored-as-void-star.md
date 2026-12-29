@@ -66,3 +66,5 @@ Read from the emitted C. The storage a nominal gives a field typed by a type par
 Not fixed here. The surface is the closures plan's P4-1 and P5 (by-value `Impl(FnOnce(...))` and `Impl(Fn(...))` slots; `Option`/`Result` callback slots by value), which either makes the two representations one or has the evaluator refuse an `Impl(Fn(...))` type argument of a nominal that stores it by value, with the field-type diagnostic. Either way the two reproducers compile and print `7`, and are the regression tests.
 
 Related, filed apart: `issues/2026-12-19-an-option-of-impl-fn-over-a-type-parameter-does-not-unify.md` — the generic parameter that names the same shape does not unify.
+
+It does not always fail closed (2026-12-30): when a function returns such an enum, the C compiles and the program calls a captured value as code. That case is an S1 and has its own document, `issues/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`.
