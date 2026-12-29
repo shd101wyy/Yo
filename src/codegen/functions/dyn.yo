@@ -13,7 +13,7 @@
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, TypeValueNode, shared_list, no_types, t_slot_pointee, t_slot_is_mut_ref, fn_param_slots } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots } :: import("../../types/definitions.yo");
 { Emitter } :: import("../../emitter.yo");
 { should_skip_function_codegen, generate_function_prototype } :: import("./declarations.yo");
 { EvalValue, is_func_val } :: import("../../value.yo");
@@ -406,28 +406,34 @@ _boxed_c_name :: (fn(data_type_in : &TypeValue, context : &FunctionGenerationCon
 });
 /// What a wrapper writes before each argument after the receiver to pass the
 /// slot's C value to the method `impl_ft`. The slot takes a `&T` by pointer
-/// (`dyn_method_slot_is_ptr`), and a method that takes the value is passed
-/// `*argN`: a pointer is never cast to a value nor a value to a pointer. The
-/// other direction is a `&unit` alone, whose slot takes a byte.
+/// (`dyn_method_slot_is_ptr`), and a method declared `&T` that takes the value
+/// is passed `*argN`. A method parameter that is no borrow takes the slot's
+/// value as it is: `v : T` at `T := &U` is the reference itself, a `U*` or the
+/// fat pair of `&str` and `&[E]`, and dereferencing it read the referent's bytes
+/// as a pointer
+/// (issues/fixed/2026-12-30-a-dyn-over-a-generic-impl-dereferences-a-reference-that-came-through-the-type-variable.md).
+/// The other direction is a `&unit` alone, whose slot takes a byte.
 _wrapper_arg_prefixes :: (fn(impl_ft : &TypeValue, slot_ft : &TypeValue, n : usize, context : &mut FunctionGenerationContext, ensures(r.len() <= n)) -> (r : ArrayList(String)))({
   out := ArrayList(String).new();
   impl_flags := fn_abi_param_is_ptr(impl_ft);
   slot_flags := dyn_method_slot_is_ptr(slot_ft);
   slots := fn_param_slots(slot_ft);
+  impl_slots := fn_param_slots(impl_ft);
   for(usize(1) .. n, j => {
     impl_pt := dyn_slot_param_abi_string(impl_ft, j, &mut context.base);
     slot_pt := if(j < slots.len(), dyn_method_slot_param_abi_string(slot_ft, j, &mut context.base), String.new());
     impl_ptr := match(impl_flags.get(j).copied(), .Some(b) => b, .None => false);
     slot_ptr := match(slot_flags.get(j).copied(), .Some(b) => b, .None => false);
+    impl_borrows := match(impl_slots.get(j), .Some(s) => t_slot_is_borrow(&s), .None => false);
     out.push(
       cond(
-        (slot_ptr && !impl_ptr) => {
+        (impl_pt == slot_pt) => String.new(),
+        (slot_ptr && !impl_ptr && impl_borrows) => {
           value_pt := match(slots.get(j), .Some(s) => get_storage_type_string(&t_slot_pointee(&s), &mut context.base), .None => String.new());
           if(value_pt == impl_pt, String.from("*"), `*(${impl_pt}*)`)
         },
         (!slot_ptr && impl_ptr) => String.from("&"),
-        (impl_pt != slot_pt) => `(${impl_pt})`,
-        true => String.new()
+        true => `(${impl_pt})`
       )
     );
   });
