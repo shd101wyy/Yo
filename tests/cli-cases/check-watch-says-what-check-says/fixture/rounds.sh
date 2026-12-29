@@ -64,3 +64,22 @@ export(use);' | edit "another signature" use.yo
 echo 'use :: (fn(n : i32) -> i32)(n);
 export(use);' | edit "the first one" use.yo
 printf other | edit "a data file" words.txt
+
+# A process stays that holds what an edit cannot reach: top.yo needs mid.yo and side.yo, mid.yo
+# needs low.yo. Every file is edited twice, so the process is there, and is of no use, in turn.
+low() { printf 'P :: struct(x : %s);\nmake :: (fn(n : i32) -> P)(P(x : %s));\nexport(P, make);\n' "$1" "$2"; }
+mid() { printf '{ P, make } :: import("./low.yo");\nTwice :: trait(twice : (fn(self : &Self) -> i32));\nimpl(P, Twice(twice : (fn(self : &Self) -> i32)((self.x * i32(2)))));\ndoubled :: (fn(n : i32) -> %s)(make(n).twice());\nexport(doubled, Twice);\n' "$1"; }
+side() { printf 'side :: (fn(n : i32) -> i32)(%s);\nexport(side);\n' "$1"; }
+top() { printf '{ doubled } :: import("./mid.yo");\n{ side } :: import("./side.yo");\nmain :: (fn() -> unit)({\n  (n : i32) = (doubled(i32(1)) + side(%s));\n});\nexport(main);\n' "$1"; }
+project; low i32 n > low.yo; mid i32 > mid.yo; side n > side.yo; top 'i32(2)' > top.yo; start "four files"
+top 'true' | edit "top, wrong" top.yo
+top 'i32(3)' | edit "top, right" top.yo
+side 'true' | edit "side, wrong" side.yo
+side '(n + i32(1))' | edit "side, right" side.yo
+low i64 'i64(n)' | edit "low, wrong for mid" low.yo
+top 'i32(4)' | edit "top while mid fails" top.yo
+low i32 n | edit "low, right" low.yo
+mid i64 | edit "mid, wrong" mid.yo
+mid i32 | edit "mid, right" mid.yo
+echo 'export(NOTHING);' | edit "side exports nothing" side.yo
+side n | edit "side again" side.yo
