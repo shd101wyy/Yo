@@ -426,6 +426,31 @@ and no `Iterator` impl ([GENERATORS.md](./GENERATORS.md)); std's
 `HashMap.keys()`, `HashMap.values()`, `Regex.find_iter` and `error_chain` are
 written so.
 
+`Impl(...)` is the whole result, never a part of it: only then does a caller
+know its type. `-> Option(Impl(Tr))`, `-> Result(Impl(Iterator(Item := T)), E)`
+and `-> Tuple(Impl(Fn() -> i32), i32)` are error E0644. Inside another type,
+write a type that has a name:
+
+```yo
+{ println } :: import("std/fmt");
+// error E0644: -> Option(Impl(Fn() -> i64))
+adder :: (fn(a : i64, b : i64) -> Option(Box(Dyn(Fn() -> i64))))(.Some(dyn(Box.new({ a, b }() => (a + b)))));
+// A function that captures nothing is a function pointer.
+seven :: (fn() -> Option(fn() -> i64))(.Some(() -> i64(7)));
+// A type variable may be such a type: the call names it.
+wrap :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
+main :: (fn() -> unit)({
+  match(adder(i64(1), i64(2)), .Some(f) => println(&f()), .None => ()); // 3
+  match(seven(), .Some(f) => println(&f()), .None => ()); // 7
+  (five : Impl(Fn() -> i64)) = (() => i64(5));
+  match(wrap(five), .Some(f) => println(&f()), .None => ()); // 5
+});
+export(main);
+```
+
+An iterator is `Box(Dyn(Iterator(Item := T)))`, a future `BoxFuture(T)`. A parameter follows the same rule:
+`q : Option(Impl(Tr))` is E0644, and `generic(T : Type), q : Option(T), where(T <: Tr)` takes the same values.
+
 ### Impl with Multiple Traits
 
 ```yo

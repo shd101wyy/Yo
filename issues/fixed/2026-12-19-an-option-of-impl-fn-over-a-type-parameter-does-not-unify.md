@@ -59,3 +59,8 @@ Not located: this doc is filed from a probe. The unifier substitutes `U := _Ctr`
 Not fixed here. The shape is the closures plan's P5 (`Option`/`Result` callback slots by value), so the lane that opens those slots locates the cause and makes this reproducer its regression test: it compiles and prints `7`. Until then a caller writes the bare parameter and the `Option` at the call site's own level.
 
 Related, filed apart: `issues/2026-12-19-an-impl-fn-type-argument-is-stored-as-void-star.md` — the non-generic spelling passes the evaluator and fails the C compile.
+
+## Fixed (2026-12-30, v0.2.97)
+
+`f : Option(Impl(Fn(s : &U) -> i32))` is refused with E0644: no parameter of such a type ever ran, with or without a type parameter in it. The
+closure's type is named by a type variable: `generic(F : Type), f : Option(F), where(F <: (Fn() -> i32))`. Test: `tests/impl-inside-a-type.test.yo`.

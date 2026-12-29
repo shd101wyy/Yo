@@ -38,6 +38,7 @@
   reject_old_mode_spelling,
   BK_COLON,
   BK_FN,
+  BK_IMPL_UPPER,
   BK_UNSAFE_FN,
   BK_TUPLE,
   BF_REQUIRES,
@@ -77,6 +78,8 @@
   fn_type_unrepresentable_impl,
   fn_type_unrepresentable_impl_message,
   fn_type_unrepresentable_impl_help,
+  some_type_id,
+  unknown_impl_types,
   note_origin_types_exist,
   note_declared_opaque_results,
   escapable_bound_error,
@@ -94,11 +97,11 @@
 } :: import("../../types/env-lookup.yo");
 { note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
+{ Span, E_IMPL_INSIDE_A_TYPE, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
-{ extract_fn_trait_from_type, type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
+{ extract_fn_trait_from_type, extract_future_trait_from_type, type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -2379,6 +2382,117 @@ _reject_macro_result :: (fn(e : &AstExpr) -> Result(unit, AnyError))({
     return(.Err(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("An `-> quote(...)` result"))))));
   });
   .Ok(())
+});
+/// The value of the type expression `e`, already evaluated.
+_evaluated_type :: (fn(e : &AstExpr, ctx : &EvalContext, ensures(known.is_none() || expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)).is_some())) -> (known : Option(TypeValue)))(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+    .Some(info) => match(info.value(), .Some(Rc(.TypeVal(t))) => .Some(Rc.clone(t)), _ => .None),
+    .None => .None
+  )
+);
+/// `e` names something that is no definition of the program (`T :: ...`): a
+/// type variable, `Self`, a parameter.
+_names_no_definition :: (fn(e : &AstExpr, env : &Environment, ensures(!found || !ast_expr_is_atom(e) || find_variable_in_env(env, &ast_expr_token(e).*.value.*).is_some())) -> (found : bool))({
+  match(
+    e,
+    Rc(.Atom(_, token)) => match(find_variable_in_env(env, &token.*.*.value.*), .Some(v) => !v.*.is_definition(), .None => false),
+    Rc(.FnCall(_, func, _, _, _)) => {
+      if(recur(func, env), {
+        return(true);
+      });
+      for(&_fn_call_args(e), arg => {
+        if(recur(arg, env), {
+          return(true);
+        });
+      });
+      false
+    }
+  )
+});
+/// Collect the unknown `Impl(...)` types that `e` does not spell itself: a type
+/// variable set to one (`T` of `Option(T)`), a parameter's type
+/// (`Option(type_of(f))`), a member of either (`Option(Self.Item)`). A call of
+/// the function that gives such a type knows it.
+_brought_impl_types :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(TypeValue), ensures(out.len() >= old(out.len()))) -> unit)({
+  if(ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).None) || ast_expr_is_atom(e), {
+    if(_names_no_definition(e, env), {
+      known := match(_evaluated_type(e, ctx), .Some(t) => Option(TypeValue).Some(t), .None => match(find_variable_in_env(env, &ast_expr_token(e).*.value.*), .Some(v) => .Some(variable_value_type(&v)), .None => .None));
+      match(known, .Some(t) => out.extend(unknown_impl_types(&t, false)), .None => ());
+    });
+    return(());
+  });
+  for(&_fn_call_args(e), arg => recur(arg, env, ctx, out));
+});
+/// The part of the result type expression `e` that spells an `Impl(...)` inside
+/// another type: the `Impl(...)` call, or the name of a definition.
+_spelled_impl_inside :: (fn(e : &AstExpr, inside : bool, ctx : &EvalContext, ensures(inside || !ast_expr_is_atom(e) || part.is_none())) -> (part : Option(AstExpr)))({
+  if(ast_expr_is_fn_call_of(e, BK_IMPL_UPPER, Option(usize).None) || ast_expr_is_atom(e), {
+    spells := (inside && match(_evaluated_type(e, ctx), .Some(t) => (unknown_impl_types(&t, false).len() > usize(0)), .None => false));
+    return(if(spells, .Some(Rc.clone(e)), .None));
+  });
+  if(ast_expr_is_fn_call_of(e, "->", Option(usize).None) || ast_expr_is_fn_call_of(e, "Dyn", Option(usize).None), {
+    return(.None);
+  });
+  for(&_fn_call_args(e), arg => {
+    match(recur(arg, true, ctx), .Some(part) => return(.Some(part)), .None => ());
+  });
+  .None
+});
+/// What to write for the `Impl(...)` that `part` spells, where a result type
+/// holds it.
+_impl_inside_a_result_help :: (fn(part : &AstExpr, impl_type : &TypeValue, ensures(!text.is_empty())) -> (text : String))({
+  bounds := if(
+    ast_expr_is_fn_call_of(part, BK_IMPL_UPPER, Option(usize).None),
+    _fn_call_args(part).iter().map(b => ast_expr_to_string(b)).collect(ArrayList(String)).join(", "),
+    String.from("...")
+  );
+  cond(
+    extract_future_trait_from_type(impl_type).is_some() => `hold the future in a box, \`BoxFuture(T)\` (\`BoxFuture.new(f)\`), or start it and hold its \`JoinHandle(T)\` (\`io.spawn(f)\`)`,
+    extract_fn_trait_from_type(impl_type).is_some() => `hold the closure in a box, \`Box(Dyn(${bounds}))\` (\`dyn(Box.new(f))\`), or, for a function that captures nothing, hold a function pointer, \`fn(...) -> R\` (\`() -> ...\`)`,
+    true => `hold the value in a box, \`Box(Dyn(${bounds}))\` (\`dyn(Box.new(v))\`)`
+  )
+});
+/// What to write for the `Impl(...)` that `part` spells, where the type of a
+/// parameter holds it.
+_impl_inside_a_parameter_help :: (fn(part : &AstExpr, ensures(!text.is_empty())) -> (text : String))({
+  bounds := if(ast_expr_is_fn_call_of(part, BK_IMPL_UPPER, Option(usize).None), ast_expr_to_string(part), String.from("Impl(...)"));
+  `name the type with a type variable: \`generic(T : Type)\`, \`T\` in place of \`${bounds}\`, and \`where(T <: ...)\` with its traits`
+});
+/// E0644: the type `t`, spelled `e`, of the result or of the parameter `param`
+/// holds an `Impl(...)` inside another type.
+_reject_impl_inside_a_type :: (fn(param : &Option(String), t : &TypeValue, e : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  inside := unknown_impl_types(t, true);
+  if(inside.is_empty(), {
+    return(.Ok(()));
+  });
+  brought := ArrayList(TypeValue).new();
+  _brought_impl_types(e, env, ctx, &mut brought);
+  match(
+    inside.iter().find(t => !brought.iter().any(b => (some_type_id(b) == some_type_id(t.*)))),
+    .Some(own) => {
+      part := _spelled_impl_inside(e, false, ctx).unwrap_or(Rc.clone(e));
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_first_token(&part),
+                &match(
+                  param,
+                  .Some(label) => `The type \`${ast_expr_to_string(e)}\` of parameter "${label}" holds an \`Impl(...)\` inside another type: \`Impl(...)\` is the one type of the argument, and a call gives it only where the parameter's whole type is \`Impl(...)\``,
+                  .None => `The result type \`${ast_expr_to_string(e)}\` holds an \`Impl(...)\` inside another type: \`Impl(...)\` is the one type that this function's body gives, and a caller knows it only where the result is \`Impl(...)\` itself`
+                ),
+                .Some(match(param, .Some(_) => _impl_inside_a_parameter_help(&part), .None => _impl_inside_a_result_help(&part, own)))
+              ),
+              E_IMPL_INSIDE_A_TYPE
+            )
+          )
+        )
+      )
+    },
+    .None => .Ok(())
+  )
 });
 /// A borrow in a result slot: the internal `__yo_mut(T)` / `__yo_imm(T)`,
 /// which `-> &mut T` / `-> &T` are rewritten to at parse time (decision 42).
@@ -5599,6 +5713,10 @@ evaluate_function_type :: (
   // A result typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
   if(!is_return_comptime_only, {
     try(reject_fn_pointer_future_result(&return_type, &String.from("a function's result"), ast_expr_token(&return_type_expr)));
+  });
+  // `-> Option(Impl(...))` (E0644).
+  if(!is_return_comptime_only, {
+    try(_reject_impl_inside_a_type(&Option(String).None, &return_type, &return_type_expr, &env_mut, ctx));
   });
   // A `comptime(p) : Origin` parameter belongs to a type constructor (decision
   // 43 step 3, N2a): the type it returns carries the origin. A function is
