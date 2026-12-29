@@ -385,18 +385,22 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
 **`yo check <dir> --watch`** makes one whole pass (~100 s for `./src`), then polls (`--poll-ms`, default 200) and
 prints one line per round (`watch: rechecked 142 file(s), 0 failed (47158ms)`).
 
-- Its process evaluates std and never the project. A round is a copy of it, made with fork(2) (`src/fork.yo`), that
-  checks the files a change can reach through imports, and those that failed before, and ends. So a round costs
-  the evaluation of all that those files import: little for a small project, up to a whole pass for a module that much
-  of `./src` imports. Windows has no fork, and a round there is a new `yo check` of every file.
+- Every round is a process of its own, a copy made with fork(2) (`src/fork.yo`) of one that has not seen the code
+  that changes. Three stand in a row: the watch evaluates std and never the project; the holder evaluates the
+  modules that an edit of one file cannot reach; the round evaluates that file and its importers, and ends.
+- The holder is made in the background after the first pass, for the file that was written last. An edit of
+  another file that it holds makes a new one: that round costs up to a whole pass, the next ones of the file do
+  not. An edit of a file nobody imports then costs that file; an edit of a hub costs all its importers.
+  `YO_DEBUG_WATCH=1` prints how many modules are held before each round.
+- Windows has no fork, and a round there is a new `yo check` of every file.
 - Any change of a file's time or size starts a round. What the text means is not compared.
 - Std, `yo.toml` and `yo.lock` start the watch anew. A new file is seen by the next watch.
 - **A round that says something else than a new `yo check` is a bug.** `scripts/check-watch-rounds.py` makes random
   edits in a copy of any project and compares each round with a whole check. Add the edit to
   `tests/cli-cases/check-watch-says-what-check-says`.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
-- **Do not evaluate the project in the watch's process** to save time: a fact kept by source position then answers
-  for other code (`issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md`).
+- **No process may evaluate a module twice** to save time, the old text and the new: a fact kept by source position
+  then answers for other code (`issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md`).
 
 **`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
 earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
