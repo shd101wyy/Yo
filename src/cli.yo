@@ -4455,6 +4455,13 @@ _chunk_lto_link_arg :: (fn(lto_arg : &String, target : &TargetInfo, ensures((lto
     true => String.from("-Wl,-plugin-opt=-inline-threshold=325")
   )
 );
+/// The linker that `lto_arg`, `_chunk_lto_arg`'s answer, asks for by name; ""
+/// when the default one reads LLVM's bitcode. Microsoft's does not, and clang
+/// refuses `-flto` for a Windows target without this, on a compile line too.
+/// lld is installed with clang there.
+_chunk_lto_linker_arg :: (fn(lto_arg : &String, target : &TargetInfo, ensures((lto_arg.* == "-flto=thin") || r.is_empty())) -> (r : String))(
+  if((lto_arg.* == "-flto=thin") && is_target_windows(target), String.from("-fuse-ld=lld"), String.new())
+);
 /// A C compiler's LTO family, parsed from its `--version` output. "clang"
 /// anywhere in the output names a clang (Apple's first line included); gcc
 /// names the Free Software Foundation on its copyright line even where the
@@ -4509,7 +4516,7 @@ _cc_probe_lto_family :: (
 });
 // Exported for tests/internal/chunk-lto-arg.test.yo, which pins the pure
 // argument and version-output tables.
-export(_chunk_lto_arg, _chunk_lto_link_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
+export(_chunk_lto_arg, _chunk_lto_link_arg, _chunk_lto_linker_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
 /// `YO_BUILD_NO_CACHE=1`: no object file is taken from a cache.
 _object_cache_off :: (fn() -> bool)(
   match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
@@ -7634,6 +7641,11 @@ run_compile :: (
     lto_arg := _chunk_lto_arg(&cc, probed_family, &optimize, emit_chunks, chunk_no_lto, &target);
     if(lto_arg.len() > usize(0), {
       cmd.arg(lto_arg.as_str());
+      linker_arg := _chunk_lto_linker_arg(&lto_arg, &target);
+      if(!linker_arg.is_empty(), {
+        cmd.arg(linker_arg.as_str());
+        ()
+      });
       chunk_lto_link = _chunk_lto_link_arg(&lto_arg, &target);
     });
   });
