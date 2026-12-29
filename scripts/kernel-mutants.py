@@ -6,7 +6,8 @@ script makes others from its valid exports, three kinds, each with an answer tha
 is known without another checker:
 
   derived  a number, a list, a rule, a name or a type in an inductive block, which
-           the kernel derives itself, is changed: never accepted.
+           the kernel derives itself, is changed: never accepted. The order of a block's
+           recursors is no such place (`says_the_same`).
   fresh    `axiom P : Prop` is added, and a theorem of type `P` whose value is made
            at random from the terms of the file and `P`: never accepted.
   any      any number anywhere is changed. The result may be valid, so only the
@@ -14,6 +15,7 @@ is known without another checker:
 
     python3 -I scripts/kernel-mutants.py --bin <yo> [--suite <tarball>] [--seed N] [--count N]
                                          [--jobs N] [--only REGEX] [--keep DIR]
+    python3 -I scripts/kernel-mutants.py --self-test    # no kernel and no suite
 
 The suite is `kernel-arena.py`'s pinned one. A seed gives the same mutants again.
 `--count` is the number per kind and export. `--keep` keeps the exports that the
@@ -28,6 +30,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -99,6 +102,18 @@ def change(rnd, v, kind, terms, names):
     return v
 
 
+def says_the_same(path, old, new):
+    """Whether `new` in the place of `old` leaves an export that says the same.
+
+    The recursors of a block have no order. lean4export writes them by the hashes of their names
+    (`NameSet`), so valid exports have them in any order; Lean's kernel never reads them, and Lean's
+    replay compares each with the derived one of its name, as this kernel does.
+    """
+    if path == ("inductive", "recs"):
+        old, new = (sorted(json.dumps(r, sort_keys=True) for r in v) for v in (old, new))
+    return old == new
+
+
 def fresh(rnd, recs, terms, names):
     """Records that add `P` and a theorem of `P` with a value made at random."""
     p, ie = terms + 1, terms + 2
@@ -139,7 +154,7 @@ def mutants(rnd, name, lines, count):
     for i, path, kind in rnd.sample(sites, min(count, len(sites))):
         old = at(recs[i], path)
         new = change(rnd, old, kind, terms, names)
-        if new != old:
+        if not says_the_same(path, old, new):
             yield name, "derived", f"line {i + 1}, {'/'.join(map(str, path))}: {old} -> {new}", replaced(i, path, new)
     for _ in range(count):
         tail = [json.dumps(r) for r in fresh(rnd, recs, terms, names)]
@@ -154,7 +169,34 @@ def mutants(rnd, name, lines, count):
             yield name, "any", f"line {i + 1}, {'/'.join(map(str, path))}: {old} -> {new}", replaced(i, path, new)
 
 
+def self_test():
+    """Of a block with two recursors, no mutant only reorders them, and the other mutants are still made."""
+    case = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests/cli-cases/kernel-check-block-as-derived")
+    with open(os.path.join(case, "fixture/block-ok.ndjson"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    i = next(i for i, line in enumerate(lines) if '"inductive"' in line and len(json.loads(line)["inductive"]["recs"]) == 2)
+
+    def parts(line):
+        return {k: [json.dumps(r) for r in v] for k, v in json.loads(line)["inductive"].items()}
+
+    good, made = parts(lines[i]), collections.Counter()
+    for seed in range(300):
+        for _, kind, _, new in mutants(random.Random(seed), "block-ok", lines, 5):
+            if kind == "derived" and new[i] != lines[i]:
+                for k, v in parts(new[i]).items():
+                    if v != good[k]:
+                        made[k, "order" if sorted(v) == sorted(good[k]) else "number" if len(v) != len(good[k]) else "content"] += 1
+    missing = {(k, what) for k in ("ctors", "recs") for what in ("order", "number", "content")} - set(made)
+    if missing != {("recs", "order")}:
+        print(f"self-test failed: made {dict(made)}", file=sys.stderr)
+        return 1
+    print("self-test passed")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--suite")
@@ -211,7 +253,7 @@ def main():
             wrong = verdict not in VERDICTS.values() or (verdict.startswith("accepted") and kind != "any")
             if wrong and a.keep:
                 os.makedirs(a.keep, exist_ok=True)
-                os.replace(path, os.path.join(a.keep, f"{a.seed}-{n}.ndjson"))
+                shutil.move(path, os.path.join(a.keep, f"{a.seed}-{n}.ndjson"))  # maybe to another file system
             else:
                 os.unlink(path)
             return n, name, kind, what, verdict, text, wrong
