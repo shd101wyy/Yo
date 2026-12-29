@@ -47,10 +47,15 @@ enters.
 
 ## Fix
 
-`io.async` records what the frame of its future owns (`note_future_frame`): the closure's captures,
-the locals the body keeps over an `io.await`, and the futures it awaits. The walk asks that record,
-so a future counts exactly when one of those values has such a destructor: a future that captures
-a plain `&T`, or an owned value with a `Drop`, is as free as before. An opaque type that carries an
-origin and has neither a hidden type nor a record counts as reading what it borrows.
+`io.async` records what its future captured (`note_future_captures`), and the walk asks that record:
+a future counts exactly when a captured value has such a destructor. One that captures a plain
+`&T`, or an owned value with a `Drop`, is as free as before. An opaque type that carries an origin
+and has neither a hidden type nor a record counts as reading what it borrows.
+
+The captures are all that the drop of such a future drops. A future that a scope drops has not
+started: `io.await` takes the one it starts, a scoped task is joined on every path (E0938), and a
+future that borrows cannot be spawned (E0909). So a value that the body makes when it runs, even one
+it would keep over an `io.await`, does not count
+(`tests/origins/unsound/future-drop-reads-kept-local-pos.yo`).
 
 @@TABLE@@
