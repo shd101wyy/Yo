@@ -3221,7 +3221,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue, ensu
   (hi : usize) = handles.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(match(handles.get(mid).cloned(), .Some(h) => unsafe(__yo_ptr_lt(&h, ty)), .None => false), {
+    if(unsafe(__yo_ptr_lt(&handles(mid), ty)), {
       lo = (mid + usize(1));
     }, {
       hi = mid;
@@ -3231,7 +3231,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue, ensu
 });
 /// Whether `handles(slot)` is the handle `ty` itself.
 type_identity_slot_holds :: (fn(handles : &ArrayList(TypeValue), slot : usize, ty : &TypeValue, ensures(!r || (slot < handles.len()))) -> (r : bool))(
-  match(handles.get(slot).cloned(), .Some(h) => unsafe(__yo_ptr_eq(&h, ty)), .None => false)
+  (slot < handles.len()) && unsafe(__yo_ptr_eq(&handles(slot), ty))
 );
 /// Record the type object `ty` in `met` (sorted by address); false when it was
 /// already there. A walk that looks for something in a type's components
@@ -4561,21 +4561,21 @@ type_is_bitwise_copy :: (fn(ty : TypeValue) -> bool)(
 /// coverage query (`generic_pattern_implements_trait`,
 /// src/evaluator/values/impl.yo) gates on this wider question.
 type_mentions_some_type :: (fn(ty : &TypeValue) -> bool)({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .Variable, &mut visited_ids)
 });
 /// Does `ty` mention the type variable named `name`, by the same walk as
 /// `type_mentions_some_type`? Static-argument inference asks it of an impl's
 /// receiver pattern (`_Wrap(T)` = `struct(n : usize)` needs `T`).
 type_mentions_some_type_named :: (fn(ty : &TypeValue, name : &String) -> bool)({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).Some(name.clone()), .Variable, &mut visited_ids)
 });
 /// Does `ty` mention an unbound parameter of a generic scope, a type's (`T`) or a
 /// value's: the `N` of `Array(u8, N)`, which is a name in the array's length, and
 /// the `Type` that a nominal instance records at a value parameter's position?
 type_mentions_open_parameter :: (fn(ty : &TypeValue, ensures(r || !type_mentions_some_type(ty))) -> (r : bool))({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .VariableOrValue, &mut visited_ids)
 });
 /// Is something in `ty` not known yet: a type variable, or a value (the `N` of
@@ -4583,7 +4583,7 @@ type_mentions_open_parameter :: (fn(ty : &TypeValue, ensures(r || !type_mentions
 /// the `T` of `Tag(T)` counts where no field mentions it. An opaque value type
 /// (`Impl(Num)`) is a type of its own and counts for nothing.
 type_is_open :: (fn(ty : &TypeValue, ensures(open || !is_type_variable(ty))) -> (open : bool))({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .Unknown, &mut visited_ids)
 });
 /// What the walk below counts.
@@ -4603,23 +4603,20 @@ derive(_Mention, Copy, Clone);
 _holds_unknown_value :: (fn(id : &String, what : _Mention, ensures(!r || (nominal_value_args(id).len() > usize(0)))) -> (r : bool))(
   match(what, .Unknown => nominal_value_args(id).*.items.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), _ => false)
 );
-_mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what : _Mention, visited_ids : &mut ArrayList(String)) -> bool)({
+_mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what : _Mention, visited_ids : &mut _SeenTypes) -> bool)({
   // Same shell/refine conventions and cycle guards as
   // `_collect_some_types_into` above (its sixth-shell comment).
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   ty = t_refine_inner(&ty);
   closed := match(what, .Unknown => is_opaque_value_type(&ty), _ => false);
   match(
-    ty,
-    Rc(.SomeT({ name : st_name })) => match(name, .Some(n) => (st_name == n.*), .None => !closed),
+    &ty,
+    Rc(.SomeT({ name : st_name })) => match(name, .Some(n) => (st_name.* == n.*), .None => !closed),
     Rc(.Struct({ id : st_id, field_types : st_fts, type_arguments : st_tas })) => {
-      if(_id_already_visited(visited_ids, &st_id), {
+      if(_seen_type(visited_ids, &ty, &st_id.*), {
         return(false);
       });
-      if(st_id.len() > usize(0), {
-        visited_ids.push(st_id.clone());
-      });
-      if(_holds_unknown_value(&st_id, what), {
+      if(_holds_unknown_value(&st_id.*, what), {
         return(true);
       });
       (tai : usize) = usize(0);
@@ -4639,13 +4636,10 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
       false
     },
     Rc(.EnumT(en_id, _, _, en_vfs, _, _, _, _, _, en_tas)) => {
-      if(_id_already_visited(visited_ids, &en_id), {
+      if(_seen_type(visited_ids, &ty, &en_id.*), {
         return(false);
       });
-      if(en_id.len() > usize(0), {
-        visited_ids.push(en_id.clone());
-      });
-      if(_holds_unknown_value(&en_id, what), {
+      if(_holds_unknown_value(&en_id.*, what), {
         return(true);
       });
       (eai : usize) = usize(0);
@@ -4671,13 +4665,13 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
     },
     // A `Type` slot is an unbound value parameter (`_tk_args_value_erased`).
     Rc(.TypeUni(_)) => match(what, .VariableOrValue => true, _ => false),
-    Rc(.Pointer(pt)) => recur(&pt, name, what, visited_ids),
-    Rc(.Reference(pointee : rpt)) => recur(&rpt, name, what, visited_ids),
-    Rc(.ValueSlot(vs_inner)) => recur(&vs_inner, name, what, visited_ids),
-    Rc(.SliceT(el)) => recur(&el, name, what, visited_ids),
-    Rc(.Array(element : el, length_var : lv)) => ((match(what, .Variable => false, _ => true) && !lv.is_empty()) || recur(&el, name, what, visited_ids)),
+    Rc(.Pointer(pt)) => recur(&pt.*, name, what, visited_ids),
+    Rc(.Reference(pointee : rpt)) => recur(&rpt.*, name, what, visited_ids),
+    Rc(.ValueSlot(vs_inner)) => recur(&vs_inner.*, name, what, visited_ids),
+    Rc(.SliceT(el)) => recur(&el.*, name, what, visited_ids),
+    Rc(.Array(element : el, length_var : lv)) => ((match(what, .Variable => false, _ => true) && !lv.is_empty()) || recur(&el.*, name, what, visited_ids)),
     Rc(.TypeAppT(constructor : con, args : cargs)) => {
-      if(recur(&con, name, what, visited_ids), {
+      if(recur(&con.*, name, what, visited_ids), {
         return(true);
       });
       (cai : usize) = usize(0);
@@ -4704,7 +4698,7 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
         });
         pi2 = (pi2 + usize(1));
       });
-      recur(&res, name, what, visited_ids)
+      recur(&res.*, name, what, visited_ids)
     },
     Rc(.Tuple(_, field_types : tt_fts)) => {
       (ti : usize) = usize(0);

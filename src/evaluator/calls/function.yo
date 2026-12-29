@@ -9688,7 +9688,7 @@ _fv_refine_closure_expected :: (
           se_new
         }
       );
-      f_ty = _scratch_concrete_binding(&se, f_name.clone());
+      f_ty = _scratch_concrete_binding(&se, &f_name);
       if(f_ty.is_none(), {
         f_ty = _fv_where_assoc_binding(f_name.clone(), where_exprs, &se, env);
       });
@@ -10138,8 +10138,8 @@ _funcval_bind_foralls :: (
             while(sn_i < forall_names.len(), {
               sn_name := match(forall_names.get(sn_i).cloned(), .Some(n) => n, .None => String.new());
               sn_i = (sn_i + usize(1));
-              sn_ty := _scratch_concrete_binding(&se_new, sn_name.clone());
-              sn_len := match(&sn_ty, .Some(_) => String.new(), .None => match(_scratch_len_binding(&se_new, sn_name.clone()), .Some(l) => l, .None => String.new()));
+              sn_ty := _scratch_concrete_binding(&se_new, &sn_name);
+              sn_len := match(&sn_ty, .Some(_) => String.new(), .None => match(_scratch_len_binding(&se_new, &sn_name), .Some(l) => l, .None => String.new()));
               if(sn_ty.is_none() && (sn_len.len() == usize(0)), {
                 continue;
               });
@@ -10147,7 +10147,7 @@ _funcval_bind_foralls :: (
               (sn_k : usize) = usize(0);
               (sn_found : bool) = false;
               while((sn_k < se_seen_names.len()) && !sn_found, {
-                if(match(se_seen_names.get(sn_k).cloned(), .Some(n) => (n == sn_name), .None => false), {
+                if(se_seen_names(sn_k) == sn_name, {
                   sn_found = true;
                   sn_prev := match(se_seen_tys.get(sn_k).cloned(), .Some(t) => t, .None => t_unit());
                   sn_prev_len := match(se_seen_lens.get(sn_k).cloned(), .Some(l) => l, .None => String.new());
@@ -10427,7 +10427,7 @@ _funcval_bind_foralls :: (
         cx_prev := match(fa_bound_types.get(cx_b).cloned(), .Some(t) => t, .None => t_unit());
         cx_b = (cx_b + usize(1));
         match(
-          _scratch_concrete_binding(&cx_env, cx_name.clone()),
+          _scratch_concrete_binding(&cx_env, &cx_name),
           .Some(cx_now) => if(bound_types_conflict(&cx_prev, &cx_now), {
             fa_conflict_names.push(cx_name.clone());
             fa_conflicts.push(_forall_conflict_message(&cx_name, &cx_prev, String.from(cond(pre_forall_names.contains(&cx_name) => "the explicit generic(...) argument", true => "the other arguments")), &cx_now, cx_i));
@@ -10437,7 +10437,7 @@ _funcval_bind_foralls :: (
         );
         // A written `generic(usize(5))` against an argument of another length.
         match(
-          (pre_forall_names.index_of(&cx_name), _scratch_len_binding(&cx_env, cx_name.clone())),
+          (pre_forall_names.index_of(&cx_name), _scratch_len_binding(&cx_env, &cx_name)),
           (.Some(cx_w), .Some(cx_len)) => match(
             &pre_forall_vals(cx_w),
             Rc(.IntLit(cx_raw)) => if(cx_raw.* != cx_len, {
