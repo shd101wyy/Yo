@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `yo check` accepts the program and the C compiler refuses it.
 
-**Found:** 2026-12-28, by the lane `v0296/checker-gaps`, writing a test of `issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md`. It fails the same without that lane's changes. **Status:** OPEN.
+**Found:** 2026-12-28, by the lane `v0296/checker-gaps`, writing a test of `issues/fixed/2026-12-19-an-origin-parameterized-recursive-enum-with-a-reference-payload-gets-two-c-types.md`. It fails the same without that lane's changes. **Status:** fixed 2026-12-28.
 
 ## Reproducer
 
@@ -29,10 +29,14 @@ What works: the same with `T` written out (`fn(generic(p : Origin), l : &_R(p, i
 
 ## Root cause
 
-Not known. The payload's type is a reference to the enum's self shell, and the reference is lost where the callee's parameter gets its type from the argument.
+A call makes its specialization from the arguments' types. `next` is a `&Self`, lent to the parameter as a place, so the
+argument's type is `Self`: the shell of the recursive declaration, which has no variants until it is resolved. The
+specialization's signature was made of the shell, and a shell reads as an enum without payloads, which C passes by
+value, while the body, typed by the resolved enum, reads a pointer.
 
-`issues/2026-12-25-a-reference-field-read-through-a-recursive-link-of-an-origin-constructor-emits-invalid-c.md` also loses a reference behind a recursive link; whether the cause is one was not looked into.
+## Fix
 
-## Test
+`_spec_resolve_arg_ty` (`src/evaluator/calls/helper.yo`) resolves the shell, as it resolves a `SomeT` chain, so the
+cache key, the signature and the body are made of one type.
 
-The reproducer in `tests/recursive-enum.test.yo`.
+Test: `tests/recursive-enum.test.yo`, "a reference payload of a recursive generic enum passed on to a generic function".
