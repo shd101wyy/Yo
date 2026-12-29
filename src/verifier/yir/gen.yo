@@ -223,9 +223,6 @@ derive(CheckObligation, Clone);
 /// `check`, and one for each way into the head for an invariant's.
 /// `skipped` says why a body was not walked; its checks are then all
 /// `NotAttempted`.
-/// The obligations depend on the walked body and on what the walk looked at:
-/// `read` has the index in `Bodies.all` of each callee's body, followed or
-/// not, and `absent` the name of each callee whose body is not at hand.
 /// `work` counts the walk: one for each statement, each turn of a loop that
 /// was walked again, and each value or fact of a state copied or joined.
 BodyObligations :: struct(
@@ -233,8 +230,6 @@ BodyObligations :: struct(
   skipped : Option(String),
   checks : ArrayList(CheckObligation),
   vars : Variables,
-  read : ArrayList(usize),
-  absent : ArrayList(String),
   work : usize,
   guesses : ArrayList(Guess)
 );
@@ -420,9 +415,6 @@ Walk :: struct(
   /// The callees with a contract whose bodies were walked, one entry a walk.
   contracted : ArrayList(String),
   /// As in `BodyObligations`.
-  read : ArrayList(usize),
-  is_read : HashSet(usize),
-  absent : ArrayList(String),
   work : usize,
   guesses : ArrayList(Guess),
   open : ArrayList(_Open),
@@ -497,9 +489,6 @@ impl(
       turned : usize(0),
       turns : HashMap(String, _TurnChange).new(),
       contracted : ArrayList(String).new(),
-      read : ArrayList(usize).new(),
-      is_read : HashSet(usize).new(),
-      absent : ArrayList(String).new(),
       work : usize(0),
       guesses : ArrayList(Guess).new(),
       open : ArrayList(_Open).new(),
@@ -1462,6 +1451,10 @@ _static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), en
   );
   r
 });
+/// The body of the function that `f` names in `body`, when it is at hand.
+_body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(n, .Some(i) => (i < bodies.all.len()), .None => true))) -> (n : Option(usize)))(
+  match(&body.fns(usize(f)).instance, .Some(id) => bodies.find(id), .None => .None)
+);
 /// The compiler's own function `f` writes no place the program lent. The
 /// others run code of the program, or are handed a pointer to write to.
 _runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || (f != RuntimeFn.CoroResume))) -> (quiet : bool))(
@@ -1942,7 +1935,7 @@ impl(
   _may_write_raw : (fn(self : &mut Self, bodies : &Bodies, body : &Body, callee : &Callee, ensures(may || match(callee, .Direct(_) => true, .Runtime(..) => true, _ => false))) -> (may : bool))({
     root := match(
       callee,
-      .Direct(f) => match(self._body_of(bodies, body, f.*), .Some(n) => n, .None => return(true)),
+      .Direct(f) => match(_body_of(bodies, body, f.*), .Some(n) => n, .None => return(true)),
       .Runtime(f, _) => return(!_runtime_is_quiet(f.*)),
       _ => return(true)
     );
@@ -1972,7 +1965,7 @@ impl(
                   rv,
                   .Ref(is_mut, place, _) => (is_mut.* && _through_raw(one, place.*)),
                   .Call(.Direct(f), _) => match(
-                    self._body_of(bodies, one, f.*),
+                    _body_of(bodies, one, f.*),
                     .Some(m) => {
                       if(seen.insert(m), todo.push(m));
                       false
@@ -2000,12 +1993,6 @@ impl(
     }));
     may
   }),
-  /// The body that a call of `f` enters, `.None` when it is not at hand.
-  _body_of : (fn(self : &mut Self, bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(at, .Some(n) => (n < bodies.all.len()), .None => true))) -> (at : Option(usize)))({
-    at := match(body.fns(usize(f)).instance.clone(), .Some(id) => bodies.find(&id), .None => Option(usize).None);
-    match(at, .Some(n) => if(self.is_read.insert(n), self.read.push(n)), .None => _add_name(&mut self.absent, &body.fns(usize(f)).name));
-    at
-  }),
   /// The obligation of a call `assert(cond, …)` of `std/assert`, which YIR
   /// has as an ordinary call: its first argument is what must hold. The
   /// callee's body then says that it held.
@@ -2013,7 +2000,7 @@ impl(
     if(!self.frames.is_empty() || (self.edge != HeadEdge.None) || (body.fns(usize(f)).name != "assert") || args.is_empty(), {
       return(());
     });
-    at := match(self._body_of(bodies, body, f), .Some(n) => n, .None => return(()));
+    at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(()));
     if(token_position(&bodies.all(at).key.at).find("std/assert.yo:").is_none(), {
       return(());
     });
@@ -2028,7 +2015,7 @@ impl(
   _walk_callee : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, f : FnRefId, args : &ArrayList(Val), requires(usize(f) < body.fns.len()), ensures(self.frames.len() == old(self.frames.len()))) -> (v : Option(Val)))({
     self.declined = String.from("no body");
     id := match(body.fns(usize(f)).instance.clone(), .Some(i) => i, .None => return(.None));
-    at := match(self._body_of(bodies, body, f), .Some(n) => n, .None => return(.None));
+    at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(.None));
     callee := bodies.all.index(at);
     n := callee.stmts.len();
     self.declined = cond(
@@ -2112,7 +2099,7 @@ impl(
     if(!self.frames.is_empty() || (self.edge != HeadEdge.None), {
       return(());
     });
-    at := match(self._body_of(bodies, body, f), .Some(n) => n, .None => return(()));
+    at := match(_body_of(bodies, body, f), .Some(n) => n, .None => return(()));
     callee := bodies.all.index(at);
     (mut(s) : usize) = usize(0);
     while(s < callee.stmts.len(), s = (s + usize(1)), {
@@ -3071,7 +3058,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
           _ => ()
         );
       });
-      return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks, vars : _no_variables(), read : ArrayList(usize).new(), absent : ArrayList(String).new(), work : usize(0), guesses : ArrayList(Guess).new()));
+      return(BodyObligations(name : body.name.clone(), skipped : .Some(why), checks : checks, vars : _no_variables(), work : usize(0), guesses : ArrayList(Guess).new()));
     },
     .None => ()
   );
@@ -3091,8 +3078,6 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
     skipped : .None,
     checks : replace(&mut w.out, ArrayList(CheckObligation).new()),
     vars : replace(&mut w.vars, _no_variables()),
-    read : replace(&mut w.read, ArrayList(usize).new()),
-    absent : replace(&mut w.absent, ArrayList(String).new()),
     work : w.work,
     guesses : replace(&mut w.guesses, ArrayList(Guess).new())
   )
