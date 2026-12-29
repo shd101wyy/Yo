@@ -1,0 +1,165 @@
+//! A body without its proved checks (plans/backlog/PROOF_KERNEL.md §11.2, step
+//! KE; net N7 of §11.6).
+//!
+//! `tests/yir/erase/checks.yo` is lowered in this process. From each body every
+//! check but a `requires` is taken out as if it were proved. What is left is a
+//! valid body, and its statements are those of the whole body in their order,
+//! without the ranges of the checks and the storage ends of the locals that
+//! only the ranges used: nothing is added and nothing else is gone.
+//! `tests/yir/erase/address.yo` has clauses that reach a place outside.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ assert, panic } :: import("std/assert");
+{ read_to_string } :: import("std/fs/file");
+{ parse } :: import("../../src/parser.yo");
+{ mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
+{ Body, CheckKind, Phase, Stmt, StmtId } :: import("../../src/yir/body.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
+{ Ranges, range_of, through_pointer, erase_checks } :: import("../../src/yir/erase.yo");
+{ validate, report_v8 } :: import("../../src/yir/validate.yo");
+{ YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
+/// The bodies of the program at `path`.
+_bodies :: (fn(path : String, io : Io) -> ArrayList(Body))({
+  std_path := resolve_std_path();
+  assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
+  text := io.await(read_to_string(&path, io)).unwrap();
+  exprs := match(
+    parse(&text, &path),
+    .Ok(parsed) => parsed,
+    .Err(e) => {
+      println(&e);
+      panic("the program does not parse")
+    }
+  );
+  yir_keep_bodies(true);
+  yir_set_mode(YirMode.All);
+  outcome := mm_eval_entry_exprs(&mm_resolve_entry_abs(&path, &std_path), &std_path, &exprs);
+  yir_set_mode(YirMode.Off);
+  yir_keep_bodies(false);
+  assert(match(outcome, .Ok(o) => o.ok, .Err(_) => false), "the program evaluates");
+  faults := yir_take_faults();
+  for(&faults, f => println(f));
+  assert(faults.is_empty(), "the validator accepts every range the builder names");
+  yir_take_bodies()
+});
+/// `s` and digits: the number of a statement, which `erase_checks` changes.
+_is_number :: (fn(word : &String) -> bool)((word.len() > usize(1)) && word.starts_with("s") && word.substring(usize(1), word.len()).trim_end_matches(")").parse(u64).is_ok());
+/// The lines of the dump of `body` that are statements, without the numbers of
+/// statements in them.
+_statements :: (fn(body : &Body) -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  text := dump_body(body);
+  for(text.split("\n"), line => {
+    words := line.split(" ").map(w => w.to_string()).filter(w => !w.is_empty()).collect(ArrayList(String));
+    if(!words.is_empty() && _is_number(&words(usize(0))), {
+      out.push(words.iter().filter(w => !_is_number(w.*)).map(w => w.clone()).collect(ArrayList(String)).join(" "));
+    });
+  });
+  out
+});
+test("yir erase: a body without its checks is valid and has every other statement of the whole body", {
+  bodies := _bodies(String.from("tests/yir/erase/checks.yo"), io);
+  (mut(erased) : usize) = usize(0);
+  (mut(kinds) : ArrayList(CheckKind)) = ArrayList(CheckKind).new();
+  for(&bodies, body => {
+    mut(gone) := ArrayList(StmtId).new();
+    mut(inside) := ArrayList(bool).new();
+    inside.resize(body.stmts.len(), &false);
+    for(body.stmts.indices(), s => {
+      match(
+        &body.stmts(s),
+        .Check(kind, _, _) => {
+          from := match(range_of(body, u32(s)), .Some(f) => f, .None => panic("a check of a lowered body names its range"));
+          if(kind.* != CheckKind.Requires, {
+            gone.push(u32(s));
+            if(!kinds.contains(kind), kinds.push(kind.*));
+            (mut(i) : usize) = usize(from);
+            while(i <= s, i = (i + usize(1)), {
+              inside(i) = true;
+            });
+          });
+        },
+        _ => ()
+      );
+    });
+    r := erase_checks(body, &gone);
+    found := validate(&r, Phase.Built);
+    for(found.indices(), v => println(&found(v).message));
+    assert(found.is_empty() && report_v8(&r).is_empty(), `${body.name} without its checks is not valid`);
+    whole := _statements(body);
+    left := _statements(&r);
+    assert((whole.len() == body.stmts.len()) && (left.len() == r.stmts.len()), "the dump has one line a statement");
+    // Each statement of the whole body is left, or in a range, or the end of a
+    // storage that is no longer used.
+    (mut(at) : usize) = usize(0);
+    for(whole.indices(), s => {
+      here := ((at < left.len()) && (left(at) == whole(s)) && !inside(s));
+      cond(
+        here => {
+          at = (at + usize(1));
+        },
+        (inside(s) || whole(s).starts_with("storage_dead")) => (),
+        true => assert(false, `${body.name}: s${s} is gone: ${whole(s)}`)
+      );
+    });
+    assert(at == left.len(), `${body.name}: a statement is new`);
+    erased = (erased + gone.len());
+  });
+  println(`${bodies.len()} bodies, ${erased} checks, ${kinds.len()} kinds`);
+  assert((bodies.len() >= usize(7)) && (kinds.len() >= usize(6)), "the program has a check of each kind that is lowered");
+});
+test("yir erase: a range says what in it can end a run", {
+  bodies := _bodies(String.from("tests/yir/erase/checks.yo"), io);
+  (mut(call) : usize) = usize(0);
+  (mut(guard) : usize) = usize(0);
+  for(
+    &bodies,
+    body => for(body.stmts.indices(), s => {
+      match(
+        &body.stmts(s),
+        .Check(kind, _, _) => if(kind.* == CheckKind.Ensures, {
+          stops := Ranges.holds(body, range_of(body, u32(s)).unwrap(), u32(s));
+          assert(!stops.other, "no clause of the program drops, or stops on its own");
+          // `calls` has a clause that calls `_even`, and `adds` one with an
+          // addition, which has a guard. The clauses of `clamp` and `halves`
+          // have neither.
+          cond(
+            ((stops.calls.len() == usize(1)) && stops.checks.is_empty()) => {
+              call = (call + usize(1));
+            },
+            ((stops.checks.len() == usize(1)) && stops.calls.is_empty()) => {
+              guard = (guard + usize(1));
+            },
+            true => assert(stops.checks.is_empty() && stops.calls.is_empty(), "one thing at most stops in a clause")
+          );
+        }),
+        _ => ()
+      );
+    })
+  );
+  assert((call == usize(1)) && (guard == usize(1)), `${call} clauses with a call, ${guard} with a guard`);
+});
+test("yir erase: a clause may reach a place outside, and a range says when it writes there", {
+  bodies := _bodies(String.from("tests/yir/erase/address.yo"), io);
+  (mut(clauses) : usize) = usize(0);
+  (mut(writes) : usize) = usize(0);
+  for(
+    &bodies,
+    body => for(body.stmts.indices(), s => {
+      match(
+        &body.stmts(s),
+        .Check(kind, _, _) => if(kind.* == CheckKind.Ensures, {
+          clauses = (clauses + usize(1));
+          from := range_of(body, u32(s)).unwrap();
+          if(Ranges.holds(body, from, u32(s)).other, {
+            writes = (writes + usize(1));
+            assert(match(&body.stmts(usize(from)), .Assign(.Some(place), _) => through_pointer(body, place.*), _ => false), "it is the clause that writes");
+          });
+        }),
+        _ => ()
+      );
+    })
+  );
+  assert((clauses == usize(3)) && (writes == usize(1)), `${clauses} clauses, ${writes} write`);
+});

@@ -1,0 +1,235 @@
+//! The statements that are there for one `check` alone, and a body without some
+//! of its checks (plans/backlog/PROOF_KERNEL.md §11.2, step KE; §11.4, Y2).
+//!
+//! A `check` names the first statement of its **range** (`CheckFail.from`): the
+//! statements from there to the check compute its operand and nothing else.
+//! `Ranges.fault` says what a range must be for that to be true, and rule V13
+//! of the validator asks it. `erase_checks` takes checks out with their ranges.
+//!
+//! Which checks may go is not decided here. `Ranges.holds` says what a range has
+//! that a run could stop at, because a proof of the check is a proof for the
+//! runs that reach it: a `check`, a call, a `diverge` or an `asm` in the range
+//! ends some runs, and with the range they would go on.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, StmtId, FnRefId, Stmt, Rvalue, Callee, CheckFail, Access, AccessKind, Region, Provenance, Step, stmt_accesses } :: import("./body.yo");
+{ Graph } :: import("./graph.yo");
+_NEVER :: u32(4294967295);
+/// Where each local is used first and last. The end of its storage is no use.
+Ranges :: struct(_first : ArrayList(u32), _last : ArrayList(u32));
+/// The first statement of the range of the check at `s`, `.None` for another
+/// statement and for a check that names none.
+range_of :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(first.is_none() || match(&body.stmts(usize(s)), .Check(..) => true, _ => false))) -> (first : Option(StmtId)))(
+  match(&body.stmts(usize(s)), .Check(_, _, fail) => fail.from, _ => .None)
+);
+/// The path of `place` goes through a pointer.
+through_pointer :: (fn(body : &Body, place : u32, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
+  pl := body.places(usize(place));
+  (mut(i) : u32) = u32(0);
+  while(i < pl.step_count, i = (i + u32(1)), {
+    if(match(body.steps(usize(pl.first_step + i)), .Field(_) => false, .Payload(..) => false, .Index(_) => false, _ => true), {
+      return(true);
+    });
+  });
+  false
+});
+/// Whether an access changes the local of its place: takes its value away, ends
+/// it or gives it another. A write through a pointer does not, nor do a pointer
+/// and a `&mut` that are only made.
+_changes_local :: (fn(body : &Body, a : &Access, requires(usize(a.place) < body.places.len()), ensures(!changes || (a.kind != AccessKind.StorageDead))) -> (changes : bool))(
+  match(
+    a.kind,
+    .Move => true,
+    .Drop(_) => true,
+    .Assign => !through_pointer(body, a.place),
+    _ => false
+  )
+);
+/// What a range has that can end a run or change what is read after it, or that
+/// this file does not judge.
+Stops :: struct(checks : ArrayList(StmtId), calls : ArrayList(FnRefId), other : bool);
+impl(
+  Ranges,
+  of : (fn(body : &Body, ensures(r._first.len() == body.locals.len())) -> (r : Self))({
+    mut(first) := ArrayList(u32).new();
+    first.resize(body.locals.len(), &_NEVER);
+    mut(last) := ArrayList(u32).new();
+    last.resize(body.locals.len(), &u32(0));
+    mut(accesses) := ArrayList(Access).new();
+    for(body.stmts.indices(), s => {
+      accesses.clear();
+      stmt_accesses(body, u32(s), &mut accesses);
+      for(&accesses, a => {
+        if(a.kind != AccessKind.StorageDead, {
+          l := usize(body.places(usize(a.place)).local);
+          if(first(l) == _NEVER, {
+            first(l) = u32(s);
+          });
+          last(l) = u32(s);
+        });
+      });
+    });
+    Self(_first : first, _last : last)
+  }),
+  /// Why the statements from `from` to the check at `s` are not there for that
+  /// check alone, `.None` when they are: control enters at the first of them and
+  /// leaves at the check, with no way back; a local that they write, move or
+  /// drop is used by them and the check and by nothing else; and the body is not
+  /// left or suspended in between. What they do through a pointer is for `holds`.
+  fault : (
+    fn(self : &Self, body : &Body, graph : &Graph, from : StmtId, s : StmtId, requires((usize(s) < body.stmts.len()) && ((usize(s) + usize(1)) < graph.succ_first.len())), ensures(match(&why, .Some(w) => !w.is_empty(), .None => (from <= s)))) -> (why : Option(String))
+  )({
+    if(from > s, {
+      return(.Some(`its range starts at s${from}, after it`));
+    });
+    mut(accesses) := ArrayList(Access).new();
+    (mut(i) : StmtId) = from;
+    while(i <= s, i = (i + u32(1)), {
+      if(i > from, {
+        (mut(k) : usize) = usize(0);
+        while(k < graph.pred_count(i), k = (k + usize(1)), {
+          p := graph.pred_at(i, k);
+          if((p < from) || (p >= i), {
+            return(.Some(`s${i} in its range is entered from s${p}`));
+          });
+        });
+      });
+      if(i < s, {
+        (mut(k) : usize) = usize(0);
+        while(k < graph.succ_count(i), k = (k + usize(1)), {
+          if(graph.succ_at(i, k) > s, {
+            return(.Some(`s${i} in its range goes on at s${graph.succ_at(i, k)}`));
+          });
+        });
+        if(match(&body.stmts(usize(i)), .Return => true, .Suspend(..) => true, _ => false), {
+          return(.Some(`s${i} in its range leaves the body`));
+        });
+        accesses.clear();
+        stmt_accesses(body, i, &mut accesses);
+        for(&accesses, a => {
+          l := usize(body.places(usize(a.place)).local);
+          if(_changes_local(body, a) && ((self._first(l) < from) || (self._last(l) > s)), {
+            return(.Some(`s${i} in its range changes _${l}, which is not the range's own`));
+          });
+        });
+      });
+    });
+    .None
+  }),
+  /// What the statements from `from` up to the check at `s` have of that.
+  holds : (fn(body : &Body, from : StmtId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(stops.checks.len() <= body.stmts.len())) -> (stops : Stops))({
+    mut(stops) := Stops(checks : ArrayList(StmtId).new(), calls : ArrayList(FnRefId).new(), other : false);
+    (mut(i) : StmtId) = from;
+    while(i < s, i = (i + u32(1)), {
+      // What is written through a pointer stays written.
+      if(match(&body.stmts(usize(i)), .Assign(.Some(place), _) => through_pointer(body, place.*), _ => false), {
+        stops.other = true;
+      });
+      match(
+        &body.stmts(usize(i)),
+        .Check(..) => stops.checks.push(i),
+        .Assign(_, .Call(.Direct(f), _)) => stops.calls.push(f.*),
+        .Assign(_, .Call(..)) => {
+          stops.other = true;
+        },
+        // A drop can run a `Drop` impl of the program.
+        .Drop(..) => {
+          stops.other = true;
+        },
+        .Diverge => {
+          stops.other = true;
+        },
+        .Asm(..) => {
+          stops.other = true;
+        },
+        _ => ()
+      );
+    });
+    stops
+  })
+);
+/// `body` without the checks `gone` and their ranges. Each of them names a range
+/// that rule V13 accepts. A local that only a range used is left with no storage
+/// to end. Clause rows, places and constants stay as they are.
+erase_checks :: (fn(body : &Body, gone : &ArrayList(StmtId), ensures((r.stmts.len() + gone.len()) <= body.stmts.len())) -> (r : Body))({
+  n := body.stmts.len();
+  mut(out) := ArrayList(bool).new();
+  out.resize(n, &false);
+  for(gone, s => {
+    (mut(i) : StmtId) = range_of(body, s.*).unwrap_or(s.*);
+    while(i <= s.*, i = (i + u32(1)), {
+      out(usize(i)) = true;
+    });
+  });
+  // The locals that nothing uses any more: their storage has no end to mark.
+  mut(used) := ArrayList(bool).new();
+  used.resize(body.locals.len(), &false);
+  mut(accesses) := ArrayList(Access).new();
+  mut(was) := ArrayList(bool).new();
+  was.resize(body.locals.len(), &false);
+  for(body.stmts.indices(), s => {
+    accesses.clear();
+    stmt_accesses(body, u32(s), &mut accesses);
+    for(&accesses, a => {
+      if(a.kind != AccessKind.StorageDead, {
+        l := usize(body.places(usize(a.place)).local);
+        was(l) = true;
+        if(!out(s), {
+          used(l) = true;
+        });
+      });
+    });
+  });
+  for(body.stmts.indices(), s => {
+    match(
+      &body.stmts(s),
+      .StorageDead(l) => if(was(usize(l.*)) && !used(usize(l.*)), {
+        out(s) = true;
+      }),
+      _ => ()
+    );
+  });
+  // The number each statement has afterwards: that of the first one that stays
+  // at or after it.
+  mut(now) := ArrayList(u32).with_capacity(n + usize(1));
+  (mut(next) : u32) = u32(0);
+  for(&out, o => {
+    now.push(next);
+    if(!o.*, {
+      next = (next + u32(1));
+    });
+  });
+  now.push(next);
+  mut(r) := body.clone();
+  r.stmts = ArrayList(Stmt).with_capacity(usize(next));
+  r.provenance = ArrayList(Provenance).with_capacity(usize(next));
+  for(body.stmts.indices(), s => {
+    if(!out(s), {
+      r.stmts.push(_renumbered(&body.stmts(s), &now));
+      r.provenance.push(body.provenance(s).clone());
+    });
+  });
+  for(r.regions.indices(), k => {
+    r.regions(k).first = now(usize(body.regions(k).first));
+    r.regions(k).end = now(usize(body.regions(k).end));
+  });
+  for(r.targets.indices(), k => {
+    r.targets(k) = now(usize(body.targets(k)));
+  });
+  r
+});
+/// `s` with the statements it names in their new numbers.
+_renumbered :: (fn(s : &Stmt, now : &ArrayList(u32), ensures(match(s, .Return => match(&r, .Return => true, _ => false), _ => true))) -> (r : Stmt))(
+  match(
+    s,
+    .Jump(target) => Stmt.Jump(target : now(usize(target.*))),
+    .Assign(dest, .Ref(is_mut, place, .Some(at))) => Stmt.Assign(dest : dest.*, rv : Rvalue.Ref(is_mut : is_mut.*, place : place.*, activation : .Some(now(usize(at.*))))),
+    .Check(kind, operand, fail) => {
+      (mut(moved) : CheckFail) = fail.*;
+      moved.from = match(fail.from, .Some(first) => Option(StmtId).Some(now(usize(first))), .None => Option(StmtId).None);
+      Stmt.Check(kind : kind.*, operand : operand.*, fail : moved)
+    },
+    _ => s.clone()
+  )
+);
+export(through_pointer, Ranges, Stops, range_of, erase_checks);
