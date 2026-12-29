@@ -153,11 +153,22 @@ impl(
     );
     is
   }),
-  operand : (fn(self : &Self, body : &Body, x : Operand, y : Operand, ensures(!is || match(x, .Copy(_) => true, .Move(_) => true, _ => (x == y)))) -> (is : bool))(
+  operand : (fn(self : &Self, body : &Body, x : Operand, y : Operand, ensures(!is || match(x, .Copy(_) => true, .Move(_) => true, .Const(_) => true, _ => (x == y)))) -> (is : bool))(
     match(
       x,
       .Copy(p) => match(y, .Copy(q) => self.place(body, p, q), _ => false),
       .Move(p) => match(y, .Move(q) => self.place(body, p, q), _ => false),
+      // Each range has constants of its own. The walk reads a value off the type and
+      // the text; where they do not say it, it is a new unknown.
+      .Const(c) => match(
+        y,
+        .Const(d) => {
+          a := body.consts.index(usize(c));
+          b := body.consts.index(usize(d));
+          (c == d) || ((a.text == b.text) && (type_to_string(&a.ty) == type_to_string(&b.ty)) && match(&a.kind, .Value => match(&b.kind, .Value => true, _ => false), .Made => match(&b.kind, .Made => true, _ => false), _ => false))
+        },
+        _ => false
+      ),
       _ => (x == y)
     )
   ),
