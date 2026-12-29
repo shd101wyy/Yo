@@ -9,6 +9,7 @@
 //! evaluates the check.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ PriorityQueue } :: import("std/collections/priority-queue");
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { Nat } :: import("./nat.yo");
@@ -230,6 +231,45 @@ _readers_of :: (fn(g : &Graph, ensures(r.from.len() == (g.nodes.len() + usize(1)
   });
   _Readers(readers : readers, from : from)
 });
+_WANTS_YES :: u8(1);
+_WANTS_NO :: u8(2);
+_add_wants :: (fn(of : &mut ArrayList(u8), i : u32, w : u8, requires(usize(i) < of.len()), ensures((of(usize(i)) & w) == w)) -> unit)({
+  of(usize(i)) = (of(usize(i)) | w);
+});
+/// Which truth values the premises, which are true, may want of each node:
+/// those `Search._implied` can be asked with.
+_wants_of :: (fn(g : &Graph, ensures(r.len() == g.nodes.len())) -> (r : ArrayList(u8)))({
+  mut(out) := ArrayList(u8).new();
+  out.resize(g.nodes.len(), &u8(0));
+  for(&g.premises, p => {
+    out(usize(p.*)) = _WANTS_YES;
+  });
+  // A node stands after the nodes that it reads.
+  (mut(i) : usize) = g.nodes.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    n := g.nodes(i);
+    w := out(i);
+    cond(
+      (w == u8(0)) => (),
+      (n.op == N_NOT) => _add_wants(&mut out, n.a, ((w & _WANTS_YES) << u32(1)) | (w >> u32(1))),
+      ((n.op == N_AND) || (n.op == N_OR)) => {
+        _add_wants(&mut out, n.a, w);
+        _add_wants(&mut out, n.b, w);
+      },
+      (n.op == N_BEQ) => {
+        _add_wants(&mut out, n.a, _WANTS_YES | _WANTS_NO);
+        _add_wants(&mut out, n.b, _WANTS_YES | _WANTS_NO);
+      },
+      (n.op == N_BITE) => {
+        _add_wants(&mut out, n.b, w);
+        _add_wants(&mut out, n.c, w);
+      },
+      true => ()
+    );
+  });
+  out
+});
 Search :: struct(
   g : Graph,
   limits : Limits,
@@ -248,6 +288,16 @@ Search :: struct(
   _from : ArrayList(u32),
   /// The first premise that is node `i`, or `_NO_PREMISE`.
   _premise_of : ArrayList(u32),
+  /// Which values the premises may want of a node: `_WANTS_YES`, `_WANTS_NO`, both.
+  _wants_of : ArrayList(u8),
+  /// The premises to ask what they imply, the earliest first, and whether one is
+  /// among them. Any other implied nothing when it was asked, and still does.
+  _queue : PriorityQueue(Reverse(u32)),
+  _is_queued : ArrayList(bool),
+  /// The nodes that the last decisions reached (`_touch`), by a number for each time.
+  _reached_at : ArrayList(u32),
+  _reach : u32,
+  _reached : ArrayList(u32),
   _facts : ArrayList(_Fact),
   /// The facts that are stated on this path.
   _stated : HashMap(u64, bool),
@@ -329,6 +379,14 @@ impl(
         premise_of(p) = u32(k);
       });
     });
+    wants_of := _wants_of(&g);
+    // Every premise is to be asked once.
+    mut(queue) := PriorityQueue(Reverse(u32)).new();
+    for(g.premises.indices(), k => queue.push(Reverse(u32)(u32(k))));
+    mut(is_queued) := ArrayList(bool).new();
+    is_queued.resize(g.premises.len(), &true);
+    mut(reached_at) := ArrayList(u32).new();
+    reached_at.resize(g.nodes.len(), &u32(0));
     Self(
       g : g,
       limits : limits,
@@ -342,6 +400,12 @@ impl(
       _readers : readers,
       _from : from,
       _premise_of : premise_of,
+      _wants_of : wants_of,
+      _queue : queue,
+      _is_queued : is_queued,
+      _reached_at : reached_at,
+      _reach : u32(0),
+      _reached : ArrayList(u32).new(),
       _facts : ArrayList(_Fact).new(),
       _stated : HashMap(u64, bool).new(),
       _stated_trail : ArrayList(u64).new(),
@@ -398,6 +462,81 @@ impl(
       });
     });
     false_at
+  }),
+  /// `_decide`, and queues the premises that may imply more by it: those over a
+  /// node with a new value, by a way that `_implied` takes now. A search with
+  /// thousands of premises decides thousands of nodes, so asking every premise
+  /// again after each is too dear.
+  _decide_and_queue : (fn(self : &mut Self, i : u32, v : u8, requires((self._vs(usize(i)) == T_OPEN) && (v != T_OPEN)), ensures(self._vs(usize(i)) == v)) -> (r : u32))({
+    n := self._changed.len();
+    false_at := self._decide(i, v);
+    self._reach = (self._reach + u32(1));
+    self._reached.clear();
+    for(n .. self._changed.len(), at => {
+      c := usize(self._changed(at));
+      for(usize(self._from(c)) .. usize(self._from(c + usize(1))), k => self._reach_node(self._readers(k)));
+    });
+    (mut(at) : usize) = usize(0);
+    while(at < self._reached.len(), at = (at + usize(1)), {
+      c := self._reached(at);
+      (mut(k) : usize) = usize(self._from(usize(c)));
+      end := usize(self._from(usize(c) + usize(1)));
+      self.visits = (self.visits + usize(1) + (end - k));
+      while(k < end, k = (k + usize(1)), {
+        j := self._readers(k);
+        if(self._asks(j, c), self._reach_node(j));
+      });
+    });
+    false_at
+  }),
+  /// Notes that `_implied` may say more of node `j`, when a premise wants a value
+  /// of it that it does not have.
+  _reach_node : (fn(self : &mut Self, j : u32, ensures(self._reached.len() >= old(self._reached.len()))) -> unit)({
+    at := usize(j);
+    if((self._vs(at) != T_OPEN) || (self._wants_of(at) == u8(0)) || (self._reached_at(at) == self._reach), {
+      return;
+    });
+    self._reached_at(at) = self._reach;
+    self._reached.push(j);
+    k := self._premise_of(at);
+    if((k != _NO_PREMISE) && !self._is_queued(usize(k)), self._enqueue(k));
+  }),
+  /// Whether `_implied` on node `j` asks its part `c`, which is open.
+  _asks : (fn(self : &Self, j : u32, c : u32, requires(self._vs(usize(c)) == T_OPEN), ensures(!r || (_reads(self.g.nodes(usize(j)).op) > usize(0)))) -> (r : bool))({
+    n := self._at(j);
+    other := self._vs(usize(if(n.a == c, n.b, n.a)));
+    cond(
+      (n.op == N_NOT) => true,
+      ((n.op == N_AND) || (n.op == N_OR)) => ((other != T_OPEN) || ((self._wants_of(usize(j)) & if(n.op == N_AND, _WANTS_YES, _WANTS_NO)) != u8(0))),
+      (n.op == N_BEQ) => (other != T_OPEN),
+      (n.op == N_BITE) => {
+        a := self._vs(usize(n.a));
+        ((a == T_YES) && (n.b == c)) || ((a == T_NO) && (n.c == c))
+      },
+      true => false
+    )
+  }),
+  _enqueue : (fn(self : &mut Self, k : u32, requires(usize(k) < self.g.premises.len()), ensures(self._is_queued(usize(k)))) -> unit)({
+    self._is_queued(usize(k)) = true;
+    self._queue.push(Reverse(u32)(k));
+  }),
+  /// The earliest premise to ask, taken out of the queue.
+  _next_premise : (fn(self : &mut Self, ensures(match(&r, .Some(k) => !self._is_queued(usize(k.*)), .None => true))) -> (r : Option(u32)))(
+    match(
+      self._queue.pop(),
+      .Some(top) => {
+        self._is_queued(usize(top.value)) = false;
+        .Some(top.value)
+      },
+      .None => .None
+    )
+  ),
+  /// Empties the queue: the case is over, and in the one around it every premise
+  /// was asked before this one began.
+  _forget_queue : (fn(self : &mut Self, ensures(self._queue.is_empty())) -> unit)({
+    while(!self._queue.is_empty(), {
+      _ := self._next_premise();
+    });
   }),
   /// Takes back the decision of node `i`, which was made when `_changed` had
   /// `n` nodes, and all later ones.
@@ -541,11 +680,14 @@ impl(
       found = self._evaluates(false_at);
       if(found.is_none(), {
         (mut(next) : Option(_Want)) = self._implied(self.g.goal, false);
-        (mut(k) : usize) = usize(0);
-        while(next.is_none() && (k < self.g.premises.len()), k = (k + usize(1)), {
-          next = self._implied(self.g.premises(k), true);
+        (mut(asked) : Option(u32)) = .None;
+        self.visits = (self.visits + usize(1));
+        while(next.is_none(), {
+          k := match(self._next_premise(), .Some(x) => x, .None => break);
+          asked = .Some(k);
+          self.visits = (self.visits + usize(1));
+          next = self._implied(self.g.premises(usize(k)), true);
         });
-        self.visits = (self.visits + k + usize(1));
         match(
           next,
           .Some(w) => {
@@ -556,7 +698,9 @@ impl(
             match(
               other,
               .Some(o) => {
-                false_at = self._decide(w.node, _truth_of(w.want));
+                false_at = self._decide_and_queue(w.node, _truth_of(w.want));
+                // That premise may imply more.
+                match(asked, .Some(k) => if(!self._is_queued(usize(k)), self._enqueue(k)), .None => ());
                 forced.push(_Forced(node : w.node, want : w.want, other : o, before : n));
                 more = true;
               },
@@ -566,10 +710,12 @@ impl(
           .None => ()
         );
         if(!more, {
+          self._forget_queue();
           found = self._arithmetic();
         });
       });
     });
+    self._forget_queue();
     while(!forced.is_empty(), {
       match(
         forced.pop(),
@@ -687,7 +833,7 @@ impl(
       .Some(o) => {
         node := self._leaf(o);
         n := self._changed.len();
-        when := self._decide(node, T_YES);
+        when := self._decide_and_queue(node, T_YES);
         yes := self._case(when);
         self._open_again(node, n);
         return(
@@ -695,7 +841,7 @@ impl(
             yes,
             .None => .None,
             .Some(y) => if(!y.uses.contains(&node), .Some(y), {
-              unless := self._decide(node, T_NO);
+              unless := self._decide_and_queue(node, T_NO);
               no := self._case(unless);
               self._open_again(node, n);
               match(no, .None => .None, .Some(o) => if(!o.uses.contains(&node), .Some(o), .Some(Self._split(node, y, o))))
