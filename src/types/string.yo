@@ -77,20 +77,16 @@ bump_type_shape_epoch :: (fn() -> unit)({
   g_type_shape_epoch = (g_type_shape_epoch + u64(1));
 });
 type_shape_epoch :: (fn(ensures(e >= g_type_finals_epoch)) -> (e : u64))(g_type_shape_epoch + g_type_finals_epoch);
-/// Bumped when a registry about one type id, other than those of the
-/// type-shape epoch, gains an entry: the constructor that made an enum
-/// (`register_enum_cfid`) and a constructor's value
-/// (`register_type_ctor_value`, value.yo), the arguments of a struct instance
-/// (`stamp_struct_final_type_arguments`), a closure's borrowed captures
-/// (`register_capture_borrows`) and a generator's record (`note_gen_struct`).
-/// The type walk of the borrow facts reads them all (`TypeWalk`,
-/// evaluator/loans/relate.yo) and is stamped with both epochs. This one is
-/// apart because the memos of a plain check rest on the other alone.
-(mut(g_type_ctor_epoch) : u64) = u64(0);
-bump_type_ctor_epoch :: (fn(ensures(g_type_ctor_epoch == (old(g_type_ctor_epoch) + u64(1)))) -> unit)({
-  g_type_ctor_epoch = (g_type_ctor_epoch + u64(1));
+/// The epoch of the facts that the type walk of the loan pass alone reads (`TypeWalk`,
+/// evaluator/loans/relate.yo): the borrows and the modes of a capture struct, that a
+/// struct is a generator's, the bounds of an `Impl(...)`. It moves as `type_facts_epoch`
+/// does, for a fact that was asked for and was not there, and is apart from it because
+/// no other memo rests on these.
+(mut(g_type_walk_epoch) : u64) = u64(0);
+bump_type_walk_epoch :: (fn(ensures(g_type_walk_epoch == (old(g_type_walk_epoch) + u64(1)))) -> unit)({
+  g_type_walk_epoch = (g_type_walk_epoch + u64(1));
 });
-type_ctor_epoch :: (fn(ensures(epoch == g_type_ctor_epoch)) -> (epoch : u64))(g_type_ctor_epoch);
+type_walk_epoch :: (fn(ensures(epoch == g_type_walk_epoch)) -> (epoch : u64))(g_type_walk_epoch);
 /// What is recorded beside a type, under the id of its declaration or instance, and
 /// is no part of a key or of the type's shape. One bit for each table.
 TypeFact :: enum(
@@ -110,11 +106,20 @@ TypeFact :: enum(
   Module,
   /// Whether the closure of a capture struct is `Send`, `Sync`, `Acyclic`
   /// (evaluator/utils/closure.yo).
-  Captures
+  Captures,
+  /// The borrows of a capture struct (`capture_struct_borrows`, types/utils.yo).
+  Borrows,
+  /// The modes of its fields (`capture_mode`, types/utils.yo).
+  CaptureModes,
+  /// That a struct is a generator's (`is_gen_struct_type`, types/utils.yo).
+  Generator,
+  /// One more bound of a variable, by the variable's id. Whoever asks notes it as
+  /// missing whatever the bounds are, for they may grow.
+  Bounds
 );
 derive(TypeFact, Copy, Clone);
 _type_fact_bit :: (fn(fact : TypeFact, ensures(b != u32(0))) -> (b : u32))(
-  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64))
+  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64), .Borrows => u32(128), .CaptureModes => u32(256), .Generator => u32(512), .Bounds => u32(1024))
 );
 /// The facts that somebody asked for and did not find, by id. Recording any other
 /// fact changes no answer that was given before.
@@ -135,11 +140,21 @@ note_type_fact_missing :: (fn(fact : TypeFact, id : &String, ensures(!first || (
   first
 });
 /// `fact` is now recorded for `id`, where nothing was. An enum's declaration is a
-/// part of its key too.
+/// part of its key too, and four of the facts are the type walk's alone.
 type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch >= old(g_type_facts_epoch))) -> unit)(
   if((_type_facts_missed_of(id) & _type_fact_bit(fact)) != u32(0), {
-    type_fact_changed();
-    match(fact, .Declaration => bump_type_key_epoch(), _ => ());
+    match(
+      fact,
+      .Borrows => bump_type_walk_epoch(),
+      .CaptureModes => bump_type_walk_epoch(),
+      .Generator => bump_type_walk_epoch(),
+      .Bounds => bump_type_walk_epoch(),
+      .Declaration => {
+        type_fact_changed();
+        bump_type_key_epoch();
+      },
+      _ => type_fact_changed()
+    );
   })
 );
 /// A recorded fact has another value.
@@ -723,5 +738,5 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
 export(register_type_display_name, type_text_moved, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_finals_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, bump_type_ctor_epoch, type_ctor_epoch);
+export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_finals_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, bump_type_walk_epoch, type_walk_epoch);
 export(TypeFact, type_facts_epoch, note_type_fact_missing, type_fact_added, type_fact_changed, type_answers_epoch);
