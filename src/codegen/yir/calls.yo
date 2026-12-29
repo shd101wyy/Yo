@@ -9,6 +9,7 @@
 { TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_dyn_type, is_source_location_type, unique_box_payload_type, can_optimize_as_nullable_pointer } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized, dyn_type_lists_clone, closure_fn_trait_of } :: import("../../types/utils.yo");
+{ clone_some_fresh } :: import("../../types/creators.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, some_t_requires_future } :: import("../../layout/shape.yo");
 { Body, FnRef, Callee, Operand, OperandList, DynMember, Linkage, RuntimeFn } :: import("../../yir/body.yo");
@@ -117,14 +118,31 @@ _result :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : String, returned :
 _is_future_slot :: (fn(slot : &TypeValue, ensures(!is || !is_function_type(slot))) -> (is : bool))(
   some_t_requires_future(&match(slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot)))
 );
+/// The C type of the erased handle `ty`, which holds the future of a call of
+/// `symbol`, when the call returns a pointer to another: every future on the
+/// heap starts with what a handle has, so the call is cast. The prototype of
+/// the second instance of a generic function may name the first one's handle:
+/// the two share the id of the type variable, and a C type is found by it.
+cast_to_handle :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, symbol : &CSymbol, ensures(match(&handle, .Some(c_type) => (c_type.ends_with("*") && (c_type.* != symbol.result)), .None => true))) -> (handle : Option(String)))({
+  held := n.type_c_name(ty);
+  pointers := (held.ends_with("*") && symbol.result.ends_with("*"));
+  if(pointers && (held != symbol.result) && some_t_requires_future(ty) && (n.type_c_name(&clone_some_fresh(ty)) == held), .Some(held), .None)
+});
 /// The call `code` of the function `symbol`, as the value of the result slot of
 /// `sig`. The future that a call returns is the one the function's body says: a
 /// call lowered before that body was known has another type, and the local it
 /// goes to was given the function's (`_settle_futures`, switch.yo).
 _result_of :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : &String, symbol : &CSymbol, name : &String, ensures(r.is_ok() || symbol.future.is_none())) -> (r : Result(CValue, Unprinted)))({
   called := _result(n, sig, code.clone(), &Option(String).Some(symbol.result.clone()), name);
-  settled := match(sig_result(sig), .Some(slot) => symbol.future_like(&match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot))).is_some(), .None => false);
-  if(called.is_err() && settled, .Ok(CValue.Code(code : code.clone())), called)
+  if(called.is_ok(), {
+    return(called);
+  });
+  handle := match(sig_result(sig), .Some(slot) => cast_to_handle(n, &match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot)), symbol), .None => .None);
+  match(
+    &handle,
+    .Some(c_type) => .Ok(CValue.Code(code : `((${c_type.clone()})${code.clone()})`)),
+    .None => if(symbol.future.is_some(), .Ok(CValue.Code(code : code.clone())), called)
+  )
 });
 /// The call of the program's function `f`.
 _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(r.is_err() || (body.operands.len() >= usize(args.count)))) -> (r : Result(CValue, Unprinted)))({
@@ -436,4 +454,4 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
     .Runtime(f, sig) => _runtime(p, n, body, f.*, sig, args)
   )
 );
-export(call, starts_a_thread);
+export(call, cast_to_handle, starts_a_thread);
