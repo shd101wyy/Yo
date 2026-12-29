@@ -340,6 +340,19 @@ _call_text :: (fn(w : &Writer, clang : u32, callee : String, sig_id : u32, args 
   text.push_str(")");
   text
 });
+/// A block of inline assembly. The address of an operand in memory says the
+/// type that lies there.
+_asm_text :: (fn(w : &Writer, id : usize, args : Rows, requires(id < w.asms.len()), ensures(text.starts_with("call "))) -> (text : String))({
+  row := w.asms.index(id);
+  mut(text) := `call ${w.type_text(row.result)} asm ${if(row.side_effect, "sideeffect ", "")}${if(row.intel, "inteldialect ", "")}"${_quoted(row.template.as_bytes())}", "${_quoted(row.constraints.as_bytes())}"(`;
+  for(usize(0) .. usize(args.count), i => {
+    v := w.args(usize(args.first) + i);
+    element := match(row.elements(i), .Some(ty) => ` elementtype(${w.type_text(ty)})`, .None => String.new());
+    text.push_str(`${if(i == usize(0), "", ", ")}${w.type_text(_type_of(w, v))}${element} ${_operand(w, v)}`.as_str());
+  });
+  text.push_str(")");
+  text
+});
 /// The type of the value `row` defines, `void` when it defines none.
 _result_type :: (fn(w : &Writer, row : InstRow, ensures((ty == IrType.Void) || row.result.is_some())) -> (ty : IrType))(
   match(row.result, .Some(v) => _type_of(w, v), .None => IrType.Void)
@@ -372,6 +385,7 @@ _inst_text :: (fn(w : &Writer, o : &mut _Out, row : InstRow, ensures(text.len() 
       );
       _call_text(w, o.clang, callee, sig.id, args)
     },
+    .Asm(row, args) => _asm_text(w, usize(row), args),
     .MemCpy(dest, dest_align, src, src_align, len) => {
       count := w.type_text(_type_of(w, len));
       name := `@${spelling(Construct.MemCpy, o.clang)}.${count}`;

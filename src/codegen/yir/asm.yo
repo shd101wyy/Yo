@@ -3,7 +3,8 @@
 //! Every operand has a symbolic name, `__yo_op<N>` with its place among the
 //! operands as written: GNU C numbers the outputs before the inputs. An
 //! operand is held in a C local of its own, since a constraint may want an
-//! object (`m`) and an output is written before its place is.
+//! object (`m`) and an output is written before its place is. The LLVM printer
+//! (`src/codegen/llvm/asm.yo`) reads the same constraints.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Arch, get_current_target, is_target_wasm } :: import("../../target.yo");
@@ -23,7 +24,7 @@
 _asm :: (fn(detail : String, ensures(u.why == Why.Asm)) -> (u : Unprinted))(unprinted(Why.Asm, detail));
 /// The constraint of an operand that lives at `at`, without the direction's
 /// prefix.
-_constraint :: (fn(at : &AsmWhere, arch : Arch, ensures(match(at, .Nowhere => (letters == "X"), _ => true))) -> (letters : String))(
+asm_constraint :: (fn(at : &AsmWhere, arch : Arch, ensures(match(at, .Nowhere => (letters == "X"), _ => true))) -> (letters : String))(
   match(
     at,
     .Class(name) => register_class_constraint(name, arch),
@@ -36,7 +37,7 @@ _constraint :: (fn(at : &AsmWhere, arch : Arch, ensures(match(at, .Nowhere => (l
   )
 );
 /// The integer a `const_val` writes into the template.
-_digits :: (fn(body : &Body, o : Operand, ensures(match(&r, .Ok(text) => (text.len() > usize(0)), .Err(u) => (u.why == Why.Asm)))) -> (r : Result(String, Unprinted)))({
+asm_digits :: (fn(body : &Body, o : Operand, ensures(match(&r, .Ok(text) => (text.len() > usize(0)), .Err(u) => (u.why == Why.Asm)))) -> (r : Result(String, Unprinted)))({
   at := match(o, .Const(id) => usize(id), _ => return(.Err(_asm(String.from("a const_val that is no constant")))));
   row := body.consts.index(at);
   ty := step_base(&row.ty);
@@ -65,7 +66,7 @@ _template :: (fn(body : &Body, block : &AsmBlock, ins : OperandList, arch : Arch
         op := block.operands.index(usize(index.*));
         if(op.direction == AsmDirection.Const, {
           at := match(op.input, .Some(i) => i, .None => return(.Err(_asm(String.from("a const_val without a value")))));
-          text.push_str(try(_digits(body, body.operands(usize(ins.first + at)))).as_str());
+          text.push_str(try(asm_digits(body, body.operands(usize(ins.first + at)))).as_str());
           continue;
         });
         // A symbol is an operand of any kind to the C compiler: `P` prints
@@ -123,7 +124,7 @@ asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, templ
     if(op.direction == AsmDirection.Const, {
       continue;
     });
-    constraint := _constraint(&op.place, arch);
+    constraint := asm_constraint(&op.place, arch);
     given := match(op.input, .Some(at) => Option(Operand).Some(body.operands(usize(ins.first + at))), .None => .None);
     code := cond(
       (op.direction == AsmDirection.Sym) => match(
@@ -180,4 +181,4 @@ asm_statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, templ
   });
   .Ok(())
 });
-export(asm_statement);
+export(asm_constraint, asm_digits, asm_statement);

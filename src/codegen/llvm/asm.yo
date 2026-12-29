@@ -1,0 +1,354 @@
+//! An `asm` statement as LLVM's inline assembly (plans/backlog/LLVM_BACKEND.md
+//! §5, lane `ll-asm`).
+//!
+//! The body says what each operand is; `src/asm-registers.yo` and the C printer
+//! (`../yir/asm.yo`) have its GNU C constraint. This file writes that as LLVM
+//! does, which is what clang makes of GNU C:
+//!
+//! - an operand is numbered by its place among the outputs and then the inputs,
+//!   and a template names it `${N}`, or `${N:k}` with a modifier;
+//! - a register is `{ax}`, not the letter `a`;
+//! - an `inout` is an output and one more input, tied to it by its number;
+//! - an operand in memory is passed as its address (`*m`);
+//! - arm64's `x29` and `x30` are `fp` and `lr` in a clobber;
+//! - on x86 every block changes the flags.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Arch, get_current_target } :: import("../../target.yo");
+{ template_modifier, is_x86, c_abi_clobbers } :: import("../../asm-registers.yo");
+{ Body, ConstId, Operand, OperandList, PlaceList, AsmBlock, AsmDirection, AsmOperand, asm_of } :: import("../../yir/body.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ asm_constraint, asm_digits } :: import("../yir/asm.yo");
+{ I1, I8, I32, AsmRow, FnAttr, IrType, IrValue } :: import("./writer.yo");
+{ Held, Hold, Kept, Printer, kept_of, load, spot_of, store } :: import("./places.yo");
+{ operand_value, type_of_operand } :: import("./ops.yo");
+{ convention } :: import("./calls.yo");
+_asm :: (fn(detail : String, ensures(u.why == Why.Asm)) -> (u : Unprinted))(unprinted(Why.Asm, detail));
+// ---------------------------------------------------------------------------
+// Constraints
+// ---------------------------------------------------------------------------
+/// A constraint in LLVM's spelling, and whether it takes a memory operand and
+/// a register.
+_Letters :: struct(text : String, memory : bool, register : bool);
+derive(_Letters, Clone);
+/// The GNU C constraint `given` on `arch`, `.None` for one with a letter this
+/// table does not have.
+_letters :: (fn(given : &String, arch : Arch, ensures(match(&r, .Some(l) => (l.text.len() >= given.len()), .None => true))) -> (r : Option(_Letters)))({
+  mut(text) := String.new();
+  (mut(memory) : bool) = false;
+  (mut(register) : bool) = false;
+  x86 := is_x86(arch);
+  for(given.chars(), c => {
+    letter := `${c}`;
+    cond(
+      "moV".contains(letter.as_str()) => {
+        memory = true;
+        text.push_str(letter.as_str());
+      },
+      // Constants: `i` and `n` everywhere, and the target's ranges.
+      "inIJKLMNOe".contains(letter.as_str()) => text.push_str(letter.as_str()),
+      (letter == "g") => {
+        memory = true;
+        register = true;
+        text.push_str("imr");
+      },
+      (letter == "X") => {
+        memory = true;
+        register = true;
+        text.push_str("X");
+      },
+      (x86 && "abcdSD".contains(letter.as_str())) => {
+        register = true;
+        text.push_str(`{${cond((letter == "S") => String.from("si"), (letter == "D") => String.from("di"), true => `${letter}x`)}}`.as_str());
+      },
+      ((letter == "r") || (x86 && "qQRx".contains(letter.as_str())) || (!x86 && "wxy".contains(letter.as_str()))) => {
+        register = true;
+        text.push_str(letter.as_str());
+      },
+      true => return(.None)
+    );
+  });
+  if(text.is_empty(), .None, .Some(_Letters(text : text, memory : memory, register : register)))
+});
+/// Whether LLVM knows the register, or the word, that the clobber `name` names.
+/// It passes over one it does not know, where C refuses it.
+_is_known_clobber :: (fn(name : &String, arch : Arch, ensures(!r || !name.is_empty())) -> (r : bool))(
+  c_abi_clobbers(arch).contains(name) || match(
+    arch,
+    .X86_64 => ArrayList(String).from([`rbx`, `rbp`, `r12`, `r13`, `r14`, `r15`]).contains(name),
+    .Aarch64 => (u32(19) .. u32(30)).any({ name }(i) => (name.* == `x${i}`)),
+    _ => false
+  )
+);
+/// The name LLVM has for the register `name` of a clobber: it calls two of
+/// arm64's by what they are for, and would pass over `x30` without a word.
+_llvm_register :: (fn(name : &String, ensures(!spelled.is_empty() || name.is_empty())) -> (spelled : String))(
+  match(name.as_str(), "x29" => String.from("fp"), "x30" => String.from("lr"), _ => name.clone())
+);
+_clobbers :: (fn(block : &AsmBlock, arch : Arch, ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Asm)))) -> (r : Result(ArrayList(String), Unprinted)))({
+  mut(all) := ArrayList(String).new();
+  for(&block.clobbers, clobber => {
+    match(
+      clobber,
+      .Name(name) => {
+        if(!_is_known_clobber(name, arch), {
+          return(.Err(_asm(`the clobber ${name}`)));
+        });
+        all.push(`~{${_llvm_register(name)}}`);
+      },
+      .Abi(_) => for(c_abi_clobbers(arch), name => all.push(`~{${_llvm_register(&name)}}`))
+    );
+  });
+  if(is_x86(arch), all.extend(ArrayList(String).from([`~{dirflag}`, `~{fpsr}`, `~{flags}`])));
+  .Ok(all)
+});
+// ---------------------------------------------------------------------------
+// Operands
+// ---------------------------------------------------------------------------
+/// The type a value has in a register or, `in_memory`, at its address: that of
+/// a scalar, and an integer as wide as a struct of that size.
+_operand_type :: (fn(p : &mut Printer, kept : &Kept, in_memory : bool, ensures(match(&r, .Ok(ty) => (ty.* != I1), .Err(u) => (u.why == Why.Asm)))) -> (r : Result(IrType, Unprinted)))(
+  match(
+    kept.hold,
+    .Word(ty) => .Ok(if(ty == I1, I8, ty)),
+    .Nothing => .Err(_asm(String.from("an operand without bytes"))),
+    _ => cond(
+      ((kept.size == usize(1)) || (kept.size == usize(2)) || (kept.size == usize(4)) || (kept.size == usize(8))) => .Ok(IrType.Int(u32(kept.size * usize(8)))),
+      in_memory => .Ok(p.w.array_type(kept.size, I8)),
+      true => .Err(_asm(`an operand of ${kept.size} bytes in a register`))
+    )
+  )
+);
+/// The value `v` of the type `kept` describes, as one of type `ty` in a
+/// register.
+_in_register :: (fn(p : &mut Printer, v : Held, kept : &Kept, ty : IrType, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))(
+  match(
+    v,
+    .Word(word) => .Ok(if(p.w.type_of_value(word) == I1, p.w.emit_int_cast(word, I8, false), word)),
+    .Zero => .Ok(p.w.const_zero(ty)),
+    .Block(at) => .Ok(p.w.emit_load(ty, at, kept.align)),
+    _ => .Err(_asm(String.from("an operand of two words")))
+  )
+);
+/// An output: the place it is stored to, how its value is held, and the slot C
+/// calls it an operand in memory for. Without a slot it is in a register, of
+/// the type `ty`.
+_Out :: struct(into : Option(u32), kept : Kept, ty : IrType, slot : Option(IrValue));
+derive(_Out, Copy, Clone);
+/// The operands of a block as they are gathered.
+_Operands :: struct(
+  // The number of each operand of the block in the template.
+  numbers : ArrayList(usize),
+  constraints : ArrayList(String),
+  args : ArrayList(IrValue),
+  elements : ArrayList(Option(IrType)),
+  outs : ArrayList(_Out)
+);
+_is_output :: (fn(op : &AsmOperand, ensures(r == ((op.direction == AsmDirection.Out) || (op.direction == AsmDirection.LateOut) || (op.direction == AsmDirection.InOut) || (op.direction == AsmDirection.InLateOut)))) -> (r : bool))(
+  match(op.direction, .Out => true, .LateOut => true, .InOut => true, .InLateOut => true, _ => false)
+);
+/// Add an output, and for an `inout` give the input that starts it: it is an
+/// input of its own after the others, tied to this one.
+_output :: (fn(p : &mut Printer, body : &Body, op : &AsmOperand, letters : &_Letters, ins : OperandList, outs : PlaceList, all : &mut _Operands, ensures(match(&r, .Ok(_) => (all.constraints.len() > old(all.constraints.len())), .Err(_) => true))) -> (r : Result(Option(Tuple(String, IrValue, Option(IrType))), Unprinted)))({
+  into := match(op.output, .Some(i) => Option(u32).Some(body.place_lists(usize(outs.first + i))), .None => .None);
+  given := match(op.input, .Some(i) => Option(Operand).Some(body.operands(usize(ins.first + i))), .None => .None);
+  kept := match(
+    (given, into),
+    (.Some(o), _) => try(kept_of(p, &try(type_of_operand(body, o)))),
+    (.None, .Some(place)) => {
+      spot := try(spot_of(p, body, place));
+      try(kept_of(p, &spot.ty))
+    },
+    // An output nothing takes (`_`).
+    (.None, .None) => Kept(hold : Hold.Word(I32), size : usize(4), align : usize(4))
+  );
+  ty := try(_operand_type(p, &kept, letters.memory));
+  number := all.constraints.len();
+  if(letters.memory, {
+    slot := p.w.emit_alloca(kept.size, kept.align);
+    match(
+      given,
+      .Some(o) => {
+        v := try(operand_value(p, body, o));
+        try(store(p, v, &kept, slot));
+      },
+      .None => ()
+    );
+    all.constraints.push(String.from("=*m"));
+    all.args.push(slot);
+    all.elements.push(.Some(ty));
+    all.outs.push(_Out(into : into, kept : kept, ty : ty, slot : .Some(slot)));
+    return(.Ok(if(given.is_some(), .Some((String.from("*m"), slot, Option(IrType).Some(ty))), .None)));
+  });
+  // One that may be written before every input is read has a register of its
+  // own.
+  early := ((op.direction == AsmDirection.Out) || (op.direction == AsmDirection.InOut));
+  all.constraints.push(`=${if(early, "&", "")}${letters.text}`);
+  all.outs.push(_Out(into : into, kept : kept, ty : ty, slot : .None));
+  match(
+    given,
+    .Some(o) => {
+      v := try(operand_value(p, body, o));
+      .Ok(.Some((`${number}`, try(_in_register(p, v, &kept, ty)), Option(IrType).None)))
+    },
+    .None => .Ok(.None)
+  )
+});
+/// Add an operand that is only read.
+_input :: (fn(p : &mut Printer, body : &Body, o : Operand, letters : &_Letters, all : &mut _Operands, ensures(match(&r, .Ok(_) => (all.args.len() == (old(all.args.len()) + usize(1))), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
+  kept := try(kept_of(p, &try(type_of_operand(body, o))));
+  v := try(operand_value(p, body, o));
+  in_memory := (letters.memory && !letters.register);
+  ty := try(_operand_type(p, &kept, in_memory));
+  if(in_memory, {
+    slot := p.w.emit_alloca(kept.size, kept.align);
+    try(store(p, v, &kept, slot));
+    all.constraints.push(`*${letters.text}`);
+    all.args.push(slot);
+    all.elements.push(.Some(ty));
+  }, {
+    all.constraints.push(letters.text.clone());
+    all.args.push(try(_in_register(p, v, &kept, ty)));
+    all.elements.push(.None);
+  });
+  .Ok(())
+});
+/// The address of the function `o` as a constant: a `sym` is a name in the
+/// text, and the address that C's unit gives at run time has none.
+_symbol :: (fn(p : &mut Printer, body : &Body, o : Operand, ensures(p.w.current == old(p.w.current))) -> Result(IrValue, Unprinted))({
+  f := match(o, .Func(f) => f, _ => return(.Err(_asm(String.from("a sym that is no function")))));
+  row := body.fns.index(usize(f));
+  match(
+    &row.linkage,
+    .Yo => match(
+      p.addresses.get(usize(f)).copied(),
+      .Some(.Some(at)) => if(match(&p.w.values(usize(at.id)).def, .FnAddr(_) => true, _ => false), .Ok(at), .Err(_asm(`the sym ${row.name}, which C reaches by another name`))),
+      _ => .Err(_asm(`the sym ${row.name}, which has no address`))
+    ),
+    (.CSymbol(name) | .Runtime(name)) => {
+      sig := match(p.w.signature_of(name.as_str()), .Some(known) => known, .None => try(convention(p, &row.sig, false)).abi.sig);
+      known := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+      .Ok(p.w.fn_address(known))
+    },
+    // It may be a macro, or a function that the header keeps `static`.
+    .CHeader(name, _) => .Err(_asm(`the sym ${name} of a header`))
+  )
+});
+// ---------------------------------------------------------------------------
+// The template
+// ---------------------------------------------------------------------------
+/// The template of `block`, whose operands have `numbers`.
+_template :: (fn(body : &Body, block : &AsmBlock, ins : OperandList, arch : Arch, numbers : &ArrayList(usize), ensures(match(&r, .Ok(_) => true, .Err(u) => (u.why == Why.Asm)))) -> (r : Result(String, Unprinted)))({
+  mut(text) := String.new();
+  for(&block.pieces, piece => {
+    match(
+      piece,
+      .Text(written) => text.push_str(written.replace(`$`, "$$").as_str()),
+      .Operand(index, modifier) => {
+        op := block.operands.index(usize(index.*));
+        if(op.direction == AsmDirection.Const, {
+          at := match(op.input, .Some(i) => i, .None => return(.Err(_asm(String.from("a const_val without a value")))));
+          text.push_str(try(asm_digits(body, body.operands(usize(ins.first + at)))).as_str());
+          continue;
+        });
+        // `P` prints the name of a symbol, which x86 would print as an
+        // immediate without it.
+        letter := match(
+          modifier,
+          .Some(m) => `:${template_modifier(m, arch)}`,
+          .None => if((op.direction == AsmDirection.Sym) && is_x86(arch), String.from(":P"), String.new())
+        );
+        text.push_str(`\${${numbers(usize(index.*))}${letter}}`.as_str());
+      }
+    );
+  });
+  .Ok(text)
+});
+// ---------------------------------------------------------------------------
+// The statement
+// ---------------------------------------------------------------------------
+/// Store what the block wrote. `result` is its result: the one output in a
+/// register, or a struct of them.
+_take_outputs :: (fn(p : &mut Printer, body : &Body, outs : &ArrayList(_Out), result : Option(IrValue), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  registers := outs.iter().filter(o => o.slot.is_none()).count();
+  (mut(k) : u32) = u32(0);
+  for(outs, out => {
+    v := match(
+      (out.slot, result),
+      (.Some(slot), _) => load(p, &out.kept, slot),
+      (.None, .Some(all)) => {
+        v := if(registers == usize(1), all, p.w.emit_extract(all, k));
+        k = (k + u32(1));
+        Held.Word(v : v)
+      },
+      _ => return(.Err(_asm(String.from("an output that is no result"))))
+    );
+    match(
+      out.into,
+      .Some(place) => {
+        spot := try(spot_of(p, body, place));
+        match(
+          (out.kept.hold, v),
+          (.Word(ty), .Word(word)) => {
+            truth := if((ty == I1) && (p.w.type_of_value(word) != I1), p.w.emit_int_cast(word, I1, false), word);
+            try(store(p, Held.Word(v : truth), &out.kept, spot.at));
+          },
+          // The bytes of a struct that was in a register.
+          (_, .Word(word)) => p.w.emit_store(word, spot.at, out.kept.align),
+          _ => try(store(p, v, &out.kept, spot.at))
+        );
+      },
+      .None => ()
+    );
+  });
+  .Ok(())
+});
+/// Write the `asm` whose row `template` names. What follows one that does not
+/// return is the caller's.
+asm_statement :: (fn(p : &mut Printer, body : &Body, template : ConstId, ins : OperandList, outs : PlaceList, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  arch := get_current_target().arch;
+  row := match(asm_of(body, template), .Some(found) => found, .None => return(.Err(_asm(String.from("an asm without its row")))));
+  block := body.asms.index(row);
+  mut(all) := _Operands(numbers : ArrayList(usize).new(), constraints : ArrayList(String).new(), args : ArrayList(IrValue).new(), elements : ArrayList(Option(IrType)).new(), outs : ArrayList(_Out).new());
+  for(&block.operands, _op => all.numbers.push(usize(0)));
+  // The inputs of the `inout`s.
+  mut(tied) := ArrayList(Tuple(String, IrValue, Option(IrType))).new();
+  for(usize(0) .. usize(2), pass => {
+    for(block.operands.indices(), i => {
+      op := block.operands.index(i);
+      if((_is_output(op) != (pass == usize(0))) || (op.direction == AsmDirection.Const), {
+        continue;
+      });
+      written := asm_constraint(&op.place, arch);
+      letters := match(_letters(&written, arch), .Some(found) => found, .None => return(.Err(_asm(`the constraint ${written}`))));
+      all.numbers(i) = all.constraints.len();
+      if(pass == usize(0), {
+        match(try(_output(p, body, op, &letters, ins, outs, &mut all)), .Some(start) => tied.push(start), .None => ());
+      }, {
+        given := match(op.input, .Some(at) => body.operands(usize(ins.first + at)), .None => return(.Err(_asm(String.from("an input without a value")))));
+        if(op.direction == AsmDirection.Sym, {
+          all.constraints.push(letters.text.clone());
+          all.args.push(try(_symbol(p, body, given)));
+          all.elements.push(.None);
+        }, try(_input(p, body, given, &letters, &mut all)));
+      });
+    });
+  });
+  for(tied, start => {
+    all.constraints.push(start.0.clone());
+    all.args.push(start.1);
+    all.elements.push(start.2);
+  });
+  all.constraints.extend(try(_clobbers(block, arch)));
+  text := try(_template(body, block, ins, arch, &all.numbers));
+  types := all.outs.iter().filter(o => o.slot.is_none()).map(o => o.ty).collect(ArrayList(IrType));
+  result := cond(types.is_empty() => IrType.Void, (types.len() == usize(1)) => types(usize(0)), true => p.w.struct_type(&types));
+  got := p.w.emit_asm(
+    // C keeps a block that writes nothing although it is `pure`.
+    &AsmRow(template : text, constraints : all.constraints.join(","), side_effect : (!block.options.pure || all.outs.is_empty()), intel : block.options.intel_syntax, elements : all.elements.clone(), result : result),
+    &all.args
+  );
+  _take_outputs(p, body, &all.outs, got)
+});
+export(asm_statement);
+export(_letters, _is_known_clobber, _llvm_register);
