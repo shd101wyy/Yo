@@ -25,16 +25,7 @@ cp -R pack "$name/pack"
 cp -R docs/en-US "$name/docs/en-US"
 cp LICENSE.md THIRD-PARTY-NOTICES.txt "$name/"
 bash scripts/check-notices.sh "$name"
-# std evaluated once (src/std-image.yo): made by the binary that ships, for that binary, and used from beside std. A
-# bundle without one works, only slower, and the tag is pushed by now: a failure here is a warning, not the end of the
-# release, and both smoke tests say whether the bundle has one. CI's musl leg fails on the same.
-if [ "$(uname -s)" = Linux ]; then
-  printf 'main :: (fn() -> unit)(());\nexport(main);\n' > image.yo
-  "$name/bin/yo" __std-image "$name/std.img" compile image.yo --std-path "$name/std" --skip-c-compiler --emit-c-to image.c || {
-    rm -f "$name/std.img"
-    echo "::warning::no image of std in $name: std is evaluated in every run"
-    echo "**$name has no image of std** (std.img): it works, and evaluates std in every run. The step \"Assemble the bundle\" says why." >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-  }
-  ls -l "$name"
-fi
+# std evaluated once (src/std-image.yo), used from beside std. Windows has no image of std yet.
+case "$exe" in *.exe) ;; *) bash scripts/bundle-std-image.sh write "$name" ;; esac
+ls -l "$name"
 tar -czf "$name.tar.gz" "$name"
