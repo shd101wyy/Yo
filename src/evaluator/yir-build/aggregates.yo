@@ -48,7 +48,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_rewritten_view, BF_ADDRESS_OF, BF_CORO, BF_DOT, BF_GEN } :: import("../../expr.yo");
 {
   ExprInfo,
   CaptureFieldInit,
@@ -215,10 +215,12 @@ _names_local :: (fn(lx : &Lower, node : &AstExpr, ensures(!local || ast_expr_is_
 _named_place :: (
   fn(lx : &mut Lower, node : &AstExpr, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(PlaceId, Stop)
 )({
-  if(!_names_local(lx, node), {
+  // An owner's `.*` is a call of its `deref` (`note_owner_deref`): no path.
+  seen := ast_rewritten_view(node);
+  if(!_names_local(lx, &seen), {
     return(lower_place(lx, node));
   });
-  got := if(ast_expr_is_atom(node), try(lower_identifier(lx, node)), try(lower_path(lx, node, PlaceForm.Path)));
+  got := if(ast_expr_is_atom(&seen), try(lower_identifier(lx, &seen)), try(lower_path(lx, &seen, PlaceForm.Path)));
   match(
     got,
     .At(place) => .Ok(place),
