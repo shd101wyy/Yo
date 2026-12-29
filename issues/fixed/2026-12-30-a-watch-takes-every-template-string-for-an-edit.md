@@ -22,8 +22,7 @@ watch: revalidated 0 definition(s), rechecked 2 file(s), 0 failed (23ms)
 ```
 
 No definition changed, so the round has nothing to do. In `src/utils.yo` 25 definitions
-counted as edited, and a round after an edit of one function there checked all 336 files
-that import it.
+counted as edited, and a save of the unchanged file checked 336 files again (1538 s).
 
 ## Cause
 
