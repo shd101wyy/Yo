@@ -2004,10 +2004,9 @@ _index_members :: (fn(args : &ArrayList(AstExpr), owner : &String, kind : &(str,
 /// The module-level functions of the module at `path`, by row (`SpecName`).
 /// Read from the source, so the name is the one the author wrote; an
 /// unreadable or unparsable module has none.
-_spec_name_index :: (fn(path : &String) -> HashMap(usize, SpecName))({
+_spec_name_index :: (fn(path : &String, st : &mut SpecPassState) -> HashMap(usize, SpecName))({
   out := HashMap(usize, SpecName).new();
-  src := match(_z3_read_file_sync(path), .Some(t) => source_text(t.into_bytes()), .None => return(out));
-  exprs := match(parse(&src, path), .Ok(es) => es, .Err(_) => return(out));
+  exprs := _source_exprs(path, st);
   for(&exprs, e => {
     match(
       e,
@@ -2244,11 +2243,31 @@ _spec_class_by_place :: (fn(module_path : &String, func_id : &FuncId, entry : &O
   )
 );
 /// The per-run state of the spec pass: each module's name index and each
-/// package root's baseline, read once.
+/// package root's baseline, read once, and the module parsed last
+/// (`_source_exprs`).
 SpecPassState :: struct(
   names : HashMap(String, HashMap(usize, SpecName)),
-  baselines : HashMap(String, Option(HashMap(String, String)))
+  baselines : HashMap(String, Option(HashMap(String, String))),
+  parsed_path : String,
+  parsed : ArrayList(AstExpr)
 );
+_spec_pass_state :: (fn(ensures(st.parsed.is_empty())) -> (st : SpecPassState))(
+  SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new(), parsed_path : String.new(), parsed : ArrayList(AstExpr).new())
+);
+/// The top-level expressions of the module at `path`, read from its source; none
+/// when it cannot be read or parsed. The names of a module's functions and its
+/// traits' members are asked for one after the other, and share a parse.
+_source_exprs :: (fn(path : &String, st : &mut SpecPassState, ensures(st.parsed_path == path.*)) -> ArrayList(AstExpr))({
+  if(st.parsed_path != path.*, {
+    st.parsed = match(
+      _z3_read_file_sync(path),
+      .Some(t) => match(parse(&source_text(t.into_bytes()), path), .Ok(es) => es, .Err(_) => ArrayList(AstExpr).new()),
+      .None => ArrayList(AstExpr).new()
+    );
+    st.parsed_path = path.clone();
+  });
+  st.parsed.clone()
+});
 /// Fill a report's name, package, module and baseline fields (§2.4 item 9).
 _place_report :: (fn(rp : &mut VerifyFnReport, module_path : &String, entry : &Option(SpecName), cfg : &VerifyRunConfig, st : &mut SpecPassState) -> unit)({
   module_abs := canonical_module_file(module_path);
@@ -2291,7 +2310,8 @@ _name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState)
   row := match(_report_id_row(fn_id), .Some(r) => r, .None => return(Option(SpecName).None));
   key := canonical_module_file(module_path);
   if(st.names.get(&key).is_none(), {
-    _ := st.names.insert(key.clone(), _spec_name_index(&key));
+    index := _spec_name_index(&key, st);
+    _ := st.names.insert(key.clone(), index);
   });
   match(st.names.get(&key), .Some(idx) => idx.get(&row).cloned(), .None => Option(SpecName).None)
 });
@@ -2310,7 +2330,7 @@ _name_at :: (fn(module_path : &String, fn_id : &String, st : &mut SpecPassState)
 _classify_specs :: (
   fn(reports : &mut ArrayList(VerifyFnReport), report_task : &ArrayList(usize), tasks : &ArrayList(VerifyTask), cfg : &VerifyRunConfig) -> unit
 )({
-  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  mut(st) := _spec_pass_state();
   (ri : usize) = usize(0);
   while(ri < reports.len(), {
     match(
@@ -2368,7 +2388,7 @@ _is_suspended :: (fn(body : &AstExpr, result : &TypeValue) -> bool)(
 /// cannot enter; its class says whether it owes a contract. A `logic`
 /// function or a lemma is specification itself and owes nothing: no report.
 _append_spec_only_reports :: (fn(reports : &mut ArrayList(VerifyFnReport), cfg : &VerifyRunConfig) -> unit)({
-  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  mut(st) := _spec_pass_state();
   fns := take_spec_only_fns();
   for(
     &fns,
@@ -2527,10 +2547,9 @@ _TraitMethod :: struct(entry : SpecName, owes : bool);
 /// parameter, declares no `ensures`, and is no observer (a member a clause of
 /// its own trait reads). Read from the signature as written; a trait's `impl`
 /// members owe nothing themselves.
-_trait_methods :: (fn(path : &String, ensures(match(r.get(usize(0)), .Some(m) => m.entry.name.contains("."), .None => true))) -> (r : ArrayList(_TraitMethod)))({
+_trait_methods :: (fn(path : &String, st : &mut SpecPassState, ensures(match(r.get(usize(0)), .Some(m) => m.entry.name.contains("."), .None => true))) -> (r : ArrayList(_TraitMethod)))({
   mut(out) := ArrayList(_TraitMethod).new();
-  src := match(_z3_read_file_sync(path), .Some(t) => t, .None => return(out));
-  exprs := match(parse(&src, path), .Ok(es) => es, .Err(_) => return(out));
+  exprs := _source_exprs(path, st);
   for(
     &exprs,
     e => match(
@@ -2711,7 +2730,7 @@ judge_written_specs :: (
   mut(stale) := ArrayList(SpecBaselineLine).new();
   mut(cfg) := default_verify_run_config();
   cfg.std_root = Option(String).Some(std_root.clone());
-  mut(st) := SpecPassState(names : HashMap(String, HashMap(usize, SpecName)).new(), baselines : HashMap(String, Option(HashMap(String, String))).new());
+  mut(st) := _spec_pass_state();
   mut(task_paths) := ArrayList(String).new();
   for(tasks, t => task_paths.push(t.module_path.clone()));
   mut(generic_paths) := ArrayList(String).new();
@@ -2842,7 +2861,7 @@ _judge_module :: (
       );
     });
   });
-  traits := _trait_methods(path);
+  traits := _trait_methods(path, st);
   for(&traits, tm => {
     _ := judged.insert(_spec_name_key(&tm.entry));
     if(tm.owes, {
@@ -2859,7 +2878,8 @@ _judge_module :: (
   // of a module-level `cond`) keeps the line of its name.
   mut(unjudged) := HashSet(String).new();
   if(st.names.get(path).is_none(), {
-    _ := st.names.insert(path.clone(), _spec_name_index(path));
+    index := _spec_name_index(path, st);
+    _ := st.names.insert(path.clone(), index);
   });
   match(
     st.names.get(path),
