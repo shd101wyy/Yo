@@ -15,7 +15,7 @@
 { prim_op_name } :: import("../../yir/dump.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
-{ CValue, Printer, has_no_bytes, c_type_with_bytes } :: import("./core.yo");
+{ CValue, CSum, Printer, has_no_bytes, c_type_with_bytes } :: import("./core.yo");
 { field_member } :: import("./places.yo");
 { pointee_of, expression_of, zero_init } :: import("./constants.yo");
 { operand_code, type_of_operand } :: import("./values.yo");
@@ -138,15 +138,15 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
   fits := match(op, .AddFits => "add", .SubFits => "sub", .MulFits => "mul", _ => "");
   if(fits.len() > usize(0), {
     layout := match(integer_layout(&step_base(&a_ty)), .Some(l) => l, .None => return(.Err(no_meaning)));
-    // An unsigned difference is not less than zero where `a >= b`. gcc's
-    // second CSE pass drops the subtraction that `__builtin_sub_overflow` made
-    // while another `a - b` still reads it
-    // (issues/fixed/2026-12-29-gcc-drops-the-difference-of-builtin-sub-overflow.md).
-    if((op == PrimOp.SubFits) && !layout.signed, {
-      return(value(`(${a} >= ${b})`));
-    });
     exact := try(c_type_with_bytes(n, &a_ty));
-    return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &((${exact}){0})))`));
+    name := p.temp(&exact);
+    p.sum = .Some(CSum(code : `((${exact})(${a} ${match(op, .AddFits => "+", .SubFits => "-", _ => "*")} ${b}))`, name : name.clone()));
+    // gcc must not see `__builtin_sub_overflow` on unsigned operands
+    // (`CNames.unsigned_difference`).
+    if((op == PrimOp.SubFits) && !layout.signed, {
+      return(value(`${n.unsigned_difference()}(${a}, ${b}, &${name})`));
+    });
+    return(value(`(!__builtin_${fits}_overflow(${a}, ${b}, &${name}))`));
   });
   if((op == PrimOp.Rem) && (num == Num.Float), {
     base := step_base(&a_ty);
@@ -156,6 +156,7 @@ prim :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, op : PrimOp, t
   if(num == Num.Address, {
     return(value(`((uintptr_t)${a} ${infix} (uintptr_t)${b})`));
   });
-  value(`((${c_type})(${a} ${infix} ${b}))`)
+  code := `((${c_type})(${a} ${infix} ${b}))`;
+  value(match(&p.sum, .Some(made) => if(made.code == code, made.name.clone(), code), .None => code))
 });
 export(Num, num_of, prim);

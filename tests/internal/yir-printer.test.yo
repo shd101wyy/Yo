@@ -25,7 +25,7 @@ fs_file :: import("std/fs/file");
 { Phase } :: import("../../src/yir/body.yo");
 { Why, why_name, Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
 { Carries, c_params } :: import("../../src/codegen/shared/prototype.yo");
-{ CNames, CSymbol, CFuture } :: import("../../src/codegen/yir/names.yo");
+{ CNames, CSymbol, CFuture, CAwait, CAwaited } :: import("../../src/codegen/yir/names.yo");
 { CLine } :: import("../../src/codegen/yir/core.yo");
 { CFrame, print_body } :: import("../../src/codegen/yir/printer.yo");
 { reached_functions } :: import("../../src/codegen/yir/collect.yo");
@@ -103,10 +103,17 @@ impl(
     start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> Option(ArrayList(String)).None),
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> Option(String).None),
     check_failed : ((self : &mut Self) -> `check_failed`),
+    check_failed_with : ((self : &mut Self) -> `check_failed_with`),
+    unsigned_difference : ((self : &mut Self) -> `unsigned_difference`),
     future_value : ((self : &mut Self, ty : &TypeValue) -> if(_c_type(ty) == "work", Option(CFuture).Some(CFuture(cell : `task`, constructor : `task_new`, lent : ArrayList(String).new(), returns : true)), Option(CFuture).None)),
     future_literal : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
     io_call : ((self : &Self, _io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> Option(String).Some(`${entry}(${io_code}, ${future})`)),
-    task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`))
+    task_wait : ((self : &mut Self, future : &String) -> Option(String).Some(`finish(${future});`)),
+    // Nor is any the step of a task.
+    runs_at_once : ((self : &mut Self, _ty : &TypeValue) -> false),
+    await_lines : ((self : &mut Self, _wait : &CAwait) -> Option(CAwaited).None),
+    new_operation : ((self : &mut Self) -> `new_operation()`),
+    scoped_cell : ((self : &mut Self, _member : &String, _ty : &TypeValue, _future : &String, _cell : &String) -> Option(ArrayList(String)).None)
   )
 );
 // ---------------------------------------------------------------------------
@@ -659,6 +666,9 @@ typedef struct { int32_t _0; tup_int32_t_double _1; } tup_int32_t_tup_int32_t_do
 typedef struct { int32_t data[4]; } arr4_int32_t;
 int64_t __yo_sat_i64(double v, int64_t lo, int64_t hi) { return v != v ? 0 : v <= (double)lo ? lo : v >= (double)hi ? hi : (int64_t)v; }
 _Noreturn void check_failed(const uint8_t* message, size_t message_len, const uint8_t* detail, size_t detail_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) { exit(3); }
+typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } __yo_ir_report;
+_Noreturn void check_failed_with(const __yo_ir_report* report, uint64_t found, uint64_t limit) { exit(3); }
+#define unsigned_difference(a, b, to) (*(to) = (a) - (b), (a) >= (b))
 `;
   mut(bodies) := _places();
   for(_operators(), body => bodies.push(body));

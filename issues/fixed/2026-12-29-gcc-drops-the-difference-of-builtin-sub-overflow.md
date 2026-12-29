@@ -65,8 +65,8 @@ With gcc 14 and 15 the wrong ones are all unsigned 32-bit and 64-bit subtraction
 
 ## Fix
 
-The printer writes the test of an unsigned subtraction as the comparison `a >= b` (`prim`, `src/codegen/yir/ops.yo`), as the tree emitter's `__yo_sub_chk_u64` always has. So no program built with the default setting had this.
+The printer tests an unsigned subtraction with a macro, `__yo_ir_unsigned_difference(a, b, &t)` (`_unsigned_difference`, `src/codegen/yir/context.yo`). Except under clang it is `(t = a - b, a >= b)`, the form of the last row. Under clang it stays the builtin, whose code is better there: a coroutine resumed once for each byte costs 47.9 instructions a byte with it and 49.9 without.
 
-Reading the value that the builtin made instead of subtracting again would not be enough: the second row fails where that value is not read and the program has another `a - b`.
+Using the value that the builtin made instead of a second subtraction, which the printer does for all three operators, is not enough by itself: the second row fails where that value is not read and the program has another `a - b`.
 
-The golden `tests/yir/print/values.c` has the text (`fits_u8`).
+The tree emitter's `__yo_sub_chk_u64` has always compared, so no program built with the default setting had this. The golden `tests/yir/print/values.c` has the macro.
