@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-28.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-29.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -119,31 +119,37 @@ unscheduled list or closed
 [`SERIES_0_3`](backlog/SERIES_0_3.md) is the item list of each row below, with
 its gates, and counts as part of this roadmap.
 
-**The main theme is the correctness of a program that a model wrote.** A
-contract is an assert, and an assert checks only the inputs some run supplies.
-So each firm release adds one check that the author model did not write.
+**The order: proofs, then the compiler's speed, then correctness and everything
+else** (maintainer, 2026-12-29; `SERIES_0_3.order`). When lanes or build slots
+are short, a higher rank is staffed first. The goal under it has not changed: a
+program that a model wrote is right. A contract is an assert, and an assert
+checks only the inputs some run supplies; a proof covers them all. So what a
+proof stands on is proof work too: an S1 that breaks what a proof assumes, and
+the tests that look for a false one.
 
-| Release | The check it adds | Beside it | What its notes may then say |
-| --- | --- | --- | --- |
-| v0.3.1 | **Sound, and nothing assumed silently.** Every open S1 is closed, a nightly job compiles generated programs, and `yo audit` keeps a committed list of what a package assumes. | `x.narrow(T)` and `x.truncate(T)`, async generators (AG-1), number formatting without libc, a new performance baseline | "Safe code that the checker accepts has no memory-safety hole", if `scripts/test7.sh` passes and no S1 is open; [one more condition is undecided](../issues/questions/2026-12-22-may-v0-3-1-claim-soundness-before-the-second-opinion-has-run-clean.md) |
-| v0.3.2 | **Checked on inputs nobody chose.** `yo test --props` generates inputs for every contracted function, and every clause runs in a test build. | Fewer repair rounds for a model: better diagnostics, `yo gate`, `todo()`; async generators (AG-2, AG-3); the async DNS resolver | "Every clause that can run is run, on inputs its author did not choose" |
-| v0.3.3 | **A weak contract is named.** `yo test --strength` tries wrong bodies against each contract, and `yo context --spec` prints the page a person reads. | A fast `yo check`: std on demand, forked checking, less memory | "A weak contract on an exported function is named" |
+| Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
+| --- | --- | --- | --- | --- |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
+| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check is not in the program" |
+| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 
-A release cut without its check drops the sentence and not the date. No release
+A release cut without its item drops the sentence and not the date. No release
 calls a program "correct": that needs a person who read its spec (SERIES_0_3
-§1).
+§1). "Safe code that the checker accepts has no memory-safety hole" may be said
+by the first release with no open S1 whose candidate passes `scripts/test7.sh`
+([one more condition is undecided](../issues/questions/2026-12-22-may-v0-3-1-claim-soundness-before-the-second-opinion-has-run-clean.md)).
 
-**The kernel track** runs beside every release: a call whose `requires` is
-proved skips the check (KE2, v0.3.1), erase by default (S6b, not before
-v0.3.2), then parity (K6), and after it written specs by default (S6d) and
-proved by default (S7). K6, S6d and S7 have no date
-([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2, SERIES_0_3 §5).
+**After v0.3.3 the proofs go on, ahead of every theme below** and without dates:
+parity, after which a clause that cannot run is proved or the build fails (K6);
+Mathlib (K3); written specs by default (S6d); more of the language that can be
+proved; proved by default (S7) ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2,
+SERIES_0_3 §5).
 
 **The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
 missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
-**Then, in this order.** A theme has no number and no date, and takes the
+**Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
 1. **Rust-parity borrows**: scoped threads, lending iterators, `Rc(&T)`, the container walls ([`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md)).
