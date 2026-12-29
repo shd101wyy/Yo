@@ -793,6 +793,10 @@ value and a list of facts. It writes no YIR.
 
 The mode is partial correctness, as before: a fact about a call is a fact about a call that returned.
 
+A size or an alignment that only C knows (`size_of` and `align_of` of a type that a C header lays out, or of one that holds such a type) is a
+new unknown at each reading. Of an alignment one thing is a fact: it is at least 1. C makes every alignment a positive power of two
+(C11 6.2.8), and the C compiler that lays the type out is the one that computes the number. Of a size nothing is said.
+
 > **Raw pointers: what a write may change, and why each rule is sound** (2026-12-29;
 > [the S1](../../issues/fixed/2026-12-29-a-check-is-proved-over-a-callee-that-writes-through-its-own-raw-pointer.md)).
 > In safe code the borrow checker enforces that a call writes only what its arguments' types lend it, and that nothing else
