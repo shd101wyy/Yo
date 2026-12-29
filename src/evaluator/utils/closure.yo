@@ -93,7 +93,7 @@
   register_struct_fields,
   register_capture_field_decl_site
 } :: import("../types/field.yo");
-{ fnv1a64, without_type_variable_numbers, debug_knob } :: import("../../utils.yo");
+{ fnv1a64, without_made_before_counts, debug_knob, TYPE_VARIABLE_MARK } :: import("../../utils.yo");
 { type_needs_drop, type_requires_explicit_copy, is_closure_capture_struct, is_bound_closure_identity, resolve_cell_chain, resolution_chain_end, get_all_some_types, opaque_types_text, type_first_mut_borrow, capture_struct_is_fnmut, capture_struct_typed_fnmut, CaptureBorrow, capture_struct_borrows, capture_borrow_place_string, CaptureMode, register_capture_mode } :: import("../../types/utils.yo");
 { move_captured_explicit_copy_variable, transfer_value_into, attach_temp_variable_to_expr } :: import("../utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
@@ -1145,6 +1145,16 @@ closure_signature_key :: (fn(fn_ty : &TypeValue) -> String)(
     _ => String.new()
   )
 );
+/// The type of a captured field in the hash that names the capture struct: its type
+/// key, which is its C identity, and `text`, its part of `cap_key`, where the key
+/// still has a type variable. A text says from where the type came too:
+/// `Result(String, E).ok()` gives an `Option(String)` that prints as `Option(OkType)`
+/// when the evaluator made it in the method's body, and an evaluation more or less
+/// decides that.
+_field_type_in_a_name :: (fn(ty : &TypeValue, text : &String, ensures(!named.contains(TYPE_VARIABLE_MARK) || (named == text.*))) -> (named : String))({
+  key := type_key(ty);
+  if(key.contains(TYPE_VARIABLE_MARK), text.clone(), key)
+});
 /// Create the capture struct type (and optional value) for a closure from
 /// its captured variables.
 ///
@@ -1240,10 +1250,15 @@ create_capture_type_and_value :: (
       cap_key.push_str("|in:");
       cap_key.push_str(instance.as_str());
       cap_key.push_str("|");
+      // What the id's hash reads: `cap_key` with `_field_type_in_a_name` for each field.
+      named := cap_key.clone();
       (csi : usize) = usize(0);
       while(csi < field_labels.len(), {
+        named.push_str(field_labels(csi).as_str());
+        named.push_str(":");
         cap_key.push_str(match(field_labels.get(csi).cloned(), .Some(l) => l, .None => String.from("")).as_str());
         cap_key.push_str(":");
+        type_at := cap_key.len();
         cap_key.push_str(match(field_types.get(csi).cloned(), .Some(t) => type_to_string(&t), .None => String.from("")).as_str());
         // RESOLUTION-aware key suffix: a SomeT field type renders the SAME
         // `type_to_string` whether abstract (def-era eval — the captured
@@ -1319,6 +1334,8 @@ create_capture_type_and_value :: (
           ),
           .None => ()
         );
+        named.push_str(_field_type_in_a_name(&field_types(csi), &cap_key.substring(type_at, cap_key.len())).as_str());
+        named.push_str(",");
         cap_key.push_str(",");
         csi = (csi + usize(1));
       });
@@ -1326,10 +1343,10 @@ create_capture_type_and_value :: (
         g_capture_struct_ids.with({ &cap_key }(m) => m.get(cap_key.clone()).cloned()),
         .Some(existing) => existing,
         .None => {
-          // Phase 2: content-addressed (hash of the cap_key, which is itself
+          // Phase 2: content-addressed (hash of `named`, which is
           // position/type-stable) instead of the global counter, with the
           // same `_x<k>` collision fallback the type-name interner uses.
-          base := `capture_${fnv1a64(without_type_variable_numbers(&cap_key)).to_string()}`;
+          base := `capture_${fnv1a64(without_made_before_counts(&named)).to_string()}`;
           fresh := base.clone();
           (ord : usize) = usize(1);
           loop_ok := runtime(true);
