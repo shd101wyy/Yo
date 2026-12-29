@@ -42,7 +42,7 @@
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob, module_text } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { codegen_fatal } :: import("../constants.yo");
-{ STATE_FIELD, STATE_RUNNING } :: import("../shared/step.yo");
+{ STATE_FIELD, STATE_RUNNING, TASK_PARAM_FIELD, TASK_IO_FIELD } :: import("../shared/step.yo");
 { declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, get_deferred_drop_target_atom_name, FrameInfo, EmbeddedChild, ScopedSlot } :: import("../utils/index.yo");
 { get_state_machine_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of, sm_move_flag_of, pattern_binding_atom_key } :: import("./state-machine-naming.yo");
 { is_fnonce_capture_struct, get_func_type } :: import("../../function-value.yo");
@@ -1918,7 +1918,8 @@ emit_lowered_await :: (
         match(dest, .Some(to) => context.base.emitter.emit_string_line(`${indent}${to.*} = ${src};`), .None => ());
         return(false);
       });
-      _emit_lowered_child(&child, k, future, io, &parent, &if(dest.is_some(), get_type_string(result_ty, &mut context.base), String.new()), dest, context);
+      under := (get_type_string(io_ty, &mut context.base), io.clone());
+      _emit_lowered_child(&child, k, future, &under, &parent, &if(dest.is_some(), get_type_string(result_ty, &mut context.base), String.new()), dest, context);
       return(true);
     },
     .None => ()
@@ -1938,10 +1939,11 @@ emit_lowered_await :: (
   true
 });
 /// The await with the number `k` of a future whose frame the step embeds: the
-/// child's step stores the result in `dest`, of the C type `c_type`. While the
-/// state is `k` the child is there.
+/// child's step stores the result in `dest`, of the C type `c_type`. `io` is
+/// the C type and the code of the `Io` it starts under. While the state is `k`
+/// the child is there.
 _emit_lowered_child :: (
-  fn(child : &FrameInfo, k : usize, future : &String, io : &String, parent : &String, c_type : &String, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit
+  fn(child : &FrameInfo, k : usize, future : &String, io : &Tuple(String, String), parent : &String, c_type : &String, dest : &Option(String), context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit
 )({
   member := `sm->__yo_child.${_child_member(k)}`;
   indent := String.from("  ");
@@ -1949,9 +1951,12 @@ _emit_lowered_child :: (
   children.push(EmbeddedChild(state : k, member : _child_member(k), child : child.clone()));
   context.base.frame_children.insert(parent.clone(), children);
   context.base.emitter.emit_string_line(`  // await (the child's frame is embedded in this frame; resumes in state ${k})`);
+  // The frame's own `Io` may be where the child goes.
+  io_name := `__yo_child_io_${k}`;
+  if(child.io_field.is_some(), context.base.emitter.emit_string_line(`  ${io.0} ${io_name} = ${io.1};`));
   context.base.emitter.emit_string_line(`  __YO_FRAME_UNPOISON(&${member}, sizeof(${member}));`);
   context.base.emitter.emit_string_line(`  ${child.prefix}_frame_init(&${member}.f, ${future.*});`);
-  _emit_child_io_store(child, `${member}.f`, io, &indent, context);
+  _emit_child_io_store(child, `${member}.f`, &io_name, &indent, context);
   context.base.emitter.emit_line("  __YO_ASYNC_STAT(__YO_AS_EMBEDDED_STARTS);");
   context.base.emitter.emit_string_line(`  sm->${STATE_FIELD} = ${k};`);
   context.base.emitter.emit_string_line(`  __yo_resume_${k}: ;`);
@@ -2217,10 +2222,26 @@ _bind_await_result_to_temp :: (fn(expr : &AstExpr, out : &String, out_is_c_local
   code
 });
 
+_DROP_FRAME :: "__yo_ir_drop_frame";
+/// The function `f(frame, walk)` that drops what the abort walk left in the
+/// frame of a lowered body, defined on its first use. It is cold, and no
+/// inline copy of it goes into the dispose of a task, which most often finds a
+/// finished frame, nor from there into every release of a handle.
+drop_frame_function :: (fn(context : &mut FunctionGenerationContext, ensures(name == _DROP_FRAME)) -> (name : String))({
+  key := String.from(_DROP_FRAME);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    head := `__attribute__((cold, noinline)) static void ${key}(void* sm, bool (*walk)(void*))`;
+    context.base.value_enum_rc_protos.push_str(`${head};\n`.as_str());
+    context.base.value_enum_rc_defs.push_str(`static void __yo_sm_drop_locals(void* sm, bool (*walk)(void*));\n${head} { __yo_sm_drop_locals(sm, walk); }\n`.as_str());
+  });
+  key
+});
 /// The resume function of a task, with its aborted-entry guard, and the head
 /// of its frame's step, up to the first statement of the step. `lowered`: the
-/// step is printed from the lowered body.
-emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, result_c : &String, lowered : bool, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
+/// step is printed from the lowered body. `own_io`: the cell has the task's
+/// `Io` beside the frame's, which ends early.
+emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &String, resume_function_name : &String, result_c : &String, lowered : bool, own_io : bool, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   frame_t := `${struct_name.*}_frame`;
   // The task's resume (the cell's `vt->resume`, and the continuation every
   // operation and child future this task waits on wakes): it steps the root
@@ -2253,13 +2274,15 @@ emit_task_resume_and_step_head :: (fn(async_block_id : &String, struct_name : &S
   // A lowered body that aborted its own task and then waited holds what it
   // waits for and its locals. They go now: an operation in the frame holds the
   // task. After any other abort the walk has left nothing.
+  drop_frame := if(lowered, drop_frame_function(context), String.new());
   context.base.emitter.emit_string_line(
-    if(lowered, `    __yo_sm_drop_locals((void*)&sm->__yo_root, ${struct_name.*}_frame_walk);`, `    if (sm->__yo_await_slot) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }`)
+    if(lowered, `    ${drop_frame}((void*)&sm->__yo_root, ${struct_name.*}_frame_walk);`, `    if (sm->__yo_await_slot) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }`)
   );
   context.base.emitter.emit_string_line(`    __yo_decr_rc((void*)sm);`);
   context.base.emitter.emit_string_line(`    return;`);
   context.base.emitter.emit_string_line(`  }`);
   context.base.emitter.emit_string_line(`  if (sm->state == 0) sm->state = 1;  // running`);
+  if(own_io, context.base.emitter.emit_string_line(`  if (sm->__yo_root.${STATE_FIELD} == 0) sm->__yo_root.${TASK_PARAM_FIELD} = sm->${TASK_IO_FIELD};`));
   context.base.emitter.emit_string_line(`  switch (${struct_name}_step(&sm->__yo_root, &sm->result, (__yo_future_header_t*)sm)) {`);
   context.base.emitter.emit_string_line(`    case __YO_STEP_PENDING:`);
   context.base.emitter.emit_string_line(`      return;`);
@@ -2302,7 +2325,7 @@ generate_async_block_resume_function_inline :: (
     .Some(ft) => match(ft, Rc(.FutureTraitT({ output : o })) => is_valueless_type(&o), _ => false),
     .None => false
   );
-  emit_task_resume_and_step_head(async_block_id, struct_name, resume_function_name, result_c, false, context);
+  emit_task_resume_and_step_head(async_block_id, struct_name, resume_function_name, result_c, false, false, context);
   context.base.emitter.emit_string_line(`  goto __yo_dispatch;`);
   context.base.emitter.emit_string_line(`__yo_state_0: ;`);
   emit_frame_step_body(body_expr, async_block_id, struct_name, resume_function_name, analysis, future_type, capture_type, is_unit_result, "__YO_STEP_PENDING", &Option(HashMap(String, CapturedVariable)).None, context)
@@ -2682,6 +2705,7 @@ export(
   emit_lowered_await,
   enter_lowered_step,
   leave_lowered_step,
+  drop_frame_function,
   emit_task_resume_and_step_head,
   generate_async_block_resume_function_inline,
   emit_frame_step_body,

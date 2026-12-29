@@ -23,6 +23,7 @@
 { Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
+{ some_t_requires_future } :: import("../../layout/shape.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
 { c_params } :: import("../shared/prototype.yo");
@@ -325,7 +326,12 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
         result,
         .Var(name) => {
           ty := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
-          p.line(`return ${as_passed(n, &ty, &name)};`.as_str());
+          code := match(
+            &p.handle,
+            .Some(handle) => match(n.future_value(&ty), .Some(future) => `(${handle.*})${future.constructor}(${name})`, .None => `(${handle.*})${name}`),
+            .None => as_passed(n, &ty, &name)
+          );
+          p.line(`return ${code};`.as_str());
         },
         .Nothing => p.line("return;"),
         .At(_) => return(.Err(unprinted(Why.Form, String.from("a result outside the function")))),
@@ -340,13 +346,17 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     }
   )
 );
-/// The result local has the C type the prototype returns.
-_check_result :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(match(&r, .Ok(_) => true, .Err(why) => ((why.why == Why.Abi) || (why.why == Why.Layout))))) -> (r : Result(unit, Unprinted)))({
+/// The result local has the C type the prototype returns. The future of a
+/// function may differ: the prototype can say no more than a handle of
+/// `Impl(Future(T))`, and then the return makes the cell. `.Some` is that type.
+_check_result :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(match(&r, .Ok(_) => true, .Err(why) => ((why.why == Why.Abi) || (why.why == Why.Layout))))) -> (r : Result(Option(String), Unprinted)))({
   ty := Rc.clone(body.locals.index(usize(body.signature.result)).ty);
   c_type := match(try(c_type_of(n, &ty)), .Some(t) => t, .None => String.from("void"));
   // A reference is `T const *` as a local and `T*` as a result.
   same := ((c_type == frame.result) || (t_slot_is_borrow(&ty) && (frame.result != "void")));
-  if(same, .Ok(()), .Err(unprinted(Why.Abi, `the prototype returns ${frame.result} and the body ${c_type}`)))
+  is_cell := (c_type.ends_with("*") || n.future_value(&ty).is_some());
+  handle := (frame.result.ends_with("*") && is_cell && some_t_requires_future(&step_base(&ty)));
+  cond(same => .Ok(.None), handle => .Ok(.Some(frame.result.clone())), true => .Err(unprinted(Why.Abi, `the prototype returns ${frame.result} and the body ${c_type}`)))
 });
 /// Where the label of a statement stands among the regions that begin at it,
 /// given outermost first: before the innermost loop of them, else before
@@ -443,14 +453,20 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
       return(.Err(missing));
     }
   );
-  match(_check_result(n, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
+  match(
+    _check_result(n, body, frame),
+    .Ok(handle) => {
+      p.handle = handle;
+    },
+    .Err(why) => missing.push(why)
+  );
   match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
   match(_prologue(&mut p, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
   _statements(&mut p, n, body, &g, &mut missing);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
 });
 /// The state of the printer for the step of `body`, or for the release of its
 /// frame.
@@ -502,7 +518,7 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
 });
 /// The lines that drop what the frame of `body` holds, one list for each value
 /// in the order of the drops. Each tests the state, which is in `s`. A body
