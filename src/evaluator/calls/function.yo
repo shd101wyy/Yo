@@ -82,6 +82,7 @@
   FvCaptureSource,
   fv_capture_source,
   fv_source_name,
+  fv_source_find,
   fv_source_ty,
   fv_source_count,
   fv_source_val,
@@ -10269,25 +10270,49 @@ _funcval_bind_foralls :: (
     // ("expected a string"). See
     // issues/fixed/generic-impl-fromjson-container-decode-failures.md.
     if(!fa_bound, {
-      (fcap_i : usize) = usize(0);
       (n_fcap : usize) = fv_source_count(cap_src, cap_vals);
+      (fcap_i : usize) = fv_source_find(cap_src, &fa_name, usize(0)).unwrap_or(n_fcap);
       while((fcap_i < n_fcap) && !fa_bound, {
-        if(fv_source_name(cap_src, fcap_i) == fa_name, {
-          match(
-            fv_source_val(cap_src, cap_vals, fcap_i),
-            .Some(cvv) => match(
-              cvv,
-              // VALUE binder capture (`generic(U : usize)` := IntLit, injected
-              // by _inject_forall_captures): bind the VALUE at usize so the
-              // body's `return(U)` yields the number, not a type.
-              Rc(.IntLit(civ_raw)) => {
+        match(
+          fv_source_val(cap_src, cap_vals, fcap_i),
+          .Some(cvv) => match(
+            cvv,
+            // VALUE binder capture (`generic(U : usize)` := IntLit, injected
+            // by _inject_forall_captures): bind the VALUE at usize so the
+            // body's `return(U)` yields the number, not a type.
+            Rc(.IntLit(civ_raw)) => {
+              fa_bound_names.push(fa_name.clone());
+              fa_bound_types.push(t_usize());
+              _add_forall_cap_v := add_variable_to_env(
+                fresh_env,
+                fa_name.clone(),
+                t_usize(),
+                Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(civ_raw.clone()))),
+                true,
+                false,
+                false,
+                false,
+                synthetic_token(&fa_name, &env.module_path().*)
+              );
+              fa_bound = true;
+            },
+            Rc(.TypeVal(ctb)) => {
+              cap_ty := Rc.clone(ctb);
+              // Bind from the capture only when it is CONCRETE. A capture
+              // can hold a still-unresolved SomeT (a def-time trial's own
+              // binder echoed back) — binding that here poisons the body
+              // (`ArrayList(u8).with_capacity` regressed to "member
+              // _bytes ... Got: Type(1)" when captures ran first
+              // unconditionally); an unresolved capture falls through to
+              // the positional receiver-type-args fallback below.
+              if(!type_contains_some_type_deep(cap_ty.clone()), {
                 fa_bound_names.push(fa_name.clone());
-                fa_bound_types.push(t_usize());
-                _add_forall_cap_v := add_variable_to_env(
+                fa_bound_types.push(cap_ty.clone());
+                _add_forall_cap := add_variable_to_env(
                   fresh_env,
-                  fa_name.clone(),
-                  t_usize(),
-                  Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(civ_raw.clone()))),
+                  &fa_name,
+                  Rc.new(TypeValueNode.TypeUni(usize(0))),
+                  Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(cap_ty))),
                   true,
                   false,
                   false,
@@ -10295,39 +10320,13 @@ _funcval_bind_foralls :: (
                   synthetic_token(&fa_name, &env.module_path().*)
                 );
                 fa_bound = true;
-              },
-              Rc(.TypeVal(ctb)) => {
-                cap_ty := Rc.clone(ctb);
-                // Bind from the capture only when it is CONCRETE. A capture
-                // can hold a still-unresolved SomeT (a def-time trial's own
-                // binder echoed back) — binding that here poisons the body
-                // (`ArrayList(u8).with_capacity` regressed to "member
-                // _bytes ... Got: Type(1)" when captures ran first
-                // unconditionally); an unresolved capture falls through to
-                // the positional receiver-type-args fallback below.
-                if(!type_contains_some_type_deep(cap_ty.clone()), {
-                  fa_bound_names.push(fa_name.clone());
-                  fa_bound_types.push(cap_ty.clone());
-                  _add_forall_cap := add_variable_to_env(
-                    fresh_env,
-                    &fa_name,
-                    Rc.new(TypeValueNode.TypeUni(usize(0))),
-                    Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(cap_ty))),
-                    true,
-                    false,
-                    false,
-                    false,
-                    synthetic_token(&fa_name, &env.module_path().*)
-                  );
-                  fa_bound = true;
-                });
-              },
-              _ => ()
-            ),
-            .None => ()
-          );
-        });
-        fcap_i = (fcap_i + usize(1));
+              });
+            },
+            _ => ()
+          ),
+          .None => ()
+        );
+        fcap_i = fv_source_find(cap_src, &fa_name, fcap_i + usize(1)).unwrap_or(n_fcap);
       });
     });
     // Fallback: bind the i-th generic param from the receiver's i-th type

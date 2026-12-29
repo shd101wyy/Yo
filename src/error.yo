@@ -10,6 +10,7 @@
 { Display, eprintln } :: import("std/fmt");
 { Error, AnyError } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 { Token } :: import("./token.yo");
 { assert } :: import("std/assert");
 {
@@ -83,34 +84,45 @@ _span_of_token :: (fn(token : &Token) -> Span)(
     len : token.*.*.value.*.chars().count()
   )
 );
-/// The source line at the token's row ("" when the row is out of range).
-/// Scans to the row's newlines instead of splitting the whole input: every
-/// diagnostic builds one, including the many a trial evaluation swallows, and
-/// a split of the 10k-line prelude per message was 12% of a derive-heavy check
+/// Where the lines of one source text begin.
+_LineStarts :: struct(input : Rc(String), starts : ArrayList(usize));
+/// The line starts of the text that a diagnostic read last. Every diagnostic reads its
+/// line, including the many a trial evaluation swallows, and they come from one module
+/// after the other
 /// (issues/fixed/derive-clone-costs-17-ms-per-type.md).
-_source_line_of_token :: (fn(token : &Token) -> String)({
-  input := Rc.clone(token.*.*.input);
-  n := input.*.len();
-  (target : usize) = usize(token.*.*.row);
-  (row : usize) = usize(0);
+(g_line_starts : RefCell(Option(_LineStarts))) = RefCell(Option(_LineStarts)).new(Option(_LineStarts).None);
+_line_starts_of :: (fn(input : &Rc(String), ensures(!l.starts.is_empty())) -> (l : _LineStarts))({
+  starts := ArrayList(usize).new();
+  starts.push(usize(0));
+  n := input.*.*.len();
   (i : usize) = usize(0);
-  (start : usize) = usize(0);
-  while((row < target) && (i < n), {
-    if(input.*.byte_at(i) == u8(10), {
-      row = (row + usize(1));
-      start = (i + usize(1));
+  while(i < n, i = (i + usize(1)), {
+    if(input.*.*.byte_at(i) == u8(10), {
+      starts.push(i + usize(1));
     });
-    i = (i + usize(1));
   });
-  cond(
-    (row < target) => String.new(),
-    true => {
-      (end : usize) = start;
-      while((end < n) && (input.*.byte_at(end) != u8(10)), {
-        end = (end + usize(1));
-      });
-      input.*.substring(start, end)
-    }
+  _LineStarts(input : Rc.clone(input), starts : starts)
+});
+/// The source line at the token's row ("" when the row is out of range).
+_source_line_of_token :: (fn(token : &Token, ensures(line.len() <= token.*.*.input.*.len())) -> (line : String))({
+  input := Rc.clone(token.*.*.input);
+  if(!g_line_starts.with({ &input }(l) => match(l, .Some(of) => Rc.ptr_eq(&of.input, input), .None => false)), {
+    made := _line_starts_of(&input);
+    g_line_starts.with_mut({ made }(l) => {
+      l.* = Option(_LineStarts).Some(made);
+    });
+  });
+  row := usize(token.*.*.row);
+  (start, end) := g_line_starts.with({ row }(l) => match(
+    l,
+    .Some(of) => (of.starts.get(row).copied(), of.starts.get(row + usize(1)).copied()),
+    .None => (Option(usize).None, Option(usize).None)
+  ));
+  match(
+    start,
+    // The next line begins after this one's newline.
+    .Some(from) => input.*.substring(from, match(end, .Some(next) => (next - usize(1)), .None => input.*.len())),
+    .None => String.new()
   )
 });
 /// Wrap a static code constant as the classifier's return value.
