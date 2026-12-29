@@ -821,6 +821,15 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
 > develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
 
+**What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
+`src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through
+any chain of facts, and what the names in them stand for. The name of a path (`g1`) makes no such chain, or everything
+in one function would hang together; but when a kept fact depends on a path, a test that tells which path the run took
+is kept as well, with what it speaks of. This file is not trusted: a goal that follows from some of the facts follows from
+all, so a fact that is left out can lose a proof and never makes one. What it does lose: a check on a path that
+cannot be reached for reasons that neither share a name with the goal nor tell between paths that a kept fact depends on.
+A goal without names keeps every fact.
+
 **What stays source.** A clause that cannot run (a quantifier, `==>`, a `logic` call, a ghost collection), a
 `lemma`, a `law`, a `decreases` and ghost code have no statement, and KY does not read them at KR or KE. They are
 translated to VC IR by the part of `vc.yo` that translates clause expressions, carved out as

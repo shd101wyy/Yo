@@ -56,6 +56,7 @@
 { SharedList, TypeValue, t_reference } :: import("../../types/definitions.yo");
 { t_usize } :: import("../../types/creators.yo");
 { is_unsafe_cell_type } :: import("../../types/guards.yo");
+{ needed } :: import("./needed.yo");
 { step_base, place_type, operand_type, has_drop_glue, rvalue_type } :: import("../../yir/place-type.yo");
 {
   AggregateKind,
@@ -114,8 +115,10 @@
 // ---------------------------------------------------------------------------
 /// A fact. `id` is one per fact added, so that the lists of two paths can be
 /// compared. `defines`: it only gives a new variable its value, so it holds
-/// on every path.
-Fact :: struct(id : usize, term : VcTerm, defines : bool);
+/// on every path. `gives`: it only gives a new variable its value on one path
+/// of several, or gives one a part of it. A question whose other facts and goal
+/// do not name the variable does not need the fact (`needed.yo`).
+Fact :: struct(id : usize, term : VcTerm, defines : bool, (gives : bool) ?= false);
 derive(Fact, Clone);
 _Link :: struct(fact : Fact, len : usize, before : Option(Rc(Self)));
 /// The facts of a path, a list whose copies share what they have in common:
@@ -386,6 +389,11 @@ impl(
   }),
   add_fact : (fn(self : &mut Self, st : &mut State, term : VcTerm, defines : bool, ensures(st.facts.len() == (old(st.facts.len()) + usize(1)))) -> unit)({
     st.facts.push(Fact(id : self.next_fact, term : term, defines : defines));
+    self.next_fact = (self.next_fact + usize(1));
+  }),
+  /// The same for a fact that only gives a new variable a value (`Fact.gives`).
+  add_given : (fn(self : &mut Self, st : &mut State, term : VcTerm, ensures(st.facts.len() == (old(st.facts.len()) + usize(1)))) -> unit)({
+    st.facts.push(Fact(id : self.next_fact, term : term, defines : false, gives : true));
     self.next_fact = (self.next_fact + usize(1));
   }),
   /// The value `t`, of sort `s`, under a name of its own: a new variable that
@@ -732,7 +740,7 @@ impl(
     self.equal_leaves(body, st, &at, st, part, part_ty, &mut same, u32(0));
     (mut(i) : usize) = usize(0);
     while(i < same.len(), i = (i + usize(1)), {
-      self.add_fact(st, Rc.clone(same(i)), false);
+      self.add_given(st, Rc.clone(same(i)));
     });
     r
   }),
@@ -1118,6 +1126,7 @@ impl(
       });
       for(sts(k).facts.after(shared.len()).into_iter(), fact => {
         cond(
+          fact.gives => self.add_given(&mut st, vc_imp(&guard, &fact.term)),
           !fact.defines => self.add_fact(&mut st, vc_imp(&guard, &fact.term), false),
           !seen.contains(&fact.id) => {
             _new := seen.insert(fact.id);
@@ -1188,7 +1197,7 @@ impl(
     });
     i = usize(0);
     while(i < same.len(), i = (i + usize(1)), {
-      self.add_fact(&mut st, Rc.clone(same(i)), false);
+      self.add_given(&mut st, Rc.clone(same(i)));
     });
     st
   }),
@@ -2390,15 +2399,26 @@ impl(
 impl(
   BodyObligations,
   /// `q`, of one of `checks`, written out: "the facts of `q` imply its goal",
-  /// with the variables it names in the order the walk first used them.
-  pose : (fn(self : &Self, q : &Question, ensures(posed.query.assumptions.len() >= q.facts.len())) -> (posed : Posed))({
+  /// with the variables it names in the order the walk first used them. A fact
+  /// that says nothing of what the goal speaks of is left out (`needed.yo`).
+  pose : (fn(self : &Self, q : &Question, ensures(posed.query.assumptions.len() <= (q.facts.len() + self.vars.declared.len()))) -> (posed : Posed))({
     mut(query) := new_vc_query(&q.name);
     mut(used) := HashSet(String).new();
     _term_names(&q.goal, &mut used);
+    mut(facts) := ArrayList(VcTerm).with_capacity(q.facts.len());
+    mut(gives) := ArrayList(bool).with_capacity(q.facts.len());
     for(q.facts.after(usize(0)).into_iter(), fact => {
-      _term_names(&fact.term, &mut used);
-      query.assume(&fact.term);
+      gives.push(fact.defines || fact.gives);
+      facts.push(Rc.clone(fact.term));
     });
+    keep := needed(&facts, &gives, &q.goal);
+    for(
+      facts.indices(),
+      i => if(keep(i), {
+        _term_names(&facts(i), &mut used);
+        query.assume(&facts(i));
+      })
+    );
     mut(lost) := q.lost.clone();
     for(&self.vars.declared, d => {
       if(used.contains(&d.name), {
