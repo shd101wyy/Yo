@@ -580,13 +580,24 @@ impl(
       __yo_panic("ArrayList.insert: index out of bounds");
     });
     self.push(value);
-    // Rotate the freshly appended element down into place. Uses `swap`, which
-    // moves raw slots, so no element is dup'd or dropped on the way.
-    (mut(k) : usize) = (self._length - usize(1));
-    while(k > idx, {
-      self.swap(k, k - usize(1));
-      k = (k - usize(1));
-    });
+    tail := (self._length - usize(1) - idx);
+    match(
+      self._ptr,
+      .Some(_ptr) => if(tail > usize(0), {
+        // The new element is read out of the last slot, the tail moves right over
+        // it at once, and the element goes into the hole. All bitwise: nothing is
+        // copied or dropped, so a move-only `T` works.
+        unsafe({
+          hole := _ptr.add(idx);
+          added := __yo_ptr_read(hole.add(tail));
+          // SAFETY: `hole .. hole + 1 + tail` is in bounds, since `push` made the
+          // length `idx + tail + 1`; memmove handles the overlap.
+          memmove((*void)(hole.add(usize(1))), (*void)(hole), tail * size_of(T));
+          __yo_ptr_write(hole, added);
+        });
+      }),
+      .None => ()
+    );
   }),
   /// Move every element of `other` onto the end of `self`, leaving `other`
   /// EMPTY — Rust's `append`. `extend` copies instead.
