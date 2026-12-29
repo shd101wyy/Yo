@@ -10,9 +10,8 @@ It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 A statically typed, expression-oriented language compiled to C11, with no
 garbage collector: one owner per value, the last use moves it, copies are
 explicit (`.clone()`) unless `Copy`; a borrow checker checks every reference
-(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. Async runs one
-event loop per thread. No operator precedence, no overloading; diagnostics
-carry repairs.
+(`&T`, `&mut T`). `Rc(T)`/`Arc(T)` are the shared handles. No operator
+precedence, no overloading.
 
 ## The toolchain loop
 
@@ -350,24 +349,24 @@ export(main);
   literal is typed `&(str, static)` (bare `str` there is E0619). A
   backtick literal is an owned `String` (line ends LF) with `${expr}` interpolation (`Display`);
   `${x:>8}`, `${f:.2}`: Rust format specs (E0931); `${x:?}`: `Debug`.
-  `String` is a value (`mut(s)` to mutate, `.clone()` to copy); indices
-  are bytes. `as_str()`, `&s.*`, `&s(a..b)` lend a `&str` (never
-  `&(str, static)`, E0923). Readers lend: `trim*`/`strip_*`/`split_once`
-  views; `split*`/`rsplit` lazy views (`collect(ArrayList(&str))`).
+  `String` is a value (`mut(s)` to mutate); indices are bytes. `as_str()`,
+  `&s.*`, `&s(a..b)` lend a `&str` (never `&(str, static)`, E0923). Readers
+  lend: `trim*`/`strip_*`/`split_once` views; `split*`/`rsplit` lazy views
+  (`collect(ArrayList(&str))`).
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with an error enum, never `Result(_, String)`; an error
   type implements `Display` and `Error` (+`Clone` boxes into `AnyError`,
   std/error). std's I/O fails with `IoError`.
-- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
-  enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
-  an `Option`, the `.Some` value or `return(.None)`. Same kind both sides
-  (E0934); not in `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
-- Several error enums: a variant holding each, and
-  `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`.
-- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` and `match`
-  work for every `T`.
-- `unwrap`/`expect` panic: prefer `match`, `unwrap_or`, `map`, ...
-  (`assert`/`panic` are for bugs; a panic ends the process).
+- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the fn,
+  closure or `io.async` body (`From`-converted, else E0935); on an `Option`,
+  the value or `return(.None)`. Same kind both sides (E0934); not in
+  `test(...)`. `opt.ok_or(err)`/`res.ok()` convert.
+- Several error enums: a new enum `E`, a variant holding each, and
+  `impl(E, From(A)(from : (e -> .A(e))), From(B)(…));`; no `A | B` (E0642).
+  Widen `E`: a `From(E)` that matches variant to variant. Narrow it: `match`,
+  handle one, return the rest in a smaller enum.
+- `opt == .None` needs `Eq` on the payload (E0610); `is_none()` does not.
+- `unwrap`/`expect` end the process, like `assert`/`panic`: for bugs only.
 
 ```yo
 { assert } :: import("std/assert");

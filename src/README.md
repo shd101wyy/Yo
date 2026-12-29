@@ -38,6 +38,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `evaluator/trait-checking.yo` | Whether a type implements a trait |
 | `evaluator/utils.yo` | Moves, borrows, origins, branch joins |
 | `evaluator/memory-safety.yo` | The unsafe gate |
+| `evaluator/error-enum.yo` | The declared error enum that E0935 and E0642 print |
 | `evaluator/effects/`, `ctfe/`, `async/`, `shared/` | Mutation summaries, compile-time execution, suspension analyses |
 | `evaluator/yir-build/` | The lowering of an evaluated body to YIR ([`LOWERED_IR.md`](../plans/backlog/LOWERED_IR.md)), run from `evaluate_begin_expression` under `YO_YIR=loans\|all\|dump\|dump:<name>`: `kinds.yo`, what it makes of each builtin call head (`scripts/check-yir-kinds.sh`); `walk.yo`, the lowering context every family imports; `places.yo` and `drops.yo`, places, blocks and where a local dies; `static-data.yo`, what a body's statics hold; `build.yo`, the hook, the knob, the dispatch and the checks of a built body; one file per family of forms |
 | `evaluator/context.yo`, `index.yo`, `module-loader.yo` | The evaluation context, the entry point, the module cache for `check` |
