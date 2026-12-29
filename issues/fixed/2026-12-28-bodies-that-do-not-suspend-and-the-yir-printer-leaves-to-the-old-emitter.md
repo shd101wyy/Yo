@@ -41,7 +41,7 @@ A body refused by the lowering prints its rule only without the knob: `YO_YIR=su
 
 The test of all of them is the CLI case `emit-via-yir-lowers-every-instance`: a function of each kind, compiled under `YO_EMIT_VIA=yir`, which refuses a body that is left.
 
-1. The program is refused: a variable whose written type is `str` is E0619 (`issues/fixed/2026-12-29-an-annotated-str-local-holds-a-borrow-that-no-checker-sees.md`).
+1. The program is refused: a variable whose written type is `str` is E0619.
 2. The name that stands for a compile-time result nobody knows (`ctfe_result_<n>`) binds no type argument.
 3. The constant is the value of a compile-time field (`struct(header :: 1, n : i32)`). The type of the struct says so, and the printer writes no member for it.
 4. A type variable that a function type binds itself does not keep the body open.

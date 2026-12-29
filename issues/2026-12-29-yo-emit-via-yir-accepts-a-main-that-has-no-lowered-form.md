@@ -2,7 +2,7 @@
 
 **Severity:** S3 — the program is right, because the old emitter writes these functions. But the mode that must refuse every fallback passes, and the counts of `YO_EMIT_REPORT=1` leave them out, so the exit check of the frames step (`plans/backlog/LOWERED_IR.md` §14.4, F7) can pass with functions left.
 
-**Status:** open. Found 2026-12-29 with the compiler of `7d3b68f241`, while fixing kind 5 of `issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md`.
+**Status:** open. Found 2026-12-29 with the compiler of `7d3b68f241`, while fixing kind 5 of `issues/fixed/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md`.
 
 ## Reproducer
 
