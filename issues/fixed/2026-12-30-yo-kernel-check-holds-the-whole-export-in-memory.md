@@ -2,8 +2,8 @@
 
 **Severity:** S3 — a file of Mathlib's size (6.7 GB) takes as much memory for its text as for its terms, and together they do not fit a 16 GB machine safely
 
-**Status:** open. Found 2026-12-30 by the early trial of step K3
-([`KERNEL_LEAN_CORE_TRIAL.md`](../plans/backlog/KERNEL_LEAN_CORE_TRIAL.md)).
+**Status:** fixed in v0.2.98. Found 2026-12-30 by the early trial of step K3
+([`KERNEL_LEAN_CORE_TRIAL.md`](../../plans/backlog/KERNEL_LEAN_CORE_TRIAL.md)).
 
 `run_kernel` (`src/kernel-command.yo`) calls `read_file_sync` (`src/manifest.yo`) and hands the bytes to
 `check_export`, which walks them once from the first line to the last. Nothing looks back.
@@ -21,7 +21,11 @@ leanexport Init > init.ndjson     # Lean 4.38.0-rc1
 /usr/bin/time -v yo kernel check init.ndjson
 ```
 
-## A fix
+## The fix
 
-A reader that keeps one block and the rest of an unfinished line, and gives `Reader.line` one line at a time.
-`Reader.line` already takes a range of a buffer. `-` for the file name would then read standard input.
+`Stream` (`src/kernel/driver.yo`) takes the bytes in blocks and gives `Reader.line` one line at a time. It keeps the
+last block and the start of a line that has no end yet. There is no limit on the length of a line. `run_kernel` reads blocks
+of 256 KB straight into the list, and `-` for the file name is standard input. `check_export` still takes a whole text; both
+run the same code for a line. A file that ends inside a line is refused as before.
+
+Tests: `tests/internal/kernel-check.test.yo` (the same export in blocks of every size, and cut at every byte), `tests/cli-cases/kernel-check-stdin`.

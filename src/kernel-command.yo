@@ -8,10 +8,11 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { println, eprintln } :: import("std/fmt");
+{ AnyError } :: import("std/error");
 { tr } :: import("./cli-lang.yo");
-{ read_file_sync } :: import("./manifest.yo");
+{ read_blocks_sync } :: import("./manifest.yo");
 { Verdict } :: import("./kernel/error.yo");
-{ Report, check_export } :: import("./kernel/driver.yo");
+{ Report, Stream } :: import("./kernel/driver.yo");
 /// What the command line asks for.
 _Options :: struct(file : String, axioms : Option(ArrayList(String)));
 _usage :: (fn(what : String, ensures(r.is_err())) -> (r : Result(_Options, String)))(
@@ -44,7 +45,7 @@ kernel_options :: (fn(argv : &ArrayList(String), ensures(match(&r, .Ok(o_out) =>
         o.axioms = .Some(xs);
       },
       .None => cond(
-        a.starts_with(String.from("-")) => {
+        (a.starts_with(String.from("-")) && (a != "-")) => {
           return(_usage(tr(`unknown option '${a}'`, `未知选项 '${a}'`)));
         },
         !o.file.is_empty() => {
@@ -112,6 +113,22 @@ _print :: (fn(file : &String, r : &Report, ensures(code == i32(0) == (r.error.is
   });
   code
 });
+/// How many bytes one read asks for.
+_BLOCK :: u32(262144);
+/// Checks the export `file`, or standard input when that is `-`.
+_check_file :: (fn(file : &String, axioms : &Option(ArrayList(String)), ensures(r.is_ok() || !file.is_empty())) -> (r : Result(Report, AnyError)))({
+  mut(stream) := Stream.new(axioms);
+  mut(buf) := ArrayList(u8).new();
+  try(
+    read_blocks_sync(
+      if(file.* == "-", .None, .Some(file)),
+      _BLOCK,
+      &mut buf,
+      &mut ({ &mut stream }(b) => stream.feed(b))
+    )
+  );
+  .Ok(stream.end(&buf))
+});
 /// Runs `yo kernel …` and gives the exit code.
 run_kernel :: (fn(argv : &ArrayList(String), ensures((code >= i32(0)) && (code <= i32(3)))) -> (code : i32))(
   match(
@@ -121,15 +138,12 @@ run_kernel :: (fn(argv : &ArrayList(String), ensures((code >= i32(0)) && (code <
       i32(2)
     },
     .Ok(o) => match(
-      read_file_sync(&o.file),
+      _check_file(&o.file, &o.axioms),
       .Err(e) => {
         eprintln(tr(`yo: error: kernel: cannot read ${o.file}: ${e}`, `yo: error: kernel：无法读取 ${o.file}：${e}`));
         i32(2)
       },
-      .Ok(src) => {
-        r := check_export(&src, &o.axioms);
-        _print(&o.file, &r)
-      }
+      .Ok(r) => _print(&o.file, &r)
     )
   )
 );
