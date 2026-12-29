@@ -1,0 +1,145 @@
+// Two parameters that are one place, in the shapes that a second author found
+// who had only the rules (PROOF_KERNEL section 11.3, "Raw pointers"). The
+// caller made one of the two of a raw pointer. The marks are those of
+// straight.yo; `main` runs one program, by its number, and each stops at the
+// check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Held :: struct(v : Box(u32));
+Cut :: struct(v : u32);
+Two :: Array(u32, usize(2));
+// The owner is a counted handle.
+counted_wrong :: (
+  fn(
+    a : &mut u32,
+    b : Rc(u32),
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := b.*;
+  a.* = u32(2);
+  b.* == before
+});
+// The memory is owned by a part of a value.
+in_a_struct_wrong :: (
+  fn(
+    a : &mut u32,
+    s : Held,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := s.v.*;
+  a.* = u32(2);
+  s.v.* == before
+});
+in_an_option_wrong :: (
+  fn(
+    a : &mut u32,
+    o : Option(Box(u32)),
+    ensures(same) // wrong
+  ) -> (same : bool)
+)(
+  match(
+    o,
+    .Some(b) => {
+      before := b.*;
+      a.* = u32(2);
+      b.* == before
+    },
+    .None => true
+  )
+);
+// An element, and the variant of an enum.
+element_wrong :: (
+  fn(
+    a : &mut Two,
+    b : &mut Two,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := b.*(usize(1));
+  a.*(usize(1)) = u32(2);
+  b.*(usize(1)) == before
+});
+variant_wrong :: (
+  fn(
+    a : &mut Option(u32),
+    b : &mut Option(u32),
+    ensures(r) // wrong
+  ) -> (r : bool)
+)(
+  match(
+    b.*,
+    .Some(_) => {
+      a.* = .None;
+      match(b.*, .Some(_) => true, .None => false)
+    },
+    .None => true
+  )
+);
+// What was written is overwritten under its other name.
+written_twice_wrong :: (
+  fn(
+    a : &mut u32,
+    b : &mut u32,
+    ensures(r == u32(1)) // wrong
+  ) -> (r : u32)
+)({
+  b.* = u32(1);
+  a.* = u32(2);
+  b.*
+});
+// A reference that a safe callee cut out of a parameter.
+cut :: (fn(h : &mut Cut) -> &mut u32)(&mut h.v);
+cut_out_wrong :: (
+  fn(
+    a : &mut u32,
+    h : &mut Cut,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  r := cut(&mut h.*);
+  before := r.*;
+  a.* = u32(2);
+  r.* == before
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("0"));
+  mut(n) := u32(1);
+  n_at := unsafe(addr_of(n));
+  cond(
+    (which == "0") => {
+      b := Rc(u32).new(u32(1));
+      p := unsafe(addr_of(b.*));
+      println(`${unsafe(counted_wrong(&mut p.*, b))}`);
+    },
+    (which == "1") => {
+      s := Held(v : Box(u32).new(u32(1)));
+      p := unsafe(addr_of(s.v.*));
+      println(`${unsafe(in_a_struct_wrong(&mut p.*, s))}`);
+    },
+    (which == "2") => {
+      b := Box(u32).new(u32(1));
+      p := unsafe(addr_of(b.*));
+      println(`${unsafe(in_an_option_wrong(&mut p.*, .Some(b)))}`);
+    },
+    (which == "3") => {
+      mut(v) := Two.fill(u32(1));
+      p := unsafe(addr_of(v));
+      println(`${unsafe(element_wrong(&mut p.*, &mut v))}`);
+    },
+    (which == "4") => {
+      mut(v) := Option(u32).Some(u32(1));
+      p := unsafe(addr_of(v));
+      println(`${unsafe(variant_wrong(&mut p.*, &mut v))}`);
+    },
+    (which == "5") => println(`${unsafe(written_twice_wrong(&mut n_at.*, &mut n))}`),
+    true => {
+      mut(h) := Cut(v : u32(1));
+      p := unsafe(addr_of(h.v));
+      println(`${unsafe(cut_out_wrong(&mut p.*, &mut h))}`);
+    }
+  );
+});
+export(main);
