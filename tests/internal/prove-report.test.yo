@@ -138,9 +138,11 @@ test("a report in parts has the unchecked clauses in their places", {
   assert(parts.part(&ArrayList(CheckRow).new()).is_empty(), "a function without checks has no part");
   assert((parts.waiting.len() == usize(1)) && (parts.waiting(usize(0)).at == "src/b.yo:1:1"), "the clause of the next file waits");
 });
-/// Two functions. The three checks of the first have obligations of their own,
-/// and the check of the second has that of the first one's last.
-_SPENDS :: "first :: (fn(a : u8, b : u8, c : u8, requires((a < u8(10)) && (b < u8(20)) && (c < u8(30)))) -> u8)(((a + b) + c) + a);\nsecond :: (fn(a : u8, requires(a < u8(9)), ensures(r > a)) -> (r : u8))(a + u8(1));\nexport(first, second);\n";
+/// Two functions, and a trait with two implementations. The three checks of the
+/// first function have obligations of their own, and the check of the second has
+/// that of the first one's last. The clause of the trait is a check of both
+/// implementations, before the overflow check of either.
+_SPENDS :: "first :: (fn(a : u8, b : u8, c : u8, requires((a < u8(10)) && (b < u8(20)) && (c < u8(30)))) -> u8)(((a + b) + c) + a);\nsecond :: (fn(a : u8, requires(a < u8(9)), ensures(r > a)) -> (r : u8))(a + u8(1));\nTick :: trait(tick : (fn(self : &Self, by : u8, requires(by < u8(9)), ensures(r > by)) -> (r : u8)));\nimpl(u16, Tick(tick : (fn(self : &Self, by : u8) -> (r : u8))(by + u8(1))));\nimpl(i32, Tick(tick : (fn(self : &Self, by : u8) -> (r : u8))(by + u8(1))));\nexport(first, second);\n";
 test("a function whose checks have cost what it may use tries no more of them, and the next function starts anew", {
   std_path := resolve_std_path();
   yir_set_mode(YirMode.Off);
@@ -167,9 +169,13 @@ test("a function whose checks have cost what it may use tries no more of them, a
     &mut ({ calls : &mut calls }(rows) => calls.push(rows.clone())),
     io
   );
-  assert(calls.len() == usize(2), "each function's rows come by themselves");
+  assert(calls.len() == usize(3), "each function's rows come by themselves");
   assert(calls(usize(0)).iter().all(row => (row.function == "first")) && calls(usize(1)).iter().all(row => (row.function == "second")), "in the order of the source");
-  assert((calls(usize(0)).len() + calls(usize(1)).len()) == free.rows.len(), "and each row once");
+  rest := calls(usize(2)).iter().map(row => row.at.clone()).collect(ArrayList(String));
+  assert((calls(usize(0)).len() + calls(usize(1)).len() + rest.len()) == free.rows.len(), "and each row once");
+  assert(rest(usize(0)).contains("spends.yo:3:") && rest(rest.len() - usize(1)).contains("spends.yo:5:"), rest.join(" "));
+  none := ArrayList(String).new();
+  assert(report_text(&free, &none, false, &Option(String).None).ok() == .Some(rows_text(&free.rows)), "a clause of the trait comes before the checks of both implementations");
   tried := (fn(p : &Proofs) -> usize)(p.rows.iter().filter(row => (!row.why.contains("not tried") && !row.why.contains("at the function's entry"))).count());
   assert(free.rows.iter().all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "every check but the entries is proved");
   // The first proof again, as if it had cost all that a function may use.
