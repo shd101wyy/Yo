@@ -833,6 +833,39 @@ note_comptime_string_lend :: (fn(place : &AstExpr, info : &ExprInfo, pointee : &
     info.set_ty(t_static_str_ref());
   })
 );
+/// E0601 when `arg` is a reference binding declared `&&U` and the parameter
+/// takes `&U` (`pointee` is `U`). Nothing coerces a reference to a reference
+/// into a reference to its referent; the call would pass the bits of `arg`'s
+/// pointer
+/// (issues/fixed/2026-12-29-a-reference-to-a-reference-passed-for-a-reference-is-c-that-does-not-compile.md).
+reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, ctx : &EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ast_expr_is_atom(arg)))) -> (r : Result(unit, AnyError)))({
+  if(!ast_expr_is_atom(arg), {
+    return(.Ok(()));
+  });
+  declared := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arg)),
+    .Some(info) => match(info.source_variable(), .Some(v) => variable_slot_type(&v), .None => return(.Ok(()))),
+    .None => return(.Ok(()))
+  );
+  if(!(t_slot_is_borrow(&declared) && t_slot_is_borrow(&t_slot_pointee(&declared))), {
+    return(.Ok(()));
+  });
+  name := ast_expr_token(arg).*.value.*.clone();
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          ast_expr_token(arg),
+          `\`${name}\` is a \`${type_to_string(&declared)}\`, and the parameter takes \`&${type_to_string(pointee)}\`: nothing coerces a reference to a reference into a reference to its referent.`,
+          Option(String).Some(`pass \`${name}.*\``)
+        ),
+        E_INCOMPATIBLE_TYPES
+      ),
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
 /// borrow by its type). The slot takes a place of type `U`, and the argument
@@ -858,6 +891,7 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   // what the slot passes in C, so the argument is kept as it is and
   // `check_argument_for_parameter` takes it as the `str` it refers to.
   if(is_str_reference_type(&ra_ty) && is_unsized_str_type(resolved_pt), {
+    try(reject_reference_to_a_reference(&evaled_arg, resolved_pt, ctx));
     return(.Ok(evaled_arg));
   });
   // A generic slot keeps the argument (its binder may be the reference),
@@ -866,6 +900,11 @@ reference_argument_as_referent :: (fn(written_arg : &AstExpr, evaled_arg : AstEx
   // reading binds `T := &T`, an infinite type
   // (issues/fixed/2026-11-13-a-blanket-hash-impl-over-a-reference-rebinds-a-generic-impls-key-to-a-reference-of-itself.md).
   referent_is_slot := (type_key(&t_slot_pointee(&ra_ty)) == type_key(resolved_pt));
+  // A bare binding reads as what it refers to, so here `b` is itself a
+  // reference: it was declared `&&U`, and the rule above does not apply to it.
+  if(referent_is_slot, {
+    try(reject_reference_to_a_reference(&evaled_arg, resolved_pt, ctx));
+  });
   if(!referent_is_slot && (is_type_variable(resolved_pt) || (get_all_some_types(resolved_pt).len() > usize(0)) || are_types_compatible(&ra_ty, resolved_pt) || !are_types_compatible(&t_slot_pointee(&ra_ty), resolved_pt)), {
     return(.Ok(evaled_arg));
   });
