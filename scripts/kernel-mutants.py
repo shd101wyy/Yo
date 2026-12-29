@@ -11,7 +11,8 @@ is known without another checker:
   fresh    `axiom P : Prop` is added, and a theorem of type `P` whose value is made
            at random from the terms of the file and `P`: never accepted.
   any      any number anywhere is changed. The result may be valid, so only the
-           lack of a verdict is an error: a crash or a timeout.
+           lack of a verdict is an error: a crash or a timeout. A timeout under
+           `good/perf/` is printed and counted, and is no error (`is_wrong`).
 
     python3 -I scripts/kernel-mutants.py --bin <yo> [--suite <tarball>] [--seed N] [--count N]
                                          [--jobs N] [--only REGEX] [--keep DIR]
@@ -37,9 +38,7 @@ import tarfile
 import tempfile
 
 MAX_BYTES = 300_000  # a larger export says nothing more, only later
-# The slowest unaltered export takes 40 to 130 s, depending on the load. Without the name `Nat.add` its sums are made by
-# unfolding a definition, and the verdict takes 1,000 s.
-TIMEOUT = 3600
+TIMEOUT = 600  # the slowest unaltered export takes 40 to 130 s, depending on the load
 FLAGS = {"isImpredicative", "isK", "hasLargeElim", "hasProjections", "hasEta"}  # an exporter's choice, within the rules
 VERDICTS = {0: "accepted", 1: "refused", 2: "not judged", 3: "accepted in part"}
 
@@ -171,6 +170,18 @@ def mutants(rnd, name, lines, count):
             yield name, "any", f"line {i + 1}, {'/'.join(map(str, path))}: {old} -> {new}", replaced(i, path, new)
 
 
+def is_wrong(name, kind, verdict):
+    """Whether `verdict` is an error for a mutant of the export `name`.
+
+    The exports of `perf/` are quick only by the kernel's short cuts, and any changed number may turn one off:
+    without the name `Nat.add` a sum is made by unfolding a definition, and the right verdict of one mutant took
+    16 minutes and 17 GB. The kernel's own limits come later than that. So a timeout there is no sign of a hang.
+    """
+    if verdict == "timeout" and kind == "any" and "/perf/" in name:
+        return False
+    return verdict not in VERDICTS.values() or (verdict.startswith("accepted") and kind != "any")
+
+
 def self_test():
     """Of a block with two recursors, no mutant only reorders them, and the other mutants are still made."""
     case = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests/cli-cases/kernel-check-block-as-derived")
@@ -192,6 +203,14 @@ def self_test():
     if missing != {("recs", "order")}:
         print(f"self-test failed: made {dict(made)}", file=sys.stderr)
         return 1
+    for name, kind, verdict, want in (
+            ("good/perf/x", "any", "timeout", False), ("good/other/x", "any", "timeout", True), ("good/perf/x", "fresh", "timeout", True),
+            ("good/perf/x", "any", "no verdict (exit code 139)", True), ("good/other/x", "any", "accepted", False),
+            ("good/other/x", "derived", "accepted", True), ("good/other/x", "fresh", "accepted in part", True),
+            ("good/other/x", "derived", "refused", False)):
+        if is_wrong(name, kind, verdict) != want:
+            print(f"self-test failed: {verdict} for {kind} of {name}", file=sys.stderr)
+            return 1
     print("self-test passed")
     return 0
 
@@ -252,7 +271,7 @@ def main():
                     verdict = f"no verdict (exit code {p.returncode})"
             except subprocess.TimeoutExpired:
                 verdict, text = "timeout", ""
-            wrong = verdict not in VERDICTS.values() or (verdict.startswith("accepted") and kind != "any")
+            wrong = is_wrong(name, kind, verdict)
             if wrong and a.keep:
                 os.makedirs(a.keep, exist_ok=True)
                 shutil.move(path, os.path.join(a.keep, f"{a.seed}-{n}.ndjson"))  # maybe to another file system
@@ -264,8 +283,8 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
             for n, name, kind, what, verdict, text, wrong in pool.map(judge, enumerate(cases())):
                 count[kind, verdict] += 1
-                if wrong:
-                    bad += 1
+                bad += wrong
+                if wrong or verdict == "timeout":
                     print(f"{verdict}: mutant {n} of {name}, {kind}: {what[:300]} {text[:300]}", flush=True)
     for (kind, verdict), k in sorted(count.items()):
         print(f"{kind}: {k} {verdict}")

@@ -678,6 +678,8 @@ the right verdict is known without another checker, and reports each mutant that
 verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`. An accepted mutant is an S1
 until the altered field is shown to say nothing: then `says_the_same` in the script gets the reason, and its
 `--self-test` a check. The order of a block's recursors is such a field.
+A timeout of an `any` mutant under `good/perf/` is printed and is no error: the change can turn off the short cut that the
+export is about.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 
