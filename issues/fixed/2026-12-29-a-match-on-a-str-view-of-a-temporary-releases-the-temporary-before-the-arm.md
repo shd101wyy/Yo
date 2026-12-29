@@ -52,10 +52,16 @@ drop(&temp);
 
 ## Root cause
 
-Not confirmed in the compiler; what the evidence shows: a subject of type `&str` is matched through the reference, so the arm's `v` has type `str` (E0621 says so for `v.*`). `_generate_match_expression_body` (`src/codegen/exprs/match.yo`) keeps a scrutinee's temporaries only when `type_carries_origin(match_value_type)` (the fix of `issues/fixed/2026-12-20-a-match-scrutinees-temporaries-are-released-before-the-arms-read-a-view-into-them.md`). A bare `str` has no `Reference` in it, so the predicate is false and the early release stays. The `Option(&T)` and pair-of-views rows, which do carry an origin, are correct.
+A subject of type `&str` or `&[T]` is matched through the reference, so its type is the bare `str` or `[T]` (the arm's `v` has type `str`). `_generate_match_expression_body` (`src/codegen/exprs/match.yo`) and `_scrutinee` (`src/evaluator/yir-build/match.yo`) kept a scrutinee's temporaries only when `type_carries_origin(subject)`, which counts origins and is false of a bare `str`, so the release right after the subject stayed.
+
+## Fix
+
+Both ask `type_holds_no_reference` (`src/types/utils.yo`) instead: a scrutinee's temporaries live to the end of the `match` unless its type is known to hold no reference — a scalar, or an array, a tuple, a struct or an enum of such. Anything else holds them, `str`, `[T]`, a raw pointer, a function, a `Dyn`, an opaque type and a type variable among it. A `for`, a `try` and a destructuring over a view of a temporary are refused by the borrow checker (E0911, E0951), and a `cond` condition keeps no view.
+
+A view that leaves the `match` is a separate, open bug: `issues/2026-12-29-a-view-that-leaves-an-inner-construct-is-read-after-its-temporary-is-released.md`.
 
 A second, smaller thing seen on the way: `println(v)` in that arm is E0914 saying `v : &T`, while `v.*` is E0621 saying `v` has type `str`.
 
 ## Test
 
-To be added with the fix, beside "a view into a scrutinee's temporary outlives the arms that read it" in `tests/match-structs.test.yo`: a `Drop` counter read inside an arm over `mk().view()`.
+`tests/match-structs.test.yo`, "a `str` view of a scrutinee's temporary outlives the arms that read it": a `Drop` counter read inside an arm, for a method's view, a view of a field, a view into a box, a view passed through a call, a view in a tuple and a raw pointer.
