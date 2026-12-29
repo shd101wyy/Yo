@@ -1962,29 +1962,6 @@ expr_info_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprIn
     true => table.data.*.with({ &id }(m) => m.get(id))
   )
 );
-/// Drop the entries of `root`'s tree: the body of a definition that no emission
-/// reads.
-expr_info_table_drop_tree :: (fn(table : &ExprInfoTable, root : &AstExpr) -> unit)({
-  id := ast_expr_id(root);
-  table.data.*.with_mut(m => m.remove(&id));
-  match(
-    root,
-    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      recur(table, callee);
-      for(args, a => recur(table, a));
-    },
-    Rc(.Atom(..)) => ()
-  );
-});
-/// Forget the trial evaluation of `trial`, a clone with ids of its own, whose
-/// result is `evaluated`: nothing can ask for them again. Only `compile` keeps
-/// one table to its end (`scope_release_set_table`).
-forget_trial_records :: (fn(table : &ExprInfoTable, trial : &AstExpr, evaluated : &ArrayList(AstExpr)) -> unit)(
-  if(g_scope_mode != usize(0), {
-    expr_info_table_drop_tree(table, trial);
-    for(evaluated, e => expr_info_table_drop_tree(table, e));
-  })
-);
 /// Drop every entry whose key `keep` does not hold; returns how many went.
 /// The Phase 0 step 3 upper-bound experiment (`YO_CODEGEN_KEEP`).
 expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize)) -> usize)({
@@ -3740,7 +3717,7 @@ export(
 );
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
-export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, expr_info_table_drop_tree, forget_trial_records);
+export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);

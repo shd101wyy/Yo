@@ -2,8 +2,6 @@
 
 **Severity:** S3 — no body evaluated after the first swallowed one is released: its envs stay alive, and every test after that point in a file runs codegen on live envs, so a scope-release bug cannot fail there.
 
-**Fixed:** 2026-12-28. The depth goes back and the body's records are released before its error leaves `evaluate_begin_expression`.
-
 Found while fixing
 `issues/fixed/2026-12-16-a-record-destructure-after-an-await-in-an-async-body-binds-a-c-local-the-reads-never-see.md`
 (2026-12-16): its regression cases failed as a standalone program and as a small test file, and passed when
@@ -42,8 +40,8 @@ await placed after it passed on the v0.2.89 seed; the same case placed before it
 
 ## Root cause
 
-Confirmed on 2026-12-28 with an image of evaluated std (`plans/backlog/COMPILE_TIME.md` §5): the log of bodies to be released
-held 312,111 records when std was evaluated.
+This is from reading the code and from the order dependence above. It was not checked by instrumenting
+the depth.
 
 `evaluate_begin_expression` (`src/evaluator/exprs/begin.yo`) raises the depth around an outermost function
 body, and releases the body when it ends:
@@ -80,6 +78,7 @@ issue hid to surface.
 
 ## Regression test
 
-`tests/cli-cases/a-failed-body-gives-its-scopes-back` compiles one program twice, with the trait before the other functions
-and after them, and compares the counts of released records that `YO_SCOPE_RELEASE=shadow` prints. Before the fix they are
-23,403 and 23,510.
+The test lands with the fix: a test file in which a swallowed def-time trial comes before a case that
+needs the release to run. One way is a body whose output differs when it is not released; the
+destructure case stopped differing once its own fix landed. A shadow-mode count check is another way. A
+failing case is not committed while the issue is open.

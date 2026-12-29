@@ -149,4 +149,4 @@ because the pre-fix binary did not compile the filtered `coroutines.test.yo` bat
 
 The async cases sit before the file's first swallowed def-time trial. Placed at the end of the file, they
 passed before the fix, because no body after that trial is released
-(`issues/fixed/2026-12-16-a-swallowed-error-in-a-function-body-turns-off-the-scope-release-for-the-rest-of-the-module.md`).
+(`issues/2026-12-16-a-swallowed-error-in-a-function-body-turns-off-the-scope-release-for-the-rest-of-the-module.md`).
