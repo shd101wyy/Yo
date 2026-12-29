@@ -52,7 +52,7 @@
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ EvalValue, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
+{ EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
@@ -887,7 +887,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
           // definition-time evaluation of a body that is evaluated again
           // at each call. No local of such a body need name the variable
           // (`(fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U))`).
-          unbound := match(v.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) || match(&value, Rc(.TypeVal(t)) => _names_type_variable(t), _ => false)), .None => false);
+          // A C function's value is an unknown one whose type names it.
+          unbound := match(v.*.value().get(usize(0)), .Some(value) => ((is_unknown_val(&value) && c_function_known_as(&value).is_none()) || match(&value, Rc(.TypeVal(t)) => _names_type_variable(t), _ => false)), .None => false);
           if(unbound, {
             return(.Ok(false));
           });
@@ -919,13 +920,24 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
+/// The closed type that the type variable `variable` is bound to where the body
+/// rooted at `root` stands. `.None` in the trial of a generic body.
+_bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(bound.is_none() || is_some_type(variable))) -> (bound : Option(TypeValue)))({
+  name := match(variable, Rc(.SomeT({ name })) => name.clone(), _ => return(.None));
+  info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
+  match(
+    scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
+    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)), .Some(Rc.clone(ty)), .None),
+    _ => .None
+  )
+});
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
 /// the function's body `root`, or what that one hides, or that type itself
 /// when it is an `io.async` instance. The evaluator gives the function's own
 /// type the resolution by the first two after the body is evaluated
 /// (calls/function-type.yo), which is after the hook.
-_opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(is_some_type(&opened) == is_some_type(slot))) -> (opened : TypeValue))({
+_opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(!is_some_type(&opened) || is_some_type(slot))) -> (opened : TypeValue))({
   if(!is_some_type(slot), {
     return(Rc.clone(slot));
   });
@@ -935,8 +947,9 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
   // usize)` hides one capture record for each `U`). A root that ends in
   // `return(value)` is typed `unit` or `never` and says nothing; the slot
   // keeps what it has then.
+  // An instance at `T = unit` ends in a `unit` too, and its scope knows `T`.
   if(is_unit_type(&given) || is_never_type(&given), {
-    return(Rc.clone(slot));
+    return(_bound_in_scope(slot, root, infos).unwrap_or(Rc.clone(slot)));
   });
   // An `io.async(...)` value's type is the instance itself: an opaque type
   // with no resolution that the await graph names. The evaluator leaves
