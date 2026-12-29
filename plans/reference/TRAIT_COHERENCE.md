@@ -22,9 +22,7 @@ one (type, trait) pair has no meaning to give it.
    wherever they are written. "Same trait instantiation" is the trait's instantiation id:
    `Eq(String)` and `Eq(str)` are different traits, so `String` may implement both.
 2. **Imported impls count.** An impl already registered by an imported module — including the
-   prelude — makes a local impl of the same (type, trait) a duplicate. A module may implement any
-   trait for any type as long as no other impl of that pair exists in the program, with two
-   exceptions. A **negative impl** (`impl(P, !(Send))`) and a **`Drop` impl** stand in the module that
+   prelude — makes a local impl of the same (type, trait) a duplicate. A **negative impl** (`impl(P, !(Send))`) and a **`Drop` impl** stand in the module that
    declares the type; anywhere else they are E0641. Both take something away from every module that
    uses `P`. The declaring module, or a third one that never imports the impl, may have used `P <:
    Send` or ended the life of a `P` before an importer's impl is evaluated, so the answer would
@@ -42,6 +40,37 @@ one (type, trait) pair has no meaning to give it.
    collisions: `std/collections/deque.yo`'s and `array_list.yo`'s structs (both at 38:5) shared an
    id, so `Deque(T)`'s `Dispose` impl read as a second `Dispose` for `ArrayList(T)`
    (`issues/fixed/trait-ids-omit-the-module-so-two-traits-can-share-one-id.md`).
+5. **An impl stands beside its trait or its type** ("Where an impl stands" below, v0.2.97; until then
+   any module could hold any other impl). Every impl of a trait that rule 2 does not name stands in a
+   module that declares the trait, the type, or a type argument of either; anywhere else it is E0643.
+
+## Where an impl stands
+
+Decided 2026-12-28 (v0.2.97). A trait impl is visible to the modules that import it
+(`YO_DESIGN.impl-visibility`), but the instance of a generic function and the result of a compile-time call
+are made once for the whole program. An impl in a module that declares neither the trait nor the type was seen
+by some askers and not by others, and the first one's answer stayed for all. Three programs gave another answer
+when two imports changed places, one of them at compile time without a message
+(`issues/fixed/2026-12-28-a-compile-time-call-keeps-the-first-callers-answer-about-an-impl.md` and the two it
+names). Whoever asks `P <: Tr` names `P`, `Tr` and their type arguments, so it imports the modules that declare
+them; an impl that stands in one of these is seen by everyone who can ask.
+
+- **What counts as declared here** (`type_has_a_part_in`, `src/evaluator/context.yo`): the trait; the type; the
+  constructor of an instance and each of its type arguments, at any depth, also behind a pointer, a reference, an array, a
+  slice, a tuple, a function type or the trait of a `Dyn`; the type arguments of the trait. So `impl(i32, TryFrom(BigNat)(…))`
+  and `impl(Rc(Mine), Tr(…))` stand in the module of `BigNat` and of `Mine`.
+- **What counts for nothing**: a type that no module declares (`i32`, a tuple of such, a bare `T`), and a bound.
+- **`derive(P, …)`** writes impls, and falls under the same rule.
+- **Two modules can each hold an impl with one instance in common**, `impl(generic(T : Type), Pair(A, T), Tr(…))` beside `A` and
+  `impl(generic(T : Type), Pair(T, B), Tr(…))` beside `B`. Only a module that names both `A` and `B` can ask about `Pair(A, B)`; it imports
+  both impls, and they are E0612 there (rule 3).
+- **An `extern` type** is the C type it names, so each module that declares it counts. One hole stays: of two modules that declare
+  the same C type, one may hold an impl that the other does not import.
+- **Methods without a trait** may stand in any module, as `f64.sqrt` does in `std/math`.
+
+This is stricter than Rust's rule, which is per package, because the reason is another one: not only that two
+libraries may collide, but that an answer must not depend on the order of the imports, and that is a matter of modules. A rule can be
+loosened later and not tightened.
 
 ## Overlap
 

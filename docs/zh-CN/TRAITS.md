@@ -195,6 +195,20 @@ Pullable :: trait(
 - 被导入的模块或 prelude 已经为该类型实现过的 trait，再写一个 impl，例如 `impl(i32, Display(...))`；
 - 一个泛型 impl 与同一 trait 的另一个 impl 有共同的类型，无论顺序：`impl(generic(T : Type), G(T), Summary(...))` 与 `impl(G(i32), Summary(...))` 或 `impl(generic(T : Type), G(Option(T)), Summary(...))` 并存；`H(T, i32)` 与 `H(i32, T)` 并存，两者都包含 `H(i32, i32)`。为 `Either(X, Y)` 实现的 `From(X)` 与 `From(Y)` 也是如此：对 `Either(i32, i32)` 来说它们是同一个 impl 写了两次。
 
+trait 的 impl 写在声明该 trait 的模块、声明该类型的模块，或声明二者之一的类型实参的模块中。写在其他地方是错误 E0643：
+
+```yo ignore
+// money.yo
+{ String } :: import("std/string");
+Money :: struct(cents : i64);
+impl(Money, Display(...));          // 可以：本模块声明了 Money
+impl(i64, From(Money)(...));        // 可以：Money 是 From(Money) 的类型实参
+impl(Box(Money), Summary(...));     // 可以：Money 是 Box(Money) 的类型实参
+impl(String, Default(...));         // E0643：String 和 Default 都由 std 声明
+```
+
+询问某个类型是否实现某个 trait 的模块会写出这两者的名字，因此它导入了声明它们的模块。写在那里的 impl 对每个能提出这个问题的模块都可见，与导入的顺序无关，两个库也不可能把同一个 impl 带进同一个程序。不由任何模块声明的类型（`i32`、元组、单独的 `T`）不计入，`derive(P, ...)` 遵循同样的规则。要为别处的类型实现别处的 trait，请声明一个持有该值的你自己的类型（`Title :: newtype(text : String)`），并为它写 impl。不带 trait 的方法（`impl(P, m : ...)`）可以写在任意模块中。否定 impl 和 `Drop` 的 impl 只能写在类型所在的模块中（E0641）。
+
 Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），trait 或类型的值实参取两个不同的值时也是如此（`Grid(T, usize(3))` 与 `Grid(T, usize(4))`）。
 
 只有当任何共同的类型都无法满足约束时，约束才能把两个 impl 分开：只要没有 impl 为任何 `G(T)` 提供 `Bound`，`impl(generic(T : Type), where(T <: Bound), T, Summary(...))` 就可以与 `impl(generic(T : Type), G(T), Summary(...))` 并存；提供它的 impl 无论写在哪里都是 E0612。接收者相同而约束不同的两个 impl（同一个 `G(T)` 上的 `where(T <: A)` 与 `where(T <: B)`）是 E0612，因为以后的某个类型可能同时满足两者。

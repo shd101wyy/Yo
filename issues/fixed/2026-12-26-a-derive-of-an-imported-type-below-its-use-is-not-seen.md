@@ -42,4 +42,5 @@ While `p.yo` was loaded, its own questions about `P` found the main module's pen
 
 A pending impl of an imported type that cannot be evaluated yet stays recorded, and an answer given meanwhile is not remembered (`_register_pending_answers`, `src/evaluator/context.yo`). It waits while an import or another binding above it is still to run, since it may be written with that name (`_stands_below_an_open_binding`).
 
-Test: `tests/cli-cases/check-copy-derive-of-an-imported-type`.
+Test: the CLI case `check-copy-derive-of-an-imported-type`. It was removed for v0.2.97, when a trait impl in a module that declares neither
+the trait nor the type became an error (E0643, `tests/cli-cases/check-impl-in-a-third-module`): the program above is refused since.
