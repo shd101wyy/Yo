@@ -560,7 +560,7 @@ _closure :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, recv : Ope
     return(_indirect(p, body, at, &callee, args));
   });
   if(is_dyn_type(&callee) && lent.is_some(), {
-    spelled := dyn_call(p, n, body, sig, &String.from("call"), recv, false, &_listed(body, args));
+    spelled := dyn_call(p, n, body, sig, &String.from("call"), recv, false, false, &_listed(body, args));
     return(_through_c(p, body, spelled));
   });
   name := type_to_string_for_message(&callee);
@@ -586,9 +586,11 @@ _dyn :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, m : &DynMember
     spelled := dyn_clone(p, n, body, &m.label, recv, &result, &_listed(body, args));
     return(_through_c(p, body, spelled));
   });
-  // The call of a closure trait is `call` in every vtable that has it.
-  label := if((m.label == "call") && closure_fn_trait_of(&to).is_some(), String.from("call"), n.member(&to, &MemberName.Yo(label : m.label.clone())));
-  spelled := dyn_call(p, n, body, &m.sig, &label, recv, true, &_listed(body, args));
+  // The call of a closure trait is `call` in every vtable that has it, and its
+  // slot takes what a closure takes, not what a method's slot does.
+  is_method := ((m.label != "call") || closure_fn_trait_of(&to).is_none());
+  label := if(is_method, n.member(&to, &MemberName.Yo(label : m.label.clone())), m.label.clone());
+  spelled := dyn_call(p, n, body, &m.sig, &label, recv, true, is_method, &_listed(body, args));
   _through_c(p, body, spelled)
 });
 /// `operand` converted by one of the kinds that need the program's C: a type
