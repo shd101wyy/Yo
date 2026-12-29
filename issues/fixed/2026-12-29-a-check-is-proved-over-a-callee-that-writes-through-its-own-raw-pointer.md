@@ -51,7 +51,7 @@ of a named type counts as that type's own business and reaches nothing. So `y.*`
 
 In safe code the borrow checker enforces what the generator assumed. For a callee that holds `unsafe(...)` nothing
 does, and nothing said so in the report. The same assumption was made in other places, and each gave a false `proved`
-of its own. `tests/prove-yir/aliases.yo` has seventeen programs that fail at run time, and develop reported sixteen of
+of its own. `tests/prove-yir/aliases.yo` has 21 programs that fail at run time, and develop reported 20 of
 them `proved`:
 
 | Programs | What was assumed |
@@ -63,18 +63,15 @@ them `proved`:
 | `handed_out` | a `&mut` that a callee returned names a place of its own |
 | `seen`, `lent`, `local`, `given` | what a reference that a callee returned points at changes only through that reference |
 | `owned`, `owned_local` | the memory in a `Box` changes only through its owner |
+| `parameters`, `callee`, `owner_written`, `owner_read` | two parameters name two places, also when `unsafe` code made one of them of a raw pointer |
 
-`dyn` is the seventeenth: a call through a `Dyn` was already taken to write anything.
+`dyn` is the last one: a call through a `Dyn` was already taken to write anything.
 
 ## Fix
 
 The rules are in [`PROOF_KERNEL`](../../plans/backlog/PROOF_KERNEL.md) §11.3, "Raw pointers", with the reason for each.
 A callee that may write through a raw pointer, itself or in what it calls, may write everything that was ever lent and
 all memory that a value owns.
-
-One program stays outside: two references that a function is handed, one of them made from a raw pointer to the other's
-place (`tests/prove-yir/promised.yo`). There the author of the `unsafe(...)` broke the promise
-`LOAN_FACTS_PASS.raw-pointer-aliasing` (`plans/DECISIONS.tsv`), and the manual says that a proof trusts it.
 
 **Tests:** `tests/prove-yir/aliases.yo` (judged by Z3 in `tests/internal/prove-yir.test.yo`) and
 `tests/cli-cases/test-prove-checks-does-not-prove-over-unsafe-code` (net N4: each test fails by a check that is not

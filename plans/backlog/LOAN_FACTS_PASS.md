@@ -891,15 +891,7 @@ scanned, and a pattern binding, a destructured name and an operator's result are
   the pass owns are E0910, E0911, E0912, E0923 and E0942**, and no other.
 - Unsafe code: a place through a raw pointer. Two `&mut` made from one raw pointer, `two(&mut p.*.b, &mut p.*.b)`,
   are the author's promise at `unsafe(...)` and are not checked, not even in one call (ruling of 2026-12-26; the tree
-  checker refused that one shape, E0910). The promise in full (ruling of 2026-12-29): **while a reference made from a
-  raw pointer is in use, nothing writes its place by another way (what an `UnsafeCell` holds excepted), and while it
-  is a `&mut`, nothing reads its place by another way either.** That is what `&` and `&mut` mean anyway; the row says
-  who answers for it when `unsafe(...)` made the reference. Two limits:
-  1. It says nothing about a raw pointer that is written while an ordinary reference is in use. Nothing in the compiler
-     may assume that this does not happen.
-  2. The generator of proof obligations leans on the promise only where a rule would cost too much: for two references
-     that a function is handed. It has a rule for a reference that a callee made, although the promise would excuse
-     some of those ([`PROOF_KERNEL`](PROOF_KERNEL.md) §11.3).
+  checker refused that one shape, E0910).
 - What the C does with a value that is not a drop or a storage end: the ABI of a `&T` parameter, a closure's
   calling convention. §8.2 does not see those.
 

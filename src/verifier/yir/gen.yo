@@ -15,15 +15,21 @@
 //! places it may write get new symbols. A missing fact loses a proof; a
 //! stale value would make a wrong one.
 //!
-//! **Which places a statement may write besides its destination.**
+//! **Which places a statement may write besides its destination.** The reason
+//! for each rule is in PROOF_KERNEL §11.3, "Raw pointers".
 //!
-//! - Through a `&mut` whose place is known: that place.
-//! - Through any other `&mut` (one a callee returned, one joined from two
-//!   paths): every local a `&mut` or an address was ever made of
-//!   (`lent_mut`), and the referent of every `&mut` symbol. `forget_lent`.
-//! - Through a raw pointer: those, every local a `&` was made of, and the
-//!   referents of `&` symbols. `forget_raw`.
-//! - Never one of the others: a local nothing was ever made to point at.
+//! - Through a reference: the place it names, and what every other reference
+//!   points at, and what each local owns in memory of its own. Two of these may
+//!   be one place when `unsafe` code made a reference of a raw pointer.
+//!   `_forget_others`. So does a write into memory that a local owns.
+//! - To a local that was lent: also what a reference that a callee returned
+//!   points at. `_forget_made`.
+//! - Through a raw pointer: all of these and every local a reference or an
+//!   address was ever made of (`lent`). `forget_raw`.
+//! - Through a `&mut` that a callee returned, or one joined from two paths:
+//!   the same, because a callee may have made it of a raw pointer.
+//! - Never a local that owns no memory and of which no reference and no
+//!   address was made: nobody was given its address.
 //! - What an `UnsafeCell`, a union, a raw pointer or a `mut` global holds is
 //!   not kept at all: each read is a new symbol.
 //!
@@ -33,18 +39,17 @@
 //! them, is a fact of a call that returned, because a false one ended the
 //! process. Its checks are its own obligations and not the caller's, but for
 //! its `requires`, which the call gives as an obligation too. Any other
-//! callee may write what its arguments reach, and its result is unknown. A
-//! callee is taken to respect the types it declares, as the borrow checker
-//! does: one that writes through a `&`, or keeps a `&mut` it was lent, breaks
-//! the rules of `unsafe(...)`.
+//! callee may write what its arguments reach, and its result is unknown. The
+//! borrow checker enforces that for safe code. Nothing enforces it for
+//! `unsafe(...)`, so a callee that may write through a raw pointer, itself or
+//! in what it calls (`_may_write_raw`), is a write through a raw pointer.
 //!
 //! A body that takes an address or makes a raw pointer of a reference
-//! (`Walk.raw`) may have handed it to anyone, so there every call and every
-//! drop with glue is a write through a raw pointer.
+//! (`Walk.raw`) may have handed it to anyone, so there every call is a write
+//! through a raw pointer.
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { replace } :: import("std/mem");
-{ env } :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -218,8 +223,7 @@ derive(Variables, Clone);
 /// What the `&mut` symbol `sym` points at now.
 Pointed :: struct(sym : usize, val : Val);
 derive(Pointed, Clone);
-/// One path's knowledge. `mut_epoch` and `ref_epoch` name the last point
-/// where every referent of a `&mut` symbol, and of a `&` symbol, was
+/// One path's knowledge. `epoch` names the last point where every referent was
 /// forgotten: a referent that `pointed` does not list is the part of its
 /// symbol at that epoch. `lost` is what of this path no fact says: a callee
 /// not read, whose checks and effects are then unknown, a loop, a branch with
@@ -227,12 +231,11 @@ derive(Pointed, Clone);
 State :: struct(
   vals : ArrayList(Val),
   pointed : ArrayList(Pointed),
-  mut_epoch : usize,
+  epoch : usize,
   /// The same for what a reference that is no `entry` points at: a callee may
-  /// have made it of a raw pointer, so any write to a place that a reference
-  /// can name may have changed it.
+  /// have made it of a raw pointer to a local of this body, so a write to a
+  /// lent local may have changed it (`_forget_made`).
   made_epoch : usize,
-  ref_epoch : usize,
   facts : Facts,
   lost : ArrayList(String),
   through : ArrayList(String),
@@ -260,8 +263,6 @@ Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), am
 _MAX_FRAMES :: usize(6);
 _MAX_CALLEE :: usize(150);
 _MAX_FOLLOWED :: usize(6000);
-// MEASURING ONLY
-_strict :: (fn() -> usize)(match(env.var("YO_KY_STRICT"), .Ok(v) => v.parse(usize).ok().unwrap_or(usize(3)), .Err(_) => usize(3)));
 /// A walk of one body. `types`, `lent_mut` and `lent` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
@@ -278,7 +279,6 @@ Walk :: struct(
   followed : usize,
   /// The statement of the outermost frame that is walked now.
   now_at : StmtId,
-  strict : usize,
   /// Of the bodies asked about, whether a call of it may write through a raw
   /// pointer (`_may_write_raw`).
   writers : HashMap(usize, bool),
@@ -347,7 +347,6 @@ impl(
       call : .None,
       followed : usize(0),
       now_at : u32(0),
-      strict : _strict(),
       writers : HashMap(usize, bool).new(),
       owners : HashMap(String, bool).new(),
       vars : _no_variables(),
@@ -436,12 +435,11 @@ impl(
     to := match(referent_of(&self.symbols.all(sym).ty), .Some(r) => r, .None => return(.None));
     // After the first epoch the referent is what something may have written.
     own := self.symbols.all(sym).why.clone();
-    epoch := if(to.is_mut, st.mut_epoch, st.ref_epoch);
     made := if(self.symbols.all(sym).entry, usize(0), st.made_epoch);
-    why := if(own.is_empty() && ((epoch + made) != usize(0)), String.from("memory"), own);
+    why := if(own.is_empty() && ((st.epoch + made) != usize(0)), String.from("memory"), own);
     if(!to.is_mut, {
-      entry := (self.symbols.all(sym).entry && (st.ref_epoch == usize(0)));
-      return(.Some(_sym(self.symbols.part(sym, &`&${st.ref_epoch}.${made}`, &to.ty, entry, why.as_str()))));
+      entry := (self.symbols.all(sym).entry && (st.epoch == usize(0)));
+      return(.Some(_sym(self.symbols.part(sym, &`&${st.epoch}.${made}`, &to.ty, entry, why.as_str()))));
     });
     (mut(i) : usize) = usize(0);
     while(i < st.pointed.len(), i = (i + usize(1)), {
@@ -449,8 +447,8 @@ impl(
         return(.Some(Rc.clone(st.pointed(i).val)));
       });
     });
-    entry := (self.symbols.all(sym).entry && (st.mut_epoch == usize(0)));
-    .Some(_sym(self.symbols.part(sym, &`*${st.mut_epoch}.${made}`, &to.ty, entry, why.as_str())))
+    entry := (self.symbols.all(sym).entry && (st.epoch == usize(0)));
+    .Some(_sym(self.symbols.part(sym, &`*${st.epoch}.${made}`, &to.ty, entry, why.as_str())))
   }),
   /// The part of `v`, a value of type `ty`, that `step` names.
   project : (fn(self : &mut Self, v : &Val, step : &PathStep, part_ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (part : Val))({
@@ -597,38 +595,49 @@ impl(
     self.next_epoch = (e + usize(1));
     e
   }),
-  /// Forget each local that was lent, and what every `&mut` symbol points
-  /// at; `raw`: each local a `&` was made of and what every `&` symbol
-  /// points at too, and each local with memory of its own, which a raw pointer
-  /// may name although the local was never lent.
+  /// Something was written through a reference whose place is not known.
+  /// Forget what every reference points at, each local that was lent, and
+  /// each local with memory of its own, which a reference or a raw pointer may
+  /// name although this body never lent the local. `raw`: it may have been a
+  /// raw pointer, or a `&mut` made of one, and then a local that only a `&` was
+  /// made of is forgotten too.
   _forget : (fn(self : &mut Self, st : &mut State, raw : bool, ensures(st.pointed.len() == usize(0))) -> unit)({
     (mut(i) : usize) = usize(0);
     while(i < st.vals.len(), i = (i + usize(1)), {
-      if((self.lent_mut(i) || (raw && (self.lent(i) || ((self.strict >= usize(4)) && owns_memory(self.types.index(i), &mut self.owners))))) && !_is_unset(&st.vals(i)), {
+      if((self.lent_mut(i) || (raw && self.lent(i))) && !_is_unset(&st.vals(i)), {
         ty := Rc.clone(self.types(i));
         st.vals(i) = self.unknown(&ty, "memory");
       });
     });
-    st.pointed.clear();
-    st.mut_epoch = self._new_epoch();
-    st.made_epoch = self._new_epoch();
-    if(raw, {
-      st.ref_epoch = self._new_epoch();
+    self._forget_others(st, .None);
+  }),
+  /// A place was written that any reference may name, and the walk knows it by
+  /// the name `but` when it is a reference's. Forget what every other
+  /// reference points at and each local with memory of its own: two of them
+  /// may be one place when `unsafe` code made one of a raw pointer.
+  _forget_others : (fn(self : &mut Self, st : &mut State, but : Option(usize), ensures(st.pointed.len() <= old(st.pointed.len()))) -> unit)({
+    mut(kept) := ArrayList(Pointed).new();
+    for(&st.pointed, one => if(Option(usize).Some(one.sym) == but, kept.push(one.clone())));
+    st.pointed = kept;
+    st.epoch = self._new_epoch();
+    (mut(i) : usize) = usize(0);
+    while(i < st.vals.len(), i = (i + usize(1)), {
+      if(!_is_unset(&st.vals(i)) && owns_memory(self.types.index(i), &mut self.owners), {
+        ty := Rc.clone(self.types(i));
+        st.vals(i) = self.unknown(&ty, "memory");
+      });
     });
   }),
-  /// Something was written to a place that a reference may name, which the
-  /// walk knows by the name `but` when it is a reference's: what the other
-  /// references that a callee made point at is not known any more.
-  _forget_made : (fn(self : &mut Self, st : &mut State, but : Option(usize), ensures(st.pointed.len() <= old(st.pointed.len()))) -> unit)({
-    if(self.strict < usize(4), {
-      return(());
-    });
+  /// A local that was lent was written. No parameter names it, because nobody
+  /// had its address when the body began. A reference that a callee returned
+  /// may.
+  _forget_made : (fn(self : &mut Self, st : &mut State, ensures(st.pointed.len() <= old(st.pointed.len()))) -> unit)({
     mut(kept) := ArrayList(Pointed).with_capacity(st.pointed.len());
-    for(&st.pointed, one => if(self.symbols.all(one.sym).entry || (Option(usize).Some(one.sym) == but), kept.push(one.clone())));
+    for(&st.pointed, one => if(self.symbols.all(one.sym).entry, kept.push(one.clone())));
     st.pointed = kept;
     st.made_epoch = self._new_epoch();
   }),
-  /// Something was written through a `&mut` whose place is not known. In a
+  /// Something was written through a `&mut` that the body was handed. In a
   /// body that makes raw pointers it may be one of those.
   forget_lent : (fn(self : &mut Self, st : &mut State, ensures(st.pointed.len() == usize(0))) -> unit)(self._forget(st, self.raw)),
   /// Something was written through a raw pointer.
@@ -750,7 +759,7 @@ impl(
             return(());
           },
           // A callee may have made it of a raw pointer.
-          !self.symbols.all(sym).entry => if(self.strict >= usize(3), self.forget_raw(st), self.forget_lent(st)),
+          !self.symbols.all(sym).entry => self.forget_raw(st),
           true => ()
         );
       }
@@ -759,14 +768,13 @@ impl(
     before := match(self.root_val(st, at.loc.root), .Some(b) => b, .None => return(()));
     match(
       at.loc.root,
-      .Ref(sym) => self._forget_made(st, .Some(sym)),
-      .Local(i) => if((self.lent(i) && !_is_unset(&st.vals(i))) || goes_through_owned(&at.loc), self._forget_made(st, .None))
+      .Ref(sym) => self._forget_others(st, .Some(sym)),
+      .Local(i) => cond(
+        goes_through_owned(&at.loc) => self._forget_others(st, .None),
+        (self.lent(i) && !_is_unset(&st.vals(i))) => self._forget_made(st),
+        true => ()
+      )
     );
-    if((self.strict >= usize(5)) && match(at.loc.root, .Ref(_) => true, .Local(_) => false), {
-      st.pointed.clear();
-      st.mut_epoch = self._new_epoch();
-      st.ref_epoch = self._new_epoch();
-    });
     after := if(at.exact, self._with_part(body, st, &before, &ty, &at.loc.path, usize(0), v), {
       // The write lies somewhere inside `loc`.
       inner := match(self._loc_type(body, &at.loc), .Some(t) => t, .None => Rc.clone(ty));
@@ -1082,9 +1090,8 @@ impl(
     mut(st) := State(
       vals : ArrayList(Val).with_capacity(sts(usize(0)).vals.len()),
       pointed : ArrayList(Pointed).new(),
-      mut_epoch : sts(usize(0)).mut_epoch,
+      epoch : sts(usize(0)).epoch,
       made_epoch : sts(usize(0)).made_epoch,
-      ref_epoch : sts(usize(0)).ref_epoch,
       facts : shared.clone(),
       lost : sts(usize(0)).lost.clone(),
       through : sts(usize(0)).through.clone(),
@@ -1123,23 +1130,18 @@ impl(
     });
     self.add_fact(&mut st, vc_or(&guards), false);
     // Referents forgotten at different points have no common name.
-    (mut(mut_agrees) : bool) = true;
-    (mut(ref_agrees) : bool) = true;
+    (mut(agrees) : bool) = true;
     (mut(made_agrees) : bool) = true;
     k = usize(1);
     while(k < sts.len(), k = (k + usize(1)), {
-      mut_agrees = (mut_agrees && (sts(k).mut_epoch == st.mut_epoch));
+      agrees = (agrees && (sts(k).epoch == st.epoch));
       made_agrees = (made_agrees && (sts(k).made_epoch == st.made_epoch));
-      ref_agrees = (ref_agrees && (sts(k).ref_epoch == st.ref_epoch));
     });
-    if(!mut_agrees, {
-      st.mut_epoch = self._new_epoch();
+    if(!agrees, {
+      st.epoch = self._new_epoch();
     });
     if(!made_agrees, {
       st.made_epoch = self._new_epoch();
-    });
-    if(!ref_agrees, {
-      st.ref_epoch = self._new_epoch();
     });
     mut(same) := ArrayList(VcTerm).new();
     i = usize(0);
@@ -1163,9 +1165,12 @@ impl(
       // A lent local that some path has set is not one without a value:
       // `write_loc` asks.
       if(self.lent(i), {
-        for(&mut vals, v => if(_is_unset(&v.*), {
-          v.* = self.unknown(&ty, "unset");
-        }));
+        for(
+          &mut vals,
+          v => if(_is_unset(&v.*), {
+            v.* = self.unknown(&ty, "unset");
+          })
+        );
       });
       st.vals.push(self.join_vals(body, sts, &vals, &guards, &ty, &mut same));
     });
@@ -1567,7 +1572,7 @@ impl(
           to := match(self.root_type(Root.Ref(id.*)), .Some(t) => t, .None => return(()));
           hidden := self.unknown(&to, "callee");
           self.write_loc(body, st, &_Resolved(loc : _whole(Root.Ref(id.*)), exact : true, raw : false), &hidden);
-        }, self.forget(st, if((self.strict >= usize(3)) && reach.lends && !self.symbols.all(id.*).entry, Reach(lends : true, raw : true), reach)));
+        }, self.forget(st, if(reach.lends && !self.symbols.all(id.*).entry, Reach(lends : true, raw : true), reach)));
       }
     )
   ),
@@ -1643,9 +1648,9 @@ impl(
           self.hand_over(body, st, &vals(i));
         });
         if(_gives_memory(body, &operands, &mut self.owners), {
-          self._forget_made(st, .None);
+          self._forget_others(st, .None);
         });
-        if(self.raw || ((self.strict >= usize(1)) && self._may_write_raw(bodies, body, callee)), {
+        if(self.raw || self._may_write_raw(bodies, body, callee), {
           self.forget_raw(st);
         });
         .Some(self.unknown(&ty, "callee"))
@@ -1711,15 +1716,15 @@ impl(
       .Assign(_, .Call(callee, args)) => {
         mut(operands) := ArrayList(Operand).new();
         call_operands(body, callee, args.*, &mut operands);
-        mut(may) := ((self.strict >= usize(1)) && self._may_write_raw(bodies, body, callee));
+        mut(may) := self._may_write_raw(bodies, body, callee);
         for(&operands, o => {
           lends := match(operand_type(body, o.*), .Ok(t) => reach_of(&t).lends, .Err(_) => true);
-          may = (may || ((self.strict >= usize(3)) && lends && !self._is_known_loan(body, st, r, o.*)));
+          may = (may || (lends && !self._is_known_loan(body, st, r, o.*)));
         });
         may
       },
-      .Assign(.Some(dest), _) => ((self.strict >= usize(3)) && _through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*)),
-      .Drop(..) => ((self.strict >= usize(2)) && _is_call_or_glue(body, s)),
+      .Assign(.Some(dest), _) => (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*)),
+      .Drop(..) => _is_call_or_glue(body, s),
       _ => false
     )
   ),
@@ -1820,7 +1825,7 @@ impl(
                   _ => false
                 )
             ),
-            .Drop(..) => ((self.strict >= usize(2)) && _is_call_or_glue(one, s)),
+            .Drop(..) => _is_call_or_glue(one, s),
             .Suspend(..) => true,
             .Asm(..) => true,
             _ => false
@@ -2021,6 +2026,7 @@ impl(
     // How many turns ran before this one is not known either.
     _lose(st, String.from("loop"));
     mut(writes) := false;
+    mut(owned) := false;
     (mut(s) : usize) = usize(r.first);
     while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
       match(
@@ -2035,7 +2041,8 @@ impl(
             if(!_is_unset(&st.vals(l)) || (self.lent(l) && !_ends_in(body, r, body.places(usize(d.*)).local)), {
               st.vals(l) = self.unknown(&ty, "loop");
             });
-            writes = (writes || self.lent(l) || _through_reference(body, d.*) || _through_owned(body, d.*));
+            writes = (writes || self.lent(l));
+            owned = (owned || _through_owned(body, d.*));
           },
           .None => ()
         ),
@@ -2046,16 +2053,18 @@ impl(
         .Assign(_, .Call(callee, args)) => {
           mut(operands) := ArrayList(Operand).new();
           call_operands(body, callee, args.*, &mut operands);
-          writes = (writes || _gives_memory(body, &operands, &mut self.owners));
+          owned = (owned || _gives_memory(body, &operands, &mut self.owners));
         },
         _ => ()
       );
       one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
       reach = either_reach(reach, one);
     });
-    if(writes, {
-      self._forget_made(st, .None);
-    });
+    cond(
+      owned => self._forget_others(st, .None),
+      writes => self._forget_made(st),
+      true => ()
+    );
     self.forget(st, reach);
   }),
   /// Ask, in the state `st` in which the head of the loop `r` is reached by
@@ -2161,10 +2170,9 @@ impl(
           .Some(v) => {
             _lose(&mut now, String.from("drop"));
             self.hand_over(body, &mut now, &v);
-            // The destructor of a container frees its memory.
-            if(self.raw || (self.strict >= usize(2)), {
-              self.forget_raw(&mut now);
-            });
+            // The destructor of a container frees its memory, and a written one
+            // may write through a raw pointer.
+            self.forget_raw(&mut now);
           },
           .None => _give_up(&mut now)
         )
@@ -2426,7 +2434,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
   w.raw = makes_raw_pointer(body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), made_epoch : usize(0), ref_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), epoch : usize(0), made_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();

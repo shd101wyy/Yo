@@ -921,12 +921,6 @@ positions in the package and of what each states, so the same source, compiler a
 target give the same one on every machine. No verdict depends on time: each limit of
 the search is a number of steps.
 
-A proof trusts code inside `unsafe(...)` for one promise about references. While a reference made from a raw pointer is in use, nothing writes its place by another way (what an `UnsafeCell` holds excepted), and while it is a `&mut`, nothing reads its place by another way either.
-Nothing checks this. The author of the `unsafe(...)` answers for it, and a program that breaks
-it can have a `proved` check that fails. A raw pointer that is written while an ordinary
-reference is in use breaks no promise: the prover takes a call that may do so to write
-everything that was ever lent.
-
 `yo test` proves nothing and runs every check. `yo test --prove-checks` proves the
 checks of the test program first and fails a test in which a proved check fails. Such a
 failure is a fault in the compiler, never in the test.

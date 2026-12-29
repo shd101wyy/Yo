@@ -268,6 +268,62 @@ given_wrong :: (
   _kept := fill(b, usize(2));
   v.at.* == before
 });
+// Two names of one place come in with the parameters. The caller made one of
+// them of a raw pointer.
+parameters_wrong :: (
+  fn(
+    x : &mut usize,
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := y.at.*;
+  x.* = usize(9);
+  y.at.* == before
+});
+owner_written_wrong :: (
+  fn(
+    b : Box(usize),
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(mine) := b;
+  before := y.at.*;
+  mine.* = usize(9);
+  y.at.* == before
+});
+owner_read_wrong :: (
+  fn(
+    b : Box(usize),
+    y : &mut usize,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := b.*;
+  y.* = usize(9);
+  b.* == before
+});
+// A safe callee writes one of them.
+Two :: struct(a : &mut usize, n : usize);
+set :: (fn(t : Two, n : usize) -> unit)({
+  if(n == usize(0), return(()));
+  if(n == usize(1), {
+    t.a.* = usize(9);
+  });
+  recur(t, n - usize(1));
+});
+callee_wrong :: (
+  fn(
+    t : Two,
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := y.at.*;
+  set(t, usize(3));
+  y.at.* == before
+});
 main :: (fn() -> unit)({
   mut(z) := usize(0);
   mut(k) := unsafe(Keeper(_p : addr_of(z)));
@@ -295,10 +351,20 @@ main :: (fn() -> unit)({
       println(`${owned_wrong(b, own)}`);
     },
     (which == "15") => println(`${owned_local_wrong(usize(1))}`),
-    true => {
+    (which == "16") => {
       { b, k : own } := make(usize(1));
       println(`${given_wrong(b, &own)}`);
-    }
+    },
+    (which == "17") => println(`${unsafe(parameters_wrong(&mut k._p.*, Seen(at : &z)))}`),
+    (which == "18") => {
+      { b, k : own } := make(usize(1));
+      println(`${unsafe(owner_written_wrong(b, Seen(at : &own._p.*)))}`);
+    },
+    (which == "19") => {
+      { b, k : own } := make(usize(1));
+      println(`${unsafe(owner_read_wrong(b, &mut own._p.*))}`);
+    },
+    true => println(`${unsafe(callee_wrong(Two(a : &mut k._p.*, n : usize(0)), Seen(at : &z)))}`)
   );
 });
 export(main);
