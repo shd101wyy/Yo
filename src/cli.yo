@@ -3980,7 +3980,7 @@ _run_check_watch :: (
     if(pid == i32(0), {
       how := _Watch(files : files.clone(), std_path : std_path.clone(), notes_path : notes_path.clone(), std_is_checked : std_is_checked, once : once, poll_ms : poll_ms);
       match(
-        _hold_and_watch(&how, &mut notes, &mut stats.*, changed, !ahead, HashSet(String).new(), io),
+        _hold_and_watch(&how, &mut notes, &mut stats.*, changed, !ahead, io),
         .Ok(code) => end_child(code),
         .Err(err) => {
           eprintln(`watch: ${err.*.to_string()}`);
@@ -4014,15 +4014,14 @@ _Watch :: struct(
 /// a round is to run. It ends when a module that it holds has changed, and with the round's code
 /// after the one round of `--watch-once`.
 ///
-/// It is made for every file that has changed in its life. When the last change alone would let
-/// it hold more, it makes a further holder for that, a copy of itself, and waits for its end.
-/// `tried` are the modules that the processes before it set out to evaluate.
+/// After a round it takes on what the last change alone cannot reach: it has never evaluated
+/// those modules, a round has.
 _hold_and_watch :: (
-  fn(how : &_Watch, notes : &mut RoundNotes, stats : &mut HashMap(String, String), changed : ArrayList(String), due : bool, tried_before : HashSet(String), io : Io, ensures(match(&r, .Ok(code) => (code.* <= i32(255)), .Err(_) => true))) -> (r : Result(i32, AnyError))
+  fn(how : &_Watch, notes : &mut RoundNotes, stats : &mut HashMap(String, String), changed : ArrayList(String), due : bool, io : Io, ensures(match(&r, .Ok(code) => (code.* <= i32(255)), .Err(_) => true))) -> (r : Result(i32, AnyError))
 )({
   mut(open) := changed.clone();
   mut(news) := if(due, changed, ArrayList(String).new());
-  mut(tried) := tried_before;
+  mut(tried) := HashSet(String).new();
   mut(started) := Instant.now();
   while(true, {
     watched := _watched_files(&notes.*, &how.files, &mut stats.*, io);
@@ -4067,18 +4066,9 @@ _hold_and_watch :: (
     code := _wait_round(pid);
     try(_take_notes(&mut notes.*, &how.notes_path, io));
     if(how.once, return(.Ok(code)));
-    (mut(more) : bool) = false;
-    for(notes.modules_to_hold(&how.files, &news), m => {
-      more = (more || (!tried.contains(&m) && !module_cache_has(&m)));
-    });
-    if(more, {
-      further := _fork_round();
-      if(further == i32(0), {
-        return(_hold_and_watch(how, &mut notes.*, &mut stats.*, news, false, tried, io));
-      });
-      _code := _wait_round(further);
-      try(_take_notes(&mut notes.*, &how.notes_path, io));
-    });
+    // Only a round has evaluated the modules that the last change does not reach and that an
+    // earlier one did, so they can be held from here on.
+    open = news;
     news = ArrayList(String).new();
   });
   .Ok(i32(0))
