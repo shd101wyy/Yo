@@ -114,7 +114,7 @@
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
-{ stable_func_id, debug_knob, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
+{ stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_applied, header_variable_name, header_variables, shown_header_type, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree } :: import("./impl-header.yo");
@@ -601,7 +601,7 @@ _impl_bucket_index :: (fn(key : &String) -> Option(usize))(
 /// `YO_DEBUG_DISPATCH` every entry is tried, so the match prints why it
 /// rejects one.
 _generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : usize, env : &Environment) -> bool)({
-  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+  if(trace_dispatch(), {
     return(true);
   });
   (gicm_concrete : TypeValue) = Rc.clone(concrete_type);
@@ -1155,7 +1155,7 @@ _resolve_one_forall_binding :: (
   fa_some_id := match(fa_some, Rc(.SomeT({ id : __fsi })) => __fsi.clone(), _ => String.from(""));
   bound_type := get_value_of_some_type_from_env(expected_env, fa_some);
   if(!is_type_variable(&bound_type), {
-    if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+    if(trace_dispatch(), {
       eprintln(`[rfb-bound] name=${fa_name} via=id-concrete ty=${type_to_string(&bound_type)} trial=${in_def_time_trial().to_string()}`);
     });
     return(Option(TypeValue).Some(bound_type));
@@ -1174,7 +1174,7 @@ _resolve_one_forall_binding :: (
   if(_abstract_bindings_ok() && (bt_id.len() > usize(0)) && (bt_id != fa_some_id), {
     return(Option(TypeValue).Some(bound_type));
   });
-  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+  if(trace_dispatch(), {
     eprintln(`[rfb-id-miss] name=${fa_name} own_id=${fa_some_id} bound_id=${bt_id} trial=${in_def_time_trial().to_string()}`);
   });
   // Name-based fallback: look up `fa_name` directly in `expected_env`.
@@ -1190,7 +1190,7 @@ _resolve_one_forall_binding :: (
       ev,
       Rc(.TypeVal(b)) => cond(
         !is_type_variable(&b) => {
-          if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+          if(trace_dispatch(), {
             eprintln(`[rfb-bound] name=${fa_name} via=name-concrete ty=${type_to_string(&b)} trial=${in_def_time_trial().to_string()}`);
           });
           Option(TypeValue).Some(Rc.clone(b))
@@ -1268,7 +1268,7 @@ _resolve_one_forall_binding_from :: (
                         // names `Impl(Num)` and not the type it hides
                         // (issues/fixed/2026-12-24-a-method-of-a-generic-type-returns-the-hidden-type-of-an-opaque-value.md).
                         if(!is_type_variable(&b), {
-                          if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+                          if(trace_dispatch(), {
                             eprintln(`[rfb-bound] name=${fa_name} via=scoped-concrete ty=${type_to_string(&b)} trial=${in_def_time_trial().to_string()}`);
                           });
                           return(Option(TypeValue).Some(Rc.clone(b)));
@@ -1459,7 +1459,7 @@ _bind_forall_from_type_args :: (
   fa_lvl := match(fa_some, Rc(.SomeT({ frame_level })) => frame_level.*, _ => return(Option(TypeValue).None));
   pat_ta := match(pattern, Rc(.Struct({ type_arguments : ta })) => Rc.clone(ta), Rc(.EnumT({ type_arguments : ta })) => Rc.clone(ta), _ => no_types());
   con_ta := match(concrete, Rc(.Struct({ type_arguments : ta })) => Rc.clone(ta), Rc(.EnumT({ type_arguments : ta })) => Rc.clone(ta), _ => no_types());
-  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+  if(trace_dispatch(), {
     (bfta_s : String) = String.from("");
     (bfta_i : usize) = usize(0);
     while(bfta_i < con_ta.len(), {
@@ -1595,7 +1595,7 @@ _bind_forall_from_type_args :: (
               return(Option(TypeValue).Some(cell_cur));
             });
             if(!is_some_type(&cell_cur) && !match(&cell_cur, Rc(.Unit) => true, _ => false), {
-              if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
+              if(trace_warm(), {
                 cw_res := type_to_string(&cell_cur);
                 if((cw_res.find(String.from("Doc")) != .None) || (cw_res.find(String.from("GenericImplEntry")) != .None), {
                   (cw_ids : String) = String.from("");
@@ -2100,7 +2100,7 @@ try_match_generic_impl :: (
   // `check` paid a growing clone per candidate per lookup). SomeT /
   // TypeAppT pattern roots always proceed (they can bind anything).
   if(!_root_shapes_could_match(&entry.receiver_type_pattern, &resolved_concrete), {
-    if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+    if(trace_dispatch(), {
       eprintln(`[tm-none] reason=prefilter recv=${type_id_or_empty(&resolved_concrete)} pat=${type_id_or_empty(&entry.receiver_type_pattern)}`);
     });
     return(Option(ArrayList(TypeValue)).None);
@@ -2109,7 +2109,7 @@ try_match_generic_impl :: (
   if(header_values_exclude(&entry.receiver_type_pattern, &resolved_concrete), {
     return(Option(ArrayList(TypeValue)).None);
   });
-  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+  if(trace_dispatch(), {
     eprintln(`[tm-try] recv=${type_id_or_empty(&resolved_concrete)} pat=${type_id_or_empty(&entry.receiver_type_pattern)} trial=${in_def_time_trial().to_string()}`);
   });
   // 2. Build unify_env: snapshot the env (share frames — copy only the
@@ -2223,7 +2223,7 @@ try_match_generic_impl :: (
       // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
       // swallowed error (matched here, same pattern as the
       // [swallow] hook) — pairs with the [tm-try] line above it.
-      if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+      if(trace_dispatch(), {
         eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
       });
       return(Option(ArrayList(TypeValue)).None);
@@ -2653,7 +2653,7 @@ try_match_generic_impl :: (
       });
     });
   });
-  if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+  if(trace_dispatch(), {
     eprintln(`[tm-end] recv=${type_id_or_empty(&resolved_concrete)} pat=${type_id_or_empty(&entry.receiver_type_pattern)} all_bound=${all_bound.to_string()}`);
   });
   cond(
@@ -2955,7 +2955,7 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
               !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where ${if(at_spelled.contains(&n), String.from("the bound spells its own"), String.from("the bound asks for any origin at each call"))} (member "${label}")`),
               true => Option(String).None
             );
-            if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+            if(trace_impl_origins(), {
               eprintln(`[o7b] member ${label} slot ${sk.to_string()}: impl name ${n} free=${reason.is_none().to_string()}`);
             });
             match(reason, .Some(r) => return(Option(String).Some(r)), .None => ());
@@ -2996,7 +2996,7 @@ _o7b_header_binders :: (fn(impl_trait : &TypeValue, receiver : &TypeValue) -> Ar
 /// O7-b for the generic impl `entry`, already matched to the receiver:
 /// its origin parameters and associated types read off the entry.
 _o7b_entry_tie :: (fn(entry : &GenericImplEntry, trait_type : &TypeValue) -> Option(String))({
-  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+  if(trace_impl_origins(), {
     eprintln(`[o7b] entry ${entry.site} key=${entry.trait_key} relevant=${_o7b_key_relevant(&entry.trait_key).to_string()} impl=${type_to_string(&entry.trait_type)} bound=${type_to_string(trait_type)}`);
   });
   if(!_o7b_key_relevant(&entry.trait_key), {
@@ -3035,7 +3035,7 @@ _o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
       });
       _o7b_all_names_into(&fn_result_slot(&t), &mut names, u32(0));
       if(names.len() > usize(0), {
-        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+        if(trace_impl_origins(), {
           eprintln(`[o7b] note ${key.*} spells ${names(usize(0))}`);
         });
         g_o7b_spelled_keys.with_mut({ k : key.clone() }(xs) => xs.push(k.clone()));
@@ -3051,7 +3051,7 @@ _o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
 /// (the base key's bucket) alike.
 impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue, env : &Environment) -> Option(String))({
   base := get_base_trait_key(trait_type);
-  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+  if(trace_impl_origins(), {
     eprintln(`[o7b] bound ${type_to_string(trait_type)} on ${type_to_string(concrete_type)} base=${base} relevant=${_o7b_key_relevant(&base).to_string()}`);
   });
   if(base.is_empty() || !_o7b_key_relevant(&base), {
@@ -3070,7 +3070,7 @@ impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue
     match(
       g_concrete_trait_impls.with({ ci }(xs) => xs.get(ci).cloned()),
       .Some(cr) => if((cr.base_key == base) && (are_types_compatible_exact(&cr.receiver_ty, concrete_type) || (!type_id_or_empty(&cr.receiver_ty).is_empty() && (type_id_or_empty(&cr.receiver_ty) == type_id_or_empty(concrete_type)))), {
-        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+        if(trace_impl_origins(), {
           eprintln(`[o7b] concrete ${cr.site} impl=${type_to_string(&cr.trait_ty)} bound=${type_to_string(trait_type)}`);
         });
         return(_o7b_impl_tie(&cr.trait_ty, &cr.receiver_ty, &_o7b_header_binders(&cr.trait_ty, &cr.receiver_ty), &ArrayList(TypeValue).new(), trait_type));
@@ -4820,7 +4820,7 @@ _find_methods_from_generic_impls_scan :: (
         // when the impl's own trait has the asked trait's base key.
         g_tmgi_wanted_trait = wanted_trait.clone();
         mb_opt := try_match_generic_impl(resolved, entry.as_ref(), env, false);
-        if(in_def_time_trial() && debug_knob(`YO_DEBUG_DISPATCH`).is_some() && (method_name.* == "add"), {
+        if(in_def_time_trial() && trace_dispatch() && (method_name.* == "add"), {
           eprintln(`[fmg-try] name=${method_name} recv=${type_to_string(resolved)} pat=${type_to_string(&entry.*.receiver_type_pattern)} matched=${mb_opt.is_some().to_string()}`);
         });
         // Visibility is decided among MATCHING candidates only: an impl the
@@ -4966,10 +4966,10 @@ _find_methods_from_generic_impls_scan :: (
               });
               subst_set_self(&mut spec_s, &entry.*.receiver_type_pattern, resolved);
               fmg_spec_ty := substitute(&mut spec_s, &ftype);
-              if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+              if(trace_dispatch(), {
                 eprintln(`[fmg-cand] method=${method_name} recv=${type_to_string(resolved)} raw=${type_to_string(&ftype)} spec=${type_to_string(&fmg_spec_ty)} trial=${in_def_time_trial().to_string()}`);
               });
-              if(debug_knob(`YO_DEBUG_WARM`).is_some() && (method_name.* == "get"), {
+              if(trace_warm() && (method_name.* == "get"), {
                 eprintln(`[fmg-get] recv_key=${type_key(resolved)} spec_key=${type_key(&fmg_spec_ty)} pattern=${type_key(&entry.*.receiver_type_pattern)}`);
               });
               entry_trait_id := type_id_or_empty(&entry.*.trait_type);
@@ -5077,8 +5077,8 @@ _find_methods_from_generic_impls_scan :: (
 /// that window, so nothing computed inside it may be cached or served.
 _fmg_cache_usable :: (fn() -> bool)(
   !visibility_report_enabled()
-  && debug_knob(`YO_DEBUG_DISPATCH`).is_none()
-  && debug_knob(`YO_DEBUG_WARM`).is_none()
+  && !trace_dispatch()
+  && !trace_warm()
   && (_currently_registering_concrete_impls.with(_c_len_1) == usize(0))
 );
 /// The composed slow-map key: structural type key, the static bits the type
@@ -8352,7 +8352,7 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
     },
     .None => ()
   );
-  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+  if(trace_impl_origins(), {
     eprintln(`[impl-origins] ${method_name}: actual=${type_to_string(&po_actual)} expected=${type_to_string(expected)}`);
   });
   match(
@@ -12429,7 +12429,7 @@ synthesize_impl_binders :: (fn(names : &ArrayList(String), somes : &ArrayList(Ty
     synthesize_types(pattern, &unify_env, given, &given_scratch, &mut checked, &opts),
     .Ok(v) => v,
     .Err(err) => {
-      if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+      if(trace_dispatch(), {
         eprintln(`[sai-synth-swallow] ${err.*.to_string()}`);
       });
       return(Option(ArrayList(Option(TypeValue))).None);

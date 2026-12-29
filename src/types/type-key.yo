@@ -10,7 +10,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
-{ type_to_string, bump_type_key_epoch, type_key_epoch, type_shape_epoch, bump_type_registry_epoch } :: import("./string.yo");
+{ type_to_string, bump_type_key_epoch, type_key_epoch, type_shape_epoch } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
@@ -138,7 +138,6 @@ _lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &S
             head := match(g_prelude_enum_heads.with({ shape : &shape.* }(m) => m.get(shape).cloned()), .Some(h) => h, .None => _enum_key_head(eid));
             canonical := _claim_enum_key(&`${head}${fields.*}`, &bare);
             g_enum_bare_unclaimed.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
-            bump_type_registry_epoch();
             canonical
           }
         )
@@ -163,7 +162,6 @@ _lookup_or_register_enum_sig :: (fn(shape : &String, fields : &String, decl : &S
         g_enum_bare_claims.with_mut({ bare : bare.clone(), canonical : canonical.clone() }(m) => m.insert(bare, canonical));
       });
       g_enum_sig_keys.with_mut({ sig : sig.clone(), canonical : canonical.clone() }(m) => m.insert(sig, canonical));
-      bump_type_registry_epoch();
       canonical
     }
   )
@@ -565,7 +563,7 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
                 sid_owned2 := sid.clone();
                 key_owned := key.clone();
                 g_struct_cfid_keys.with_mut({ sid_owned2, key_owned }(m) => m.insert(sid_owned2.clone(), key_owned));
-                if(g_struct_cfid_missed.with({ &sid }(m) => m.contains(sid)), bump_type_key_epoch(), bump_type_registry_epoch());
+                if(g_struct_cfid_missed.with({ &sid }(m) => m.contains(sid)), bump_type_key_epoch(), ());
               }
             );
           });

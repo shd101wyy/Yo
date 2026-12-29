@@ -72,8 +72,9 @@
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { is_thread_local } :: import("../../expr-info.yo");
-{ type_to_string, type_registry_epoch } :: import("../../types/string.yo");
-{ type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
+{ type_to_string, type_answers_epoch } :: import("../../types/string.yo");
+{ type_identity_cacheable, type_key, type_key_memo_check_enabled, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
+{ panic } :: import("std/assert");
 { ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, BF_YO_GEN_NEXT, BF_YO_CORO_RESUME, projection_tail_mode, projection_call_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
@@ -3540,7 +3541,7 @@ derive(_GrPend, Copy, Clone);
 (g_gr_pending_order : RefCell(ArrayList(FuncId))) = RefCell(ArrayList(FuncId)).new(ArrayList(FuncId).new());
 /// The Drop accounting's memo (see that block): the `Drop` nominals a value
 /// of a type owns, per type handle (`type_identity_slot`): handles sorted by
-/// address and their answers, valid within one type-registry epoch and one
+/// address and their answers, valid within one type-answers epoch and one
 /// trait-impl epoch (a new `Drop` impl changes the answers).
 (g_gr_drop_handles : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_gr_drop_answers : RefCell(ArrayList(ArrayList(TypeValue)))) = RefCell(ArrayList(ArrayList(TypeValue))).new(ArrayList(ArrayList(TypeValue)).new());
@@ -3951,7 +3952,7 @@ _gr_collect_owned_drops :: (
 });
 /// The `Drop` nominals a value of `ty` owns (memoized, see above).
 _gr_owned_drops :: (fn(ty : &TypeValue, env : &Environment) -> ArrayList(TypeValue))({
-  key_epoch := type_registry_epoch();
+  key_epoch := type_answers_epoch();
   impl_epoch := trait_impl_epoch();
   if((g_gr_drop_key_epoch != key_epoch) || (g_gr_drop_impl_epoch != impl_epoch), {
     g_gr_drop_handles.with_mut(xs => xs.clear());
@@ -3961,13 +3962,27 @@ _gr_owned_drops :: (fn(ty : &TypeValue, env : &Environment) -> ArrayList(TypeVal
   });
   (slot : usize) = g_gr_drop_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_gr_drop_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
-    return(match(g_gr_drop_answers.with({ slot }(xs) => xs.get(slot).cloned()), .Some(a) => a, .None => ArrayList(TypeValue).new()));
+    known := match(g_gr_drop_answers.with({ slot }(xs) => xs.get(slot).cloned()), .Some(a) => a, .None => ArrayList(TypeValue).new());
+    if(type_key_memo_check_enabled(), {
+      again := ArrayList(TypeValue).new();
+      again_seen := ArrayList(TypeValue).new();
+      _gr_collect_owned_drops(ty, env, &mut again, &mut again_seen, u32(0));
+      (same : bool) = (again.len() == known.len());
+      (i : usize) = usize(0);
+      while(same && (i < known.len()), i = (i + usize(1)), {
+        same = (type_key(&known(i)) == type_key(&again(i)));
+      });
+      if(!same, {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: owned drops of ${type_to_string(ty)}: ${known.len().to_string()} remembered, ${again.len().to_string()} found again`);
+      });
+    });
+    return(known);
   });
   out := ArrayList(TypeValue).new();
   seen := ArrayList(TypeValue).new();
   _gr_collect_owned_drops(ty, env, &mut out, &mut seen, u32(0));
   // Recorded only when no registry the answer read moved meanwhile.
-  if((key_epoch == type_registry_epoch()) && (impl_epoch == trait_impl_epoch()) && type_identity_cacheable(ty), {
+  if((key_epoch == type_answers_epoch()) && (impl_epoch == trait_impl_epoch()) && type_identity_cacheable(ty), {
     if(g_gr_drop_handles.with(_c_len_7) >= TYPE_IDENTITY_CACHE_CAP, {
       g_gr_drop_handles.with_mut(xs => xs.clear());
       g_gr_drop_answers.with_mut(xs => xs.clear());

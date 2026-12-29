@@ -40,19 +40,8 @@ import("std/fmt");
 /// `type_key` may be fronted by an identity cache that is cleared when the
 /// epoch moves (`type_identity_slot`, types/utils.yo).
 (mut(g_type_key_epoch) : u64) = u64(0);
-/// The type-registry epoch: bumped whenever one of those registries gains or
-/// changes any entry. It moves with each new type, so a memo of an answer that
-/// also reads something no epoch covers (the constructor values, the closures'
-/// capture verdicts) is stamped with this one.
-(mut(g_type_registry_epoch) : u64) = u64(0);
-bump_type_registry_epoch :: (fn(ensures(type_registry_epoch() != u64(0))) -> unit)({
-  g_type_registry_epoch = (g_type_registry_epoch + u64(1));
-});
-type_registry_epoch :: (fn(ensures(e == g_type_registry_epoch)) -> (e : u64))(g_type_registry_epoch);
-/// Move both epochs.
 bump_type_key_epoch :: (fn() -> unit)({
   g_type_key_epoch = (g_type_key_epoch + u64(1));
-  bump_type_registry_epoch();
 });
 type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
 /// The type-shape epoch: bumped whenever something a structural walk of a
@@ -85,6 +74,65 @@ bump_type_ctor_epoch :: (fn(ensures(g_type_ctor_epoch == (old(g_type_ctor_epoch)
   g_type_ctor_epoch = (g_type_ctor_epoch + u64(1));
 });
 type_ctor_epoch :: (fn(ensures(epoch == g_type_ctor_epoch)) -> (epoch : u64))(g_type_ctor_epoch);
+/// What is recorded beside a type, under the id of its declaration or instance, and
+/// is no part of a key or of the type's shape. One bit for each table.
+TypeFact :: enum(
+  /// The name a binding gave it (`type_binding_name`, types/creators.yo).
+  BindingName,
+  /// The arguments a struct's final was stamped with, and the value arguments of an
+  /// instance (types/creators.yo).
+  Arguments,
+  /// The constructor that made it: `lookup_struct_ctor_fid`,
+  /// `lookup_trait_ctor_fid` (expr-info.yo), `lookup_enum_cfid` (value.yo).
+  Constructor,
+  /// The value of a constructor (`lookup_type_ctor_value`, value.yo).
+  ConstructorValue,
+  /// An enum's declaration (types/guards.yo).
+  Declaration,
+  /// Its module (`type_decl_module`, types/guards.yo).
+  Module,
+  /// Whether the closure of a capture struct is `Send`, `Sync`, `Acyclic`
+  /// (evaluator/utils/closure.yo).
+  Captures
+);
+derive(TypeFact, Copy, Clone);
+_type_fact_bit :: (fn(fact : TypeFact, ensures(b != u32(0))) -> (b : u32))(
+  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64))
+);
+/// The facts that somebody asked for and did not find, by id. Recording any other
+/// fact changes no answer that was given before.
+(g_type_facts_missed : RefCell(HashMap(String, u32))) = RefCell(HashMap(String, u32)).new(HashMap(String, u32).new());
+(mut(g_type_facts_epoch) : u64) = u64(0);
+_type_facts_missed_of :: (fn(id : &String, ensures(g_type_facts_missed.with(m => m.len()) >= if(bits == u32(0), usize(0), usize(1)))) -> (bits : u32))(
+  g_type_facts_missed.with({ id : &id.* }(m) => m.get(id).copied()).unwrap_or(u32(0))
+);
+/// Note that `fact` was asked of `id` and is not recorded; true the first time.
+note_type_fact_missing :: (fn(fact : TypeFact, id : &String, ensures(!first || (g_type_facts_missed.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  bits := _type_facts_missed_of(id);
+  first := ((bits & _type_fact_bit(fact)) == u32(0));
+  if(first, {
+    key := id.clone();
+    all := (bits | _type_fact_bit(fact));
+    _ := g_type_facts_missed.with_mut({ key, all }(m) => m.insert(key, all));
+  });
+  first
+});
+/// `fact` is now recorded for `id`, where nothing was. An enum's declaration is a
+/// part of its key too.
+type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch >= old(g_type_facts_epoch))) -> unit)(
+  if((_type_facts_missed_of(id) & _type_fact_bit(fact)) != u32(0), {
+    type_fact_changed();
+    match(fact, .Declaration => bump_type_key_epoch(), _ => ());
+  })
+);
+/// A recorded fact has another value.
+type_fact_changed :: (fn(ensures(g_type_facts_epoch > old(g_type_facts_epoch))) -> unit)({
+  g_type_facts_epoch = (g_type_facts_epoch + u64(1));
+});
+/// The epoch of a memo whose answer may read anything about a closed type: its
+/// key, its shape and the facts beside it. Each part only grows, so the sum is
+/// the same only when each part is. The impls have their own, `trait_impl_epoch`.
+type_answers_epoch :: (fn(ensures(e >= g_type_facts_epoch)) -> (e : u64))(g_type_key_epoch + g_type_shape_epoch + g_type_facts_epoch);
 /// Record `display` (`Ctor(Arg, …)`) for the type with id `type_id`. The
 /// first registration wins — one id is minted by one constructor call.
 register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit)({
@@ -108,8 +156,8 @@ _note_type_text :: (fn(id : &String, ensures(!first || (g_type_display_missed.wi
 });
 /// What `type_to_string` prints for the type `id` changed: a name was
 /// registered, or a nameless trait got a member.
-type_text_moved :: (fn(id : &String, ensures(type_registry_epoch() != u64(0))) -> unit)(
-  if(g_type_display_missed.with({ id : &id.* }(m) => m.contains(id)), bump_type_key_epoch(), bump_type_registry_epoch())
+type_text_moved :: (fn(id : &String, ensures(type_key_epoch() >= old(type_key_epoch()))) -> unit)(
+  if(g_type_display_missed.with({ id : &id.* }(m) => m.contains(id)), bump_type_key_epoch(), ())
 );
 /// The registered display name for `type_id`, if any.
 type_display_name :: (fn(type_id_ : &String) -> Option(String))(
@@ -657,4 +705,5 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
 export(register_type_display_name, type_text_moved, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch, bump_type_registry_epoch, type_registry_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_ctor_epoch, type_ctor_epoch);
+export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_ctor_epoch, type_ctor_epoch);
+export(TypeFact, note_type_fact_missing, type_fact_added, type_fact_changed, type_answers_epoch);

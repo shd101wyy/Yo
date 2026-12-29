@@ -35,7 +35,7 @@
 { get_all_some_types, resolution_chain_end, is_type_variable } :: import("./types/utils.yo");
 { is_some_type } :: import("./types/guards.yo");
 { lookup_struct_ctor_fid } :: import("./types/creators.yo");
-{ type_to_string } :: import("./types/string.yo");
+{ type_to_string, note_type_fact_missing, type_fact_added, type_fact_changed } :: import("./types/string.yo");
 { EvalValue, ValueCell, is_unknown_val } :: import("./value.yo");
 {
   AstExpr,
@@ -2993,12 +2993,20 @@ register_trait_ctor_fid :: (fn(trait_id : &String, ctor_fid : &String) -> unit)(
       trait_id_owned := trait_id.clone();
       ctor_fid_owned := ctor_fid.clone();
       g_trait_ctor_fids.with_mut({ trait_id_owned, ctor_fid_owned }(m) => m.insert(trait_id_owned.clone(), ctor_fid_owned));
+      type_fact_added(.Constructor, trait_id);
     }
   );
 });
 /// The constructor funcId stamped for `trait_id`, if any.
 lookup_trait_ctor_fid :: (fn(trait_id : &String) -> Option(String))(
-  g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
+  match(
+    g_trait_ctor_fids.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Constructor, trait_id);
+      Option(String).None
+    }
+  )
 );
 /// The type arguments a parameterized trait was instantiated with, by trait
 /// id (the companion of `g_trait_ctor_fids` above). A constructor
@@ -3017,13 +3025,21 @@ register_trait_type_args :: (fn(trait_id : &String, args : &ArrayList(TypeValue)
       trait_id_owned := trait_id.clone();
       args_owned := args.clone();
       g_trait_type_args.with_mut({ trait_id_owned, args_owned }(m) => m.insert(trait_id_owned.clone(), args_owned));
+      type_fact_added(.Arguments, trait_id);
     }
   );
 });
 /// The type arguments the trait with id `trait_id` was instantiated with
 /// (`register_trait_type_args`), when it is a parameterized trait's mint.
 lookup_trait_type_args :: (fn(trait_id : &String) -> Option(ArrayList(TypeValue)))(
-  g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned())
+  match(
+    g_trait_type_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(known) => Option(ArrayList(TypeValue)).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Arguments, trait_id);
+      Option(ArrayList(TypeValue)).None
+    }
+  )
 );
 /// The name a parameterized trait's constructor was called by, by trait id
 /// (`Same` for the trait `Same(Q)` mints): the head of the written call, which
@@ -3055,6 +3071,7 @@ register_trait_value_args :: (fn(trait_id : &String, values : &ArrayList(String)
     trait_id_owned := trait_id.clone();
     values_owned := values.clone();
     g_trait_value_args.with_mut({ trait_id_owned, values_owned }(m) => m.insert(trait_id_owned, values_owned));
+    type_fact_added(.Arguments, trait_id);
   });
 });
 /// The value arguments of the trait `trait_id` (`register_trait_value_args`);
@@ -3065,7 +3082,14 @@ lookup_trait_value_args :: (
     ensures(r.is_empty() || g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.contains_key(trait_id)))
   ) -> (r : ArrayList(String))
 )(
-  g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()).unwrap_or(ArrayList(String).new())
+  match(
+    g_trait_value_args.with({ trait_id : &trait_id.* }(m) => m.get(trait_id).cloned()),
+    .Some(values) => values,
+    .None => {
+      _ := note_type_fact_missing(.Arguments, trait_id);
+      ArrayList(String).new()
+    }
+  )
 );
 /// The id of each trait instance over concrete arguments, by
 /// `trait_instance_key` (`types/type-key.yo`): `Conv(u8)`'s id, which an
