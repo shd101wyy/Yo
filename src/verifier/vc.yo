@@ -65,7 +65,7 @@
 { lookup_method_callee_value, lookup_lowering, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_adopt_env } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref, fn_param_slots, fn_result_slot, t_slot_is_borrow, t_slot_pointee } :: import("../types/definitions.yo");
 { _result_origin_roots } :: import("../evaluator/values/impl.yo");
-{ canonical_module_path, debug_knob, parse_raw_int } :: import("../utils.yo");
+{ canonical_module_path, debug_knob, parse_raw_int, line_of_row } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
@@ -1803,7 +1803,7 @@ _emit :: (
   // `~3`, … in walk order.
   base_name := match(
     site,
-    .Some(gs) => `${ctx.fn_name}/${label}@${(gs.row + usize(1)).to_string()}:${(gs.column + usize(1)).to_string()}`,
+    .Some(gs) => `${ctx.fn_name}/${label}@${line_of_row(usize(gs.row)).to_string()}:${(gs.column + usize(1)).to_string()}`,
     .None => `${ctx.fn_name}/${label}`
   );
   (dup_count : usize) = usize(0);
@@ -3019,7 +3019,7 @@ _emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr
     &at,
     .Some(r) => {
       rt := ast_expr_token(r);
-      `@${(usize(rt.*.row) + usize(1)).to_string()}:${(usize(rt.*.column) + usize(1)).to_string()}`
+      `@${line_of_row(usize(rt.*.row)).to_string()}:${(usize(rt.*.column) + usize(1)).to_string()}`
     },
     .None => String.new()
   );
@@ -4401,7 +4401,7 @@ _yield_stmt_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   n := _next_fresh(ctx);
   item := Rc.new(VcTermNode.Var(name : `__yo_yield_item${n.to_string()}`, sort : item_sort));
   yt := ast_expr_token(e);
-  suffix := `@${(usize(yt.*.row) + usize(1)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
+  suffix := `@${line_of_row(usize(yt.*.row)).to_string()}:${(usize(yt.*.column) + usize(1)).to_string()}`;
   saved_names := ArrayList(String).new();
   saved_vals := ArrayList(Option(VcTerm)).new();
   // GENERATORS §7: "`P` reads `v` and the function's parameters as they
@@ -4786,7 +4786,7 @@ _assume_accepts :: (fn(ctx : &mut VcCtx, a_term : &VcTerm) -> bool)({
 /// `@row:col` of `e`'s token, the suffix an obligation at a site carries.
 _site_suffix :: (fn(e : &AstExpr) -> String)({
   t := ast_expr_token(e);
-  `@${(usize(t.*.row) + usize(1)).to_string()}:${(usize(t.*.column) + usize(1)).to_string()}`
+  `@${line_of_row(usize(t.*.row)).to_string()}:${(usize(t.*.column) + usize(1)).to_string()}`
 });
 /// The coroutine being proved owes each clause of `kind` (`yields` at a
 /// `yield`, `completes` where it completes) about `value`, the resume in
@@ -10075,7 +10075,7 @@ _callee_requires_without_check :: (fn(fid : &FuncId, ri : usize, req : &AstExpr,
     return(Option(String).None);
   });
   tok := ast_expr_token(e);
-  Option(String).Some(`requires#${ri.to_string()}@${(usize(tok.*.row) + usize(1)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`)
+  Option(String).Some(`requires#${ri.to_string()}@${line_of_row(usize(tok.*.row)).to_string()}:${(usize(tok.*.column) + usize(1)).to_string()}`)
 });
 /// DEFAULT_ON_VERIFICATION D17, the unwalked caller: a body the walk could
 /// not enter owes no call-site obligation, so a call in it whose callee's
@@ -11187,7 +11187,7 @@ _record_callee_fact :: (
   ctok := ast_expr_token(e);
   _emit(
     ctx,
-    `feasible@${(usize(ctok.*.row) + usize(1)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
+    `feasible@${line_of_row(usize(ctok.*.row)).to_string()}:${(usize(ctok.*.column) + usize(1)).to_string()}`,
     ArrayList(VcTerm).new(),
     Rc.new(VcTermNode.BoolLit(false)),
     Option(GuardSite).None,

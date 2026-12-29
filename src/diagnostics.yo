@@ -10,9 +10,10 @@
 //! 0-based internally (the `Token` basis) and RUNE columns, not bytes; the
 //! `+1` is display-only, and the caret padding counts runes so the underline
 //! lands under the right character on lines with multibyte text before it.
-{ module_shown_path, module_text } :: import("./utils.yo");
+{ module_shown_path, module_text, line_of_row, row_in_text } :: import("./utils.yo");
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
+{ stdout, fflush } :: import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
@@ -36,6 +37,11 @@ set_error_format :: (fn(mode : &String) -> unit)({
   g_error_format = mode.clone();
 });
 error_format :: (fn() -> String)(g_error_format.clone());
+/// Write out what stdout holds: in a pipe or a file it is buffered.
+flush_stdout :: (fn() -> unit)({
+  _rc := unsafe(fflush(.Some(stdout)));
+});
+export(flush_stdout);
 /// Print already-rendered diagnostic text on the right stream: JSON Lines
 /// are DATA (stdout); human/short go to stderr like every compiler's
 /// diagnostics.
@@ -43,7 +49,12 @@ emit_rendered_text :: (fn(text : &String) -> unit)({
   fmt := g_error_format.clone();
   cond(
     ((fmt == "json") || (fmt == "sarif")) => println(text),
-    true => eprintln(text)
+    true => {
+      // When both streams go to one place, the error starts on a line of its own, after what
+      // was printed before it.
+      flush_stdout();
+      eprintln(text);
+    }
   );
 });
 (mut(g_stdout_is_data) : bool) = false;
@@ -1275,7 +1286,7 @@ _render_block :: (fn(d : &Diagnostic, w : usize, color : bool, out : &mut ArrayL
     mi = (mi + usize(1));
   });
   if(d.span.path.len() > usize(0), {
-    row_plus1 := (d.span.row + usize(1));
+    row_plus1 := line_of_row(usize(d.span.row));
     col_plus1 := (d.span.col + usize(1));
     indent := String.from(" ").repeat(w + usize(1));
     out.push(_colorize(`${indent}--> ${_display_path(&d.span.path)}:${row_plus1}:${col_plus1}`, _ANSI_LOCATION, color));
@@ -1334,7 +1345,7 @@ _render_diagnostics_human_colored :: (
     match(
       diagnostics.get(di).cloned(),
       .Some(d) => {
-        w = _max_usize(w, _row_digits(d.span.row + usize(1)));
+        w = _max_usize(w, _row_digits(line_of_row(usize(d.span.row))));
       },
       .None => ()
     );
@@ -1370,10 +1381,10 @@ render_diagnostics_short :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)
         match(
           &d.code,
           .Some(c) => out.push(
-            `${_display_path(&d.span.path)}:${(d.span.row + usize(1))}:${(d.span.col + usize(1))}: ${prefix}[${c}]: ${head}`
+            `${_display_path(&d.span.path)}:${line_of_row(usize(d.span.row))}:${(d.span.col + usize(1))}: ${prefix}[${c}]: ${head}`
           ),
           .None => out.push(
-            `${_display_path(&d.span.path)}:${(d.span.row + usize(1))}:${(d.span.col + usize(1))}: ${prefix}: ${head}`
+            `${_display_path(&d.span.path)}:${line_of_row(usize(d.span.row))}:${(d.span.col + usize(1))}: ${prefix}: ${head}`
           )
         );
       },
@@ -1405,7 +1416,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
         span_keys.push(String.from("file"));
         span_vals.push(JsonValue.Str(value : module_text(&d.span.path)));
         span_keys.push(String.from("row"));
-        span_vals.push(JsonValue.Number(value : f64(d.span.row)));
+        span_vals.push(JsonValue.Number(value : f64(row_in_text(d.span.row))));
         span_keys.push(String.from("col"));
         span_vals.push(JsonValue.Number(value : f64(d.span.col)));
         span_keys.push(String.from("end_col"));
@@ -1440,7 +1451,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
               rk.push(String.from("file"));
               rv.push(JsonValue.Str(value : module_text(&r.span.path)));
               rk.push(String.from("row"));
-              rv.push(JsonValue.Number(value : f64(r.span.row)));
+              rv.push(JsonValue.Number(value : f64(row_in_text(r.span.row))));
               rk.push(String.from("col"));
               rv.push(JsonValue.Number(value : f64(r.span.col)));
               rk.push(String.from("end_col"));
@@ -1455,7 +1466,7 @@ render_diagnostics_json :: (fn(diagnostics : &ArrayList(Diagnostic)) -> String)(
                   sk := ArrayList(String).new();
                   sv := ArrayList(JsonValue).new();
                   sk.push(String.from("row"));
-                  sv.push(JsonValue.Number(value : f64(sp.row)));
+                  sv.push(JsonValue.Number(value : f64(row_in_text(sp.row))));
                   sk.push(String.from("col"));
                   sv.push(JsonValue.Number(value : f64(sp.col)));
                   sk.push(String.from("end_col"));
@@ -1497,7 +1508,7 @@ _sarif_region :: (fn(span : &Span) -> JsonValue)({
   keys := ArrayList(String).new();
   vals := ArrayList(JsonValue).new();
   keys.push(String.from("startLine"));
-  vals.push(JsonValue.Number(value : f64(span.row + usize(1))));
+  vals.push(JsonValue.Number(value : f64(line_of_row(usize(span.row)))));
   keys.push(String.from("startColumn"));
   vals.push(JsonValue.Number(value : f64(span.col + usize(1))));
   keys.push(String.from("endColumn"));

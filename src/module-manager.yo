@@ -26,7 +26,7 @@ env_mod :: import("std/env");
 { record_input_file, input_hashing_enabled, module_load_begin, module_load_end, module_cache_hit } :: import("./input-record.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
-{ profile_record_module, module_text } :: import("./utils.yo");
+{ profile_record_module, module_text, ROWS_PER_PARSE, parse_of_row, rows_of_next_parse } :: import("./utils.yo");
 {
   AstExpr,
   ast_expr_id,
@@ -42,7 +42,7 @@ env_mod :: import("std/env");
 } :: import("./expr.yo");
 { fnv1a64, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
-{ parse } :: import("./parser.yo");
+{ parse_from_row } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
 { source_text, tokenize } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
@@ -689,10 +689,19 @@ _statement_token_hashes :: (fn(src : &String, module : &String, ensures(r.len() 
 /// where it stood.
 _tree_shows_every_edit :: (fn(walk : &ModuleWalk, src : &String, changed : usize, ensures(!r || (changed <= (src.len() + usize(1))))) -> (r : bool))({
   // A round puts the statements it parsed again into the walk, so the
-  // youngest statement holds the text of the last round.
+  // statement of the latest parse holds the text of the last round. An id alone
+  // does not tell: the evaluation puts a new node in the place of some.
   (mut(youngest) : Option(AstExpr)) = .None;
   for(walk.*.*.begin_exprs_snapshot(), e => {
-    if(match(&youngest, .Some(y) => (ast_expr_id(&e) > ast_expr_id(y)), .None => true), {
+    is_younger := match(
+      &youngest,
+      .Some(y) => {
+        (a, b) := (parse_of_row(usize(ast_expr_token(&e).*.row)), parse_of_row(usize(ast_expr_token(y).*.row)));
+        (a > b) || ((a == b) && (ast_expr_id(&e) > ast_expr_id(y)))
+      },
+      .None => true
+    );
+    if(is_younger, {
       youngest = .Some(e);
     });
   });
@@ -2439,11 +2448,21 @@ _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(Arra
     }
   )
 );
+/// Parse `src`, the text of the module `module_path`, for its evaluation. In a
+/// watch the rows are ones that no parse of the file had before
+/// (`rows_of_next_parse`).
+_parse_module :: (fn(src : &String, module_path : &String, ensures(match(&r, .Ok(exprs) => (exprs.is_empty() || !src.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(AstExpr), AnyError)))(
+  match(
+    rows_of_next_parse(module_path, src),
+    .Some(first) => parse_from_row(src, module_path, first),
+    .None => .Err(dyn(Box.new(`${module_text(module_path)}: a watch takes files of fewer than ${ROWS_PER_PARSE.to_string()} lines`)))
+  )
+);
 /// Parse `src` as the module `module_path`, and judge its type parameters'
 /// names (E0412), capturing an error of either the same way.
 _parse_capturing_error :: (fn(src : &String, module_path : &String, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
   exprs := match(
-    parse(src, module_path),
+    _parse_module(src, module_path),
     .Ok(v) => v,
     .Err(err) => {
       _stash_load_error(render_any_error(&err));
@@ -3324,7 +3343,7 @@ mm_load_file :: (
     )
   );
   (src : String) = source_text(src_bytes);
-  exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
+  exprs := match(_parse_module(&src, &input_path), .Ok(v) => v, .Err(err) => return(.Ok(_failed_load_outcome(&err))));
   _record_static_import_edges(mm_resolve_entry_abs(input_path.clone(), std_path.clone()), &exprs, std_path.clone());
   if(verbose, {
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);

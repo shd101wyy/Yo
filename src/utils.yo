@@ -430,6 +430,71 @@ stable_occurrence_key :: (fn(key : &String) -> usize)({
 /// it: once `String` is a value (VALUES_BY_DEFAULT V2b) a copy out of the map
 /// is a byte copy per mint (plans/archive/VBD_HANDOVER_2026-10-19.md §3.1).
 (g_stable_type_id_owner_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
+// ---------------------------------------------------------------------------
+// The rows of a file that one process parses more than once
+// ---------------------------------------------------------------------------
+//
+// Many facts are kept under the source position they were found at. A watch that
+// evaluates the new text of a file would find a fact of the old text wherever new
+// code stands in the place of old code. So there every parse of a file has rows of
+// its own: a token's row is the row in the text plus `ROWS_PER_PARSE` times the
+// number of parses of the file before. A place that shows a row takes the offset
+// off, with `row_in_text` or `line_of_row` (`scripts/check-shown-rows.py`).
+//
+// Nothing else asks for it, so a build never has such a row: names in the C are
+// made from positions.
+/// More rows than any file has that a watch takes (`rows_of_next_parse`).
+ROWS_PER_PARSE :: usize(262144);
+/// `u32` rows leave room for this many parses of one file.
+PARSES_PER_FILE :: usize(16384);
+(mut(g_parses_have_rows) : bool) = false;
+/// The most parses that any one file has had.
+(mut(g_most_parses) : usize) = usize(0);
+(g_parses_of : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
+/// The number of a file's first parse: 0 but for `YO_DEBUG_PARSES_BEFORE`.
+(mut(g_parses_before) : usize) = usize(0);
+/// From here on every parse of a file has rows of its own, as if it had been parsed `before`
+/// times. For `yo check` alone: nothing that makes C may come after it.
+give_every_parse_its_rows :: (fn(before : usize) -> unit)({
+  g_parses_have_rows = true;
+  g_parses_before = before;
+});
+parses_have_rows :: (fn(ensures(r == g_parses_have_rows)) -> (r : bool))(g_parses_have_rows);
+/// The row at which the next parse of `module_path` starts: 0, unless parses have rows of their
+/// own. `.None` when the text `src` has too many rows for that, or the file too many parses.
+rows_of_next_parse :: (fn(module_path : &String, src : &String, ensures(match(&r, .Some(first) => ((first.* % ROWS_PER_PARSE) == usize(0)), .None => g_parses_have_rows))) -> (r : Option(usize)))({
+  if(!g_parses_have_rows, return(.Some(usize(0))));
+  (mut(rows) : usize) = usize(1);
+  (mut(i) : usize) = usize(0);
+  while(i < src.len(), i = (i + usize(1)), {
+    if(src.byte_at(i) == u8(10), {
+      rows = (rows + usize(1));
+    });
+  });
+  key := canonical_module_path(module_path);
+  n := g_parses_of.with({ key : &key }(m) => m.get(key).copied()).unwrap_or(g_parses_before);
+  if((rows >= ROWS_PER_PARSE) || (n >= PARSES_PER_FILE), return(.None));
+  _old := g_parses_of.with_mut({ key, n }(m) => m.insert(key, n + usize(1)));
+  g_most_parses = if(g_most_parses > n, g_most_parses, n + usize(1));
+  .Some(n * ROWS_PER_PARSE)
+});
+/// Whether every file can be parsed `n` times more.
+parses_left :: (fn(n : usize, ensures(r == ((g_most_parses + n) <= PARSES_PER_FILE))) -> (r : bool))((g_most_parses + n) <= PARSES_PER_FILE);
+/// Which parse of its file the row `row` belongs to, from 0.
+parse_of_row :: (fn(row : usize, ensures(g_parses_have_rows || (r == usize(0)))) -> (r : usize))(
+  if(g_parses_have_rows, row / ROWS_PER_PARSE, usize(0))
+);
+/// The row in the text of a token's `row`, from 0.
+row_in_text :: (fn(row : usize, ensures(!g_parses_have_rows || (r < ROWS_PER_PARSE))) -> (r : usize))(
+  if(g_parses_have_rows, row % ROWS_PER_PARSE, row)
+);
+/// The number of the line of a token's `row`, from 1, as it is shown.
+line_of_row :: (fn(row : usize, ensures(r > usize(0))) -> (r : usize))(row_in_text(row) + usize(1));
+/// What a key made from a place inside a file says of the parse: nothing for the first one.
+parse_mark :: (fn(row : usize, ensures(r.is_empty() == (parse_of_row(row) == usize(0)))) -> (r : String))({
+  n := parse_of_row(row);
+  if(n == usize(0), String.new(), `~${n.to_string()}`)
+});
 /// A top-level statement of a module, as an anchor for identity mints
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.3): where it starts, and a label
 /// that does not depend on where it is — the bound name (`P` for
@@ -465,15 +530,18 @@ _anchored_position :: (fn(module_path : &String, row : usize, column : usize, en
   match(
     _enclosing_anchor(module_path, row, column),
     .Some(a) => {
+      // The offset of a parse is the same in both rows and falls out of the
+      // difference, so the mark says which parse this is.
       drow := (row - a.row);
-      (`@${a.label}:${drow}:${column}`, `_${a.label}_r${drow}c${column}`)
+      mark := parse_mark(row);
+      (`@${a.label}:${drow}:${column}${mark}`, `_${a.label}_r${drow}c${column}${mark}`)
     },
     .None => (`${row}:${column}`, `_r${row}c${column}`)
   )
 );
 /// The key of `_anchored_position` alone.
 _anchored_key :: (fn(module_path : &String, row : usize, column : usize, ensures(!key.is_empty())) -> (key : String))(
-  match(_enclosing_anchor(module_path, row, column), .Some(a) => `@${a.label}:${row - a.row}:${column}`, .None => `${row}:${column}`)
+  match(_enclosing_anchor(module_path, row, column), .Some(a) => `@${a.label}:${row - a.row}:${column}${parse_mark(row)}`, .None => `${row}:${column}`)
 );
 /// The top-level statement of a registered module that encloses a position.
 _enclosing_anchor :: (fn(module_path : &String, row : usize, column : usize, ensures(match(&r, .Some(a) => (a.row <= row), .None => true))) -> (r : Option(TopLevelAnchor)))({
@@ -2194,6 +2262,7 @@ private_field_blocked :: (
   )
 );
 export(private_field_blocked);
+export(ROWS_PER_PARSE, PARSES_PER_FILE, give_every_parse_its_rows, parses_have_rows, rows_of_next_parse, parses_left, parse_of_row, row_in_text, line_of_row, parse_mark);
 export(PRELUDE_MODULE_KEY, set_std_module_root, is_std_module_key, std_module_key, module_key_of_path, module_fs_path, std_module_display, canonical_module_file);
 export(set_project_module_root, has_project_module_root, forget_project_module_root, names_no_directory, name_entry_module, forget_entry_spelling, entry_spelling, module_shown_path, module_names_state, restore_module_names, module_key_display, module_key_directories, module_names_beside);
 export(canonical_module_path, canonical_module_dir, display_module_path, is_private_member_name, member_visible_from, private_member_blocked, module_text, site_text);
