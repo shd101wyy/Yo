@@ -1,0 +1,21 @@
+//! What a contract clause lends ends with the clause (`evaluate_match`,
+//! src/evaluator/exprs/match.yo). One program: two loads in one process declare
+//! std twice.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ analyze_document, AnalyzeOutcome } :: import("../../src/lsp/diagnostics.yo");
+{ local_borrows_mark } :: import("../../src/evaluator/utils.yo");
+{ mm_set_open_document, resolve_std_path } :: import("../../src/module-manager.yo");
+
+_CLAUSE :: "{ ArrayList } :: import(\"std/collections/array-list\");\nfirst :: (fn(xs : &ArrayList(i32), ensures(match(xs.get(usize(0)), .Some(a) => (a.* == r), .None => (r == i32(0))))) -> (r : i32))(match(xs.get(usize(0)), .Some(a) => a.*, .None => i32(0)));\nmain :: (fn() -> unit)({\n  _x := first(&ArrayList(i32).new());\n});\nexport(main);\n";
+
+test("the lends of a match in a clause end with the clause", {
+  path := `/tmp/yo_clause_borrows/app.yo`;
+  mm_set_open_document(&path, &String.from(_CLAUSE));
+  mut(out) := ArrayList(AnalyzeOutcome).new();
+  _diags := analyze_document(&path, String.from(_CLAUSE), &resolve_std_path(), io, &mut out);
+  assert(match(out.get(usize(0)), .Some(oc) => oc.ok, .None => false), "the program has no error");
+  left := local_borrows_mark();
+  assert((left.borrows == usize(0)) && (left.patterns == usize(0)), "no lend outlives the module");
+});
