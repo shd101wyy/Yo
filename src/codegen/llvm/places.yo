@@ -44,6 +44,21 @@ StaticObject :: struct(at : IrValue, starts_as : String);
 /// (`errno`, `SIZE_MAX`) and the type a value of it has.
 COutside :: struct(spelling : String, c_type : String);
 derive(COutside, Clone);
+/// What the step being printed has that no other function has (`suspend.yo`).
+StepAt :: struct(
+  /// Where its frame keeps the state, and how.
+  state : IrValue,
+  state_kept : Kept,
+  /// Where the end leaves the body's result, and a `yield` what it hands out.
+  result : IrValue,
+  item : IrValue,
+  /// Where the argument of the resume in progress is; `.None` when it has no
+  /// bytes.
+  argument : Option(IrValue),
+  /// The block each state goes on in, `.None` for one no path reaches.
+  resumes : ArrayList(Option(IrBlock))
+);
+derive(StepAt, Clone);
 /// The printer of one module: the writer it fills and what holds for each
 /// body. The target is the compiler's current one, which `integer_layout`
 /// reads too.
@@ -70,6 +85,8 @@ Printer :: struct(
   /// The address that is the id of each type one of that body's constants asks
   /// the id of (`ConstKind.TypeId`), as `outside`.
   type_ids : HashMap(ConstId, IrValue),
+  /// That body is a step, and these are its places.
+  step : Option(StepAt),
   /// The bytes of the module's texts, one object for equal ones.
   texts : HashMap(String, IrValue),
   /// The module's objects of statics, one for each `Static.id`.
@@ -101,6 +118,7 @@ impl(
       addresses : ArrayList(Option(IrValue)).new(),
       outside : HashMap(LocalId, COutside).new(),
       type_ids : HashMap(ConstId, IrValue).new(),
+      step : .None,
       texts : HashMap(String, IrValue).new(),
       objects : HashMap(String, StaticObject).new(),
       constants : HashMap(String, IrValue).new(),
@@ -119,6 +137,7 @@ impl(
     self.addresses.clear();
     self.outside.clear();
     self.type_ids.clear();
+    self.step = .None;
     self.statics.clear();
     for(body.statics.indices(), _i => {
       self.statics.push(KnownObject.Unmade);
@@ -399,31 +418,32 @@ is_compile_time_field :: (
 )(
   match(base, Rc(.Struct({ id })) => get_struct_field_comptime_flags(id).is_some_and(flags => flags.get(i).copied().unwrap_or(false)), _ => false)
 );
-/// The byte of a value of the struct, tuple or union `base` its field `i`
-/// starts at, `field` being that field's type. A field with no storage
-/// (`unit`) is at byte 0.
-field_offset :: (fn(p : &Printer, base : &TypeValue, i : usize, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
+/// The byte of a value of the struct, tuple or union `base` its member `label`
+/// starts at, `field` being that member's type. One with no storage (`unit`) is
+/// at byte 0.
+member_offset :: (fn(p : &Printer, base : &TypeValue, label : &String, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))({
   shape := type_shape(&_as_stored(base));
   match(
     &shape,
     // A newtype is its field.
     .Same(_) => .Ok(usize(0)),
     .Overlay(..) => .Ok(usize(0)),
-    .Record(names, _) => {
-      label := match(base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(i).unwrap_or(String.new()), _ => `_${i}`);
-      match(
-        _member_named(names, &label),
-        .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
-        .None => cond(
-          is_erased_type(field) => .Ok(usize(0)),
-          true => .Err(unprinted(Why.Layout, `the field ${label} of ${type_to_string_for_message(base)} has no storage`))
-        )
+    .Record(names, _) => match(
+      _member_named(names, label),
+      .Some(at) => .Ok(try(_shape_layout_at(p, &shape)).offsets(at)),
+      .None => cond(
+        is_erased_type(field) => .Ok(usize(0)),
+        true => .Err(unprinted(Why.Layout, `the field ${label.*} of ${type_to_string_for_message(base)} has no storage`))
       )
-    },
+    ),
     .Unknown(why) => .Err(unprinted(Why.Layout, why.clone())),
     _ => .Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no fields`))
   )
 });
+/// `member_offset` of the field `i` of `base`.
+field_offset :: (fn(p : &Printer, base : &TypeValue, i : usize, field : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(usize, Unprinted)))(
+  member_offset(p, base, &match(base, Rc(.Struct({ field_labels })) => field_labels.get_cloned(i).unwrap_or(String.new()), _ => `_${i}`), field)
+);
 /// How many of `fields`, before the one at `end`, have a member in the
 /// payload's record: a `unit` one has none.
 _stored_before :: (fn(fields : &SharedList(TypeValue), end : usize, ensures(n <= end)) -> (n : usize))({
@@ -818,6 +838,6 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   p.w.start_block(joined);
   .Ok(p.w.emit_load(word, slot, usize(p.target.pointer_size_bits / u32(8))))
 });
-export(KnownObject, StaticObject, Printer);
+export(KnownObject, StaticObject, StepAt, Printer);
 export(Hold, Kept, Held, layout_at, kept_of, load, store, offset_from);
-export(field_offset, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
+export(field_offset, member_offset, is_compile_time_field, payload_offset, Spot, slot_of, COutside, lent_capture, spot_of, spot_to_read, TagBytes, tag_bytes, store_variant, variant_index);
