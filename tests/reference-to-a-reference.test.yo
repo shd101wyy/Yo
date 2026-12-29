@@ -1,15 +1,25 @@
 // Nothing coerces a reference to a reference into a reference to its referent
 // (issues/fixed/2026-12-29-a-reference-to-a-reference-passed-for-a-reference-is-c-that-does-not-compile.md).
 // A bare binding `b : &&i32` at a `&i32` parameter passed the bits of its
-// pointer as the number.
+// pointer as the number, and `h(mm)` with `mm : &mut &mut i32` wrote through
+// the pointer to the pointer.
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 _plus :: (fn(p : &i32) -> i32)(p.* + i32(1));
 _len :: (fn(p : &str) -> usize)(p.len());
-_long :: (fn(p : &String) -> bool)(p.len() > usize(2));
+_is_long :: (fn(p : &String) -> bool)(p.len() > usize(2));
 _two :: (fn(p : &i32, q : &i32) -> i32)(p.* + q.*);
 _N :: struct(n : i32);
-impl(_N, get : (fn(self : &Self) -> i32)(self.n + i32(1)));
+impl(
+  _N,
+  get : (fn(self : &Self) -> i32)(self.n + i32(1)),
+  bump : (fn(self : &mut Self) -> unit)({
+    self.n = (self.n + i32(1));
+  })
+);
+_add_one :: (fn(p : &mut i32) -> unit)({
+  p.* = (p.* + i32(1));
+});
 comptime_expect_error(
   _rr_bare :: (fn() -> i32)({
     x := i32(1);
@@ -17,16 +27,16 @@ comptime_expect_error(
     b := &a;
     _plus(b)
   }),
-  "nothing coerces a reference to a reference"
+  "is a reference to a reference"
 );
 comptime_expect_error(
   _rr_named_argument :: (fn() -> i32)({
     x := i32(1);
     a := &x;
     b := &a;
-    _two(q : b, p : a)
+    _two(p : a, q : b)
   }),
-  "nothing coerces a reference to a reference"
+  "is a reference to a reference"
 );
 comptime_expect_error(
   _rr_str :: (fn() -> usize)({
@@ -34,25 +44,63 @@ comptime_expect_error(
     b := &s;
     _len(b)
   }),
-  "nothing coerces a reference to a reference"
+  "is a reference to a reference"
 );
 comptime_expect_error(
   _rr_string :: (fn() -> bool)({
     s := String.from("abc");
     a := &s;
     b := &a;
-    _long(b)
+    _is_long(b)
   }),
-  "nothing coerces a reference to a reference"
+  "is a reference to a reference"
+);
+// A generic body is evaluated at its call.
+_rr_generic_body :: (fn(generic(T : Type), v : &T) -> i32)({
+  x := i32(1);
+  a := &x;
+  b := &a;
+  _plus(b)
+});
+comptime_expect_error(
+  _rr_generic_call :: (fn() -> i32)({
+    y := i32(0);
+    _rr_generic_body(&y)
+  }),
+  "is a reference to a reference"
 );
 comptime_expect_error(
-  _rr_generic_body :: (fn(generic(T : Type), v : &T) -> i32)({
+  _rr_lend_of_the_inner :: (fn() -> i32)({
     x := i32(1);
     a := &x;
     b := &a;
-    _plus(b)
+    _plus(&b.*)
   }),
-  "nothing coerces a reference to a reference"
+  "lends the reference"
+);
+comptime_expect_error(
+  _rr_mut_bare :: (fn() -> unit)({
+    mut(y) := i32(1);
+    m := &mut y;
+    mm := &mut m;
+    _add_one(mm);
+  }),
+  "is a reference to a reference"
+);
+comptime_expect_error(
+  _rr_mut_lend_of_the_inner :: (fn() -> unit)({
+    mut(y) := i32(1);
+    m := &mut y;
+    mm := &mut m;
+    _add_one(&mut mm.*);
+  }),
+  "lends the reference"
+);
+comptime_expect_error(
+  _rr_mut_parameter :: (fn(q : &mut &mut i32) -> unit)({
+    _add_one(q);
+  }),
+  "is a reference to a reference"
 );
 test("the referent of a reference to a reference is passed with `.*`", {
   x := i32(1);
@@ -67,7 +115,7 @@ test("the referent of a reference to a reference is passed with `.*`", {
   t := String.from("abc");
   ta := &t;
   tb := &ta;
-  assert(_long(tb.*), "a String");
+  assert(_is_long(tb.*), "a String");
 });
 test("a method call reads through a reference to a reference", {
   k := _N(n : i32(1));
@@ -83,4 +131,18 @@ test("a `cond` arm of a reference type gives the number", {
   b := &a;
   (r : &i32) = cond(false => c, true => b);
   assert(r.* == i32(1), "what `b` refers to refers to");
+});
+test("the referent of a `&mut` reference to a `&mut` reference", {
+  mut(y) := i32(1);
+  m := &mut y;
+  mm := &mut m;
+  _add_one(&mut mm.*.*);
+  assert(y == i32(2), "written through both");
+});
+test("a `&mut` method writes through a reference to a reference", {
+  mut(k) := _N(n : i32(1));
+  m := &mut k;
+  mm := &mut m;
+  mm.bump();
+  assert(k.n == i32(2), "the receiver");
 });

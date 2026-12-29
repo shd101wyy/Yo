@@ -429,7 +429,8 @@ for every place whose type is a reference: with `h.r : &T`, `&h.r` is a
 referent is lent with `&h.r.*`, or passed bare as `h.r` where a `&T` is
 expected.
 A binding declared `&&T` is no `&T` either: passed to a `&T` parameter it is
-E0601, and `b.*` is what to pass.
+E0601, and `b.*` is what to pass. The same holds for `&mut`: with
+`mm : &mut &mut T`, lend `&mut mm.*.*`.
 
 A `&&T` borrows the place that holds the reference, and also what that
 reference borrows. So with `r : &Foo`, a holder of `&r` freezes `r`: re-pointing

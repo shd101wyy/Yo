@@ -39,23 +39,47 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+A `&mut` parameter took one the same way, and wrote through the pointer to the
+pointer: after this program `y` was still 1.
+
+```yo
+{ println } :: import("std/fmt");
+add_one :: (fn(p : &mut i32) -> unit)({
+  p.* = (p.* + i32(1));
+});
+main :: (fn() -> unit)({
+  mut(y) := i32(1);
+  m := &mut y;
+  mm := &mut m;
+  add_one(mm); // also `add_one(&mut mm.*)`
+  println(&y);
+});
+export(main);
+```
+
+So did `g(&b.*)` with `b : &&i32`, which lends the inner reference.
+
 ## Root cause
 
 A bare reference binding reads as what it refers to, so `b : &&i32` reads as a
 `&i32`. `reference_argument_as_referent` (`src/evaluator/calls/helper.yo`, the
 rule that passes a `&U` reference on to a `&U` parameter) then read through it a
-second time, and codegen emitted one read.
+second time, and codegen emitted one read. A `&mut` parameter skips that rule
+and passed the pointer to the pointer as a pointer to the value.
 
 ## Fix
 
-Refused (E0601): nothing coerces a reference to a reference into a reference to
-its referent, as for `g(&h.0)`. The message says to pass `b.*`. `&&str` to
-`&str`, whose C happened to be right, is refused too.
+Refused (E0601, `reject_reference_to_a_reference`): nothing coerces a reference
+to a reference into a reference to its referent, as for `g(&h.0)`. The message
+says to pass `b.*`, or to lend `&mut mm.*.*`. `&&str` to `&str`, whose C
+happened to be right, is refused too.
 
 | where a `&&T` meets a `&T` | before | now |
 | --- | --- | --- |
 | a call's argument, named or not | the bits of a pointer, or C that does not compile | E0601, `pass b.*` |
 | a `&&str` argument | right | E0601 |
+| `&b.*`, `&mut mm.*`: a lend of the inner reference | the bits of a pointer, or a write that missed | E0601 |
+| a `&mut &mut T` at a `&mut T` parameter | a write that missed | E0601 |
 | a method argument, a function value's argument, a closure's parameter | refused | refused |
 | a binding with a written type, a struct field, a record, an enum payload, a list element, a tuple, a `return` | refused | refused |
 | a `match` arm | refused | refused |
