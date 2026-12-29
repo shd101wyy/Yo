@@ -1,0 +1,111 @@
+//! Which proved checks a build may leave out (plans/backlog/PROOF_KERNEL.md
+//! §11.5, step KE).
+//!
+//! A proof is about the runs that reach its check, and the check's own statements
+//! are on the way there. So a check goes only when they cannot end a run: the
+//! checks among them go too, and a function they call is one that always
+//! returns. A `requires` stays: it is what makes the body's own premise true for
+//! every caller. Every other fact a proof uses is a branch or an earlier check, which
+//! runs or was proved.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Body, BodyKind, CheckKind, FnRefId, RegionKind, Rvalue, Callee, Stmt, StmtId } :: import("../yir/body.yo");
+{ Ranges, range_of, through_pointer } :: import("../yir/erase.yo");
+{ Bodies } :: import("./yir/gen.yo");
+/// Whether a function always returns, as far as it was asked.
+_Returns :: enum(Unasked, Asking, Yes, No);
+derive(_Returns, Copy, Clone, Eq(_Returns));
+_Asker :: struct(returns : ArrayList(_Returns), proved : ArrayList(ArrayList(bool)));
+/// The body of the function that `f` names in `body`, when it is known.
+_body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(n, .Some(i) => (i < bodies.all.len()), .None => true))) -> (n : Option(usize)))(
+  match(&body.fns(usize(f)).instance, .Some(id) => bodies.find(id), .None => .None)
+);
+impl(
+  _Asker,
+  /// Whether body `n` returns from every call with its checks as they are, and
+  /// leaves nothing changed: it has no `requires`, no loop, nothing that stops
+  /// or waits, no drop (which may run the program's code) and no write through a
+  /// pointer, every check of it is proved, and each function it calls does the
+  /// same. A call of itself is a no.
+  always : (fn(self : &mut Self, bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(!yes || (bodies.all(n).kind == BodyKind.Function))) -> (yes : bool))({
+    known := self.returns(n);
+    if(known != _Returns.Unasked, {
+      return(known == _Returns.Yes);
+    });
+    self.returns(n) = _Returns.Asking;
+    body := bodies.all.index(n);
+    (mut(yes) : bool) = ((body.kind == BodyKind.Function) && body.complete && !body.regions.iter().any(r => (r.kind == RegionKind.Loop)));
+    for(body.stmts.indices(), s => {
+      if(yes, {
+        yes = match(
+          &body.stmts(s),
+          .Check(kind, _, _) => ((kind.* != CheckKind.Requires) && self.proved(n)(s)),
+          .Assign(_, .Call(.Direct(f), _)) => match(_body_of(bodies, body, f.*), .Some(m) => self.always(bodies, m), .None => false),
+          .Assign(_, .Call(..)) => false,
+          .Assign(dest, _) => match(dest, .Some(place) => !through_pointer(body, place.*), .None => true),
+          .Read(_) => true,
+          .StorageDead(_) => true,
+          .Branch(..) => true,
+          .Jump(_) => true,
+          .Return => true,
+          _ => false
+        );
+      });
+    });
+    self.returns(n) = if(yes, _Returns.Yes, _Returns.No);
+    yes
+  })
+);
+/// Of the checks `proved`, a list of statements for each body of `bodies`, those
+/// that may be left out, in the same form.
+erasable_checks :: (fn(bodies : &Bodies, proved : &ArrayList(ArrayList(StmtId)), requires(proved.len() == bodies.all.len()), ensures(r.len() == proved.len())) -> (r : ArrayList(ArrayList(StmtId))))({
+  mut(is_proved) := ArrayList(ArrayList(bool)).new();
+  mut(returns) := ArrayList(_Returns).new();
+  for(bodies.all.indices(), n => {
+    mut(row) := ArrayList(bool).new();
+    row.resize(bodies.all(n).stmts.len(), &false);
+    for(proved(n).iter(), s => {
+      row(usize(s.*)) = true;
+    });
+    is_proved.push(row);
+    returns.push(_Returns.Unasked);
+  });
+  mut(asker) := _Asker(returns : returns, proved : is_proved);
+  mut(out) := ArrayList(ArrayList(StmtId)).new();
+  for(bodies.all.indices(), n => {
+    body := bodies.all.index(n);
+    mut(gone) := ArrayList(StmtId).new();
+    // A check stands after the checks among its own statements.
+    for(body.stmts.indices(), s => {
+      goes := match(
+        &body.stmts(s),
+        .Check(kind, _, _) => ((kind.* != CheckKind.Requires) && asker.proved(n)(s) && match(range_of(body, u32(s)), .Some(from) => _stops_nothing(&mut asker, bodies, body, &gone, from, u32(s)), .None => false)),
+        _ => false
+      );
+      if(goes, gone.push(u32(s)));
+    });
+    out.push(gone);
+  });
+  out
+});
+/// Whether nothing between `from` and the check at `s` can end a run, when the
+/// checks `gone` never fail.
+_stops_nothing :: (fn(asker : &mut _Asker, bodies : &Bodies, body : &Body, gone : &ArrayList(StmtId), from : StmtId, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!yes || (from <= s))) -> (yes : bool))({
+  stops := Ranges.holds(body, from, s);
+  if(stops.other || (from > s), {
+    return(false);
+  });
+  for(&stops.checks, c => {
+    if(!gone.contains(c), {
+      return(false);
+    });
+  });
+  for(&stops.calls, f => {
+    returns := match(_body_of(bodies, body, f.*), .Some(m) => asker.always(bodies, m), .None => false);
+    if(!returns, {
+      return(false);
+    });
+  });
+  true
+});
+export(erasable_checks);

@@ -1,0 +1,36 @@
+// A check of each kind, and clauses whose operand takes a branch, a match, a call
+// and an operator with a guard of its own.
+_even :: (fn(n : i32) -> bool)((n % i32(2)) == i32(0));
+clamp :: (fn(x : i32, lo : i32, hi : i32, requires(lo <= hi), ensures((r >= lo) && (r <= hi))) -> (r : i32))({
+  if(x < lo, {
+    return(lo);
+  });
+  if(x > hi, hi, x)
+});
+calls :: (fn(n : i32, ensures(_even(r))) -> (r : i32))(n - (n % i32(2)));
+adds :: (fn(n : u8, requires(n < u8(200)), ensures((n + u8(1)) == r)) -> (r : u8))(n + u8(1));
+divides :: (fn(a : i32, b : i32) -> i32)(a / b);
+shifts :: (fn(a : i32, n : i32) -> i32)(a << n);
+reads :: (fn(xs : &Array(i32, usize(4)), i : usize) -> i32)(xs(i));
+halves :: (fn(n : u32, ensures(match(&r, .Some(h) => (h.* <= n), .None => true))) -> (r : Option(u32)))(if((n % u32(2)) == u32(0), Option(u32).Some(n / u32(2)), .None));
+sums :: (fn(n : u32, requires(n < u32(1000))) -> u32)({
+  (mut(i) : u32) = u32(0);
+  (mut(s) : u32) = u32(0);
+  while(i < n, invariant(i <= n), {
+    s = (s + i);
+    i = (i + u32(1));
+  });
+  s
+});
+main :: (fn() -> unit)({
+  xs := [i32(1), i32(2), i32(3), i32(4)];
+  _a := clamp(i32(3), i32(1), i32(2));
+  _b := calls(i32(5));
+  _c := adds(u8(4));
+  _d := divides(i32(8), i32(3));
+  _e := shifts(i32(1), i32(3));
+  _f := reads(&xs, usize(2));
+  _g := halves(u32(4));
+  _h := sums(u32(10));
+});
+export(main);
