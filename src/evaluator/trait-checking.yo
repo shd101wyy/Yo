@@ -74,6 +74,7 @@
   set_type_lacks_copy_fn,
   set_type_lacks_clone_fn,
   bump_trait_impl_epoch,
+  types_moved_since_impl_epoch,
   trait_impl_epoch,
   is_drop_trait_name,
   buffer_element_types,
@@ -168,7 +169,10 @@ _c_len_3 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// TypeValue can't carry the field without a definitions↔env-style coupling)
 /// and step 4 matches by trait id. This supersedes the earlier name-keyed
 /// registry, which was unqueryable because trait values are nameless.
-(g_type_trait_registry : RefCell(HashMap(String, ArrayList(TypeValue)))) = RefCell(HashMap(String, ArrayList(TypeValue))).new(HashMap(String, ArrayList(TypeValue)).new());
+(g_type_trait_registry : RefCell(HashMap(String, _RegisteredTraits))) = RefCell(HashMap(String, _RegisteredTraits)).new(HashMap(String, _RegisteredTraits).new());
+/// The traits registered for a type id, and whether a question about the id has
+/// been answered with "not registered".
+_RegisteredTraits :: struct(traits : ArrayList(TypeValue), missed : bool);
 /// What each of `_TRAITS_BY_NAME` means for the remembered answers.
 (g_usual_traits : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_impl_answers : RefCell(HashMap(String, _ImplAnswers))) = RefCell(HashMap(String, _ImplAnswers)).new(HashMap(String, _ImplAnswers).new());
@@ -204,7 +208,8 @@ _c_len_3 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// `trait_name`, resolved to its canonical env trait VALUE. If the trait isn't in
 /// scope yet (rare — e.g. a struct defined before the marker trait), skip
 /// silently.
-/// Called during struct/enum/union construction by `evaluator/types/utils.yo`.
+/// A generator type's verdicts are recorded with it (`builtins/gen.yo`); the markers
+/// derived from a type's fields with `register_derived_marker`.
 register_type_trait :: (fn(type_id_ : &String, trait_name : &(str, static), env : &Environment) -> unit)({
   match(
     get_trait_type_from_env(env, String.from(trait_name)),
@@ -220,15 +225,39 @@ register_type_trait :: (fn(type_id_ : &String, trait_name : &(str, static), env 
 /// `Type.impls(T, SomeTrait)` resolves by id at step 4 — the base trait id
 /// `trait_ty` carries matches the id the query evaluates `SomeTrait` to.
 register_type_trait_value :: (fn(type_id_ : &String, trait_ty : &TypeValue) -> unit)({
+  _was_missed := _add_registered_trait(type_id_, trait_ty);
+  bump_trait_impl_epoch();
+});
+/// Add `trait_ty` to what is registered for `type_id_`; true when a question about
+/// the id was answered with "not registered" before.
+_add_registered_trait :: (fn(type_id_ : &String, trait_ty : &TypeValue, ensures(!was_missed || (g_type_trait_registry.with(m => m.len()) > usize(0)))) -> (was_missed : bool))({
   // Taken out of the registry and stored back: a `get` copy is not the stored
   // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
-  type_id_owned := type_id_.clone();
-  list := match(g_type_trait_registry.with_mut({ type_id_owned }(m) => m.remove(type_id_owned.clone())), .Some(l) => l, .None => ArrayList(TypeValue).new());
-  list.push(Rc.clone(trait_ty));
-  type_id_owned2 := type_id_.clone();
-  list_owned := list.clone();
-  g_type_trait_registry.with_mut({ type_id_owned2, list_owned }(m) => m.insert(type_id_owned2.clone(), list_owned));
-  bump_trait_impl_epoch();
+  key := type_id_.clone();
+  entry := match(g_type_trait_registry.with_mut({ key }(m) => m.remove(&key)), .Some(e) => e, .None => _RegisteredTraits(traits : ArrayList(TypeValue).new(), missed : false));
+  entry.traits.push(Rc.clone(trait_ty));
+  was_missed := entry.missed;
+  id := type_id_.clone();
+  _prev := g_type_trait_registry.with_mut({ id, entry }(m) => m.insert(id, entry));
+  was_missed
+});
+/// Register the marker `trait_name` derived for the type `type_id_` from its fields.
+/// A type is asked about before its markers are derived only through its `Self`, so
+/// nearly every one is news to nobody, and the remembered answers stand: the registry
+/// is read by `is_type_registered_as_trait` alone, which notes what it misses.
+/// `bump_trait_impl_epoch` moves for the others, and when a type changed since it
+/// moved last, for the memos that read both and carry one epoch.
+register_derived_marker :: (fn(type_id_ : &String, trait_name : &(str, static), env : &Environment, ensures(trait_impl_epoch() >= old(trait_impl_epoch()))) -> unit)({
+  match(
+    get_trait_type_from_env(env, String.from(trait_name)),
+    .Some(trait_ty) => {
+      was_missed := _add_registered_trait(type_id_, &trait_ty);
+      if(was_missed || types_moved_since_impl_epoch(), {
+        bump_trait_impl_epoch();
+      });
+    },
+    .None => ()
+  );
 });
 /// Extract a trait's stable identity string: the `id` field for `TraitT`, the
 /// `base_name` for Fn/Future traits.
@@ -250,14 +279,24 @@ _trait_type_id :: (fn(ty : &TypeValue) -> String)(
 /// `are_types_compatible`: `TraitT` compatibility is name-based and
 /// every marker is nameless (empty name), so it would treat EVERY marker as
 /// mutually compatible — wrongly reporting e.g. a plain object as `Send`.
-is_type_registered_as_trait :: (fn(type_id_ : &String, query_trait : &TypeValue, env : &Environment) -> bool)({
+is_type_registered_as_trait :: (fn(type_id_ : &String, query_trait : &TypeValue, env : &Environment, ensures(!found || (g_type_trait_registry.with(m => m.len()) > usize(0)))) -> (found : bool))({
   query_id := _trait_type_id(query_trait);
-  found := g_type_trait_registry.with({ type_id_ : &type_id_.*, &query_id }(m) => match(
+  (registered, noted) := g_type_trait_registry.with({ type_id_ : &type_id_.*, &query_id }(m) => match(
     m.get(type_id_),
-    .Some(list) => list.iter().any({ query_id }(reg) => (_trait_type_id(reg) == query_id.*)),
-    .None => false
+    .Some(entry) => (
+      entry.traits.iter().any({ query_id }(reg) => (_trait_type_id(reg) == query_id.*)),
+      entry.missed
+    ),
+    .None => (false, false)
   ));
-  found
+  if(!registered && !noted, {
+    key := type_id_.clone();
+    entry := match(g_type_trait_registry.with_mut({ key }(m) => m.remove(&key)), .Some(e) => e, .None => _RegisteredTraits(traits : ArrayList(TypeValue).new(), missed : true));
+    entry.missed = true;
+    id := type_id_.clone();
+    _prev := g_type_trait_registry.with_mut({ id, entry }(m) => m.insert(id, entry));
+  });
+  registered
 });
 // ---------------------------------------------------------------------------
 // TraitCheckResult
@@ -4497,4 +4536,4 @@ export(type_is_comptime_only_full);
 
 export(find_some_type_missing_comptime_constraint);
 export(mark_concrete_impl_being_registered, unmark_concrete_impl_being_registered);
-export(register_type_trait, register_type_trait_value, is_type_registered_as_trait);
+export(register_type_trait, register_derived_marker, register_type_trait_value, is_type_registered_as_trait);

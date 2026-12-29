@@ -46,7 +46,7 @@
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ bump_type_ctor_epoch, type_shape_epoch, type_to_string, type_to_string_for_message, type_display_name } :: import("./string.yo");
+{ bump_type_ctor_epoch, type_shape_epoch, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -3398,12 +3398,20 @@ type_is_move_only :: (fn(ty : &TypeValue) -> bool)({
 /// `register_generic_impl`). A "not `Copy`" answer is only as good as the
 /// impls registered when it was given (an impl placed later in a module
 /// registers after a copy was first judged), so the flip's memo
-/// (`type_lacks_copy_for_flip`) is dropped whenever this moves.
+/// (`type_lacks_copy_for_flip`) is dropped whenever this moves. The one
+/// registration that does not move it is `register_derived_marker`'s, of a
+/// marker that no question has missed.
 (mut(g_trait_impl_epoch) : u64) = u64(0);
+/// `type_answers_epoch()` when `g_trait_impl_epoch` moved last.
+(mut(g_trait_impl_epoch_types) : u64) = u64(0);
 bump_trait_impl_epoch :: (fn() -> unit)({
   g_trait_impl_epoch = (g_trait_impl_epoch + u64(1));
+  g_trait_impl_epoch_types = type_answers_epoch();
 });
 trait_impl_epoch :: (fn() -> u64)(g_trait_impl_epoch);
+/// Did what is recorded about types change since `trait_impl_epoch` moved? Some
+/// memos read both and carry that epoch alone.
+types_moved_since_impl_epoch :: (fn(ensures(moved == (type_answers_epoch() != g_trait_impl_epoch_types))) -> (moved : bool))(type_answers_epoch() != g_trait_impl_epoch_types);
 set_type_lacks_copy_fn :: (fn(f : (fn(ty : &TypeValue) -> bool)) -> unit)({
   g_type_lacks_copy_fn = Option(fn(ty : &TypeValue) -> bool).Some(f);
 });
@@ -6108,7 +6116,7 @@ export(can_comptime_float_cast_to);
 export(prohibit_void_type);
 export(type_requires_comptime_modifier, type_prohibits_comptime_modifier);
 export(type_implements_runtime_builtin, type_implements_runtime, type_is_comptime_only);
-export(type_needs_drop, type_declares_drop, type_reaches_non_atomic_cell, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_type_lacks_clone_fn, type_lacks_clone, bump_trait_impl_epoch, trait_impl_epoch, move_only_reason, move_only_declarations_exist, note_move_only_possible, is_value_nominal_type, MoveOnlyNominalFn, set_move_only_nominal_fn, GenericOwnerDropFn, set_generic_owner_drop_fn);
+export(type_needs_drop, type_declares_drop, type_reaches_non_atomic_cell, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_type_lacks_clone_fn, type_lacks_clone, bump_trait_impl_epoch, trait_impl_epoch, types_moved_since_impl_epoch, move_only_reason, move_only_declarations_exist, note_move_only_possible, is_value_nominal_type, MoveOnlyNominalFn, set_move_only_nominal_fn, GenericOwnerDropFn, set_generic_owner_drop_fn);
 export(buffer_element_type, buffer_element_types, value_type_owns_buffer, value_type_owns_buffer_outright);
 export(type_requires_inference);
 export(type_contains_some_type);
