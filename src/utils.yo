@@ -359,6 +359,26 @@ without_made_before_counts :: (fn(s : &String, ensures(r.len() <= s.len())) -> (
   out.push_str(text.substring(from, n).as_str());
   out
 });
+/// `text` in which each name that the parser or the evaluator minted
+/// (`__yo_tpl_<n>`, `__yo_contract_ret_<n>`, `__sf_<n>_<field>`) has no number: the
+/// number counts every expression that the compiler has read.
+without_minted_digits :: (fn(text : &String, ensures(r.len() <= text.len())) -> (r : String))({
+  if(!text.contains("__"), {
+    return(text.clone());
+  });
+  parts := text.split("__").map(p => p.to_string()).collect(ArrayList(String));
+  mut(out) := parts(usize(0)).clone();
+  for(parts.iter().skip(usize(1)), part => {
+    (mut(end) : usize) = usize(0);
+    if(part.starts_with("yo_") || part.starts_with("sf"), while((end < part.len()) && ((part.byte_at(end) == u8(95)) || ((part.byte_at(end) >= u8(97)) && (part.byte_at(end) <= u8(122)))), end = (end + usize(1)), {}));
+    (mut(rest) : usize) = end;
+    while((end > usize(0)) && (rest < part.len()) && (part.byte_at(rest) >= u8(48)) && (part.byte_at(rest) <= u8(57)), rest = (rest + usize(1)), {});
+    out.push_str("__");
+    out.push_str(part.substring(usize(0), end).as_str());
+    out.push_str(part.substring(rest, part.len()).as_str());
+  });
+  out
+});
 /// Emission-name occurrence counters — a SEPARATE namespace from
 /// `g_stable_occurrence`, reset at the start of EVERY compile (cold or warm).
 /// Emission names (temp variables, loop labels, short-circuit temps) are
@@ -748,6 +768,7 @@ export(
   TYPE_VARIABLE_MARK,
   map_type_variable_numbers,
   without_made_before_counts,
+  without_minted_digits,
   fnv1a64,
   _stable_id_module_stem
 );
