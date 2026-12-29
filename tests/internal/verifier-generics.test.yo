@@ -309,6 +309,26 @@ test("a claim that holds only with the caller's constant of the same name refute
   assert(_count_outcome(&reports, String.from("ok")) == usize(3), `three proved, got: [${_reports_dump(&reports)}]`);
 });
 
+// What the translator can read of the two programs above shows without a
+// solver: a task outside its subset names the construct. Only the callers of
+// `need_fn` and `need_logic` may, so an edit of the fixtures that takes another
+// task away is seen here, and not first in the one CI job that has Z3.
+test("the clause-scope programs have two tasks outside the translator's subset, with or without a solver", {
+  paths := ["./tests/spec/fixtures/valid/clause-scope/use.yo", "./tests/spec/fixtures/negative/clause-scope.yo"];
+  for(&paths, path => {
+    reports := _load_reports(String.from(path.*), io, true);
+    mut(outside) := usize(0);
+    for(
+      &reports,
+      rp => if(!rp.subset_construct.is_empty(), {
+        outside = (outside + usize(1));
+      })
+    );
+    assert(outside == usize(2), `two tasks outside the subset, got: [${_reports_dump(&reports)}]`);
+    assert(reports.len() == usize(13), `thirteen tasks, got: [${_reports_dump(&reports)}]`);
+  });
+});
+
 // One body's calls share a callee's evaluated clauses when nothing the clauses
 // depend on differs, and only then. Without the sharing `yo check` of a body
 // with thousands of `push` calls evaluated `push`'s clauses thousands of times
