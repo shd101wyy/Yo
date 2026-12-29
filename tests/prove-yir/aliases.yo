@@ -249,6 +249,25 @@ owned_local_wrong :: (
   store(&k);
   b.* == before
 });
+// A callee is given the value itself and writes its memory, all in safe code.
+fill :: (fn(b : Box(usize), n : usize) -> Box(usize))({
+  if(n == usize(0), return(b));
+  mut(mine) := b;
+  mine.* = usize(9);
+  recur(mine, n - usize(1))
+});
+given_wrong :: (
+  fn(
+    b : Box(usize),
+    k : &Keeper,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  v := view(k);
+  before := v.at.*;
+  _kept := fill(b, usize(2));
+  v.at.* == before
+});
 main :: (fn() -> unit)({
   mut(z) := usize(0);
   mut(k) := unsafe(Keeper(_p : addr_of(z)));
@@ -275,7 +294,11 @@ main :: (fn() -> unit)({
       { b, k : own } := make(usize(1));
       println(`${owned_wrong(b, own)}`);
     },
-    true => println(`${owned_local_wrong(usize(1))}`)
+    (which == "15") => println(`${owned_local_wrong(usize(1))}`),
+    true => {
+      { b, k : own } := make(usize(1));
+      println(`${given_wrong(b, &own)}`);
+    }
   );
 });
 export(main);

@@ -53,3 +53,26 @@ test("a closure does", {
   k := unsafe(Keeper(_p : addr_of(z)));
   _r := held(&({ k : &k }() => store(k)), &mut z);
 });
+Seen :: struct(at : &usize);
+view :: (fn(k : &Keeper) -> Seen)(unsafe(Seen(at : &k._p.*)));
+seen :: (fn(k : &Keeper, y : &mut usize, ensures(same)) -> (same : bool))({
+  v := view(k);
+  before := v.at.*;
+  y.* = usize(9);
+  v.at.* == before
+});
+owned :: (fn(b : Box(usize), k : Keeper, ensures(same)) -> (same : bool))({
+  before := b.*;
+  store(&k);
+  b.* == before
+});
+test("a callee makes a reference of its own pointer", {
+  mut(z) := usize(0);
+  k := unsafe(Keeper(_p : addr_of(z)));
+  _r := seen(&k, &mut z);
+});
+test("a callee writes what a value owns", {
+  mut(b) := Box(usize).new(usize(1));
+  p := unsafe(addr_of(b.*));
+  _r := owned(b, Keeper(_p : p));
+});

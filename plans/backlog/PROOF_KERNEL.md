@@ -740,14 +740,42 @@ value and a list of facts. It writes no YIR.
 | `check(kind, operand, clause)` | emit the obligation *facts imply operand*; then add *operand* to the facts, whether it was proved or not, because a false one ends the process |
 | `branch` | each target takes the condition, or its negation, as a fact; values join where paths meet |
 | a `loop` region | every place the region assigns, or lends as `&mut`, becomes unknown at its head. An `invariant` that runs is a `check` at the head, so the row above serves it: an obligation at the entry and after a turn, and a fact from there on, proved or not. One that cannot run is a fact there only if KY proved it at the entry and around the back edge |
-| `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
+| `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). A callee that may write through a raw pointer writes more: the note "Raw pointers" below. Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
 | `dyn`, `closure` and `indirect` calls | as a call with no contract, except a `dyn` member, which has its trait's contract |
-| a write through a raw pointer, `asm`, a call of an `extern` function that takes a pointer | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
+| a write through a raw pointer, `asm`, a call of an `extern` function | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
 | `suspend` | bodies that suspend are not attempted until the frames pass (L6) keeps their `check` statements; then a `suspend` is a call with no contract |
 | `drop`, `storage_dead`, `read` | a drop with glue is a call of that glue; the others change nothing |
 | `opaque`, a body with `rejections` | the body is not attempted |
 
 The mode is partial correctness, as before: a fact about a call is a fact about a call that returned.
+
+> **Raw pointers: what a write may change, and why each rule is sound** (2026-12-29;
+> [the S1](../../issues/fixed/2026-12-29-a-check-is-proved-over-a-callee-that-writes-through-its-own-raw-pointer.md)).
+> In safe code the borrow checker enforces that a call writes only what its arguments' types lend it. For a body with
+> `unsafe(...)` nothing enforces it, so nothing here assumes it. A raw pointer may name any place whose address was ever
+> available: a place that some reference or address was made of, what a reference points at, and memory that a value
+> owns (a `Box`, a counted handle), whose address does not change when the value moves. It names no local of which no
+> reference and no address was made: nobody was given that address.
+>
+> 1. **A write through a raw pointer changes any of those places.** All of them become unknown (`forget_raw`).
+> 2. **A call that is not followed is such a write when it may make one.** It may, unless every body it can enter is at
+>    hand and none of them writes through a raw pointer, makes a `&mut` of what one points at, drops a value with glue,
+>    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends. A callee
+>    without a body here may (`_may_write_raw`). So may a `drop` with glue. Which value holds the pointer does not matter:
+>    it may lie in a private field, in a `mut` global or in a capture.
+> 3. **A `&mut` that a callee returned may have been made of a raw pointer**, so a write through it is a write as in 1. A
+>    `&mut` that the function was handed, or made itself of a place that it can name, writes the place it names.
+> 4. **What a reference that a callee returned points at may have a second name.** Any write to a place that a reference
+>    can name (through a reference, to a local that was lent, into memory that a value owns) makes it unknown, and so
+>    does a call that is given such memory by value, because safe code may write it (`_forget_made`).
+> 5. **The head of a loop** forgets what 1 to 4 say of any statement in it.
+>
+> **What stays trusted.** Two references that a function is handed are taken to name two places when one is a `&mut`. For
+> references that safe code made, the borrow checker enforces it at the call. For one that `unsafe(...)` made of a raw
+> pointer it is the author's promise ([`LOAN_FACTS_PASS`](LOAN_FACTS_PASS.md) §6.6, `raw-pointer-aliasing` in
+> [`DECISIONS.tsv`](../DECISIONS.tsv)), and nothing enforces it. `tests/prove-yir/promised.yo` breaks it, and shows a
+> `proved` check that fails. 3 and 4 do not lean on the promise, although it would excuse some of their programs.
+> `tests/prove-yir/aliases.yo` holds a program against each of 1 to 5.
 
 **What stays source.** A clause that cannot run (a quantifier, `==>`, a `logic` call, a ghost collection), a
 `lemma`, a `law`, a `decreases` and ghost code have no statement, and KY does not read them at KR or KE. They are

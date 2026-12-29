@@ -1329,6 +1329,15 @@ _through_owned :: (fn(body : &Body, place : PlaceId, requires(usize(place) < bod
   });
   through
 });
+/// One of `operands` gives a callee memory that its value owns, which the
+/// callee may write although it was lent nothing.
+_gives_memory :: (fn(body : &Body, operands : &ArrayList(Operand), known : &mut HashMap(String, bool), ensures(!gives || (operands.len() > usize(0)))) -> (gives : bool))({
+  mut(gives) := false;
+  for(operands, o => {
+    gives = (gives || match(operand_type(body, o.*), .Ok(t) => owns_memory(&t, known), .Err(_) => true));
+  });
+  gives
+});
 /// The storage of local `l` ends inside the loop `r`.
 _ends_in :: (fn(body : &Body, r : &Region, l : LocalId, ensures(!ends || (body.stmts.len() > usize(0)))) -> (ends : bool))({
   mut(ends) := false;
@@ -1632,6 +1641,9 @@ impl(
         i = usize(0);
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
+        });
+        if(_gives_memory(body, &operands, &mut self.owners), {
+          self._forget_made(st, .None);
         });
         if(self.raw || ((self.strict >= usize(1)) && self._may_write_raw(bodies, body, callee)), {
           self.forget_raw(st);
@@ -2027,6 +2039,15 @@ impl(
           },
           .None => ()
         ),
+        _ => ()
+      );
+      match(
+        &body.stmts(s),
+        .Assign(_, .Call(callee, args)) => {
+          mut(operands) := ArrayList(Operand).new();
+          call_operands(body, callee, args.*, &mut operands);
+          writes = (writes || _gives_memory(body, &operands, &mut self.owners));
+        },
         _ => ()
       );
       one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
