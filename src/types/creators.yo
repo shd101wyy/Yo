@@ -18,7 +18,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { some_t_bounds, trait_t_body, TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, no_levels, t_refine_inner, t_reference, t_slot_pointee, t_slot_with_pointee, t_origin_elided, t_origin_kind } :: import("./definitions.yo");
 { TypeTag } :: import("./tags.yo");
-{ type_to_string, bump_type_ctor_epoch, bump_type_key_epoch, bump_type_shape_epoch } :: import("./string.yo");
+{ type_to_string, bump_type_ctor_epoch, bump_type_key_epoch, bump_type_registry_epoch, type_registry_epoch, bump_type_shape_epoch } :: import("./string.yo");
 { debug_knob, TYPE_VARIABLE_MARK } :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
 { RefCell } :: import("std/sync/refcell");
@@ -883,14 +883,34 @@ patch_self_shell_reporting :: (
 /// own id (first stamp wins, as in `g_enum_finals`): `type_key` reads them
 /// for every enum node, so the lookup builds no key string.
 (g_enum_final_args : RefCell(HashMap(String, SharedList(TypeValue)))) = RefCell(HashMap(String, SharedList(TypeValue))).new(HashMap(String, SharedList(TypeValue)).new());
+/// The ids of struct and enum finals that somebody asked for: a struct's, a
+/// struct's or an enum's arguments, and found missing, or an enum's at all. Only
+/// what was asked for can have entered an answer, so a final registered or
+/// stamped under another id moves no epoch but the registries' (`_final_moved`).
+(g_finals_asked : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Note that the final of `id` was asked for; true when it is the first time.
+_note_final_asked :: (fn(id : &String, ensures(!first || (g_finals_asked.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  first := !g_finals_asked.with({ id : &id.* }(m) => m.contains(id));
+  if(first, {
+    asked := id.clone();
+    _ := g_finals_asked.with_mut({ asked }(m) => m.insert(asked));
+  });
+  first
+});
+/// The final registered under `id` is new or has changed.
+_final_moved :: (fn(id : &String, ensures(type_registry_epoch() != u64(0))) -> unit)(
+  if(g_finals_asked.with({ id : &id.* }(m) => m.contains(id)), {
+    bump_type_key_epoch();
+    bump_type_shape_epoch();
+  }, bump_type_registry_epoch())
+);
 register_enum_final :: (fn(enum_id : &String, ty : &TypeValue) -> unit)({
   if((enum_id.len() > usize(0)) && g_enum_finals.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()).is_none(), {
     // Owned captures (`with_mut`'s callback is a by-value parameter).
     ef_key := enum_id.clone();
     ef_val := Rc.clone(ty);
     g_enum_finals.with_mut({ ef_key, ef_val : Rc.clone(ef_val) }(m) => m.insert(ef_key, ef_val));
-    bump_type_key_epoch();
-    bump_type_shape_epoch();
+    _final_moved(enum_id);
   });
 });
 /// Substituted finals by `shell_subst_key` (see `shell_subst_key` below).
@@ -915,6 +935,7 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
           .None => ()
         );
       });
+      _ := _note_final_asked(&eid.*);
       match(g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(f) => f, .None => Rc.clone(t))
     },
     _ => Rc.clone(t)
@@ -926,7 +947,14 @@ resolve_enum_shell :: (fn(t : &TypeValue) -> TypeValue)(
 /// records no arguments of its own; it is the same instance, so it reads
 /// these (VERDICTS-77).
 enum_final_recorded_args :: (fn(eid : &String) -> SharedList(TypeValue))(
-  match(g_enum_final_args.with({ eid : &eid.* }(m) => m.get(eid).cloned()), .Some(rtas) => rtas, .None => no_types())
+  match(
+    g_enum_final_args.with({ eid : &eid.* }(m) => m.get(eid).cloned()),
+    .Some(rtas) => rtas,
+    .None => {
+      _ := _note_final_asked(eid);
+      no_types()
+    }
+  )
 );
 // Type-constructor phantom positions: `constructor func id -> one flag per
 // collected argument` (forall arguments, then parameters, the order of the
@@ -1025,8 +1053,8 @@ stamp_enum_final_type_arguments :: (fn(enum_id : &String, args : &SharedList(Typ
         _ := g_enum_finals.with_mut({ ef_key, ef_fid, efnm, efsvn, efvns : Rc.clone(efvns), efvfs : Rc.clone(efvfs), efvfl : Rc.clone(efvfl), efdis : Rc.clone(efdis), firs, fiar, args : Rc.clone(args) }(m) => m.insert(ef_key, Rc.new(TypeValueNode.EnumT(ef_fid, efnm, efvns, efvfs, efsvn, efvfl, efdis, firs, fiar, Rc.clone(args)))));
         fa_key := enum_id.clone();
         _ := g_enum_final_args.with_mut({ fa_key, args : Rc.clone(args) }(m) => m.insert(fa_key, Rc.clone(args)));
-        bump_type_key_epoch();
-        bump_type_shape_epoch();
+        _final_moved(&shell_key);
+        _final_moved(enum_id);
       }),
       _ => ()
     ),
@@ -1054,8 +1082,7 @@ register_struct_final :: (fn(struct_id : &String, ty : &TypeValue) -> unit)({
     sf_key := struct_id.clone();
     sf_val := Rc.clone(ty);
     g_struct_finals.with_mut({ sf_key, sf_val : Rc.clone(sf_val) }(m) => m.insert(sf_key, sf_val));
-    bump_type_key_epoch();
-    bump_type_shape_epoch();
+    _final_moved(struct_id);
   });
 });
 // Constructor-funcId stamp side-table, keyed by STRUCT ID. When a comptime
@@ -1215,7 +1242,10 @@ resolve_struct_shell :: (fn(t : &TypeValue) -> TypeValue)(
           ((stas.len() > usize(0)) && _struct_has_fields(&f)) => match(shell_subst_final(&shell_subst_key(&sid.*, &stas.*)), .Some(sf) => sf, .None => f),
           true => f
         ),
-        .None => Rc.clone(t)
+        .None => {
+          _ := _note_final_asked(&sid.*);
+          Rc.clone(t)
+        }
       )
     ),
     _ => Rc.clone(t)
@@ -1280,14 +1310,20 @@ shell_base_final :: (fn(t : &TypeValue) -> Option(TypeValue))(
     t,
     Rc(.EnumT(eid, _, vns, _, _, _, _, _, _, _)) => cond(
       (vns.len() > usize(0)) => Option(TypeValue).None,
-      true => g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned())
+      true => {
+        _ := _note_final_asked(&eid.*);
+        g_enum_finals.with({ eid : &eid.* }(m) => m.get(eid).cloned())
+      }
     ),
     Rc(.Struct({ id : sid, field_types : fts })) => cond(
       (fts.len() > usize(0)) => Option(TypeValue).None,
       true => match(
         g_struct_finals.with({ sid : &sid.* }(m) => m.get(sid).cloned()),
         .Some(f) => if(_struct_has_fields(&f), Option(TypeValue).Some(f), Option(TypeValue).None),
-        .None => Option(TypeValue).None
+        .None => {
+          _ := _note_final_asked(&sid.*);
+          Option(TypeValue).None
+        }
       )
     ),
     _ => Option(TypeValue).None

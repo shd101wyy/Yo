@@ -88,7 +88,7 @@
   resolution_chain_end,
   type_contains_some_type_deep
 } :: import("../types/utils.yo");
-{ type_to_string, type_key_epoch } :: import("../types/string.yo");
+{ type_to_string, type_key_epoch, type_registry_epoch } :: import("../types/string.yo");
 { force_pending_impls_for_type_name, force_pending_supertrait_impls, force_pending_copy_kind_impls_of, pending_answers_waited, negative_impls_pending, pending_impl_denies, type_head_name_for_impl_forcing, type_head_of, TypeHead, declaring_module, EvalContext, call_function_value_marker, call_closure_capture_marker, set_copy_trait_blockers_fn, force_pending_impls_of_trait, negative_impl_pending_of } :: import("./context.yo");
 { Environment, get_where_clause_constraints_for_some_type, new_environment, find_variable_in_env } :: import("../env.yo");
 { Token } :: import("../token.yo");
@@ -876,7 +876,7 @@ _impl_answers_key :: (fn(trait_ty : &TypeValue, ensures(!trial_flag_get() || !ke
   key.push_str(if(trial_flag_get(), " in a trial", ""));
   key
 });
-_impl_answers_are_current :: (fn(ensures(!r || (g_impl_answers_impl_epoch == trait_impl_epoch()))) -> (r : bool))((g_impl_answers_impl_epoch == trait_impl_epoch()) && (g_impl_answers_type_epoch == type_key_epoch()));
+_impl_answers_are_current :: (fn(ensures(!r || (g_impl_answers_impl_epoch == trait_impl_epoch()))) -> (r : bool))((g_impl_answers_impl_epoch == trait_impl_epoch()) && (g_impl_answers_type_epoch == type_registry_epoch()));
 /// May the answer to "do the generic impls give `target` the trait
 /// `trait_ty`?" be remembered, and a remembered one be given? It has to depend
 /// on the two and on what is registered, and on nothing else:
@@ -919,7 +919,7 @@ _remember_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, answer 
   if(!_impl_answers_are_current(), {
     g_impl_answers.with_mut(m => m.clear());
     g_impl_answers_impl_epoch = trait_impl_epoch();
-    g_impl_answers_type_epoch = type_key_epoch();
+    g_impl_answers_type_epoch = type_registry_epoch();
   });
   id := _impl_answers_key(trait_ty);
   // Taken out and put back: `get` hands out a copy (as `register_type_trait_value`).
@@ -956,10 +956,10 @@ _find_matching_generic_impl :: (fn(target : &TypeValue, trait_ty : &TypeValue, e
   );
   // The search may register pending impls: the answer is recorded for the
   // epochs it ends in only when they are those it started in.
-  (impl_epoch, type_epoch) := (trait_impl_epoch(), type_key_epoch());
+  (impl_epoch, type_epoch) := (trait_impl_epoch(), type_registry_epoch());
   waited_before := pending_answers_waited();
   answer := _search_generic_impls(target, trait_ty, env);
-  if((impl_epoch == trait_impl_epoch()) && (type_epoch == type_key_epoch()) && (waited_before == pending_answers_waited()), {
+  if((impl_epoch == trait_impl_epoch()) && (type_epoch == type_registry_epoch()) && (waited_before == pending_answers_waited()), {
     _remember_impl_answer(target, trait_ty, answer);
   });
   answer
