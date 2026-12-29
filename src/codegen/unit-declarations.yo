@@ -1,0 +1,809 @@
+//! The declarations of a C unit (plans/backlog/COMPILE_TIME.md §5.6).
+//!
+//! `assemble_chunks` makes one text of declarations for the whole program. A
+//! unit that included it would compile again whenever the program gains a type
+//! or a prototype. So each unit carries the declarations it reaches: those of
+//! the names it mentions, those of the names these mention, and so on. Their
+//! order depends on them alone (`_in_own_order`): the order of the text is the
+//! order in which the emission met them, which one more instance changes.
+//!
+//! What a unit does not carry must never change its meaning in silence. A name
+//! that is missing is a C error; the rest is excluded here:
+//!   - every preprocessor line, and all between `#if` and `#endif`, is in every
+//!     unit, with what it mentions: a macro that is not defined is 0 in `#if`;
+//!   - all declarations of one name travel together: a prototype never comes
+//!     without the definition or the attribute that another one carries;
+//!   - an `__attribute__` line belongs to the declaration after it;
+//!   - a declaration that acts without being mentioned (`constructor`, `used`,
+//!     `asm`), and one this splitter does not understand, is in every unit;
+//!   - a `_Static_assert` is in the first unit, which every program has.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ PriorityQueue } :: import("std/collections/priority-queue");
+/// Which units carry a declaration.
+_Place :: enum(Mentioned, Every, First);
+derive(_Place, Copy, Clone, Eq(_Place));
+_Kind :: enum(Type, Function, Data);
+derive(_Kind, Copy, Clone, Eq(_Kind));
+/// A declaration: the bytes `[from, to)` of the text. `defines`: it has a body
+/// or a layout, or it is data. `forward`: a prototype or a type's other name,
+/// for which every type that it names may be incomplete. `alias`: another name
+/// of one type, which is whole when that one is.
+_Declaration :: struct(from : usize, to : usize, place : _Place, kind : _Kind, defines : bool, forward : bool, alias : bool);
+derive(_Declaration, Copy, Clone);
+/// The declarations of a program, in order. A name is held as its 64-bit hash:
+/// two names of one hash travel together, which costs bytes and nothing else.
+Declarations :: struct(
+  text : String,
+  items : ArrayList(_Declaration),
+  by_name : HashMap(u64, ArrayList(usize)),
+  /// For each declaration, those of the names it mentions.
+  reaches : ArrayList(ArrayList(usize)),
+  /// Is the declaration in every unit?
+  everywhere : ArrayList(bool),
+  /// For each declaration, those that C must have read before it, and the
+  /// reverse.
+  requires_first : ArrayList(ArrayList(usize)),
+  required_by : ArrayList(ArrayList(usize)),
+  /// The place of each declaration among all when they are sorted by kind and
+  /// text, and the reverse.
+  rank : ArrayList(usize),
+  by_rank : ArrayList(usize),
+  /// A `#pragma` or an `#undef` rules the lines after it, so all stay in the
+  /// order of the text.
+  keeps_order : bool
+);
+is_word_start :: (fn(b : u8) -> bool)(
+  ((b >= u8(97)) && (b <= u8(122))) || ((b >= u8(65)) && (b <= u8(90))) || (b == u8(95))
+);
+is_digit :: (fn(b : u8) -> bool)((b >= u8(48)) && (b <= u8(57)));
+_is_blank :: (fn(b : u8) -> bool)((b == u8(32)) || (b == u8(9)) || (b == u8(10)) || (b == u8(13)));
+/// The end of the identifier or number that starts at `at`.
+end_of_word :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r > at) && (r <= b.len()))) -> (r : usize))({
+  (mut(i) : usize) = (at + usize(1));
+  while((i < b.len()) && (is_word_start(b(i)) || is_digit(b(i))), i = (i + usize(1)), {});
+  i
+});
+_NO_WORD :: u64(14695981039346656037);
+word_hash :: (fn(b : &[u8], from : usize, to : usize, requires((from <= to) && (to <= b.len())), ensures((from < to) || (r == _NO_WORD))) -> (r : u64))({
+  (mut(h) : u64) = _NO_WORD;
+  (mut(i) : usize) = from;
+  while(i < to, i = (i + usize(1)), {
+    h = (h ^ u64(b(i))).wrapping_mul(u64(1099511628211));
+  });
+  h
+});
+/// The end of the literal or comment that starts at `at`; `at` when none does.
+/// An unclosed literal ends with its line.
+end_of_literal :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r >= at) && (r <= b.len()))) -> (r : usize))({
+  n := b.len();
+  c := b(at);
+  next := if((at + usize(1)) < n, b(at + usize(1)), u8(0));
+  (mut(i) : usize) = (at + usize(1));
+  cond(
+    ((c == u8(34)) || (c == u8(39))) => {
+      while((i < n) && (b(i) != c) && (b(i) != u8(10)), {
+        i = (i + if(b(i) == u8(92), usize(2), usize(1)));
+      });
+      if((i < n) && (b(i) == c), i + usize(1), if(i < n, i, n))
+    },
+    ((c == u8(47)) && (next == u8(47))) => {
+      while((i < n) && (b(i) != u8(10)), i = (i + usize(1)), {});
+      i
+    },
+    ((c == u8(47)) && (next == u8(42))) => {
+      i = (at + usize(2));
+      while((i < n) && !((b(i) == u8(42)) && ((i + usize(1)) < n) && (b(i + usize(1)) == u8(47))), i = (i + usize(1)), {});
+      if((i + usize(2)) < n, i + usize(2), n)
+    },
+    true => at
+  )
+});
+/// The first byte at or after `at` that is no blank and in no comment.
+_code_from :: (fn(b : &[u8], at : usize, ensures(r >= at)) -> (r : usize))({
+  (mut(i) : usize) = at;
+  while(i < b.len(), {
+    end := if(b(i) == u8(47), end_of_literal(b, i), i);
+    cond(
+      _is_blank(b(i)) => {
+        i = (i + usize(1));
+      },
+      (end > i) => {
+        i = end;
+      },
+      true => break
+    );
+  });
+  i
+});
+/// The start of the line after the preprocessor line at `at`, its continuation
+/// lines included.
+directive_end :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r > at) && (r <= b.len()))) -> (r : usize))({
+  (mut(i) : usize) = (at + usize(1));
+  while((i < b.len()) && !((b(i) == u8(10)) && (b(i - usize(1)) != u8(92))), i = (i + usize(1)), {});
+  if(i < b.len(), i + usize(1), i)
+});
+/// The word after the `#` at `at`.
+_directive_name :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures(r.len() < b.len())) -> (r : String))({
+  from := _code_from(b, at + usize(1));
+  if((from < b.len()) && is_word_start(b(from)), _text_of(b, from, end_of_word(b, from)), String.new())
+});
+_text_of :: (fn(b : &[u8], from : usize, to : usize, requires((from <= to) && (to <= b.len())), ensures(r.len() == (to - from))) -> (r : String))({
+  mut(out) := String.new();
+  (mut(i) : usize) = from;
+  while(i < to, i = (i + usize(1)), out.push_byte(b(i)));
+  out
+});
+/// The end of the group in brackets that opens at `at`.
+_group_end :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r > at) && (r <= b.len()))) -> (r : usize))({
+  (mut(depth) : usize) = usize(1);
+  (mut(i) : usize) = (at + usize(1));
+  while((i < b.len()) && (depth > usize(0)), {
+    end := end_of_literal(b, i);
+    if(end > i, {
+      i = end;
+    }, {
+      c := b(i);
+      cond(
+        ((c == u8(40)) || (c == u8(91)) || (c == u8(123))) => {
+          depth = (depth + usize(1));
+        },
+        ((c == u8(41)) || (c == u8(93)) || (c == u8(125))) => {
+          depth = (depth - usize(1));
+        },
+        true => ()
+      );
+      i = (i + usize(1));
+    });
+  });
+  i
+});
+/// Where the `#if` at `at` ends, and whether its text ends with a whole
+/// declaration (or holds none). `#if A` / `__attribute__((x))` / `#endif`
+/// does not: it belongs to what follows.
+_ConditionalGroup :: struct(end : usize, whole : bool);
+_conditional_group :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r.end > at) && (r.end <= b.len()))) -> (r : _ConditionalGroup))({
+  n := b.len();
+  (mut(depth) : usize) = usize(1);
+  (mut(i) : usize) = directive_end(b, at);
+  (mut(last) : u8) = u8(59);
+  while((i < n) && (depth > usize(0)), {
+    end := end_of_literal(b, i);
+    cond(
+      (end > i) => {
+        if(b(i) != u8(47), {
+          last = b(i);
+        });
+        i = end;
+      },
+      (b(i) == u8(35)) => {
+        name := _directive_name(b, i);
+        cond(
+          name.starts_with("if") => {
+            depth = (depth + usize(1));
+          },
+          (name == "endif") => {
+            depth = (depth - usize(1));
+          },
+          true => ()
+        );
+        i = directive_end(b, i);
+      },
+      true => {
+        if(!_is_blank(b(i)), {
+          last = b(i);
+        });
+        i = (i + usize(1));
+      }
+    );
+  });
+  _ConditionalGroup(end : i, whole : ((last == u8(59)) || (last == u8(125))))
+});
+/// The depth in brackets after the preprocessor line at `at`. Each branch of an
+/// `#if` starts at the depth the `#if` had, which `open` keeps, so branches
+/// that open a bracket each count once.
+depth_after_directive :: (fn(b : &[u8], at : usize, depth : usize, open : &mut ArrayList(usize), requires(at < b.len()), ensures(open.len() <= (old(open.len()) + usize(1)))) -> usize)({
+  name := _directive_name(b, at);
+  cond(
+    name.starts_with("if") => {
+      open.push(depth);
+      depth
+    },
+    name.starts_with("el") => open.last().copied().unwrap_or(depth),
+    (name == "endif") => {
+      _closed := open.pop();
+      depth
+    },
+    true => depth
+  )
+});
+/// Is the byte at `at` the `#` of a preprocessor line?
+is_directive :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures(!r || (b(at) == u8(35)))) -> (r : bool))({
+  if(b(at) != u8(35), return(false));
+  (mut(i) : usize) = at;
+  while((i > usize(0)) && ((b(i - usize(1)) == u8(32)) || (b(i - usize(1)) == u8(9))), i = (i - usize(1)), {});
+  (i == usize(0)) || (b(i - usize(1)) == u8(10))
+});
+/// Words that a group in brackets follows and that declare nothing.
+_is_qualifier_with_group :: (fn(w : &String) -> bool)(
+  (w.* == "__attribute__") || (w.* == "__asm__") || (w.* == "asm") || (w.* == "__declspec") || (w.* == "_Alignas") || (w.* == "_Atomic") || (w.* == "__typeof__") || (w.* == "typeof")
+);
+/// Does an attribute in `b[from, to)` make its declaration act without being
+/// mentioned?
+_acts_alone :: (fn(b : &[u8], from : usize, to : usize, requires((from <= to) && (to <= b.len())), ensures(!r || (from < to))) -> (r : bool))({
+  (mut(i) : usize) = from;
+  while(i < to, {
+    text_end := end_of_literal(b, i);
+    cond(
+      (text_end > i) => {
+        i = text_end;
+      },
+      is_word_start(b(i)) => {
+        end := end_of_word(b, i);
+        w := _text_of(b, i, end);
+        acts := ((w == "constructor") || (w == "destructor") || (w == "used") || (w == "retain") || (w == "section") || (w == "alias"));
+        if(acts, return(true));
+        i = end;
+      },
+      true => {
+        i = (i + usize(1));
+      }
+    );
+  });
+  false
+});
+/// One declaration, read from its first byte: where it ends, the names it
+/// declares, and its place.
+_ReadDeclaration :: struct(end : usize, names : ArrayList(u64), place : _Place, kind : _Kind, defines : bool, forward : bool, alias : bool);
+_read_declaration :: (fn(b : &[u8], at : usize, requires(at < b.len()), ensures((r.end > at) && (r.end <= b.len()))) -> (r : _ReadDeclaration))({
+  n := b.len();
+  mut(names) := ArrayList(u64).new();
+  (mut(place) : _Place) = _Place.Mentioned;
+  (mut(depth) : usize) = usize(0);
+  mut(branches) := ArrayList(usize).new();
+  // The first word when no keyword is before it: a declaration starts with a
+  // type, so one that is named by its first word is a macro's.
+  (mut(first) : Option(u64)) = .None;
+  (mut(words) : usize) = usize(0);
+  // The last word outside brackets, and whether this declarator has its name.
+  (mut(last) : Option(u64)) = .None;
+  (mut(named) : bool) = false;
+  (mut(assigned) : bool) = false;
+  (mut(is_typedef) : bool) = false;
+  (mut(is_function) : bool) = false;
+  (mut(in_body) : bool) = false;
+  (mut(has_braces) : bool) = false;
+  (mut(has_array) : bool) = false;
+  (mut(is_plain) : bool) = true;
+  (mut(is_type) : bool) = false;
+  // After `struct`, `union` or `enum`; the depth inside an enum's braces, 0
+  // outside; and whether a word there is an enumerator.
+  (mut(tag_next) : bool) = false;
+  (mut(enum_next) : bool) = false;
+  (mut(enum_depth) : usize) = usize(0);
+  (mut(enumerator_next) : bool) = false;
+  (mut(i) : usize) = at;
+  (mut(end) : usize) = n;
+  (mut(ended) : bool) = false;
+  while((i < n) && !ended, {
+    c := b(i);
+    text_end := end_of_literal(b, i);
+    cond(
+      (text_end > i) => {
+        // `extern "C" {`.
+        if((c == u8(34)) && (depth == usize(0)) && !assigned, {
+          place = _Place.Every;
+        });
+        i = text_end;
+      },
+      _is_blank(c) => {
+        i = (i + usize(1));
+      },
+      is_directive(b, i) => {
+        name := _directive_name(b, i);
+        if(!(name.starts_with("if") || name.starts_with("el") || (name == "endif") || (name == "line")), {
+          place = _Place.Every;
+        });
+        depth = depth_after_directive(b, i, depth, &mut branches);
+        i = directive_end(b, i);
+      },
+      is_word_start(c) => {
+        word_end := end_of_word(b, i);
+        h := word_hash(b, i, word_end);
+        next := _code_from(b, word_end);
+        next_byte := if(next < n, b(next), u8(0));
+        // Inside a body only a tag or an enumerator can be declared, and only
+        // for the body itself.
+        w := if(in_body, String.new(), _text_of(b, i, word_end));
+        i = word_end;
+        words = (words + usize(1));
+        cond(
+          in_body => (),
+          ((depth == usize(0)) && (w == "_Static_assert")) => {
+            place = _Place.First;
+            named = true;
+          },
+          ((depth == usize(0)) && ((w == "asm") || (w == "__asm__")) && last.is_none()) => {
+            place = _Place.Every;
+          },
+          (w == "typedef") => {
+            is_typedef = true;
+          },
+          ((w == "struct") || (w == "union") || (w == "enum")) => {
+            tag_next = true;
+            enum_next = (w == "enum");
+            if(next_byte == u8(123), {
+              tag_next = false;
+              if(enum_next, {
+                enum_depth = (depth + usize(1));
+                enumerator_next = true;
+              });
+            });
+          },
+          (_is_qualifier_with_group(&w) && (next_byte == u8(40))) => {
+            group_end := _group_end(b, next);
+            if(_acts_alone(b, next, group_end), {
+              place = _Place.Every;
+            });
+            i = group_end;
+          },
+          tag_next => {
+            tag_next = false;
+            opens := (next_byte == u8(123));
+            if(opens || ((depth == usize(0)) && (is_typedef || (next_byte == u8(59)))), {
+              names.push(h);
+              named = (named || (next_byte == u8(59)));
+              is_type = true;
+            });
+            if(opens && enum_next, {
+              enum_depth = (depth + usize(1));
+              enumerator_next = true;
+            });
+          },
+          ((enum_depth > usize(0)) && (depth == enum_depth) && enumerator_next) => {
+            enumerator_next = false;
+            names.push(h);
+          },
+          (depth == usize(0)) => {
+            last = .Some(h);
+            if(words == usize(1), {
+              first = last;
+            });
+          },
+          true => ()
+        );
+      },
+      true => {
+        top := (depth == usize(0));
+        is_plain = (is_plain && (c == u8(59)));
+        cond(
+          ((c == u8(40)) || (c == u8(91)) || (c == u8(123))) => {
+            if(top && !named && !assigned && (c != u8(123)), {
+              inner := _code_from(b, i + usize(1));
+              if((c == u8(40)) && (inner < n) && (b(inner) == u8(42)), {
+                // `(*name)(…)`: the last word before the next bracket.
+                (mut(k) : usize) = inner;
+                while((k < n) && (b(k) != u8(41)) && (b(k) != u8(40)) && (b(k) != u8(91)), {
+                  if(is_word_start(b(k)), {
+                    word_end := end_of_word(b, k);
+                    last = .Some(word_hash(b, k, word_end));
+                    k = word_end;
+                  }, {
+                    k = (k + usize(1));
+                  });
+                });
+              }, {
+                is_function = (c == u8(40));
+              });
+              match(
+                last,
+                .Some(h) => {
+                  names.push(h);
+                  named = true;
+                },
+                .None => ()
+              );
+            });
+            if((c == u8(123)) && top, {
+              in_body = (is_function && !assigned);
+              has_braces = true;
+            });
+            has_array = (has_array || (c == u8(91)));
+            depth = (depth + usize(1));
+          },
+          ((c == u8(41)) || (c == u8(93)) || (c == u8(125))) => {
+            depth = depth.saturating_sub(usize(1));
+            if(depth < enum_depth, {
+              enum_depth = usize(0);
+            });
+            if((c == u8(125)) && (depth == usize(0)) && in_body, {
+              ended = true;
+            });
+          },
+          (c == u8(44)) => {
+            enumerator_next = ((enum_depth > usize(0)) && (depth == enum_depth));
+            if(top, {
+              match(last, .Some(h) => if(!named, names.push(h)), .None => ());
+              named = false;
+              assigned = false;
+              last = .None;
+            });
+          },
+          ((c == u8(61)) && top) => {
+            match(last, .Some(h) => if(!named, names.push(h)), .None => ());
+            named = true;
+            assigned = true;
+          },
+          ((c == u8(59)) && top) => {
+            match(last, .Some(h) => if(!named, names.push(h)), .None => ());
+            ended = true;
+          },
+          true => ()
+        );
+        i = (i + usize(1));
+      }
+    );
+    if(ended, {
+      end = i;
+    });
+  });
+  by_first_word := match(first, .Some(h) => names.contains(&h), .None => false);
+  if(!ended || by_first_word || (names.is_empty() && (place != _Place.First)), {
+    place = _Place.Every;
+  });
+  kind := cond((is_typedef || (is_type && last.is_none())) => _Kind.Type, is_function => _Kind.Function, true => _Kind.Data);
+  _ReadDeclaration(
+    end : end,
+    names : names,
+    place : place,
+    kind : kind,
+    defines : (has_braces || (kind == _Kind.Data)),
+    forward : (!has_braces && !has_array && (kind != _Kind.Data)),
+    alias : (is_typedef && is_plain)
+  )
+});
+/// The declarations of the names that `b[from, to)` mentions are added to
+/// `found`, each once: `seen` tells which are there.
+_mentions :: (
+  fn(b : &[u8], from : usize, to : usize, by_name : &HashMap(u64, ArrayList(usize)), seen : &mut ArrayList(bool), found : &mut ArrayList(usize), requires((from <= to) && (to <= b.len())), ensures((found.len() >= old(found.len())) && (seen.len() == old(seen.len())))) -> unit
+)({
+  (mut(i) : usize) = from;
+  while(i < to, {
+    c := b(i);
+    cond(
+      is_word_start(c) => {
+        end := end_of_word(b, i);
+        match(
+          by_name.get(&word_hash(b, i, end)),
+          .Some(items) => for(items, k => {
+            if(!seen(k.*), {
+              seen(k.*) = true;
+              found.push(k.*);
+            });
+          }),
+          .None => ()
+        );
+        i = end;
+      },
+      is_digit(c) => {
+        i = end_of_word(b, i);
+      },
+      true => {
+        text_end := end_of_literal(b, i);
+        i = if(text_end > i, text_end, i + usize(1));
+      }
+    );
+  });
+});
+_all_false :: (fn(n : usize, ensures(r.len() == n)) -> (r : ArrayList(bool)))({
+  mut(out) := ArrayList(bool).with_capacity(n);
+  while(out.len() < n, out.push(false));
+  out
+});
+/// Text that every unit has, as one declaration.
+_whole_text :: (fn(from : usize, to : usize, ensures(r.place == _Place.Every)) -> (r : _Declaration))(
+  _Declaration(from : from, to : to, place : _Place.Every, kind : _Kind.Data, defines : true, forward : false, alias : false)
+);
+/// The words that a declaration mentions, each with whether C needs what the
+/// word names whole. Inside a layout it does not when a `*` follows.
+_mentioned_words :: (fn(b : &[u8], item : &_Declaration, requires((item.from <= item.to) && (item.to <= b.len())), ensures(!(item.from == item.to) || r.is_empty())) -> (r : HashMap(u64, bool)))({
+  mut(words) := HashMap(u64, bool).new();
+  (mut(i) : usize) = item.from;
+  while(i < item.to, {
+    if(is_word_start(b(i)), {
+      end := end_of_word(b, i);
+      h := word_hash(b, i, end);
+      next := _code_from(b, end);
+      by_pointer := (item.forward || ((item.kind == _Kind.Type) && (next < item.to) && (b(next) == u8(42))));
+      whole := (!by_pointer || words.get(&h).copied().unwrap_or(false));
+      words.insert(h, whole);
+      i = end;
+    }, {
+      end := if(is_digit(b(i)), end_of_word(b, i), end_of_literal(b, i));
+      i = if(end > i, end, i + usize(1));
+    });
+  });
+  words
+});
+_no_lists :: (fn(n : usize, ensures(r.len() == n)) -> (r : ArrayList(ArrayList(usize))))({
+  mut(out) := ArrayList(ArrayList(usize)).with_capacity(n);
+  while(out.len() < n, out.push(ArrayList(usize).new()));
+  out
+});
+_push_to :: (fn(lists : &mut ArrayList(ArrayList(usize)), at : usize, value : usize, ensures(lists.len() == old(lists.len()))) -> unit)(
+  match(lists.get_mut(at), .Some(l) => l.push(value), .None => ())
+);
+/// Push the definitions of the types that the alias `k` stands for.
+_push_whole :: (
+  fn(items : &ArrayList(_Declaration), reaches : &ArrayList(ArrayList(usize)), k : usize, to : &mut ArrayList(usize), ensures(to.len() >= old(to.len()))) -> unit
+)({
+  mut(seen) := ArrayList(usize).new();
+  seen.push(k);
+  (mut(at) : usize) = usize(0);
+  while(at < seen.len(), at = (at + usize(1)), {
+    match(
+      reaches.get(seen(at)),
+      .Some(l) => for(l, j => {
+        other := items(j.*);
+        if((other.kind == _Kind.Type) && !seen.contains(&j.*), {
+          cond(
+            other.alias => seen.push(j.*),
+            other.defines => to.push(j.*),
+            true => ()
+          );
+        });
+      }),
+      .None => ()
+    );
+  });
+});
+/// For each declaration, those that C must have read before it: the forward
+/// ones of each name it mentions, and the definition when there is no other or
+/// when a layout or a body needs the type whole. Two of one name keep their
+/// order, so an attribute or a layout never moves behind a use of the other.
+_required_first :: (
+  fn(b : &[u8], items : &ArrayList(_Declaration), by_name : &HashMap(u64, ArrayList(usize)), reaches : &ArrayList(ArrayList(usize)), ensures(r.len() == items.len())) -> (r : ArrayList(ArrayList(usize)))
+)({
+  mut(out) := _no_lists(items.len());
+  (mut(i) : usize) = usize(0);
+  while(i < items.len(), i = (i + usize(1)), {
+    words := _mentioned_words(b, &items(i));
+    mut(before) := ArrayList(usize).new();
+    for(&words, (h, whole) => {
+      match(
+        by_name.get(h),
+        .Some(owners) => {
+          own := owners.iter().any(k => (k.* == i));
+          has_forward := owners.iter().any(k => !items(k.*).defines);
+          for(owners, k => {
+            other := items(k.*);
+            needed := cond(
+              own => (k.* < i),
+              (!other.defines || !has_forward || (other.kind == _Kind.Data)) => true,
+              true => ((other.kind == _Kind.Type) && whole.*)
+            );
+            if(needed, before.push(k.*));
+            if(whole.* && other.alias && !own, _push_whole(items, reaches, k.*, &mut before));
+          });
+        },
+        .None => ()
+      );
+    });
+    before.sort();
+    before.dedup();
+    for(&before, k => if(k.* != i, _push_to(&mut out, i, k.*)));
+  });
+  out
+});
+/// Split `text` into its declarations.
+split_declarations :: (fn(text : String, ensures(r.items.len() == r.reaches.len())) -> (r : Declarations))({
+  mut(items) := ArrayList(_Declaration).new();
+  mut(by_name) := HashMap(u64, ArrayList(usize)).new();
+  mut(reaches) := ArrayList(ArrayList(usize)).new();
+  (mut(keeps_order) : bool) = false;
+  {
+    b := text.as_bytes();
+    n := b.len();
+    (mut(i) : usize) = _code_from(b, usize(0));
+    // What stands before a declaration and belongs to it.
+    (mut(start) : Option(usize)) = .None;
+    (mut(for_every) : bool) = false;
+    while(i < n, i = _code_from(b, i), {
+      from := start.unwrap_or(i);
+      if(b(i) == u8(35), {
+        name := _directive_name(b, i);
+        group := if(name.starts_with("if"), _conditional_group(b, i), _ConditionalGroup(end : directive_end(b, i), whole : (name != "line")));
+        words := text.substring(i, group.end);
+        keeps_order = (keeps_order || words.contains("pragma") || words.contains("undef"));
+        if(group.whole && start.is_none(), {
+          items.push(_whole_text(from, group.end));
+        }, {
+          start = .Some(from);
+          for_every = (for_every || (name != "line"));
+        });
+        i = group.end;
+      }, {
+        read := _read_declaration(b, i);
+        for(&read.names, h => {
+          k := items.len();
+          match(
+            by_name.get_mut(h),
+            .Some(known) => if(known.last().copied() != .Some(k), known.push(k)),
+            .None => {
+              by_name.insert(h.*, ArrayList(usize).from([k,]));
+              ()
+            }
+          );
+        });
+        items.push(_Declaration(from : from, to : read.end, place : if(for_every, _Place.Every, read.place), kind : read.kind, defines : read.defines, forward : read.forward, alias : read.alias));
+        start = .None;
+        for_every = false;
+        i = read.end;
+      });
+    });
+    match(start, .Some(from) => items.push(_whole_text(from, n)), .None => ());
+    mut(seen) := _all_false(items.len());
+    for(&items, item => {
+      mut(found) := ArrayList(usize).new();
+      _mentions(b, item.from, item.to, &by_name, &mut seen, &mut found);
+      for(&found, k => {
+        seen(k.*) = false;
+      });
+      reaches.push(found);
+    });
+  };
+  mut(everywhere) := _all_false(items.len());
+  mut(open) := ArrayList(usize).new();
+  (mut(k) : usize) = usize(0);
+  while(k < items.len(), k = (k + usize(1)), {
+    if(items(k).place == _Place.Every, {
+      everywhere(k) = true;
+      open.push(k);
+    });
+  });
+  _close_over(&reaches, &mut everywhere, open);
+  requires_first := _required_first(text.as_bytes(), &items, &by_name, &reaches);
+  mut(required_by) := _no_lists(items.len());
+  mut(sorted) := ArrayList(String).new();
+  k = usize(0);
+  while(k < items.len(), k = (k + usize(1)), {
+    match(requires_first.get(k), .Some(l) => for(l, before => _push_to(&mut required_by, before.*, k)), .None => ());
+    item := items(k);
+    kind := match(item.kind, .Type => "0", .Function => if(item.defines, "3", "1"), .Data => "2");
+    // The digits after the text are the item's number again.
+    number := (k + usize(100000000)).to_string();
+    sorted.push(`${kind}${text.substring(item.from, item.to)}${number}`);
+  });
+  sorted.sort();
+  mut(rank) := ArrayList(usize).new();
+  while(rank.len() < items.len(), rank.push(usize(0)));
+  mut(by_rank) := ArrayList(usize).new();
+  for(&sorted, line => {
+    number := usize(line.substring(line.len() - usize(8), line.len()).parse(u64).unwrap_or(u64(0)));
+    rank(number) = by_rank.len();
+    by_rank.push(number);
+  });
+  Declarations(
+    text : text,
+    items : items,
+    by_name : by_name,
+    reaches : reaches,
+    everywhere : everywhere,
+    requires_first : requires_first,
+    required_by : required_by,
+    rank : rank,
+    by_rank : by_rank,
+    keeps_order : keeps_order
+  )
+});
+/// Mark in `seen` all that the declarations `open` reach.
+_close_over :: (fn(reaches : &ArrayList(ArrayList(usize)), seen : &mut ArrayList(bool), open : ArrayList(usize), ensures(seen.len() == old(seen.len()))) -> unit)({
+  mut(todo) := open;
+  while(true, {
+    k := match(todo.pop(), .Some(k) => k, .None => break);
+    match(
+      reaches.get(k),
+      .Some(reached) => for(reached, next => {
+        if(!seen(next.*), {
+          seen(next.*) = true;
+          todo.push(next.*);
+        });
+      }),
+      .None => ()
+    );
+  });
+});
+/// The declarations `chosen`, in an order that depends on nothing else: first
+/// those of every unit, in the order of the text, then the others, each after
+/// what it requires and else by kind and text. When some require each other
+/// (C read them, so a word was taken for more than it is) the first of the text
+/// goes next.
+_in_own_order :: (fn(declarations : &Declarations, chosen : &ArrayList(bool), requires(chosen.len() == declarations.items.len()), ensures(r.len() <= chosen.len())) -> (r : ArrayList(usize)))({
+  mut(out) := ArrayList(usize).new();
+  n := chosen.len();
+  // How many of the others each still waits for; `n` once it is placed.
+  mut(waits_for) := ArrayList(usize).new();
+  mut(ready) := PriorityQueue(Reverse(usize)).new();
+  (mut(left) : usize) = usize(0);
+  (mut(k) : usize) = usize(0);
+  while(k < n, k = (k + usize(1)), {
+    first := (chosen(k) && (declarations.keeps_order || declarations.everywhere(k)));
+    other := (chosen(k) && !first);
+    (mut(count) : usize) = usize(0);
+    match(
+      declarations.requires_first.get(k),
+      .Some(l) => for(l, j => {
+        if(chosen(j.*) && !declarations.everywhere(j.*), {
+          count = (count + usize(1));
+        });
+      }),
+      .None => ()
+    );
+    waits_for.push(if(other, count, n));
+    if(first, out.push(k));
+    if(other, {
+      left = (left + usize(1));
+      if(count == usize(0), ready.push(Reverse(usize)(declarations.rank(k))));
+    });
+  });
+  (mut(oldest) : usize) = usize(0);
+  while(left > usize(0), {
+    next := match(
+      ready.pop(),
+      .Some(r) => declarations.by_rank(r.value),
+      .None => {
+        while(waits_for(oldest) == n, oldest = (oldest + usize(1)), {});
+        oldest
+      }
+    );
+    if(waits_for(next) != n, {
+      waits_for(next) = n;
+      out.push(next);
+      left = (left - usize(1));
+      match(
+        declarations.required_by.get(next),
+        .Some(l) => for(l, j => {
+          w := waits_for(j.*);
+          if((w != n) && (w > usize(0)), {
+            waits_for(j.*) = (w - usize(1));
+            if(w == usize(1), ready.push(Reverse(usize)(declarations.rank(j.*))));
+          });
+        }),
+        .None => ()
+      );
+    });
+  });
+  out
+});
+/// The text of the C unit whose functions and data are `body`: the
+/// declarations it reaches, then `body`. A unit without functions is one line,
+/// so a program does not pay the headers for it.
+unit_text :: (fn(declarations : &Declarations, body : &String, is_first : bool, ensures(!r.is_empty())) -> (r : String))({
+  b := body.as_bytes();
+  if(!is_first && (_code_from(b, usize(0)) >= b.len()), {
+    return(String.from("typedef int __yo_unit_without_functions;\n"));
+  });
+  mut(seen) := declarations.everywhere.clone();
+  mut(open) := ArrayList(usize).new();
+  _mentions(b, usize(0), b.len(), &declarations.by_name, &mut seen, &mut open);
+  if(is_first, {
+    (mut(k) : usize) = usize(0);
+    while(k < declarations.items.len(), k = (k + usize(1)), {
+      if((declarations.items(k).place == _Place.First) && !seen(k), {
+        seen(k) = true;
+        open.push(k);
+      });
+    });
+  });
+  _close_over(&declarations.reaches, &mut seen, open);
+  mut(out) := String.new();
+  for(_in_own_order(declarations, &seen), k => {
+    item := declarations.items(k);
+    out.push_str(declarations.text.substring(item.from, item.to).as_str());
+    out.push_str("\n");
+  });
+  out.push_str(body.as_str());
+  out
+});
+export(Declarations, split_declarations, unit_text, is_word_start, is_digit, end_of_word, word_hash, end_of_literal, is_directive, directive_end, depth_after_directive);

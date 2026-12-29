@@ -110,7 +110,7 @@
   is_stripped_statement
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
-{ fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text } :: import("../../utils.yo");
+{ fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text, stable_site } :: import("../../utils.yo");
 { Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit, find_variable_in_env } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
 { EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
@@ -1320,8 +1320,10 @@ _PendingGen :: struct(
   /// The instance whose body the `gen` ends (`enclosing_instance`), `""` in a
   /// function that is not specialized.
   instance : String,
-  /// The `gen` call's position, `module:row:col`.
+  /// The `gen` call's position, `module:row:col`, and the same for a key
+  /// (`stable_site`).
   pos : String,
+  place : String,
   shape : _BodyShape,
   /// The closure literal: what may be captured, for G7's origin argument.
   closure : AstExpr,
@@ -1420,7 +1422,7 @@ _pending_gen_type :: (fn(pi : usize, ctx : &mut EvalContext, ensures(match(&r, .
     &p.ty,
     .Some(t) => .Ok(Rc.clone(t)),
     .None => {
-      key := `${p.pos}|recursive|${p.fn_id}|${p.instance}|${_shape_identity(&p.shape)}`;
+      key := `${p.place}|recursive|${p.fn_id}|${p.instance}|${_shape_identity(&p.shape)}`;
       sid := _gen_struct_id(&p.shape, &key);
       t := try(_new_gen_type(&sid, &p.pos, &p.shape, _may_capture_borrow(&p.closure, &p.env), &p.env, ctx));
       g_pending_gens.with_mut({ pi, t : Rc.clone(t) }(ps) => {
@@ -1732,6 +1734,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
   // The `gen` is its function's result: a recursive call in the body is
   // typed by this generator (`recursive_gen_result`).
   pos := `${tok.*.module_path.*}:${(tok.*.row + u32(1)).to_string()}:${(tok.*.column + u32(1)).to_string()}`;
+  place := stable_site(&tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
   pending_depth := g_pending_gens.with(_c_pending_len);
   if(debug_knob(`YO_DEBUG_GEN`).is_some(), {
     eprintln(`[gen-pending] pos=${site_text(&pos)} slot=${saved_slot_some_id.clone().unwrap_or(String.new())} fn=${_enclosing_fn_of_slot(ctx, &saved_slot_some_id).unwrap_or(String.new())} item=${slot_item.is_some().to_string()}`);
@@ -1741,7 +1744,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     .Some(fn_id) => match(
       &slot_item,
       .Some(it) => {
-        p := _PendingGen(fn_id : fn_id, slot_id : saved_slot_some_id.clone().unwrap_or(String.new()), instance : enclosing_instance(ctx), pos : pos.clone(), shape : _gen_shape(it), closure : Rc.clone(closure), env : snapshot_env(env), ty : Option(TypeValue).None);
+        p := _PendingGen(fn_id : fn_id, slot_id : saved_slot_some_id.clone().unwrap_or(String.new()), instance : enclosing_instance(ctx), pos : pos.clone(), place : place.clone(), shape : _gen_shape(it), closure : Rc.clone(closure), env : snapshot_env(env), ty : Option(TypeValue).None);
         g_pending_gens.with_mut({ p }(ps) => ps.push(p));
       },
       .None => ()
@@ -1824,7 +1827,7 @@ evaluate_gen :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext)
     .None => ()
   );
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${enclosing_instance(ctx)}|${cap_key}|${stable_type_identity(&item)}`;
+  key := `${place}|${enclosing_instance(ctx)}|${cap_key}|${stable_type_identity(&item)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   gen_ty := try(_gen_type_for(&key, &pos, &_gen_shape(&item), &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // G12: the locals the frame keeps, and the slot the generator fills.
@@ -3538,6 +3541,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   // The `coro` is its function's result: a recursive call in the body is
   // typed by this coroutine (`recursive_gen_result`).
   pos := `${tok.*.module_path.*}:${(tok.*.row + u32(1)).to_string()}:${(tok.*.column + u32(1)).to_string()}`;
+  place := stable_site(&tok.*.module_path.*, usize(tok.*.row), usize(tok.*.column));
   pending_depth := g_pending_gens.with(_c_pending_len);
   match(
     _enclosing_fn_of_slot(ctx, &saved_slot_some_id),
@@ -3546,7 +3550,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
       .Some(it) => match(
         &slot_ret,
         .Some(rt) => {
-          p := _PendingGen(fn_id : fn_id, slot_id : saved_slot_some_id.clone().unwrap_or(String.new()), instance : enclosing_instance(ctx), pos : pos.clone(), shape : _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(it), ret : Rc.clone(rt)), closure : Rc.clone(closure), env : snapshot_env(env), ty : Option(TypeValue).None);
+          p := _PendingGen(fn_id : fn_id, slot_id : saved_slot_some_id.clone().unwrap_or(String.new()), instance : enclosing_instance(ctx), pos : pos.clone(), place : place.clone(), shape : _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(it), ret : Rc.clone(rt)), closure : Rc.clone(closure), env : snapshot_env(env), ty : Option(TypeValue).None);
           g_pending_gens.with_mut({ p }(ps) => ps.push(p));
         },
         .None => ()
@@ -3679,7 +3683,7 @@ evaluate_coro :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext
   try(checked);
   shape := _BodyShape(is_coro : true, resume : Rc.clone(resume), item : Rc.clone(item), ret : Rc.clone(ret));
   cap_key := match(get_closure_capture_info(&closure_fid), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new());
-  key := `${pos}|${enclosing_instance(ctx)}|${cap_key}|${_shape_identity(&shape)}`;
+  key := `${place}|${enclosing_instance(ctx)}|${cap_key}|${_shape_identity(&shape)}`;
   frame_types := _frame_types(&closure_fid, &body, ctx);
   coro_ty := try(_gen_type_for(&key, &pos, &shape, &closure_fid, &evaluated, &body, &frame_types, &made, &cur_env, ctx));
   // C12: the locals the frame keeps, and the slot the coroutine fills.

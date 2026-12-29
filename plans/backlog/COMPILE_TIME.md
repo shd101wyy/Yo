@@ -445,6 +445,72 @@ come from the cache. The project image does that (A5). What it can take from her
 So an image is found in two steps as well: the key without the module contents, then the record with the fewest
 differences instead of the one with none.
 
+### 5.6 An edit compiles the C units it changes, and no other
+
+**Goal** (v0.2.97): after an edit that adds one generic instance, only the units whose code changed compile again. Before
+this, all did: the 21 units with code, for one new `ArrayList(_P)` in a program that reads `src/parser.yo`. Two causes, each fixed at
+its source.
+
+**1. Each unit carries the declarations it reaches; there is no shared header.** The text that was `<base>_shared.h` is
+split into declarations (`src/codegen/unit-declarations.yo`). A unit's file is what it mentions, what those mention, and
+so on, then its functions. The object's key is the hash of that one file. A declaration that was left out by mistake
+is a C error: an unknown type, an undeclared name, `-Werror=implicit-function-declaration`, or `sizeof` of an incomplete
+type. What C would accept in silence is excluded by construction:
+
+| What C accepts | Why it cannot happen |
+| --- | --- |
+| A macro that is missing (`#if NAME` is then 0), a pragma, an `#include` | Every preprocessor line, and everything between `#if` and `#endif`, is in every unit. What these mention is reached from every unit |
+| Another declaration of the same name that says more: a definition beside a prototype, an attribute, an alignment, `inline`, `weak` | All declarations of one name travel together |
+| An `__attribute__` line of its own, also one inside `#if` | It is part of the declaration that follows it. If the `#if` holds nothing but such a line, both go to every unit |
+| A declaration that does something without being mentioned: `constructor`, `used`, `section`, `asm` at file scope | In every unit, as before |
+| Text the splitter does not understand | In every unit |
+| `_Static_assert` | In unit 0, which every program has. It holds or fails for the program, not for a unit |
+
+So a unit sees what it saw before, less declarations of names that it does not contain. Reaching stops nowhere: a
+type behind a pointer comes too. That is more than C needs, and it keeps the first row's argument simple.
+
+**The order in a unit is its own.** The emission meets types and functions in an order that one more instance changes, and
+eight units differed in nothing else. So the declarations are sorted by kind and text, each after those that C must have
+read before it (a layout after the layouts it holds by value), and the functions by name. A wrong order is a C error too.
+A `#pragma` or `#undef` among the declarations keeps the order of the text for all of them, since there C would accept
+another order in silence. Today there is none.
+
+**2. A number in a name is not an order in the program.** These were:
+
+| The number of | Was | Is |
+| --- | --- | --- |
+| A function, among those made at one position (one per instance) | Its order in the emission | A hash of its own type and of the function around it, both without counts; the order only when two agree |
+| A type variable in a key | Its order in the emission | Its order in that key |
+| The captures of a closure, a generator | The row, the column and the offset in the file, so an edit above renamed them | The place in the enclosing top-level statement, as for functions |
+| A static that holds a constant; a header check (E0638) | Its order in the emission | A hash of the constant; its place among the checks sorted by place |
+| A local (temporaries, loop labels, hidden bindings) | Its order in the program | Its order in the function. Done on the finished text of a unit, for names that one function alone contains, so the one-file C is as it was |
+
+**Measured** (2026-12-28, instructions, Linux x86-64, 32 units by module):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Units compiled again in the program above, of 21 with code: a string | 1 | 1 |
+| ... a body in `src/expr.yo` | 21 | 1 |
+| ... one new instance, `ArrayList(_P)` | 21 | 6, 35% of the bytes |
+| ... that instance: clang at `-O0` over the units compiled again | 18.1 G | 4.0 G |
+| ... the same at `-O2` | 40.0 G | 9.4 G |
+| `src/main.yo`: the text of all units with their declarations | 422 MB | 152 MB |
+| `src/main.yo`: clang at `-O0`, all units, nothing cached | 309 G | 243 G |
+| `src/main.yo`, units compiled again, of 32: a string in `src/cli.yo` | not measured | 1 |
+| ... a body in `src/utils.yo` | not measured | 1 |
+| ... one new instance, `ArrayList(_Probe)` in `src/cli.yo` | not measured | 6, 34% of the bytes |
+| ... that instance: clang at `-O0` over the units compiled again | 309 G if all 32 | 92 G |
+
+- *The same code.* The 32 units of the compiler, in both forms, compiled at `-O2`: 24 objects are the same bytes, 8 have
+  the same code and other names of local constants. (Before the functions were sorted, which moves them.)
+- *The one-file C* of the program above is the old one with 2,032 names replaced one to one.
+- *A clean build* saves clang's 66 G at `-O0`; splitting the text costs the emission 4 to 5 s. The emission itself is
+  4,465 G, so an edit of the compiler still waits for that, and §5.2 to §5.4 are what shortens it.
+
+**The limit.** A generic function's instances lie in the unit of the module that defines it, so a new `ArrayList(_P)`
+compiles the unit of `array-list.yo` again, and that of the prelude for the drops. At `-O0` these two cost clang 0.8 G
+and 1.2 G of the 4.0 G in the small program, and 30 G and 19 G of the 92 G in `src/main.yo`. In v0.2.97 this stays.
+
 ## 6. Disk
 
 | | Yo | Rust |

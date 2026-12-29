@@ -1,0 +1,103 @@
+//! What a C unit carries (src/codegen/unit-declarations.yo) and how its hidden
+//! locals are named (src/codegen/unit-locals.yo), on synthetic C text. Each
+//! rule that keeps C from accepting a missing declaration in silence has a test
+//! here (plans/backlog/COMPILE_TIME.md §5.6).
+{ String } :: import("std/string");
+{ HashSet } :: import("std/collections/hash-set");
+{ assert } :: import("std/assert");
+{ split_declarations, unit_text } :: import("../../src/codegen/unit-declarations.yo");
+{ note_counted_names, number_locals } :: import("../../src/codegen/unit-locals.yo");
+_unit :: (fn(declarations : &str, body : &str) -> String)(
+  unit_text(&split_declarations(String.from(declarations)), &String.from(body), false)
+);
+test("a unit carries what it mentions and nothing else", {
+  decls := "typedef struct A_struct A;\ntypedef struct B_struct B;\nstruct A_struct {\n  int x;\n};\nstruct B_struct {\n  A a; // C\n};\ntypedef int C;\nA make(int x);\nvoid other(C c);\n";
+  assert(_unit(decls, "int f(void) { return make(1).x; }\n") == "typedef struct A_struct A;\nstruct A_struct {\n  int x;\n};\nA make(int x);\nint f(void) { return make(1).x; }\n", "a function, its type, and the type's layout");
+  assert(_unit(decls, "B b;\n") == "typedef struct A_struct A;\nstruct A_struct {\n  int x;\n};\ntypedef struct B_struct B;\nstruct B_struct {\n  A a; // C\n};\nB b;\n", "a type's own types come first, and a comment mentions nothing");
+  assert(_unit(decls, "int f(void) { return \"make\" /* C */ [0]; }\n") == "int f(void) { return \"make\" /* C */ [0]; }\n", "nor does a string");
+});
+test("the order of a unit's declarations is its own", {
+  body := "int f(void) { return g(0, 0).x + h(); }\n";
+  // By value a layout comes first, also through another name; behind a pointer the name is enough, so a cycle is none.
+  one := "typedef struct A_struct A;\ntypedef struct B_struct B;\nstruct B_struct {\n  A* a;\n  int x;\n};\nstruct A_struct {\n  B b;\n};\nB g(A* a, int n);\nstatic inline int h(void) {\n  return g(0, 1).x + limit;\n}\nextern int limit;\n";
+  two := "typedef struct B_struct B;\ntypedef struct Z_struct Z;\ntypedef struct A_struct A;\nstruct Z_struct {\n  B b;\n};\nextern int limit;\nZ z(void);\nstruct B_struct {\n  A* a;\n  int x;\n};\nB g(A* a, int n);\nstruct A_struct {\n  B b;\n};\nstatic inline int h(void) {\n  return g(0, 1).x + limit;\n}\n";
+  u := _unit(one, body);
+  assert(u == _unit(two, body), "another type, met earlier, moves nothing");
+  assert(u == `typedef struct A_struct A;\ntypedef struct B_struct B;\nstruct B_struct {\n  A* a;\n  int x;\n};\nstruct A_struct {\n  B b;\n};\nB g(A* a, int n);\nextern int limit;\nstatic inline int h(void) {\n  return g(0, 1).x + limit;\n}\n${body}`, &u);
+});
+test("a pragma keeps the order of the text", {
+  decls := "#pragma pack(push, 1)\nstruct Z { char c; int x; };\n#pragma pack(pop)\nstruct A { struct Z z; };\n";
+  assert(_unit(decls, "struct A a;\n") == "#pragma pack(push, 1)\n\nstruct Z { char c; int x; };\n#pragma pack(pop)\n\nstruct A { struct Z z; };\nstruct A a;\n", "the layout is the one the pragma gives");
+});
+test("each kind of declaration is found by its name", {
+  decls := "typedef void (*callback)(int a, void (*b)(int));\ntypedef enum { RED, GREEN = 4, BLUE } Color;\nstruct Node { struct Inner { int i; } in; enum { DEEP } e; };\nextern _Thread_local int counter;\nstatic const char* const table[2] = { \"a;\", \"b\" };\nstatic int first = 1, second;\nint (*handler)(void);\n_Alignas(16) char buffer[8];\nvoid* __attribute__((noinline)) alloc(unsigned long n);\nint old_name(void) __asm__(\"new_name\");\n";
+  only := (fn(d : &str, name : &str, line : &str) -> unit)({
+    u := _unit(d, `x = ${name};\n`.as_str());
+    assert(u == `${line}\nx = ${name};\n`, `${name}: ${u}`);
+  });
+  only(decls, "callback", "typedef void (*callback)(int a, void (*b)(int));");
+  only(decls, "GREEN", "typedef enum { RED, GREEN = 4, BLUE } Color;");
+  only(decls, "Inner", "struct Node { struct Inner { int i; } in; enum { DEEP } e; };");
+  only(decls, "DEEP", "struct Node { struct Inner { int i; } in; enum { DEEP } e; };");
+  only(decls, "counter", "extern _Thread_local int counter;");
+  only(decls, "table", "static const char* const table[2] = { \"a;\", \"b\" };");
+  only(decls, "second", "static int first = 1, second;");
+  only(decls, "handler", "int (*handler)(void);");
+  only(decls, "buffer", "_Alignas(16) char buffer[8];");
+  only(decls, "alloc", "void* __attribute__((noinline)) alloc(unsigned long n);");
+  only(decls, "old_name", "int old_name(void) __asm__(\"new_name\");");
+});
+test("all declarations of a name travel together", {
+  decls := "int f(int x);\nint g(void);\n__attribute__((aligned(64)))\nextern int f_data;\nstatic inline int f(int x) {\n  return f_data + x;\n}\n";
+  assert(_unit(decls, "int h(void) { return f(1); }\n") == "int f(int x);\n__attribute__((aligned(64)))\nextern int f_data;\nstatic inline int f(int x) {\n  return f_data + x;\n}\nint h(void) { return f(1); }\n", "the prototype never comes without the definition");
+});
+test("preprocessor lines, and what they mention, are in every unit", {
+  decls := "#include <stdio.h>\n#define TWO \\\n  helper(2)\nint helper(int x);\nint unused(void);\n#if defined(A)\n#if B\nint inner(void);\n#endif\n#else\ntypedef int T;\n#endif\n";
+  assert(_unit(decls, "int f(void) { return 0; }\n") == "#include <stdio.h>\n\n#define TWO \\\n  helper(2)\n\nint helper(int x);\n#if defined(A)\n#if B\nint inner(void);\n#endif\n#else\ntypedef int T;\n#endif\n\nint f(void) { return 0; }\n", "a macro that is missing is 0 in `#if`");
+});
+test("an attribute stays with its declaration, inside `#if` too", {
+  decls := "#if defined(__GNUC__)\n__attribute__((error(\"stub\")))\n#endif\nint stub(void);\nint after(void);\n";
+  assert(_unit(decls, "int after_all(void) { return after(); }\n") == "#if defined(__GNUC__)\n__attribute__((error(\"stub\")))\n#endif\nint stub(void);\nint after(void);\nint after_all(void) { return after(); }\n", "else `after` would be the one whose call is an error");
+});
+test("a declaration that acts without being mentioned is in every unit", {
+  decls := "__attribute__((constructor)) static void start(void) {\n  run();\n}\nvoid run(void);\n__asm__(\".globl x\");\nMACRO_CALL;\nint idle(void);\n";
+  u := _unit(decls, "int f(void) { return 0; }\n");
+  assert(u.contains("start(void) {") && u.contains("void run(void);") && u.contains("__asm__") && u.contains("MACRO_CALL"), &u);
+  assert(!u.contains("idle"), "one that only waits to be called is not");
+});
+test("a static assertion is in the first unit alone", {
+  d := split_declarations(String.from("struct S { int x; };\n_Static_assert(sizeof(struct S) == 4, \"S\");\n"));
+  body := String.from("int f(void) { return 0; }\n");
+  assert(unit_text(&d, &body, true) == "struct S { int x; };\n_Static_assert(sizeof(struct S) == 4, \"S\");\nint f(void) { return 0; }\n", "with what it reads");
+  assert(unit_text(&d, &body, false) == body, "and no other unit has either");
+});
+test("a function whose `#if` branches each open a brace ends where C ends it", {
+  decls := "static inline int f(int x) {\n#if A\n  if (x) {\n#else\n  if (!x) {\n#endif\ndrop(x);\n}\n  return 1;\n}\nint drop(int x);\nint next(void);\n";
+  assert(!_unit(decls, "int g(void) { return f(1); }\n").contains("next"), "the next declaration is another one");
+});
+test("a unit without functions has no headers", {
+  d := split_declarations(String.from("#include <stdio.h>\n"));
+  assert(!unit_text(&d, &String.from("\n// nothing\n"), false).contains("#include"), "nothing in it needs them");
+  assert(unit_text(&d, &String.from("\n"), true).contains("#include"), "the first unit is the program's own");
+});
+_numbered :: (fn(text : &str, others : &str) -> String)({
+  mut(outside) := HashSet(u64).new();
+  note_counted_names(&String.from(others), true, &mut outside);
+  note_counted_names(&String.from(text), false, &mut outside);
+  number_locals(&String.from(text), &outside)
+});
+_T1 :: "_std__fmt_temp_0123456789012345678912";
+_T2 :: "_std__fmt_temp_012345678901234567893";
+test("a hidden local gets its order in its function", {
+  text := `int f(int a) {\n  int ${_T1} = a;\n  int ${_T2} = ${_T1};\n  goto __yo_loop_r1c2_n7;\n  __yo_loop_r1c2_n7: ;\n  return ${_T2} + __yo_tpl_e12_x;\n}\nint g(void) {\n  int ${_T2} = 1;\n  return ${_T2};\n}\n`;
+  assert(_numbered(text.as_str(), "") == "int f(int a) {\n  int __yo_l0 = a;\n  int __yo_l1 = __yo_l0;\n  goto __yo_l2;\n  __yo_l2: ;\n  return __yo_l1 + __yo_l3;\n}\nint g(void) {\n  int __yo_l0 = 1;\n  return __yo_l0;\n}\n", "each function counts from zero");
+});
+test("a name that something outside of a function has keeps it", {
+  text := `int f(int ${_T1}) {\n  return ${_T1} + ${_T2} + p->${_T2} + q.${_T2} + __yo_v_x_n1 + "${_T1}"[0];\n}\n`;
+  assert(_numbered(text.as_str(), `struct S { int ${_T2}; };`.as_str()) == text, "a parameter, a member, a name of the program's own, a string");
+  assert(_numbered(`int f(void) {\n  return q . ${_T2};\n}\n`.as_str(), "") == `int f(void) {\n  return q . ${_T2};\n}\n`, "a member of a struct that a C header declares");
+});
+test("a brace at the start of a line does not end the function", {
+  text := `int f(int a) {\n  if (a) {\n    int ${_T1} = a;\nif (a) {\ndrop(a);\n}\n    use(${_T1});\n  }\n}\n`;
+  assert(_numbered(text.as_str(), "") == text.replace(_T1, "__yo_l0"), "the emitter writes drops there");
+});
