@@ -42,7 +42,26 @@ _is_outside :: (fn(body : &Body, place : u32, requires(usize(place) < body.place
 });
 /// Whether statement `s` itself changes something outside, by any of its accesses:
 /// the destination of a call is one of them. What a callee does is not asked here.
-changes_outside :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len())) -> (r : bool))({
+changes_outside :: (
+  fn(
+    body : &Body,
+    s : StmtId,
+    requires(usize(s) < body.stmts.len()),
+    ensures(
+      match(
+        &body.stmts(usize(s)),
+        .Assign(.Some(dest), _) => (r || !_is_outside(body, dest.*)),
+        .Drop(place, _, _) => (r == _is_outside(body, place.*)),
+        .Read(_) => !r,
+        .StorageDead(_) => !r,
+        .Jump(_) => !r,
+        .Return => !r,
+        .Diverge => !r,
+        _ => true
+      )
+    )
+  ) -> (r : bool)
+)({
   mut(accesses) := ArrayList(Access).new();
   stmt_accesses(body, s, &mut accesses);
   accesses.iter().any({ body }(a) => (match(a.kind, .Assign => true, .Move => true, .Drop(_) => true, _ => false) && _is_outside(body, a.place)))
