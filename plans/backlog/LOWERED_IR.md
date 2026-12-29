@@ -1130,14 +1130,24 @@ Decided with the cut:
   entered. It also stores it back before it suspends: the frame has the value already, but without the store the next
   resume reads a field that the call may have changed, and W6 stays at 14.6 cycles. W6 went from 12.9 to 8.5 cycles
   with clang (the tree emitter's: 8.1) and from 14.9 to 3.8 with gcc (3.9).
-- **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
-  follow gcc's inliner, whose limit is 70. The lowered `try_push` needs neither the zeroed payload of `.Ok(())` nor the
-  copy of its result, and without the two gcc counts 55 instead of 80. The loops call `push`, though, which holds
-  `try_push` and `_buf_resize` and stays at 81 to 89 (`u8`), so no cell but W6 falls. A shorter call for a failed check
-  made `try_push` small enough to go into `push`, and `push` then too large for the loops: gcc's coroutine cells went
-  up to 89 % over the tree emitter's, so it was taken out. Splitting the growth out of `try_push`, in a copy of std,
-  took the tree emitter's own W5 from 63 to 88. So there is no `always_inline` for gcc's sake and no change of std for
-  one inliner. At `-O3` (`release-fast`) the same C is far ahead: W5 33.4 and W8 36.3 against 59.1 for both.
+- **Two arms that lie next to each other are `if` and `else`** (v0.2.98). A `branch` whose next statement begins an
+  arm, and whose other target follows that arm, needs no `goto`; where the other target begins the second arm, the
+  jump over it goes too. gcc takes a branch that ends in a `goto` for one that is seldom made, so it held the path
+  of `ArrayList.try_push` that grows the list for the likely one (66 %; 50 % in the tree emitter's C).
+- **Why gcc at `-O2` calls `ArrayList.try_push` in a loop** (traced 2026-12-30; an earlier text here blamed `push`,
+  which gcc does inline). Its limit for a function declared `inline` is 70 units, and twice that when it reckons that
+  the call gets 30 % faster (`--param inline-min-speedup`). The tree emitter's `try_push` is the larger one (98 units
+  against 69) and goes in by that rule. The lowered one is cheaper by itself, so inlining it saves less than 30 %.
+  `if` and `else` bring back the hand-written tree walks W5 (77.7 to 59.7 cycles; 56.5 for the tree emitter) and W8
+  (76.4 to 50.8; 58.5), and W5 as a generator takes 63.3 against 100.9. Plain loops of `push` are still over: the
+  setups of W4 (84.6 against 59.2), W5 (68.7 against 27.0) and of the coroutines (14.8 against 7.5). With gcc's own
+  value of `-O3` for that parameter, 15, all of them are at or under the tree emitter's. A shorter call for a failed
+  check is not the way: it took a coroutine cell from 23 to 65 cycles. No `always_inline` is written for gcc's sake
+  and std is not changed for one inliner.
+- **Cells of a few cycles that stay over with gcc**: W1 (2.2 to 2.8, and 8.4 to 10.8 out of line), the generator W3
+  out of line (11.2 to 13.2) and the hand-written coroutines from 256 bytes on (1.7 to 3.3). W1 executes
+  fewer instructions than the tree emitter's, the other two at most one more. In W1 the answer of `__builtin_add_overflow` goes through a register
+  and the loop has two blocks; the step of W3 saves a register at each resume. The coroutines were not traced.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
@@ -1171,8 +1181,8 @@ The loans pass has the same shape of gate (§14.6): a state for B2, a count of b
 | 5 | | `tests/yir/known-failing.tsv` does not exist yet |
 | 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
 | 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
-| 8 | W6: a step keeps the captures that nothing changes (§14.4) | W5 and W8: gcc's inliner refuses `ArrayList.try_push` in the loop; the spelling that avoids it |
-| 9 | the script; every cell measured once | with gcc: the setups (`push` in a loop), W5 and W8 hand-written, and cells of a few cycles an item |
+| 8 | W6: a step keeps the captures that nothing changes. W5 and W8: `if` and `else` for arms side by side (§14.4) | |
+| 9 | the script; every cell measured | with gcc: loops of `push` (the setups), and the cells of a few cycles that §14.4 names |
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator

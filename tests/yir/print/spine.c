@@ -14,17 +14,15 @@ int32_t pick(bool p0, int32_t p1, int32_t p2) {
   __yo_l2 = p1;
   __yo_l3 = p2;
   {
-    if (!__yo_l1) goto __yo_s3; // 2
+    if (__yo_l1) // 2
     {
       __yo_l0 = __yo_l2; // 3
-      goto __yo_s4; // 3
     }
-    __yo_s3: ;
+    else
     {
       __yo_l0 = __yo_l3; // 4
     }
   }
-  __yo_s4: ;
   return __yo_l0; // 5
 }
 uint16_t count_to(uint16_t p0) {
