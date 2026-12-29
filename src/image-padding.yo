@@ -64,10 +64,15 @@ PaddingWalk :: struct(
   /// For each 8 bytes of the heap one more than the row of the block that starts
   /// there, 0 for a place where no owner's block starts.
   owned : ArrayList(u32),
+  /// Whether the walk is at the variables that the image leaves out, which come
+  /// after all the others. A block that only they lead to is marked `_LEFT_OUT`.
+  left_out : bool,
   work : ArrayList(_Work),
   /// Why the walk is no good, empty while it is.
   fault : String
 );
+_LEFT_OUT :: u32(0x80000000);
+_ROW_MARK :: u32(0x7fffffff);
 /// A bucket of `std/collections/hash-map` is full when its control byte has no
 /// top bit.
 _FULL_BELOW :: u8(128);
@@ -107,7 +112,7 @@ impl(
       name := unsafe(rows.names.add(i).*);
       names.push(match(name, .Some(p) => unsafe(String.from_cstr(p)).unwrap_or(String.new()), .None => String.new()));
     });
-    PaddingWalk(words : unsafe(_copied(rows.words, rows.n_words)), starts : unsafe(_copied(rows.starts, rows.n_rows)), names : names, roots : unsafe(_copied(rows.roots, rows.n_roots)), heap : heap, owned : owned, work : ArrayList(_Work).new(), fault : String.new())
+    PaddingWalk(words : unsafe(_copied(rows.words, rows.n_words)), starts : unsafe(_copied(rows.starts, rows.n_rows)), names : names, roots : unsafe(_copied(rows.roots, rows.n_roots)), heap : heap, owned : owned, left_out : false, work : ArrayList(_Work).new(), fault : String.new())
   }),
   _w : (fn(self : &Self, i : usize) -> i64)(self.words(i)),
   _start : (fn(self : &Self, row : usize) -> usize)(usize(self.starts(row))),
@@ -128,9 +133,9 @@ impl(
       return(false);
     });
     place := ((p - IMAGE_BASE) / usize(8));
-    held := self.owned(place);
+    held := (self.owned(place) & _ROW_MARK);
     if(held == u32(0), {
-      self.owned(place) = u32(row + usize(1));
+      self.owned(place) = (u32(row + usize(1)) | if(self.left_out, _LEFT_OUT, u32(0)));
       return(true);
     });
     if((!shared || (usize(held) != (row + usize(1)))) && self.fault.is_empty(), {
@@ -225,7 +230,7 @@ impl(
     for(
       self.owned.indices(),
       place => if(self.owned(place) != u32(0), {
-        row := (usize(self.owned(place)) - usize(1));
+        row := (usize(self.owned(place) & _ROW_MARK) - usize(1));
         size := image_block_size(IMAGE_BASE + (place * usize(8)), self.heap);
         bytes(row) = (bytes(row) + size);
         blocks(row) = (blocks(row) + usize(1));
@@ -238,11 +243,23 @@ impl(
     r.sort_by(&mut ((a, b) => b.0.cmp(&a.0)));
     r
   }),
-  /// What lies at `offset` of the heap, for a message.
-  what_is_at : (fn(self : &Self, offset : usize, ensures(!r.is_empty())) -> (r : String))({
+  /// Where the owned block that holds `offset` of the heap starts in `owned`, or
+  /// the start of the one before.
+  _place_of : (fn(self : &Self, offset : usize, ensures(place <= (offset / usize(8)))) -> (place : usize))({
     (mut(place) : usize) = (offset / usize(8));
     while((place > usize(0)) && (self.owned(place) == u32(0)), place = (place - usize(1)), ());
-    held := self.owned(place);
+    place
+  }),
+  /// Whether `offset` of the heap lies in a block that only a variable leads to
+  /// that the image leaves out.
+  is_left_out : (fn(self : &Self, offset : usize, ensures(!r || ((self.owned(self._place_of(offset)) & _LEFT_OUT) != u32(0)))) -> (r : bool))({
+    place := self._place_of(offset);
+    ((self.owned(place) & _LEFT_OUT) != u32(0)) && (offset < ((place * usize(8)) + image_block_size(IMAGE_BASE + (place * usize(8)), self.heap)))
+  }),
+  /// What lies at `offset` of the heap, for a message.
+  what_is_at : (fn(self : &Self, offset : usize, ensures(!r.is_empty())) -> (r : String))({
+    place := self._place_of(offset);
+    held := (self.owned(place) & _ROW_MARK);
     start := (place * usize(8));
     cond(
       (held == u32(0)) => String.from("no typed value owns it"),
