@@ -6,7 +6,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, no_types } :: import("./definitions.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, t_str } :: import("./creators.yo");
-{ t_refine_inner, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
+{ t_refine_inner, t_unrefined, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../expr.yo");
 { RefCell } :: import("std/sync/refcell");
 { bump_type_key_epoch } :: import("./string.yo");
@@ -246,12 +246,14 @@ get_adopted_extern_c_type :: (fn(t : &TypeValue) -> Option(AdoptedExternCType))(
 // `match` on the TypeValue variant, used pervasively by callers that want a
 // boolean test rather than a tag enum comparison.
 // ---------------------------------------------------------------------------
-is_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Int(..)) => true, _ => false)
-);
-is_float_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Float(_)) => true, _ => false)
-);
+is_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Int(..)) => true, _ => false)
+});
+is_float_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Float(_)) => true, _ => false)
+});
 is_signed_int_type :: (fn(t : &TypeValue) -> bool)(
   match(
     t_refine_inner(t),
@@ -274,53 +276,64 @@ is_numeric_type :: (fn(t : &TypeValue) -> bool)(
     )
   )
 );
-is_pointer_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Pointer(_)) => true, _ => false)
-);
-is_array_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Array(..)) => true, _ => false)
-);
-is_function_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Func({ result : _ })) => true, _ => false)
-);
-is_some_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.SomeT(name : _)) => true, _ => false)
-);
-is_trait_type :: (fn(t : &TypeValue) -> bool)(
+is_pointer_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Pointer(_)) => true, _ => false)
+});
+is_array_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Array(..)) => true, _ => false)
+});
+is_function_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Func({ result : _ })) => true, _ => false)
+});
+is_some_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.SomeT(name : _)) => true, _ => false)
+});
+is_trait_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
   match(
-    t_refine_inner(t),
+    u,
     Rc(.TraitT(name : _)) => true,
     Rc(.FnTraitT(base_name : _)) => true,
     Rc(.FutureTraitT(base_name : _)) => true,
     _ => false
   )
-);
+});
 /// True for source-namespace structs (anonymous modules / imports).
 /// There is no separate module type; the legacy name is kept for the
 /// existing call sites.
-is_module_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Struct({ is_source_namespace : sns })) => sns, _ => false)
-);
+is_module_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Struct({ is_source_namespace : sns })) => sns.*, _ => false)
+});
 /// True for structs EXCLUDING source-namespace
 /// structs.
-is_struct_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Struct({ is_source_namespace : sns })) => !sns, _ => false)
-);
-is_enum_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.EnumT(..)) => true, _ => false)
-);
-is_unit_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Unit) => true, _ => false)
-);
-is_bool_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.BoolT) => true, _ => false)
-);
+is_struct_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Struct({ is_source_namespace : sns })) => !sns.*, _ => false)
+});
+is_enum_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.EnumT(..)) => true, _ => false)
+});
+is_unit_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Unit) => true, _ => false)
+});
+is_bool_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.BoolT) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Basic primitive guards
 // ---------------------------------------------------------------------------
-is_primitive_type :: (fn(t : &TypeValue) -> bool)(
+is_primitive_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
   match(
-    t_refine_inner(t),
+    u,
     Rc(.Unit) => true,
     Rc(.BoolT) => true,
     Rc(.Usize) => true,
@@ -339,25 +352,31 @@ is_primitive_type :: (fn(t : &TypeValue) -> bool)(
     Rc(.CLongDouble) => true,
     _ => false
   )
-);
-is_comptime_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeInt) => true, _ => false)
-);
-is_comptime_float_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeFloat) => true, _ => false)
-);
-is_comptime_string_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeString) => true, _ => false)
-);
-is_comptime_list_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.ComptimeListT(_)) => true, _ => false)
-);
-is_usize_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Usize) => true, _ => false)
-);
-is_isize_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Isize) => true, _ => false)
-);
+});
+is_comptime_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeInt) => true, _ => false)
+});
+is_comptime_float_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeFloat) => true, _ => false)
+});
+is_comptime_string_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeString) => true, _ => false)
+});
+is_comptime_list_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.ComptimeListT(_)) => true, _ => false)
+});
+is_usize_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Usize) => true, _ => false)
+});
+is_isize_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Isize) => true, _ => false)
+});
 is_u8_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.Int(bits, signed)) => ((bits == u8(8)) && !signed), _ => false)
 );
@@ -391,12 +410,14 @@ is_f64_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // Compound type guards
 // ---------------------------------------------------------------------------
-is_tuple_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Tuple(..)) => true, _ => false)
-);
-is_union_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Union(..)) => true, _ => false)
-);
+is_tuple_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Tuple(..)) => true, _ => false)
+});
+is_union_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Union(..)) => true, _ => false)
+});
 /// Reference-semantics struct: `ref(struct(...))`.
 is_reference_struct_type :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.Struct({ is_reference_semantics : is_ref })) => is_ref, _ => false)
@@ -876,9 +897,10 @@ is_function_type_and_returns_comptime_value :: (fn(t : &TypeValue) -> bool)(
 // Type universe guards
 // ---------------------------------------------------------------------------
 /// The `Type`, `Type(1)`, … universe.
-is_type_hierarchy_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeUni(_)) => true, _ => false)
-);
+is_type_hierarchy_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeUni(_)) => true, _ => false)
+});
 is_type_0 :: (fn(t : &TypeValue) -> bool)(
   match(t_refine_inner(t), Rc(.TypeUni(level)) => (level == usize(0)), _ => false)
 );
@@ -891,18 +913,21 @@ is_type_kind :: (fn(t : &TypeValue) -> bool)(
 /// A parameter of this type takes a type as its argument: the `Type`,
 /// `Type(1)`, … universe or the `?Sized` kind (decision 49). `&T` written as
 /// its argument is a reference TYPE, never a lend.
-is_type_parameter_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeUni(_)) => true, Rc(.MaybeSizedKind) => true, _ => false)
-);
+is_type_parameter_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeUni(_)) => true, Rc(.MaybeSizedKind) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Pointer / reference / dyn guards
 // ---------------------------------------------------------------------------
-is_dyn_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.DynT(required_trait_types : _)) => true, _ => false)
-);
-is_type_application_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.TypeAppT(constructor : _)) => true, _ => false)
-);
+is_dyn_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.DynT(required_trait_types : _)) => true, _ => false)
+});
+is_type_application_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.TypeAppT(constructor : _)) => true, _ => false)
+});
 // ---------------------------------------------------------------------------
 // Numeric type guards (extended versions)
 // ---------------------------------------------------------------------------
@@ -932,49 +957,62 @@ is_unsigned_integer_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // C-compatible type guards
 // ---------------------------------------------------------------------------
-is_char_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CChar) => true, _ => false)
-);
-is_short_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CShort) => true, _ => false)
-);
-is_u_short_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CUShort) => true, _ => false)
-);
-is_c_int_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CInt) => true, _ => false)
-);
-is_c_uint_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CUInt) => true, _ => false)
-);
-is_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLong) => true, _ => false)
-);
-is_u_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CULong) => true, _ => false)
-);
-is_long_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLongLong) => true, _ => false)
-);
-is_u_long_long_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CULongLong) => true, _ => false)
-);
-is_long_double_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.CLongDouble) => true, _ => false)
-);
-is_void_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Void) => true, _ => false)
-);
+is_char_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CChar) => true, _ => false)
+});
+is_short_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CShort) => true, _ => false)
+});
+is_u_short_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CUShort) => true, _ => false)
+});
+is_c_int_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CInt) => true, _ => false)
+});
+is_c_uint_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CUInt) => true, _ => false)
+});
+is_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLong) => true, _ => false)
+});
+is_u_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CULong) => true, _ => false)
+});
+is_long_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLongLong) => true, _ => false)
+});
+is_u_long_long_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CULongLong) => true, _ => false)
+});
+is_long_double_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.CLongDouble) => true, _ => false)
+});
+is_void_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Void) => true, _ => false)
+});
 /// The bottom type `never` (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.6).
-is_never_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.Never) => true, _ => false)
-);
+is_never_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.Never) => true, _ => false)
+});
 /// A type no value of which is stored: `unit`, and `never`, which has none. A
 /// future of such an output has a dummy result, and an await of it reads none.
 is_valueless_type :: (fn(t : &TypeValue) -> bool)(is_unit_type(t) || is_never_type(t));
-is_future_trait_type :: (fn(t : &TypeValue) -> bool)(
-  match(t_refine_inner(t), Rc(.FutureTraitT(base_name : _)) => true, _ => false)
-);
+is_future_trait_type :: (fn(t : &TypeValue) -> bool)({
+  u := t_unrefined(t);
+  match(u, Rc(.FutureTraitT(base_name : _)) => true, _ => false)
+});
 /// `true` when `t` is a `Concrete(T)` trait type (its `is_concrete` marker is
 /// `.Some`). The `TraitT` variant carries `is_concrete :
 /// Option(Rc(Self))`; this was a `=> false` stub until the async-Future type
