@@ -1,8 +1,7 @@
 # May a proof assume what a function value writes?
 
-**Kind:** design question — proofs gained against something that nothing enforces.
-
-Touches: PROOF_KERNEL.K-D10
+**Kind:** design question. **Decided 2026-12-30: option 1, the prover assumes nothing about a function value** (coordinator, on the
+recommendation below; the maintainer may overturn). Registry: `PROOF_KERNEL.function-values`.
 
 ## The question
 
@@ -15,7 +14,7 @@ else.* It would drop rule 4 for these calls alone.
 
 ## What is known
 
-Measured on std's report of 2026-12-29 (4,462 checks for which a proof is looked for, 2,513 proved, 1,949 not; compiler of the branch `v0297/ky-unsafe`).
+The question and the numbers are as they were asked. Measured on std's report of 2026-12-29 (4,462 checks for which a proof is looked for, 2,513 proved, 1,949 not; compiler of the branch `v0297/ky-unsafe`).
 
 - **At most 16 more checks would be proved.** 463 unproved checks have such a call on their path, but 447 of them also have something else that this
   rule says nothing of (`malloc`, a body that is too long, a raw pointer in a callee). No check has it as the only thing the prover does not know; 16
