@@ -1,0 +1,77 @@
+//! The question the LLVM backend asks the C compiler and what it makes of the
+//! answer (`src/codegen/llvm/probe.yo`). The lines were read off clang 18 and
+//! 22, which give the same ones.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ assert, panic } :: import("std/assert");
+{ t_extern_opaque } :: import("../../src/types/creators.yo");
+{ parse_target, TargetInfo } :: import("../../src/target.yo");
+{ type_shape, foreign_is_signed, register_foreign_shape } :: import("../../src/layout/shape.yo");
+{ shape_layout } :: import("../../src/layout/layout.yo");
+{ type_key } :: import("../../src/types/type-key.yo");
+{ ForeignType, foreign_shape, _facts, _answer_lines, _refused_in, _unit_text } :: import("../../src/codegen/llvm/probe.yo");
+_target :: (fn(triple : &str) -> TargetInfo)(
+  match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
+);
+_type :: (fn(c_name : &str) -> ForeignType)(
+  ForeignType(ty : t_extern_opaque(&String.from(c_name), &String.from(c_name)), c_name : String.from(c_name), fields : ArrayList(String).new())
+);
+_lines :: (fn(ir : &str) -> ArrayList(String))(_answer_lines(&String.from(ir)).lines().map(line => line.to_owned()).collect(ArrayList(String)));
+/// The size and the alignment the layout rules give the type whose answer is
+/// `ir`, or why it has none.
+_laid_out :: (fn(c_name : &str, ir : &str) -> String)({
+  target := _target("x86_64-unknown-linux-gnu");
+  t := _type(c_name);
+  facts := match(_facts(&_lines(ir), &t, usize(0)), .Some(f) => f, .None => return(`no answer`));
+  match(
+    foreign_shape(&t, &facts, &target),
+    .Ok(shape) => match(shape_layout(&shape, &target), .Ok(l) => `${l.size} ${l.align}`, .Err(why) => why),
+    .Err(why) => why
+  )
+});
+_is :: (fn(got : String, want : &str) -> unit)(assert(got.as_str() == want.*, `got ${got}, want ${want}`));
+test("llvm probe: a type is laid out as C says", {
+  _is(_laid_out("pthread_mutex_t", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 40, i64 8, i64 8], align 16\ndefine dso_local void @__yo_probe_f0(ptr sret(%struct.__yo_probe_t0) align 8 %0, ptr %1) #0 {\n"), "40 8");
+  _is(_laid_out("memory_order", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 4, i64 4, i64 3], align 16\ndefine dso_local i32 @__yo_probe_f0(ptr %0) #0 {\n"), "4 4");
+  _is(_laid_out("odd", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 7, i64 1, i64 8], align 16\n"), "7 1");
+  // The bytes that make the alignment are integers of 8.
+  _is(_laid_out("hidden", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 24, i64 8, i64 8], align 16\n"), "24 8");
+  _is(_laid_out("long double", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 16, i64 16, i64 6], align 16\n"), "16 16");
+});
+test("llvm probe: an array type is bytes", {
+  _is(_laid_out("jmp_buf", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 200, i64 8, i64 7], align 16\n"), "200 8");
+  _is(_laid_out("fnp", "@__yo_probe_0 = dso_local constant [3 x i64] [i64 8, i64 8, i64 7], align 16\n"), "8 8");
+});
+test("llvm probe: what C passes in a register for floats needs a field that says so", {
+  _is(_laid_out("V3", "@__yo_probe_0 = constant [3 x i64] [i64 12, i64 4, i64 8]\ndefine { <2 x float>, float } @__yo_probe_f0(ptr %0) {\n"), "V3 has a floating-point number that no field names");
+  // aarch64 names the struct of floats.
+  _is(_laid_out("V3", "@__yo_probe_0 = constant [3 x i64] [i64 12, i64 4, i64 8]\ndefine %struct.W @__yo_probe_f0(ptr %0) {\n"), "V3 has a floating-point number that no field names");
+  // In memory it does not matter.
+  _is(_laid_out("tm", "@__yo_probe_0 = constant [3 x i64] [i64 64, i64 8, i64 8]\ndefine %struct.W @__yo_probe_f0(ptr %0) {\n"), "64 8");
+});
+test("llvm probe: no answer, no shape", {
+  _is(_laid_out("DIR", "@__yo_probe_1 = constant [3 x i64] [i64 8, i64 8, i64 2]\n"), "no answer");
+  _is(_laid_out("strange", "@__yo_probe_0 = constant [3 x i64] [i64 16, i64 16, i64 0]\n"), "C says no kind of strange");
+  _is(_laid_out("wide", "@__yo_probe_0 = constant [3 x i64] [i64 64, i64 64, i64 8]\n"), "wide has 64 bytes aligned to 64");
+});
+test("llvm probe: the lines of a refused type are found and left out", {
+  said := `u.c:3:1: error: something else\nyo-probe:2:22: error: field has incomplete type 'DIR'\nyo-probe:2:86: error: invalid application of 'sizeof'\nyo-probe:4:1: note: declared here\nyo-probe:4:1: error: unknown type name\n`;
+  refused := _refused_in(&said);
+  assert(refused.len() == usize(3), `${refused.len()}`);
+  assert((refused(usize(0)) == usize(1)) && (refused(usize(2)) == usize(3)), "the numbers of the types");
+  types := ArrayList(ForeignType).from([_type("FILE"), _type("DIR")]);
+  left_out := refused.into_iter().collect(HashSet(usize));
+  text := _unit_text(&`#include <stdio.h>`, &types, &left_out);
+  assert(text.starts_with("#include <stdio.h>") && text.contains("sizeof(FILE)") && !text.contains("DIR"), &text);
+});
+test("llvm probe: a recorded type has a shape and a sign", {
+  int_like := _type("sig_atomic_probe");
+  assert(!foreign_is_signed(&type_key(&int_like.ty)), "nothing is known yet");
+  assert(match(type_shape(&int_like.ty), .Unknown(why) => why.contains("sig_atomic_probe"), _ => false), "and it has no shape");
+  target := _target("x86_64-unknown-linux-gnu");
+  facts := _facts(&_lines("@__yo_probe_0 = constant [3 x i64] [i64 4, i64 4, i64 2]\n"), &int_like, usize(0)).unwrap();
+  register_foreign_shape(&type_key(&int_like.ty), foreign_shape(&int_like, &facts, &target).unwrap(), true);
+  assert(foreign_is_signed(&type_key(&int_like.ty)), "signed");
+  assert(match(type_shape(&int_like.ty), .Scalar(_) => true, _ => false), "an integer");
+});

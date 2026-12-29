@@ -341,6 +341,30 @@ _entries_of :: (fn(bodies : &mut _Bodies, root : &AstExpr, func_id : &FuncId, en
   });
   bodies.by_root.remove(&roots(usize(0)))
 });
+/// The types that `wanted` takes of the locals and the constants of all lowered
+/// bodies that are still to be written.
+types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_empty() || wanted(found.index(usize(0))))) -> (found : ArrayList(TypeValue)))({
+  mut(found) := ArrayList(TypeValue).new();
+  fresh := yir_take_kept();
+  g_bodies.with_mut({ fresh, found : &mut found, wanted }(bodies) => {
+    for(fresh, entry => _add_entry(bodies, entry));
+    for(
+      bodies.by_root.values(),
+      entries => for(
+        entries,
+        entry => match(
+          entry,
+          .Lowered(body, _) => {
+            for(&body.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
+            for(&body.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+          },
+          .Not(..) => ()
+        )
+      )
+    );
+  });
+  found
+});
 /// Where the entry of the function `func_id` is in `found`, the entries of one
 /// root. An operand of `io.async` that is a function is two bodies under one
 /// id, the function and the future's: the function is the one.
@@ -756,5 +780,5 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
     em.emit_string_line(&l.text);
   });
 });
-export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, print_emit_report);
+export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, types_in_bodies, print_emit_report);
 export(lay_out_step, write_step, write_release, print_task, write_task);
