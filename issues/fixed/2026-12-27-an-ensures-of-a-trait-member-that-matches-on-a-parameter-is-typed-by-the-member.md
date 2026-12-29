@@ -2,6 +2,10 @@
 
 **Severity:** S2: a valid contract on a trait member is refused (E0601) as soon as the trait has an `impl`; the author has to write it without `match`.
 
+**Status:** fixed in v0.2.96 (#2854, `issues/fixed/2026-12-24-a-contracted-function-literal-is-rejected-as-the-argument-of-io-async.md`). The program below is
+accepted, and an `impl` whose member gives another name ends with `ensures failed`. Test: `tests/contracts-inherited.test.yo`, "an inherited clause that is a
+`match`".
+
 Found by the YIR printer lane (`CNames`, `src/codegen/yir/names.yo`), with the seed v0.2.94.
 
 ```yo
