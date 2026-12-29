@@ -1,0 +1,18 @@
+// expect: E0911
+// The future is a capture of the future that is dropped.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(v : &str);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.v))));
+mk :: (fn(s : &String, io : Io) -> Impl(Future(usize)))({
+  d := D(v : s.as_str());
+  io.async({ d }(_io : Io) => d.v.len())
+});
+main :: (fn(io : Io) -> unit)({
+  mut(s) := String.from("hello heap string");
+  g := mk(&s, io);
+  f := io.async({ g }(io : Io) => io.await(g));
+  s = String.from("other");
+  println(&s);
+});
+export(main);

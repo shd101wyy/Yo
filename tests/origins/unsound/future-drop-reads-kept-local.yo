@@ -1,0 +1,21 @@
+// expect: E0911
+// A local of the body is kept over an `io.await`, in the frame that the drop releases.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(v : &str);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.v))));
+one :: (fn(io : Io) -> Impl(Future(usize)))(io.async((_io : Io) => usize(1)));
+mk :: (fn(s : &String, io : Io) -> Impl(Future(usize)))(
+  io.async({ s }(io : Io) => {
+    d := D(v : s.as_str());
+    n := io.await(one(io));
+    n + d.v.len()
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  mut(s) := String.from("hello heap string");
+  f := mk(&s, io);
+  s = String.from("other");
+  println(&s);
+});
+export(main);

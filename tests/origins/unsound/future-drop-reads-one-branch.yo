@@ -1,0 +1,18 @@
+// expect: E0911
+// Only one branch awaits the future.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(v : &str);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.v))));
+mk :: (fn(s : &String, io : Io) -> Impl(Future(usize)))({
+  d := D(v : s.as_str());
+  io.async({ d }(_io : Io) => d.v.len())
+});
+main :: (fn(io : Io) -> unit)({
+  mut(s) := String.from("hello heap string");
+  f := mk(&s, io);
+  if(s.len() > usize(3), println("long"), println(io.await(f)));
+  s = String.from("other");
+  println(&s);
+});
+export(main);
