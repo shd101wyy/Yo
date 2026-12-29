@@ -191,12 +191,20 @@ _pred_eval_message :: (fn() -> String)(g_pred_eval_message.with(m => m.clone()))
 /// paths: an error return can skip `evaluated_for_verify`'s own restore.
 /// (The handler this replaces had the same two-fn shape, for the reason in
 /// issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md.)
+///
+/// It is a trial, as that of the function's body is: the clause is read at the
+/// function's own type variables, and an impl's binder is bound to one only in a
+/// trial. Outside, `s.len()` of an `s : &[T]` was no method, and the function
+/// counted as one that states nothing
+/// (issues/fixed/2026-12-28-an-ensures-that-calls-a-method-of-a-second-open-parameter-counts-as-none.md).
 _soft_evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(Option(AstExpr), AnyError)
 )({
   _reset_pred_eval_failed();
   saved_ghost := ctx.spec_context;
+  prev_trial := set_in_def_time_trial(true);
   out := _soft_evaluated_for_verify_inner(p, env, ctx);
+  _in_trial := set_in_def_time_trial(prev_trial);
   ctx.spec_context = saved_ghost;
   out
 });
