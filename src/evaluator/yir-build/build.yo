@@ -945,6 +945,15 @@ _settled :: (fn(ty : &TypeValue, ensures(match(&end, .Some(t) => !is_some_type(t
 _same_variable :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || is_some_type(a))) -> (same : bool))(
   match(a, Rc(.SomeT({ id : of_a })) => match(b, Rc(.SomeT({ id : of_b })) => (of_a.* == of_b.*), _ => false), _ => false)
 );
+/// `ty` as the survey shows an opaque type: the form, the id, and what is behind.
+_variable_text :: (fn(ty : &TypeValue, ensures(text.len() > usize(0))) -> (text : String))(
+  match(
+    ty,
+    Rc(.ValueSlot(inner)) => `slot of ${recur(inner)}`,
+    Rc(.SomeT({ id : id, resolution : behind })) => match(behind, .Some(b) => `variable ${id} to ${recur(b)}`, .None => `variable ${id}`),
+    _ => `type ${type_to_string(ty)}`
+  )
+);
 /// What the closure or the variable that `root` yields hides: `c` of
 /// `{ c := Counter({ … }); c }`. The evaluator types a block, or a literal, at an
 /// `Impl(...)` that a `::` names (`Counter :: Impl(Fn(…) -> i32)`) by that name
@@ -968,7 +977,13 @@ _hidden_in_tail :: (fn(root : &AstExpr, infos : &ExprInfoTable, ensures(match(&h
     );
   });
   info := match(expr_info_table_get(infos, ast_expr_id(&tail)), .Some(i) => i, .None => return(.None));
-  match(info.source_variable(), .Some(v) => _settled(&variable_slot_type(&v)), .None => expr_info_capture_type(&info))
+  by_variable := match(info.source_variable(), .Some(v) => _settled(&variable_slot_type(&v)), .None => .None);
+  hidden := cond(by_variable.is_some() => by_variable, expr_info_capture_type(&info).is_some() => expr_info_capture_type(&info), true => _settled(&info.ty()));
+  if(g_survey && hidden.is_none(), {
+    held := match(info.source_variable(), .Some(v) => _variable_text(&variable_slot_type(&v)), .None => String.from("no variable"));
+    eprintln(`[yir] nothing hidden behind ${token_position(&ast_expr_token(&tail))}: ${_variable_text(&info.ty())}, ${held}`);
+  });
+  hidden
 });
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
@@ -981,6 +996,8 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
     return(Rc.clone(slot));
   });
   given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
+  // The body of a function whose result a `::` names may be typed by the slot.
+  is_slot := match(&given, Rc(.ValueSlot(_)) => true, _ => false);
   // An instance whose argument is a closure keeps the declared `Box(V)`
   // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
   // Its scope knows `V`.
@@ -1011,6 +1028,7 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
   // One that leads back to the slot's own variable says nothing.
   resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None).filter(ty => !_same_variable(&resolution_chain_end(ty), slot));
   hidden := cond(
+    (is_slot && is_some_type(&step_base(&given))) => match(_settled(&given), .Some(end) => .Some(end), .None => _hidden_in_tail(root, infos)),
     !is_some_type(&given) => Option(TypeValue).Some(given),
     resolved.is_some() => resolved,
     await_graph_instance_of(&given).is_some() => Option(TypeValue).Some(given),
