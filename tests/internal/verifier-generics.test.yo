@@ -313,20 +313,21 @@ test("a claim that holds only with the caller's constant of the same name refute
 // solver: a task outside its subset names the construct. Only the callers of
 // `need_fn` and `need_logic` may, so an edit of the fixtures that takes another
 // task away is seen here, and not first in the one CI job that has Z3.
-test("the clause-scope programs have two tasks outside the translator's subset, with or without a solver", {
-  paths := ["./tests/spec/fixtures/valid/clause-scope/use.yo", "./tests/spec/fixtures/negative/clause-scope.yo"];
-  for(&paths, path => {
-    reports := _load_reports(String.from(path.*), io, true);
-    mut(outside) := usize(0);
-    for(
-      &reports,
-      rp => if(!rp.subset_construct.is_empty(), {
-        outside = (outside + usize(1));
-      })
-    );
-    assert(outside == usize(2), `two tasks outside the subset, got: [${_reports_dump(&reports)}]`);
-    assert(reports.len() == usize(13), `thirteen tasks, got: [${_reports_dump(&reports)}]`);
+_expect_two_outside :: (fn(path : &String, io : Io) -> unit)({
+  reports := _load_reports(path, io, true);
+  (mut(outside) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), i = (i + usize(1)), {
+    if(!reports(i).subset_construct.is_empty(), {
+      outside = (outside + usize(1));
+    });
   });
+  assert(outside == usize(2), `two tasks outside the subset, got: [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(13), `thirteen tasks, got: [${_reports_dump(&reports)}]`);
+});
+test("the clause-scope programs have two tasks outside the translator's subset, with or without a solver", {
+  _expect_two_outside(&String.from("./tests/spec/fixtures/valid/clause-scope/use.yo"), io);
+  _expect_two_outside(&String.from("./tests/spec/fixtures/negative/clause-scope.yo"), io);
 });
 
 // One body's calls share a callee's evaluated clauses when nothing the clauses
