@@ -1,0 +1,21 @@
+{ StoreError, PortError, BindError, read_setting, parse_port, bind_port } :: import("./sources.yo");
+ServiceError :: enum(Store(e : StoreError), Port(e : PortError), Bind(e : BindError));
+impl(ServiceError, From(StoreError)(from : (e -> .Store(e))), From(PortError)(from : (e -> .Port(e))), From(BindError)(from : (e -> .Bind(e))));
+open_service :: (fn(name : &str) -> Result(i32, ServiceError))({
+  text := try(read_setting(name));
+  port := try(parse_port(text.as_str()));
+  .Ok(try(bind_port(port)))
+});
+failure_code :: (fn(r : &Result(i32, ServiceError)) -> i32)(
+  match(
+    r,
+    .Ok(_) => i32(0),
+    .Err(.Store(.Missing)) => i32(1),
+    .Err(.Store(.Locked(by))) => (i32(100) + by.*),
+    .Err(.Port(.Empty)) => i32(2),
+    .Err(.Port(.OutOfRange(_))) => i32(3),
+    .Err(.Bind(.InUse(owner))) => (i32(200) + owner.*),
+    .Err(.Bind(.Denied)) => i32(4)
+  )
+);
+export(open_service, failure_code);
