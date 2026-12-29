@@ -10,7 +10,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Body, BodyKind, CheckKind, FnRefId, RegionKind, Rvalue, Callee, Stmt, StmtId } :: import("../yir/body.yo");
-{ Ranges, range_of, through_pointer } :: import("../yir/erase.yo");
+{ Ranges, range_of, changes_outside } :: import("../yir/erase.yo");
 { Bodies } :: import("./yir/gen.yo");
 /// Whether a function always returns, as far as it was asked.
 _Returns :: enum(Unasked, Asking, Yes, No);
@@ -25,8 +25,8 @@ impl(
   /// Whether body `n` returns from every call with its checks as they are, and
   /// leaves nothing changed: it has no `requires`, no loop, nothing that stops
   /// or waits, no drop (which may run the program's code) and no write through a
-  /// pointer, every check of it is proved, and each function it calls does the
-  /// same. A call of itself is a no.
+  /// pointer or to a global, every check of it is proved, and each function it
+  /// calls does the same. A call of itself is a no.
   always : (fn(self : &mut Self, bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(!yes || (bodies.all(n).kind == BodyKind.Function))) -> (yes : bool))({
     known := self.returns(n);
     if(known != _Returns.Unasked, {
@@ -37,18 +37,20 @@ impl(
     (mut(yes) : bool) = ((body.kind == BodyKind.Function) && body.complete && !body.regions.iter().any(r => (r.kind == RegionKind.Loop)));
     for(body.stmts.indices(), s => {
       if(yes, {
-        yes = match(
-          &body.stmts(s),
-          .Check(kind, _, _) => ((kind.* != CheckKind.Requires) && self.proved(n)(s)),
-          .Assign(_, .Call(.Direct(f), _)) => match(_body_of(bodies, body, f.*), .Some(m) => self.always(bodies, m), .None => false),
-          .Assign(_, .Call(..)) => false,
-          .Assign(dest, _) => match(dest, .Some(place) => !through_pointer(body, place.*), .None => true),
-          .Read(_) => true,
-          .StorageDead(_) => true,
-          .Branch(..) => true,
-          .Jump(_) => true,
-          .Return => true,
-          _ => false
+        yes = (
+          !changes_outside(body, u32(s)) && match(
+            &body.stmts(s),
+            .Check(kind, _, _) => ((kind.* != CheckKind.Requires) && self.proved(n)(s)),
+            .Assign(_, .Call(.Direct(f), _)) => match(_body_of(bodies, body, f.*), .Some(m) => self.always(bodies, m), .None => false),
+            .Assign(_, .Call(..)) => false,
+            .Assign(..) => true,
+            .Read(_) => true,
+            .StorageDead(_) => true,
+            .Branch(..) => true,
+            .Jump(_) => true,
+            .Return => true,
+            _ => false
+          )
         );
       });
     });
