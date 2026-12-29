@@ -1,0 +1,44 @@
+// expect: E0911
+// An impl forwards to a bounded type parameter and names that one's associated type as its own.
+// The body keeps a reference to `x_` past the end of `x_`, which only the loans pass sees: with no verdict nothing refuses it.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+_Feed :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(Out : Type, feed : (fn(self : &mut Self, arg : R) -> Self.Out)));
+_Doubler :: struct(n : i64);
+impl(
+  _Doubler,
+  _Feed(i64)(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+_Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(C : Type, R : Type),
+  where(C <: _Feed(R)),
+  _Wrap(C),
+  _Feed(R)(
+    Out : C.Out,
+    feed : (fn(self : &mut Self, arg : R) -> C.Out)({
+      y_ := i32(1);
+      mut(h_) := ArrayList(&i32).new();
+      h_.push(&y_);
+      {
+        x_ := i32(7);
+        mut(z_) := ArrayList(&i32).new();
+        z_.push(&x_);
+        h_.extend_from_slice(z_.as_slice());
+      };
+      println(&h_(usize(1)).*);
+      self.inner.feed(arg)
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(w) := _Wrap(_Doubler)(inner : _Doubler(n : i64(0)));
+  println(&w.feed(i64(4)));
+});
+export(main);
