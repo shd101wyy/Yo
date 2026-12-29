@@ -1,7 +1,7 @@
 ; x86_64-unknown-linux-gnu
-@.d0 = private constant [25 x i8] c"integer addition overflow", align 1
-@.d1 = private constant [9 x i8] c"bodies.yo", align 1
-@.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
+@.d0 = private constant [26 x i8] c"integer addition overflow\00", align 1
+@.d1 = private constant [10 x i8] c"bodies.yo\00", align 1
+@.d2 = private constant [6 x i8] c"a\22\5C0b\00", align 1
 @.d3 = private global [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
 @.d4 = private global [4 x i8] c"\07\00\00\00", align 4
 @.d5 = private global <{ [8 x i8], ptr, [8 x i8], ptr, [8 x i8], ptr, ptr, [32 x i8] }> <{ [8 x i8] c"\FF\00\00\00\00\00\00\00", ptr @.d2, [8 x i8] c"\05\00\00\00\00\00\00\00", ptr @.d3, [8 x i8] c"\03\00\00\00\00\00\00\00", ptr @.d4, ptr @.d4, [32 x i8] c"\00\00\00\00\00\00\00\00\00\00\00?\00\00\00\00\FF\FF\FF\FF\00\00\00\00\00\00\01\00\00\00\00\00" }>, align 8
@@ -154,9 +154,9 @@ declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare void @llvm.trap()
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; wasm32-wasip1
-@.d0 = private constant [25 x i8] c"integer addition overflow", align 1
-@.d1 = private constant [9 x i8] c"bodies.yo", align 1
-@.d2 = private constant [5 x i8] c"a\22\5C0b", align 1
+@.d0 = private constant [26 x i8] c"integer addition overflow\00", align 1
+@.d1 = private constant [10 x i8] c"bodies.yo\00", align 1
+@.d2 = private constant [6 x i8] c"a\22\5C0b\00", align 1
 @.d3 = private global [12 x i8] c"\FF\FF\FF\FF\02\00\00\00\FF\FF\FF\7F", align 4
 @.d4 = private global [4 x i8] c"\07\00\00\00", align 4
 @.d5 = private global <{ [4 x i8], ptr, [4 x i8], ptr, [4 x i8], ptr, ptr, [28 x i8] }> <{ [4 x i8] c"\FF\00\00\00", ptr @.d2, [4 x i8] c"\05\00\00\00", ptr @.d3, [4 x i8] c"\03\00\00\00", ptr @.d4, ptr @.d4, [28 x i8] c"\00\00\00\00\00\00\00?\00\00\00\00\FF\FF\FF\FF\00\00\00\00\00\00\01\00\00\00\00\00" }>, align 8
