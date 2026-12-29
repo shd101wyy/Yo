@@ -1,0 +1,33 @@
+// expect: accept
+// An impl forwards to a bounded type parameter and names that one's associated type as its own.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+_Feed :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(Out : Type, feed : (fn(self : &mut Self, arg : R) -> Self.Out)));
+_Doubler :: struct(n : i64);
+impl(
+  _Doubler,
+  _Feed(i64)(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+_Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(C : Type, R : Type),
+  where(C <: _Feed(R)),
+  _Wrap(C),
+  _Feed(R)(
+    Out : C.Out,
+    feed : (fn(self : &mut Self, arg : R) -> C.Out)({
+      self.inner.feed(arg)
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(w) := _Wrap(_Doubler)(inner : _Doubler(n : i64(0)));
+  println(&w.feed(i64(4)));
+});
+export(main);
