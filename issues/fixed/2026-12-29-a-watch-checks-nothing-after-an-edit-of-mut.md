@@ -6,7 +6,7 @@
 
 ## Reproducer
 
-`tests/cli-cases/check-watch-once-sees-mut`. Under `yo check m.yo --watch`, change `mut(x) := n;` to `x := n;`:
+`tests/cli-cases/check-watch-sees-mut`. Under `yo check m.yo --watch`, change `mut(x) := n;` to `x := n;`:
 
 ```yo
 main :: (fn() -> unit)({
