@@ -10,6 +10,7 @@
 #   [yir] unlowered: <head>: <n>   a form no family lowers yet
 #   [yir] refused: <n>             a fault of the builder or a validator rule
 #   [yir] V8 <class>: <n>          a finding of the validator's report
+#                                  (`variant-not-stated` is printed and fails nothing)
 #   [yir] holds opaque: <n>        a body that does not suspend and holds an `opaque`
 #   [yir] <event>: <n>             what a walk noted (an operand temporary, …)
 # and one line a fault, where it happens:
@@ -130,6 +131,10 @@ sum_logs() { # <name> <list file>
         bad = 1
       }
       for (r in count) if (r ~ /^V8 / && count[r] > 0) {
+        # An exhaustive match with nested patterns never states the variant on
+        # the path that its last arm rules out, so that class is no fault
+        # (`_validated`, src/evaluator/yir-build/build.yo).
+        if (r == "V8 variant-not-stated") { printf "  note %s: %s: %d\n", name, r, count[r]; continue }
         printf "  FAIL %s: %s: %d\n", name, r, count[r]
         bad = 1
       }

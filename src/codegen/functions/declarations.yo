@@ -526,6 +526,26 @@ _async_override_return_type :: (
   });
   Option(String).Some(c_name)
 });
+/// The future that the function `func_id` returns, as its body says, `.None`
+/// for a function that returns none or a box of one.
+emitted_future_type :: (fn(func_id : &FuncId, context : &mut CodeGenContext, ensures(match(&r, .Some(ty) => !is_unit_type(ty), .None => true))) -> (r : Option(TypeValue)))({
+  entry := match(context.get_function_entry(func_id.clone()), .Some(found) => found, .None => return(.None));
+  ft := get_func_type(func_id.clone());
+  if(!is_function_type(&ft), {
+    return(.None);
+  });
+  ret := _func_result_type(&ft);
+  if(is_box_future_type(&ret) || (!type_implements_future(&ret) && !is_some_type(&ret)), {
+    return(.None);
+  });
+  root := match(_func_value_body(&entry.value), .Some(body) => body, .None => return(.None));
+  returned := match(
+    opaque_result_of(ast_expr_id(&root)),
+    .Some(t) => t,
+    .None => match(context.get_expr_info(&root), .Some(ei) => Rc.clone(ei.ty()), .None => return(.None))
+  );
+  if(type_implements_future(&returned), .Some(returned), .None)
+});
 /// The C spelling of the future a DIRECT CALL resolves to, derived from the
 /// CALLEE's own emitted return (`_async_override_return_type`) instead of the
 /// call expression's stamped type. The stamped type can carry a STALE
@@ -984,4 +1004,4 @@ generate_function_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   generate_closure_vtable_declarations(context);
   context.emitter.emit_declaration_line("");
 });
-export(prototype_param_name, generate_function_prototype, _return_type_override, fn_value_c_name, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, static_dispatch_callee_return_type, internal_function_linkage, c_function_value_code);
+export(prototype_param_name, generate_function_prototype, _return_type_override, fn_value_c_name, generate_function_declaration, generate_object_constructor_declarations, generate_closure_constructor_declarations, generate_capture_dispose_function_declarations, generate_closure_vtable_declarations, generate_function_declarations, should_skip_function_codegen, _async_override_return_type, awaited_future_c_type_override, emitted_return_type_string, emitted_future_type, static_dispatch_callee_return_type, internal_function_linkage, c_function_value_code);
