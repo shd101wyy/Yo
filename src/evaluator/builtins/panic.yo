@@ -13,7 +13,7 @@
 //! out passes its own site (`instantiate_param_default` in src/expr.yo;
 //! plans/backlog/COMPTIME_METAPROGRAMMING_AUDIT.md C6).
 { String } :: import("std/string");
-{ is_std_module_key, module_fs_path, std_module_display, names_no_directory, module_key_display } :: import("../../utils.yo");
+{ source_display_path } :: import("../../source-display.yo");
 {
   AstExpr,
   ExprId,
@@ -37,12 +37,9 @@
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
-{ find_manifest } :: import("../../manifest.yo");
 { _place_template, _expand_to } :: import("./try.yo");
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
-{ Path } :: import("std/path");
-{ current_dir } :: import("std/env");
 { clause_head_of_label, message_type_error } :: import("../clause-message.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { AnyError } :: import("std/error");
@@ -267,81 +264,6 @@ evaluate_panic :: (
 // ---------------------------------------------------------------------------
 // `source_location()` and `caller_location()`
 // ---------------------------------------------------------------------------
-/// `module_path`'s spelling in a `SourceLocation` and in a baked panic site,
-/// memoized per (std root, module path).
-(g_source_display_paths : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// `abs` without the directory `dir` and its separator, when `abs` lies under
-/// `dir`.
-_path_under :: (fn(abs : &String, dir : &String) -> Option(String))({
-  (d : String) = dir.clone();
-  while((d.len() > usize(1)) && d.ends_with("/"), {
-    d = d.substring(usize(0), d.len() - usize(1));
-  });
-  if(d.len() == usize(0), {
-    return(Option(String).None);
-  });
-  prefix := `${d}/`;
-  cond(
-    abs.starts_with(prefix.as_str()) => Option(String).Some(abs.substring(prefix.len(), abs.len())),
-    true => Option(String).None
-  )
-});
-_source_display_path_uncached :: (fn(module_path : &String, std_path : &String) -> String)({
-  if(is_std_module_key(module_path), {
-    return(std_module_display(module_path));
-  });
-  s := module_fs_path(module_path);
-  // A relative path is the entry file as typed (`./` and `..` folded).
-  if(!Path.new(s.as_str()).is_absolute(), {
-    return(Path.new(s.as_str()).normalize().to_string());
-  });
-  abs := Path.new(s.as_str()).normalize().to_string();
-  if(std_path.len() > usize(0), {
-    match(
-      _path_under(&abs, &Path.new(std_path.as_str()).normalize().to_string()),
-      .Some(rest) => return(`std/${rest}`),
-      .None => ()
-    );
-  });
-  dir := match(Path.new(abs.as_str()).parent(), .Some(d) => d.to_string(), .None => return(abs));
-  match(
-    find_manifest(&dir),
-    .Some(manifest) => match(
-      Path.new(manifest.as_str()).parent(),
-      .Some(root) => match(_path_under(&abs, &root.to_string()), .Some(rest) => return(rest), .None => ()),
-      .None => ()
-    ),
-    .None => ()
-  );
-  // A module of a project without a manifest: its name, not the directory.
-  if(names_no_directory(module_path), {
-    return(module_key_display(module_path));
-  });
-  match(
-    current_dir(),
-    .Ok(cwd) => match(_path_under(&abs, &cwd.to_string()), .Some(rest) => return(rest), .None => ()),
-    .Err(_) => ()
-  );
-  abs
-});
-/// The path a `SourceLocation` and a baked panic site print for the module
-/// `module_path`: one spelling per file, the same on every machine (C6
-/// decision 4). A std module is `std/<path in std>`; any other file is
-/// relative to its package root (the directory of the nearest `yo.toml`),
-/// else to the project's root (`mm_set_project_root`), else to the working directory; an entry file named by a relative path is
-/// the path as typed.
-source_display_path :: (fn(module_path : &String, std_path : &String) -> String)({
-  key := `${std_path.*}\n${module_path.*}`;
-  match(
-    g_source_display_paths.with({ key : &key }(m) => m.get(key).cloned()),
-    .Some(hit) => return(hit),
-    .None => ()
-  );
-  out := _source_display_path_uncached(module_path, std_path);
-  out_owned := out.clone();
-  g_source_display_paths.with_mut({ key, out_owned }(m) => m.insert(key.clone(), out_owned.clone()));
-  out
-});
 /// `s` as a Yo string literal: `\` and `"` escaped.
 _yo_string_literal :: (fn(s : &String) -> String)({
   mut(out) := String.from("\"");
@@ -392,4 +314,4 @@ evaluate_source_location :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut 
 evaluate_caller_location :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
   .Err(dyn(Box.new(caller_location_position_error(&ast_expr_token(expr), &String.from("Here no call passes it.")))))
 );
-export(evaluate_panic, evaluate_source_location, evaluate_caller_location, source_display_path);
+export(evaluate_panic, evaluate_source_location, evaluate_caller_location);
