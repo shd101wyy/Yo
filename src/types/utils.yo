@@ -2814,18 +2814,16 @@ unsized_annotation_error :: (fn(ty : &TypeValue, name : &String, tok : &Token) -
 );
 /// E0619 at `position`, with `written` and what holds a value of `ty` as its help.
 _unsized_error :: (fn(ty : &TypeValue, position : &String, written : String, tok : &Token) -> YoError)({
-  mut(help) := written;
-  if(is_dyn_type(ty), {
-    help = `${help}; a trait object is held through the pointer that owns or lends it: \`Box(Dyn(...))\`, \`Rc(Dyn(...))\` or \`&Dyn(...)\``;
-  });
-  if(is_unsized_str_type(ty), {
-    help = `${help}; a string is held through a reference: \`&str\` lends one, a string literal is \`&(str, static)\` (write that type where the value outlives every borrow: a result, a field, a collection element), and \`String\` owns its bytes`;
-  });
+  held := cond(
+    is_dyn_type(ty) => String.from("; a trait object is held through the pointer that owns or lends it: `Box(Dyn(...))`, `Rc(Dyn(...))` or `&Dyn(...)`"),
+    is_unsized_str_type(ty) => String.from("; a string is held through a reference: `&str` lends one, a string literal is `&(str, static)` (write that type where the value outlives every borrow: a result, a field, a collection element), and `String` owns its bytes"),
+    true => String.new()
+  );
   with_code(
     format_error_message_with_help(
       tok,
       `\`${type_to_string(ty)}\` is not \`Sized\`: ${position} needs a size, and an unsized type lives only behind a pointer (\`&T\`, \`&mut T\`, \`*T\`).`,
-      Option(String).Some(help)
+      Option(String).Some(`${written}${held}`)
     ),
     E_UNSIZED_BY_VALUE
   )
