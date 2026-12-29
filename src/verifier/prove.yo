@@ -250,6 +250,8 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
 FUNCTION_WORK :: usize(2000000000);
 NODE_WORK :: usize(100);
 FIRST_WORK :: usize(2000000);
+/// The proofs of a function's guesses may take one part in so many of its steps.
+_GUESS_SHARE :: usize(16);
 _first_limits :: (fn(ensures(r.work == FIRST_WORK)) -> (r : Limits))({
   mut(few) := default_limits();
   few.work = FIRST_WORK;
@@ -505,15 +507,20 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
       if(judge.left == usize(0), {
         return(_unasked(`not tried: the checks of this function that were tried before it took all the steps it may use`));
       });
-      first := _ask_question(judge, found, q, &ArrayList(bool).new());
       guesses := found.guesses_in(q);
-      if(first.verdict.proved || guesses.is_empty(), {
-        return(first);
+      // Until a check needs them no guess is tried. From then on each check is
+      // asked once, with those that hold.
+      if(judge.held.is_none() || guesses.is_empty(), {
+        first := _ask_question(judge, found, q, &ArrayList(bool).new());
+        if(first.verdict.proved || guesses.is_empty(), {
+          return(first);
+        });
+        now := _held(judge, found);
+        if(!guesses.iter().any({ &now }(g) => now(g.*)), {
+          return(first);
+        });
       });
       held := _held(judge, found);
-      if(!guesses.iter().any({ &held }(g) => held(g.*)), {
-        return(first);
-      });
       mut(second) := _ask_question(judge, found, q, &held);
       // A guess that is proved through a body stands on that body.
       if(
@@ -546,7 +553,9 @@ _ask_question :: (fn(judge : &mut _Judge, found : &BodyObligations, q : &Questio
     }
   )
 });
-/// Which guesses of `found`, the function at hand, are proved.
+/// Which guesses of `found`, the function at hand, are proved. Their proofs may
+/// take a share of the function's steps and leave the others to its checks. A
+/// guess that ran out of steps is not tried again: most of those are false.
 _held :: (fn(judge : &mut _Judge, found : &BodyObligations, ensures(held.len() == found.guesses.len())) -> (held : ArrayList(bool)))({
   match(
     &judge.held,
@@ -555,10 +564,14 @@ _held :: (fn(judge : &mut _Judge, found : &BodyObligations, ensures(held.len() =
     },
     .None => ()
   );
+  whole := judge.left;
+  share := (whole / _GUESS_SHARE);
+  judge.left = share;
   held := held_guesses(
     found,
     &mut ({ judge : &mut judge.* }(of, q, so_far) => ((judge.left > usize(0)) && _ask_question(judge, of, q, so_far).verdict.proved))
   );
+  judge.left = (whole - (share - judge.left.min(share)));
   judge.held = .Some(held.clone());
   held
 });
@@ -735,8 +748,6 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       });
     });
     judge.again = true;
-    // A guess that ran out of steps may be proved with more.
-    judge.held = .None;
     for(&later, a => {
       if(judge.left == usize(0), {
         break;
