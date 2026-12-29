@@ -20,10 +20,10 @@ default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and the C backend stays maintained.
 
-## Now: v0.2.96 to v0.2.100, then v0.3.0
+## Now: v0.2.97 to v0.2.100, then v0.3.0
 
-Last published: v0.2.95 (2026-12-28), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.95>.
+Last published: v0.2.96 (2026-12-29), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.96>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -40,9 +40,8 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. Two checkouts give the same C and share finished builds ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.5). | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. The LLVM printer builds the test suite and std on Linux with no function left to C. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter ([what is left](../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)). | The compiler builds itself through YIR alone |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
+| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter ([what is left](../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)). | The compiler builds itself through YIR alone |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
 | v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
@@ -69,25 +68,28 @@ release.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
-program: std is evaluated once per toolchain and stored (Linux in v0.2.97, macOS
-and Windows in v0.2.98). Beside it the compiler's own build, from v0.2.96. None
-holds a release.
+program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
+macOS and Windows). Beside it the compiler's own build, from v0.2.96: v0.2.97
+takes 40% fewer instructions to check the compiler's source (measured on its
+branch). None holds a release.
 
-### v0.2.96, piece by piece
+### v0.2.97, piece by piece
 
-Open:
+It is not cut without these:
 
-- The borrow checker (B4): the loan-facts pass decides, and it has a verdict on every body of `src/` and `std/`. In v0.2.96 the tree checker must accept too; the pass decides alone and the tree checker is deleted once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5 (2a) hold, planned for v0.2.97.
-- The C printer that reads YIR, and the calling convention its LLVM twin needs ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
+- No safe program found so far reads freed memory where v0.2.95 refused it: a future that nothing awaits is dropped after the value its `Drop` reads.
+- `map` over items that hold a borrow is accepted again, together with its root: an `impl` keeps the function bound of its `where`, and says which of its parameters may take values of another (S1).
+- A `match` on a text view of a temporary reads the text before the temporary is released (S1); a variable written with the type `str` is an error (S1).
+- No check is called `proved` because of a write that the prover did not see.
+
+Open, in the order they land:
+
+- The evaluator does less of the same work twice (40% fewer instructions for `check ./src`), and the names in the emitted C no longer depend on the order in which things are compiled ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
+- The loan-facts pass gives a verdict on nine more forms of function. While one form is left it does not decide alone ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
+- `async`, `gen` and `coro` through the C printer that reads YIR ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14), and `gen` and `coro` through the LLVM printer ([`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
 - The bundled C toolchain on Linux is published and opt-in. Before it is the default, G-T runs on every develop push and is green ten times ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
-- The names in the emitted C no longer depend on the order in which things are compiled, which the stored std needs first ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
 
-Open fixes:
-
-- Seven faults of async code, two of them S1s.
-- `--report` on a very large function takes gigabytes, because each check keeps a full copy of the facts before it.
-
-Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2.
+Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2; its ten batteries count once the raw-pointer fix is on develop.
 
 ### Rules until v0.3.0
 
