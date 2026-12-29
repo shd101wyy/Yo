@@ -63,6 +63,7 @@
   ConstId,
   ConstKind,
   FnRefId,
+  LocalId,
   LocalKind,
   NO_STMT,
   Operand,
@@ -93,6 +94,8 @@
   ValNode,
   either_reach,
   goes_through_counted,
+  goes_through_owned,
+  owns_memory,
   path_step,
   path_step_type,
   reach_of,
@@ -225,6 +228,10 @@ State :: struct(
   vals : ArrayList(Val),
   pointed : ArrayList(Pointed),
   mut_epoch : usize,
+  /// The same for what a reference that is no `entry` points at: a callee may
+  /// have made it of a raw pointer, so any write to a place that a reference
+  /// can name may have changed it.
+  made_epoch : usize,
   ref_epoch : usize,
   facts : Facts,
   lost : ArrayList(String),
@@ -275,6 +282,8 @@ Walk :: struct(
   /// Of the bodies asked about, whether a call of it may write through a raw
   /// pointer (`_may_write_raw`).
   writers : HashMap(usize, bool),
+  /// Of the named types asked about, whether a value owns memory.
+  owners : HashMap(String, bool),
   vars : Variables,
   names : HashSet(String),
   /// Why the last call was not followed.
@@ -340,6 +349,7 @@ impl(
       now_at : u32(0),
       strict : _strict(),
       writers : HashMap(usize, bool).new(),
+      owners : HashMap(String, bool).new(),
       vars : _no_variables(),
       names : HashSet(String).new(),
       declined : String.new(),
@@ -427,10 +437,11 @@ impl(
     // After the first epoch the referent is what something may have written.
     own := self.symbols.all(sym).why.clone();
     epoch := if(to.is_mut, st.mut_epoch, st.ref_epoch);
-    why := if(own.is_empty() && (epoch != usize(0)), String.from("memory"), own);
+    made := if(self.symbols.all(sym).entry, usize(0), st.made_epoch);
+    why := if(own.is_empty() && ((epoch + made) != usize(0)), String.from("memory"), own);
     if(!to.is_mut, {
       entry := (self.symbols.all(sym).entry && (st.ref_epoch == usize(0)));
-      return(.Some(_sym(self.symbols.part(sym, &`&${st.ref_epoch}`, &to.ty, entry, why.as_str()))));
+      return(.Some(_sym(self.symbols.part(sym, &`&${st.ref_epoch}.${made}`, &to.ty, entry, why.as_str()))));
     });
     (mut(i) : usize) = usize(0);
     while(i < st.pointed.len(), i = (i + usize(1)), {
@@ -439,7 +450,7 @@ impl(
       });
     });
     entry := (self.symbols.all(sym).entry && (st.mut_epoch == usize(0)));
-    .Some(_sym(self.symbols.part(sym, &`*${st.mut_epoch}`, &to.ty, entry, why.as_str())))
+    .Some(_sym(self.symbols.part(sym, &`*${st.mut_epoch}.${made}`, &to.ty, entry, why.as_str())))
   }),
   /// The part of `v`, a value of type `ty`, that `step` names.
   project : (fn(self : &mut Self, v : &Val, step : &PathStep, part_ty : &TypeValue, ensures(self.symbols.all.len() >= old(self.symbols.all.len()))) -> (part : Val))({
@@ -588,20 +599,34 @@ impl(
   }),
   /// Forget each local that was lent, and what every `&mut` symbol points
   /// at; `raw`: each local a `&` was made of and what every `&` symbol
-  /// points at too.
+  /// points at too, and each local with memory of its own, which a raw pointer
+  /// may name although the local was never lent.
   _forget : (fn(self : &mut Self, st : &mut State, raw : bool, ensures(st.pointed.len() == usize(0))) -> unit)({
     (mut(i) : usize) = usize(0);
     while(i < st.vals.len(), i = (i + usize(1)), {
-      if((self.lent_mut(i) || (raw && self.lent(i))) && !_is_unset(&st.vals(i)), {
+      if((self.lent_mut(i) || (raw && (self.lent(i) || ((self.strict >= usize(4)) && owns_memory(self.types.index(i), &mut self.owners))))) && !_is_unset(&st.vals(i)), {
         ty := Rc.clone(self.types(i));
         st.vals(i) = self.unknown(&ty, "memory");
       });
     });
     st.pointed.clear();
     st.mut_epoch = self._new_epoch();
+    st.made_epoch = self._new_epoch();
     if(raw, {
       st.ref_epoch = self._new_epoch();
     });
+  }),
+  /// Something was written to a place that a reference may name, which the
+  /// walk knows by the name `but` when it is a reference's: what the other
+  /// references that a callee made point at is not known any more.
+  _forget_made : (fn(self : &mut Self, st : &mut State, but : Option(usize), ensures(st.pointed.len() <= old(st.pointed.len()))) -> unit)({
+    if(self.strict < usize(4), {
+      return(());
+    });
+    mut(kept) := ArrayList(Pointed).with_capacity(st.pointed.len());
+    for(&st.pointed, one => if(self.symbols.all(one.sym).entry || (Option(usize).Some(one.sym) == but), kept.push(one.clone())));
+    st.pointed = kept;
+    st.made_epoch = self._new_epoch();
   }),
   /// Something was written through a `&mut` whose place is not known. In a
   /// body that makes raw pointers it may be one of those.
@@ -732,7 +757,12 @@ impl(
     );
     ty := match(self.root_type(at.loc.root), .Some(t) => t, .None => return(()));
     before := match(self.root_val(st, at.loc.root), .Some(b) => b, .None => return(()));
-    if((self.strict >= usize(4)) && match(at.loc.root, .Ref(_) => true, .Local(_) => false), {
+    match(
+      at.loc.root,
+      .Ref(sym) => self._forget_made(st, .Some(sym)),
+      .Local(i) => if((self.lent(i) && !_is_unset(&st.vals(i))) || goes_through_owned(&at.loc), self._forget_made(st, .None))
+    );
+    if((self.strict >= usize(5)) && match(at.loc.root, .Ref(_) => true, .Local(_) => false), {
       st.pointed.clear();
       st.mut_epoch = self._new_epoch();
       st.ref_epoch = self._new_epoch();
@@ -1053,6 +1083,7 @@ impl(
       vals : ArrayList(Val).with_capacity(sts(usize(0)).vals.len()),
       pointed : ArrayList(Pointed).new(),
       mut_epoch : sts(usize(0)).mut_epoch,
+      made_epoch : sts(usize(0)).made_epoch,
       ref_epoch : sts(usize(0)).ref_epoch,
       facts : shared.clone(),
       lost : sts(usize(0)).lost.clone(),
@@ -1094,13 +1125,18 @@ impl(
     // Referents forgotten at different points have no common name.
     (mut(mut_agrees) : bool) = true;
     (mut(ref_agrees) : bool) = true;
+    (mut(made_agrees) : bool) = true;
     k = usize(1);
     while(k < sts.len(), k = (k + usize(1)), {
       mut_agrees = (mut_agrees && (sts(k).mut_epoch == st.mut_epoch));
+      made_agrees = (made_agrees && (sts(k).made_epoch == st.made_epoch));
       ref_agrees = (ref_agrees && (sts(k).ref_epoch == st.ref_epoch));
     });
     if(!mut_agrees, {
       st.mut_epoch = self._new_epoch();
+    });
+    if(!made_agrees, {
+      st.made_epoch = self._new_epoch();
     });
     if(!ref_agrees, {
       st.ref_epoch = self._new_epoch();
@@ -1124,6 +1160,13 @@ impl(
         vals.push(Rc.clone(sts(k).vals(i)));
       });
       ty := Rc.clone(self.types(i));
+      // A lent local that some path has set is not one without a value:
+      // `write_loc` asks.
+      if(self.lent(i), {
+        for(&mut vals, v => if(_is_unset(&v.*), {
+          v.* = self.unknown(&ty, "unset");
+        }));
+      });
       st.vals.push(self.join_vals(body, sts, &vals, &guards, &ty, &mut same));
     });
     mut(done) := HashSet(usize).new();
@@ -1276,6 +1319,23 @@ _through_reference :: (fn(body : &Body, place : PlaceId, requires(usize(place) <
     through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false));
   });
   through
+});
+/// The path of `place` goes through memory that a value owns.
+_through_owned :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
+  pl := body.places(usize(place));
+  mut(through) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefOwn(_) => true, _ => false));
+  });
+  through
+});
+/// The storage of local `l` ends inside the loop `r`.
+_ends_in :: (fn(body : &Body, r : &Region, l : LocalId, ensures(!ends || (body.stmts.len() > usize(0)))) -> (ends : bool))({
+  mut(ends) := false;
+  for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
+    ends = (ends || match(&body.stmts(s), .StorageDead(d) => (d.* == l), _ => false));
+  });
+  ends
 });
 _is_call_or_glue :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!is || (body.stmts.len() > usize(0)))) -> (is : bool))(
   match(
@@ -1948,6 +2008,7 @@ impl(
     (mut(reach) : Reach) = Reach(lends : false, raw : self.raw);
     // How many turns ran before this one is not known either.
     _lose(st, String.from("loop"));
+    mut(writes) := false;
     (mut(s) : usize) = usize(r.first);
     while((s < usize(r.end)) && (s < body.stmts.len()), s = (s + usize(1)), {
       match(
@@ -1958,9 +2019,11 @@ impl(
             l := (self.base + usize(body.places(usize(d.*)).local));
             ty := Rc.clone(self.types(l));
             // One that is unset here is set again in every turn that reads it.
-            if(!_is_unset(&st.vals(l)), {
+            // One that is lent and outlives the turn has a value from the last.
+            if(!_is_unset(&st.vals(l)) || (self.lent(l) && !_ends_in(body, r, body.places(usize(d.*)).local)), {
               st.vals(l) = self.unknown(&ty, "loop");
             });
+            writes = (writes || self.lent(l) || _through_reference(body, d.*) || _through_owned(body, d.*));
           },
           .None => ()
         ),
@@ -1968,6 +2031,9 @@ impl(
       );
       one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
       reach = either_reach(reach, one);
+    });
+    if(writes, {
+      self._forget_made(st, .None);
     });
     self.forget(st, reach);
   }),
@@ -2339,7 +2405,7 @@ body_obligations :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len
   mut(w) := Walk.new();
   _note_lends(&mut w, body);
   w.raw = makes_raw_pointer(body);
-  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), ref_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
+  mut(st) := State(vals : ArrayList(Val).new(), pointed : ArrayList(Pointed).new(), mut_epoch : usize(0), made_epoch : usize(0), ref_epoch : usize(0), facts : Facts.new(), lost : _unsaid(body), through : ArrayList(String).new(), gave_up : Option(String).None, ended : false);
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     local := body.locals(l).clone();

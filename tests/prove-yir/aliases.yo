@@ -5,6 +5,7 @@
 // stops at the check that is marked.
 { String } :: import("std/string");
 { args } :: import("std/env");
+{ memcpy } :: import("std/libc/string");
 { println } :: import("std/fmt");
 Keeper :: struct(_p : *usize);
 store :: (fn(k : &Keeper) -> unit)({
@@ -54,6 +55,24 @@ shared_wrong :: (
   before := y.at.*;
   store(k);
   y.at.* == before
+});
+// A C function does it.
+store_by_c :: (fn(k : &Keeper) -> unit)({
+  mut(nine) := usize(9);
+  unsafe({
+    _p := memcpy((*void)(k._p), (*void)(addr_of(nine)), size_of(usize));
+  });
+});
+extern_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  store_by_c(k);
+  y.*
 });
 // A trait object.
 Pokes :: trait(poke : (fn(self : &Self) -> unit));
@@ -160,17 +179,75 @@ handed_out_wrong :: (
   r.* = usize(9);
   y.at.* == before
 });
-// Two parameters that are one place.
-parameters_wrong :: (
+// A callee makes a `&` of its own pointer, and the place is written by its
+// other name: a parameter, and then a local.
+view :: (fn(k : &Keeper) -> Seen)(unsafe(Seen(at : &k._p.*)));
+seen_wrong :: (
   fn(
-    x : &mut usize,
-    y : Seen,
+    k : &Keeper,
+    y : &mut usize,
     ensures(same) // wrong
   ) -> (same : bool)
 )({
-  before := y.at.*;
-  x.* = usize(9);
-  y.at.* == before
+  v := view(k);
+  before := v.at.*;
+  y.* = usize(9);
+  v.at.* == before
+});
+lent_wrong :: (
+  fn(
+    k : &mut Keeper,
+    y : &mut usize,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  r := lend(&mut k.*);
+  before := r.*;
+  y.* = usize(9);
+  r.* == before
+});
+keep :: (fn(z : &mut usize) -> Keeper)(unsafe(Keeper(_p : addr_of(z.*))));
+local_wrong :: (
+  fn(
+    n : usize,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(z) := n;
+  k := keep(&mut z);
+  v := view(&k);
+  before := v.at.*;
+  z = usize(9);
+  v.at.* == before
+});
+// The memory that a value owns is written, and the value was lent to nobody.
+Both :: struct(b : Box(usize), k : Keeper);
+make :: (fn(n : usize) -> Both)({
+  mut(b) := Box(usize).new(n);
+  p := unsafe(addr_of(b.*));
+  Both(b : b, k : Keeper(_p : p))
+});
+owned_wrong :: (
+  fn(
+    b : Box(usize),
+    k : Keeper,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := b.*;
+  store(&k);
+  b.* == before
+});
+owned_local_wrong :: (
+  fn(
+    n : usize,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  { b, k } := make(n);
+  before := b.*;
+  store(&k);
+  b.* == before
 });
 main :: (fn() -> unit)({
   mut(z) := usize(0);
@@ -190,7 +267,15 @@ main :: (fn() -> unit)({
     (which == "7") => println(`${drop_wrong(Last(_k : unsafe(Keeper(_p : addr_of(z)))), &mut z)}`),
     (which == "8") => println(`${turns_wrong(&k, &mut z, usize(2))}`),
     (which == "9") => println(`${handed_out_wrong(&mut k, Seen(at : &z))}`),
-    true => println(`${unsafe(parameters_wrong(&mut k._p.*, Seen(at : &z)))}`)
+    (which == "10") => println(`${extern_wrong(&k, &mut z)}`),
+    (which == "11") => println(`${seen_wrong(&k, &mut z)}`),
+    (which == "12") => println(`${lent_wrong(&mut k, &mut z)}`),
+    (which == "13") => println(`${local_wrong(usize(1))}`),
+    (which == "14") => {
+      { b, k : own } := make(usize(1));
+      println(`${owned_wrong(b, own)}`);
+    },
+    true => println(`${owned_local_wrong(usize(1))}`)
   );
 });
 export(main);

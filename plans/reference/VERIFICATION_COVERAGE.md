@@ -23,7 +23,11 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
   ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)); the builds use a new one, over the compiler's IR;
 - **the kernel**, which says yes or no to a proof;
 - **the compiler that prints the C, the C compiler, and the machine**;
-- **code inside `unsafe(...)`, C functions, and a function marked `assumed()`.** Their contracts are believed.
+- **C functions, and a function marked `assumed()`.** What they state is believed;
+- **code inside `unsafe(...)`, for one promise about references.** While a reference made from a raw pointer is in use, nothing writes its place by another way (what an `UnsafeCell` holds excepted), and while it is a `&mut`, nothing reads its place by another way either. The author of the
+  `unsafe(...)` answers for it, and nothing checks it. A program that breaks it can have a `proved` check that fails:
+  `prove-yir/promised.yo#apart` is one. A proof trusts `unsafe(...)` for nothing more about aliasing: a call that may
+  write through a raw pointer is taken to write everything that was ever lent.
 
 "Proved" never means:
 
