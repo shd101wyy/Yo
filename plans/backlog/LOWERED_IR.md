@@ -1132,10 +1132,23 @@ the tree.
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
 
 The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
+
+**What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
+
+| Item | Done | Missing |
+| --- | --- | --- |
+| 1 | the language and std files under `auto`: 509 of 513, and the other four after two fixes | the same under `yir`; `tests/internal`, the CLI cases but the six of `emit-via`, and the example projects under either |
+| 2 | | O4 and O5 on every platform, with F1 to F7; the test files on macOS, Windows, Linux arm64 and wasm: `gh workflow run native.yml --ref develop -f emit_via=yir` |
+| 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
+| 4 | | all of it |
+| 5 | | `tests/yir/known-failing.tsv` does not exist yet |
+| 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
+| 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
+| 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator
