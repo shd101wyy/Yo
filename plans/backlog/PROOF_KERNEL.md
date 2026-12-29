@@ -1,8 +1,11 @@
 # A proof kernel written in Yo
 
-**Status: DECIDED 2026-12-19 (maintainer) — backlog. K0 (Z3 left the product) and K1 (`std/big-nat`, §5 "K1 as
-built") are published in v0.2.92; the kernel is planned to be written and validated before v0.3.0 (K2 in v0.2.93,
-K3: targets, not gates).**
+**Status: DECIDED 2026-12-19 (maintainer) — backlog. Published: K0 and K1 (v0.2.92), K2 (v0.2.93), KS, KY and KR
+(v0.2.95). Next: KE (§11.2), then K4 and K5. K3 (Mathlib) and K6 are planned for v0.3.4.**
+
+> **Audited 2026-12-29 (issue #2910).** What it changed is folded into the text: what an erased check may take with it
+> (§11.5), the two questions a prover without a solver can answer about a wrong contract and an author's way out
+> (§11.2), the accounting of the cache (§11.7), and what is measured before which pass (§11.8).
 
 > **Amended 2026-12-24 (design adviser; [`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md); §11):** the builds prove what they can before parity, from obligations generated over YIR, and erase a proved check on request. §11 has the decisions K-D8 to K-D13, the steps KY, KR, KE and KE2, the rule of erasure, the nets, the pass order and the lanes. It amends K-D2 (Z3 stays in CI until K6), K-D7 (the kernel path does not wait for K6), §3's "the walk stays", §5's K4, K5 and last rows, and §6's order. The maintainer may overturn it.
 
@@ -40,12 +43,12 @@ proof has to be about that same meaning. This plan needs no change to the langua
 | Standing decision | Where | Now |
 | --- | --- | --- |
 | "A self-hosted prover stays a non-goal" | [`THEOREM_PROVING_DIRECTION.md`](../archive/THEOREM_PROVING_DIRECTION.md) §5 (archived with this decision; §9 has what carries over); `plans/ROADMAP.md`, Non-goals | reversed by K-D1 |
-| "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is out of the product at K0, is CI's oracle as tests only until K4, and is then gone |
+| "Z3 only" | [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) D2 | Z3 is out of the product at K0, is CI's oracle as tests only until K6 (K-D12), and is then gone |
 | "The solver must run wherever `yo` runs" | DEFAULT_ON_VERIFICATION D9 | superseded by K-D2: no solver runs where `yo` runs |
 | "keep Z3" (2026-11-04) | [`BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](../archive/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md), addendum | reversed |
 | Tier 4, "a proof engine inside Yo", is "never" | [`THEOREM_PROVING_NEXT.md`](../archive/THEOREM_PROVING_NEXT.md) (archived with this decision) | reversed |
 | "`yo verify` with the pinned Z3 stays the only proof path a Yo author uses" | [`PROVEN_CORE.md`](PROVEN_CORE.md) V4 | the path becomes the kernel's; PROVEN_CORE's "contracts read as Lean propositions over Core" is K4's target |
-| Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | both wait for K6; D15's rule stands, with the kernel path in the solver's place |
+| Erase by default at v0.4.0; proved by default at about v0.6.0 | DEFAULT_ON_VERIFICATION S6b, D15; [`PROVED_BY_DEFAULT.md`](PROVED_BY_DEFAULT.md) S7 | S6b has its own gates and does not wait for K6 (§11.2); S7 waits for K6; D15's rule stands, with the kernel path in the solver's place |
 | The default mode's overhead is profiled and optimized | DEFAULT_ON_VERIFICATION §4 G3, D16 | dropped: no build runs a solver |
 
 What stands: D11a (written specs for every function, [`VERDICTS-104`](../verdicts/VERDICTS-104.md)), now as
@@ -128,9 +131,9 @@ line. The full list is the manual's: a clause
 that quantifies, uses `==>` or a std/spec ghost collection (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`),
 uses `distinct` or calls a `logic` function, and every `lemma`, `law` and `decreases`. (*Amended 2026-12-25: a
 loop's `invariant` left this list. One that can run is checked at the head of its loop, on entry and after every
-turn; `PROOF_KERNEL.invariant-runs`.*) Until K4,
-CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else, and
-everywhere from K4 to K5, such a clause is type-checked and nothing else. So a function is specified only by a
+turn; `PROOF_KERNEL.invariant-runs`.*) Until K6,
+CI's tests check the ones in `tests/spec`, `std/spec` and `std/collections` with Z3. Anywhere else such a clause is
+type-checked and nothing else. So a function is specified only by a
 clause that runs, and the sweep of std adds no clause of this kind outside those three places.
 
 ## 4. Questions the maintainer asked
@@ -209,10 +212,10 @@ one.*
 | K1 | Big naturals in std | property tests against a second implementation in CI | v0.2.92 |
 | K2 | The kernel passes the arena's suite: every invalid proof refused, every valid one accepted. The suite is a download of 11.9 MB (2026-12-20) and needs no Lean on the box. The export is NDJSON (`lean4export`'s `format_ndjson.md`, 3.1.0): a natural literal is `natVal`, a JSON string, read as decimal (the schema does not state the base), through `BigNat.from_str_radix`; the format "is still in flux" (its issue #3) | the suite, in CI, pinned by the tarball's hash and date: every invalid proof refused by a verdict (a crash or a timeout of Yo's kernel is a failure, not a refusal), every valid one accepted, the corner cases reported outside the gate. A nightly job follows the arena's head | v0.2.93 |
 | KS | **The spike: a thin slice of K4 and K5, before K3.** The propositions of the valid fixtures' obligations in the quantifier-free integer and bit-vector fragment, and one pass, linear integer arithmetic with a wrap read as a remainder. It answers whether the search can carry the product before more is spent on the kernel's speed | the counts below, per fragment, published, with each rule written before the run | v0.2.94, ahead of K3 |
-| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; the kernel's evaluation speed on Lean's LRAT checker over a mid-size certificate (§8, question 2); mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
-| K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). A clause that calls a function with a contract is never proved from that contract until the call is shown to return: it stays an assert ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md)). While `encode.yo` can follow the walk, the fixtures' Z3 verdicts test K4's changes to it before and after. *(Amended by K-D12: the deletion that follows happens at K6, and the Lean encoder joins `encode.yo` instead of replacing it.)* **Z3 leaves CI in the change that replaces `encode.yo`:** each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted. `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export; the record is made and no solver is left in the tree | after K2 |
+| K3 | Lean core, then Mathlib, checked from Lean's export; the kernel entered in the arena. The slice of Lean core that KS's propositions name is checked first, for KS | a nightly job; time and memory published beside the official kernel's on the same pinned export (its version named); the axioms the export uses, from a census, with any beyond `propext`, `Quot.sound` and `Classical.choice` reported as `assumed()` is; mutants of valid exports judged as a second checker judges them | v0.2.94, after KS, beside the freeze; v0.3.1 if it slips |
+| K4 | Obligations as Lean propositions; a term written by hand closes the first ones. It starts with a table written before the encoder: each sort of the VC IR (`SeqS`, `FunS`, `ArrS` as `Set` and `Multiset`, byte strings, `Uninterpreted`), the Lean type it becomes and the lemmas the passes will need, one row per ghost collection, and the Lean operations that have C's truncating division and remainder (K-D6). A clause that calls a function with a contract is never proved from that contract until the call is shown to return: it stays an assert ([`VERDICTS-129`](../verdicts/VERDICTS-129-written-specs-without-a-solver.md)). `encode.yo` stays beside it until K6 (K-D12). `yo` can write an obligation and its term in Lean's export format (`yo check --lean-export <file>`, which changes no verdict), for a second check by another checker (§4). The kernel path runs behind an internal harness, and no build's result depends on it before K6 (K-D7) | each `tests/spec` fixture has its proposition, `spec-seq`, `spec-set`, `spec-multiset` and `spec-str-bytes` included; the kernel accepts a hand proof of the simplest, and so does a second checker of its export | from v0.3.2, ends in v0.3.3 |
 | K5 | The search passes, in the order of §6's shares: arithmetic and congruence, then bit-vectors, then quantified array facts. From the first `ok`, a function the kernel path calls proved keeps its asserts, so an assert that fires on one in a test is a fault of the walk, the encoder or the kernel. K5 decides how a call inside a clause is shown to return | the parity count against `tests/spec/z3-final-outcomes.tsv` only rises: the share of its non-vacuous `ok` rows the kernel path proves, per fragment; no negative fixture is proved; no assert of an `ok` function fires | after K4 |
-| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). Z3 went at K4; if K4 kept `encode.yo`, it goes here at the latest | the count at 100% for a week | v0.3.4 |
+| K6 | **Parity, and the builds prove.** Every `ok` fixture row of the record is proved by the kernel path, with added proof steps where the search needs them, and every `refuted` one is refused. The same change puts the kernel path in `yo check`, `yo compile` and `yo build` under S6a's rule (a clause nothing runs must be proved again, so `unchecked` ends), and `yo check` takes `--report`, `--format json` and `--explain <fn>` (K-D7). **Z3 leaves CI in the same change** (K-D12), on §11.6's two conditions: each fixture function's last outcome is recorded in `tests/spec/z3-final-outcomes.tsv` (with `std/spec`'s and `std/collections`'), the parent commit is tagged `z3-final`, and `src/verifier/z3.yo`, `encode.yo`, the verdict code, the solver-dependent tests and the CI job's Z3 step are deleted | the count at 100% for a week; §11.6's two conditions; an author's way out is there (§11.2) | v0.3.4 |
 | after K6 | Written specs by default (DEFAULT_ON_VERIFICATION S6d, on its conditions T1 to T3); proved by default (PROVED_BY_DEFAULT S7), on the kernel path. Erase by default (DEFAULT_ON_VERIFICATION S6b) left this row on 2026-12-24: it has its own gates and does not wait for K6 (§11.2) | their own gates | S6d v0.3.5, S7 v0.3.8 |
 
 **K1 as built (branch `v0292/k1`, 2026-12-21).** `std/big-nat` holds `BigNat`, a natural with no width: base 2^32
@@ -302,16 +305,8 @@ bytes) holds 248 valid and 218 invalid exports, and not the 11 corner cases. The
 that Lean tag. Only that theory is implemented: a 3.1.0 file is read, and an inductive type in it, which has no
 flags, is not judged (row `PROOF_KERNEL.K2-dialect`). A limit of this kernel (depth, steps, the size of a numeral) is "not judged" and never a yes.
 
-**Before v0.3.0 (maintainer, 2026-12-19: "Can we plan the checker to be implemented and verified before
-v0.3.0").** K1, K2, KS and K3 are placed in the three releases before it. At the tree's pace of a release every
-two days or so, that is about two weeks for some 13,000 lines of Yo. *Judgment:* K2 is likely. KS and K3 do not
-both fit in v0.2.94, and since KS goes first, K3 is the one that moves to v0.3.1. Three things make K2
-reachable: the theory is fixed and documented; `nanoda_lib` and `lean4lean` are complete
-checkers to read, both under the Apache License 2.0, so a port carries their notice; and the arena's suite says
-yes or no for each of 248 exports without a person judging. Two things can break the schedule: a program of this
-size and shape will meet compiler bugs, each of which is filed and fixed first; and Mathlib's size is a test of
-memory and speed that the suite is not. None of them gates v0.3.0: the kernel adds a command and a
-std module and changes nothing that exists, so a slip moves a sentence in the release notes and no date.
+**The order as it came out.** The maintainer asked on 2026-12-19 for the checker "to be implemented and verified before
+v0.3.0". K2 and KS were; K3 moved behind K4 (VERDICTS-128 Q6) and is planned for v0.3.4. None of them gates v0.3.0.
 
 **The spike (KS), and why it goes before K3 (maintainer, 2026-12-19; amended 2026-12-21 after issue #2597).** K3
 is the milestone that shows, and K5 is the one the product depends on: §7's first risk is a search that stalls,
@@ -412,26 +407,12 @@ sound. A soundness proof of the kernel is a later item of the kind [`PROVEN_CORE
 its Core checker, and `lean4lean`'s formalization of the theory is where it would start. The kernel is also not
 proved in that window: after K0 its own contracts are run-time checks, like the rest of `src/`.
 
-**Why Z3 stays in CI until K4, as tests only (maintainer, 2026-12-21; it read "until K6").** On 2026-12-19 the
-maintainer kept Z3 in CI until K6. On 2026-12-21 they deleted the command that reached it ("otherwise it could
-be misleading") and set its exit at K4. Until then Z3 is called by `tests/internal/verifier*.test.yo`, in-process,
-under `YO_TEST_Z3=1`, in one job, over `tests/spec`, `std/spec` and `std/collections`, and by nothing else: no
-command, no flag, no script. The whole-tree gates over std and `src/` are dropped: of the 2,135 std functions
-the walk enters it proves 86, 81 of them vacuous, and the written-spec rule those gates also carried becomes
-S6c's structural check. What Z3 does until K4:
-
-- It tests the walk. The evaluator changes in every release and `vc.yo` reads what it produces; D18 (v0.2.91)
-  and VERIFIED_FOR_LOOPS VF-1 (v0.2.93) change `vc.yo` itself. Without a solver nothing says whether a changed
-  obligation is right.
-- It tests K4's own change to the walk, before and after, for as long as `encode.yo` can follow.
-- It checks the text that cannot run, in the three places above, through the v0.3.0 release.
-
-Why not until K6. After K4 a live solver would be a differential for K4's encoder. That is given up: the walk
-would have to stay encodable to SMT-LIB while it is reshaped for Lean, and once a prover is in the tree the
-fixtures test the chain themselves. From K4 the nets are the record of Z3's last verdicts
-(`tests/spec/z3-final-outcomes.tsv`, at the tag `z3-final`), the valid fixtures that must be proved and the
-negative ones that must be refused, the asserts every function called proved still carries (none is erased
-before S6b), and a second checker of the exported terms. From K4 to K5 nothing judges a new obligation.
+**Why Z3 stays in CI until K6, as tests only (K-D12).** Z3 is called by `tests/internal/verifier*.test.yo` and
+`prove-yir*.test.yo`, in-process, under `YO_TEST_Z3=1`, in one job, and by nothing else: no command, no flag, no
+script. It judges the generator's obligations (N2) and the Lean encoder's (N3) while the search is weaker than it is, and
+it checks the clauses that cannot run in the three places above. On 2026-12-21 the maintainer had set its exit at K4,
+because the walk of the tree would have had to stay encodable while it was reshaped for Lean; the generator over YIR
+took that reason away. What leaves at K6, and whether a nightly run stays after it, is §11.6's last paragraph.
 
 K0's order with S6a. S6a lands in v0.2.91 as planned. After it a run with no solver already passes, "with G6's
 one line" (DEFAULT_ON_VERIFICATION D17), so no build changes its result at K0. What changes is that no build proves: D17's "must be proved" becomes the `unchecked` count in every build until K6. What K0 stops
@@ -470,13 +451,9 @@ levers), with the kernel path or without it.
   copy, and an `invariant` that can run runs once more than its loop has turns. No plan records what that costs (A: grepped DEFAULT_ON_VERIFICATION,
   SAFE_MODE_5B_VERIFIED_GUARD_ELISION and PROVED_BY_DEFAULT for a measurement). K0 measures it (§8, question
   7).
-- **The walk stays trusted, and from K4 to K5 nothing judges a new obligation.** *Amended 2026-12-24: the trusted
-  translator becomes the generator over YIR, and Z3 judges its obligations until K6 (§11.6).* Every false proof on
-  record came from `vc.yo` (a triage on 2026-12-24 puts 19 of 35 in the walk, 7 in the rules for ghost code, 3 in
-  trusted contracts and 6 in the evaluator: VERDICTS-136). Until K4, CI's tests run it against Z3 on every fixture. After K4 no second translation of
-  the obligations exists. The nets then need no solver: the record of Z3's last verdicts, the negative fixtures,
-  the asserts that every function called proved still carries (S6b's gates G1a and G1b are this net on
-  generated inputs), and a second checker of the exported terms.
+- **The generator of obligations is trusted.** Of the 35 false proofs on record on 2026-12-24, 19 came from the walk of
+  the tree that it replaces (VERDICTS-136), and the new one had one of its own by 2026-12-29 (a callee that writes through a raw pointer of its own). Z3 judges
+  its obligations until K6. After K6 the nets need no solver (§11.6, last paragraph).
 - **Bit-vector goals by certificate are large.** Lean's own procedure trusts its compiler for that step
   (`ofReduceBool`). Yo's choice is in §8.
 - **Lean stays a tool of the build for mathematics.** Its exporter and elaborator produce what the kernel
@@ -498,12 +475,14 @@ version, time and memory on the same pinned export, measured in K3's job and pub
    written as a Lean definition (Lean's own `bv_decide` does this with an LRAT checker in its library; K3
    confirms it is in the pinned export), or by a checker in Yo that is trusted. *Recommendation (amended
    2026-12-21, issue #2597):* the Lean definition first. Then only bit-blasting and the SAT search are Yo code,
-   and neither is trusted. It needs fast evaluation in the kernel, which K3 measures. A trusted checker in Yo is
+   and neither is trusted. It needs fast evaluation in the kernel, which is measured before the pass is built and does not
+   wait for K3 (§11.8). A trusted checker in Yo is
    the fallback only if that measurement rules the first out, and it is the maintainer's decision, because it
    amends K-D1's "the only trusted prover code"; a goal closed that way has no term, is counted on every result
    as `assumed()` is, and a second checker sees an axiom there (§4).
-3. **Can a Yo `lemma` cite an imported Lean theorem?** *Recommendation:* yes, after K4, as a `lemma` with no
-   body whose statement the compiler shows to be the theorem's; it is the one place a proof is written in Lean.
+3. **Can a Yo `lemma` cite an imported Lean theorem?** *Decided 2026-12-29 (`PROOF_KERNEL.way-out`, §11.2):* yes, as
+   recommended: a `lemma` with no body whose statement the compiler shows to be the theorem's. It is the one place a
+   proof is written in Lean. It comes with K3 in v0.3.4, because the kernel checks the theorem's own proof first.
 4. **Is Lean's export of Mathlib built in CI or fetched?** *Recommendation:* built in a nightly job from a
    pinned Mathlib commit and cached by its hash; nothing in `yo build` depends on it.
 5. **Does the search write terms directly, or certificates that a small trusted step turns into terms?**
@@ -563,7 +542,7 @@ Z3 and are archived with this decision. Their items, each with what becomes of i
   state, has proof-step combinators, or lets users define proof procedures. A choice from a closed set of
   whole-obligation passes is an annotation." K5's passes and the proof steps above pass it. Why3-style
   transformations and Meta-F\* fail it.
-- **A second prover for an author to learn.** The kernel path is the one prover; CI's Z3 is an oracle until K4,
+- **A second prover for an author to learn.** The kernel path is the one prover; CI's Z3 is an oracle until K6,
   reached only by the tree's tests, and nobody writes for it.
 - **Mandatory termination** for a function that runs (FORMAL_VERIFICATION D12).
 
@@ -647,7 +626,7 @@ this section is the later one; the rows it amends say so.
 | K-D9 | **Obligations come from YIR.** A generator over YIR's statements (step KY) emits one obligation per `check` statement, as VC IR (`src/verifier/terms.yo`). `vc.yo`'s walk of bodies takes fixes only from 2026-12-24 and is deleted when KY reproduces its record on the fixtures; that is LOWERED_IR's L9, moved from "after K6" |
 | K-D10 | **Erasure is per check, and a premise counts only if something enforces it** (§11.5). A `requires` stays at its function's entry until a call site can choose an unchecked entry (KE2). No setting removes a check in a `yo test` build |
 | K-D11 | **A verdict is a function of the obligation, the compiler's version and the target.** Every limit is a count of steps and a constant of the version; no wall clock decides a verdict, so two machines print the same C. A build that erases prints how many checks it removed and the hash of that set |
-| K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *Asked of the maintainer on 2026-12-24 and not answered yet: it reverses their decision, so until they answer nothing is built on it, and K4 is weeks away* |
+| K-D12 | **Z3 stays in CI until K6**, as tests only. The Lean encoder is added beside `encode.yo` and both read the VC IR; K4 no longer deletes `encode.yo` or `z3.yo`. It amends K-D2's "until K4" (the maintainer's option B of 2026-12-21). *It reverses the maintainer's decision of 2026-12-21. It stands: the roadmap they asked for on 2026-12-29 has Z3 leave at K6* |
 | K-D13 | **KR and KE land during the YIR campaign, v0.2.95 to v0.2.99.** (*Amended 2026-12-25:* it amended a feature freeze, and there is none, `AGENTS.never-freeze`.) Neither changes which programs are accepted or what one means, and with the default `keep` the C is unchanged. Neither holds a release of the YIR campaign |
 | K-D14 | **An index states its bound as a `requires`** (2026-12-24, on the coverage lane's question). `Index` gains an observer `has_index(self, idx : &Idx) -> bool` with the default `true`, `index` and `index_mut` state `requires(self.has_index(&idx), "index out of bounds")`, and `IndexMut` requires `Index`. std's positional containers define the observer and lose their `if` and panic; a map by key keeps the default. No precondition is inferred from a guard and a panic |
 | K-D15 | **A theorem of the slice is taken as a statement, by the file's sha256** (2026-12-25, coordinator, on lane KL's numbers). The compiler proves on a slice of Lean core whose definitions it checks in every process and whose 32 theorems it takes without their proofs. CI checks those proofs with the same commit's kernel and compares the two (§11.7). There is no cache of a checked environment: a user could write to it |
@@ -683,7 +662,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >   an obligation can fail on values that no run reaches (§11.5).
 > - The set's name is the first 8 digits of the sha256 of the proved rows' ids. An id has the position from the package's
 >   root, the kind, the instance's type and the sha256 of the obligation's text, so no absolute path and no clock is in it.
-> - There is no cache. If one is needed it holds only the answers "not proved", which can hide a proof and cannot make one.
+> - There is no cache yet. What one may hold, and what a hit costs, is §11.7's.
 > - N1 is `tests/internal/verifier-lean.test.yo`; N2 and N3 are `prove-yir*.test.yo`, where Z3 now judges the kernel's answer
 >   to each obligation too; N4 is `yo test --prove-checks`; N6 is `prove-yir-ops.test.yo`.
 > - **N5's second kernel is Lean's own.** `--proofs-to` writes the accepted theorems in Lean's export format and
@@ -700,8 +679,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >      What is left is the search, and 268 s of it go to the 959 obligations that end not proved. Next: a budget of steps
 >      for each function, which stops early and counts the rest as not proved.
 >   2. **A result cache**, so that an unchanged function is not proved twice. Its key is the lowered body, the
->      contracts of what it calls, the compiler's version and the target. By K-D11 a cached proof is a term that the
->      kernel checks again; a cached "not proved" is an answer, because a wrong one hides a proof and makes none.
+>      contracts of what it calls, the compiler's version and the target. What an entry holds is §11.7's.
 >   3. **The memory of a large run.** Two parts of it are gone (2026-12-27). The validator of lowered bodies kept a set for
 >      every statement, which made `check ./src` jump past 12 GB before the first proof
 >      ([issue](../../issues/fixed/2026-12-26-proving-all-of-src-takes-more-than-12-gb.md)). And each obligation had its own
@@ -722,7 +700,7 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > 3. **The callee's contract in place of its body.** Until the generator reads a contracted callee by its `requires` and its
 >    `ensures` alone, item 2 leaves out the checks that were proved through one.
 > 4. **`old` (Y3).** The copy that `old(...)` takes at the entry stays when the last check that reads it goes. That is a cost and no
->    error, so it can come after the first version.
+>    error, so it can come after the first version. It goes under §11.5's rule 4 only.
 > 5. **The printer.** Erasing is a pass over YIR, so it reaches the program only when the C or the LLVM IR is printed from YIR
 >    ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
 >    evaluation and given up then; with `erase` they go on to the printer.
@@ -748,6 +726,29 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 > calls). A clause that writes through a pointer itself stays as well, because what it writes is read later.
 > `Ranges.holds`
 > lists what a range has. §11.4's Y2 says "the calls inside a clause go with it"; that holds under this rule only.
+
+> **What a prover without a solver can say about a wrong contract** (2026-12-29, issue #2910). It shows no values. But that a
+> contract contradicts itself, or says nothing, is a proof, and the passes that exist can find it:
+>
+> - **`contradictory`**: the `requires` clauses of a function together prove `false`. Today `assert(false)` is reported as
+>   proved in such a function, and nothing says why.
+> - **`trivial`**: an `ensures` is proved with every fact of the body left out, as `nothing to prove` is for a `requires`.
+> - Found is certain, not found says nothing. Both are rows of the report from v0.3.1, and errors from K6 on. K6 also needs the
+>   third probe of DEFAULT_ON_VERIFICATION S2, `infeasible`: from then on a clause that nothing runs may be a premise.
+> - **False for some values.** A pass may propose values and evaluate the obligation at them. That refutes the obligation and
+>   not yet the contract, because the generator assumes less than the program does (§11.5). So the report prints the
+>   values as a hint and never says "refuted". A run refutes: `yo test --props` tries the values first, and a check that
+>   fails is printed as a Yo test. This is K6's counter-example, and it is built after `--props`, in v0.3.3.
+>
+> **An author's way out of a true clause that the search does not prove** (`PROOF_KERNEL.way-out`). From K6 on such a clause can
+> fail a build, so these are there before it:
+>
+> | What | When |
+> | --- | --- |
+> | A check in the code, `if(!p, { panic("…") })`: a branch is a fact | today |
+> | `assert(p)` as a `check` of YIR, so that a proved one can go. The generator reads the call as a check already; the kind `Assert` exists in YIR and nothing builds it | v0.3.1, with KE2 |
+> | `assert_by(p, { … })` and `calc` (§9): a design doc in v0.3.2, then the two forms with K5's quantified facts | v0.3.3 |
+> | A `lemma` that cites a Lean theorem (§8, question 3) | v0.3.4, with K3 |
 
 **What can be proved, and what cannot, is one page**: [`VERIFICATION_COVERAGE`](../reference/VERIFICATION_COVERAGE.md),
 a row per construct with a fixture that shows it, checked by `scripts/check-verification-coverage.py`. Each step
@@ -835,13 +836,31 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | An `unwrap`, an `expect` | their check is a `requires` in std (`requires(self.is_some())`), so: kept at the entry, skipped by a proved call at KE2 | *corrected 2026-12-24: this row called them control flow* |
 | An index into a slice, an `ArrayList`, a `Deque` or a `String` | as a `requires`, from K-D14: `Index` and `IndexMut` state `requires(self.has_index(&idx))` and each container defines the observer. Until std's bodies change it is an `if` and a panic, and no step sees it | the ruling in `issues/fixed/2026-12-24-a-list-index-check-is-a-panic-and-no-step-proves-it.md` |
 | A `panic`, and an index by key into a map | not a check: control flow that ends the process. The report may later name one that its own body's facts prove unreachable; no precondition is inferred from it | a caller's proof never reads a contracted callee's body |
-| Across modules and packages | no difference: every body the program runs is lowered and printed in this build | Yo compiles the program from source |
+| Across modules and packages | the rule is the same, but a build proves the checks of its own package only (DEFAULT_ON_VERIFICATION D10). So what KE and S6b erase is the package's, and std's checks stay in a user's program until [the question of who proves them](../../issues/questions/2026-12-29-who-proves-the-checks-of-std-in-a-users-program.md) is answered | every body the program runs is lowered and printed in this build, so nothing else stands in the way |
 | A generic function | per instance | YIR is per instance |
 | A `dyn` call | the trait member's contract is the premise; the impl's body carries the check | |
 | A closure | its body's guards are proved with its captures unknown; it has no contract of its own | |
 | An exported function of a library, a C caller | the checked entry, always. An erased `ensures` inside is sound for them: the `requires` was checked | |
 | A target of another width | proved per target | `usize` is 32 bits on wasm32 |
 | A `yo test` build | nothing is erased, whatever the setting | §11.6, N4 |
+
+> **What may go with a check** (2026-12-29, issue #2910; `PROOF_KERNEL.K-D10`). The rule above says which checks are proved on enforced
+> facts. Erasing also takes the check's own statements, so a run must not be able to tell that they are gone:
+>
+> 1. **Nothing in them can end a run** (the note in §11.2), in them or in a function that they call.
+> 2. **Nothing in them changes what is there after the check**: no write through a pointer or to a `mut` global, no drop with glue, no
+>    C function, no `asm`, no call through a function value. The same holds for a function that they call.
+> 3. **A check among them goes on its own verdict.** Where it stays, the outer check stays, whole.
+> 4. **The copy of an `old(...)`** goes when no check reads it any more and both its own statements and its drop pass 1 and 2. A
+>    clone that allocates does not pass.
+>
+> It is read off the lowered body and not off the way the clause is written. A clause may call any function; one that breaks the
+> rule is proved and stays, and the report says why, as it does for a `requires`. The form that E0637 asks of an observer
+> would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
+>
+> *As built (2026-12-29, `src/verifier/erasable.yo`):* 1 and 3 hold. 2 misses a write to a `mut` global
+> ([issue](../../issues/2026-12-29-a-proved-clause-that-writes-a-global-may-be-erased.md)), which has to be repaired before
+> the pass is called. 4 is not built: every copy stays. The report does not say yet why a proved check would stay.
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
 > with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
@@ -872,10 +891,24 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 | N4 | **A proved check is kept in every `yo test` build, for good.** A CI job proves the test files' functions too, and a proved check that fails prints `a proved check failed` and fails the battery. From v0.3.1 the inputs of `yo test --props` run through the same checks | the generator, the encoder, the kernel, the lowering | KR |
 | N5 | The terms of std's and the fixtures' proved obligations are exported and checked by a second checker of Lean's format, nightly | the kernel | KR |
 | N6 | The table that gives each `prim` operator its VC IR term is compared with the C the emitter prints for it, on the edge values of every integer type, by a generated program | the generator's arithmetic | KY |
-| N7 | The dump of a body with `erase` differs from the one with `keep` only by removed clause ranges whose ids are in the proved set (SAFE_MODE_5B §5.3's oracle, on YIR) | the erasure pass | KE |
-| N8 | Twin fixtures for each premise that is not enforced (§11.5): the check stays. The example projects and the compiler are built with `erase` and pass their tests | the erasure rule | KE |
+| N7 | The dump of a body with `erase` differs from the one with `keep` only by the statements of checks in the erased set and the storage ends of locals that only those used; every check that is gone, an inner one too, is in that set (SAFE_MODE_5B §5.3's oracle, on YIR) | the erasure pass | KE |
+| N8 | Twin fixtures for each premise that is not enforced and for each thing that a clause may not take with it (§11.5): the check stays. The example projects and the compiler are built with `erase` and pass their tests | the erasure rule | KE |
 
 Nothing here checks that a clause says what was meant. That stays with VERDICTS-128's steps.
+
+**When Z3 leaves at K6** (K-D12), N2 and N3 end, and the two faults they look for need a judge that is not our own search:
+
+- *The kernel and the encoder* have one: Lean's own kernel is given the same theorems every night (N5). K3 adds a
+  larger corpus and is not a condition. But N5 has to run: both nights so far (2026-12-28 and 29) ended red before Lean saw a
+  proof, over fixtures that `yo check` refuses. **KE waits for its first green night, and K6 for ten in a row.**
+- *The generator* has none that reads its rules. So Z3 leaves on two conditions. Every rule of the generator has, in
+  `tests/prove-yir`, programs whose marked checks fail in a run, and Z3 has judged that none of these is provable. And from
+  then on a new rule comes with such programs, which Yo's own search, at parity by then, must not prove, and with
+  `yo test --props` (N4) over them. The constructs that come after K6 (closures, `Dyn`, floats, bodies that suspend) are under this rule.
+- *Why programs and not a solver.* Z3 decides an obligation; it cannot know that the obligation says too little. The false rule
+  about raw pointers (2026-12-29) was found by programs that fail in a run, while Z3 was in CI.
+- *What this gives up:* a wrong rule whose bad consequence our search is too weak to find stays unseen until a run
+  meets it. If one false proof after K6 is of that kind, a nightly run of Z3 at the tag `z3-final` comes back.
 
 ### 11.7 Cost and determinism
 
@@ -883,10 +916,15 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
   its limits already (§5, K2). The counts are constants of a compiler version, with no flag in the first releases.
   A limit reached is `not proved: limit <pass>`.
 - **No clock.** No timeout decides a verdict in any mode, so a slow machine proves what a fast one does.
-- **The cache.** Key: the hash of the obligation's canonical VC IR text (`encode_content` has the canonical form
-  for SMT-LIB; the Lean encoder needs the same property), the prover's version and the target. Value: the verdict
-  and the term. A hit is checked again by the kernel. The cache lives with the build cache and `yo cache clean`
+- **The cache.** Key: the hash of the obligation's canonical text, the prover's version with its limits, and the target. Value: the
+  verdict, **the work it cost**, and the term of a proof. A cached proof is checked again by the kernel; a cached "not
+  proved" is an answer, because a wrong one hides a proof and makes none. It lives with the build cache and `yo cache clean`
   empties it.
+- **A hit costs what the search cost.** The checks of a function share a budget of steps (`FUNCTION_WORK`), so a hit that was
+  free would leave more for the checks after it, and a warm build would prove, and erase, what a cold one does not. A hit
+  is therefore charged the work of its verdict, and one that ran out on the first try is tried again exactly when a cold
+  run would. The table of one process does this today (`_Verdict.work`, `src/verifier/prove.yo`); a stored one keeps to it.
+  The check: the proved set has one hash with an empty cache, a full one and one with half its entries deleted.
 - **The slice of Lean core** (§8, question 6; lane KL, 2026-12-25). Opening the full export took 12.3 s, 9.7 s of it for the
   proofs of 2,240 theorems, and no small group of them takes most of it. A proof term meets none of those proofs. So std ships
   `spec/lean-slice.ndjson`: the 347 definitions and 54 inductive types that a term computes with, and 32 theorems as
@@ -909,6 +947,14 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
 
 By what the written clauses and the checks look like (VERDICTS-136, "What was measured"). It replaces §3's and
 K5's order and is re-ranked by KS's and KY's counts.
+
+**Two measurements come before passes 3 to 5 are built** (2026-12-29, issue #2910), in v0.3.1. Neither waits for K3 and no build depends on
+them:
+
+1. *The ceiling* (§5): Lean's own automation over std's open obligations. It says which pass closes the most, and the
+   passes are built in that order.
+2. *The kernel's speed at evaluating a proof*, on Lean's LRAT checker over a mid-size certificate. Pass 4 rests on it: too
+   slow, and §8's question 2 goes to the maintainer before the pass is written and not after.
 
 | # | Pass | What it closes | Share it addresses |
 | --- | --- | --- | --- |

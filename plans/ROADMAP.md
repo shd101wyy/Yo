@@ -12,7 +12,7 @@ runs), compiles to native code through LLVM with a C backend beside it,
 designed for the LLM era. Yo takes Rust's ownership
 model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
-contracts on every function and a kernel that checks their proofs
+contracts and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
 run is checked at run time, and `--report` says which checks the kernel proved
 (step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
@@ -133,9 +133,9 @@ the tests that look for a false one.
 
 | Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
 | --- | --- | --- | --- | --- |
-| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
-| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check is not in the program" |
-| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
+| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check of your package is not in the program" |
+| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). `assert_by` and `calc` let an author help the search. The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 
 A release cut without its item drops the sentence and not the date. No release
 calls a program "correct": that needs a person who read its spec (SERIES_0_3
@@ -150,10 +150,10 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) ย
 
 | Release | Proofs | It lands when | What its notes may then say |
 | --- | --- | --- | --- |
-| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week | "No clause of a contract goes unchecked: it is proved, or it runs" |
+| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week; an author has a way out; what replaces Z3 is there (PROOF_KERNEL ยง11.6) | "No clause of a contract goes unchecked: it is proved, or it runs" |
 | v0.3.5 | **Written specs by default (S6d)**, in every package with a `yo.toml` | at most 15% of std's exported functions are waived; the eval has run and passed (its cost, about 100 USD, is not approved yet) | "Every function says what it promises, or is listed as one that does not" |
-| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "std is proved, except where it says `unsafe`" |
-| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | "The compiler is proved, except where it says `unsafe`" |
+| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "Outside `unsafe`, every index, division, shift and `requires` in std is proved, and every contract it states" |
+| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | The same sentence, of the compiler. Neither says that a function has a contract, or that an addition cannot trap |
 | v0.3.8 | **Proved by default (S7)**: a function is proved, or contains `unsafe(...)`, or the build fails. No list exempts one | PD1 to PD9 of [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) | "What is not proved does not build" |
 
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again

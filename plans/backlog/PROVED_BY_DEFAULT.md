@@ -10,7 +10,9 @@
 
 > **Amended 2026-12-29 (maintainer: "Can we plan K6 S6d and S7 for v0.3.x in roadmap?"):** the stages have releases again, as targets: C ends in v0.3.6, D in v0.3.7 and S7 is v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5). The gates are unchanged, and so is "no list": S7 waits for std and for `src/`.
 
-**Status: DECIDED 2026-12-11 — backlog; UW before the 0.3 freeze, stage A at v0.3.1.**
+> **Amended 2026-12-29 (audit of issue #2910):** what `ok` covers is said in one place (P8's row), PD4 and §6 are in the units of Yo's own prover, PD7's vacuity has its two probes, and S7 does not delete the list of functions without a written spec: the proof rule never reads it, and `src/`'s is not emptied in this series.
+
+**Status: DECIDED 2026-12-11 — backlog; UW is built (v0.2.93 to v0.2.95), stage A starts at v0.3.1.**
 The maintainer asked on 2026-12-11 whether proving every function should be the default
 ("I want it the default in the future. … But I am also not sure about its performance
 if we enforce prove by z3"). The design, its measurements and the probes are
@@ -29,11 +31,11 @@ Fact base: `origin/develop` `10b987a4d`; measurements with `yo 0.2.86` and Z3 5.
 | P1 | **No verification pragma**, in 0.3 or later (DEFAULT_ON_VERIFICATION D14). Before S7 a package holds itself to the rule with RV-1's count of functions that are not `ok` at 0; there is no flag, no pragma and no package switch |
 | P2 | **The token is the boundary.** A function whose body contains `unsafe(...)` skips proving; `yo unsafe-report` lists it. Step UW makes the wrap mandatory around every raw operation (§2) |
 | P3 | **`Pragma.AllowUnsafe` is deleted before the freeze** (UA-A and UA-B of [`VERDICTS-112`](../verdicts/VERDICTS-112-delete-allow-unsafe.md); §3). A pointer is safe to hold; using or passing one is a raw operation; RV-1's count of unsafe functions per module, where a module not listed has 0, is the lock. The `unwrap`/`expect` ban (E0611) goes with it: the four methods take a `requires`, and the existing sites stay run-time asserts counted by RV-1 |
-| P4 | **No list, no carrier.** The lenient default stays until `std/` and `src/` are clean; S7 deletes the fallback and no name. M3 is a gate and M4 is the last one; S7 targets about v0.6.0 ("Wait, no list") |
+| P4 | **No list, no carrier.** The lenient default stays until `std/` and `src/` are clean; S7 deletes the fallback and no name. M3 is a gate and M4 is the last one; S7 is planned for v0.3.8 ("Wait, no list") |
 | P5 | **A test file is run, not proved** (§5) |
 | P6 | **`assumed()` stays, on unsafe functions only** |
 | P7 | **A solver give-up at the deterministic budget fails the build at S7.** It reverses DEFAULT_ON_VERIFICATION D2 for the default (§6) |
-| P8 | **What `ok` covers:** written clauses, the index, division and shift obligations, and each callee's `requires`. Overflow stays a kept guard outside `ok`; termination is not required (FORMAL_VERIFICATION D12) |
+| P8 | **What `ok` covers:** written clauses, the index, division and shift obligations, and each callee's `requires`. Overflow stays a kept guard outside `ok`; termination is not required (FORMAL_VERIFICATION D12). *So "std is proved" and "the compiler is proved" (PD2, PD3) say:* every index, division, shift and `requires` at a call, and each clause that somebody wrote, is proved in a function without `unsafe(...)`. They do not say that a function has a clause, or that an addition cannot trap. Exported functions may owe the second from K6 ([question](../../issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md)); it is settled before v0.3.6's sentence is |
 
 ## 2. What marks a function unsafe; step UW
 
@@ -128,7 +130,7 @@ With no pragma and no list, nothing can carry a function that is safe and not ye
 
 **Why M3 is not the last gate.** "The flip waits for M3" was confirmed against a design that carried `src/`'s remaining debt in a list. With no carrier, a flip at M3 does not build: 244 of `src/`'s 267 modules are outside M3's 23. So M3 stays a gate and M4 is the last one (decided).
 
-**The S6c baseline is a separate rule and stays.** S6c cannot land without it: 8,541 functions owe a spec and 9 have one. The proof rule never reads it. Its name list is scheduled to empty for std by v0.3.2 and for `src/` before SELF_VERIFICATION M4 (VERDICTS-104 said "by v0.4.0"), both before S7, and S7 deletes the list feature. A waiver that cannot be removed by then becomes a shape rule of D11a item 3, decided when std's sweep reports. RV-1's counts stay in the file after S7 (unsafe functions, `assumed()` clauses, `brittle` queries).
+**The S6c baseline is a separate rule and stays.** S6c cannot land without it: 8,541 functions owe a spec and 9 have one. The proof rule never reads it. std's name list empties to waivers for S6d; `src/`'s sweep is not in the 0.3.x series ([`SERIES_0_3`](SERIES_0_3.md) §8), so the list outlives S7 (it read "S7 deletes the list feature"). A waiver that cannot be removed by then becomes a shape rule of D11a item 3, decided when std's sweep reports. RV-1's counts stay in the file after S7 (unsafe functions, `assumed()` clauses, `brittle` queries).
 
 **What the solver cannot prove.** The fixtures show 1.2% of queries exhausting the budget. With no waiver, the author closes one with a lemma or an `assert`, or states the check in the code:
 
@@ -153,6 +155,8 @@ It is the lenient mode's kept check, written by the author where the reader sees
 So the end state has two things that are not proved: an unsafe function and a test file.
 
 ## 6. The timeout rule
+
+*2026-12-29: items 1 to 5 are written for Z3. For Yo's own prover the rule is PROOF_KERNEL K-D11 and §11.7: the budget is a count of the passes' and the kernel's steps, there is no retry clock, no backstop and no solver to install. What stays is item 1's rule, item 4's measure (a proof that used more than a quarter of its steps is `brittle`), and the cost named at the end.*
 
 1. **A give-up at the budget is `unproven`, and `unproven` fails.** The budget is Z3's `rlimit`, so the verdict is a function of the query, the pinned solver and the budget, on every machine. It is cached like any verdict.
 2. **The automatic 20× retry goes at S7.** It is where the wall clock comes into reach: the one retried query that used 90.3 M units ran 87 and 112 s against the 120 s backstop, and it is the open `issues/2026-10-25-spec-insertion-sort-flips-to-unproven-under-machine-load.md`. At 5 M units the worst measured query is 7.6 s, 16 times under the backstop. A per-function budget in the signature is not designed until std's proof sweep shows more than 1% of functions that cannot be decomposed.
@@ -190,13 +194,13 @@ std at today's coverage) are the verdict's "What was measured".
 | Gate | Holds when | Today |
 | --- | --- | --- |
 | **PD1** the subset is total over safe code | No function without `unsafe(...)` is `outside-subset` or `subset-error`, in std, `src/`, the docs' examples and the CLI cases. A construct the encoder cannot model gets a sound weak encoding (its result unconstrained), never a refusal | std 95.3% outside; `src/` sample 97.1% |
-| **PD2** std is clean | Every std function is `ok` or unsafe, and RV-1 holds the count at 0; the unsafe functions number at most today's share (12.1%) and never more than the release before; the spec name list is empty; every `assumed()` is on an unsafe function | 5 non-vacuous `ok`; 429 unsafe; 9 `ensures` |
+| **PD2** std is clean | Every std function is `ok` or unsafe, and RV-1 holds the count at 0; the unsafe functions number at most today's share (12.1%) and never more than the release before; the spec name list holds only waivers (S6d's T2); every `assumed()` is on an unsafe function | 5 non-vacuous `ok`; 429 unsafe; 9 `ensures` |
 | **PD3** the compiler is clean | Every function of `src/` is `ok` or unsafe: SELF_VERIFICATION M4. M3 (the front end, `src/verifier/`, `src/types/`) is the rung before it and is confirmed as a gate | M0; 89 unsafe functions |
-| **PD4** the cost is bounded | (a) warm, nothing changed: at most 1.10 times the solver-off `yo check`, on std and on `src/`; (b) one function edited: at most 2 s over solver-off; (c) cold: at most 75 ms mean per query at one job on std, and no query over 10 s; (d) RSS at most 1.15 times solver-off, and under G3's cap; (e) `src/` cold at 4 jobs in 45 minutes | (a) 1.12 to 1.16 at 320 functions, inside the run-to-run spread; (b) 0.2 s; (c) 52 to 62 ms outside the tail, one query at 112 s; (d) 1.01 to 1.11 |
+| **PD4** the cost is bounded | (a) warm, nothing changed: at most 1.10 times the solver-off `yo check`, on std and on `src/`; (b) one function edited: at most 2 s over solver-off; (c) cold: proving std costs at most what `check ./std` costs without it, in instructions, and no check takes more steps than one function's budget; (d) peak RSS at most 1.15 times that of the run without proving; (e) `src/` cold at 4 jobs in 45 minutes. *(c) to (e) restated 2026-12-29 for Yo's prover; the numbers are a judgment, set again from v0.3.1's first measurement* | (a) 1.12 to 1.16 at 320 functions, inside the run-to-run spread; (b) 0.2 s; (c) 52 to 62 ms outside the tail, one query at 112 s; (d) 1.01 to 1.11, all with Z3. With Yo's prover (2026-12-27): std 183 s without proving, 495 s more for its proofs; `src/` did not end in 5 h 22 min of CPU time |
 | **PD5** verdicts are stable | G5; no backstop firing in ten consecutive develop batteries; `brittle` at most 2% of std's proved queries, and the count never rises | 2 of 322 brittle (0.6%); 4 over budget; one query at 73% to 93% of the backstop |
-| **PD6** agents can write it | TD-1's harness with the rule on, against the lenient default: within 5 points on every tier after three repairs; within 15 points on the first attempt, middle tier. The share of obligations closed by an explicit run-time check is reported, and under 30% | not run |
-| **PD7** an `ok` is true | G1b, over std's unsafe functions; RV-3a's share of std's `ok` functions with a surviving mutant under a number set at its first run; no vacuous `ok` among functions that owe a spec | 81 of std's 86 `ok` are vacuous |
-| **PD8** the solver is there | G6 on every release target | wired |
+| **PD6** agents can write it | TD-1's harness with the rule on, against the lenient default: within 5 points on every tier after three repairs; within 15 points on the first attempt, middle tier. The share of obligations closed by an explicit run-time check is reported, and under 30% | not run. A pilot on what the prover reaches today is planned for v0.3.1, before the passes of v0.3.2 and v0.3.3 are sized; it [waits for the money](../../issues/questions/2026-12-29-may-a-pilot-measure-whether-a-model-can-satisfy-the-prover.md) |
+| **PD7** an `ok` is true | G1b, over std's unsafe functions; RV-3a's share of std's `ok` functions with a surviving mutant under a number set at its first run; no vacuous `ok` among functions that owe a spec, by PROOF_KERNEL §11.2's probes `contradictory` and `trivial` | 81 of std's 86 `ok` are vacuous |
+| **PD8** the prover is there | every release target proves one obligation in its smoke job (it read "the solver"; the prover is part of `yo` and reads one file of std) | not wired |
 | **PD9** the token is the boundary | UW has landed; the functions `yo unsafe-report --json` lists are exactly the functions the verifier skipped, compared in CI; no `unsafe(...)` wraps nothing | a bare `p.*` compiles and is not reported |
 
 **The size of PD1.** The census shares are sizes, not promised gains, since one signature can need several families. In order: strings (L1, v0.2.88 on the roadmap); `Option`, `Result`, enums, struct fields and `&mut self` writes; trees (L3); collections through contracts (L4) and R1; globals (L5); the mutable-place model for `RefCell` (L6); closures and `Dyn`; suspended bodies; floats as uninterpreted values; a pointer as an opaque word; iteration ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md): ranges, `&mut` walks, any `Iterator`, maps and sets, so that no `for` is outside the subset for being a `for`). L7 is what makes 6,475 loops tractable.
@@ -212,7 +216,7 @@ v0.3.0 is cut right after S6c. Stages are gated, and the releases are *Judgment*
 | **B. Subset** | from v0.3.1, complete for v0.3.6 | S5 by census share: strings, value enums and struct fields, L3, L4, R1; every `for` source ([`VERIFIED_FOR_LOOPS`](VERIFIED_FOR_LOOPS.md) VF-2 to VF-4). G1b | std at least 50% inside |
 | **C. std clean** | v0.3.6, after K6 (it read "v0.4.x") | S6b when G1a, G1b and G2 hold. L5, L6, L7, closures, `Dyn`, suspended bodies. std's count reaches 0 and RV-1 holds it. `assumed()` off an unsafe function becomes an error. SELF_VERIFICATION M1 to M3. PD6's eval | PD2; M3 |
 | **D. The compiler** | v0.3.7, after stage C (it read "v0.5.x on") | SELF_VERIFICATION M4, module by module, each held by RV-1 as it reaches 0 | PD3 |
-| **E. S7** | v0.3.8, or the first release after PD1 to PD9 hold (it read "the first `x.y.0`", target about v0.6.0) | The lenient fallback is deleted: D6's kept-guard rows, the small budget, the automatic retry, the spec name list. No solver is an error. One PR, no seed gate, and no name deleted | — |
+| **E. S7** | v0.3.8, or the first release after PD1 to PD9 hold (it read "the first `x.y.0`", target about v0.6.0) | The lenient fallback is deleted: a check that is not proved fails the build. One PR, no seed gate, and no name deleted | — |
 
 **When.** SELF_VERIFICATION estimates M1 at 4 to 6 weeks, M2 and M3 at a quarter each, and M4 at two to four quarters: 4.3 to 6.5 quarters from M1's start. If M1 starts in January 2027, S7 falls in 2028. *Judgment*, from cited estimates that predate every lever.
 
