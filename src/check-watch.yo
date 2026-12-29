@@ -286,22 +286,23 @@ read_changed_paths :: (fn(io : Io, ensures(match(&r, .Ok(paths) => paths.iter().
   .Ok(changed)
 });
 /// What the rounds so far have told the watch, which evaluates nothing of the project itself:
-/// what each module imports, the files that were read as data, the modules of std, and the files
-/// that failed in the last round.
+/// what each module imports, the files that were read as data, the modules, and the files that
+/// failed in the last round.
 RoundNotes :: struct(
   imports : HashMap(String, ArrayList(String)),
   data : HashSet(String),
-  /// In the order in which they were loaded: what a module needs stands before it.
-  std_modules : ArrayList(String),
+  /// Every module that was evaluated without an error, std's too, in the order in which that
+  /// came to its end: what a module needs stands before it.
+  modules : ArrayList(String),
   failed : HashSet(String)
 );
 impl(
   RoundNotes,
-  new : (fn(ensures(r.std_modules.is_empty())) -> (r : Self))(
+  new : (fn(ensures(r.modules.is_empty())) -> (r : Self))(
     Self(
       imports : HashMap(String, ArrayList(String)).new(),
       data : HashSet(String).new(),
-      std_modules : ArrayList(String).new(),
+      modules : ArrayList(String).new(),
       failed : HashSet(String).new()
     )
   ),
@@ -314,28 +315,28 @@ impl(
     for(&data_files(), d => {
       _new := out.data.insert(d.clone());
     });
-    for(&module_cache_keys(), key => if(is_std_module_key(key), out.std_modules.push(key.clone())));
+    out.modules = module_cache_keys();
     for(failed, f => {
       _new := out.failed.insert(f.clone());
     });
     out
   }),
   /// One line each, a letter and a name: `m` a module, `i` what the module above imports, `d`
-  /// data, `s` a module of std, `f` a file that failed.
-  to_text : (fn(self : &Self, ensures(!text.is_empty() || ((self.imports.len() + self.std_modules.len() + self.failed.len()) == usize(0)))) -> (text : String))({
+  /// data, `e` a module that was evaluated, `f` a file that failed.
+  to_text : (fn(self : &Self, ensures(!text.is_empty() || ((self.imports.len() + self.modules.len() + self.failed.len()) == usize(0)))) -> (text : String))({
     mut(out) := String.new();
     for(&self.imports, (module, imports) => {
       out.push_str(`m ${module}\n`.as_str());
       for(imports, i => out.push_str(`i ${i}\n`.as_str()));
     });
     for(&self.data, d => out.push_str(`d ${d}\n`.as_str()));
-    for(&self.std_modules, s => out.push_str(`s ${s}\n`.as_str()));
+    for(&self.modules, e => out.push_str(`e ${e}\n`.as_str()));
     for(&self.failed, f => out.push_str(`f ${f}\n`.as_str()));
     out
   }),
   /// Takes over what a round wrote (`to_text`). A module that it did not evaluate keeps what
   /// is known of it; the files that failed are the round's, which checks every one that failed.
-  add : (fn(self : &mut Self, text : &String, ensures(self.std_modules.len() >= old(self.std_modules.len()))) -> unit)({
+  add : (fn(self : &mut Self, text : &String, ensures(self.modules.len() >= old(self.modules.len()))) -> unit)({
     mut(module) := String.new();
     mut(imports) := ArrayList(String).new();
     self.failed = HashSet(String).new();
@@ -354,7 +355,7 @@ impl(
           line.starts_with("d ") => {
             _new := self.data.insert(name);
           },
-          line.starts_with("s ") => if(!self.std_modules.contains(&name), self.std_modules.push(name)),
+          line.starts_with("e ") => if(!self.modules.contains(&name), self.modules.push(name)),
           true => {
             _new := self.failed.insert(name);
           }
@@ -395,23 +396,40 @@ impl(
   /// changed module through imports, and those that failed. The whole list when a data file
   /// changed, for no edge says who read it.
   files_to_check : (fn(self : &Self, files : &ArrayList(String), changed : &ArrayList(String), ensures(r.len() <= files.len())) -> (r : ArrayList(String)))({
+    all := changed.iter().any(c => self.data.contains(&canonical_module_path(c)));
+    reached := self._importers_of(changed);
+    mut(out) := ArrayList(String).new();
+    for(files, f => if(all || self.failed.contains(f) || reached.contains(&canonical_module_path(f)), out.push(f.clone())));
+    out
+  }),
+  /// The modules that a round after a change of `changed` needs and that the change cannot
+  /// reach, in the order of `modules`. None when a data file changed.
+  modules_to_hold : (fn(self : &Self, files : &ArrayList(String), changed : &ArrayList(String), ensures(r.len() <= self.modules.len())) -> (r : ArrayList(String)))({
+    if(changed.iter().any(c => self.data.contains(&canonical_module_path(c))), return(ArrayList(String).new()));
+    reached := self._importers_of(changed);
+    mut(needed) := HashSet(String).new();
+    mut(work) := self.files_to_check(files, changed).iter().map(f => canonical_module_path(f)).collect(ArrayList(String));
+    while(!work.is_empty(), {
+      key := work.pop().unwrap();
+      if(needed.insert(key.clone()), match(self.imports.get(&key), .Some(imports) => work.extend(imports.clone()), .None => ()));
+    });
+    // A file that failed is checked in every round.
+    for(&self.failed, f => {
+      _was := needed.remove(&canonical_module_path(f));
+    });
+    self.modules.iter().filter(m => (needed.contains(m) && !reached.contains(m))).map(m => m.clone()).collect(ArrayList(String))
+  }),
+  /// The keys of `changed` and of every module that reaches one of them through imports.
+  _importers_of : (fn(self : &Self, changed : &ArrayList(String), ensures(changed.is_empty() == r.is_empty())) -> (r : HashSet(String)))({
     mut(importers) := HashMap(String, ArrayList(String)).new();
     for(&self.imports, (module, imports) => for(imports, i => importers.entry(i.clone()).or_insert(ArrayList(String).new()).push(module.clone())));
     mut(reached) := HashSet(String).new();
-    mut(work) := ArrayList(String).new();
-    (mut(all) : bool) = false;
-    for(changed, c => {
-      key := canonical_module_path(c);
-      all = (all || self.data.contains(&key));
-      work.push(key);
-    });
+    mut(work) := changed.iter().map(c => canonical_module_path(c)).collect(ArrayList(String));
     while(!work.is_empty(), {
       key := work.pop().unwrap();
       if(reached.insert(key.clone()), match(importers.get(&key), .Some(by) => work.extend(by.clone()), .None => ()));
     });
-    mut(out) := ArrayList(String).new();
-    for(files, f => if(all || self.failed.contains(f) || reached.contains(&canonical_module_path(f)), out.push(f.clone())));
-    out
+    reached
   })
 );
 /// Fill `stats` with the current `"${mtime}:${size}"` per path.
@@ -435,9 +453,44 @@ watch_snapshot :: (
     si = (si + usize(1));
   });
 });
+/// Which of `files` changed on disk since `stats` was brought up to date, which this does. A
+/// file that is gone is named once.
+changed_since :: (
+  fn(files : &ArrayList(String), stats : &mut HashMap(String, String), io : Io, ensures(changed.len() <= files.len())) -> (changed : ArrayList(String))
+)({
+  mut(out) := ArrayList(String).new();
+  for(files, p => {
+    is_new := match(
+      _stat_key(p, io),
+      .Some(k) => match(stats.insert(p.clone(), k.clone()), .Some(before) => (before != k), .None => true),
+      .None => stats.remove(p).is_some()
+    );
+    if(is_new, out.push(p.clone()));
+  });
+  out
+});
+/// The one of `files` that was written last: the likeliest to be edited next.
+newest_file :: (fn(files : &ArrayList(String), io : Io, ensures(r.is_some() == !files.is_empty())) -> (r : Option(String)))({
+  (mut(newest) : Option(String)) = files.get(usize(0)).cloned();
+  (mut(at) : i64) = i64(0);
+  for(
+    files,
+    p => match(
+      io.await(metadata(Path.new(p.as_str()), io)),
+      .Ok(md) => {
+        ns := md.modified().duration_since(SystemTime.from_unix_parts(i64(0), i64(0))).map(d => d.as_nanos()).unwrap_or(i64(0));
+        if(ns > at, {
+          at = ns;
+          newest = .Some(p.clone());
+        });
+      },
+      .Err(_) => ()
+    )
+  );
+  newest
+});
 /// Block (polling every `poll_ms`, debounced) until at least one of `files`
-/// changes on disk; returns the changed set and updates `stats`. A stat MISS
-/// (deleted file) reports the path once, then stops reporting it.
+/// changes on disk; returns the changed set and updates `stats`.
 wait_for_change :: (
   fn(
     files : &ArrayList(String),
@@ -448,31 +501,7 @@ wait_for_change :: (
 )({
   while(true, {
     _t := io.await(sleep_mod.sleep(poll_ms, io));
-    changed := ArrayList(String).new();
-    (wi : usize) = usize(0);
-    while(wi < files.len(), {
-      match(
-        files.get(wi).cloned(),
-        .Some(p) => match(
-          _stat_key(p.clone(), io),
-          .Some(k) => {
-            prev := match(stats.get(p.clone()).cloned(), .Some(sv) => sv, .None => String.new());
-            if(!(prev == k), {
-              stats.insert(p.clone(), k);
-              changed.push(p.clone());
-            });
-          },
-          .None => {
-            if(stats.get(p.clone()).cloned().is_some(), {
-              _c := stats.remove(p.clone());
-              changed.push(p.clone());
-            });
-          }
-        ),
-        .None => ()
-      );
-      wi = (wi + usize(1));
-    });
+    changed := changed_since(files, &mut stats.*, io);
     if(changed.len() > usize(0), {
       // Debounce: editors write-then-rename; give the burst a beat to finish.
       _d := io.await(sleep_mod.sleep(u64(50), io));
@@ -481,4 +510,4 @@ wait_for_change :: (
   });
   ArrayList(String).new()
 });
-export(watch_round, RoundNotes, read_changed_paths, watch_snapshot, wait_for_change);
+export(watch_round, RoundNotes, read_changed_paths, watch_snapshot, changed_since, newest_file, wait_for_change);

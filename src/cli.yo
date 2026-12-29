@@ -189,7 +189,7 @@
   mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
-{ record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
+{ record_input_file, reset_input_files, input_files, input_file_entries, input_file_records, data_files, set_input_hashing, input_hashing_enabled } :: import("./input-record.yo");
 { coded_error_diagnostic_of_token, YoError, yo_error_from_diagnostics, ExitWith, render_any_error, take_error_diagnostics, format_error_message_with_help, with_code } :: import("./error.yo");
 { E_GLOBAL_ALLOCATOR_NOT_IN_ROOT, E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY, E_NO_WRITTEN_SPEC } :: import("./diagnostics.yo");
 { Diagnostic, Span, Severity } :: import("./diagnostics.yo");
@@ -219,11 +219,11 @@
 { register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
-{ clear_module_cache, module_cache_keys } :: import("./evaluator/module-loader.yo");
+{ clear_module_cache, module_cache_keys, module_cache_has } :: import("./evaluator/module-loader.yo");
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
 { reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
-{ RoundNotes, watch_snapshot, wait_for_change, read_changed_paths } :: import("./check-watch.yo");
+{ RoundNotes, watch_snapshot, changed_since, newest_file, wait_for_change, read_changed_paths } :: import("./check-watch.yo");
 { fork_supported, fork_process, wait_for_child, end_child } :: import("./fork.yo");
 { last_errno } :: import("std/libc/errno");
 {
@@ -3926,11 +3926,17 @@ run_check :: (
 /// check reads. `once` is the test mode: the changed paths come from stdin, there is one round,
 /// and its number of failed files is the exit code.
 ///
-/// The process evaluates std and never the project. A round is a copy of it (`fork.yo`) that
-/// checks the files that a change can reach, and those that failed before, and ends; so it says
-/// what a new `yo check` says, whatever the rounds before have seen. In one process, a fact
-/// kept by source position answered for the code that stood there before
+/// Every round is a process of its own, so it says what a new `yo check` says, whatever the
+/// rounds before have seen. In one process, a fact kept by source position answered for the
+/// code that stood there before
 /// (issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md).
+/// Three processes, each a copy (`fork.yo`) of the one before, stand in a row:
+/// - this one evaluates std, and nothing of the project;
+/// - the holder (`_hold_and_watch`) evaluates the modules that a change of one file cannot
+///   reach, and waits for the next change of it. It is made for the file that was written last,
+///   before that is edited, and made again when a module that it holds changes;
+/// - the round evaluates the rest and ends.
+///
 /// Without fork(2) a round is a new `yo check` of every file.
 _run_check_watch :: (
   fn(
@@ -3950,41 +3956,35 @@ _run_check_watch :: (
     println(`watch: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
     unsafe(fflush(.Some(stdout)));
   });
+  (mut(ahead) : bool) = (!once && fork_supported());
   while(true, {
-    // There are none without fork(2), and after a round that did not come to its end.
-    match(
-      io.await(read_to_string(Path.new(notes_path.as_str()), io)),
-      .Ok(text) => {
-        notes.add(&text);
-        try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
-      },
-      .Err(_) => ()
+    try(_take_notes(&mut notes, notes_path, io));
+    if(!std_is_checked, _evaluate_std(&notes.modules));
+    watched := _watched_files(&notes, files, &mut stats.*, io);
+    changed := cond(
+      ahead => newest_file(files, io).into_iter().collect(ArrayList(String)),
+      once => try(read_changed_paths(io)),
+      true => wait_for_change(&watched, &mut stats.*, poll_ms, io)
     );
-    if(!std_is_checked, _evaluate_std(&notes.std_modules));
-    beside := notes.files_beside(files);
-    mut(fresh) := ArrayList(String).new();
-    for(&beside, f => if(!stats.contains_key(f), fresh.push(f.clone())));
-    watch_snapshot(&fresh, &mut stats.*, io);
-    mut(watched) := files.clone();
-    watched.extend(beside);
-    changed := if(once, try(read_changed_paths(io)), wait_for_change(&watched, &mut stats.*, poll_ms, io));
-    if(changed.iter().any(f => _needs_new_watch(f, std_is_checked)), {
+    if(!ahead && changed.iter().any(f => _needs_new_watch(f, std_is_checked)), {
       println("watch: std or the project's manifest changed — starting anew");
       _restart_watch();
     });
-    started := Instant.now();
+    // `stats` stays as it is while the holder lives. When that ends, what changed meanwhile is
+    // still new here.
     pid := _fork_round();
     if(pid == i32(0), {
-      code := match(
-        _check_round(&notes.files_to_check(files, &changed), std_path, notes_path, &started, io),
-        .Ok(n) => n,
+      how := _Watch(files : files.clone(), std_path : std_path.clone(), notes_path : notes_path.clone(), std_is_checked : std_is_checked, once : once, poll_ms : poll_ms);
+      match(
+        _hold_and_watch(&how, &mut notes, &mut stats.*, changed, !ahead, io),
+        .Ok(code) => end_child(code),
         .Err(err) => {
           eprintln(`watch: ${err.*.to_string()}`);
-          i32(1)
+          end_child(i32(1));
         }
       );
-      end_child(code);
     });
+    ahead = false;
     (code : i32) = i32(0);
     if(pid > i32(0), {
       code = _wait_round(pid);
@@ -3996,6 +3996,107 @@ _run_check_watch :: (
     });
   });
   .Ok(())
+});
+/// What a watch was asked for, for the holder.
+_Watch :: struct(
+  files : ArrayList(String),
+  std_path : String,
+  notes_path : String,
+  std_is_checked : bool,
+  once : bool,
+  poll_ms : u64
+);
+/// The holder. `changed` is what it is made for; `due` says that it has changed already, so that
+/// a round is to run. It ends when a module that it holds has changed, and with the round's code
+/// after the one round of `--watch-once`.
+_hold_and_watch :: (
+  fn(how : &_Watch, notes : &mut RoundNotes, stats : &mut HashMap(String, String), changed : ArrayList(String), due : bool, io : Io, ensures(match(&r, .Ok(code) => (code.* <= i32(255)), .Err(_) => true))) -> (r : Result(i32, AnyError))
+)({
+  mut(open) := changed.clone();
+  mut(news) := if(due, changed, ArrayList(String).new());
+  mut(tried) := HashSet(String).new();
+  mut(started) := Instant.now();
+  while(true, {
+    watched := _watched_files(&notes.*, &how.files, &mut stats.*, io);
+    mut(looked) := Instant.now();
+    mut(todo) := notes.modules_to_hold(&how.files, &open);
+    (mut(i) : usize) = usize(0);
+    while(i < todo.len(), {
+      key := todo(i).clone();
+      i = (i + usize(1));
+      if(!module_cache_has(&key) && tried.insert(key.clone()), {
+        _loaded := demand_load_module(&key);
+        _said := _take_load_error();
+      });
+      if(looked.elapsed().as_millis() > i64(200), {
+        since := changed_since(&watched, &mut stats.*, io);
+        looked = Instant.now();
+        if(!since.is_empty(), {
+          if(_holds_any(&since, &tried, how.std_is_checked), return(_end_holder(&notes.*, how, io)));
+          if(news.is_empty(), {
+            started = looked;
+          });
+          news.extend(since.clone());
+          open.extend(since);
+          todo = notes.modules_to_hold(&how.files, &open);
+          i = usize(0);
+        });
+      });
+    });
+    if(news.is_empty(), {
+      news = wait_for_change(&watched, &mut stats.*, how.poll_ms, io);
+      started = Instant.now();
+      if(_holds_any(&news, &tried, how.std_is_checked), return(_end_holder(&notes.*, how, io)));
+      open.extend(news.clone());
+    });
+    pid := _fork_round();
+    if(pid == i32(0), {
+      return(_check_round(&notes.files_to_check(&how.files, &news), &how.std_path, &how.notes_path, &started, io));
+    });
+    code := _wait_round(pid);
+    if(how.once, return(.Ok(code)));
+    try(_take_notes(&mut notes.*, &how.notes_path, io));
+    news = ArrayList(String).new();
+  });
+  .Ok(i32(0))
+});
+/// Whether this process has evaluated a module of `changed`, or read one as data, or a new watch
+/// is asked for. `tried` are the modules it set out to evaluate.
+_holds_any :: (fn(changed : &ArrayList(String), tried : &HashSet(String), std_is_checked : bool, ensures(!r || !changed.is_empty())) -> (r : bool))({
+  data := data_files();
+  changed.iter().any(f => {
+    key := canonical_module_path(f);
+    tried.contains(&key) || module_cache_has(&key) || data.contains(&key) || _needs_new_watch(f, std_is_checked)
+  })
+});
+/// What the holder knows goes to the watch, which makes the next one.
+_end_holder :: (fn(notes : &RoundNotes, how : &_Watch, io : Io, ensures(match(&r, .Ok(code) => (code.* == i32(0)), .Err(_) => true))) -> (r : Result(i32, AnyError)))({
+  try(io.await(write_string(Path.new(how.notes_path.as_str()), notes.to_text().as_str(), io)));
+  .Ok(i32(0))
+});
+/// Takes over the notes that a round has left. There are none without fork(2), and after a round
+/// that did not come to its end.
+_take_notes :: (fn(notes : &mut RoundNotes, notes_path : &String, io : Io, ensures(notes.modules.len() >= old(notes.modules.len()))) -> Result(unit, AnyError))({
+  match(
+    io.await(read_to_string(Path.new(notes_path.as_str()), io)),
+    .Ok(text) => {
+      notes.add(&text);
+      try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+    },
+    .Err(_) => ()
+  );
+  .Ok(())
+});
+/// Everything the check reads: `files` and what `notes` says stands beside them. The state of a
+/// file that was not watched before goes into `stats`.
+_watched_files :: (fn(notes : &RoundNotes, files : &ArrayList(String), stats : &mut HashMap(String, String), io : Io, ensures(r.len() >= files.len())) -> (r : ArrayList(String)))({
+  beside := notes.files_beside(files);
+  mut(fresh) := ArrayList(String).new();
+  for(&beside, f => if(!stats.contains_key(f), fresh.push(f.clone())));
+  watch_snapshot(&fresh, &mut stats.*, io);
+  mut(watched) := files.clone();
+  watched.extend(beside);
+  watched
 });
 /// One round, in its own process: checks `files`, prints what each said, leaves its notes for
 /// the watch, and gives the exit code, the number of files that failed.
@@ -4027,12 +4128,15 @@ _end_round :: (fn(failed : &ArrayList(String), std_path : &String, notes_path : 
   try(io.await(write_string(Path.new(notes_path.as_str()), notes.to_text().as_str(), io)));
   .Ok(())
 });
-/// Evaluates the modules `keys` of std in the watch's own process, so that no round has to: the
+/// Evaluates those of the modules `keys` that are std's in the watch's own process, so that no round has to: the
 /// one place that makes the state a round starts from.
 _evaluate_std :: (fn(keys : &ArrayList(String)) -> unit)(
-  for(keys, key => {
-    _loaded := demand_load_module(key);
-  })
+  for(
+    keys,
+    key => if(is_std_module_key(key), {
+      _loaded := demand_load_module(key);
+    })
+  )
 );
 /// Whether the change of the file `path` asks for a new watch: the process has evaluated std, and
 /// a manifest decides what every import means.
