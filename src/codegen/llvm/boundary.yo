@@ -132,14 +132,14 @@ _bridge :: (
       match(operands(i), .Const(id) => _c_literal(n, body, id), other => _named_object(p, body, other)),
       .Some(spelling) => texts.push(spelling),
       .None => {
-        if(is_erased_type(&types(i)), {
-          return(.Err(unprinted(Why.Abi, String.from("an argument without bytes"))));
+        // One dead byte stands for a value without bytes.
+        if(is_erased_type(&types(i)), texts.push(String.from("0")), {
+          texts.push(`a${args.len()}`);
+          c_types.push(n.type_c_name(&types(i)));
+          passed.push(carries(i));
+          passed_types.push(Rc.clone(types(i)));
+          args.push(operands(i));
         });
-        texts.push(`a${args.len()}`);
-        c_types.push(n.type_c_name(&types(i)));
-        passed.push(carries(i));
-        passed_types.push(Rc.clone(types(i)));
-        args.push(operands(i));
       }
     )
   );
@@ -205,6 +205,9 @@ c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &
     last := (operands.len() - usize(1));
     ty := step_base(&try(type_of_operand(body, operands(last))));
     entry := match(n.thread_entry(&ty), .Some(found) => found, .None => return(.Err(unprinted(Why.Closure, `a thread's closure ${type_to_string_for_message(&ty)}, whose function is not known`))));
+    if(is_erased_type(&ty), {
+      return(.Err(unprinted(Why.Closure, `a thread's closure ${type_to_string_for_message(&ty)}, whose record has no bytes`)));
+    });
     c_type := n.type_c_name(&ty);
     passed.types(last) = ty;
     return(
@@ -315,6 +318,8 @@ runtime_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Ru
       return(_bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { windows }(args) => if(windows, `Sleep(${args(usize(0))})`, `usleep((${args(usize(0))}) * 1000)`)));
     },
     (.CellNew | .AtomicCellNew) => return(_new_cell(p, n, body, &proto, operands)),
+    // The steps of a frame, which the C backend writes too.
+    (.GenNext | .GenDrop | .CoroResume | .FutureStart) => return(.Err(unprinted(Why.Suspend, `the run time's ${runtime_fn_name(f)}`))),
     _ => return(.Err(unprinted(Why.Call, `the run time's ${runtime_fn_name(f)}`)))
   );
   _bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { code }(args) => _listed(&code, args))
@@ -328,10 +333,8 @@ _count :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &Pro
   });
   own := step_base(&try(type_of_operand(body, operands(usize(0)))));
   (handle, ty) := match(&own, Rc(.Reference(to, _, _)) => (String.from("(*@)"), step_base(to)), _ => (String.from("@"), Rc.clone(own)));
-  is_pointer := n.type_c_name(&ty).ends_with("*");
-  if(!is_pointer && through.is_empty(), {
-    return(.Err(unprinted(Why.Dyn, `the count of ${type_to_string_for_message(&ty)}`)));
-  });
+  // An `Rc(T)` is a pointer under a name of its own.
+  is_pointer := (through.is_empty() || n.type_c_name(&ty).ends_with("*"));
   code := if(is_pointer, `${name}((void*)${handle})`, `${through}((void*)${handle}.data, (const void*)${handle}.vtable)`);
   _of_one(p, n, body, operands(usize(0)), &proto.result, code)
 });
@@ -354,6 +357,11 @@ _new_cell :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &
 /// among the operands of `runtime(panic)`, by their types.
 PanicParts :: struct(message : Option(Operand), location : Option(Operand), detail : Option(Operand));
 derive(PanicParts, Copy, Clone);
+/// Whether a `ty` is the text of a panic: a `str`, or the address of one that
+/// ends in a NUL.
+_is_text :: (fn(ty : &TypeValue, ensures(is_text || !is_str_type(ty))) -> (is_text : bool))(
+  is_str_type(ty) || match(ty, Rc(.Pointer(to)) => match(&step_base(to), Rc(.Int(bits, signed)) => ((bits.* == u8(8)) && !signed.*), _ => false), _ => false)
+);
 panic_parts :: (fn(body : &Body, operands : &ArrayList(Operand), ensures(match(&r, .Ok(parts) => (parts.message.is_some() || operands.is_empty()), .Err(_) => true))) -> (r : Result(PanicParts, Unprinted)))({
   mut(parts) := PanicParts(message : .None, location : .None, detail : .None);
   for(operands.indices(), i => {
@@ -363,7 +371,7 @@ panic_parts :: (fn(body : &Body, operands : &ArrayList(Operand), ensures(match(&
       ((i == usize(1)) && is_source_location_type(&ty)) => {
         parts.location = given;
       },
-      !is_str_type(&ty) => return(.Err(unprinted(Why.Call, `a panic with a ${type_to_string_for_message(&ty)}`))),
+      !_is_text(&ty) => return(.Err(unprinted(Why.Call, `a panic with a ${type_to_string_for_message(&ty)}`))),
       (i == usize(0)) => {
         parts.message = given;
       },
