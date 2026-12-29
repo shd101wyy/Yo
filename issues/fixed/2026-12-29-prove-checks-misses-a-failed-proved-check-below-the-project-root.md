@@ -6,8 +6,12 @@
 
 ## Reproducer
 
-With a test whose proved `ensures` is false when it is reached. The fixture of
-`tests/cli-cases/test-prove-checks-below-the-root` has one: two parameters that `unsafe(...)` makes one place.
+With a test whose proved `ensures` is false when it is reached. When this was filed the fixture of
+`tests/cli-cases/test-prove-checks-below-the-root` had one: two parameters that `unsafe(...)` makes one place. The prover does
+not prove that any more
+([the S1](2026-12-29-a-check-is-proved-over-a-callee-that-writes-through-its-own-raw-pointer.md)), and a sound prover
+leaves no such program. The fixture now has a test that prints what a failing check prints, with the place of a proved one:
+the net reads what a program printed.
 
 ```bash
 cd tests/cli-cases/test-prove-checks-below-the-root/fixture
