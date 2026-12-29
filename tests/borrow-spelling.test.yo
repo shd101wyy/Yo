@@ -2355,3 +2355,73 @@ test("recursive type by name: `&Node` in its own definition propagates the opera
   comptime_expect_error(_RnCycNode :: struct(v : i32, next : Option(&_RnCycNode)), "Variable");
   comptime_expect_error(_RnCycNodeM :: struct(v : i32, next : Option(&mut _RnCycNodeM)), "Variable");
 });
+// === A `str` a `match` binds keeps its owner's loan ===
+// issues/fixed/2026-12-29-a-str-a-match-binds-loses-the-owners-loan.md: the
+// lowered body copied the `str` out of its place, so the loan pass had no
+// verdict on the body and the tree checker lost the loan too.
+_bs_str_take :: (fn(a : &str, u : unit) -> usize)(a.len());
+_BsStrOwner :: struct(s : String);
+impl(_BsStrOwner, view : (fn(self : &Self) -> &str)(self.s.as_str()));
+_bs_str_owner :: (fn() -> _BsStrOwner)(_BsStrOwner(s : String.from("a string long enough to be on the heap")));
+comptime_expect_error(
+  bs_str_binding_lends_the_owner :: (fn() -> unit)({
+    mut(y) := String.from("abc");
+    _n := _bs_str_take(match(y.as_str(), v => v), y.push_str("more"));
+  }),
+  "borrows `y`"
+);
+comptime_expect_error(
+  bs_str_binding_in_a_block_lends_the_owner :: (fn() -> unit)({
+    mut(y) := String.from("abc");
+    _n := _bs_str_take(
+      match(
+        y.as_str(),
+        v => { v }
+      ),
+      y.push_str("more")
+    );
+  }),
+  "borrows `y`"
+);
+// The view of a temporary does not leave the `match` that releases it
+// (issues/fixed/2026-12-29-a-view-that-leaves-an-inner-construct-is-read-after-its-temporary-is-released.md).
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_match :: (fn() -> usize)({
+    n := _bs_str_take(match(_bs_str_owner().view(), v => v), ());
+    n
+  }),
+  "temporary"
+);
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_cond_arm :: (fn() -> unit)({
+    match(
+      cond(true => _bs_str_owner().view(), true => "x"),
+      v => {
+        _n := v.len();
+      }
+    );
+  }),
+  "temporary"
+);
+comptime_expect_error(
+  bs_str_of_a_temporary_stays_in_its_block :: (fn() -> unit)({
+    match({ _bs_str_owner().view() }, v => {
+      _n := v.len();
+    });
+  }),
+  "temporary"
+);
+test("a `str` a match binds is read through its owner", {
+  mut(y) := String.from("abc");
+  n := _bs_str_take(match(y.as_str(), v => v), ());
+  y.push_str("more");
+  assert(n == usize(3), "the view was read before the write");
+  assert(match(y.as_str(), v => v.len()) == usize(7), "and reads the owner afterwards");
+  assert(match(_bs_str_owner().view(), v => v.len()) == usize(38), "a temporary's view is read inside the match");
+  o := _bs_str_owner();
+  assert(match(cond(true => o.view(), true => "x"), v => v.len()) == usize(38), "a named owner's view leaves a cond arm");
+  assert(
+    match({ o.view() }, v => v.len()) == usize(38),
+    "and a block"
+  );
+});

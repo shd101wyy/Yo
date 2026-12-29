@@ -11,7 +11,8 @@
 { Token } :: import("../../token.yo");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
-{ is_source_location_type } :: import("../../types/guards.yo");
+{ t_i64, t_u64, t_unit } :: import("../../types/creators.yo");
+{ get_adopted_extern_c_type, is_source_location_type } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, PrimOp, CastKind, Rvalue, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
@@ -20,8 +21,8 @@
 { int_text, float_text, as_f32 } :: import("../shared/const-text.yo");
 { IrType, I1, I32, I64, IrValue, IrFn, Slot, FnAttr, BinaryOp, IntCompare, FloatCompare, OverflowOp } :: import("./writer.yo");
 { plain } :: import("./abi-parts.yo");
-{ Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, payload_offset, lent_capture, spot_of, spot_to_read, store_variant, variant_index } :: import("./places.yo");
-{ static_address, known_constant } :: import("./data.yo");
+{ Printer, Hold, Kept, Held, layout_at, kept_of, load, store, offset_from, field_offset, is_compile_time_field, payload_offset, lent_capture, spot_of, spot_to_read, store_variant, variant_index } :: import("./places.yo");
+{ static_address, known_constant, integer_of } :: import("./data.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// What a raw pointer or a reference points at.
 _pointee :: (fn(base : &TypeValue) -> TypeValue)(
@@ -84,19 +85,18 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
         ((word == I1) && (text.* == "true")) => .Ok(Held.Word(v : p.w.const_bool(true))),
         ((word == I1) && (text.* == "false")) => .Ok(Held.Word(v : p.w.const_bool(false))),
         true => match(
-          int_text(text, &base),
+          int_text(text, &integer_of(&base, kept.size)),
           .Some(n) => .Ok(Held.Word(v : p.w.const_decimal(word, if(n.negative, `-${n.magnitude}`, `${n.magnitude}`).as_str()))),
           .None => .Err(_no_text(text, ty))
         )
       ),
-      // The bytes of a literal for C (`"%d".*` as a `*c_char`): a NUL ends them.
+      // The bytes of a literal for C (`"%d".*` as a `*c_char`).
       .Ptr => {
         at_bytes := match(&base, Rc(.Pointer(to)) => match(integer_layout(&step_base(to)), .Some(l) => (l.bits == u32(8)), .None => false), _ => false);
         if(!at_bytes || (!made && !_is_quoted(text)), {
           return(.Err(_no_text(text, ty)));
         });
-        mut(bytes) := if(made, text.clone(), str_lit_unquote_bytes(text));
-        bytes.push_byte(u8(0));
+        bytes := if(made, text.clone(), str_lit_unquote_bytes(text));
         .Ok(Held.Word(v : p.text(&bytes)))
       },
       .Float => match(
@@ -112,7 +112,16 @@ _literal :: (fn(p : &mut Printer, ty : &TypeValue, text : &String, made : bool, 
           double := p.w.const_f64(v);
           .Ok(Held.Word(v : p.w.emit_float_cast(double, word)))
         },
-        .None => .Err(_no_text(text, ty))
+        // An integer of 64 bits, which every `long double` wider than a
+        // `double` holds.
+        .None => match(
+          int_text(text, &if(text.starts_with("-"), t_i64(), t_u64())),
+          .Some(n) => {
+            whole := p.w.const_decimal(I64, if(n.negative, `-${n.magnitude}`, `${n.magnitude}`).as_str());
+            .Ok(Held.Word(v : p.w.emit_int_to_float(whole, word, n.negative)))
+          },
+          .None => .Err(_no_text(text, ty))
+        )
       )
     ),
     .Pair(..) => {
@@ -155,21 +164,26 @@ constant :: (fn(p : &mut Printer, body : &Body, id : ConstId, requires(usize(id)
 type_of_operand :: (fn(body : &Body, operand : Operand) -> Result(TypeValue, Unprinted))(
   match(operand_type(body, operand), .Ok(ty) => .Ok(ty), .Err(e) => .Err(_form(e.message.clone())))
 );
+/// The value `place` holds. Of a place of unsized type (`str`) that is the
+/// reference to it, as C has it.
+_read :: (fn(p : &mut Printer, body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  spot := try(spot_to_read(p, body, place));
+  match(
+    spot.more,
+    .Some(more) => .Ok(Held.Pair(first : spot.at, second : more)),
+    .None => {
+      kept := try(kept_of(p, &spot.ty));
+      .Ok(load(p, &kept, spot.at))
+    }
+  )
+});
 /// The value of `operand`. A move and a copy read the same bytes: what a move
 /// leaves behind is not read again.
 operand_value :: (fn(p : &mut Printer, body : &Body, operand : Operand, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
   match(
     operand,
-    .Copy(place) => {
-      spot := try(spot_to_read(p, body, place));
-      kept := try(kept_of(p, &spot.ty));
-      .Ok(load(p, &kept, spot.at))
-    },
-    .Move(place) => {
-      spot := try(spot_to_read(p, body, place));
-      kept := try(kept_of(p, &spot.ty));
-      .Ok(load(p, &kept, spot.at))
-    },
+    .Copy(place) => _read(p, body, place),
+    .Move(place) => _read(p, body, place),
     .Const(id) => constant(p, body, id),
     .Func(f) => match(
       p.addresses.get(usize(f)).copied(),
@@ -324,6 +338,13 @@ _of_val :: (fn(p : &mut Printer, ty : &TypeValue, fat : Held, wants_size : bool,
       low := p.size(whole.align - usize(1));
       mask := p.w.emit_not(low);
       .Ok(p.w.emit_binary(BinaryOp.And, padded, mask))
+    },
+    // The vtable says both, after the word of the type's identity
+    // (`__yo_vtable_prefix_t`, `src/codegen/functions/gc-runtime.yo`).
+    Rc(.DynT(..)) => {
+      bytes := usize(p.target.pointer_size_bits / u32(8));
+      at := p.w.emit_offset(len, bytes * if(wants_size, usize(1), usize(2)));
+      .Ok(p.w.emit_load(p.word, at, bytes))
     },
     _ => .Err(unprinted(Why.Dyn, `the size of ${type_to_string_for_message(&pointee)}`))
   )
@@ -589,7 +610,15 @@ _aggregate :: (fn(p : &mut Printer, body : &Body, kind : AggregateKind, ty : &Ty
         if(is_reference_semantics.*, {
           return(.Err(unprinted(Why.Call, `the allocation of ${type_to_string_for_message(ty)}`)));
         });
+        // The header's struct may have fields the program does not declare: C
+        // makes them zero.
+        if(get_adopted_extern_c_type(&base).is_some(), try(store(p, Held.Zero, &kept, at)));
         for(usize(0) .. field_types.len(), i => {
+          if(is_compile_time_field(&base, i), {
+            starts.push(usize(0));
+            fields.push(t_unit());
+            continue;
+          });
           field := field_types.get(i).unwrap();
           starts.push(try(field_offset(p, &base, i, &field)));
           match(
@@ -680,7 +709,16 @@ _address :: (fn(p : &mut Printer, body : &Body, place : PlaceId, ensures(p.w.cur
     match(
       spot.more,
       .Some(more) => Held.Pair(first : spot.at, second : more),
-      .None => Held.Word(v : spot.at)
+      .None => match(
+        &step_base(&spot.ty),
+        // A local of type `str`, which a `match` on a call's text makes, has the
+        // reference in it (`_read`).
+        Rc(.Str | .SliceT(_)) => {
+          kept := try(kept_of(p, &spot.ty));
+          load(p, &kept, spot.at)
+        },
+        _ => Held.Word(v : spot.at)
+      )
     )
   )
 });
@@ -754,7 +792,8 @@ PANICKED :: "__yo_ll_panicked";
 ///
 /// It flushes `stdout`, prints `<message> (at <file>:<line>:<column>)` and a
 /// newline to `stderr`, and calls `__yo_abort`. For a `shown` of 2 the message
-/// is followed by `: <detail>`; for 0 it prints nothing.
+/// is followed by `: <detail>`; for 0 it prints nothing. A `message_len` of -1
+/// says that the message ends in a NUL.
 panicked :: (fn(p : &mut Printer, ensures(p.w.fns(usize(f.id)).attrs.contains(&FnAttr.NoReturn))) -> (f : IrFn))({
   word := p.word;
   sig := p.w.signature(

@@ -163,9 +163,9 @@ A tuple is ordered lexicographically, an `ArrayList` and a `BTreeMap` element by
 
 The `Debug` text of these types is Rust's: `Some(1)`, `None`, `Ok(1)`, `[1, 2, 3]` for a list, array or slice, `(1, 2)` for a tuple, `{a: 1, b: 2}` for a map, `{a, b}` for a set and `1..3` for a range. A `PriorityQueue` prints its elements in heap order, which is not sorted.
 
-## Private fields
+## Where a derive stands
 
-A derived impl reads every field, and a derived `Clone` builds the value from them. So a type with a `_`-private field can be derived only in the module that declares it, or in a sibling module in the same directory. Anywhere else, `derive` is `E0405` at the `derive`, naming the field:
+A `derive` stands in the module that declares the type, as a written impl does that has nothing of its own in its module ([TRAITS.md](./TRAITS.md)). In any other module it is `E0643`. For a type with a `_`-private field, another directory's module gets `E0405`, which names the field: a derived impl reads every field, and a derived `Clone` builds the value from them.
 
 ```yo ignore
 // lib/counter.yo declares `Counter :: struct(name : i32, _count : i32);`

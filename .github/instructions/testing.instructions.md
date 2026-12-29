@@ -615,11 +615,15 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list (CI runs four). A header speaks of the loan-facts pass alone
-  (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
+  one stripe of the byte-sorted program list (CI runs four), `JOBS=n` that many programs at once. A header
+  speaks of the loan-facts pass alone (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
   that the pass accepts and the tree checker refuses has a row with its code in `tests/origins/BOTH-REFUSE.tsv`
   (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a program: it is refused by
   default.
+- **`QUICK=1`** makes `origins-unsound.sh`, `origins-corpus.sh` and `yir-facts-gate.sh` check 100 programs in one
+  process (`scripts/check-programs.sh`), for a look while you work: the prelude is 20 of the 20.4 G instructions of
+  such a check. **It is no gate.** The checker's verdict has depended on what the process checked before, and a
+  green group has hidden a program that is wrongly accepted on its own. Run the plain form before you call it green.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73
@@ -671,7 +675,11 @@ night (`--upstream`). The suite is untrusted data: never run anything from it.
 
 `python3 -I scripts/kernel-mutants.py --bin <binary> --suite <tarball> --seed N` alters the suite's valid exports so that
 the right verdict is known without another checker, and reports each mutant that is accepted, crashes or gets no
-verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`.
+verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`. An accepted mutant is an S1
+until the altered field is shown to say nothing: then `says_the_same` in the script gets the reason, and its
+`--self-test` a check. The order of a block's recursors is such a field.
+A timeout of an `any` mutant under `good/perf/` is printed and is no error: the change can turn off the short cut that the
+export is about.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 

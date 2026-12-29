@@ -1,0 +1,30 @@
+// expect: accept
+// A member of an impl gives back what the function it holds gives, over one local
+// for the item and the result: the impl's bound on the function ties the two.
+{ println } :: import("std/fmt");
+H :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+W :: (fn(comptime(A) : Type, comptime(B) : Type, comptime(F) : Type) -> comptime(Type))(struct(seen : Option(A), last : Option(B), f : F));
+impl(
+  generic(A : Type, B : Type, F : Type),
+  where(F <: (FnMut(item : A) -> B)),
+  W(A, B, F),
+  step : (fn(self : &mut Self, item : A) -> B)((self.f)(item))
+);
+through :: (fn(generic(A : Type, B : Type, F : Type), item : A, f : F, where(F <: (FnMut(item : A) -> B))) -> B)({
+  mut(h) := f;
+  h(item)
+});
+same :: (fn(generic(T : Type), v : T) -> T)(v);
+mk :: (fn(generic(A : Type, B : Type, F : Type), first : A, f : F, where(F <: (FnMut(item : A) -> B))) -> W(A, B, F))(W(A, B, F)(seen : .Some(first), last : .None, f : f));
+main :: (fn() -> unit)({
+  x := i32(7);
+  mut(kept) := H(x)(r : &x);
+  {
+    y := i32(8);
+    println(&y);
+    mut(w) := mk(H(x)(r : &x), (v : H(x)) => v);
+    kept = w.step(H(x)(r : &x));
+  };
+  println(kept.r);
+});
+export(main);

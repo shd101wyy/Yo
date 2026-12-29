@@ -1449,6 +1449,28 @@ is_gen_struct_type :: (fn(ty : &TypeValue) -> bool)(
 /// (`g_origin_walk_met_a_variable`): such an answer is not kept.
 _OriginAnswers :: struct(handles : ArrayList(TypeValue), answers : ArrayList(bool));
 _ORIGIN_ANSWERS_CAP :: usize(16384);
+/// The type of what an `io.async` future captured (its closure's capture record),
+/// per id of the opaque type of the call's result, which does not name it. A
+/// future that a scope drops has not started: `io.await` takes the one it starts,
+/// a scoped task is joined (E0938), and a future that borrows is never spawned
+/// (E0909). So its drop drops these captures and nothing else.
+(g_future_captures : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+note_future_captures :: (fn(some_id : &String, captures : TypeValue, ensures(future_captures(some_id).is_some())) -> unit)({
+  k := some_id.clone();
+  g_future_captures.with_mut({ k, captures }(m) => {
+    _old := m.insert(k, captures);
+  });
+});
+/// The recorded captures of the `io.async` future whose opaque type has the id
+/// `some_id`.
+future_captures :: (
+  fn(
+    some_id : &String,
+    ensures(captures.is_none() || g_future_captures.with({ some_id : &some_id.* }(m) => m.contains_key(some_id.clone())))
+  ) -> (captures : Option(TypeValue))
+)(
+  g_future_captures.with({ some_id : &some_id.* }(m) => m.get(some_id.clone()).cloned())
+);
 /// True if a value of `ty` carries an origin (plans/backlog/REFERENCES_AND_ORIGINS.md
 /// O4, O10; decision 43 step 3): `ty` holds a `Reference` outside a function
 /// type's slots, or an origin argument (an `OriginSet` in a struct's or an
@@ -1484,6 +1506,78 @@ type_carries_origin :: (fn(ty : &TypeValue, ensures(!r || g_origin_types_exist))
     }
   )
 );
+/// True when a value of `ty` is known to hold no reference, so that nothing
+/// in it points into a temporary: a scalar, or an array, a tuple, a struct or
+/// an enum made of such values. Every other type may hold one: a reference,
+/// `str`, `[T]`, a raw pointer, a function, a `Dyn`, a union, an opaque type, a
+/// type variable, and whatever kind of type is added next. The release of a
+/// scrutinee's temporaries reads it, where `type_carries_origin`, which counts
+/// origins, is false of a bare `str`
+/// (issues/fixed/2026-12-29-a-match-on-a-str-view-of-a-temporary-releases-the-temporary-before-the-arm.md).
+type_holds_no_reference :: (fn(ty : &TypeValue, ensures(!r || match(ty, Rc(.Str) => false, _ => true))) -> (r : bool))({
+  mut(seen) := ArrayList(String).new();
+  _holds_no_reference(ty, &mut seen, u32(0))
+});
+_holds_no_reference :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), depth : u32, ensures(!r || match(ty, Rc(.Str) => false, _ => true))) -> (r : bool))({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(false);
+  });
+  shown := resolve_enum_shell(resolve_struct_shell(ty));
+  match(
+    &shown,
+    Rc(.Unit) => true,
+    Rc(.BoolT) => true,
+    Rc(.Never) => true,
+    Rc(.Int(..)) => true,
+    Rc(.Float(..)) => true,
+    Rc(.Usize) => true,
+    Rc(.Isize) => true,
+    Rc(.CChar) => true,
+    Rc(.CShort) => true,
+    Rc(.CUShort) => true,
+    Rc(.CInt) => true,
+    Rc(.CUInt) => true,
+    Rc(.CLong) => true,
+    Rc(.CULong) => true,
+    Rc(.CLongLong) => true,
+    Rc(.CULongLong) => true,
+    Rc(.CLongDouble) => true,
+    Rc(.RefineT(inner, _)) => recur(&inner.*, seen, depth + u32(1)),
+    Rc(.Array(element : elem)) => recur(&elem.*, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _all_hold_no_reference(&fields.*, seen, depth),
+    // A recursive type is read once: the walk that met it decides.
+    Rc(.Struct({ id : sid, field_types : fields })) => cond(
+      ((sid.len() > usize(0)) && seen.contains(&sid.*)) => true,
+      true => {
+        seen.push(sid.clone());
+        _all_hold_no_reference(&fields.*, seen, depth)
+      }
+    ),
+    Rc(.EnumT({ id : eid, variant_fields : vfields })) => cond(
+      ((eid.len() > usize(0)) && seen.contains(&eid.*)) => true,
+      true => {
+        seen.push(eid.clone());
+        mut(all) := true;
+        (vi : usize) = usize(0);
+        while(all && (vi < vfields.len()), {
+          all = match(vfields.get(vi), .Some(vf) => _all_hold_no_reference(&vf, seen, depth), .None => false);
+          vi = (vi + usize(1));
+        });
+        all
+      }
+    ),
+    _ => false
+  )
+});
+_all_hold_no_reference :: (fn(types : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(r || (types.len() > usize(0)))) -> (r : bool))({
+  mut(all) := true;
+  (i : usize) = usize(0);
+  while(all && (i < types.len()), {
+    all = match(types.get(i), .Some(t) => _holds_no_reference(&t, seen, depth + u32(1)), .None => false);
+    i = (i + usize(1));
+  });
+  all
+});
 /// True if `ty` may carry an origin at some instantiation: either it
 /// already carries one (`type_carries_origin`) or a type parameter sits in
 /// storage the DEFINITION owns or points to — inline, in a `Box`, behind a
@@ -1642,6 +1736,10 @@ set_drop_uses_roots_fn :: (fn(f : Option(DropUsesRootsFn)) -> unit)({
 /// payload), a nominal whose `Drop` uses its roots. A reference or a raw
 /// pointer owns nothing it points at, so the walk stops there. A holder of
 /// such a type is live to its scope-end drop, not only to its last use.
+///
+/// An opaque type is what it hides: a closure's captures, a trait value's own
+/// type, the captures of an `io.async` future (`future_captures`). One that
+/// carries an origin and whose hidden type is not known counts as reading it.
 type_reaches_user_drop :: (fn(ty : &TypeValue, std_path : &String) -> bool)(
   cond(
     !(g_move_only_possible && g_origin_types_exist) => false,
@@ -1669,7 +1767,17 @@ _any_reaches_user_drop :: (fn(ts : &SharedList(TypeValue), std_path : &String, s
   false
 });
 _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut ArrayList(String), depth : u32) -> bool)({
-  if((depth > TYPE_WALK_MAX_DEPTH) || !type_carries_origin(ty), {
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(false);
+  });
+  // The captures are asked before the origin: the type of an `io.async` future
+  // names what the body borrows only where that has a place.
+  match(
+    ty,
+    Rc(.SomeT({ id : fut_id })) => match(future_captures(fut_id), .Some(held) => return(_reaches_user_drop_inner(&held, std_path, seen, depth + u32(1))), .None => ()),
+    _ => ()
+  );
+  if(!type_carries_origin(ty), {
     return(false);
   });
   match(
@@ -1679,7 +1787,7 @@ _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut
     Rc(.SliceT(sl_elem)) => _reaches_user_drop_inner(&sl_elem.*, std_path, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _reaches_user_drop_inner(&inner.*, std_path, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : fields })) => _any_reaches_user_drop(&fields.*, std_path, seen, depth),
-    Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _reaches_user_drop_inner(&r.*, std_path, seen, depth + u32(1)), .None => false),
+    Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _reaches_user_drop_inner(&r.*, std_path, seen, depth + u32(1)), .None => true),
     Rc(.Struct({ id : sid, field_types : fields, type_arguments : targs })) => cond(
       match(g_drop_uses_roots_fn, .Some(f) => f(ty, std_path), .None => false) => true,
       _any_reaches_user_drop(&targs.*, std_path, seen, depth) => true,
@@ -2172,6 +2280,10 @@ _static_origin_marks_list :: (fn(ts : &SharedList(TypeValue), out : &mut String,
     i = (i + usize(1));
   });
 });
+/// The type objects `static_origin_marks_text` was asked about, sorted by address, and
+/// their texts, in one epoch of the finals.
+_OriginMarks :: struct(handles : ArrayList(TypeValue), texts : ArrayList(String), epoch : u64);
+(g_origin_marks : RefCell(_OriginMarks)) = RefCell(_OriginMarks).new(_OriginMarks(handles : ArrayList(TypeValue).new(), texts : ArrayList(String).new(), epoch : u64(0)));
 /// VERDICTS-74 rule 1: `a` and `b` differ in their static bit at some origin
 /// position, or in an opaque value type they name (`_static_origin_marks`). Such types are two instantiations,
 /// never one memo entry.
@@ -2181,8 +2293,48 @@ static_origin_marks_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 /// `ty`'s static bits and opaque types in walk order (`_static_origin_marks`):
 /// the part of its identity a `type_key` leaves out, for a memo keyed by
 /// `type_key` to append.
-static_origin_marks_text :: (fn(ty : &TypeValue) -> String)({
-  m := String.new();
+///
+/// A struct's or an enum's text is remembered by type object, as its variables are
+/// (`get_all_some_types`): the walk reads a type's nodes and the finals of its shells,
+/// and one that read a variable's bounds is not remembered.
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+static_origin_marks_text :: (fn(ty : &TypeValue, ensures(!is_static_origin(ty) || (text == "s"))) -> (text : String))({
+  if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
+    return(_walk_origin_marks(ty));
+  });
+  epoch := type_finals_epoch();
+  cells_before := type_cells_read();
+  known := g_origin_marks.with({ ty : &ty.*, epoch }(m) => {
+    slot := type_identity_slot(&m.handles, ty);
+    if((m.epoch == epoch) && type_identity_slot_holds(&m.handles, slot, ty), m.texts.get(slot).cloned(), Option(String).None)
+  });
+  match(
+    known,
+    .Some(text) => {
+      if(g_nominal_some_types_check && (text != _walk_origin_marks(ty)), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: static_origin_marks_text(${type_to_string(ty)}): ${text} remembered, ${_walk_origin_marks(ty)} found again`);
+      });
+      return(text);
+    },
+    .None => ()
+  );
+  text := _walk_origin_marks(ty);
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
+    g_origin_marks.with_mut({ ty : Rc.clone(ty), epoch, text : text.clone() }(m) => {
+      if((m.epoch != epoch) || (m.handles.len() >= _SOME_TYPES_CAP), {
+        m.handles.clear();
+        m.texts.clear();
+        m.epoch = epoch;
+      });
+      slot := type_identity_slot(&m.handles, &ty);
+      m.handles.insert(slot, Rc.clone(ty));
+      m.texts.insert(slot, text);
+    });
+  });
+  text
+});
+_walk_origin_marks :: (fn(ty : &TypeValue, ensures(!is_static_origin(ty) || (m == "s"))) -> (m : String))({
+  mut(m) := String.new();
   seen := _seen_types_new();
   _static_origin_marks(ty, &mut m, &mut seen, u32(0));
   m
@@ -3185,7 +3337,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue, ensu
   (hi : usize) = handles.len();
   while(lo < hi, {
     mid := (lo + ((hi - lo) / usize(2)));
-    if(match(handles.get(mid).cloned(), .Some(h) => unsafe(__yo_ptr_lt(&h, ty)), .None => false), {
+    if(unsafe(__yo_ptr_lt(&handles(mid), ty)), {
       lo = (mid + usize(1));
     }, {
       hi = mid;
@@ -3195,7 +3347,7 @@ type_identity_slot :: (fn(handles : &ArrayList(TypeValue), ty : &TypeValue, ensu
 });
 /// Whether `handles(slot)` is the handle `ty` itself.
 type_identity_slot_holds :: (fn(handles : &ArrayList(TypeValue), slot : usize, ty : &TypeValue, ensures(!r || (slot < handles.len()))) -> (r : bool))(
-  match(handles.get(slot).cloned(), .Some(h) => unsafe(__yo_ptr_eq(&h, ty)), .None => false)
+  (slot < handles.len()) && unsafe(__yo_ptr_eq(&handles(slot), ty))
 );
 /// Record the type object `ty` in `met` (sorted by address); false when it was
 /// already there. A walk that looks for something in a type's components
@@ -4378,7 +4530,7 @@ _collect_some_types_into :: (
     _ => ()
   );
 });
-/// What `get_all_some_types` answered for a struct or an enum, by type object
+/// What `get_all_some_types` answered for a struct, an enum or a function type, by type object
 /// (sorted by address, `type_identity_slot`), in one epoch of the finals
 /// (`type_finals_epoch`, types/string.yo): the walk reads a type's nodes and the
 /// finals of its shells. One that read a variable's bounds is not remembered
@@ -4389,12 +4541,22 @@ _SOME_TYPES_CAP :: usize(16384);
 /// Returns an ArrayList containing each SomeT found (in pre-order traversal),
 /// except the opaque value types (`is_opaque_value_type`).
 ///
-/// A struct's or an enum's answer is remembered: the walk goes through every
-/// type it holds. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+/// The answer for a struct, an enum or a function type is remembered: the walk goes
+/// through every type it holds. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
 get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
-  if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
-    return(_walk_some_types(ty));
-  });
+  match(
+    ty,
+    Rc(.Struct(..)) => (),
+    Rc(.EnumT(..)) => (),
+    Rc(.Func(..)) => (),
+    // A type with one part mentions what the part does.
+    Rc(.Reference(pointee : part)) => return(recur(part)),
+    Rc(.Pointer(pointee : part)) => return(recur(part)),
+    Rc(.ValueSlot(part)) => return(recur(part)),
+    Rc(.SliceT(part)) => return(recur(part)),
+    Rc(.Array(element : part, _, _)) => return(recur(part)),
+    _ => return(_walk_some_types(ty))
+  );
   epoch := type_finals_epoch();
   cells_before := type_cells_read();
   known := g_nominal_some_types.with({ ty : &ty.*, epoch }(m) => {
@@ -4545,21 +4707,21 @@ type_is_bitwise_copy :: (fn(ty : TypeValue) -> bool)(
 /// coverage query (`generic_pattern_implements_trait`,
 /// src/evaluator/values/impl.yo) gates on this wider question.
 type_mentions_some_type :: (fn(ty : &TypeValue) -> bool)({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .Variable, &mut visited_ids)
 });
 /// Does `ty` mention the type variable named `name`, by the same walk as
 /// `type_mentions_some_type`? Static-argument inference asks it of an impl's
 /// receiver pattern (`_Wrap(T)` = `struct(n : usize)` needs `T`).
 type_mentions_some_type_named :: (fn(ty : &TypeValue, name : &String) -> bool)({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).Some(name.clone()), .Variable, &mut visited_ids)
 });
 /// Does `ty` mention an unbound parameter of a generic scope, a type's (`T`) or a
 /// value's: the `N` of `Array(u8, N)`, which is a name in the array's length, and
 /// the `Type` that a nominal instance records at a value parameter's position?
 type_mentions_open_parameter :: (fn(ty : &TypeValue, ensures(r || !type_mentions_some_type(ty))) -> (r : bool))({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .VariableOrValue, &mut visited_ids)
 });
 /// Is something in `ty` not known yet: a type variable, or a value (the `N` of
@@ -4567,7 +4729,7 @@ type_mentions_open_parameter :: (fn(ty : &TypeValue, ensures(r || !type_mentions
 /// the `T` of `Tag(T)` counts where no field mentions it. An opaque value type
 /// (`Impl(Num)`) is a type of its own and counts for nothing.
 type_is_open :: (fn(ty : &TypeValue, ensures(open || !is_type_variable(ty))) -> (open : bool))({
-  visited_ids := ArrayList(String).new();
+  visited_ids := _seen_types_new();
   _mentions_some_type_into(ty, &Option(String).None, .Unknown, &mut visited_ids)
 });
 /// What the walk below counts.
@@ -4587,23 +4749,20 @@ derive(_Mention, Copy, Clone);
 _holds_unknown_value :: (fn(id : &String, what : _Mention, ensures(!r || (nominal_value_args(id).len() > usize(0)))) -> (r : bool))(
   match(what, .Unknown => nominal_value_args(id).*.items.iter().any(v => (v.* == OPEN_VALUE_ARGUMENT)), _ => false)
 );
-_mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what : _Mention, visited_ids : &mut ArrayList(String)) -> bool)({
+_mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what : _Mention, visited_ids : &mut _SeenTypes) -> bool)({
   // Same shell/refine conventions and cycle guards as
   // `_collect_some_types_into` above (its sixth-shell comment).
   ty := resolve_enum_shell(resolve_struct_shell(ty_in));
   ty = t_refine_inner(&ty);
   closed := match(what, .Unknown => is_opaque_value_type(&ty), _ => false);
   match(
-    ty,
-    Rc(.SomeT({ name : st_name })) => match(name, .Some(n) => (st_name == n.*), .None => !closed),
+    &ty,
+    Rc(.SomeT({ name : st_name })) => match(name, .Some(n) => (st_name.* == n.*), .None => !closed),
     Rc(.Struct({ id : st_id, field_types : st_fts, type_arguments : st_tas })) => {
-      if(_id_already_visited(visited_ids, &st_id), {
+      if(_seen_type(visited_ids, &ty, &st_id.*), {
         return(false);
       });
-      if(st_id.len() > usize(0), {
-        visited_ids.push(st_id.clone());
-      });
-      if(_holds_unknown_value(&st_id, what), {
+      if(_holds_unknown_value(&st_id.*, what), {
         return(true);
       });
       (tai : usize) = usize(0);
@@ -4623,13 +4782,10 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
       false
     },
     Rc(.EnumT(en_id, _, _, en_vfs, _, _, _, _, _, en_tas)) => {
-      if(_id_already_visited(visited_ids, &en_id), {
+      if(_seen_type(visited_ids, &ty, &en_id.*), {
         return(false);
       });
-      if(en_id.len() > usize(0), {
-        visited_ids.push(en_id.clone());
-      });
-      if(_holds_unknown_value(&en_id, what), {
+      if(_holds_unknown_value(&en_id.*, what), {
         return(true);
       });
       (eai : usize) = usize(0);
@@ -4655,13 +4811,13 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
     },
     // A `Type` slot is an unbound value parameter (`_tk_args_value_erased`).
     Rc(.TypeUni(_)) => match(what, .VariableOrValue => true, _ => false),
-    Rc(.Pointer(pt)) => recur(&pt, name, what, visited_ids),
-    Rc(.Reference(pointee : rpt)) => recur(&rpt, name, what, visited_ids),
-    Rc(.ValueSlot(vs_inner)) => recur(&vs_inner, name, what, visited_ids),
-    Rc(.SliceT(el)) => recur(&el, name, what, visited_ids),
-    Rc(.Array(element : el, length_var : lv)) => ((match(what, .Variable => false, _ => true) && !lv.is_empty()) || recur(&el, name, what, visited_ids)),
+    Rc(.Pointer(pt)) => recur(&pt.*, name, what, visited_ids),
+    Rc(.Reference(pointee : rpt)) => recur(&rpt.*, name, what, visited_ids),
+    Rc(.ValueSlot(vs_inner)) => recur(&vs_inner.*, name, what, visited_ids),
+    Rc(.SliceT(el)) => recur(&el.*, name, what, visited_ids),
+    Rc(.Array(element : el, length_var : lv)) => ((match(what, .Variable => false, _ => true) && !lv.is_empty()) || recur(&el.*, name, what, visited_ids)),
     Rc(.TypeAppT(constructor : con, args : cargs)) => {
-      if(recur(&con, name, what, visited_ids), {
+      if(recur(&con.*, name, what, visited_ids), {
         return(true);
       });
       (cai : usize) = usize(0);
@@ -4688,7 +4844,7 @@ _mentions_some_type_into :: (fn(ty_in : &TypeValue, name : &Option(String), what
         });
         pi2 = (pi2 + usize(1));
       });
-      recur(&res, name, what, visited_ids)
+      recur(&res.*, name, what, visited_ids)
     },
     Rc(.Tuple(_, field_types : tt_fts)) => {
       (ti : usize) = usize(0);
@@ -6151,8 +6307,8 @@ export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(note_codegen_layout_struct, enum_tag_is_wide, enum_tag_bytes);
 export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, collect_type_borrows_noted, type_is_second_class, type_first_mut_borrow, type_pointee_second_class, CaptureMode, register_capture_mode, lend_capture, has_lent_capture, capture_mode);
-export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow, opaque_results, note_declared_opaque_results);
-export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, unsized_annotation_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit, is_static_reference_result);
+export(future_origin_names, note_future_origins_exist, note_opaque_result_origins, is_opaque_impl_type, note_gen_drop_uses_roots, gen_drop_uses_roots, note_gen_struct, is_gen_struct_type, note_unreturnable_future, future_unreturnable_borrow, opaque_results, note_declared_opaque_results, note_future_captures);
+export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, pointer_operand_pointee, pointee_has_size, is_static_view_slot, unsized_by_value_error, unsized_annotation_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, type_holds_unsafe_cell, unsafe_cell_payload_types, type_is_trivial_drop, trivial_drop_bound_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit, is_static_reference_result, type_holds_no_reference);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -6432,7 +6588,7 @@ dyn_vtable_slot_result_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> boo
   )
 );
 /// The per-parameter pointer flags of the vtable slot `name` of `dyn_ty`
-/// (a `&mut T` parameter, and a projection's `&T` one),
+/// (`dyn_method_slot_is_ptr`; a `Dyn(Fn(...))`'s `&mut T`),
 /// indexed like a method call's runtime arguments: `[receiver, explicit...]`
 /// (an Fn `call` slot has no receiver parameter, so its flag 0 is `false`).
 /// Empty when `dyn_ty` has no such slot.
@@ -6466,11 +6622,10 @@ dyn_vtable_slot_param_is_ref :: (fn(dyn_ty : &TypeValue, name : &String) -> Arra
                   match(
                     &ft,
                     Rc(.Func({ param_types : fpts })) => {
+                      slot_flags := dyn_method_slot_is_ptr(&ft);
                       (k : usize) = usize(0);
                       while(k < fpts.len(), {
-                        // A projection's `&T` parameter is a pointer too
-                        // (decision 34, `fn_param_is_ptr_borrow`).
-                        out.push(match(fpts.get(k), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false) || fn_param_is_ptr_borrow(&ft, k));
+                        out.push(match(fpts.get(k), .Some(fs) => t_slot_is_mut_ref(&fs), .None => false) || match(slot_flags.get(k).copied(), .Some(b) => b, .None => false));
                         k = (k + usize(1));
                       });
                     },
@@ -7047,7 +7202,25 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
   );
   out
 });
-export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, pointee_is_unsized_box, pointee_is_function);
+/// The pointer flags of the `Dyn` vtable slot of the method type `member_ty`,
+/// as `fn_abi_param_is_ptr` gives those of a function. `Self` is erased in a
+/// slot: the hidden type may hold a reference, and its method then takes every
+/// `&T` by pointer (`_params_may_store_a_reference` reads the receiver) and may
+/// keep it. So the slot takes each `&T` after the receiver by pointer, and the
+/// wrapper passes the value where the method takes one. A `unit` has nothing to
+/// point at and its argument has no code
+/// (issues/fixed/2026-12-29-a-dyn-passes-a-reference-argument-by-value-to-a-method-of-a-type-over-a-reference.md).
+dyn_method_slot_is_ptr :: (fn(member_ty : &TypeValue, ensures(r.len() <= fn_param_slots(member_ty).len())) -> (r : ArrayList(bool)))({
+  flags := fn_abi_param_is_ptr(member_ty);
+  slots := fn_param_slots(member_ty);
+  out := ArrayList(bool).new();
+  for(usize(0) .. flags.len(), i => {
+    lends := ((i > usize(0)) && match(slots.get(i), .Some(s) => (t_slot_is_borrow(&s) && !_dyn_pointee(&s) && !_fn_pointee(&s) && !is_unit_type(&t_slot_pointee(&s))), .None => false));
+    out.push(lends || match(flags.get(i).copied(), .Some(b) => b, .None => false));
+  });
+  out
+});
+export(slot_is_over_a_reference, SlotTakes, slot_takes, fn_param_is_ptr_borrow, fn_abi_param_is_ptr, dyn_method_slot_is_ptr, pointee_is_unsized_box, pointee_is_function);
 /// The `Fn(...)` trait a closure-typed value carries: the trait itself, the
 /// `Fn` a `Dyn` lists (also through a `Box(Dyn(...))`, which is called
 /// through its payload, decision 49 S2), or a type variable's `Fn` bound,

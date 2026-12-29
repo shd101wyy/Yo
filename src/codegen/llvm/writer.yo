@@ -178,6 +178,13 @@ derive(CallTarget, Copy, Clone);
 /// A run of rows of one table of the `Writer`.
 Rows :: struct(first : u32, count : u32);
 derive(Rows, Copy, Clone);
+/// A block of inline assembly in LLVM's spelling: `template` names an operand
+/// `${N}`, by its place among the outputs and then the inputs of `constraints`.
+/// `side_effect`: it is emitted although nothing uses its outputs. The operand
+/// `i` of the call is the address of an `elements(i)` when there is one. Its
+/// `result` is void, the one output or a struct of them.
+AsmRow :: struct(template : String, constraints : String, side_effect : bool, intel : bool, elements : ArrayList(Option(IrType)), result : IrType);
+derive(AsmRow, Clone);
 /// One arm of a switch: an integer constant and where it goes.
 SwitchCase :: struct(value : IrValue, target : IrBlock);
 derive(SwitchCase, Copy, Clone);
@@ -197,6 +204,7 @@ Inst :: enum(
   CheckedOp(op : OverflowOp, signed : bool, a : IrValue, b : IrValue),
   Extract(a : IrValue, index : u32),
   Call(target : CallTarget, sig : IrSig, args : Rows),
+  Asm(row : u32, args : Rows),
   MemCpy(dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue),
   MemSet(dest : IrValue, align : usize, byte : IrValue, len : IrValue),
   Trap,
@@ -287,10 +295,15 @@ Writer :: struct(
   allocas : ArrayList(AllocaRow),
   args : ArrayList(IrValue),
   cases : ArrayList(SwitchCase),
+  asms : ArrayList(AsmRow),
   /// The blocks of every function in the order they were started.
   order : ArrayList(IrBlock),
   /// The function being written, `NO_FN` between two.
   current : u32,
+  /// Each definition gets an unwind table (`uwtable`). Windows finds the caller
+  /// of a frame through it: a function with none is taken for one that has no
+  /// frame, and a debugger or a crash report stops there.
+  unwind_tables : bool,
   _aggregate_ids : HashMap(AggregateType, u32),
   _sig_ids : HashMap(Signature, IrSig),
   _open : Option(IrBlock),
@@ -323,8 +336,10 @@ impl(
       allocas : ArrayList(AllocaRow).new(),
       args : ArrayList(IrValue).new(),
       cases : ArrayList(SwitchCase).new(),
+      asms : ArrayList(AsmRow).new(),
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
+      unwind_tables : false,
       _aggregate_ids : HashMap(AggregateType, u32).new(),
       _sig_ids : HashMap(Signature, IrSig).new(),
       _open : .None,
@@ -634,6 +649,37 @@ impl(
     row := match(&self.values(usize(v.id)).def, .DataAddr(id) => id.*, _ => _refuse(self, op, String.from("the value is no object's address")));
     self.data(usize(row)) = DataRow.Extern(String.from(name));
     self.symbols.insert(String.from(name), Symbol.Data(v));
+  }),
+  /// Give each symbol the name that `names` has for it, and leave one it does
+  /// not have as it is.
+  rename_symbols : (fn(self : &mut Self, names : &HashMap(String, String), ensures(self.symbols.len() == old(self.symbols.len()))) -> unit)({
+    for(self.fns.indices(), i => {
+      match(
+        names.get(&self.fns(i).name).cloned(),
+        .Some(to) => {
+          self.fns(i).name = to;
+        },
+        .None => ()
+      );
+    });
+    for(self.data.indices(), i => {
+      to := match(&self.data(i), .Extern(name) => names.get(name).cloned(), _ => .None);
+      match(
+        to,
+        .Some(name) => {
+          self.data(i) = DataRow.Extern(name);
+        },
+        .None => ()
+      );
+    });
+    mut(symbols) := HashMap(String, Symbol).new();
+    for(&self.symbols, (name, symbol) => {
+      to := names.get(name).cloned().unwrap_or(name.clone());
+      if(symbols.insert(to.clone(), symbol.*).is_some(), {
+        _refuse(self, "rename_symbols", `two symbols are @${to}`);
+      });
+    });
+    self.symbols = symbols;
   }),
   // -------------------------------------------------------------------------
   // Constants
@@ -1148,6 +1194,30 @@ impl(
     self._expect(op, address, IrType.Ptr);
     self._call(op, CallTarget.Indirect(address), sig, args)
   }),
+  /// Run the assembly `row` with `args`, the addresses of the outputs in
+  /// memory and then the inputs. Its result, or none when that is void.
+  emit_asm : (fn(self : &mut Self, row : &AsmRow, args : &ArrayList(IrValue), ensures(r.is_some() == (row.result != IrType.Void))) -> (r : Option(IrValue)))({
+    op := "emit_asm";
+    self._expect_open(op);
+    if(args.len() != row.elements.len(), {
+      _refuse(self, op, `${args.len()} arguments for ${row.elements.len()} operands`);
+    });
+    first := u32(self.args.len());
+    for(args.indices(), i => {
+      if(row.elements(i).is_some(), self._expect(op, args(i), IrType.Ptr), {
+        _known := self._use(op, args(i));
+      });
+      self.args.push(args(i));
+    });
+    result := row.result;
+    inst := Inst.Asm(u32(self.asms.len()), Rows(first : first, count : u32(args.len())));
+    self.asms.push(row.clone());
+    if(result == IrType.Void, {
+      self._effect(inst);
+      return(.None);
+    });
+    .Some(self._define(inst, result))
+  }),
   // -------------------------------------------------------------------------
   // Terminators
   // -------------------------------------------------------------------------
@@ -1239,6 +1309,6 @@ export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
 export(IrValue, IrBlock, IrFn, IrSig, MetaId, NO_FN);
 export(AbiAttr, Slot, Signature, FnAttr);
 export(ValueDef, ValueRow, DataPart, DataRow, Symbol);
-export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, SwitchCase, Inst);
+export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, AsmRow, SwitchCase, Inst);
 export(InstRow, AllocaRow, BlockState, BlockRow, BodyRow, FnRow);
 export(f64_bits, Writer);

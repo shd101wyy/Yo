@@ -72,17 +72,19 @@
 { AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_transparent_node, ast_rewritten_node, ast_rewritten_view, BF_ADDR_OF, BF_DOT, BF_UNSAFE } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, lookup_lowering, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_unknown_val } :: import("../../value.yo");
-{ ctor_origin_param_names } :: import("../utils.yo");
-{ associated_type_written } :: import("../values/impl.yo");
+{ ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
+{ associated_type_written, impls_written, impl_member_trait } :: import("../values/impl.yo");
+{ default_member_trait } :: import("../values/type-trait-methods.yo");
 { await_graph_instance_of } :: import("../async/await-analysis.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { Variable, variable_slot_type, variable_undone_moves } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, t_slot_pointee, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, shape_error_text } :: import("../loans/relate.yo");
+{ TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, VariableFlow, variables_of_signature, variables_in, one_with, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, ShapeError, shape_error_text } :: import("../loans/relate.yo");
+{ own_ties, member_ties } :: import("../loans/ties.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
-{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type } :: import("../../types/guards.yo");
+{ is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
 { first_type_visit, type_requires_explicit_copy, kept_some_types, resolution_chain_end } :: import("../../types/utils.yo");
 {
   LocalId,
@@ -390,6 +392,19 @@ is_minted :: (
 /// `Lower.init` there.
 _Held :: struct(captures : ArrayList(bool), locals : Bits);
 derive(_Held, Clone);
+/// Whether a parameter can be written through at a position of the variable `v`.
+_is_written_through :: (fn(tables : &ArrayList(TypePositions), v : &VariableSlot, ensures(!yes || !tables.is_empty())) -> (yes : bool))({
+  (t : usize) = usize(0);
+  while(t < tables.len(), t = (t + usize(1)), {
+    (p : usize) = usize(0);
+    while(p < tables(t).positions.len(), p = (p + usize(1)), {
+      if(tables(t).positions(p).invariant && match(&tables(t).positions(p).variable, .Some(x) => ((x.id == v.id) && (x.at == v.at)), .None => false), {
+        return(true);
+      });
+    });
+  });
+  false
+});
 impl(
   _Held,
   /// Keep what holds a value in `other` too. A local declared after one of
@@ -484,6 +499,13 @@ Lower :: struct(
   bindings : ArrayList(TypeBinding),
   /// What the bounds of an instance's type variables say of their origins.
   bound_flows : ArrayList(BoundFlow),
+  /// What the impls by which they have their traits put from one part of one into
+  /// another (`own_ties`).
+  own_ties : ArrayList(VariableFlow),
+  /// In a member of an impl of a trait: the same of the receiver, between the
+  /// impl's own variables, which are `impl_variables`.
+  member_ties : ArrayList(VariableFlow),
+  impl_variables : ArrayList(String),
   /// What they say of those that are associated types.
   said : ArrayList(AssociatedOrigin),
   /// The origin names the instance's arguments brought in, each with the
@@ -815,7 +837,7 @@ impl(
       events : ArrayList(String).new(),
       static_values : ArrayList(EvalValue).new(),
       const_values : ArrayList(ConstValue).new(),
-      types : type_walk_take(.Some(ctor_origin_param_names), .Some(associated_type_written)),
+      types : type_walk_take(.Some(ctor_origin_param_names), .Some(associated_type_written), .Some(ctor_over_variables)),
       origin_ids : HashMap(String, OriginId).new(),
       variable_tags : HashMap(String, String).new(),
       variable_names : HashMap(String, usize).new(),
@@ -823,6 +845,9 @@ impl(
       lost_clause : false,
       bindings : ArrayList(TypeBinding).new(),
       bound_flows : ArrayList(BoundFlow).new(),
+      own_ties : ArrayList(VariableFlow).new(),
+      member_ties : ArrayList(VariableFlow).new(),
+      impl_variables : ArrayList(String).new(),
       said : ArrayList(AssociatedOrigin).new(),
       foreign : HashMap(String, Option(OriginId)).new(),
       param_tables : ArrayList(TypePositions).new(),
@@ -1422,6 +1447,33 @@ impl(
       .Ok(found) => found,
       .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
     );
+    match(
+      self._know_ties(&slots),
+      .Ok(_) => .Ok(()),
+      .Err(e) => .Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root)))
+    )
+  }),
+  /// Read what the impls of the traits, by which the variables of `slots` are
+  /// bounded, tie (`loans/ties.yo`), and in a member of an impl of a trait what that
+  /// impl ties in the receiver.
+  _know_ties : (fn(self : &mut Self, slots : &ArrayList(TypeValue), ensures(self.b.body.positions.len() == old(self.b.body.positions.len()))) -> Result(unit, ShapeError))({
+    met := try(variables_of_signature(slots));
+    declared_by := match(&self.spec.signature_fn, .Some(id) => default_member_trait(id), .None => Option(TypeValue).None);
+    { flows, into_static : _ } := try(own_ties(&mut self.types, impls_written, &met, &self.bindings, &declared_by));
+    self.own_ties = flows;
+    of := match(self.spec.signature_fn.clone(), .Some(id) => match(impl_member_trait(&id), .Some(t) => t, .None => return(.Ok(()))), .None => return(.Ok(())));
+    definition := match(self.spec.def_fn_ty.clone(), .Some(d) => d, .None => return(.Ok(())));
+    has_receiver := match(&definition, Rc(.Func({ meta : m })) => (m.*.*.param_labels.get(usize(0)) == Option(String).Some(String.from("self"))), _ => false);
+    (written, given) := match((fn_param_slots(&definition).get(usize(0)), fn_param_slots(&self.spec.fn_ty).get(usize(0))), (.Some(a), .Some(b)) => (step_base(&t_slot_pointee(&a)), step_base(&t_slot_pointee(&b))), _ => return(.Ok(())));
+    if(!has_receiver, {
+      return(.Ok(()));
+    });
+    self.member_ties = try(member_ties(&mut self.types, impls_written, &written, &self.bindings, &given, &of));
+    mut(one) := ArrayList(TypeValue).new();
+    one.push(written);
+    mut(names) := ArrayList(String).new();
+    for(&try(variables_in(&one)), v => match(one_with(v, &met, &self.bindings), .Some(as_) => names.push(as_), .None => ()));
+    self.impl_variables = names;
     .Ok(())
   }),
   /// Record that position `k` of local `l` is the named origin `o`.
@@ -1886,11 +1938,27 @@ impl(
     if(declared == own, self._grant(l, &pairs, false));
     .Ok(())
   }),
+  /// `stores`, what the bounds of the signature let the body put from one variable
+  /// into another, with what is known of one variable alone. A caller of a member of
+  /// an impl of a trait may read it by the trait's signature and knows the impl's
+  /// variables by the ties of the receiver alone: those stand for what `stores` has
+  /// between two of them. One into a position that no parameter can be written
+  /// through is known only where `stores` has it too, which a call by the member's own
+  /// signature makes true.
+  _ties_known : (fn(self : &Self, stores : ArrayList(VariableFlow), ensures(known.len() >= self.own_ties.len())) -> (known : ArrayList(VariableFlow)))({
+    mut(known) := self.own_ties.clone();
+    for(&stores, f => if(!self.impl_variables.contains(&f.from.id) || !self.impl_variables.contains(&f.into.id), known.push(f.clone())));
+    for(&self.member_ties, f => {
+      written := _is_written_through(&self.param_tables, &f.into);
+      if(written || stores.iter().any({ f }(s) => ((s.*.from == f.*.from) && (s.*.into == f.*.into))), known.push(f.clone()));
+    });
+    known
+  }),
   /// What the bounds of the type variables let the body put from one into
   /// another (`bound_stores`): `feed(s, r)` with `S <: Sink(R)` stores `r` in
   /// what `s` leads to, and each call of the function makes that true.
   _enter_bound_stores : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
-    pairs := bound_stores(&self.param_tables, &self.bound_flows, &self.said);
+    pairs := self._ties_known(bound_stores(&self.param_tables, &self.bound_flows, &self.said));
     (mut(i) : usize) = usize(0);
     while(i < pairs.len(), i = (i + usize(1)), {
       // A position that is `'static` in this instance has no origin here.
@@ -2643,6 +2711,12 @@ impl(
             },
             .None => ()
           );
+          // A `str` in no reference (`b.*` of a `Box(str)`) has no value to
+          // store: the slot takes a `&` to it.
+          if(self.wants_reference(node, dest) && self.reference_of(place).is_none() && match(place_type(&self.b.body, place), .Ok(held) => is_unsized_str_type(&held), .Err(_) => false), {
+            _r := self.assign(dest, Rvalue.Ref(is_mut : false, place : place, activation : .None), self.node_prov(node));
+            return(.Ok(Lowered.Done));
+          });
           // A slot for the reference itself takes it, not what it refers to.
           from := if(self.wants_reference(node, dest), match(self.reference_of(place), .Some(seen_through) => seen_through, .None => place), place);
           operand := try(self.read(from, node));
@@ -3106,7 +3180,7 @@ impl(
   /// resolved (`BodyBuilder.finish`). The literal bodies the walk reached
   /// and the events are read from `literals` and `events` before.
   finish : (fn(self : Self, ensures(body.provenance.len() == body.stmts.len())) -> (body : Body))(
-    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _, annotation : _ } => bb.finish())
+    match(self, { b : bb, infos : _, spec : _, scopes : _, vars : _, loops : _, return_at : _, reachable : _, init : _, capture_init : _, label_init : _, literals : _, events : _, types : _, origin_ids : _, variable_tags : _, variable_names : _, inferring : _, lost_clause : _, bindings : _, bound_flows : _, own_ties : _, member_ties : _, impl_variables : _, foreign : _, param_tables : _, param_locals : _, settled : _, own_hidden : _, as_built : _, annotation : _ } => bb.finish())
   )
 );
 // ---------------------------------------------------------------------------

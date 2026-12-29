@@ -60,6 +60,7 @@ Construct :: enum(
   ByVal,
   AlignStack,
   NoUnwind,
+  UwTable,
   NoReturn,
   Cold
 );
@@ -73,7 +74,7 @@ derive(Spelling, Copy, Clone);
 /// first or to read it as something else, and for no other reason. There is
 /// none: clang 18, 19, 20, 21 and 22 read one text and its programs gave the
 /// same answers (`tests/internal/llvm-text-clang.test.yo`).
-SPELLINGS :: Array(Spelling, usize(19))(
+SPELLINGS :: Array(Spelling, usize(20))(
   Spelling(what : Construct.SAddOverflow, since : CLANG_FLOOR, text : "llvm.sadd.with.overflow"),
   Spelling(what : Construct.UAddOverflow, since : CLANG_FLOOR, text : "llvm.uadd.with.overflow"),
   Spelling(what : Construct.SSubOverflow, since : CLANG_FLOOR, text : "llvm.ssub.with.overflow"),
@@ -91,6 +92,7 @@ SPELLINGS :: Array(Spelling, usize(19))(
   Spelling(what : Construct.ByVal, since : CLANG_FLOOR, text : "byval"),
   Spelling(what : Construct.AlignStack, since : CLANG_FLOOR, text : "alignstack"),
   Spelling(what : Construct.NoUnwind, since : CLANG_FLOOR, text : "nounwind"),
+  Spelling(what : Construct.UwTable, since : CLANG_FLOOR, text : "uwtable"),
   Spelling(what : Construct.NoReturn, since : CLANG_FLOOR, text : "noreturn"),
   Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold")
 );
@@ -340,6 +342,19 @@ _call_text :: (fn(w : &Writer, clang : u32, callee : String, sig_id : u32, args 
   text.push_str(")");
   text
 });
+/// A block of inline assembly. The address of an operand in memory says the
+/// type that lies there.
+_asm_text :: (fn(w : &Writer, id : usize, args : Rows, requires(id < w.asms.len()), ensures(text.starts_with("call "))) -> (text : String))({
+  row := w.asms.index(id);
+  mut(text) := `call ${w.type_text(row.result)} asm ${if(row.side_effect, "sideeffect ", "")}${if(row.intel, "inteldialect ", "")}"${_quoted(row.template.as_bytes())}", "${_quoted(row.constraints.as_bytes())}"(`;
+  for(usize(0) .. usize(args.count), i => {
+    v := w.args(usize(args.first) + i);
+    element := match(row.elements(i), .Some(ty) => ` elementtype(${w.type_text(ty)})`, .None => String.new());
+    text.push_str(`${if(i == usize(0), "", ", ")}${w.type_text(_type_of(w, v))}${element} ${_operand(w, v)}`.as_str());
+  });
+  text.push_str(")");
+  text
+});
 /// The type of the value `row` defines, `void` when it defines none.
 _result_type :: (fn(w : &Writer, row : InstRow, ensures((ty == IrType.Void) || row.result.is_some())) -> (ty : IrType))(
   match(row.result, .Some(v) => _type_of(w, v), .None => IrType.Void)
@@ -372,6 +387,7 @@ _inst_text :: (fn(w : &Writer, o : &mut _Out, row : InstRow, ensures(text.len() 
       );
       _call_text(w, o.clang, callee, sig.id, args)
     },
+    .Asm(row, args) => _asm_text(w, usize(row), args),
     .MemCpy(dest, dest_align, src, src_align, len) => {
       count := w.type_text(_type_of(w, len));
       name := `@${spelling(Construct.MemCpy, o.clang)}.${count}`;
@@ -436,6 +452,9 @@ _fn_head :: (fn(w : &Writer, f : &FnRow, clang : u32, ensures(text.len() > usize
   });
   text.push_str(")");
   text.push_str(_fn_attrs(f, clang).as_str());
+  if(w.unwind_tables && f.body.is_some(), {
+    text.push_str(` ${spelling(Construct.UwTable, clang)}`.as_str());
+  });
   text
 });
 _write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.len() >= old(o.text.len()))) -> unit)({

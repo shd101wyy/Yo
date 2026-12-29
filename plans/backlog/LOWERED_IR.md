@@ -570,7 +570,7 @@ fails is not emitted.
 | V10 | `suspend` only in an `async`, `gen` or `coro` body. After the frames pass (phase `emit`): each has its state number, the numbers are distinct, and every local that is live across one is a `frame` local | L1; L6 |
 | V11 | The flags are true: `complete` has no `opaque`, `closed` no type variable, and phase `emit` is closed, complete and without a rejection | L1 |
 | V12 | In a complete body every `call` names an instance that exists or an `extern` (by its linkage; by its signature's mark while the body has not named its externs), and every indirect call has its exact function type (DIRECT_WASM_BACKEND D9) | L3 |
-| V13 | The statements that a `check` names as its own (`CheckFail.from`: from there up to the check) are there for it alone: control enters at the first and leaves at the check, with no way back; a local that they write, move or drop is used by them and the check and nowhere else; and the body is not left or suspended there. They may lend a place outside as `&mut` or take its address, and a write through a pointer is no violation: `Ranges.holds` names it, and such a check stays. Taking the check out takes them with it (`src/yir/erase.yo`) | KE |
+| V13 | The statements that a `check` names as its own (`CheckFail.from`: from there up to the check) are there for it alone: control enters at the first and leaves at the check, with no way back; a local that they write, move or drop is used by them and the check and nowhere else; and the body is not left or suspended there. They may lend a place outside as `&mut` or take its address, and a write through a pointer, to a global or to what a closure captured is no violation: `Ranges.holds` names it, and such a check stays. Taking the check out takes them with it (`src/yir/erase.yo`) | KE |
 
 - **Each rule has a refused body.** `tests/internal/yir-validator.test.yo` builds, for each rule, a body that
   breaks it and nothing else, and the validator must refuse it under that rule's name. A rule with no refused body
@@ -1093,6 +1093,28 @@ Decided with the cut:
   tree emitter's C too, where it saves up to 20 % (gcc) on `scripts/bench/async-chain.yo` and 5 % of its code.
 - **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
   the failing path alone kept clang from inlining a small function with four checks.
+- **A task's `Io` ends with the first suspension where no later code reads it** (F7, `Frame.param_ends`). Its field
+  then has the memory of the children that the frame embeds, and a wrapper of a wait has little else. The cell of a
+  task holds the `Io` too, since a join asks a running task for it. With this no frame of the async tests is larger
+  than the tree emitter's.
+- **A new frame is not cleared, and the release of a finished one is a test** (F7). The step writes a field before it
+  reads it, so the constructor writes only the state and what a release reads in every state. The drop of what an
+  aborted task left is a cold function: as an inline copy in the dispose it made each decrement of a count dearer.
+- **How the bar of 3 % is read** (F7). It holds for each cell of the benchmarks with clang, and for each mode of
+  `scripts/bench-async-chain.sh` with gcc. For gcc's cells of `scripts/bench-generators.sh` and
+  `scripts/bench-coroutines.sh` it holds for the sum of a column, and no coroutine cell is more than 15 % over. All of
+  it holds: the generator columns with gcc go from 408 to 351 instructions an item (hand-written, inlined) and from
+  1,839 to 1,589 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
+  generator cells are over 3 %: the hand-written tree walks W5 (63 to 99) and W8 (63 to 101), the hand-written W4
+  (45.5 to 48.5) and the generator W6 (21 to 26). W4 and W6 were not traced.
+- **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
+  follow gcc's inliner, whose limit is 70. The lowered `try_push` needs neither the zeroed payload of `.Ok(())` nor the
+  copy of its result, and without the two gcc counts 55 instead of 80. The loops call `push`, though, which holds
+  `try_push` and `_buf_resize` and stays at 81 to 89 (`u8`), so no cell but W6 falls. A shorter call for a failed check
+  made `try_push` small enough to go into `push`, and `push` then too large for the loops: gcc's coroutine cells went
+  up to 89 % over the tree emitter's, so it was taken out. Splitting the growth out of `try_push`, in a copy of std,
+  took the tree emitter's own W5 from 63 to 88. So there is no `always_inline` for gcc's sake and no change of std for
+  one inliner. At `-O3` (`release-fast`) the same C is far ahead: W5 33.4 and W8 36.3 against 59.1 for both.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
@@ -1110,10 +1132,23 @@ the tree.
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
 
 The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
+
+**What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
+
+| Item | Done | Missing |
+| --- | --- | --- |
+| 1 | the language and std files under `auto`: 509 of 513, and the other four after two fixes | the same under `yir`; `tests/internal`, the CLI cases but the six of `emit-via`, and the example projects under either |
+| 2 | | O4 and O5 on every platform, with F1 to F7; the test files on macOS, Windows, Linux arm64 and wasm: `gh workflow run native.yml --ref develop -f emit_via=yir` |
+| 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
+| 4 | | all of it |
+| 5 | | `tests/yir/known-failing.tsv` does not exist yet |
+| 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
+| 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
+| 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator

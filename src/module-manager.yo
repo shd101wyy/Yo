@@ -29,6 +29,7 @@ env_mod :: import("std/env");
 { profile_record_module, module_text } :: import("./utils.yo");
 {
   AstExpr,
+  ast_expr_id,
   ast_expr_to_string,
   ast_expr_token,
   ast_expr_first_token,
@@ -43,7 +44,7 @@ env_mod :: import("std/env");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
-{ source_text } :: import("./lexer.yo");
+{ source_text, tokenize } :: import("./lexer.yo");
 { check_type_binder_names } :: import("./expr-traversal.yo");
 { Environment, clone_env, build_prelude_var_cache, purge_funcval_cap_vars_owned_by, new_environment } :: import("./env.yo");
 {
@@ -59,6 +60,7 @@ env_mod :: import("std/env");
   def_key_module,
   def_key_index,
   finished_walk_for,
+  ModuleWalk,
   module_walk_key,
   reset_pending_def,
   graft_pending_def,
@@ -89,7 +91,7 @@ env_mod :: import("std/env");
   file_exists_sync
 } :: import("./manifest.yo");
 { get_global_cache_dir, get_store_dir } :: import("./cache.yo");
-{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible } :: import("./evaluator/module-loader.yo");
+{ clear_module_cache, module_cache_has, register_module, load_module_from_cache, register_loading, unregister_loading, loading_env, current_loading_module, record_import_edge, invalidate_module, update_module_cache_slot, mark_owner_always_visible, FailedModule, register_failed_module, failed_module, forget_failed_modules, note_partial_load, partial_loads } :: import("./evaluator/module-loader.yo");
 { purge_type_trait_methods_owned_by, purge_trait_impl_sites_owned_by, purge_inherent_method_sites_owned_by, take_owned_func_ids, take_owned_expr_ids, purge_trait_defaults_owned_by, type_trait_method_values_owned_by, registration_owner, set_registration_owner } :: import("./evaluator/values/type-trait-methods.yo");
 { summarize_function_bodies, purge_mutation_summaries } :: import("./evaluator/effects/mutation-summary.yo");
 { set_flip_prelude_env } :: import("./evaluator/trait-checking.yo");
@@ -104,7 +106,7 @@ env_mod :: import("std/env");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
 { clear_type_display_names, type_to_string } :: import("./types/string.yo");
-{ render_any_error, stash_error_diagnostics, take_error_diagnostics, YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
+{ render_any_error, stash_error_diagnostics, take_error_diagnostics, restore_error_diagnostics, YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
 { await_graph_begin_entry, await_graph_next_cycle } :: import("./evaluator/async/await-analysis.yo");
 { source_expr_end_byte, source_span_from_anchor } :: import("./evaluator/utils.yo");
 { get_func_type } :: import("./function-value.yo");
@@ -647,6 +649,71 @@ DefDiff :: struct(
   /// and export-alias scans walk it.
   fresh_exprs : ArrayList(AstExpr)
 );
+/// One hash per statement of the module text `src`, in order, over the text of
+/// its tokens without white space and comments.
+_statement_token_hashes :: (fn(src : &String, module : &String, ensures(r.len() <= (src.len() + usize(1)))) -> (r : ArrayList(u64)))({
+  mut(out) := ArrayList(u64).new();
+  mut(text) := String.new();
+  (mut(depth) : usize) = usize(0);
+  toks := match(tokenize(src, module), .Ok(ts) => ts, .Err(_) => return(out));
+  for(&toks, t => {
+    match(
+      t.*.*.kind,
+      (.Whitespace | .SingleLineComment | .MultiLineComment | .DocLineComment | .InnerDocLineComment | .DocBlockComment | .InnerDocBlockComment) => (),
+      (.Semicolon && (depth == usize(0))) => {
+        out.push(fnv1a64(&text));
+        text = String.new();
+      },
+      kind => {
+        match(
+          kind,
+          (.LParen | .LBracket | .LCurlyBracket) => {
+            depth = (depth + usize(1));
+          },
+          (.RParen | .RBracket | .RCurlyBracket) => if(depth > usize(0), {
+            depth = (depth - usize(1));
+          }),
+          _ => ()
+        );
+        text.push_str(t.*.*.value.*.as_str());
+        text.push_str("\n");
+      }
+    );
+  });
+  out.push(fnv1a64(&text));
+  out
+});
+/// Whether the statements whose tokens differ between the text `walk` stands
+/// for and `src` are as many as the `changed` definitions. They are more when
+/// an edit does not show in the tree: `mut(x)` parses to `x` and a note of
+/// where it stood.
+_tree_shows_every_edit :: (fn(walk : &ModuleWalk, src : &String, changed : usize, ensures(!r || (changed <= (src.len() + usize(1))))) -> (r : bool))({
+  // A round puts the statements it parsed again into the walk, so the
+  // youngest statement holds the text of the last round.
+  (mut(youngest) : Option(AstExpr)) = .None;
+  for(walk.*.*.begin_exprs_snapshot(), e => {
+    if(match(&youngest, .Some(y) => (ast_expr_id(&e) > ast_expr_id(y)), .None => true), {
+      youngest = .Some(e);
+    });
+  });
+  match(
+    &youngest,
+    .Some(y) => {
+      at := ast_expr_token(y);
+      before := _statement_token_hashes(&at.*.input.*, &walk.*.*.module_path);
+      fresh := _statement_token_hashes(src, &walk.*.*.module_path);
+      mut(differ) := usize(0);
+      (mut(i) : usize) = usize(0);
+      while((i < fresh.len()) && (i < before.len()), i = (i + usize(1)), {
+        if(fresh(i) != before(i), {
+          differ = (differ + usize(1));
+        });
+      });
+      (before.len() == fresh.len()) && (differ == changed)
+    },
+    .None => false
+  )
+});
 mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
   // The stored hashes are keyed by the WALK's module path. Demand loads walk
   // under the `file://` cache key; entry modules under the path as typed —
@@ -765,6 +832,9 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       fallback = true;
     }
   );
+  if(!fallback, {
+    fallback = match(finished_walk_for(&walk_key), .Some(w) => !_tree_shows_every_edit(&w, &src, changed.len()), .None => true);
+  });
   if(env_mod.env.var("YO_DEBUG_P3DIFF").is_ok(), {
     eprintln(`[p3diff] ${fs_path}: fallback=${fallback.to_string()} changed=${changed.len().to_string()}`);
   });
@@ -1705,6 +1775,7 @@ mm_revalidate_apply :: (
   failures := ArrayList(String).new();
   fallbacks := ArrayList(String).new();
   (revalidated : usize) = usize(0);
+  forget_failed_modules();
   forget_used_unsafe_regions_of(&plan.module_key);
   // Group the closure keys per module; the changed module's grafted defs are
   // the indexes of plan.changed.
@@ -2672,6 +2743,10 @@ _push_non_generic_fn_values :: (fn(src : &ArrayList(EvalValue), dst : &mut Array
     i = (i + usize(1));
   });
 });
+/// What an importer gets for a module that has the error `error`.
+_failed_load :: (fn(error : String, ensures(r.module_error.is_some())) -> (r : LoadModuleResult))(
+  LoadModuleResult(module_value : Rc.new(EvalValueNode.UnitVal), module_type : Rc.new(TypeValueNode.Unit), module_error : Option(String).Some(error))
+);
 /// Demand-driven `ctx.load_module`. `path` is the resolved `file://` abs path
 /// computed by `evaluate_import`. Cache hit -> cached exports; currently-loading
 /// (cycle) -> partial exports from the module's live env; else load on demand.
@@ -2691,6 +2766,7 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
   match(
     loading_env(path.clone()),
     .Some(env) => {
+      note_partial_load();
       return(
         LoadModuleResult(
           module_value : _build_module_val_from_env(&env),
@@ -2702,15 +2778,25 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
     .None => ()
   );
   match(
+    failed_module(path),
+    .Some(failed) => {
+      restore_error_diagnostics(&failed.diagnostics);
+      return(_failed_load(failed.error.clone()));
+    },
+    .None => ()
+  );
+  partial_before := partial_loads();
+  match(
     _load_module_at_abs(path.clone()),
     .Some(load_err) => {
-      return(
-        LoadModuleResult(
-          module_value : Rc.new(EvalValueNode.UnitVal),
-          module_type : Rc.new(TypeValueNode.Unit),
-          module_error : Option(String).Some(load_err)
-        )
-      );
+      // Not one that saw half of a module in an import cycle, or that ran out
+      // of time: asked for from elsewhere or later, it can succeed.
+      if((partial_loads() == partial_before) && !evaluator_deadline_tripped(), {
+        diagnostics := take_error_diagnostics();
+        restore_error_diagnostics(&diagnostics);
+        register_failed_module(path, FailedModule(error : load_err.clone(), diagnostics));
+      });
+      return(_failed_load(load_err));
     },
     .None => ()
   );

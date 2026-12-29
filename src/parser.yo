@@ -12,7 +12,7 @@
 { tokenize, tokenize_shared, tokenize_span } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
 { YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code, record_spread_error } :: import("./error.yo");
-{ Span, E_TEMPLATE_SPEC_INVALID } :: import("./diagnostics.yo");
+{ Span, E_TEMPLATE_SPEC_INVALID, E_CALL_SYNTAX } :: import("./diagnostics.yo");
 {
   AstExpr,
   AstExprNode,
@@ -434,7 +434,10 @@ Parser :: struct(
   /// rejects it (plans/reference/BRACE_BLOCKS.md, Generation B).
   bare_groups : HashMap(usize, bool),
   /// The `.{ … }` record values, by node id: a dot in a binder is rejected.
-  dotted_groups : HashSet(usize)
+  dotted_groups : HashSet(usize),
+  /// This parser reads a template string's interpolation, which holds one
+  /// expression: a missing `;` is never its mistake.
+  in_interpolation : bool
 );
 impl(
   Parser,
@@ -456,7 +459,8 @@ impl(
         has_template_string : false,
         next_expr_id : usize(0),
         bare_groups : HashMap(usize, bool).new(),
-        dotted_groups : HashSet(usize).new()
+        dotted_groups : HashSet(usize).new(),
+        in_interpolation : false
       )
     )
   }),
@@ -490,7 +494,8 @@ impl(
         has_template_string : false,
         next_expr_id : usize(0),
         bare_groups : HashMap(usize, bool).new(),
-        dotted_groups : HashSet(usize).new()
+        dotted_groups : HashSet(usize).new(),
+        in_interpolation : false
       )
     )
   }),
@@ -924,7 +929,7 @@ impl(
           // Lexed IN PLACE in the file when the body's origin is known, so its
           // tokens (and every diagnostic about them) carry the real row and
           // column instead of `1:1` of the body text.
-          sub_parser := match(
+          mut(sub_parser) := match(
             body_origin,
             .Some(o) => cond(
               (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => try(
@@ -943,6 +948,7 @@ impl(
             .None => try(Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path)))
           );
           expr_ordinal = (expr_ordinal + usize(1));
+          sub_parser.in_interpolation = true;
           (inner_prog : ArrayList(AstExpr)) = try(sub_parser.get_expression_program());
           if(inner_prog.len() == usize(0), {
             return(.Err(dyn(Box.new(make_parse_error(tok, `empty expression in template string interpolation`)))));
@@ -1955,6 +1961,272 @@ impl(
       true => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected token: ${tok.*.value.*}`)))))
     )
   }),
+  /// The index of the `(`, `[` or `{` open at `idx`, the innermost one.
+  _opener_at : (fn(self : &Self, idx : usize, ensures(match(r, .Some(o) => (o < idx), .None => true))) -> (r : Option(usize)))({
+    (i : usize) = idx;
+    (depth : usize) = usize(0);
+    (found : Option(usize)) = .None;
+    while((i > usize(0)) && found.is_none(), {
+      i = (i - usize(1));
+      match(
+        self.tokens.get(i).cloned(),
+        .Some(t) => cond(
+          ((t.*.kind == TokenKind.RParen) || (t.*.kind == TokenKind.RBracket) || (t.*.kind == TokenKind.RCurlyBracket)) => {
+            depth = (depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.LParen) || (t.*.kind == TokenKind.LBracket) || (t.*.kind == TokenKind.LCurlyBracket)) => {
+            if(depth == usize(0), {
+              found = .Some(i);
+            }, {
+              depth = (depth - usize(1));
+            });
+          },
+          true => ()
+        ),
+        .None => ()
+      );
+    });
+    found
+  }),
+  /// Is a `;` what separates the expression before `idx` from what follows?
+  /// So at top level and in a block. Inside `(…)` or `[…]`, in a record and
+  /// in a field list it is `,` or the closer. A brace with no separator yet
+  /// whose first item is a lone name or `name : …` may still be a field list.
+  _at_statement_position : (fn(self : &mut Self, idx : usize, ensures(!(r && self.in_interpolation))) -> (r : bool))({
+    if(self.in_interpolation, {
+      return(false);
+    });
+    open := match(self._opener_at(idx), .Some(o) => o, .None => return(true));
+    open_tok := match(self.tokens.get(open).cloned(), .Some(t) => t, .None => return(false));
+    if(open_tok.*.kind != TokenKind.LCurlyBracket, {
+      return(false);
+    });
+    dotted := (
+      (open > usize(0)) && match(
+        self.tokens.get(open - usize(1)).cloned(),
+        .Some(t) => (t.*.kind == TokenKind.Dot),
+        .None => false
+      )
+    );
+    if(dotted, {
+      return(false);
+    });
+    // The separator the brace has used so far.
+    (i : usize) = (open + usize(1));
+    (depth : usize) = usize(0);
+    while(i < idx, i = (i + usize(1)), {
+      match(
+        self.tokens.get(i).cloned(),
+        .Some(t) => cond(
+          ((t.*.kind == TokenKind.LParen) || (t.*.kind == TokenKind.LBracket) || (t.*.kind == TokenKind.LCurlyBracket)) => {
+            depth = (depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.RParen) || (t.*.kind == TokenKind.RBracket) || (t.*.kind == TokenKind.RCurlyBracket)) => {
+            depth = (depth - usize(1));
+          },
+          ((depth == usize(0)) && (t.*.kind == TokenKind.Semicolon)) => return(true),
+          ((depth == usize(0)) && (t.*.kind == TokenKind.Comma)) => return(false),
+          true => ()
+        ),
+        .None => ()
+      );
+    });
+    first_at := self.skip_ws_fwd(open + usize(1));
+    second_at := self.skip_ws_fwd(first_at + usize(1));
+    first := match(self.tokens.get(first_at).cloned(), .Some(t) => t, .None => return(false));
+    lone_name := ((second_at == idx) && (first.*.kind == TokenKind.Identifier));
+    labelled := match(
+      self.tokens.get(second_at).cloned(),
+      .Some(t) => ((t.*.kind == TokenKind.Operator) && (t.*.value.* == ":")),
+      .None => false
+    );
+    pun := ((first.*.value.* == "&") || ((first.*.value.* == "&mut") || (first.*.value.* == "...")));
+    !(lone_name || (labelled || pun))
+  }),
+  /// Does a line break stand between the token at `idx` and the code before
+  /// it?
+  _begins_a_line : (fn(self : &mut Self, idx : usize, ensures(!(r && (idx == usize(0))))) -> (r : bool))(
+    (idx > usize(0)) && {
+      before := self.skip_ws_bwd(idx - usize(1));
+      self.range_has_newline(before + usize(1), idx)
+    }
+  ),
+  /// Is there a comment in [start, end), a range of whitespace and comments?
+  _range_has_comment : (fn(self : &Self, start : usize, end : usize, ensures(!(r && (start >= end)))) -> (r : bool))({
+    (i : usize) = start;
+    (found : bool) = false;
+    while((i < end) && !found, i = (i + usize(1)), {
+      found = match(self.tokens.get(i).cloned(), .Some(t) => (t.*.kind != TokenKind.Whitespace), .None => false);
+    });
+    found
+  }),
+  /// Is the group opened by the `(` at `open`, with its tight `.name` and
+  /// call suffixes, the left side of a binding or an assignment? Then it
+  /// begins a statement: nobody assigns to a call split across two lines.
+  _paren_group_is_assigned : (fn(self : &mut Self, open : usize, ensures(!(r && (open >= self.tokens.len())))) -> (r : bool))({
+    (i : usize) = open;
+    (depth : usize) = usize(0);
+    while(i < self.tokens.len(), {
+      kind := match(self.tokens.get(i).cloned(), .Some(t) => t.*.kind, .None => TokenKind.Whitespace);
+      cond(
+        ((kind == TokenKind.LParen) || (kind == TokenKind.LBracket)) => {
+          depth = (depth + usize(1));
+          i = (i + usize(1));
+        },
+        ((kind == TokenKind.RParen) || (kind == TokenKind.RBracket)) => {
+          depth = (depth - usize(1));
+          i = (i + usize(1));
+        },
+        (depth > usize(0)) => {
+          i = (i + usize(1));
+        },
+        // The member of a `.name` or `.*` suffix follows its dot.
+        (kind == TokenKind.Dot) => {
+          i = (i + usize(2));
+        },
+        true => {
+          break;
+        }
+      );
+    });
+    next_at := self.skip_ws_fwd(i);
+    match(
+      self.tokens.get(next_at).cloned(),
+      .Some(t) => ((t.*.kind == TokenKind.Operator) && ((t.*.value.* == "=") || ((t.*.value.* == ":=") || (t.*.value.* == "::")))),
+      .None => false
+    )
+  }),
+  /// Does the statement that ends at the token `last` hold a `->`? Then a
+  /// `{` after it may be another language's function body
+  /// (`(x : A) -> B {`), which no `;` repairs.
+  _statement_has_arrow : (fn(self : &Self, last : usize, ensures(!(r && (self.tokens.len() == usize(0))))) -> (r : bool))({
+    (i : usize) = (last + usize(1));
+    (depth : usize) = usize(0);
+    (found : bool) = false;
+    while((i > usize(0)) && !found, {
+      i = (i - usize(1));
+      match(
+        self.tokens.get(i).cloned(),
+        .Some(t) => cond(
+          ((t.*.kind == TokenKind.RParen) || (t.*.kind == TokenKind.RBracket) || (t.*.kind == TokenKind.RCurlyBracket)) => {
+            depth = (depth + usize(1));
+          },
+          ((t.*.kind == TokenKind.LParen) || (t.*.kind == TokenKind.LBracket) || (t.*.kind == TokenKind.LCurlyBracket)) => {
+            if(depth == usize(0), {
+              break;
+            });
+            depth = (depth - usize(1));
+          },
+          ((depth == usize(0)) && ((t.*.kind == TokenKind.Semicolon) || (t.*.kind == TokenKind.Comma))) => {
+            break;
+          },
+          ((t.*.kind == TokenKind.Operator) && (t.*.value.* == "->")) => {
+            found = true;
+          },
+          true => ()
+        ),
+        .None => ()
+      );
+    });
+    found
+  }),
+  /// E0008 for the token at `idx`, which cannot continue the expression
+  /// before it. When the token begins a line where statements are separated,
+  /// the mistake is the missing `;` of the statement before: it is named, and
+  /// repaired where inserting it is the only edit
+  /// (issues/fixed/2026-12-29-a-missing-semicolon-is-reported-as-another-mistake.md).
+  _uncontinued_expression_error : (fn(self : &mut Self, tok : &Token, idx : usize, ensures(r.diagnostics.len() == usize(1))) -> (r : YoError))({
+    is_paren := (tok.*.*.kind == TokenKind.LParen);
+    (call_msg : String) = cond(
+      is_paren => `whitespace before '(' is not allowed in function calls`,
+      true => `paren-less function and operator calls are not supported; use parentheses`
+    );
+    if(!(self._begins_a_line(idx) && self._at_statement_position(idx)), {
+      return(make_parse_error(tok, &call_msg));
+    });
+    before := self.skip_ws_bwd(idx - usize(1));
+    // A `{` or a `(` on a new line may belong to the expression before it,
+    // so there the `;` is one of two edits.
+    if(tok.*.*.kind == TokenKind.LCurlyBracket, {
+      if(self._statement_has_arrow(before), {
+        return(make_parse_error(tok, &call_msg));
+      });
+      (block_msg : String) = `\`{\` cannot follow an expression: if it begins a block of its own, the statement before it must end with \`;\`; a body of that statement goes inside its parentheses.`;
+      return(with_code(&make_parse_error(tok, &block_msg), E_CALL_SYNTAX));
+    });
+    if(is_paren && !self._paren_group_is_assigned(idx), {
+      (group_msg : String) = `${call_msg}: if this \`(\` begins a statement of its own, the statement before it must end with \`;\`.`;
+      return(make_parse_error(tok, &group_msg));
+    });
+    // The first whitespace or comment after the statement is where its `;`
+    // goes, and where the diagnostic points.
+    after := match(self.tokens.get(before + usize(1)).cloned(), .Some(t) => t, .None => Rc.clone(tok.*));
+    end_tok := Rc.new(
+      TokenData(
+        kind : TokenKind.Semicolon,
+        value : intern_token_str(String.from(";")),
+        row : after.*.row,
+        column : after.*.column,
+        character : after.*.character,
+        byte_offset : after.*.byte_offset,
+        module_path : Rc.clone(after.*.module_path),
+        input : Rc.clone(after.*.input)
+      )
+    );
+    if(self._range_has_comment(before + usize(1), idx), {
+      (comment_msg : String) = `missing \`;\`: the statement before the next line must end with \`;\`, written before the comment.`;
+      return(with_code(&make_parse_error(&end_tok, &comment_msg), E_CALL_SYNTAX));
+    });
+    (msg : String) = `missing \`;\`: the statement before the next line must end with \`;\`.`;
+    repaired := format_error_message_with_repair_at(
+      &end_tok,
+      &msg,
+      Option(String).None,
+      Span(path : end_tok.*.module_path.*.clone(), row : usize(end_tok.*.row), col : usize(end_tok.*.column), len : usize(0)),
+      String.from(";"),
+      String.from("insert `;` at the end of the statement")
+    );
+    with_code(&repaired, E_CALL_SYNTAX)
+  }),
+  /// E0003's second hint: when one of the two operators is a prefix operator
+  /// that begins a line, the author may have meant a statement of its own
+  /// (`-i32(2)`) and left out the `;` before it. `tok` at `op_idx` is the
+  /// left operator, `rhs` (from `rhs_start`) the chain the right one heads.
+  _own_statement_hint : (fn(self : &mut Self, tok : &Token, op_idx : usize, rhs : &AstExpr, rhs_start : usize, ensures((r.len() == usize(0)) || r.starts_with("If "))) -> (r : String))({
+    second := match(
+      rhs,
+      Rc(.FnCall(_, Rc(.Atom(_, ft)), _, _, _)) => Rc.clone(ft),
+      _ => Rc.clone(tok.*)
+    );
+    (second_idx : usize) = rhs_start;
+    (found : bool) = false;
+    while((second_idx < self.tokens.len()) && !found, {
+      found = match(self.tokens.get(second_idx).cloned(), .Some(t) => (t.*.byte_offset == second.*.byte_offset), .None => false);
+      if(!found, {
+        second_idx = (second_idx + usize(1));
+      });
+    });
+    hint := self._line_as_statement_hint(second_idx);
+    cond(
+      (hint.len() > usize(0)) => hint,
+      true => self._line_as_statement_hint(op_idx)
+    )
+  }),
+  /// "If `-x` is its own statement, …" when the token at `idx` is a prefix
+  /// operator that begins a line where statements are separated, else "".
+  _line_as_statement_hint : (fn(self : &mut Self, idx : usize, ensures((r.len() == usize(0)) || r.starts_with("If "))) -> (r : String))({
+    op := match(self.tokens.get(idx).cloned(), .Some(t) => t, .None => return(String.new()));
+    operand_at := self.skip_ws_fwd(idx + usize(1));
+    if(!(_is_prefix_op_token(&op) && (self.token_starts_prefix_operand(operand_at) && (self._begins_a_line(idx) && self._at_statement_position(idx)))), {
+      return(String.new());
+    });
+    operand_end := match(self.parse_prefix_operand(idx + usize(1)), .Ok(pr) => pr.index, .Err(_err) => idx);
+    text := self._source_snippet(idx, operand_end, usize(72));
+    cond(
+      (text.len() > usize(0)) => `If \`${text}\` is its own statement, end the line before it with \`;\`.`,
+      true => `If the line that begins with \`${op.*.value.*}\` is its own statement, end the line before it with \`;\`.`
+    )
+  }),
   parse_primary_end : (
     fn(
       self : &mut Self,
@@ -2136,6 +2408,10 @@ impl(
               if(hint.len() > usize(0), {
                 msg = `${msg} ${hint}`;
               });
+              own := self._own_statement_hint(&tok, idx, &rhs, rhs_start);
+              if(own.len() > usize(0), {
+                msg = `${msg} ${own}`;
+              });
               return(
                 .Err(
                   dyn(
@@ -2165,11 +2441,9 @@ impl(
         fn_pr := try(self.parse_fn_call(primary_expr, idx + usize(1), false));
         .Ok(try(recur(self, &fn_pr.expr, fn_pr.index)))
       },
-      ((has_ws_fwd == true) && (tok.*.kind == TokenKind.LParen)) => {
-        return(.Err(dyn(Box.new(make_parse_error(&tok, `whitespace before '(' is not allowed in function calls`)))))
-      },
+      // A space before `(`, or a token that no expression continues with.
       true => {
-        return(.Err(dyn(Box.new(make_parse_error(&tok, `paren-less function and operator calls are not supported; use parentheses`)))))
+        return(.Err(dyn(Box.new(self._uncontinued_expression_error(&tok, idx)))))
       }
     )
   }),

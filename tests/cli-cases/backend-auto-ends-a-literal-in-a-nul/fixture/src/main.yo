@@ -1,0 +1,27 @@
+//! What C reads of a string literal through its pointer: up to the NUL.
+{ println } :: import("std/fmt");
+{ strlen } :: import("std/libc/string");
+read :: (fn(s : &str) -> usize)(usize(unsafe(strlen((*char)(s.ptr())))));
+/// Written at the call: one letter, two, none, and one with a NUL inside.
+lengths :: (fn() -> unit)(println(`lengths ${read("%")} ${read("%m")} ${read("")} ${read("ab\0cd")}`));
+/// Known at compile time, and a static of the program.
+NAMES :: Array(&(str, static), usize(4))("north", "", "south east", "w");
+Entry :: struct(id : i32, name : &(str, static));
+ENTRIES :: Array(Entry, usize(2))(Entry(id : i32(1), name : "first"), Entry(id : i32(2), name : ""));
+table :: (fn(at : usize) -> usize)(read(NAMES(at)));
+nested :: (fn(at : usize) -> usize)(read(ENTRIES(at).name));
+/// Bound to a name, and chosen when the program runs.
+bound :: (fn(first : bool) -> usize)({
+  text := if(first, "yes", "certainly not");
+  read(text)
+});
+/// At a parameter that is a C string.
+parameter :: (fn(s : *char) -> usize)(usize(unsafe(strlen(s))));
+main :: (fn() -> unit)({
+  lengths();
+  println(`table ${table(usize(0))} ${table(usize(1))} ${table(usize(2))} ${table(usize(3))}`);
+  println(`nested ${nested(usize(0))} ${nested(usize(1))}`);
+  println(`bound ${bound(true)} ${bound(false)}`);
+  println(`parameter ${unsafe(parameter("four"))} ${unsafe(parameter(""))}`);
+});
+export(main);

@@ -47,7 +47,7 @@
   box_future_output
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ fn_abi_param_is_ptr, type_is_sized } :: import("../../types/utils.yo");
+{ fn_abi_param_is_ptr, dyn_method_slot_is_ptr, type_is_sized } :: import("../../types/utils.yo");
 { resolve_struct_shell, t_future_trait_simple } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { get_func_type, get_closure_capture_info } :: import("../../function-value.yo");
@@ -345,6 +345,9 @@ SmStructText :: struct(
   struct_name : String,
   comment : String,
   frame_lines : ArrayList(String),
+  /// The fields that nothing reads once a child has started: they have the
+  /// children's memory.
+  ended_lines : ArrayList(String),
   result_line : String,
   move_flags : ArrayList(String),
   /// The step is printed from its lowered body: its state says whether an
@@ -3010,9 +3013,18 @@ dyn_concrete_c_name :: (fn(t : &TypeValue, context : &CodeGenContext) -> Option(
 /// value type. Decision 43 step 2 (N1c): a `Dyn` call maps from the trait's
 /// signature, projections included.
 dyn_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext) -> String)(
+  _param_abi_string(ft, i, &fn_abi_param_is_ptr(ft), context)
+);
+/// Parameter `i`'s C type in the vtable slot and the wrapper of the method type
+/// `ft`: by `dyn_method_slot_is_ptr`, so every `&T` is `T*`. The method behind
+/// the wrapper may take the value (`dyn_slot_param_abi_string`).
+dyn_method_slot_param_abi_string :: (fn(ft : &TypeValue, i : usize, context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
+  _param_abi_string(ft, i, &dyn_method_slot_is_ptr(ft), context)
+);
+_param_abi_string :: (fn(ft : &TypeValue, i : usize, is_ptr : &ArrayList(bool), context : &mut CodeGenContext, ensures((i < fn_param_slots(ft).len()) || (r == "void*"))) -> (r : String))(
   match(
     fn_param_slots(ft).get(i),
-    .Some(s) => if(match(fn_abi_param_is_ptr(ft).get(i).copied(), .Some(b) => b, .None => false), pointer_c_type_string(&t_slot_pointee(&s), context), get_storage_type_string(&t_slot_pointee(&s), context)),
+    .Some(s) => if(match(is_ptr.get(i).copied(), .Some(b) => b, .None => false), pointer_c_type_string(&t_slot_pointee(&s), context), get_storage_type_string(&t_slot_pointee(&s), context)),
     .None => String.from("void*")
   )
 );
@@ -3214,6 +3226,7 @@ export(
   erased_future_result_type_string,
   get_storage_type_string,
   dyn_slot_param_abi_string,
+  dyn_method_slot_param_abi_string,
   dyn_slot_result_abi_string,
   dyn_concrete_func_type,
   dyn_concrete_c_name,

@@ -55,6 +55,19 @@ test("llvm body: the text of six bodies on a 64-bit and a 32-bit target is its g
   });
   assert(golden == text, "the text is not tests/llvm/bodies.ll");
 });
+test("llvm body: every definition of a module for Windows has an unwind table", {
+  for(&ArrayList(String).from([`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`]), triple => {
+    _target(triple.as_str());
+    mut(p) := new_printer();
+    body := checked_add();
+    assert(print_as(&mut p, &body, body.name.as_str()).is_ok(), `${body.name} is not printed`);
+    text := write_text(&p.w, CLANG_FLOOR);
+    defined := text.lines().filter(line => line.starts_with("define ")).count();
+    with_a_table := text.lines().filter(line => (line.starts_with("define ") && line.contains(" uwtable"))).count();
+    assert(defined == usize(1), "one function is defined");
+    assert(with_a_table == if(triple.contains("windows"), defined, usize(0)), `the tables of ${triple.*}: ${with_a_table}`);
+  });
+});
 // ---------------------------------------------------------------------------
 // What is left to another printer
 // ---------------------------------------------------------------------------
@@ -149,7 +162,7 @@ _all_left :: (fn() -> ArrayList(_Left))({
     )
   );
   all.push(_left("a drop of a value without glue", Why.Form, _with_stmt(one(t_i32()), b => Stmt.Drop(place : b.place_of(u32(1)), why : DropWhy.Scope, uses_origins : false))));
-  all.push(_left("a suspension", Why.Suspend, _with_stmt(no_fields(), _b => Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .None, dest : .None))));
+  all.push(_left("a yield in a function", Why.Form, _with_stmt(no_fields(), _b => Stmt.Suspend(kind : SuspendKind.Yield, state : .None, value : .None, dest : .None))));
   all.push(
     _left(
       "an asm",
@@ -244,12 +257,12 @@ _all_left :: (fn() -> ArrayList(_Left))({
   );
   all.push(
     _left(
-      "the size behind a Dyn",
-      Why.Dyn,
+      "the type id behind a Dyn",
+      Why.Extern,
       _with(one(t_ptr(&erased)), t_usize(), b => {
         fat := path(b, u32(1), &ArrayList(Step).from([Step.DerefRaw,]));
         args := b.operand_list(&ArrayList(Operand).from([Operand.Copy(place : fat),]));
-        Rvalue.Prim(op : PrimOp.SizeOfVal, ty : t_usize(), operands : args)
+        Rvalue.Prim(op : PrimOp.DynTypeId, ty : t_usize(), operands : args)
       })
     )
   );

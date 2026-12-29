@@ -12,13 +12,14 @@ runs), compiles to native code through LLVM with a C backend beside it,
 designed for the LLM era. Yo takes Rust's ownership
 model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime,
-contracts on every function and a kernel that checks their proofs
+contracts and a kernel that checks their proofs
 ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md)). **Today** every contract that can
 run is checked at run time, and `--report` says which checks the kernel proved
 (step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
 default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
-v0.2.100, and the C backend stays maintained.
+v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
+maintained.
 
 ## Now: v0.2.97 to v0.2.100, then v0.3.0
 
@@ -40,15 +41,16 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
+| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. A trait impl stands in the module of its trait, its type, or a type argument of either (E0643, [`TRAIT_COHERENCE`](reference/TRAIT_COHERENCE.md)), so no program's answer depends on who imports what first. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
-| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
+| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
-| v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
-| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
+| v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default **on Linux, macOS and Windows** for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-18 (a judgment, LLVM_BACKEND §8). If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
-**LLVM becomes the default before v0.3.0, platform by platform, and the C
-backend stays maintained** (maintainer, 2026-12-25;
+**LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
+by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
+2026-12-29 for Windows;
 [`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
 `yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
 so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
@@ -131,9 +133,9 @@ the tests that look for a false one.
 
 | Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
 | --- | --- | --- | --- | --- |
-| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
-| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check is not in the program" |
-| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. The report names a contract that contradicts itself or says nothing. Two measurements choose the order of the later passes. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
+| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check of your package is not in the program" |
+| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). `assert_by` and `calc` let an author help the search. The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 
 A release cut without its item drops the sentence and not the date. No release
 calls a program "correct": that needs a person who read its spec (SERIES_0_3
@@ -148,17 +150,17 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 
 | Release | Proofs | It lands when | What its notes may then say |
 | --- | --- | --- | --- |
-| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week | "No clause of a contract goes unchecked: it is proved, or it runs" |
+| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week; an author has a way out; what replaces Z3 is there (PROOF_KERNEL §11.6) | "No clause of a contract goes unchecked: it is proved, or it runs" |
 | v0.3.5 | **Written specs by default (S6d)**, in every package with a `yo.toml` | at most 15% of std's exported functions are waived; the eval has run and passed (its cost, about 100 USD, is not approved yet) | "Every function says what it promises, or is listed as one that does not" |
-| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "std is proved, except where it says `unsafe`" |
-| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | "The compiler is proved, except where it says `unsafe`" |
+| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "Outside `unsafe`, every index, division, shift and `requires` in std is proved, and every contract it states" |
+| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | The same sentence, of the compiler. Neither says that a function has a contract, or that an addition cannot trap |
 | v0.3.8 | **Proved by default (S7)**: a function is proved, or contains `unsafe(...)`, or the build fails. No list exempts one | PD1 to PD9 of [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) | "What is not proved does not build" |
 
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
-**The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
-missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
+**The LLVM backend after v0.3.0**, in any release whose gate holds: the two wasm
+targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the

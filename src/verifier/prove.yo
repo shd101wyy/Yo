@@ -22,11 +22,12 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { Path } :: import("std/path");
+{ replace } :: import("std/mem");
 { sha256_hex } :: import("std/crypto/sha256");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { canonical_module_file, canonical_module_path } :: import("../utils.yo");
-{ BodyKind, Callee, CheckKind, Rvalue, Stmt, StmtId } :: import("../yir/body.yo");
+{ BodyKind, Callee, CheckKind, Rvalue, Stmt, StmtId, token_position } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
@@ -542,6 +543,35 @@ _row_of :: (fn(judge : &mut _Judge, places : &mut _Places, bodies : &Bodies, b :
 /// Whether the check of `row` is proved, belongs to the body itself, and rests
 /// on contracts alone (`Proofs.proved_at`).
 _erasable_row :: (fn(row : &CheckRow, ensures(!r || row.through.is_empty())) -> (r : bool))((row.status == CheckStatus.Proved) && row.callee.is_none() && row.through.is_empty());
+/// Whether `a` stands before `b` in the report (`_place_key`).
+_stands_before :: (fn(a : &Token, b : &Token, ensures(!r || (a.*.*.module_path.* != b.*.*.module_path.*) || (a.*.*.row <= b.*.*.row))) -> (r : bool))(
+  if(a.*.*.module_path.* == b.*.*.module_path.*, (a.*.*.row < b.*.*.row) || ((a.*.*.row == b.*.*.row) && (a.*.*.column < b.*.*.column)), _place_key(&token_position(a)) < _place_key(&token_position(b)))
+);
+/// The `_place_key` before which no row of the body `n` stands: that of the body
+/// or of its first check or call. A check stands where its clause is written,
+/// so the first of a method may be in the trait whose `requires` it inherits.
+_first_place :: (fn(bodies : &Bodies, n : usize, requires(n < bodies.all.len()), ensures(!r.is_empty())) -> (r : String))({
+  body := bodies.all.index(n);
+  mut(first) := body.key.at.clone();
+  for(body.stmts.indices(), s => {
+    may_ask := match(&body.stmts(s), .Check(_, _, _) => true, .Assign(_, .Call(_, _)) => true, _ => false);
+    if(may_ask && _stands_before(&body.provenance(s).token, &first), {
+      first = body.provenance(s).token.clone();
+    });
+  });
+  _place_key(&token_position(&first))
+});
+/// A body of a run, as `_in_order` sorts them.
+_Turn :: struct(first : String, instance : String, body : usize);
+/// `which` by their first places, and the instances of one function by their
+/// types. The place in `bodies.all` is the order of evaluation, which an edit of
+/// another module changes: it is left for two evaluations of the same instance.
+_in_order :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() == which.len())) -> (r : ArrayList(_Turn)))({
+  mut(turns) := ArrayList(_Turn).with_capacity(which.len());
+  for(which, n => turns.push(_Turn(first : _first_place(bodies, n.*), instance : _instance_type(&bodies.all(n.*).key.instance), body : n.*)));
+  turns.sort_by(&mut ((a, b) => match(a.first.cmp(&b.first), .Equal => match(a.instance.cmp(&b.instance), .Equal => a.body.cmp(&b.body), o => o), o => o)));
+  turns
+});
 /// A row whose check ran out of steps in its first try.
 _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// The checks of the bodies `which` of `bodies`, each with what came of it.
@@ -549,8 +579,14 @@ _Again :: struct(row : usize, nth : usize, ways : ArrayList(usize));
 /// theorems come with it. `known` has the lines of `Proofs.verdicts` of earlier
 /// processes, whose obligations are not asked again: `yo test --prove-checks`
 /// alone passes any, from the compiles of its own run.
-prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
-  mut(rows) := ArrayList(CheckRow).new();
+///
+/// The functions are taken in the order of the source, and so are the rows that
+/// `each` gets: those of a function as soon as it is done, but for a row that a
+/// function not yet done may have one before (`_first_place`).
+prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &String, record : bool, known : &String, each : &mut Impl(FnMut(rows : &ArrayList(CheckRow)) -> unit), io : Io, ensures(!which.is_empty() || r.rows.is_empty())) -> (r : Proofs))({
+  mut(all) := ArrayList(CheckRow).new();
+  // The rows that wait for one that may stand before them, with their places.
+  mut(held) := ArrayList(Tuple(String, CheckRow)).new();
   if(which.is_empty(), {
     return(no_proofs());
   });
@@ -558,15 +594,18 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
   mut(places) := _Places(std_path : std_path.clone(), of : HashMap(String, String).new());
   // A body that was evaluated twice has its checks twice.
   mut(seen) := HashSet(String).new();
-  names := _names_of(bodies, which);
+  turns := _in_order(bodies, which);
+  order := turns.iter().map(t => t.body).collect(ArrayList(usize));
+  names := _names_of(bodies, &order);
   mut(empties) := _Empties(of : HashMap(usize, ArrayList(bool)).new());
   mut(proved_at) := ArrayList(ArrayList(StmtId)).new();
   for(&bodies.all, _ => proved_at.push(ArrayList(StmtId).new()));
-  for(which.indices(), k => {
-    found := body_obligations(bodies, which(k));
+  for(order.indices(), k => {
+    found := body_obligations(bodies, order(k));
     judge.left = FUNCTION_WORK;
     judge.again = false;
     mut(later) := ArrayList(_Again).new();
+    mut(rows) := ArrayList(CheckRow).new();
     // How many `requires` of its own, and of the call at statement `at`, came before.
     mut(own) := usize(0);
     mut(at) := usize(0);
@@ -577,7 +616,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       if(found.checks(nth).kind == CheckKind.Requires, {
         s := usize(found.checks(nth).stmt);
         if(found.checks(nth).callee.is_none(), {
-          empty = empties.has(&mut judge, bodies, which(k), own);
+          empty = empties.has(&mut judge, bodies, order(k), own);
           own = (own + usize(1));
         }, {
           if(s != at, {
@@ -585,7 +624,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
             owed = usize(0);
           });
           match(
-            _callee_at(bodies, which(k), s),
+            _callee_at(bodies, order(k), s),
             .Some(n) => {
               empty = empties.has(&mut judge, bodies, n, owed);
             },
@@ -594,8 +633,8 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
           owed = (owed + usize(1));
         });
       });
-      row := _row_of(&mut judge, &mut places, bodies, which(k), nth, &names(k), empty, &found, &ways);
-      if(_erasable_row(&row), proved_at(which(k)).push(found.checks(nth).stmt));
+      row := _row_of(&mut judge, &mut places, bodies, order(k), nth, &names(k), empty, &found, &ways);
+      if(_erasable_row(&row), proved_at(order(k)).push(found.checks(nth).stmt));
       if(seen.insert(row.id.clone()), {
         if((row.status == CheckStatus.Runs) && row.why.contains("(limit: "), later.push(_Again(row : rows.len(), nth : nth, ways : ways)));
         rows.push(row);
@@ -606,12 +645,24 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
       if(judge.left == usize(0), {
         break;
       });
-      row := _row_of(&mut judge, &mut places, bodies, which(k), a.nth, &names(k), false, &found, &a.ways);
-      if(_erasable_row(&row), proved_at(which(k)).push(found.checks(a.nth).stmt));
+      row := _row_of(&mut judge, &mut places, bodies, order(k), a.nth, &names(k), false, &found, &a.ways);
+      if(_erasable_row(&row), proved_at(order(k)).push(found.checks(a.nth).stmt));
       rows(a.row) = row;
     });
+    for(rows, row => held.push((_place_key(&row.at), row)));
+    next := turns.get(k + usize(1)).map(t => t.first.clone());
+    mut(ready) := ArrayList(CheckRow).new();
+    for(replace(&mut held, ArrayList(Tuple(String, CheckRow)).new()), h => {
+      now := match(&next, .Some(first) => (h.0 < first.*), .None => true);
+      match(h, (at, row) => if(now, ready.push(row), held.push((at, row))));
+    });
+    if(!ready.is_empty(), {
+      sort_rows(&mut ready);
+      each(&ready);
+      all.extend(ready);
+    });
   });
-  Proofs(rows : rows, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), proved_at : proved_at)
+  Proofs(rows : all, closed : judge.closed.clone(), asked : judge.fresh.len(), records : match(&judge.records, .Some(w) => w.out.clone(), .None => String.new()), verdicts : judge.fresh.clone(), proved_at : proved_at)
 });
 _count :: (fn(rows : &ArrayList(CheckRow), status : CheckStatus, ensures(r <= rows.len())) -> (r : usize))(
   rows.iter().filter({ status }(row) => (row.status == status)).count()
@@ -664,10 +715,10 @@ proofs_summary :: (fn(p : &Proofs, unchecked : usize, ensures(r.starts_with("con
   if(!p.closed.is_empty(), out.push_str(`; nothing could be proved: ${p.closed}`.as_str()));
   out
 });
-/// Where a row stands in the report: by file, then by row and column as
-/// numbers.
-_order_key :: (fn(row : &CheckRow, ensures(r.len() >= row.at.len())) -> (r : String))({
-  parts := row.at.split(":").map(p => p.to_string()).collect(ArrayList(String));
+/// Where `<file>:<row>:<column>` stands in the report: by file, then by row and
+/// column as numbers.
+_place_key :: (fn(at : &String, ensures(r.len() >= at.len())) -> (r : String))({
+  parts := at.split(":").map(p => p.to_string()).collect(ArrayList(String));
   mut(out) := String.new();
   for(parts.indices(), n => {
     if(n > usize(0), out.push_str(":"));
@@ -681,7 +732,7 @@ _order_key :: (fn(row : &CheckRow, ensures(r.len() >= row.at.len())) -> (r : Str
 });
 /// `rows` in the order of the source.
 sort_rows :: (fn(rows : &mut ArrayList(CheckRow), ensures(rows.len() == old(rows.len()))) -> unit)(
-  rows.sort_by(&mut ((a, b) => _order_key(a).cmp(&_order_key(b))))
+  rows.sort_by(&mut ((a, b) => _place_key(&a.at).cmp(&_place_key(&b.at))))
 );
 _what_text :: (fn(row : &CheckRow, ensures(r.len() >= row.kind.len())) -> (r : String))(
   match(&row.callee, .Some(c) => `${row.kind} of ${c.*}`, .None => row.kind.clone())
@@ -785,6 +836,34 @@ report_text :: (fn(p : &Proofs, ids : &ArrayList(String), json : bool, explain :
     .None => .Ok(if(json, rows_json(p, &rows, ids.len()), rows_text(&rows)))
   )
 });
+/// The text of `report_text` in parts, one after each function, so that a long
+/// run shows what it has. `waiting` has the rows of the unchecked clauses that
+/// no part had yet.
+ReportParts :: struct(waiting : ArrayList(CheckRow));
+impl(
+  ReportParts,
+  new : (fn(ids : &ArrayList(String), ensures(r.waiting.len() == ids.len())) -> (r : Self))({
+    mut(waiting) := unchecked_rows(ids);
+    sort_rows(&mut waiting);
+    Self(waiting : waiting)
+  }),
+  /// The part with `rows`, the next ones in the order of the source, and with the
+  /// unchecked clauses that stand before the last of them.
+  part : (fn(self : &mut Self, rows : &ArrayList(CheckRow), ensures(!rows.is_empty() || r.is_empty())) -> (r : String))(
+    match(
+      rows.last(),
+      .None => String.new(),
+      .Some(last) => {
+        end := _place_key(&last.at);
+        before := self.waiting.iter().take_while({ end }(w) => (_place_key(&w.at) < end)).count();
+        mut(all) := rows.clone();
+        for(usize(0) .. before, _ => all.push(self.waiting.remove(usize(0))));
+        sort_rows(&mut all);
+        rows_text(&all)
+      }
+    )
+  )
+);
 // ---------------------------------------------------------------------------
 // From one process to another
 // ---------------------------------------------------------------------------
@@ -913,6 +992,6 @@ no_proofs :: (fn(ensures(r.rows.is_empty() && r.closed.is_empty())) -> (r : Proo
   Proofs(rows : ArrayList(CheckRow).new(), closed : String.new(), asked : usize(0), records : String.new(), verdicts : ArrayList(String).new(), proved_at : ArrayList(ArrayList(StmtId)).new())
 );
 export(CheckStatus, status_text, CheckRow, kind_text, Proofs, FUNCTION_WORK, prove_checks, proved_set);
-export(proofs_summary, report_text);
+export(proofs_summary, report_text, rows_text, ReportParts);
 export(proofs_lines, read_proofs_line, no_proofs);
 export(proved_places, proved_check_that_failed);

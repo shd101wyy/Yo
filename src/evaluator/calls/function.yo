@@ -82,6 +82,7 @@
   FvCaptureSource,
   fv_capture_source,
   fv_source_name,
+  fv_source_find,
   fv_source_ty,
   fv_source_count,
   fv_source_val,
@@ -155,7 +156,7 @@
 { is_never_type, is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_float_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_tuple_type, is_function_type, is_function_type_generic, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env, run_time_aggregate_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
+{ pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_captures, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, has_free_type_variable, value_parameter_names, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
@@ -3527,7 +3528,7 @@ _sai_static_candidates :: (fn(ctor_fid : &String, m : &String, head : &String) -
   cands := impls_of_constructor_method(ctor_fid, m);
   if(cands.len() == usize(0), {
     match(
-      force_pending_impls_for_type_name(TypeHead(name : head.clone(), module : .None), Option(String).Some(m.clone())),
+      force_pending_impls_for_type_name(TypeHead(name : head.clone(), module : .None, builtin : String.new()), Option(String).Some(m.clone())),
       .Forced => {
         cands = impls_of_constructor_method(ctor_fid, m);
       },
@@ -5847,6 +5848,7 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
   });
   _note_await_graph(expr, ret_ty, args, ctx);
   if(is_io_async_call(expr), {
+    match(args.get(usize(0)), .Some(body) => _note_future_captures(ret_ty, body, ctx), .None => ());
     return(
       match(
         args.get(usize(0)),
@@ -5870,6 +5872,27 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     true => .Ok(ArrayList(String).new())
   )
 });
+/// What the future `fut_ty`, the result of an `io.async` call with the argument
+/// `body`, captured: its drop drops that, and the drop checks read it here
+/// (`type_reaches_user_drop`). A closure value's own type holds its captures.
+_note_future_captures :: (fn(fut_ty : &TypeValue, body : &AstExpr, ctx : &EvalContext) -> unit)(
+  match(
+    fut_ty,
+    Rc(.SomeT({ id : fut_id })) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(body))),
+      .Some(info) => note_future_captures(
+        fut_id,
+        match(
+          info.value(),
+          .Some(Rc(.FuncVal(fv, _))) => match(get_closure_capture_info(&fv.*.func_id), .Some(cci) => Rc.clone(cci.capture_type), .None => t_unit()),
+          _ => resolution_chain_end(&info.ty())
+        )
+      ),
+      .None => ()
+    ),
+    _ => ()
+  )
+);
 /// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): an
 /// `io.async` call is an instance, an `io.await` (or an `io.spawn_scoped`, whose
 /// child is a field of the frame) an edge from the body it is evaluated in to
@@ -9666,7 +9689,7 @@ _fv_refine_closure_expected :: (
           se_new
         }
       );
-      f_ty = _scratch_concrete_binding(&se, f_name.clone());
+      f_ty = _scratch_concrete_binding(&se, &f_name);
       if(f_ty.is_none(), {
         f_ty = _fv_where_assoc_binding(f_name.clone(), where_exprs, &se, env);
       });
@@ -10116,8 +10139,8 @@ _funcval_bind_foralls :: (
             while(sn_i < forall_names.len(), {
               sn_name := match(forall_names.get(sn_i).cloned(), .Some(n) => n, .None => String.new());
               sn_i = (sn_i + usize(1));
-              sn_ty := _scratch_concrete_binding(&se_new, sn_name.clone());
-              sn_len := match(&sn_ty, .Some(_) => String.new(), .None => match(_scratch_len_binding(&se_new, sn_name.clone()), .Some(l) => l, .None => String.new()));
+              sn_ty := _scratch_concrete_binding(&se_new, &sn_name);
+              sn_len := match(&sn_ty, .Some(_) => String.new(), .None => match(_scratch_len_binding(&se_new, &sn_name), .Some(l) => l, .None => String.new()));
               if(sn_ty.is_none() && (sn_len.len() == usize(0)), {
                 continue;
               });
@@ -10125,7 +10148,7 @@ _funcval_bind_foralls :: (
               (sn_k : usize) = usize(0);
               (sn_found : bool) = false;
               while((sn_k < se_seen_names.len()) && !sn_found, {
-                if(match(se_seen_names.get(sn_k).cloned(), .Some(n) => (n == sn_name), .None => false), {
+                if(se_seen_names(sn_k) == sn_name, {
                   sn_found = true;
                   sn_prev := match(se_seen_tys.get(sn_k).cloned(), .Some(t) => t, .None => t_unit());
                   sn_prev_len := match(se_seen_lens.get(sn_k).cloned(), .Some(l) => l, .None => String.new());
@@ -10270,25 +10293,49 @@ _funcval_bind_foralls :: (
     // ("expected a string"). See
     // issues/fixed/generic-impl-fromjson-container-decode-failures.md.
     if(!fa_bound, {
-      (fcap_i : usize) = usize(0);
       (n_fcap : usize) = fv_source_count(cap_src, cap_vals);
+      (fcap_i : usize) = fv_source_find(cap_src, &fa_name, usize(0)).unwrap_or(n_fcap);
       while((fcap_i < n_fcap) && !fa_bound, {
-        if(fv_source_name(cap_src, fcap_i) == fa_name, {
-          match(
-            fv_source_val(cap_src, cap_vals, fcap_i),
-            .Some(cvv) => match(
-              cvv,
-              // VALUE binder capture (`generic(U : usize)` := IntLit, injected
-              // by _inject_forall_captures): bind the VALUE at usize so the
-              // body's `return(U)` yields the number, not a type.
-              Rc(.IntLit(civ_raw)) => {
+        match(
+          fv_source_val(cap_src, cap_vals, fcap_i),
+          .Some(cvv) => match(
+            cvv,
+            // VALUE binder capture (`generic(U : usize)` := IntLit, injected
+            // by _inject_forall_captures): bind the VALUE at usize so the
+            // body's `return(U)` yields the number, not a type.
+            Rc(.IntLit(civ_raw)) => {
+              fa_bound_names.push(fa_name.clone());
+              fa_bound_types.push(t_usize());
+              _add_forall_cap_v := add_variable_to_env(
+                fresh_env,
+                fa_name.clone(),
+                t_usize(),
+                Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(civ_raw.clone()))),
+                true,
+                false,
+                false,
+                false,
+                synthetic_token(&fa_name, &env.module_path().*)
+              );
+              fa_bound = true;
+            },
+            Rc(.TypeVal(ctb)) => {
+              cap_ty := Rc.clone(ctb);
+              // Bind from the capture only when it is CONCRETE. A capture
+              // can hold a still-unresolved SomeT (a def-time trial's own
+              // binder echoed back) — binding that here poisons the body
+              // (`ArrayList(u8).with_capacity` regressed to "member
+              // _bytes ... Got: Type(1)" when captures ran first
+              // unconditionally); an unresolved capture falls through to
+              // the positional receiver-type-args fallback below.
+              if(!type_contains_some_type_deep(cap_ty.clone()), {
                 fa_bound_names.push(fa_name.clone());
-                fa_bound_types.push(t_usize());
-                _add_forall_cap_v := add_variable_to_env(
+                fa_bound_types.push(cap_ty.clone());
+                _add_forall_cap := add_variable_to_env(
                   fresh_env,
-                  fa_name.clone(),
-                  t_usize(),
-                  Option(EvalValue).Some(Rc.new(EvalValueNode.IntLit(civ_raw.clone()))),
+                  &fa_name,
+                  Rc.new(TypeValueNode.TypeUni(usize(0))),
+                  Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(cap_ty))),
                   true,
                   false,
                   false,
@@ -10296,39 +10343,13 @@ _funcval_bind_foralls :: (
                   synthetic_token(&fa_name, &env.module_path().*)
                 );
                 fa_bound = true;
-              },
-              Rc(.TypeVal(ctb)) => {
-                cap_ty := Rc.clone(ctb);
-                // Bind from the capture only when it is CONCRETE. A capture
-                // can hold a still-unresolved SomeT (a def-time trial's own
-                // binder echoed back) — binding that here poisons the body
-                // (`ArrayList(u8).with_capacity` regressed to "member
-                // _bytes ... Got: Type(1)" when captures ran first
-                // unconditionally); an unresolved capture falls through to
-                // the positional receiver-type-args fallback below.
-                if(!type_contains_some_type_deep(cap_ty.clone()), {
-                  fa_bound_names.push(fa_name.clone());
-                  fa_bound_types.push(cap_ty.clone());
-                  _add_forall_cap := add_variable_to_env(
-                    fresh_env,
-                    &fa_name,
-                    Rc.new(TypeValueNode.TypeUni(usize(0))),
-                    Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(cap_ty))),
-                    true,
-                    false,
-                    false,
-                    false,
-                    synthetic_token(&fa_name, &env.module_path().*)
-                  );
-                  fa_bound = true;
-                });
-              },
-              _ => ()
-            ),
-            .None => ()
-          );
-        });
-        fcap_i = (fcap_i + usize(1));
+              });
+            },
+            _ => ()
+          ),
+          .None => ()
+        );
+        fcap_i = fv_source_find(cap_src, &fa_name, fcap_i + usize(1)).unwrap_or(n_fcap);
       });
     });
     // Fallback: bind the i-th generic param from the receiver's i-th type
@@ -10405,7 +10426,7 @@ _funcval_bind_foralls :: (
         cx_prev := match(fa_bound_types.get(cx_b).cloned(), .Some(t) => t, .None => t_unit());
         cx_b = (cx_b + usize(1));
         match(
-          _scratch_concrete_binding(&cx_env, cx_name.clone()),
+          _scratch_concrete_binding(&cx_env, &cx_name),
           .Some(cx_now) => if(bound_types_conflict(&cx_prev, &cx_now), {
             fa_conflict_names.push(cx_name.clone());
             fa_conflicts.push(_forall_conflict_message(&cx_name, &cx_prev, String.from(cond(pre_forall_names.contains(&cx_name) => "the explicit generic(...) argument", true => "the other arguments")), &cx_now, cx_i));
@@ -10415,7 +10436,7 @@ _funcval_bind_foralls :: (
         );
         // A written `generic(usize(5))` against an argument of another length.
         match(
-          (pre_forall_names.index_of(&cx_name), _scratch_len_binding(&cx_env, cx_name.clone())),
+          (pre_forall_names.index_of(&cx_name), _scratch_len_binding(&cx_env, &cx_name)),
           (.Some(cx_w), .Some(cx_len)) => match(
             &pre_forall_vals(cx_w),
             Rc(.IntLit(cx_raw)) => if(cx_raw.* != cx_len, {

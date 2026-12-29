@@ -1,0 +1,477 @@
+//! The ties that the `where` of an impl puts between the parts of its type.
+//!
+//! `impl(generic(S : Type, R : Type), where(S <: Sink(R)), Pump(S, R), Run(…))`
+//! lets the body of `run` put what the `R` of its receiver holds into the `S`: its
+//! own signature says so, and a call by that signature makes it true. A call by the
+//! signature of the TRAIT has one variable for the receiver, `Self`, and knows
+//! nothing of the two. So what an impl's bounds say of the type it is for is asked
+//! here, by position of the type, and it holds wherever a type is used as one that
+//! has the trait: at a call by the trait's signature (`Self`), and for each type
+//! argument that a signature bounds by the trait.
+//!
+//! What a body takes as known and what a call has to make true are one answer
+//! (`ties_of`), so that no body knows more than its callers give.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, SharedList, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
+{ sig_params, sig_result } :: import("../../yir/place-type.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ TypeWalk, TypeView, TypeBinding, TypePositions, Position, VariableSlot, VariableFlow, AssociatedOrigin, ShapeError, type_view, positions, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, variables_in, written_by, function_of, one_with } :: import("./relate.yo");
+/// An impl of a trait for a type, as it is written: the type it is for, over its
+/// binders, and its `where`: `bounded(i)` has the trait `traits(i)`.
+ImplWritten :: struct(self_ : TypeValue, bounded : ArrayList(TypeValue), traits : ArrayList(TypeValue));
+/// The impls of a trait that may be the one a type has it by.
+ImplsFn :: (fn(ty : &TypeValue, trait_ty : &TypeValue) -> ArrayList(ImplWritten));
+/// What position `from` of a type holds may go to its position `into`, and with
+/// none to where nothing that ends may be.
+Tie :: struct(from : usize, into : Option(usize));
+derive(Tie, Clone, Eq(Tie));
+/// The flows that bounds make possible between the variables of a signature, and
+/// the positions that may go where nothing that ends may be.
+VariableEdges :: struct(flows : ArrayList(VariableFlow), into_static : ArrayList(VariableSlot));
+// The positions of `view` that are a variable's, each with its place in the type.
+_Slots :: ArrayList(Option(VariableSlot));
+_slots_in :: (fn(table : &TypePositions, ensures(slots.len() == table.positions.len())) -> (slots : _Slots))({
+  slots := _Slots.new();
+  (i : usize) = usize(0);
+  while(i < table.positions.len(), i = (i + usize(1)), {
+    slots.push(if(table.positions(i).per_call, Option(VariableSlot).None, table.positions(i).variable.clone()));
+  });
+  slots
+});
+_flow :: (fn(e : &mut VariableEdges, from : &VariableSlot, into : &VariableSlot, ensures(e.flows.len() >= old(e.flows.len()))) -> unit)({
+  if((from != into) && !e.flows.iter().any({ from, into }(f) => ((f.from == from.*) && (f.into == into.*))), {
+    e.flows.push(VariableFlow(from : from.clone(), into : into.clone()));
+  });
+});
+_all_flow :: (fn(e : &mut VariableEdges, from : &_Slots, into : &_Slots, ensures(e.flows.len() >= old(e.flows.len()))) -> unit)({
+  for(from, a => for(into, b => match(a, .Some(x) => match(b, .Some(y) => _flow(e, x, y), .None => ()), .None => ())));
+});
+_ends_nowhere :: (fn(e : &mut VariableEdges, slot : &Option(VariableSlot), ensures(e.into_static.len() >= old(e.into_static.len()))) -> unit)(
+  match(slot, .Some(x) => if(!e.into_static.contains(x), e.into_static.push(x.clone())), .None => ())
+);
+/// The traits that bound `v`: its own, those that `impl_`'s `where` gives it, and
+/// those that they are bounded by.
+_bounds_of :: (
+  fn(
+    v : &TypeValue,
+    bounded : &ArrayList(TypeValue),
+    traits : &ArrayList(TypeValue),
+    ensures(match(v, Rc(.SomeT({ id : _ })) => true, _ => all.is_empty()))
+  ) -> (all : ArrayList(TypeValue))
+)({
+  all := ArrayList(TypeValue).new();
+  (id, own) := match(v, Rc(.SomeT({ id, bounds })) => (id.clone(), bounds.required()), _ => return(all));
+  for(&own, t => all.push(Rc.clone(t)));
+  (i : usize) = usize(0);
+  while((i < bounded.len()) && (i < traits.len()), i = (i + usize(1)), {
+    if(match(&bounded(i), Rc(.SomeT({ id : other })) => (other.* == id), _ => false) && !_has(&all, &traits(i)), all.push(Rc.clone(traits(i))));
+  });
+  (t : usize) = usize(0);
+  while(t < all.len(), t = (t + usize(1)), {
+    above := match(&all(t), Rc(.TraitT({ body })) => body.self_constraints(), _ => ArrayList(TypeValue).new());
+    for(&above, x => if(!_has(&all, x), all.push(Rc.clone(x))));
+  });
+  all
+});
+_has :: (fn(traits : &ArrayList(TypeValue), t : &TypeValue, ensures(!yes || !traits.is_empty())) -> (yes : bool))({
+  key := type_key(t);
+  traits.iter().any({ &key }(x) => (type_key(x) == key.*))
+});
+_id_of :: (
+  fn(
+    t : &TypeValue,
+    ensures(match(t, Rc(.SomeT({ id : own })) => (known_by == own.*), _ => known_by.is_empty()))
+  ) -> (known_by : String)
+)(match(t, Rc(.SomeT({ id : own })) => own.clone(), _ => String.new()));
+_type_at :: (fn(as_ : &String, bindings : &ArrayList(TypeBinding), ensures(ty.is_none() || !bindings.is_empty())) -> (ty : Option(TypeValue)))({
+  for(
+    bindings,
+    b => if((b.as_ == as_.*) && b.ty.is_some(), {
+      return(b.ty.clone());
+    })
+  );
+  .None
+});
+/// The flows that the bounds of the variables `met` make possible. `bindings` says
+/// what each is and `said` what an associated type of one holds; `bounded` and
+/// `traits` are the bounds that the variables do not say themselves
+/// (`ImplWritten`), `asked` the types whose ties are being asked for.
+_variable_edges :: (
+  fn(
+    w : &mut TypeWalk,
+    impls : ImplsFn,
+    met : &ArrayList(TypeValue),
+    bindings : &ArrayList(TypeBinding),
+    said : &ArrayList(AssociatedOrigin),
+    bounded : &ArrayList(TypeValue),
+    traits : &ArrayList(TypeValue),
+    asked : &ArrayList(String),
+    ensures(match(&r, .Ok(e) => (!met.is_empty() || e.flows.is_empty()), .Err(_) => true))
+  ) -> (r : Result(VariableEdges, ShapeError))
+)({
+  mut(e) := VariableEdges(flows : ArrayList(VariableFlow).new(), into_static : ArrayList(VariableSlot).new());
+  (i : usize) = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    as_ := match(one_with(&met(i), met, bindings), .Some(a) => a, .None => continue);
+    bounds := _bounds_of(&met(i), bounded, traits);
+    if(bounds.is_empty(), {
+      continue;
+    });
+    own := _slots_in(&try(positions(w, &TypeView(ty : Rc.clone(met(i)), bindings : bindings.clone()))));
+    ty := _type_at(&as_, bindings);
+    callee := match(&ty, .Some(is_) => function_of(is_), .None => Option(TypeValue).None);
+    (t : usize) = usize(0);
+    while(t < bounds.len(), t = (t + usize(1)), {
+      match(
+        &bounds(t),
+        Rc(.TraitT({ body, assoc_constraint_types })) => {
+          try(_by_members(w, &as_, &own, &body.field_types(), met, bindings, &mut e));
+          try(_by_associated(w, &as_, &own, &assoc_constraint_types.*.*.items, met, bindings, said, &mut e));
+          match(
+            &ty,
+            .Some(is_) => try(_tie(w, impls, is_, &bounds(t), &own, asked, &mut e)),
+            .None => ()
+          );
+        },
+        Rc(.FnTraitT({ base_name : _ })) => try(_by_function(w, &own, &bounds(t), &callee, bindings, &mut e)),
+        _ => ()
+      );
+    });
+  });
+  .Ok(e)
+});
+/// The flows inside each of the variables `met` alone: what the impls, by which the
+/// type of one has the traits it is bounded by, put from one part of it into another.
+/// A signature makes them possible for its body, and each of its calls makes them true.
+/// `of_trait` is the trait that writes the signature, where one does: its `Self` has no
+/// bound of its own, and has that trait.
+own_ties :: (
+  fn(w : &mut TypeWalk, impls : ImplsFn, met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), of_trait : &Option(TypeValue), ensures(match(&r, .Ok(e) => (!met.is_empty() || e.flows.is_empty()), .Err(_) => true))) -> (r : Result(VariableEdges, ShapeError))
+)({
+  mut(e) := VariableEdges(flows : ArrayList(VariableFlow).new(), into_static : ArrayList(VariableSlot).new());
+  selves := ArrayList(TypeValue).new();
+  traits := ArrayList(TypeValue).new();
+  match(
+    of_trait,
+    .Some(t) => for(
+      met,
+      v => if(match(v, Rc(.SomeT({ name })) => (name.* == "Self"), _ => false), {
+        selves.push(Rc.clone(v.*));
+        traits.push(Rc.clone(t.*));
+      })
+    ),
+    .None => ()
+  );
+  mut(read) := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    as_ := match(one_with(&met(i), met, bindings), .Some(a) => a, .None => continue);
+    if(read.contains(&as_), {
+      continue;
+    });
+    read.push(as_.clone());
+    ty := match(_type_at(&as_, bindings), .Some(t) => t, .None => continue);
+    own := _slots_in(&try(positions(w, &TypeView(ty : Rc.clone(met(i)), bindings : bindings.clone()))));
+    for(&_bounds_of(&met(i), &selves, &traits), b => try(_tie(w, impls, &ty, b, &own, &ArrayList(String).new(), &mut e)));
+  });
+  .Ok(e)
+});
+/// The ties of a `ty` as one that has the trait `bound`, between the slots `own` of
+/// the variable that is a `ty`.
+_tie :: (
+  fn(w : &mut TypeWalk, impls : ImplsFn, ty : &TypeValue, bound : &TypeValue, own : &_Slots, asked : &ArrayList(String), e : &mut VariableEdges, ensures(e.flows.len() >= old(e.flows.len()))) -> Result(unit, ShapeError)
+)({
+  ties := try(ties_of(w, impls, ty, bound, asked));
+  for(
+    &ties,
+    tie => match(
+      _slot_at(own, tie.from),
+      .Some(from) => match(tie.into, .Some(k) => match(_slot_at(own, k), .Some(into) => _flow(e, &from, &into), .None => ()), .None => _ends_nowhere(e, &Option(VariableSlot).Some(from))),
+      .None => ()
+    )
+  );
+  .Ok(())
+});
+/// The slot of a variable that has the index `at` in what the variable is.
+_slot_at :: (fn(own : &_Slots, at : usize, ensures(slot.is_none() || !own.is_empty())) -> (slot : Option(VariableSlot)))({
+  for(
+    own,
+    s => match(
+      s,
+      .Some(x) => if(x.at == at, {
+        return(.Some(x.clone()));
+      }),
+      .None => ()
+    )
+  );
+  .None
+});
+/// A member of a trait can store in the bounded value what a type argument of the
+/// trait holds (`take(self : &mut Self, v : R)` of `Sink(R)`), and hand it out.
+_by_members :: (
+  fn(w : &mut TypeWalk, of_ : &String, own : &_Slots, members : &ArrayList(TypeValue), met : &ArrayList(TypeValue), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.flows.len() >= old(e.flows.len()))) -> Result(unit, ShapeError)
+)({
+  named := try(variables_in(members));
+  mut(read) := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < named.len(), i = (i + usize(1)), {
+    as_ := match(one_with(&named(i), met, bindings), .Some(a) => a, .None => continue);
+    if((as_ == of_.*) || read.contains(&as_), {
+      continue;
+    });
+    read.push(as_);
+    other := _slots_in(&try(positions(w, &TypeView(ty : Rc.clone(named(i)), bindings : bindings.clone()))));
+    _all_flow(e, &other, own);
+    _all_flow(e, own, &other);
+  });
+  .Ok(())
+});
+/// An associated type of the bounded one holds what the impl says it does, and all
+/// of it where nothing says so.
+_by_associated :: (
+  fn(
+    w : &mut TypeWalk,
+    of_ : &String,
+    own : &_Slots,
+    types : &ArrayList(TypeValue),
+    met : &ArrayList(TypeValue),
+    bindings : &ArrayList(TypeBinding),
+    said : &ArrayList(AssociatedOrigin),
+    e : &mut VariableEdges,
+    ensures(e.flows.len() >= old(e.flows.len()))
+  ) -> Result(unit, ShapeError)
+)({
+  named := try(variables_in(types));
+  (i : usize) = usize(0);
+  while(i < named.len(), i = (i + usize(1)), {
+    if(match(one_with(&named(i), met, bindings), .Some(a) => (a == of_.*), .None => true), {
+      continue;
+    });
+    for(
+      &_slots_in(&try(positions(w, &TypeView(ty : Rc.clone(named(i)), bindings : bindings.clone())))),
+      s => match(
+        s,
+        .Some(into) => match(
+          said_of(said, into),
+          .Some(from) => for(&from, x => _flow(e, x, into)),
+          .None => for(own, o => match(o, .Some(x) => _flow(e, x, into), .None => ()))
+        ),
+        .None => ()
+      )
+    );
+  });
+  .Ok(())
+});
+/// The labels of the parameters of `f`, a function type or a function trait.
+_labels_of :: (
+  fn(
+    f : &TypeValue,
+    ensures(match(f, Rc(.Func({ meta : _ })) => true, Rc(.FnTraitT({ base_name : _ })) => true, _ => labels.is_empty()))
+  ) -> (labels : ArrayList(String))
+)(
+  match(f, Rc(.Func({ meta })) => meta.*.*.param_labels.*.items.clone(), Rc(.FnTraitT({ call_param_labels })) => call_param_labels.*.*.items.clone(), _ => ArrayList(String).new())
+);
+/// A function that the bound `bound` lets a body call: it may keep what it is
+/// given, and its result holds what the function's own type says, `callee`. One that
+/// says nothing there may give back all that it was given and all that it has.
+_by_function :: (
+  fn(w : &mut TypeWalk, own : &_Slots, bound : &TypeValue, callee : &Option(TypeValue), bindings : &ArrayList(TypeBinding), e : &mut VariableEdges, ensures(e.flows.len() >= old(e.flows.len()))) -> Result(unit, ShapeError)
+)({
+  params := sig_params(bound);
+  taken := match(callee, .Some(f) => sig_params(f), .None => ArrayList(TypeValue).new());
+  known := (callee.is_some() && (taken.len() == params.len()));
+  labels := match(callee, .Some(f) => _labels_of(f), .None => ArrayList(String).new());
+  given := ArrayList(_Slots).new();
+  spelled := ArrayList(ArrayList(Position)).new();
+  (k : usize) = usize(0);
+  while(k < params.len(), k = (k + usize(1)), {
+    table := try(positions(w, &TypeView(ty : Rc.clone(params(k)), bindings : bindings.clone())));
+    slots := _slots_in(&table);
+    theirs := if(known, try(positions(w, &type_view(&taken(k)))).positions.clone(), ArrayList(Position).new());
+    _all_flow(e, &slots, own);
+    (p : usize) = usize(0);
+    while(p < slots.len(), p = (p + usize(1)), {
+      if(table.positions(p).invariant, {
+        for(own, o => match(o, .Some(x) => match(&slots(p), .Some(y) => _flow(e, x, y), .None => ()), .None => ()));
+      });
+      if((theirs.len() == slots.len()) && is_static_origin(&theirs(p).origin), _ends_nowhere(e, &slots(p)));
+    });
+    given.push(slots);
+    spelled.push(theirs);
+  });
+  result := match(sig_result(bound), .Some(r) => r, .None => return(.Ok(())));
+  gets := _slots_in(&try(positions(w, &TypeView(ty : result, bindings : bindings.clone()))));
+  gives := match(callee, .Some(f) => match(sig_result(f), .Some(r) => try(positions(w, &type_view(&r))).positions.clone(), .None => ArrayList(Position).new()), .None => ArrayList(Position).new());
+  (j : usize) = usize(0);
+  while(j < gets.len(), j = (j + usize(1)), {
+    into := match(&gets(j), .Some(x) => x.clone(), .None => continue);
+    names := if(known && (gives.len() == gets.len()), _names_at(&gives(j)), Option(ArrayList(String)).None);
+    if(match(&names, .Some(ns) => ns.is_empty(), .None => false), {
+      continue;
+    });
+    for(own, o => match(o, .Some(x) => _flow(e, x, &into), .None => ()));
+    k = usize(0);
+    while(k < given.len(), k = (k + usize(1)), {
+      whole := match(&names, .Some(ns) => match(labels.get(k), .Some(l) => ns.contains(l), .None => false), .None => true);
+      (p : usize) = usize(0);
+      while(p < given(k).len(), p = (p + usize(1)), {
+        one := (
+          whole || match(
+            &names,
+            .Some(ns) => (
+              (p >= spelled(k).len()) || match(_names_at(&spelled(k)(p)), .Some(theirs) => theirs.iter().any({ ns }(n) => ns.*.contains(n)), .None => false)
+            ),
+            .None => true
+          )
+        );
+        match(&given(k)(p), .Some(x) => if(one, _flow(e, x, &into)), .None => ());
+      });
+    });
+  });
+  .Ok(())
+});
+/// The names that a position of a type spells: none for `static`, `.None` where it
+/// says nothing.
+_names_at :: (fn(p : &Position, ensures(!is_static_origin(&p.origin) || names.is_some())) -> (names : Option(ArrayList(String))))(
+  cond(
+    is_static_origin(&p.origin) => .Some(ArrayList(String).new()),
+    true => match(t_origin_spelled_names(&p.origin), .Some(ns) => .Some(ns.*.items.clone()), .None => .None)
+  )
+);
+/// All that what `from` holds may come to be in.
+_reached :: (fn(e : &VariableEdges, from : &VariableSlot, ensures(!all.is_empty())) -> (all : ArrayList(VariableSlot)))({
+  all := ArrayList(VariableSlot).new();
+  all.push(from.clone());
+  (i : usize) = usize(0);
+  while(i < all.len(), i = (i + usize(1)), {
+    for(&e.flows, f => if((f.from == all(i)) && !all.contains(&f.into), all.push(f.into.clone())));
+  });
+  all
+});
+/// What a member of an impl of the trait `trait_ty` takes as known of its receiver, an
+/// instance `self_ty` of the type `written` that the impl is for: the ties of that
+/// type as one that has the trait, between the variables of the impl.
+member_ties :: (
+  fn(w : &mut TypeWalk, impls : ImplsFn, written : &TypeValue, bindings : &ArrayList(TypeBinding), self_ty : &TypeValue, trait_ty : &TypeValue, ensures(match(&r, .Ok(flows) => (!bindings.is_empty() || flows.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(VariableFlow), ShapeError))
+)({
+  mut(e) := VariableEdges(flows : ArrayList(VariableFlow).new(), into_static : ArrayList(VariableSlot).new());
+  if(bindings.is_empty(), {
+    return(.Ok(ArrayList(VariableFlow).new()));
+  });
+  own := _slots_in(&try(positions(w, &TypeView(ty : Rc.clone(written.*), bindings : bindings.clone()))));
+  ties := try(ties_of(w, impls, self_ty, trait_ty, &ArrayList(String).new()));
+  for(&ties, tie => {
+    at := match(tie.into, .Some(k) => k, .None => continue);
+    if((tie.from < own.len()) && (at < own.len()), match(&own(tie.from), .Some(from) => match(&own(at), .Some(into) => _flow(&mut e, from, into), .None => ()), .None => ()));
+  });
+  { flows, into_static : _ } := e;
+  .Ok(flows)
+});
+/// What the impls by which `ty` has the trait `trait_ty` may put from one position
+/// of a `ty` into another. A type that comes back to itself (`asked`) adds nothing
+/// the second time. The positions of `ty` are those of `positions(ty)`.
+ties_of :: (
+  fn(
+    w : &mut TypeWalk,
+    impls : ImplsFn,
+    ty : &TypeValue,
+    trait_ty : &TypeValue,
+    asked : &ArrayList(String),
+    ensures(
+      match(
+        &r,
+        .Ok(ties) => (
+          ties.is_empty() || match(trait_ty, Rc(.TraitT({ id : _ })) => true, _ => false)
+        ),
+        .Err(_) => true
+      )
+    )
+  ) -> (r : Result(ArrayList(Tie), ShapeError))
+)({
+  ties := ArrayList(Tie).new();
+  if(match(trait_ty, Rc(.TraitT({ id : _ })) => false, _ => true), {
+    return(.Ok(ties));
+  });
+  count := try(positions(w, &type_view(ty))).positions.len();
+  if(count == usize(0), {
+    return(.Ok(ties));
+  });
+  key := `${type_key(ty)}|${type_key(trait_ty)}`;
+  if(asked.contains(&key), {
+    return(.Ok(ties));
+  });
+  inner := asked.clone();
+  inner.push(key);
+  written := impls(ty, trait_ty);
+  (i : usize) = usize(0);
+  while(i < written.len(), i = (i + usize(1)), {
+    try(_ties_of_impl(w, impls, &written(i), ty, count, &inner, &mut ties));
+  });
+  .Ok(ties)
+});
+_ties_of_impl :: (
+  fn(w : &mut TypeWalk, impls : ImplsFn, impl_ : &ImplWritten, ty : &TypeValue, count : usize, asked : &ArrayList(String), ties : &mut ArrayList(Tie), ensures(ties.len() >= old(ties.len()))) -> Result(unit, ShapeError)
+)({
+  slots := ArrayList(TypeValue).new();
+  slots.push(Rc.clone(impl_.self_));
+  mut(met) := try(variables_of_signature(&slots));
+  for(&impl_.bounded, v => met.push(Rc.clone(v)));
+  (t : usize) = usize(0);
+  while(t < impl_.traits.len(), t = (t + usize(1)), {
+    mut(more) := try(variables_in(&written_by(&impl_.traits(t))));
+    met.append(&mut more);
+  });
+  mut(insts) := ArrayList(TypeValue).new();
+  insts.push(Rc.clone(ty.*));
+  mut(bindings) := try(bindings_by_instance(&slots, &insts));
+  // One that only a bound writes is known by nothing yet.
+  (i : usize) = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    if(one_with(&met(i), &met, &bindings).is_none(), {
+      id := _id_of(&met(i));
+      if(!id.is_empty(), bindings.push(TypeBinding(id : id.clone(), ty : .None, as_ : id, whole : false)));
+    });
+  });
+  // A function that is one of the parts says what its bound's types are.
+  i = usize(0);
+  while(i < met.len(), i = (i + usize(1)), {
+    callee := match(one_with(&met(i), &met, &bindings), .Some(as_) => match(_type_at(&as_, &bindings), .Some(is_) => function_of(&is_), .None => .None), .None => .None);
+    match(
+      callee,
+      .Some(f) => for(
+        &_bounds_of(&met(i), &impl_.bounded, &impl_.traits),
+        b => if(match(b, Rc(.FnTraitT({ base_name : _ })) => true, _ => false) && (sig_params(b).len() == sig_params(&f).len()), {
+          bindings = try(bind_from_instance(bindings, &_all_slots(b), &_all_slots(&f)));
+        })
+      ),
+      .None => ()
+    );
+  });
+  said := try(associated_origins(w, &slots, &bindings));
+  e := try(_variable_edges(w, impls, &met, &bindings, &said, &impl_.bounded, &impl_.traits, asked));
+  if(e.flows.is_empty() && e.into_static.is_empty(), {
+    return(.Ok(()));
+  });
+  own := _slots_in(&try(positions(w, &TypeView(ty : Rc.clone(impl_.self_), bindings : bindings.clone()))));
+  (a : usize) = usize(0);
+  while(a < count, a = (a + usize(1)), {
+    // An impl whose type has not the positions of `ty` says nothing of one.
+    all := if(own.len() == count, match(&own(a), .Some(from) => _reached(&e, from), .None => ArrayList(VariableSlot).new()), ArrayList(VariableSlot).new());
+    (b : usize) = usize(0);
+    while(b < count, b = (b + usize(1)), {
+      tied := if(own.len() == count, match(&own(b), .Some(into) => all.contains(into), .None => false), true);
+      tie := Tie(from : a, into : .Some(b));
+      if((a != b) && tied && !ties.contains(&tie), ties.push(tie));
+    });
+    ends := Tie(from : a, into : .None);
+    if(all.iter().any({ &e }(x) => e.into_static.contains(x)) && !ties.contains(&ends), ties.push(ends));
+  });
+  .Ok(())
+});
+_all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -> (slots : ArrayList(TypeValue)))({
+  mut(slots) := sig_params(f);
+  match(sig_result(f), .Some(r) => slots.push(r), .None => ());
+  slots
+});
+export(ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties);

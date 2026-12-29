@@ -10,6 +10,7 @@
 { t_refine_inner, t_unrefined, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../expr.yo");
 { RefCell } :: import("std/sync/refcell");
+{ canonical_module_path } :: import("../utils.yo");
 // ---------------------------------------------------------------------------
 // Type-declaration MODULE registry — which module declared a struct / enum /
 // union, keyed by the type id its declaration minted. `TypeValue` carries no
@@ -41,6 +42,19 @@ type_decl_module :: (fn(type_id_ : &String) -> Option(String))(
       Option(String).None
     }
   )
+);
+/// An extern type (`extern("Yo", X : Type)`, or one of a `c_include`) is the C
+/// type it names, so any number of modules can declare it. Each is recorded
+/// under a key of its own.
+_extern_decl_key :: (fn(ty : &TypeValue, module_path : &String, ensures(r.is_some() == match(ty, Rc(.ExternOpaqueT(..)) => true, _ => false))) -> (r : Option(String)))(
+  match(ty, Rc(.ExternOpaqueT({ name, c_name })) => .Some(`extern ${if(c_name.is_empty(), name.clone(), c_name.clone())} ${canonical_module_path(module_path)}`), _ => .None)
+);
+register_extern_type_decl :: (fn(ty : &TypeValue, module_path : &String) -> unit)(
+  match(_extern_decl_key(ty, module_path), .Some(key) => register_type_decl_module(&key, module_path), .None => ())
+);
+/// Does the module `module_path` declare the extern type `ty`?
+declares_extern_type :: (fn(ty : &TypeValue, module_path : &String, ensures(!r || match(ty, Rc(.ExternOpaqueT(..)) => true, _ => false))) -> (r : bool))(
+  match(_extern_decl_key(ty, module_path), .Some(key) => type_decl_module(&key).is_some(), .None => false)
 );
 // ---------------------------------------------------------------------------
 // enum id → DECLARATION identity (`stable_decl_key` of the `enum(...)` node),
@@ -1473,6 +1487,8 @@ can_optimize_as_nullable_pointer :: (fn(t_in : &TypeValue) -> Option(TypeValue))
 });
 
 export(
+  register_extern_type_decl,
+  declares_extern_type,
   can_optimize_as_nullable_pointer,
   // Variant-shape predicates (relocated from type.yo in Phase A.3.2)
   is_int_type,

@@ -10,6 +10,11 @@ recommendation on a design matter; the ruling and its reasons are
 > like to make it the default backend while still maintaining the C backend, like Zig. And I also would like to have it
 > shipped before v0.3.0 so please also plan it and update the ROADMAP.md."
 
+> **The maintainer, 2026-12-29:** "Lets make sure the roadmap has Windows using llvm backend by default as well before
+> v0.3.0"
+
+The second sentence overturns row 2 of §12: Windows was allowed to flip after v0.3.0, and now v0.3.0 waits for it.
+
 So three things are not open: LLVM becomes the default, the C backend is maintained, and it ships before v0.3.0. This
 document is how, in what order, and what it costs and moves.
 
@@ -33,7 +38,7 @@ the freeze it amended (`AGENTS.never-freeze`).
 
 | # | Question | Decision |
 | --- | --- | --- |
-| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS. Windows flips when its gate holds, which may be after v0.3.0. The two wasm targets stay on C |
+| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS, and v0.2.101 at the latest Windows: v0.3.0 waits for all three (*amended 2026-12-29*). The two wasm targets stay on C |
 | LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
 | LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
 | LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
@@ -169,14 +174,20 @@ be `size_of(T)` left for it.
   compile error on the leg whose triple it is wrong for: Linux, musl, macOS, Windows, arm64, both wasm targets. This
   starts in v0.2.95, weeks before an IR function runs. (M: the compiler's own C declares about 13,800 structs, and
   20,000 such asserts of size and alignment over its types added 1.3% to `clang -fsyntax-only` of it, 0.1 s.)
-- **The facts probe.** An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted under a `c_type` spelling and a
-  type of the runtime's own header have the layout the header gives them. `yo` writes a C file that includes the
-  headers and holds one array of `sizeof`, `_Alignof` and `offsetof` values, runs `clang -S -emit-llvm` on it and
-  reads one line (M: `@yo_probe = … constant [17 x i64] [i64 144, i64 8, i64 48, …]`, the same line from clang 18, 21,
-  22 and `zig cc`, 0.2 to 0.4 s on a loaded machine; for a Windows target the numbers differ, as they should). The
-  result is cached by compiler, triple, flags and header set. An async frame embeds runtime types (R:
-  `__YO_IO_OP_SLOT_SIZE`, `_Alignas(T) unsigned char slot[…]` in `exprs/async.yo`), so most programs need the probe
-  once.
+- **The facts probe** (`src/codegen/llvm/probe.yo`). An extern type (`FILE`, `struct tm`, `pid_t`), a struct adopted
+  under a `c_type` spelling and a type of the run time (its mutex, its atomics) have the layout the header gives them.
+  `yo` asks the C compiler once per program: one C file that begins with the includes and the run time's declarations
+  as they stand in the program's own C, then for each type one array (`sizeof`, `_Alignof`, its kind from `_Generic`,
+  and the size and `offsetof` of each field the program declares) and one function that returns it. It is compiled to
+  IR (`clang -S -emit-llvm`), of which the arrays and the `define` lines are read: a floating-point number in the
+  return type says that C passes some of the type in such a register, which no size tells. A type C refuses (an
+  incomplete struct) is left out and the rest are asked again. The answer becomes the type's shape, so `layout_of` and
+  the ABI treat it like a type of the language; bytes that no declared field covers are integers in it. The program's
+  body stays C, counted, for a type C says too little of: an aggregate of at most 32 bytes with a floating-point
+  number that no declared field names, one aligned to more than 8 bytes, a field whose declared size is not C's. The
+  answer is kept in the shared cache under the compiler, the flags and what the preprocessor makes of the file, so a
+  changed header asks again. (The first measurement: one array, the same line from clang 18, 21, 22 and `zig cc`, 0.2
+  to 0.4 s on a loaded machine.)
 
 So `--emit-llvm` needs a clang at emission time for a program that lays out a C type, where `--emit-c` needs none.
 That is accepted: Zig's `@cImport` needs the headers at compile time for the same reason.
@@ -260,15 +271,16 @@ nothing to IR). So:
 | --- | --- | --- |
 | `nounwind` on every function | a panic ends the process; nothing unwinds (`ERRORS_AS_VALUES` E-5) | the first printer |
 | `noreturn`, `cold` on the panic entry | its definition | the first printer |
+| `uwtable` on every definition, on Windows | the x64 and the arm64 ABI: the system walks a stack through these tables, and takes a function without one for a function without a frame (M: 3 frames found of 26 on x64, §9). `llvm-body.test.yo` checks that each definition has it | the Windows probe, v0.2.97 |
 | `sanitize_address`, `sanitize_thread` | the build's flag | the first printer |
 | `zeroext`, `signext`, `sret`, `byval` | the C ABI, checked by §3.4's oracle | the first printer |
 
 Everything in §3.7 becomes such a row when its time comes.
 
-**Open, for `ll-debug` and the Windows gate:** a function with `nounwind` and without `uwtable` gets no unwind table (M:
-clang 21.1.8 for x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable`
-and for C). clang's C front end adds the attribute there; the writer does not. Whoever needs a backtrace without debug
-information, or Windows x64's stack walk, adds it as a row.
+**Open, for `ll-debug`:** a function with `nounwind` and without `uwtable` gets no unwind table (M: clang 21.1.8 for
+x86_64 Linux writes no `.eh_frame` for the writer's text, and writes one for the same text with `uwtable` and for C).
+clang's C front end adds the attribute there; the writer adds it on Windows alone. Whoever needs a backtrace without
+debug information elsewhere adds it as a row.
 
 ### 3.7 Speed: what was missed, and why it waits
 
@@ -415,7 +427,7 @@ the texts read on 2026-12-25; not legal advice):
 | `x86_64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L (§7.2) on Linux | the release's musl build already compiles with clang (R) |
 | `aarch64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L on the arm64 leg | |
 | `aarch64-apple-darwin`, `x86_64-apple-darwin` | v0.2.100 | G-L on macOS | the Intel leg is the battery's slowest (R: `CI_ONE_HOUR`) |
-| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | when G-L holds there: v0.2.100, v0.2.101 or v0.3.1 | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item I would not promise before v0.3.0 |
+| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, and their `-gnullvm` twins once BUNDLED_TOOLCHAIN S3 has them | v0.2.100, else v0.2.101; v0.3.0 waits for it | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item with the least known about it, so its first program is run early (§8) |
 | `wasm32-wasip1`, `wasm32-unknown-emscripten` | after v0.3.0 | G-L with wasmtime and node | they stay on C. `usize` is 32 bits there, and the layout oracle checks them from v0.2.95 all the same |
 
 `--backend llvm` works on a target before it flips, wherever the printer has its ABI family.
@@ -473,13 +485,13 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-layout` | `type_shape`, `layout_of`, the scalar table per triple, the `_Static_assert` oracle and its CI knob. **Landed** for v0.2.94: `YO_LAYOUT_CHECK` on the language suites of every leg, `scripts/check-layout.sh` for every triple | `src/layout/`, `src/codegen/types/layout-check.yo`; `types/generation.yo` prints from the shape, byte-identical C | nothing | 1,045, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-abi` | the four families; the script that compares with clang's `declare` lines for every triple. **Landed** for v0.2.96, for all thirteen triples: System V x86-64 (Linux, FreeBSD, macOS), AAPCS64 with what macOS and Windows change, Windows x64 (MSVC, MinGW) and wasm32 (WASI, Emscripten), as `lower_signature` in `abi.yo`. `scripts/abi-oracle.sh` compares them on random shapes, and on every prototype of a program compiled with `YO_ABI_CHECK=dump`. The body printer does not ask for a signature yet | `src/codegen/llvm/abi*.yo`, `src/codegen/functions/abi-check.yo`, `scripts/abi-oracle.sh` | `ll-layout`; R1 | 1,013, with its comments and contracts (estimate: 1,200 to 2,000) |
 | `ll-writer` (one author; the interface of this plan) | the writer interface, the text serializer, the version table. **Landed** for v0.2.95: the interface is the comment of `writer.yo` and its methods, `tests/llvm/program.ll` shows its text, and `tests/internal/llvm-text-clang.test.yo` has a clang read, link and run it | `src/codegen/llvm/writer.yo`, `text.yo` | nothing | 1,650, with its comments and contracts (estimate: 600 to 1,000) |
-| `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue. **Family 1 landed** for v0.2.95: places, operands, constants, `prim`, the numeric and pointer casts, aggregates, `check`, and `print_body`, which prints a whole function or gives back an `Unprinted` with a `Why` to count. **Family 2 landed** for v0.2.95: the object of a static and of a constant of an aggregate type, written from the form's data (`Static.value`, `Const.value`; `data.yo`), and a program (`tests/llvm/values.yo`) whose functions both backends answer. The object of a static is private to its module and writable; `ll-driver` gives modules that name one `Static.id` one object. Not in it: a function's address in a static. **Family 3** for v0.2.96: calls of every kind (`calls.yo`), a value of any type crossing one by §3.4, drops as calls of the glue, the address of a function, a closure's body, its record and its call. Left to C, each counted with its reason: suspending bodies, `asm`, and a body with a value of a type that a header lays out | `src/codegen/llvm/{places,data,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
+| `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue. **Family 1 landed** for v0.2.95: places, operands, constants, `prim`, the numeric and pointer casts, aggregates, `check`, and `print_body`, which prints a whole function or gives back an `Unprinted` with a `Why` to count. **Family 2 landed** for v0.2.95: the object of a static and of a constant of an aggregate type, written from the form's data (`Static.value`, `Const.value`; `data.yo`), and a program (`tests/llvm/values.yo`) whose functions both backends answer. The object of a static is private to its module and writable; `ll-driver` gives modules that name one `Static.id` one object. Not in it: a function's address in a static. **Family 3** for v0.2.96: calls of every kind (`calls.yo`), a value of any type crossing one by §3.4, drops as calls of the glue, the address of a function, a closure's body, its record and its call. Left to C, each counted with its reason: suspending bodies | `src/codegen/llvm/{places,data,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | **Written** for v0.2.96 behind `YO_BACKEND=c\|auto\|llvm`: one module per program, beside the chunked C (`driver.yo`). Not yet: more than one IR unit, and its cache. The whole lane: chunk 0's `__yo_ll_check_failed`, which a failed `check` calls (its C prototype is the comment of `check_failed` in `ops.yo`), IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
-| `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). Not yet: the facts probe, so a body that holds a type only a header lays out is left to C. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
-| `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
+| `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). For v0.2.97: the facts probe and its cache (§3.3, `probe.yo`), so a body may hold a type that only a header lays out. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
+| `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame. **Written** for v0.2.97: `gen` and `coro`, that is the step, `next` or `resume`, `drop`, and the literal that makes a frame. Not yet: the step of an `io.async` body, the start of a future and a wait for one | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
 | `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
-| `ll-asm` | the translation to LLVM's inline assembly | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
+| `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
 | `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
@@ -535,7 +547,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 1. `--backend llvm`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file CI runs, the CLI
    cases and the example projects (OL4, OL8).
 2. OL5 and OL6 on that platform. OL1 and OL2 green for its triples, with no type skipped but those the probe answers.
-3. The ASan and TSan batteries through LLVM; the suite under `YO_IR_CHECK`; OL7.
+3. The ASan and TSan batteries through LLVM; the suite under `YO_IR_CHECK`; OL7. **On Windows** ASan on x64 alone, and
+   no TSan: LLVM ships no TSan runtime for Windows and no sanitizer runtime at all for Windows arm64
+   ([`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md) BT-D6 has the same table). In exchange the ASan and TSan batteries of
+   Linux are a condition of the Windows flip too, and OL7 runs on both Windows chips (*ruled 2026-12-29*).
 4. Debug rungs 1 and 2: a breakpoint on a Yo line and a named local in gdb or lldb; a sanitizer report with Yo
    positions.
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
@@ -577,6 +592,33 @@ into the range as C inside the LLVM build (LB-D3 makes that a legal link). `scri
 range until one function is left, then prints its IR beside clang's IR for its C twin (`clang -S -emit-llvm`). A
 failure that needs two functions is found the same way with two ranges.
 
+### 7.5 What is left to C
+
+`YO_BACKEND=auto` leaves a function to C and says why. `scripts/count-llvm-left.sh <yo> <directory>` counts that over
+every file of the language suite and of std (Linux x86-64; the files are emitted 16 to a program, and a function of std
+counts once in each program that has it). A row that grows is a regression, and a PR that takes a reason away writes
+its column here.
+
+| What is left, of 55,385 functions in 32 programs (55,641 in the last column) | v0.2.96 | v0.2.97: types of a header, panics, `asm` | v0.2.97: `gen` and `coro` |
+| --- | --- | --- | --- |
+| It suspends, or starts or returns what suspends | 3,283 | 3,287 | 2,543 |
+| A type that a C header or the run time lays out | 1,414 | 0 | 0 |
+| A trait object: its count, its payload, its size | 192 | 0 | 0 |
+| A type variable is open | 93 | 94 | 2 |
+| A panic whose message is a `*(u8)` | 63 | 0 | 0 |
+| Its body was not lowered | 42 | 42 | 42 |
+| Another reason (35 of 40: the address of a function in a static) | 40 | 0 | 0 |
+| An `asm` | 11 | 1 | 1 |
+| Its C result is not what its signature says: a closure's record | 9 | 9 | 0 |
+| **Left to C** | **5,147** | **3,433** | **2,588** |
+| Without the first row | 1,864 | 146 | 45 |
+
+A function that left with one reason may stay with another: the first and the fourth row grew by functions that have a
+type of a header too. The last column counts the step of a generator and of a coroutine as a function; the two before
+it did not. What still suspends is `io.async`: 1,975 literals, 323 bodies, 245 starts, waits and futures of a function
+value (`ll-frames`). A type variable was open, and a closure's record no result, only in the signature the printers were
+handed: an instance's result is the type of its body. A body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)).
+
 ## 8. The schedule
 
 A row is a target, as in the roadmap. The dates of v0.2.95 to v0.2.99 are the chain of LOWERED_IR §14.2 counted from
@@ -588,10 +630,10 @@ A row is a target, as in the roadmap. The dates of v0.2.95 to v0.2.99 are the ch
 | v0.2.96 | The pass decides (B4); printed behind the knob | `YO_BACKEND=auto` builds and runs programs on Linux x86-64; the fallback count per reason is published and falls; every body of the corpus passes OL3; the boundary and the probe | 2027-01-04 to 01-16 |
 | v0.2.97 | Frames behind the knob | Frames in IR. `YO_BACKEND=llvm`, no fallback, on the suite and std on Linux; ASan and TSan; OL5 to OL7 on Linux | 2027-01-09 to 01-28 |
 | v0.2.98 | The default C printer is YIR's | macOS, Linux arm64, musl and Windows legs in `native.yml`; debug rungs 1 and 2; the compiler matrix; `--backend` and `--emit-llvm` public, default `c` | 2027-01-13 to 02-03 |
-| v0.2.99 | The tree emitter is deleted | G-L's items 1 to 5 hold on Linux and macOS, and the count of item 6 runs. `backend-c.yml` exists | 2027-01-17 to 02-10 |
+| v0.2.99 | The tree emitter is deleted | G-L's items 1 to 5 hold on Linux and macOS, and the count of item 6 runs. The language suite and std run through LLVM on both Windows legs, with each body left to C counted by reason. `backend-c.yml` exists | 2027-01-17 to 02-10 |
 | **v0.2.100** | | **LLVM is the default on Linux and macOS** (G-L). Windows too if its gate holds. The release's own binaries are still built through C | 2027-01-27 to 03-02 |
-| v0.2.101 (if needed) | | Windows, if it missed v0.2.100 and holds now. The release's binaries built through LLVM, when OL5 and OL6 have held on every release target for the soak; else that waits for v0.3.1. It holds v0.3.0 for neither | one week after |
-| **v0.3.0** | the notes and the docs pass | on a compiler whose default has been LLVM for at least 4 days and 15 batteries on Linux and macOS, with nobody needing `--backend c` to get work done | **2027-02-01 to 2027-03-11** |
+| v0.2.101 | | **LLVM is the default on Windows** (G-L), if it missed v0.2.100. v0.3.0 waits for it. The release's binaries built through LLVM, when OL5 and OL6 have held on every release target for the soak; else that waits for v0.3.1 and does not hold v0.3.0 | one week after |
+| **v0.3.0** | the notes and the docs pass | on a compiler whose default has been LLVM for at least 4 days and 15 batteries on Linux, macOS and Windows, with nobody needing `--backend c` to get work done | **2027-02-01 to 2027-03-18** |
 
 **The critical path** is the campaign's own up to L6, then: frames in IR and no fallback on Linux (5 to 9 days), the
 other platforms with the twin compilers and the sanitizers (5 to 10 days, partly beside it), the count of G-L (4 to 6
@@ -599,6 +641,14 @@ days), v0.2.100 as the default (4 to 7 days). That is 18 to 32 days after L6, wh
 13. So **v0.3.0 moves by 10 to 19 days, about two weeks**: from "2027-01-22 to 2027-02-20" to "2027-02-01 to
 2027-03-11". No date before 2027-02-01 can be supported, and the low end needs every link at its low end: plan on the
 upper half.
+
+**Windows is a link of that path since 2026-12-29**, and may be its last one. If it flips in v0.2.101 and not in v0.2.100,
+v0.3.0 comes about a week later, so the range ends on 2027-03-18. The first programs ran on both chips on 2026-12-29 (§9),
+and no blocker was found. **Left for G-L on Windows, after Linux passes it: 4 to 8 lane days**, a judgment. The driver, under
+1 day; the suite and std with no fallback on both chips, the internal tests and the CLI cases, 1 to 3 days (the suite ran
+there the same day, §9, and no failure was one of Windows; the internal tests and the CLI cases have not run); the twin
+compilers and the fixpoint, 1 day; debug information as CodeView, 1 to 2 days on top of `ll-debug`,
+which is not begun. The 20 batteries over 4 days come after. So plan on v0.2.101, and not on v0.2.100.
 
 **What moves or is cut because of it.**
 
@@ -617,7 +667,8 @@ upper half.
 | --- | --- | --- |
 | v0.2.95's part | a layout engine checked on every C compile, and nothing else | v0.3.0 on the campaign's dates; the engine serves compile-time `size_of` and STABLE_C_ABI later |
 | v0.2.97's or v0.2.98's part | `--backend llvm` works on Linux, default `c` | v0.3.0 with LLVM as an option. **This is what ships if G-L does not hold by about 2027-03-01**: the maintainer then chooses between waiting and a v0.3.0 whose default is C |
-| v0.2.100 | the default on Linux and macOS | v0.3.0 |
+| v0.2.100 | the default on Linux and macOS | nothing yet: v0.3.0 waits for Windows. If that gate does not hold by about 2027-03-01, the maintainer chooses here too |
+| v0.2.101 | the default on Linux, macOS and Windows | v0.3.0 |
 
 **What would make me stop.** OL1 or OL2 finding a class of type the engine cannot lay out or pass as C does: then the
 layouts and signatures of that class are asked of clang, which costs a front-end pass per build and removes the risk.
@@ -631,8 +682,27 @@ count of G-L starts again and the missing oracle is added first; a second one ho
   0.5 s to build the tables and 1.9 s to write the text (one run, a load of about 25). Small programs, where the headers and the process start weigh more, and the
   ThinLTO link are not measured either.
 - **A bundle of our own**: a clang and lld built from source for the targets Yo has. §3.9 has LLVM's own binaries.
-- **Windows**: nothing was run there. Linking IR for the MSVC triples, unwind tables, stack probes and thread-local
-  storage are read, not tried.
+- **Windows, beyond the first programs.** Tried on 2026-12-29, on x64 with clang 20.1.8 and on arm64 with clang 23.1.3: five
+  programs whose IR was written on Linux with `--target`, linked and run at `-O0` and `-O2`, with Microsoft's linker, with
+  lld, and with ThinLTO through lld. They have panics, drops, trait objects, threads with thread-local variables, tasks,
+  generators, frames of 48 KB, and structs of 1 to 24 bytes with floats that cross between IR and C. They print what
+  they print on Linux, but for one line that showed a fault of every platform (a literal had no NUL at its end), and the
+  one with the structs and the frames prints what it prints through C on the same machine. What the plan had read and not
+  tried:
+  - *Linking for the MSVC triples* works with both linkers. clang refuses ThinLTO without `-fuse-ld=lld`.
+  - *Unwind tables* are needed (§3.6). On arm64 the system's walk found 2 frames in the program built through C as well, so
+    that check says nothing there; the tables are in the object.
+  - *Stack probes*: LLVM calls `__chkstk` where a frame needs it, with nothing in the IR.
+  - *Thread-local storage*: a function of the C unit gives the address, so the IR has none.
+
+  *The language suite and std* ran on 2026-12-29 with `YO_BACKEND=auto` at `-O0` and no sanitizer, with the printer of
+  `ll-async`. On x64 (all of it), 110,187 of 110,236 functions came from IR and 8,468 tests passed. On arm64 (one shard of
+  four, and std), 29,663 of 29,679, and 1,896 tests passed, with the same file not compiling. The 49 that x64 left to C: 41 with no lowered body (31 of them
+  abstract trials), 4 calls of `BCryptGenRandom` (printed since), 2 with an open type variable, 1 call of a variadic C
+  function value, and 1 enum whose tag Microsoft's `int` cannot hold, which C keeps by design. 49 tests did not pass on
+  x64, 48 of them in one file that did not compile. Both causes are in the printer for every platform and reproduce on Linux.
+
+  Not tried: `yo` itself built through LLVM there, ASan, debug information, `windows-gnu`.
 - **A clang driver older than 18** (LLVM 15 and 17 were tried through `llc` and `llvm-as` only), LLVM 16, and
   Apple's clang beyond one file. That one text compiles on eight versions does not show that it means the same on
   each.
@@ -752,7 +822,7 @@ repeated here.
 
 1. **v0.3.0 moves by about two weeks** (§8), and it carries a default that is one to two weeks old. The C backend is
    one flag away for good, which is what makes that acceptable.
-2. **Windows may flip after v0.3.0** (§3.10).
+2. ~~Windows may flip after v0.3.0.~~ Overturned by the maintainer on 2026-12-29: v0.3.0 waits for Windows (§3.10, §8).
 3. A machine with only gcc gets an error (§3.9). ("No bundled toolchain before v0.3.0" stood here until 2026-12-25; the
    maintainer overturned it, [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md).)
 4. **The C ABI for Yo's own calls** (LB-D3, LB-D5): about 1,500 lines the proposal's design did not need, bought for

@@ -1144,6 +1144,22 @@ test("insert shifts the tail right and appends at len", {
   l.insert(l.len(), i32(9));
   assert(l(l.len() - usize(1)) == i32(9), "insert at len appends");
 });
+test("insert moves owned elements and copies none", {
+  shared := Rc.new(i32(7));
+  mut(l) := ArrayList(Tuple(String, Rc(i32))).new();
+  for(usize(0) .. usize(20), i => l.insert(i / usize(2), (`e${i}`, Rc.clone(shared))));
+  assert(l.len() == usize(20), "twenty inserted");
+  assert(Rc.strong_count(shared) == usize(21), "one handle each, and the first");
+  for(usize(0) .. usize(20), i => {
+    // The odd ones went in one after the other from the front, the even ones
+    // each before the last of them.
+    want := if(i < usize(10), (i * usize(2)) + usize(1), usize(38) - (i * usize(2)));
+    assert(l(i).0 == `e${want}`, "each where it was put");
+  });
+  _gone := l.remove(usize(3));
+  l.clear();
+  assert(Rc.strong_count(shared) == usize(2), "each dropped once");
+});
 test("append drains the other list", {
   mut(a) := ArrayList(i32).new();
   a.push(i32(1));

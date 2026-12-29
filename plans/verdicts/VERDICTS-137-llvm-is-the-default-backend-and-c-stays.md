@@ -6,6 +6,10 @@
 >
 > **Amended 2026-12-25 by the maintainer**: "lets not freeze the language. We should never freeze". Point 7 needs no
 > admission by a freeze; the flags and the field stand (`AGENTS.never-freeze`).
+>
+> **Amended 2026-12-29 by the maintainer**: "Lets make sure the roadmap has Windows using llvm backend by default as well
+> before v0.3.0". Point 1's "which may be after v0.3.0" and row 2 of what may be overturned no longer hold: Windows flips in
+> v0.2.101 at the latest, and v0.3.0 waits for it (LLVM_BACKEND §3.10, §8).
 
 **Status: decided by the design adviser, 2026-12-25, on three points the maintainer had already decided; the
 maintainer may overturn any row ("What the maintainer may overturn" lists them).** The plan is

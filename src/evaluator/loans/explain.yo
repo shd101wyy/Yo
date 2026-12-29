@@ -22,6 +22,7 @@
 { E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
 { TypeValue, t_origin_spelled_names, SharedList } :: import("../../types/definitions.yo");
 { is_integer_type, is_float_type, is_bool_type, is_unit_type } :: import("../../types/guards.yo");
+{ is_future_value_type } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 {
   Body,
@@ -1024,6 +1025,7 @@ _conflict :: (
     cond(
       _is_cursor(body, holder.local) => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or walk positions (\`for(${_place(body, l.place)}.indices(), i => ...)\`) and read \`${_place(body, l.place)}(i)\` where it is needed`,
       (by_drop && (who == "`_`")) => String.from("`_ := v` drops its value at the end of the block: make the access after the block, or give the value a name and consume it before the access"),
+      (by_drop && is_future_value_type(&body.locals(usize(holder.local)).ty)) => `${who} is live to its own \`drop\`, at the end of its block: \`io.await\` it before the access, or make the access after the block`,
       (by_drop && _name(body, holder.local).is_some()) => `${who} is live to its own \`drop\`, at the end of its block: \`drop\` it before the access, or make the access after the block`,
       l.is_mut => `make the access after the last use of ${who}, or make it through ${who}`,
       (_put_into(facts, trail, Atom.Loan(id : loan), holder.local, s) == Option(StmtId).Some(l.stmt)) => `make the access after the last use of ${who}, or take ${who} with \`&mut\` and write through it`,

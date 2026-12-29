@@ -14,10 +14,11 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../types/definitions.yo");
-{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow, t_refine_inner, SharedList, shared_list } :: import("../types/definitions.yo");
+{ trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name, resolve_enum_shell, resolve_struct_shell } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name, bump_trait_impl_epoch } :: import("../types/utils.yo");
-{ is_function_type, type_decl_module } :: import("../types/guards.yo");
+{ is_function_type, type_decl_module, is_primitive_type, declares_extern_type } :: import("../types/guards.yo");
+{ type_to_string } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 { EvalValue, create_unknown_val, is_unknown_val, lookup_enum_cfid } :: import("../value.yo");
 { Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
@@ -59,11 +60,11 @@
   BF_LEMMA,
   ast_expr_strip_unsafe
 } :: import("../expr.yo");
-{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid } :: import("../expr-info.yo");
+{ PathCollection, path_collection_new, ExprInfoTable, ExprInfoPages, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo, struct_effective_ctor_fid, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("../expr-info.yo");
 { Token } :: import("../token.yo");
 { YoError } :: import("../error.yo");
 { AnyError } :: import("std/error");
-{ fnv1a64, debug_knob, canonical_module_path, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
+{ fnv1a64, debug_knob, canonical_module_path, stable_type_id_owner, TopLevelAnchor, register_top_level_anchors, module_text } :: import("../utils.yo");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -2641,10 +2642,22 @@ _register_pending_answers :: (
 });
 /// The type that pending impls are looked for: the name that a receiver of it
 /// starts with, and the module that declares it, where that is recorded. Two
-/// modules can each declare a `P`.
-TypeHead :: struct(name : String, module : Option(String));
+/// modules can each declare a `P`. A built-in type has no `name`: `builtin` is
+/// what it is written as (`str`, `i32`), for a member missed on it, which
+/// forces only the impls of that name that declare the member.
+TypeHead :: struct(name : String, module : Option(String), builtin : String);
 type_head_of :: (fn(ty : &TypeValue, ensures(h.name == type_head_name_for_impl_forcing(ty))) -> (h : TypeHead))(
-  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty))
+  TypeHead(name : type_head_name_for_impl_forcing(ty), module : declaring_module(ty), builtin : _builtin_head_name(ty))
+);
+/// The written name of the built-in type `ty`, looked up through pointers as
+/// `type_head_name_for_impl_forcing` does. Empty for every other type.
+_builtin_head_name :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .EnumT(..)) => r.is_empty(), _ => true))) -> (r : String))(
+  match(
+    ty,
+    Rc(.Pointer(pointee)) => recur(&pointee.*),
+    Rc(.Str) => String.from("str"),
+    _ => cond(is_primitive_type(ty) => type_to_string(&t_refine_inner(ty)), true => String.new())
+  )
 );
 /// The module that declares the type `ty`; an instance of a type constructor is
 /// declared where the constructor's body is. None for a type that no module
@@ -2660,6 +2673,48 @@ declaring_module :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Struct(..) | .Enu
     _ => Option(String).None
   )
 );
+/// Is a type that one of `modules` declares part of `ty`: the type itself, a type
+/// argument, the target of a pointer or a reference, an element, a parameter or
+/// result, or the trait of a `Dyn`? Fields are not walked: a type's module
+/// imports what they name.
+type_has_a_part_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(match(&ty, Rc(.ExternOpaqueT(..)) => true, _ => false), {
+    for(modules, m => {
+      if(declares_extern_type(&ty, m), {
+        return(true);
+      });
+    });
+    return(false);
+  });
+  is_in := (fn(module : &Option(String), modules : &HashSet(String)) -> bool)(match(module, .Some(m) => (modules.contains(m) || modules.contains(&canonical_module_path(m))), .None => false));
+  match(
+    ty,
+    Rc(.Struct({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.EnumT({ id, type_arguments : args })) => (is_in(&type_decl_module(&id), modules) || _any_has_a_part_in(&args, modules)),
+    Rc(.Union({ name })) => is_in(&type_decl_module(&name), modules),
+    Rc(.TraitT({ id })) => (is_in(&stable_type_id_owner(&id), modules) || match(lookup_trait_type_args(&id), .Some(args) => _any_has_a_part_in(&shared_list(args), modules), .None => false)),
+    Rc(.DynT({ required_trait_types : traits })) => _any_has_a_part_in(&traits, modules),
+    Rc(.Tuple({ field_types : fields })) => _any_has_a_part_in(&fields, modules),
+    Rc(.TypeAppT({ args })) => _any_has_a_part_in(&args, modules),
+    Rc(.Pointer(inner)) => recur(&inner, modules),
+    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
+    Rc(.RefineT(inner : inner)) => recur(&inner, modules),
+    Rc(.SliceT(inner)) => recur(&inner, modules),
+    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
+    Rc(.Func({ param_types : params, result })) => (_any_has_a_part_in(&params, modules) || recur(&result, modules)),
+    _ => false
+  )
+});
+_any_has_a_part_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
+  (mut(i) : usize) = usize(0);
+  while(i < tys.len(), i = (i + usize(1)), {
+    if(match(tys.get(i), .Some(t) => type_has_a_part_in(&t, modules), .None => false), {
+      return(true);
+    });
+  });
+  false
+});
 /// Whether the name `head.name` stands in `walk` for another type than `head`:
 /// the module declares a type of its own by it (`declared`), and `head` is
 /// declared elsewhere, or that declaration is not evaluated yet, while a type
@@ -4034,8 +4089,15 @@ _impl_expr_declares :: (fn(expr : &AstExpr, label : &String) -> bool)(
 /// `missed` is the method or operator name whose lookup missed, when the
 /// caller has one (a trait-satisfaction check passes `.None`).
 force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(String)) -> PendingImplOutcome)({
-  // An unnamed receiver (SomeT, primitive, tuple, …) cannot select an impl.
   if(head.name.len() == usize(0), {
+    // A built-in type is unnamed to a trait check, which would force every
+    // impl of `i32`; a member missed on it is looked for under the name it is
+    // written with, or `impl(str, …)` further down is never found
+    // (issues/fixed/2026-12-29-a-method-of-a-primitive-declared-further-down-is-not-found-from-code-forced-early.md).
+    if(missed.is_some() && !head.builtin.is_empty(), {
+      return(recur(&TypeHead(name : head.builtin.clone(), module : .None, builtin : head.builtin.clone()), missed));
+    });
+    // Any other unnamed receiver (SomeT, tuple, …) cannot select an impl.
     return(PendingImplOutcome.NoneForced);
   });
   if(debug_knob(`YO_DEBUG_LAZY`).is_some(), {
@@ -4096,7 +4158,10 @@ force_pending_impls_for_type_name :: (fn(head : &TypeHead, missed : &Option(Stri
     missed,
     .Some(m) => {
       declaring := _force_pending_impls_pass(head, Option(String).Some(m.clone()), false, Option(String).None);
-      match(&declaring, .NoneForced => _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), _ => declaring)
+      // A built-in type has no derive and its impls are spread over `std`:
+      // forcing them all for a name none declares evaluates `impl(i32, …)`
+      // before what it needs is registered.
+      match(&declaring, .NoneForced => if(head.builtin.is_empty(), _force_pending_impls_pass(head, Option(String).None, in_own_impl, Option(String).None), declaring), _ => declaring)
     },
     .None => _force_pending_impls_pass(head, Option(String).None, false, Option(String).None)
   )
@@ -4235,7 +4300,7 @@ _force_pending_impls_pass :: (fn(head : &TypeHead, declaring : &Option(String), 
         (di : usize) = usize(0);
         while((di < walk.*.impls.len()) && err.is_none(), di = (di + usize(1)), {
           def := Rc.clone(walk.*.impls(di));
-          if(!(match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || def.*.name.is_empty()) && (!derives_only || def.*.is_derive())), {
+          if(!(match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (head.builtin.is_empty() && def.*.name.is_empty())) && (!derives_only || def.*.is_derive())), {
             continue;
           });
           if(another.is_none(), {
@@ -5297,6 +5362,7 @@ export(
   TypeHead,
   type_head_of,
   declaring_module,
+  type_has_a_part_in,
   note_unlabeled_ensures_atom,
   is_unlabeled_ensures_atom,
   note_derived_impl,

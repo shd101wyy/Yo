@@ -416,6 +416,11 @@ jobs:
           python3 -I scripts/check-module-variables.py --self-test
           python3 -I scripts/check-module-variables.py
 
+      # The nightly kernel-arena.yml calls every altered export that the kernel
+      # accepts an error, so an alteration that says nothing else must not be made.
+      - name: The mutants of the kernel's exports (kernel-mutants --self-test)
+        run: python3 -I scripts/kernel-mutants.py --self-test
+
       # The spec baselines may only shrink (DEFAULT_ON_VERIFICATION D11a,
       # §2.4 item 9): a line std/spec-baseline.tsv or spec-baseline.tsv
       # gains over origin/develop is an unspecified function let through.
@@ -1600,10 +1605,10 @@ jobs:
         run: bash scripts/check-origin-sinks.sh
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
-        run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
+        run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
       - name: G-B unsound programs (ASan, stripe ${{ matrix.shard }}/${{ matrix.shards }})
         if: matrix.part == 'unsound'
-        run: SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 YO_CC=clang bash scripts/origins-unsound.sh
+        run: JOBS=4 SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 YO_CC=clang bash scripts/origins-unsound.sh
       - name: G-E origin totality (count 0)
         if: matrix.part == 'gates'
         run: YO=/tmp/yo-stage1 bash scripts/check-origin-sinks.sh --totality
@@ -1661,6 +1666,7 @@ jobs:
           python3 -I scripts/yir-facts-compare.py --self-test
           python3 -I scripts/yir-drop-compare.py --self-test
           bash -n scripts/yir-facts-gate.sh
+          bash -n scripts/check-programs.sh
           bash -n scripts/yir-drop-compare.sh
           bash -n scripts/yir-lower-all.sh
       - name: Download stage 1

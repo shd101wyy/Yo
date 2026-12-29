@@ -1,0 +1,26 @@
+// A closure's capture struct is one type with itself alone
+// (issues/fixed/2026-12-29-a-closures-capture-struct-is-one-type-with-a-struct-of-its-fields.md).
+// Each struct below has a closure's captured field, name and type, so one
+// `Box(V)` or `Rc(V)` instance served both: E0601, or C that does not compile.
+{ assert } :: import("std/assert");
+_Sink :: trait(put : (fn(self : &Self) -> i32));
+// The closure over `n` is made first.
+_AfterN :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i32));
+impl(_AfterN(i32), _Sink(put : (fn(self : &Self) -> i32)(self.n)));
+// The instance over `m` is made first.
+_BeforeM :: (fn(comptime(T) : Type) -> comptime(Type))(struct(m : i32));
+impl(_BeforeM(i32), _Sink(put : (fn(self : &Self) -> i32)(self.m)));
+test("a struct with the fields of a closure's captures is another type", {
+  n := i32(3);
+  (f : Box(Dyn(Fn(x : i32) -> i32))) = dyn(Box.new((x : i32) => (x + n)));
+  (s : Box(Dyn(_Sink))) = dyn(Box.new(_AfterN(i32)(n : i32(41))));
+  assert(f(i32(1)) == i32(4), "the closure reads its own capture");
+  assert(s.*.put() == i32(41), "the struct keeps its impl");
+});
+test("and when the struct's instance was made first", {
+  (s : Rc(Dyn(_Sink))) = dyn(Rc.new(_BeforeM(i32)(m : i32(7))));
+  m := i32(5);
+  (f : Rc(Dyn(Fn(x : i32) -> i32))) = dyn(Rc.new((x : i32) => (x + m)));
+  assert(s.*.put() == i32(7), "the struct keeps its impl");
+  assert(f.*(i32(1)) == i32(6), "the closure reads its own capture");
+});

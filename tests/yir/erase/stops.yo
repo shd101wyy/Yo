@@ -13,9 +13,16 @@ _turns :: (fn(n : u32) -> bool)({
   while(i < n, i = (i + u32(1)), ());
   true
 });
+(mut(_written) : u32) = u32(0);
+_writes_a_global :: (fn(n : u32) -> bool)({
+  _written = n;
+  true
+});
+_reads_a_global :: (fn(n : u32) -> bool)((_written >= u32(0)) || (n == u32(0)));
 goes_plain :: (fn(n : u32, ensures(r <= n)) -> (r : u32))(n / u32(2));
 goes_with_its_guard :: (fn(n : u8, requires(n < u8(200)), ensures((n + u8(1)) == r)) -> (r : u8))(n + u8(1));
 goes_with_a_call :: (fn(n : u32, ensures(_small(r) || (r == n))) -> (r : u32))(n);
+goes_with_a_global_that_is_read :: (fn(n : u32, ensures(_reads_a_global(r))) -> (r : u32))(n);
 stays_for_a_guard :: (fn(n : u8, m : u8, ensures((n + m) >= n)) -> (r : u8))(n);
 stays_for_a_panic :: (fn(n : u32, ensures(_picky(r) || (r == n))) -> (r : u32))(n);
 stays_for_a_loop :: (fn(n : u32, ensures(_turns(r) || (r == n))) -> (r : u32))(n);
@@ -30,6 +37,16 @@ stays_for_a_write :: (
     )
   ) -> unit
 )(());
+stays_for_a_global :: (
+  fn(
+    n : u32,
+    ensures({
+      _written = n;
+      true
+    })
+  ) -> (r : u32)
+)(_written);
+stays_for_a_global_in_a_call :: (fn(n : u32, ensures(_writes_a_global(r) || (r == n))) -> (r : u32))(n);
 main :: (fn() -> unit)({
   _a := goes_plain(u32(3));
   _b := goes_with_its_guard(u8(4));
@@ -37,6 +54,9 @@ main :: (fn() -> unit)({
   _d := stays_for_a_guard(u8(6), u8(7));
   _e := stays_for_a_panic(u32(8));
   _f := stays_for_a_loop(u32(9));
+  _g := goes_with_a_global_that_is_read(u32(10));
+  _h := stays_for_a_global(u32(11));
+  _i := stays_for_a_global_in_a_call(u32(12));
   mut(cell) := u32(0);
   unsafe(stays_for_a_write(addr_of(cell)));
 });

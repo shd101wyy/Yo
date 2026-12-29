@@ -50,8 +50,9 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
   and for `derive_rule` to write the `impl`). A `quote(...)` parameter (also spelled `:(x)`), a variadic
   `...(quote(name))` and an `unquote(...)` or `quote(...)` result, labeled or not, are E0011 in every
   function signature (`macro_signature_error`, `src/evaluator/types/function.yo`). `#` is a lex error.
-- `impl(...)` at top level is a statement and needs its trailing `;` (without it the next line fails as a
-  paren-less call, E0008).
+- `impl(...)` at top level is a statement and needs its trailing `;`, as every statement followed by another
+  does. A missing one is E0008 at the end of the statement, "missing `;`", which `yo fix` inserts; where the
+  next line begins with `{`, or with a `(` that is not assigned to, the message names the `;` and you edit.
 
 ### `if` is sugar for `cond`
 
@@ -899,7 +900,8 @@ main :: (fn() -> unit)({
   argument, or pass it to a slot carrying `Escapable` or `Send` (E0909). A `&mut` capture makes it
   move-only; `&` captures keep it `Copy`. A non-`Copy` by-value capture makes it explicit-copy. Its borrow
   captures are ordinary loans of the binding: each lasts from the binding to the closure's last use (its last
-  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911).
+  call), or to the scope end when the capture record's type reaches a user `Drop` (E0911). A future that nothing
+  awaits is live to its drop in the same way when a value it captured reaches one.
 - `&f` to an `f : &Impl(Fn(...))` parameter lends the closure; to a by-value callable one (`Impl(Fn*(...))`, or
   `F` bounded by a call trait) `&f`/`&mut f` is E0914: a reference to a closure has no call trait (Rust's `&mut F: FnMut` has no
   counterpart), and a closure argument always moves, a `Copy` one too. Pass `f` at its last use (`yo fix`

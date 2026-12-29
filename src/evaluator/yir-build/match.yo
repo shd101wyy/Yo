@@ -73,7 +73,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { is_unsized_str_type } :: import("../../types/guards.yo");
 { t_bool, t_usize } :: import("../../types/creators.yo");
-{ type_requires_explicit_copy, type_requires_comptime_modifier, type_carries_origin } :: import("../../types/utils.yo");
+{ type_requires_explicit_copy, type_requires_comptime_modifier, type_holds_no_reference } :: import("../../types/utils.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { variable_is_reference_binding } :: import("../utils.yo");
 {
@@ -488,8 +488,8 @@ _variable_of :: (fn(lx : &Lower, atom : &AstExpr, ensures(v.is_none() || ast_exp
 /// match). `Reborrow`: the part is a `&mut T` and the slot a `&T`: through a
 /// shared scrutinee a `&mut` payload binds as the `&` reborrow. `Copy`: the
 /// part is `Copy`. `Move`: the arm owns the part. `Lent`: the variable owns
-/// nothing and its part is not `Copy`: a part below a cell or a raw pointer,
-/// which stays where it is and is seen through a `&`. `Rebuild`: a
+/// nothing and its part is not `Copy` (a part below a cell or a raw pointer)
+/// or is a `str`: it stays where it is and is seen through a `&`. `Rebuild`: a
 /// `mut(name)` over plain data that is not `Copy` (the evaluator refuses any
 /// other): the arm owns a second value made of the part's own fields.
 _How :: enum(Ref(is_mut : bool), Reborrow, Copy, Move, Lent, Rebuild);
@@ -506,6 +506,8 @@ _how :: (fn(lx : &Lower, v : &Variable, part : PlaceId, node : &AstExpr, require
       (slot_depth == (part_depth + usize(1))) => _How.Ref(is_mut : slot_mut),
       (slot_depth != part_depth) => return(.Err(lx.fault("match-binding", `the slot of \`${v.*.*.name}\` is neither its part's type nor a reference to it`, node))),
       (part_mut && !slot_mut) => _How.Reborrow,
+      // A `str` part is lent: a copy of it would hold no loan.
+      is_unsized_str_type(&part_ty) => _How.Lent,
       !type_requires_explicit_copy(&part_ty) => _How.Copy,
       v.*.*.is_owning_the_rc_value() => _How.Move,
       is_mut_binding(&v.*.*.token, &v.*.*.name) => _How.Rebuild,
@@ -974,10 +976,12 @@ _run_switch :: (
 /// - `match(&e, …)` and `match(&mut e, …)`: `scrut = ref(mode, e)`, and the
 ///   patterns look into `scrut.*`. An `e` that is no place is a temporary,
 ///   which dies right after the match.
+/// - A `str`: `scrut = ref(e)` as `e` gives it, and the patterns look into
+///   `scrut.*`; the temporaries of `e` die after the match.
 /// - A consumed or a `Copy` scrutinee: `scrut = use(move e)`,
 ///   `scrut = use(copy e)`, with the temporaries of `e` dropped right after,
-///   as those of a one-expression block, unless the value may point into
-///   them: then they die after the match.
+///   as those of a one-expression block, unless its type may hold a
+///   reference (`type_holds_no_reference`): then they die after the match.
 /// - Any other (a value that stays where it is and is not lent by the
 ///   source): its own place.
 _scrutinee :: (
@@ -992,6 +996,14 @@ _scrutinee :: (
   taken := (consumed || !type_requires_explicit_copy(&ty));
   cond(
     (through && !consumed) => lower_place(lx, subject),
+    // A `str` has no value to take: the scrutinee is a `&` to it, so a
+    // `cond` or a block that yields it hands the loan over with it.
+    (is_unsized_str_type(&ty) && (marker == u8(0))) => {
+      s := lx.hidden(LocalKind.Hidden, &t_reference(&ty, false), &ast_expr_token(subject));
+      held := lx.b.place_of(s);
+      try(lower_into(lx, held, subject));
+      .Ok(lx.b.project(held, Step.DerefRef(is_mut : false)))
+    },
     (marker != u8(0)) => {
       place := try(lower_place(lx, subject));
       if(!lx.reachable, {
@@ -1008,7 +1020,7 @@ _scrutinee :: (
     taken => {
       s := lx.hidden(LocalKind.Hidden, &ty, &ast_expr_token(subject));
       held := lx.b.place_of(s);
-      if(type_carries_origin(&ty) || lowers_to_no_statement(&lx.*, &seen), {
+      if(!type_holds_no_reference(&ty) || lowers_to_no_statement(&lx.*, &seen), {
         try(lower_into(lx, held, subject));
       }, {
         _got := try(lower_scoped(lx, subject, RegionKind.Block, Want.Into(dest : held)));

@@ -446,6 +446,21 @@ once, by `relate`. There is no table of "what a payload holds".
   rows and the call's flows stay one. Where the impl is not known, or writes an elided origin, the position holds
   everything as before. Rows: `element-origin-behind-a-pointer-enumerate-pos`, `review/adapters-of-adapters-item{,-pos}`,
   `review/enumerate-item-reference-outlives-the-list`.
+- **A type variable that stands in the bounds alone (added 2026-12-29)**: the `A` of `fold(self : I, init : Acc, f : F,
+  where(I <: Iterator(Item := A), F <: (FnMut(acc : Acc, item : A) -> Acc)))`. It is a variable of the signature as the
+  others are (`_variables_of_signature`, `relate.yo`), with the type that the call binds it to. No parameter has a
+  position of it, so what flows into it flows on to what it flows into (`_flow_through`), and the item that the callee
+  gives to `f` holds what the bounds say an `A` holds (`_hold_by_bounds`, `derive.yo`). A result of a function bound also
+  takes what the function was given. As first written such a variable had no type, and a body that gave a NAMED function
+  to `fold` had no verdict. Rows: `no-verdict-named-function-*`, `item-given-to-a-function-*`,
+  `item-stored-through-two-bounds*`.
+- **What the impl of a bound ties (added 2026-12-29)**: with `impl(generic(S : Type, R : Type), where(S <: Sink(R)),
+  Pump(S, R), Run(...))` a member may put what `R` holds into `S`. The body of the member knows it, and so does the body of
+  a function with `where(P <: Run)`; every call whose signature says `P <: Run`, or is the trait's own, makes it true for
+  the type that `P` is there. The ties are read off the `where` of the impls that may give the trait, through the impls
+  that these need (`ties_of`, `loans/ties.yo`), and body and call read the one answer. As first written a call by the
+  trait's signature saw one `&mut Self` and made nothing true: a use after free that both checkers accepted. Rows:
+  `store-between-parts-of-self-*`, `result-of-a-function-an-impl-*`, `store-an-item-by-two-bounds*`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the

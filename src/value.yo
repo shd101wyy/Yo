@@ -1309,3 +1309,39 @@ lookup_type_ctor_value :: (fn(func_id : &String) -> Option(EvalValue))(
   )
 );
 export(register_type_ctor_value, lookup_type_ctor_value);
+/// The first instance of each type constructor that the program made over type
+/// variables, each argument another one: `W(A, B)` in `impl(generic(A : Type, B : Type),
+/// W(A, B), ...)`. Its fields are written in the constructor's own parameters.
+(g_ctors_over_variables : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
+/// Keep `made`, what the constructor `func_id` gave for `arguments`, where these are
+/// type variables and each is another one.
+note_ctor_over_variables :: (fn(func_id : &String, made : &TypeValue, arguments : &ArrayList(TypeValue)) -> unit)({
+  mut(ids) := ArrayList(String).new();
+  for(
+    arguments,
+    a => match(
+      a,
+      Rc(.SomeT({ id, resolution })) => if(resolution.is_none() && !ids.contains(id), ids.push(id.clone()), {
+        return(());
+      }),
+      _ => return(())
+    )
+  );
+  if(!ids.is_empty() && !func_id.is_empty() && !g_ctors_over_variables.with({ func_id : &func_id.* }(m) => m.contains_key(func_id)), {
+    key := func_id.clone();
+    kept := Rc.clone(made.*);
+    _prev := g_ctors_over_variables.with_mut({ key, kept }(m) => m.insert(key, kept));
+    type_fact_added(.OverVariables, func_id);
+  });
+});
+lookup_ctor_over_variables :: (fn(func_id : &String) -> Option(TypeValue))(
+  match(
+    g_ctors_over_variables.with({ func_id : &func_id.* }(m) => m.get(func_id).cloned()),
+    .Some(known) => .Some(known),
+    .None => {
+      _ := note_type_fact_missing(.OverVariables, func_id);
+      .None
+    }
+  )
+);
+export(note_ctor_over_variables, lookup_ctor_over_variables);

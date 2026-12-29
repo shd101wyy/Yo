@@ -44,6 +44,7 @@
   note_enum_cfid_variants,
   lookup_enum_cfid,
   register_type_ctor_value,
+  note_ctor_over_variables,
   value_to_string
 } :: import("../../value.yo");
 { stable_module_id, debug_knob } :: import("../../utils.yo");
@@ -59,7 +60,8 @@
   FuncOrAsyncBlockCtx,
   FuncOrAsyncBlockKind,
   ImplConcreteTypeInfo,
-  in_def_time_trial
+  in_def_time_trial,
+  type_has_a_part_in
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params, generic_bounds_check_on, gbc_unary_op_site } :: import("../utils.yo");
@@ -154,38 +156,10 @@ _cfc_drop_at :: (fn(idx : usize, k : usize) -> unit)(
     });
   })
 );
-/// Is a type that one of `modules` declares part of `ty`? No field is walked: a
-/// module that is not in `modules` does not import one that is, so it reaches
-/// such a type only as an argument of a generic type of its own.
-_declared_in :: (fn(ty_in : &TypeValue, modules : &HashSet(String), ensures(!r || (modules.len() > usize(0)))) -> (r : bool))({
-  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
-  here := (fn(id : &String, modules : &HashSet(String)) -> bool)(match(type_decl_module(id), .Some(m) => modules.contains(&m), .None => false));
-  match(
-    ty,
-    Rc(.Struct({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
-    Rc(.EnumT({ id, type_arguments : args })) => (here(&id, modules) || _any_declared_in(&args, modules)),
-    Rc(.Tuple({ field_types : fields })) => _any_declared_in(&fields, modules),
-    Rc(.Pointer(inner)) => recur(&inner, modules),
-    Rc(.Reference(pointee : inner)) => recur(&inner, modules),
-    Rc(.SliceT(inner)) => recur(&inner, modules),
-    Rc(.Array(element : inner, length_var : _)) => recur(&inner, modules),
-    Rc(.Func({ param_types : params, result })) => (_any_declared_in(&params, modules) || recur(&result, modules)),
-    _ => false
-  )
-});
-_any_declared_in :: (fn(tys : &SharedList(TypeValue), modules : &HashSet(String), ensures(!r || (tys.len() > usize(0)))) -> (r : bool))({
-  (mut(i) : usize) = usize(0);
-  while(i < tys.len(), i = (i + usize(1)), {
-    if(match(tys.get(i), .Some(t) => _declared_in(&t, modules), .None => false), {
-      return(true);
-    });
-  });
-  false
-});
 /// Is one of a call's arguments a type with such a part?
 _any_argument_declared_in :: (fn(args : &ArrayList(EvalValue), modules : &HashSet(String), ensures(!r || (args.len() > usize(0)))) -> (r : bool))({
   for(args, a => {
-    if(match(a, Rc(.TypeVal(t)) => _declared_in(t, modules), _ => false), {
+    if(match(a, Rc(.TypeVal(t)) => type_has_a_part_in(t, modules), _ => false), {
       return(true);
     });
   });
@@ -211,7 +185,7 @@ purge_comptime_calls_with_types_of :: (fn(modules : &HashSet(String)) -> unit)({
       });
     });
   });
-  forget_type_finals({ modules }(ty) => _declared_in(ty, modules));
+  forget_type_finals({ modules }(ty) => type_has_a_part_in(ty, modules));
 });
 // Internal helper: compare two EvalValues for CTFE cache lookup.
 //
@@ -2786,6 +2760,7 @@ evaluate_comptime_fn_call :: (
       _ => ()
     );
   });
+  match(&final_return_value, Rc(.TypeVal(made)) => note_ctor_over_variables(&func_id_str, made, &inst_type_args.*.items), _ => ());
   // Local copy — `callee_env` is an immutable parameter; thread the updated
   // env through `out_callee_env` and return it.
   (out_callee_env : Environment) = expr_info_adopt_env(&body_info);

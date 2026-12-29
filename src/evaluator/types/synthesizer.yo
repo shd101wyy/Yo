@@ -19,6 +19,7 @@
   Environment,
   Variable,
   value_cell_of,
+  find_variable_in_env,
   get_variables_from_env,
   add_variable_to_env,
   update_existing_variable,
@@ -79,7 +80,7 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
 { Error, AnyError } :: import("std/error");
-{ debug_knob, module_text, trace_dispatch, trace_warm } :: import("../../utils.yo");
+{ debug_knob, module_text, trace_bind, trace_dispatch, trace_warm } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
 // Public data types
@@ -103,10 +104,13 @@ SynthesizeResult :: struct(
 // ---------------------------------------------------------------------------
 // Checked-pair anti-circularity state
 // ---------------------------------------------------------------------------
-/// A pair of type IDs used to detect circular synthesis.
+/// A pair of types whose synthesis has begun, to detect a circular one.
 TypePair :: struct(
-  expected_id : String,
-  given_id : String
+  expected : TypeValue,
+  given : TypeValue,
+  /// What `_text_without_id` says of each.
+  expected_text : String,
+  given_text : String
 );
 derive(TypePair, Clone);
 // ---------------------------------------------------------------------------
@@ -219,20 +223,42 @@ _have_one_part :: (fn(a : &TypeValue, b : &TypeValue, ensures(!r || !is_some_typ
     _ => false
   )
 );
-/// Check if a `TypePair` is already in the checked-pairs list. Reads each
-/// pair in place: the list grows with every synthesis step, and a copied
-/// pair is two string copies per element per question.
-_has_type_pair :: (fn(pairs : &ArrayList(TypePair), exp_id : &String, giv_id : &String) -> bool)({
-  n := pairs.len();
+/// `synthesis_type_id` of a type that has no id of its own; empty for another.
+_text_without_id :: (fn(ty : &TypeValue, ensures(!is_some_type(ty) || text.is_empty())) -> (text : String))(
+  match(ty, Rc(.Struct(..)) => String.new(), Rc(.EnumT(..)) => String.new(), Rc(.TraitT(..)) => String.new(), Rc(.SomeT(..)) => String.new(), _ => type_to_string_key(ty))
+);
+/// Is `id` the `synthesis_type_id` of `ty`, whose `_text_without_id` is `text`?
+_synthesis_id_is :: (fn(ty : &TypeValue, text : &String, id : &String, ensures(!is || is_some_type(ty) || !_has_no_parts(ty) || (text.* == id.*))) -> (is : bool))(
+  match(
+    ty,
+    Rc(.Struct({ id : own })) => (own.* == id.*),
+    Rc(.EnumT(own, _, _, _, _, _, _, _, _, _)) => (own.* == id.*),
+    Rc(.TraitT(_, _, own, _, _, _)) => (own.* == id.*),
+    Rc(.SomeT(own, _, _, _, _, _, _)) => (own.* == id.*),
+    _ => (text.* == id.*)
+  )
+);
+/// Have `a` and `b` one `synthesis_type_id`? It copies no id.
+_same_synthesis_id :: (fn(a : &TypeValue, a_text : &String, b : &TypeValue, b_text : &String, ensures(!same || !_has_no_parts(a) || !is_some_type(b) || !a_text.is_empty())) -> (same : bool))(
+  match(
+    a,
+    Rc(.Struct({ id })) => _synthesis_id_is(b, b_text, id),
+    Rc(.EnumT(id, _, _, _, _, _, _, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    Rc(.TraitT(_, _, id, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    Rc(.SomeT(id, _, _, _, _, _, _)) => _synthesis_id_is(b, b_text, id),
+    _ => _synthesis_id_is(b, b_text, a_text)
+  )
+);
+/// Is `pair` already in the checked-pairs list? Reads each pair in place: the list
+/// grows with every synthesis step.
+_has_type_pair :: (fn(pairs : &ArrayList(TypePair), pair : &TypePair, ensures(!found || !pairs.is_empty())) -> (found : bool))({
   (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < n) && !found, {
-    if((pairs(i).expected_id == exp_id.*) && (pairs(i).given_id == giv_id.*), {
-      found = true;
+  while(i < pairs.len(), i = (i + usize(1)), {
+    if(_same_synthesis_id(&pair.expected, &pair.expected_text, &pairs(i).expected, &pairs(i).expected_text) && _same_synthesis_id(&pair.given, &pair.given_text, &pairs(i).given, &pairs(i).given_text), {
+      return(true);
     });
-    i = (i + usize(1));
   });
-  found
+  false
 });
 /// Record on a type binder's binding which SomeT it resolves (see
 /// `VariableRare.bound_some_id`). A self-marker (`T := SomeT(T)`) carries its
@@ -274,10 +300,9 @@ _bind_some_type :: (
     Rc(.TypeVal(bt_payload)) => type_of_type(&bt_payload.*),
     _ => Rc.clone(ty)
   );
-  vars := get_variables_from_env(env, name);
-  n := vars.len();
-  cond(
-    (n == usize(0)) => {
+  match(
+    find_variable_in_env(env, name),
+    .None => {
       // No existing binding — add one
       _record_bound_some_id(
         add_variable_to_env(
@@ -301,7 +326,7 @@ _bind_some_type :: (
       );
       ()
     },
-    true => {
+    .Some(old_var) => {
       // Update the last binding — but ONLY when it lives in the CURRENT top
       // frame (the call's own placeholder frame). An in-place update of an
       // OUTER frame's binding is a DURABLE write-through in the mutable
@@ -313,14 +338,6 @@ _bind_some_type :: (
       // SHADOWING: for an outer-frame match, ADD a call-local binding in the
       // top frame instead — it pops with the frame, and every read inside the
       // call sees it (innermost-wins).
-      last_idx := (n - usize(1));
-      old_var := match(
-        vars.get(last_idx).cloned(),
-        .Some(v) => v,
-        .None => {
-          return(());
-        }
-      );
       // IDENTITY gate (sharper than the frame check): a placeholder slot
       // self-binds `TypeVal(<the signature SomeT>)`. When the found binding
       // still holds a SomeT whose id differs from the SomeT being resolved,
@@ -355,7 +372,7 @@ _bind_some_type :: (
       if(identity_mismatch && val_is_self_marker, {
         return(());
       });
-      bind_probe_name := match(debug_knob(`YO_DEBUG_BIND`), .Some(bpn) => bpn, .None => String.from(""));
+      bind_probe_name := if(trace_bind(), debug_knob(`YO_DEBUG_BIND`).unwrap_or(String.new()), String.new());
       if((bind_probe_name.len() > usize(0)) && (name.* == bind_probe_name) && !val_is_self_marker, {
         wrote_lvl := if(identity_mismatch || ((env.frames_len() > usize(0)) && (old_var.*.frame_level != (env.frames_len() - usize(1)))), env.frames_len() - usize(1), old_var.*.frame_level);
         wrote_fid := match(env.frame_at(wrote_lvl), .Some(wf) => wf.id(), .None => usize(0));
@@ -942,12 +959,11 @@ _synthesize_types_impl :: (
   });
   // Anti-circularity check
   if(!_have_one_part(expected_ty, given_ty), {
-    exp_id := synthesis_type_id(expected_ty);
-    giv_id := synthesis_type_id(given_ty);
-    if(_has_type_pair(checked, &exp_id, &giv_id), {
+    pair := TypePair(expected : Rc.clone(expected_ty), given : Rc.clone(given_ty), expected_text : _text_without_id(expected_ty), given_text : _text_without_id(given_ty));
+    if(_has_type_pair(checked, &pair), {
       return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
     });
-    checked.push(TypePair(expected_id : exp_id, given_id : giv_id));
+    checked.push(pair);
   });
   tok := opts_token(opts, &ee);
   // Case: both are SomeTypes

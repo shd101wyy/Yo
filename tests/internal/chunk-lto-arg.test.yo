@@ -21,7 +21,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { assert, panic } :: import("std/assert");
 { parse_target } :: import("../../src/target.yo");
-{ _chunk_lto_arg, _chunk_lto_link_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG } :: import("../../src/cli.yo");
+{ _chunk_lto_arg, _chunk_lto_link_arg, _chunk_lto_linker_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG } :: import("../../src/cli.yo");
 /// One row of the argument-builder table: the `--cc` name, the family a
 /// `cc --version` probe delivered (meaningful only for `cc`), and the gate
 /// inputs, with the argument the chunk compile must carry.
@@ -134,4 +134,15 @@ test("the --version parser names the family from real version outputs", {
     );
     i = (i + usize(1));
   });
+});
+test("the ThinLTO of a chunked build for Windows names lld: Microsoft's linker reads no bitcode", {
+  linux := parse_target(&String.from(_LINUX)).unwrap();
+  macos := parse_target(&String.from("aarch64-apple-darwin")).unwrap();
+  windows := parse_target(&String.from(_WINDOWS)).unwrap();
+  thin := String.from("-flto=thin");
+  assert(_chunk_lto_linker_arg(&thin, &windows) == "-fuse-ld=lld", "Windows");
+  assert(_chunk_lto_linker_arg(&thin, &linux).is_empty(), "an ELF linker loads LLVM's plugin");
+  assert(_chunk_lto_linker_arg(&thin, &macos).is_empty(), "macOS's linker reads bitcode");
+  assert(_chunk_lto_linker_arg(&String.from("-flto"), &windows).is_empty(), "gcc's own LTO needs no lld");
+  assert(_chunk_lto_linker_arg(&String.new(), &windows).is_empty(), "no LTO, no linker by name");
 });

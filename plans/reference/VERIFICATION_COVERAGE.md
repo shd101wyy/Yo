@@ -23,7 +23,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
   ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)); the builds use a new one, over the compiler's IR;
 - **the kernel**, which says yes or no to a proof;
 - **the compiler that prints the C, the C compiler, and the machine**;
-- **code inside `unsafe(...)`, C functions, and a function marked `assumed()`.** Their contracts are believed.
+- **C functions, and a function marked `assumed()`.** What they state is believed;
+- **code inside `unsafe(...)`, for memory safety.** A write outside the memory it was given makes every statement about the
+  program void. A proof does not trust it for which names are one place: a call that may write through a raw pointer
+  is taken to write everything that was ever lent.
 
 "Proved" never means:
 
@@ -112,7 +115,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | OPT-1 | can | Which variant comes back, and what it holds | `ensures(match(r, .Some(q) => (q > i32(0)), .None => true))` | runs: `cli/contracts-runtime-result-early-return` | proved: `valid/match-arm-path.yo#mk`, `valid/early-return-ensures.yo#half_e` | proved: `valid/match-arm-path.yo#mk`, `valid/early-return-ensures.yo#half_e` | KR | |
 | OPT-2 | can | Every way out: `return`, `try`, the end of the body | `ensures(r <= i32(10))` | runs: `cli/contracts-runtime-try-early-return`, `cli/contracts-runtime-every-path-returns` | proved: `valid/try-ensures.yo#quarter`, `valid/early-return-ensures.yo#clamp_early` | proved: `valid/try-ensures.yo#quarter`, `valid/early-return-ensures.yo#clamp_early` | KR | |
 | OPT-3 | can | What a `match` in the body gives, with guards | `ensures(r >= i32(0))` | runs: `cli/contracts-runtime-ensures` | proved: `valid/match-arm-path.yo#guarded` | proved: `valid/match-arm-path.yo#guarded`, `valid/match-enum.yo#toggle` | KR | |
-| OPT-4 | can | An `assert` holds; an arm is never reached | `assert(false)` | runs: `cli/std-panics-report-the-callers-site` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | KR | An `assert` is an ordinary call in the compiler's IR today. The plan makes it a check after its first version |
+| OPT-4 | can | An `assert` holds; an arm is never reached | `assert(false)` | runs: `cli/std-panics-report-the-callers-site` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | proved: `valid/assert-false-infeasible-path.yo#f`, `valid/panic-paths.yo#k2` | KR | An `assert` is an ordinary call in the compiler's IR today, so a proved one is reported and could not be erased. It becomes a check in v0.3.1 |
 | OPT-5 | not yet | `unwrap` is called only where a value is there | `requires(o.is_some())` | runs: `cli/std-panics-report-the-callers-site` | none | not tested | KR | |
 | OPT-6 | not yet | A `match` that takes a struct or a tuple apart | `ensures(match(&p, P(x, y) => (x.* <= y.*)))` | runs: not tested | none | not tested | KR | |
 | OPT-7 | not yet | A failure that `try` converts by a written `From` | `ensures(match(&r, .Err(.Net(_)) => (n == i32(13)), _ => true))` | runs: not tested | proved: `prove-yir/errors.yo#load`, `prove-yir/errors.yo#page`, `prove-yir/errors.yo#owned` | not tested | KR | The `From` is entered like any small function, so its body counts and not its name: a wrapper, or a `match` from variant to variant |
@@ -169,7 +172,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | OWN-1 | can | No use after a move, no dangling or conflicting borrow, in safe code | no clause needed | decided: `tests/ref-borrow-invalidation.test.yo`, `tests/move-only.test.yo` | none | none | done | The borrow checker does this, not the prover. A hole in it is a bug (S1, `issues/`) |
 | OWN-2 | can | What a call did to a `&mut` argument | `ensures(r == (n + i32(2)))` after two calls | runs: `cli/contracts-runtime-old-ensures` | proved: `valid/inout-call-old.yo#twice_bumped` | proved: `valid/inout-call-old.yo#twice_bumped` | KR | |
-| OWN-3 | can | What a call left alone | no clause needed | no clause | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | KR | Holds for a value the call was not passed. Not for a shared cell: OWN-5 |
+| OWN-3 | can | What a call left alone | no clause needed | no clause | proved: `valid/frame-owned-list-survives-a-call.yo#probe` | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | KR | Holds for a value the call was not passed. Not for a shared cell: OWN-5. In a build, what is behind a reference is not known after a call that may write through a raw pointer, whatever the call was passed (`valid/frame-transitive.yo#probe_quiet`) |
 | OWN-4 | not yet | A function that returns a reference | `ensures(r.* > i32(0))` | runs: `cli/contracts-runtime-reference-result` | none | refused: `internal/verifier-negative.test.yo#a call whose result may keep a` | KR | Refused only where the result may keep a `&mut` parameter's borrow |
 | OWN-5 | not yet | The value inside a `Box`, `Rc`, `Arc`, `Cell` or `RefCell` | `ensures(c.*.with(v => v.*) == i32(0))` | runs: not tested | runs: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | refused: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | S7 | A call that gets a handle by `&` can change the cell |
 

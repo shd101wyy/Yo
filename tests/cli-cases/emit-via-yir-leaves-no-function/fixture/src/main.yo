@@ -4,6 +4,7 @@
 { Thread } :: import("std/thread");
 { args } :: import("std/env");
 { size_would_overflow } :: import("std/allocator");
+{ M_PI } :: import("std/libc/math");
 Rank :: struct(n : i32);
 derive(Rank, Clone);
 impl(Rank, Eq(Rank)((==) : ((lhs, rhs) -> (lhs.n == rhs.n))));
@@ -42,6 +43,10 @@ fits :: (fn(comptime(T) : Type, bytes : usize) -> bool)({
   size :: size_of(T);
   size <= bytes
 });
+/// The slot of a closure trait's `call` takes the `&Rank` as a closure does; a
+/// method's slot takes a pointer.
+ask :: (fn(f : &Dyn(Fn(r : &Rank) -> i32), r : &Rank) -> i32)(f(r));
+size :: (fn(r : &Rank) -> i32)(r.n * i32(10));
 main :: (fn() -> unit)({
   // `__yo_argc` and `__yo_argv` are objects of the run time.
   println(`args ${args().len()}`);
@@ -61,6 +66,10 @@ main :: (fn() -> unit)({
     println(`tried ${match(bits(k), .Ok(n) => `${n}`, .Err(why) => why)}`);
   });
   println(`dyn ${square.*.area()} ${word.*.area()}`);
+  by_name := size;
+  println(`dyn call ${ask(dyn(&by_name), &b)}`);
+  // A macro that is a value has no address: `to_string` is lent a copy.
+  println(`header ${M_PI.to_string()}`);
   println(`wide ${through(unsafe(Wide.toupper), b.n - i32(3))}`);
   room :: size_of(int);
   println(`sized ${fits(int, room)} ${fits(int, room - usize(1))} ${size_would_overflow(int, usize(4))}`);

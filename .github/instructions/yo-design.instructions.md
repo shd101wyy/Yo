@@ -18,7 +18,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 ## Struct runtime layout
 
 - `name :: value` and `comptime(name) : Type` fields are compile-time-only static fields/methods: in the type metadata, not in the C layout.
-- An ordinary field with a compile-time-only type (`x : comptime_int`) is still a data field and makes the struct comptime-only.
+- An ordinary field with a compile-time-only type (`x : comptime_int`) is still a data field and makes the struct comptime-only. So does a field of a function type each call instantiates (a `generic(...)` binder, an `Impl` or a `comptime` parameter, a `comptime(...)` result): no C function exists to hold (`fn_type_has_no_run_time_form`, `src/evaluator/trait-checking.yo`). A function generic only over origins is one C function and stays run-time.
 - **`unit` is a true zero-sized type** (`size_of(unit) == 0`, as in Rust):
   - A `unit` struct/tuple field emits no C member (`_emit_runtime_fields` / `generate_tuple_declaration`, `src/codegen/types/generation.yo`); an enum variant's `unit` field is erased from the data union; `Array(unit, N)` has no `data` member; a unit local declares no variable; a unit field read emits no C (`generate_field_access`).
   - So `struct(a : i32, b : unit)` is 4 bytes, `Tuple(i32, unit)` 4, `enum(A(x : i32, u : unit), B)` 8, `Option(unit)` 4 (tag only).
@@ -294,6 +294,8 @@ handle.abort();
 ## Trait impls are visible only through the caller's imports
 
 Method resolution (`get_visible_type_trait_methods_by_name`, `src/evaluator/values/type-trait-methods.yo`; the generic-impl fallback in `values/impl.yo`) sees an `impl` only if its registering module is in the current module's transitive import closure, or is the prelude. A module that calls integer/`str` `to_string` therefore imports `std/fmt`. The closure comes from import edges recorded from each module's SOURCE at load time (`_record_static_import_edges`, `src/module-manager.yo`), so it does not depend on evaluation order. `YO_VISIBILITY_REPORT=1` enumerates would-be misses instead of rejecting them, to find missing imports before they fail a batch.
+
+A trait impl stands in a module that declares the trait, the type, or a type argument of either (E0643, `_throw_if_in_a_third_module`, `src/evaluator/values/impl.yo`; `plans/reference/TRAIT_COHERENCE.md`, "Where an impl stands"), so whoever can ask about it sees it. Only methods without a trait still depend on the caller's imports. In `src/`, when neither module can hold the impl, give it a type of your own (`ContextNames`, `src/codegen/yir/context.yo`).
 
 ## Traits with associated types
 
