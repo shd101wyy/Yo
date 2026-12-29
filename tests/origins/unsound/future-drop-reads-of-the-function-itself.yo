@@ -1,0 +1,21 @@
+// expect: E0911
+// A function drops a future of itself: its hidden type is not known yet where the body is judged.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(v : &str);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.v))));
+mk :: (fn(s : &String, n : i32, io : Io) -> Impl(Future(usize)))({
+  if(n > i32(0), {
+    mut(t) := String.from("hello heap string");
+    g := mk(&t, n - i32(1), io);
+    t = String.from("other");
+    println(&t);
+  });
+  d := D(v : s.as_str());
+  io.async({ d }(_io : Io) => d.v.len())
+});
+main :: (fn(io : Io) -> unit)({
+  s := String.from("outer heap string");
+  println(io.await(mk(&s, i32(1), io)));
+});
+export(main);
