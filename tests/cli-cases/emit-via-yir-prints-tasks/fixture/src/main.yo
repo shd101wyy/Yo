@@ -114,6 +114,19 @@ aborts_itself :: (fn(slot : Slot, io : Io) -> Impl(Future(unit)))(
     println(`value never`);
   })
 );
+/// Two instances of `forwards` share the nodes of the closure in it, whose
+/// prototype names a handle of the first one's future.
+second_of :: (fn(generic(T : Type), f : Impl(Fn(k : i32) -> Impl(Future(T))), io : Io) -> Impl(Future(T)))(
+  io.async({ f }(io : Io) => {
+    _first := io.await(f(i32(1)));
+    io.await(f(i32(2)))
+  })
+);
+forwards :: (fn(generic(U : Type), g : Impl(Fn(k : i32) -> Impl(Future(U))), io : Io) -> Impl(Future(U)))(
+  io.async({ g }(io : Io) => io.await(second_of({ g }(k : i32) => g(k), io)))
+);
+number :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(io.async({ k }(_io : Io) => k));
+text :: (fn(k : i32, io : Io) -> Impl(Future(String)))(io.async({ k }(_io : Io) => `t${k}`));
 main :: (fn(io : Io) -> unit)({
   println(`done ${io.await(values(noisy("given"), io))}`);
   println(`done ${io.await(early(io))}`);
@@ -150,5 +163,7 @@ main :: (fn(io : Io) -> unit)({
   slot.*.with_mut(at => {
     at.* = .None;
   });
+  println(`func ${io.await(forwards({ io }(k : i32) => number(k, io), io))}`);
+  println(`func ${io.await(forwards({ io }(k : i32) => text(k, io), io))}`);
 });
 export(main);
