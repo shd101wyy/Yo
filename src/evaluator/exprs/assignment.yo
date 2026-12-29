@@ -48,6 +48,7 @@
   Variable,
   value_cell_of,
   make_err_variable,
+  find_variable_in_env,
   get_variables_from_env,
   get_all_variables_from_env,
   update_existing_variable,
@@ -351,7 +352,7 @@ _place_root_variable :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalConte
   if(!ast_expr_is_atom(&cur), {
     return(Option(Variable).None);
   });
-  get_variables_from_env(env, ast_expr_token(&cur).*.value.*.clone()).last().cloned()
+  find_variable_in_env(env, ast_expr_token(&cur).*.value.*.clone())
 });
 /// The `x : &T` parameter (of a `fn` or a closure) whose borrowed value the
 /// place `place` writes into, walking only the steps that stay inside that
@@ -656,7 +657,7 @@ _index_place_root :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalContext)
     (!ast_expr_is_atom(lhs) && !ast_expr_is_fn_call_of(lhs, BF_DOT, Option(usize).Some(usize(2))) && call_is_index_place(lhs, env, ctx)) => match(
       lhs,
       Rc(.FnCall(_, ip_callee, _, _, _)) => cond(
-        ast_expr_is_atom(&ip_callee.*) => get_variables_from_env(env, ast_expr_token(&ip_callee.*).*.value.*.clone()).last().cloned(),
+        ast_expr_is_atom(&ip_callee.*) => find_variable_in_env(env, ast_expr_token(&ip_callee.*).*.value.*.clone()),
         true => _place_root_variable(&ip_callee.*, env, ctx, true)
       ),
       Rc(.Atom(..)) => Option(Variable).None
@@ -697,7 +698,7 @@ _join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Envir
     return(.Ok(()));
   });
   jc_base := match(deref_chain_atom(lhs), .Some(b) => b, .None => return(.Ok(())));
-  jc_start := match(get_variables_from_env(env, ast_expr_token(&jc_base).*.value.*.clone()).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  jc_start := match(find_variable_in_env(env, ast_expr_token(&jc_base).*.value.*.clone()), .Some(v) => v, .None => return(.Ok(())));
   if(!variable_is_reference_binding(&jc_start) || !t_slot_is_borrow(&variable_value_type(&jc_start)), {
     return(.Ok(()));
   });
@@ -1738,7 +1739,7 @@ _reference_deref_write_target :: (fn(lhs : &AstExpr, env : &Environment, ctx : &
     return(Option(AstExpr).None);
   });
   match(
-    get_variables_from_env(env, ast_expr_token(&rw_recv).*.value.*.clone()).last().cloned(),
+    find_variable_in_env(env, ast_expr_token(&rw_recv).*.value.*.clone()),
     .Some(rw_v) => if(variable_is_reference_binding(&rw_v) && deref_rule_applies(ast_expr_token(&rw_recv), ctx), Option(AstExpr).Some(rw_recv), Option(AstExpr).None),
     .None => Option(AstExpr).None
   )
@@ -1758,7 +1759,7 @@ _assigned_value_is_reference :: (fn(rhs : &AstExpr, env : &Environment, ctx : &E
   cond(
     node_is_preevaluated(ast_expr_id(rhs)) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(rhs)), .Some(avr_info) => (t_slot_is_borrow(&avr_info.ty()) || projection_call_mode_of(rhs, ctx).is_some()), .None => false),
     (ast_expr_is_atom(rhs) && !is_reference_deref_site(ast_expr_token(rhs))) => match(
-      get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(rhs).*.value.*.clone()),
       .Some(avr_var) => (variable_is_reference_binding(&avr_var) || t_slot_is_borrow(&variable_value_type(&avr_var))),
       .None => false
     ),
@@ -1970,7 +1971,7 @@ evaluate_assignment :: (
     gw_root := get_root_expr_of_place(&evaluated_lhs);
     if(ast_expr_is_atom(&gw_root), {
       match(
-        get_variables_from_env(&env, ast_expr_token(&gw_root).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(&env, ast_expr_token(&gw_root).*.value.*.clone()),
         .Some(gw_v) => if(gw_v.*.is_module_level() && !gw_v.*.is_compile_time_only(), {
           gw_path := global_place_path(&evaluated_lhs, ctx);
           gw_tok := ast_expr_token(&lhs);
@@ -2659,7 +2660,7 @@ evaluate_assignment :: (
   if(is_typed_binding_lhs && is_mut_binding(&lr_tok, &lr_tok.*.value.*), {
     mut_tok := ast_expr_token(&lhs_resolved);
     match(
-      get_variables_from_env(&env, variable_name.clone()).last().cloned(),
+      find_variable_in_env(&env, variable_name.clone()),
       .Some(mut_v) => cond(
         (mut_v.*.is_module_level() && !mut_v.*.is_compile_time_only()) => register_mut_global(&mut_tok.*.module_path.*, variable_name.clone()),
         true => ()
@@ -3063,7 +3064,7 @@ comptime(${variable_name}) : ${dgc_ty_str}`
   // (issues/fixed/2026-11-11-assigning-a-non-copy-local-to-itself-drops-the-value-it-keeps.md).
   if(!lhs_consumed_by_rhs, {
     lhs_consumed_by_rhs = match(
-      get_variables_from_env(&env, &variable_name).last().cloned(),
+      find_variable_in_env(&env, &variable_name),
       .Some(lv2) => lv2.*.consumed_at_token().is_some(),
       .None => false
     );

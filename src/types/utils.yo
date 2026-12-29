@@ -1138,6 +1138,8 @@ type_is_second_class :: (fn(ty : &TypeValue) -> bool)(
 /// carries an origin and `type_carries_origin` answers `false` without a
 /// walk. Never cleared: it only gates a fast path.
 (mut(g_origin_types_exist) : bool) = false;
+(g_origin_answers : RefCell(_OriginAnswers)) = RefCell(_OriginAnswers).new(_OriginAnswers(handles : ArrayList(TypeValue).new(), answers : ArrayList(bool).new()));
+(mut(g_origin_walk_met_a_variable) : bool) = false;
 note_origin_types_exist :: (fn() -> unit)({
   g_origin_types_exist = true;
   // A program that names a reference type may hold a `&mut` one (decision 43
@@ -1415,6 +1417,12 @@ is_gen_struct_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// What `type_carries_origin` answered, by type object (sorted by address,
+/// `type_identity_slot`). The walk reads the type's own nodes, which do not
+/// change, except at a type variable, whose resolution does, and at a future
+/// (`g_origin_walk_met_a_variable`): such an answer is not kept.
+_OriginAnswers :: struct(handles : ArrayList(TypeValue), answers : ArrayList(bool));
+_ORIGIN_ANSWERS_CAP :: usize(16384);
 /// True if a value of `ty` carries an origin (plans/backlog/REFERENCES_AND_ORIGINS.md
 /// O4, O10; decision 43 step 3): `ty` holds a `Reference` outside a function
 /// type's slots, or an origin argument (an `OriginSet` in a struct's or an
@@ -1422,12 +1430,31 @@ is_gen_struct_type :: (fn(ty : &TypeValue) -> bool)(
 /// element, a pointee or a resolved type variable. A function type carries
 /// none: its slot origins are bound per call (O2). This is the one
 /// structural test behind E0909's no-origin positions.
-type_carries_origin :: (fn(ty : &TypeValue) -> bool)(
+type_carries_origin :: (fn(ty : &TypeValue, ensures(!r || g_origin_types_exist)) -> (r : bool))(
   cond(
     !g_origin_types_exist => false,
+    g_origin_answers.with({ ty : &ty.* }(a) => type_identity_slot_holds(&a.handles, type_identity_slot(&a.handles, ty), ty)) =>
+      g_origin_answers.with({ ty : &ty.* }(a) => a.answers.get(type_identity_slot(&a.handles, ty)).copied().unwrap_or(false)),
     true => {
       seen := ArrayList(String).new();
-      _carries_origin_inner(ty, &mut seen, u32(0))
+      // The walk can ask this again of a part (`future_origin_names`).
+      outer := g_origin_walk_met_a_variable;
+      g_origin_walk_met_a_variable = false;
+      answer := _carries_origin_inner(ty, &mut seen, u32(0));
+      met := g_origin_walk_met_a_variable;
+      g_origin_walk_met_a_variable = (outer || met);
+      if(!met, {
+        g_origin_answers.with_mut({ ty : Rc.clone(ty), answer }(a) => {
+          if(a.handles.len() >= _ORIGIN_ANSWERS_CAP, {
+            a.handles.clear();
+            a.answers.clear();
+          });
+          slot := type_identity_slot(&a.handles, &ty);
+          a.handles.insert(slot, Rc.clone(ty));
+          a.answers.insert(slot, answer);
+        });
+      });
+      answer
     }
   )
 );
@@ -1991,14 +2018,21 @@ _carries_origin_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     Rc(.Array(element : elem)) => _carries_origin_inner(&elem.*, seen, depth + u32(1)),
     Rc(.RefineT(inner, _)) => _carries_origin_inner(&inner.*, seen, depth + u32(1)),
     Rc(.Tuple({ field_types : fields })) => _any_carries_origin(&fields.*, seen, depth),
-    // A borrowing future (decision 43 step 4, N3-1): `Future(T, p)`.
-    Rc(.FutureTraitT(base_name : _)) => future_origin_names(ty).is_some(),
-    Rc(.SomeT({ id : co_sid, resolution : res })) => cond(
-      is_future_value_type(ty) => future_origin_names(ty).is_some(),
-      // G7: an opaque result of a function that takes a reference.
-      _opaque_carries_origin(co_sid, res) => true,
-      true => match(res, .Some(r) => _carries_origin_inner(&r.*, seen, depth + u32(1)), .None => false)
-    ),
+    // A borrowing future (decision 43 step 4, N3-1): `Future(T, p)`. What
+    // names its origins is a table, which grows.
+    Rc(.FutureTraitT(base_name : _)) => {
+      g_origin_walk_met_a_variable = true;
+      future_origin_names(ty).is_some()
+    },
+    Rc(.SomeT({ id : co_sid, resolution : res })) => {
+      g_origin_walk_met_a_variable = true;
+      cond(
+        is_future_value_type(ty) => future_origin_names(ty).is_some(),
+        // G7: an opaque result of a function that takes a reference.
+        _opaque_carries_origin(co_sid, res) => true,
+        true => match(res, .Some(r) => _carries_origin_inner(&r.*, seen, depth + u32(1)), .None => false)
+      )
+    },
     // An instance's own arguments first (an origin argument is per instance),
     // then its fields once per definition: every instance of one id has the
     // same fields up to their origins.

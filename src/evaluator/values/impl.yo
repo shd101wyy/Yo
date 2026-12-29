@@ -204,8 +204,8 @@ _c_first_yoerror :: (fn(xs : &ArrayList(YoError)) -> Option(YoError))(xs.get(usi
 _c_len_1 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
 /// `ArrayList(String)` (11 uses)
 _c_len_2 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
-/// `ArrayList(ArrayList(GenericImplEntry))` (5 uses)
-_c_len_3 :: (fn(xs : &ArrayList(ArrayList(GenericImplEntry))) -> usize)(xs.len());
+/// `ArrayList(ArrayList(ImplEntry))` (5 uses)
+_c_len_3 :: (fn(xs : &ArrayList(ArrayList(ImplEntry))) -> usize)(xs.len());
 /// `ArrayList(ArrayList(String))` (2 uses)
 _c_len_4 :: (fn(xs : &ArrayList(ArrayList(String))) -> usize)(xs.len());
 /// `ArrayList(ConcreteTraitImpl)` (2 uses)
@@ -214,8 +214,8 @@ _c_len_5 :: (fn(xs : &ArrayList(ConcreteTraitImpl)) -> usize)(xs.len());
 _c_len_cim :: (fn(xs : &ArrayList(ConcreteInherentMember)) -> usize)(xs.len());
 /// `ArrayList(MoveOnlyDecl)` (3 uses)
 _c_len_6 :: (fn(xs : &ArrayList(MoveOnlyDecl)) -> usize)(xs.len());
-/// `ArrayList(GenericImplEntry)` (1 use)
-_c_len_7 :: (fn(xs : &ArrayList(GenericImplEntry)) -> usize)(xs.len());
+/// `ArrayList(ImplEntry)` (1 use)
+_c_len_7 :: (fn(xs : &ArrayList(ImplEntry)) -> usize)(xs.len());
 /// `ArrayList(EvalValue)` (1 use)
 _c_len_8 :: (fn(xs : &ArrayList(EvalValue)) -> usize)(xs.len());
 /// `ArrayList(TypeValue)` (2 uses)
@@ -329,6 +329,9 @@ GenericImplEntry :: struct(
   site : String
 );
 derive(GenericImplEntry, Clone);
+/// A registered entry. The registry never changes one, and hands it out to
+/// every candidate a match tries: a copy was a dozen lists and strings.
+ImplEntry :: Rc(GenericImplEntry);
 /// Trait coherence (plans/reference/TRAIT_COHERENCE.md): a registered CONCRETE trait impl, kept so a generic impl registered LATER
 /// can be checked against it (rule 3 is order-independent). Owner-tagged and
 /// purged with the generic registry (LSP invalidation).
@@ -365,7 +368,7 @@ derive(ConcreteInherentMember, Clone);
 /// The position of each key in `g_impl_registry_keys`. A key is only ever
 /// appended there, never removed, so a position stays valid.
 (g_impl_bucket_of : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
-(g_impl_registry_entry_lists : RefCell(ArrayList(ArrayList(GenericImplEntry)))) = RefCell(ArrayList(ArrayList(GenericImplEntry))).new(ArrayList(ArrayList(GenericImplEntry)).new());
+(g_impl_registry_entry_lists : RefCell(ArrayList(ArrayList(ImplEntry)))) = RefCell(ArrayList(ArrayList(ImplEntry))).new(ArrayList(ArrayList(ImplEntry)).new());
 // Owner tags, bucket-parallel to `g_impl_registry_entry_lists` (same outer
 // AND inner index): the `file://` module path whose evaluation registered
 // each entry, from `registration_owner()` (type-trait-methods.yo). `""` =
@@ -461,7 +464,7 @@ type_has_user_clone_impl :: (fn(ty : &TypeValue, clone_tt : &TypeValue) -> bool)
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ce) => if(g_user_clone_sites.with({ &ce }(m) => m.contains_key(ce.site.clone())) && _receiver_could_be(&ce.receiver_type_pattern, ty), {
+      .Some(ce) => if(g_user_clone_sites.with({ &ce }(m) => m.contains_key(ce.*.*.site.clone())) && _receiver_could_be(&ce.*.receiver_type_pattern, ty), {
         return(true);
       }),
       .None => ()
@@ -608,7 +611,7 @@ _generic_impl_could_match :: (fn(concrete_type : &TypeValue, bi : usize, ei : us
     gicm_concrete = gicm_resolved;
   });
   g_impl_registry_entry_lists.with({ bi, ei, gicm_concrete : &gicm_concrete }(xs) => cond(
-    (bi < xs.len()) => match(xs(bi).get(ei), .Some(pe) => _root_shapes_could_match(&pe.receiver_type_pattern, gicm_concrete), .None => true),
+    (bi < xs.len()) => match(xs(bi).get(ei), .Some(pe) => _root_shapes_could_match(&pe.*.*.receiver_type_pattern, gicm_concrete), .None => true),
     true => true
   ))
 });
@@ -685,9 +688,9 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
       if(idx < g_impl_registry_entry_lists.with(_c_len_3), {
         list := g_impl_registry_entry_lists.with({ idx }(xs) => xs(idx).clone());
         g_impl_registry_entry_lists.with_mut(xs => {
-          xs(idx) = ArrayList(GenericImplEntry).new();
+          xs(idx) = ArrayList(ImplEntry).new();
         });
-        list.push(entry.clone());
+        list.push(Rc.new(entry.clone()));
         g_impl_registry_entry_lists.with_mut(xs => {
           xs(idx) = list.clone();
         });
@@ -705,8 +708,8 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
     },
     .None => {
       // New key — add parallel entries.
-      new_list := ArrayList(GenericImplEntry).new();
-      new_list.push(entry.clone());
+      new_list := ArrayList(ImplEntry).new();
+      new_list.push(Rc.new(entry.clone()));
       new_owners := ArrayList(String).new();
       new_owners.push(owner);
       new_bi := g_impl_registry_keys.with(_c_len_2);
@@ -740,7 +743,7 @@ _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
       if((idx < g_impl_registry_entry_lists.with(_c_len_3)) && (idx < g_impl_registry_entry_owners.with(_c_len_12)), {
         list := g_impl_registry_entry_lists.with({ idx }(xs) => xs(idx).clone());
         g_impl_registry_entry_lists.with_mut(xs => {
-          xs(idx) = ArrayList(GenericImplEntry).new();
+          xs(idx) = ArrayList(ImplEntry).new();
         });
         olist := g_impl_registry_entry_owners.with({ idx }(xs) => xs(idx).clone());
         g_impl_registry_entry_owners.with_mut(xs => {
@@ -749,7 +752,7 @@ _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
         (ri : usize) = list.len();
         while(ri > usize(0), {
           ri = (ri - usize(1));
-          hit := match(list.get(ri).cloned(), .Some(e) => (e.site == entry.site), .None => false);
+          hit := match(list.get(ri).cloned(), .Some(e) => (e.*.site == entry.site), .None => false);
           if(hit, {
             list.drain(ri .. (ri + usize(1)));
             if(ri < olist.len(), {
@@ -782,7 +785,7 @@ _undo_generic_impl_registration :: (fn(entry : &GenericImplEntry) -> unit)({
 /// through a generic impl (`generic`, matched per instantiation).
 MoveOnlyDecl :: struct(
   concrete_id : String,
-  generic : Option(GenericImplEntry),
+  generic : Option(ImplEntry),
   /// `"Drop"`.
   trait_name : String,
   owner : String
@@ -830,7 +833,7 @@ purge_generic_impls_owned_by :: (fn(owner : &String) -> unit)({
       list := g_impl_registry_entry_lists.with({ ki }(xs) => xs(ki).clone());
       olist := g_impl_registry_entry_owners.with({ ki }(xs) => xs(ki).clone());
       g_impl_registry_entry_lists.with_mut(xs => {
-        xs(ki) = ArrayList(GenericImplEntry).new();
+        xs(ki) = ArrayList(ImplEntry).new();
       });
       g_impl_registry_entry_owners.with_mut(xs => {
         xs(ki) = ArrayList(String).new();
@@ -928,7 +931,7 @@ generic_impls_snapshot :: (
             list.get(ei).cloned(),
             .Some(entry) => {
               owner := match(owners.get(ei).cloned(), .Some(o) => o, .None => String.new());
-              out.push(GenericImplSite(owner : owner, entry : entry));
+              out.push(GenericImplSite(owner : owner, entry : entry.*.clone()));
             },
             .None => ()
           );
@@ -976,9 +979,9 @@ generic_impl_binder_bound_counts :: (fn(binder_name : &String) -> ArrayList(usiz
             list.get(ei).cloned(),
             .Some(entry) => {
               (fi : usize) = usize(0);
-              while(fi < entry.forall_some_types.len(), {
+              while(fi < entry.*.forall_some_types.len(), {
                 match(
-                  entry.forall_some_types.get(fi).cloned(),
+                  entry.*.forall_some_types.get(fi).cloned(),
                   .Some(Rc(.SomeT({ name : bn, bounds : brts_bnd }))) => {
                     brts := brts_bnd.required();
                     if(bn == binder_name.*, {
@@ -1930,14 +1933,15 @@ _trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environm
     while(bi < bucket.len(), bi = (bi + usize(1)), {
       ge := bucket(bi).clone();
       match(
-        try_match_generic_impl(subject, &ge, env, true),
+        try_match_generic_impl(subject, ge.as_ref(), env, true),
         .Some(ge_b) => {
           mut(s) := subst_new();
           (k : usize) = usize(0);
-          while((k < ge.forall_some_types.len()) && (k < ge_b.len()), k = (k + usize(1)), {
-            match(&ge.forall_some_types(k), Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &ge_b(k)), _ => ());
+          while((k < ge.*.forall_some_types.len()) && (k < ge_b.len()), k = (k + usize(1)), {
+            binder := Rc.clone(ge.*.forall_some_types(k));
+            match(&binder, Rc(.SomeT({ name : n, frame_level : l })) => subst_add(&mut s, &n.*, l.*, &ge_b(k)), _ => ());
           });
-          out.push(substitute(&mut s, &ge.trait_type));
+          out.push(substitute(&mut s, &ge.*.trait_type));
         },
         .None => ()
       );
@@ -2691,10 +2695,10 @@ find_matching_generic_impl :: (
       // the impl's trait arguments name.
       g_tmgi_wanted_trait = Option(TypeValue).Some(Rc.clone(trait_type));
       match(
-        try_match_generic_impl(concrete_type, &entry, env, true),
+        try_match_generic_impl(concrete_type, entry.as_ref(), env, true),
         // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
         // fresh at each call does not satisfy it.
-        .Some(bs) => if(_entry_is_of_instance(&entry, concrete_type, &bs, trait_type), return(_o7b_entry_tie(&entry, trait_type).is_none())),
+        .Some(bs) => if(_entry_is_of_instance(entry.as_ref(), concrete_type, &bs, trait_type), return(_o7b_entry_tie(entry.as_ref(), trait_type).is_none())),
         .None => ()
       );
     });
@@ -2726,7 +2730,7 @@ type_send_is_claimed :: (
   bucket := _generic_impl_bucket(&get_base_trait_key(&send_tt));
   (i : usize) = usize(0);
   while(i < bucket.len(), i = (i + usize(1)), {
-    if(!is_some_type(&bucket(i).receiver_type_pattern) && try_match_generic_impl(ty, &bucket(i), env, true).is_some(), {
+    if(!is_some_type(&bucket(i).*.receiver_type_pattern) && try_match_generic_impl(ty, bucket(i).as_ref(), env, true).is_some(), {
       return(true);
     });
   });
@@ -3055,8 +3059,8 @@ impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue
   (bi : usize) = usize(0);
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     entry := bucket(bi).clone();
-    if(try_match_generic_impl(concrete_type, &entry, env, false).is_some(), {
-      return(_o7b_entry_tie(&entry, trait_type));
+    if(try_match_generic_impl(concrete_type, entry.as_ref(), env, false).is_some(), {
+      return(_o7b_entry_tie(entry.as_ref(), trait_type));
     });
   });
   (ci : usize) = usize(0);
@@ -3361,15 +3365,15 @@ _trait_instances_agree :: (fn(entry : &GenericImplEntry, bindings : &ArrayList(T
   )
 });
 /// The generic-impl bucket for a base trait key (empty when none).
-_generic_impl_bucket :: (fn(key : &String) -> ArrayList(GenericImplEntry))({
+_generic_impl_bucket :: (fn(key : &String) -> ArrayList(ImplEntry))({
   (ki : usize) = usize(0);
   while(ki < g_impl_registry_keys.with(_c_len_2), {
     if(match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => (k == key.*), .None => false), {
-      return(match(g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()), .Some(l) => l, .None => ArrayList(GenericImplEntry).new()));
+      return(match(g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()), .Some(l) => l, .None => ArrayList(ImplEntry).new()));
     });
     ki = (ki + usize(1));
   });
-  ArrayList(GenericImplEntry).new()
+  ArrayList(ImplEntry).new()
 });
 /// Coherence at a CONCRETE trait impl (rules 1–3): no second impl of the pair
 /// (`note_trait_impl_site`, checked by the caller), and no registered generic
@@ -3594,9 +3598,9 @@ _generic_headers_of :: (fn(base : &String, member : &String, receiver : &TypeVal
   for(usize(0) .. n, ei => {
     // Read in place: copying every entry of a bucket for each impl would be
     // most of the check's cost.
-    near := g_impl_registry_entry_lists.with({ bi, ei, receiver, member }(xs) => (_receiver_patterns_could_overlap(&xs(bi)(ei).receiver_type_pattern, receiver) && (member.is_empty() || xs(bi)(ei).field_names.contains(member))));
+    near := g_impl_registry_entry_lists.with({ bi, ei, receiver, member }(xs) => (_receiver_patterns_could_overlap(&xs(bi)(ei).*.receiver_type_pattern, receiver) && (member.is_empty() || xs(bi)(ei).*.field_names.contains(member))));
     if(near, {
-      out.push(g_impl_registry_entry_lists.with({ bi, ei, tag }(xs) => _generic_impl_header(&xs(bi)(ei), tag)));
+      out.push(g_impl_registry_entry_lists.with({ bi, ei, tag }(xs) => _generic_impl_header(xs(bi)(ei).as_ref(), tag)));
     });
   });
   out
@@ -3911,8 +3915,8 @@ _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Sub
     while((bi < bucket.len()) && !out, bi = (bi + usize(1)), {
       ge := bucket(bi).clone();
       match(
-        try_match_generic_impl(bound, &ge, env, true),
-        .Some(ge_b) => if(_trait_instances_agree(&ge, &ge_b, &wanted), {
+        try_match_generic_impl(bound, ge.as_ref(), env, true),
+        .Some(ge_b) => if(_trait_instances_agree(ge.as_ref(), &ge_b, &wanted), {
           out = true;
         }),
         .None => ()
@@ -4213,8 +4217,8 @@ _inherent_generics_defining :: (
   fn(
     name : &String,
     blankets_only : bool,
-    ensures(r.iter().all({ name }(e) => e.field_names.contains(name)))
-  ) -> (r : ArrayList(GenericImplEntry))
+    ensures(r.iter().all({ name }(e) => e.*.*.field_names.contains(name)))
+  ) -> (r : ArrayList(ImplEntry))
 )({
   key := get_trait_key(&t_unit());
   (ki : usize) = usize(0);
@@ -4222,11 +4226,11 @@ _inherent_generics_defining :: (
     if(g_impl_registry_keys.with({ ki, key : &key }(xs) => (xs(ki) == key.*)), {
       return(
         g_impl_registry_entry_lists.with({ ki, name, blankets_only }(ls) => {
-          mut(out) := ArrayList(GenericImplEntry).new();
+          mut(out) := ArrayList(ImplEntry).new();
           if(ki < ls.len(), {
             (bi : usize) = usize(0);
             while(bi < ls(ki).len(), bi = (bi + usize(1)), {
-              if((!blankets_only || is_some_type(&ls(ki)(bi).receiver_type_pattern)) && ls(ki)(bi).field_names.contains(name), {
+              if((!blankets_only || is_some_type(&ls(ki)(bi).*.receiver_type_pattern)) && ls(ki)(bi).*.field_names.contains(name), {
                 out.push(ls(ki)(bi).clone());
               });
             });
@@ -4236,7 +4240,7 @@ _inherent_generics_defining :: (
       );
     });
   });
-  ArrayList(GenericImplEntry).new()
+  ArrayList(ImplEntry).new()
 });
 /// The site of a registered inherent blanket impl over a bare type variable
 /// that defines `name` and whose receiver bounds entail `own`, or are entailed
@@ -4251,10 +4255,10 @@ _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList
   while((bi < bucket.len()) && out.is_none(), bi = (bi + usize(1)), {
     match(
       bucket.get(bi).cloned(),
-      .Some(ge) => if(ge.site != entry.site, {
-        other := _inherent_blanket_receiver_bounds(&ge);
+      .Some(ge) => if(ge.*.site != entry.site, {
+        other := _inherent_blanket_receiver_bounds(ge.as_ref());
         if(_bounds_entail_all(own, &other) || _bounds_entail_all(&other, own), {
-          out = Option(String).Some(ge.site.clone());
+          out = Option(String).Some(ge.*.site.clone());
         });
       }),
       .None => ()
@@ -4268,8 +4272,8 @@ _inherent_blanket_overlapping :: (fn(entry : &GenericImplEntry, own : &ArrayList
 inherent_impl_providers :: (fn(receiver_ty : &TypeValue, name : &String, env : &Environment, ensures(r.is_empty() || any_generic_impl())) -> (r : ArrayList(String)))({
   mut(out) := ArrayList(String).new();
   for(&_inherent_generics_defining(name, false), ge => {
-    if(!out.contains(&ge.site) && try_match_generic_impl(receiver_ty, ge, env, true).is_some(), {
-      out.push(ge.site.clone());
+    if(!out.contains(&ge.*.*.site) && try_match_generic_impl(receiver_ty, ge.as_ref(), env, true).is_some(), {
+      out.push(ge.*.*.site.clone());
     });
   });
   out
@@ -4332,9 +4336,9 @@ _check_concrete_inherent_coherence :: (fn(receiver_ty : &TypeValue, name : &Stri
 /// methods). Checked as step 0 of `type_implements_trait` so a matching negative
 /// generic impl overrides auto-derive (e.g. `impl(generic(T), Container(T),
 /// !(Send))` makes `Container(i32)` NOT `Send`).
-(g_negative_generic_impl_entries : RefCell(ArrayList(GenericImplEntry))) = RefCell(ArrayList(GenericImplEntry)).new(ArrayList(GenericImplEntry).new());
+(g_negative_generic_impl_entries : RefCell(ArrayList(ImplEntry))) = RefCell(ArrayList(ImplEntry)).new(ArrayList(ImplEntry).new());
 register_negative_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
-  g_negative_generic_impl_entries.with_mut({ entry : entry.clone() }(xs) => xs.push(entry.clone()));
+  g_negative_generic_impl_entries.with_mut({ entry : entry.clone() }(xs) => xs.push(Rc.new(entry)));
 });
 /// Returns true if some registered negative generic impl for `trait_type`
 /// matches `concrete_type`: filter by trait key, then `try_match_generic_impl`.
@@ -4352,11 +4356,11 @@ find_matching_negative_generic_impl :: (
     // The trait key is compared in place and only an entry of this trait is
     // copied out. The list only grows (`register_negative_generic_impl`), so
     // slot `i` holds what it held when `n` was read.
-    if(g_negative_generic_impl_entries.with({ i, key : &key }(xs) => match(xs.get(i), .Some(ne) => (ne.trait_key == key.*), .None => false)), {
+    if(g_negative_generic_impl_entries.with({ i, key : &key }(xs) => match(xs.get(i), .Some(ne) => (ne.*.*.trait_key == key.*), .None => false)), {
       entry := g_negative_generic_impl_entries.with({ i }(xs) => xs(i).clone());
       // `false`: a negative impl REMOVES a trait, so tightening its match
       // would loosen the predicate — the opposite direction. Unchanged.
-      if(try_match_generic_impl(concrete_type, &entry, env, false).is_some(), {
+      if(try_match_generic_impl(concrete_type, entry.as_ref(), env, false).is_some(), {
         found = true;
       });
     });
@@ -4781,7 +4785,7 @@ _find_methods_from_generic_impls_scan :: (
       // with every loaded module, so a directory-wide `check` paid that
       // cost for every miss × every entry.
       (has_field_with_name : bool) = g_impl_registry_entry_lists.with({ ki, ei, method_name : &method_name.* }(xs) => cond(
-        (ki < xs.len()) => match(xs(ki).get(ei), .Some(pe) => pe.field_names.contains(method_name), .None => false),
+        (ki < xs.len()) => match(xs(ki).get(ei), .Some(pe) => pe.*.*.field_names.contains(method_name), .None => false),
         true => false
       ));
       // if/else rather than an early `continue` — see
@@ -4813,9 +4817,9 @@ _find_methods_from_generic_impls_scan :: (
         // of other traits are unaffected — the recovery only reads `wanted`
         // when the impl's own trait has the asked trait's base key.
         g_tmgi_wanted_trait = wanted_trait.clone();
-        mb_opt := try_match_generic_impl(resolved, &entry, env, false);
+        mb_opt := try_match_generic_impl(resolved, entry.as_ref(), env, false);
         if(in_def_time_trial() && debug_knob(`YO_DEBUG_DISPATCH`).is_some() && (method_name.* == "add"), {
-          eprintln(`[fmg-try] name=${method_name} recv=${type_to_string(resolved)} pat=${type_to_string(&entry.receiver_type_pattern)} matched=${mb_opt.is_some().to_string()}`);
+          eprintln(`[fmg-try] name=${method_name} recv=${type_to_string(resolved)} pat=${type_to_string(&entry.*.receiver_type_pattern)} matched=${mb_opt.is_some().to_string()}`);
         });
         // Visibility is decided among MATCHING candidates only: an impl the
         // current module cannot reach through its imports is not a candidate
@@ -4858,21 +4862,21 @@ _find_methods_from_generic_impls_scan :: (
             });
           };
           // Found a matching impl — search for the method field.
-          n_fields := entry.field_names.len();
+          n_fields := entry.*.field_names.len();
           (fi : usize) = usize(0);
           while(fi < n_fields, {
             fname := match(
-              entry.field_names.get(fi).cloned(),
+              entry.*.field_names.get(fi).cloned(),
               .Some(n) => n,
               .None => String.from("")
             );
             if(fname == method_name.*, {
               ftype := match(
-                entry.field_types.get(fi).cloned(),
+                entry.*.field_types.get(fi).cloned(),
                 .Some(t) => t,
                 .None => Rc.new(TypeValueNode.Unit)
               );
-              fvalue := entry.field_values.get(fi).cloned();
+              fvalue := entry.*.field_values.get(fi).cloned();
               // Specialize the method TYPE with the impl's generic bindings:
               // the returned candidate's param/return types must
               // be concrete (e.g. `self : ComptimeList(comptime_str)`, not
@@ -4894,9 +4898,9 @@ _find_methods_from_generic_impls_scan :: (
               // OWN frame level" rule above.
               ft_all_somes := get_all_some_types(&ftype);
               (sb_i : usize) = usize(0);
-              while(sb_i < entry.forall_names.len(), {
-                sb_name := match(entry.forall_names.get(sb_i).cloned(), .Some(n) => n, .None => String.from(""));
-                sb_some := match(entry.forall_some_types.get(sb_i).cloned(), .Some(s2) => s2, .None => t_unit());
+              while(sb_i < entry.*.forall_names.len(), {
+                sb_name := match(entry.*.forall_names.get(sb_i).cloned(), .Some(n) => n, .None => String.from(""));
+                sb_some := match(entry.*.forall_some_types.get(sb_i).cloned(), .Some(s2) => s2, .None => t_unit());
                 sb_ty := match(match_bindings.get(sb_i).cloned(), .Some(t) => t, .None => t_unit());
                 match(
                   sb_some,
@@ -4956,35 +4960,35 @@ _find_methods_from_generic_impls_scan :: (
               // exact-equality test compare EnumT(id, Some(T)) against
               // EnumT(id, Some(Node)) and silently never fire.
               if(debug_knob(`YO_DEBUG_SELF_PATTERN_CHECK`).is_some(), {
-                _check_self_pattern_substitution(&spec_s, &entry.receiver_type_pattern, resolved);
+                _check_self_pattern_substitution(&spec_s, &entry.*.receiver_type_pattern, resolved);
               });
-              subst_set_self(&mut spec_s, &entry.receiver_type_pattern, resolved);
+              subst_set_self(&mut spec_s, &entry.*.receiver_type_pattern, resolved);
               fmg_spec_ty := substitute(&mut spec_s, &ftype);
               if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
                 eprintln(`[fmg-cand] method=${method_name} recv=${type_to_string(resolved)} raw=${type_to_string(&ftype)} spec=${type_to_string(&fmg_spec_ty)} trial=${in_def_time_trial().to_string()}`);
               });
               if(debug_knob(`YO_DEBUG_WARM`).is_some() && (method_name.* == "get"), {
-                eprintln(`[fmg-get] recv_key=${type_key(resolved)} spec_key=${type_key(&fmg_spec_ty)} pattern=${type_key(&entry.receiver_type_pattern)}`);
+                eprintln(`[fmg-get] recv_key=${type_key(resolved)} spec_key=${type_key(&fmg_spec_ty)} pattern=${type_key(&entry.*.receiver_type_pattern)}`);
               });
-              entry_trait_id := type_id_or_empty(&entry.trait_type);
-              names_instance := _entry_names_instance(&entry);
+              entry_trait_id := type_id_or_empty(&entry.*.trait_type);
+              names_instance := _entry_names_instance(entry.as_ref());
               results.push(
                 MethodCandidate(
                   method_type : fmg_spec_ty,
                   method_value : _inject_forall_captures(
                     &fvalue,
-                    &entry.forall_names,
+                    &entry.*.forall_names,
                     &match_bindings,
                     &match_binding_vals,
                     Option(TypeValue).Some(Rc.clone(resolved))
                   ),
                   source_trait_id : cond(
-                    (names_instance && !entry.trait_key.is_empty() && !entry_trait_id.is_empty()) => entry_trait_id.clone(),
-                    true => entry.trait_key.clone()
+                    (names_instance && !entry.*.trait_key.is_empty() && !entry_trait_id.is_empty()) => entry_trait_id.clone(),
+                    true => entry.*.trait_key.clone()
                   ),
                   instance_key : cond(
                     names_instance => String.new(),
-                    true => _entry_instance_key(&entry, resolved, &match_bindings, &match_binding_vals)
+                    true => _entry_instance_key(entry.as_ref(), resolved, &match_bindings, &match_binding_vals)
                   ),
                   owner : fmg_owner.clone()
                 )
@@ -5287,7 +5291,7 @@ _drop_where_failed_candidates :: (
         .Some(sl) => match(
           sl.get(se).cloned(),
           .Some(en) => cond(
-            (en.where_constraint_some_types.len() == usize(0)) => false,
+            (en.*.where_constraint_some_types.len() == usize(0)) => false,
             true => {
               opt := ArrayList(Option(TypeValue)).new();
               (bj : usize) = usize(0);
@@ -5295,7 +5299,7 @@ _drop_where_failed_candidates :: (
               while(bj < bs.len(), bj = (bj + usize(1)), {
                 opt.push(bs.get(bj).cloned());
               });
-              first_failed_impl_where(&en, &opt, env).is_some()
+              first_failed_impl_where(en.as_ref(), &opt, env).is_some()
             }
           ),
           .None => false
@@ -5390,14 +5394,14 @@ _find_associated_type_in_impls :: (
     // issues/fixed/codegen-continue-in-while-heap-corruption.md.
     wanted := match(trait_key, .Some(tk) => match(g_impl_registry_keys.with({ ki }(xs) => xs.get(ki).cloned()), .Some(k) => (k == tk.*), .None => false), .None => true);
     entry_list := match(
-      if(wanted, g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()), Option(ArrayList(GenericImplEntry)).None),
+      if(wanted, g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()), Option(ArrayList(ImplEntry)).None),
       .Some(l) => l,
-      .None => ArrayList(GenericImplEntry).new()
+      .None => ArrayList(ImplEntry).new()
     );
     n_entries := entry_list.len();
     (ei : usize) = usize(0);
     while((ei < n_entries) && found.is_none(), {
-      (entry_opt : Option(GenericImplEntry)) = entry_list.get(ei).cloned();
+      (entry_opt : Option(ImplEntry)) = entry_list.get(ei).cloned();
       match(
         entry_opt,
         .Some(entry) => {
@@ -5405,17 +5409,17 @@ _find_associated_type_in_impls :: (
           // (cheap check before the expensive `try_match_generic_impl`).
           (field_idx : usize) = usize(0);
           (has_field : bool) = false;
-          n_pf := entry.field_names.len();
+          n_pf := entry.*.field_names.len();
           (pfi : usize) = usize(0);
           while((pfi < n_pf) && !has_field, {
             name_matches := match(
-              entry.field_names.get(pfi).cloned(),
+              entry.*.field_names.get(pfi).cloned(),
               .Some(pfn) => (pfn == property_name.*),
               .None => false
             );
             if(name_matches, {
               ty_is_fn := match(
-                entry.field_types.get(pfi).cloned(),
+                entry.*.field_types.get(pfi).cloned(),
                 .Some(ft) => is_function_type(&ft),
                 .None => true
               );
@@ -5427,13 +5431,13 @@ _find_associated_type_in_impls :: (
             pfi = (pfi + usize(1));
           });
           if(has_field, {
-            mb_opt := try_match_generic_impl(&resolved, &entry, env, false);
+            mb_opt := try_match_generic_impl(&resolved, entry.as_ref(), env, false);
             match(
               mb_opt,
               .Some(match_bindings) => {
                 // Substitute the impl's generic bindings into the stored
                 // associated-type value.
-                fvalue_opt := entry.field_values.get(field_idx).cloned();
+                fvalue_opt := entry.*.field_values.get(field_idx).cloned();
                 match(
                   fvalue_opt,
                   .Some(fvalue) => match(
@@ -5441,9 +5445,9 @@ _find_associated_type_in_impls :: (
                     Rc(.TypeVal(tvb)) => {
                       spec_s := subst_new();
                       (sb_i : usize) = usize(0);
-                      while(sb_i < entry.forall_names.len(), {
-                        sb_name := match(entry.forall_names.get(sb_i).cloned(), .Some(n) => n, .None => String.from(""));
-                        sb_some := match(entry.forall_some_types.get(sb_i).cloned(), .Some(s2) => s2, .None => t_unit());
+                      while(sb_i < entry.*.forall_names.len(), {
+                        sb_name := match(entry.*.forall_names.get(sb_i).cloned(), .Some(n) => n, .None => String.from(""));
+                        sb_some := match(entry.*.forall_some_types.get(sb_i).cloned(), .Some(s2) => s2, .None => t_unit());
                         sb_ty := match(match_bindings.get(sb_i).cloned(), .Some(t) => t, .None => t_unit());
                         match(
                           sb_some,
@@ -5452,8 +5456,8 @@ _find_associated_type_in_impls :: (
                         );
                         sb_i = (sb_i + usize(1));
                       });
-                      subst_set_self(&mut spec_s, &entry.receiver_type_pattern, &resolved);
-                      found = Option(TypeValue).Some(substitute(&mut spec_s, &_associated_type_for_callers(&entry, &tvb)));
+                      subst_set_self(&mut spec_s, &entry.*.receiver_type_pattern, &resolved);
+                      found = Option(TypeValue).Some(substitute(&mut spec_s, &_associated_type_for_callers(entry.as_ref(), &tvb)));
                     },
                     _ => ()
                   ),
@@ -5602,7 +5606,7 @@ find_generic_impl_method_value :: (
     entry_list := match(
       g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
       .Some(l) => l,
-      .None => ArrayList(GenericImplEntry).new()
+      .None => ArrayList(ImplEntry).new()
     );
     n_entries := entry_list.len();
     (ei : usize) = usize(0);
@@ -5613,27 +5617,27 @@ find_generic_impl_method_value :: (
           (fi : usize) = usize(0);
           (has_name : bool) = false;
           (found_idx : usize) = usize(0);
-          while(fi < entry.field_names.len(), {
-            if(match(entry.field_names.get(fi).cloned(), .Some(l) => (l == name.*), .None => false), {
+          while(fi < entry.*.field_names.len(), {
+            if(match(entry.*.field_names.get(fi).cloned(), .Some(l) => (l == name.*), .None => false), {
               has_name = true;
               found_idx = fi;
             });
             fi = (fi + usize(1));
           });
           if(has_name, {
-            (matched : bool) = try_match_generic_impl(&resolved, &entry, env, false).is_some();
+            (matched : bool) = try_match_generic_impl(&resolved, entry.as_ref(), env, false).is_some();
             if(!matched && (concrete_base_id.len() > usize(0)), {
-              if(_receiver_base_type_id_for_doc(&entry.receiver_type_pattern) == concrete_base_id, {
+              if(_receiver_base_type_id_for_doc(&entry.*.receiver_type_pattern) == concrete_base_id, {
                 matched = true;
               });
             });
             if(!matched && (concrete_name.len() > usize(0)), {
-              if(_type_name_for_doc(&entry.receiver_type_pattern) == concrete_name, {
+              if(_type_name_for_doc(&entry.*.receiver_type_pattern) == concrete_name, {
                 matched = true;
               });
             });
             if(matched, {
-              return(entry.field_values.get(found_idx).cloned());
+              return(entry.*.field_values.get(found_idx).cloned());
             });
           });
         },
@@ -5677,7 +5681,7 @@ get_generic_impl_doc_entries :: (
     entry_list := match(
       g_impl_registry_entry_lists.with({ ki }(xs) => xs.get(ki).cloned()),
       .Some(l) => l,
-      .None => ArrayList(GenericImplEntry).new()
+      .None => ArrayList(ImplEntry).new()
     );
     n_entries := entry_list.len();
     (ei : usize) = usize(0);
@@ -5685,22 +5689,22 @@ get_generic_impl_doc_entries :: (
       match(
         entry_list.get(ei).cloned(),
         .Some(entry) => {
-          (matched : bool) = try_match_generic_impl(&resolved, &entry, env, false).is_some();
+          (matched : bool) = try_match_generic_impl(&resolved, entry.as_ref(), env, false).is_some();
           if(!matched && (concrete_base_id.len() > usize(0)), {
-            if(_receiver_base_type_id_for_doc(&entry.receiver_type_pattern) == concrete_base_id, {
+            if(_receiver_base_type_id_for_doc(&entry.*.receiver_type_pattern) == concrete_base_id, {
               matched = true;
             });
           });
           if(!matched && (wanted_name.len() > usize(0)), {
-            if(_type_name_for_doc(&entry.receiver_type_pattern) == wanted_name, {
+            if(_type_name_for_doc(&entry.*.receiver_type_pattern) == wanted_name, {
               matched = true;
             });
           });
-          if(matched && !_is_unbounded_blanket_impl(&entry), {
+          if(matched && !_is_unbounded_blanket_impl(entry.as_ref()), {
             method_names := ArrayList(String).new();
             method_types := ArrayList(TypeValue).new();
             match(
-              &entry.trait_type,
+              &entry.*.trait_type,
               Rc(.TraitT({ body : field_labels_body })) => {
                 field_labels := field_labels_body.field_labels();
                 field_types := field_labels_body.field_types();
@@ -5721,9 +5725,9 @@ get_generic_impl_doc_entries :: (
               },
               _ => {
                 (mi : usize) = usize(0);
-                while(mi < entry.field_names.len(), {
-                  m_label := match(entry.field_names.get(mi).cloned(), .Some(l) => l, .None => String.from(""));
-                  m_type := match(entry.field_types.get(mi).cloned(), .Some(t) => Option(TypeValue).Some(t), .None => Option(TypeValue).None);
+                while(mi < entry.*.field_names.len(), {
+                  m_label := match(entry.*.field_names.get(mi).cloned(), .Some(l) => l, .None => String.from(""));
+                  m_type := match(entry.*.field_types.get(mi).cloned(), .Some(t) => Option(TypeValue).Some(t), .None => Option(TypeValue).None);
                   match(
                     m_type,
                     .Some(mt) => if((m_label.len() > usize(0)) && is_function_type(&mt), {
@@ -5736,7 +5740,7 @@ get_generic_impl_doc_entries :: (
                 });
               }
             );
-            signature := _format_generic_impl_signature(&entry);
+            signature := _format_generic_impl_signature(entry.as_ref());
             // Dedup key: `${signature}\0${methodNames.join("\0")}`.
             nul_sep := `\0`;
             key := `${signature}\0${method_names.join(nul_sep.as_str())}`;
@@ -5750,7 +5754,7 @@ get_generic_impl_doc_entries :: (
             });
             if(!already, {
               seen.push(key.clone());
-              trait_nm := _type_name_for_doc(&entry.trait_type);
+              trait_nm := _type_name_for_doc(&entry.*.trait_type);
               (trait_name_opt : Option(String)) = Option(String).None;
               if(trait_nm.len() > usize(0), {
                 trait_name_opt = Option(String).Some(trait_nm.clone());
@@ -7625,14 +7629,14 @@ _abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_k
   if(ctor.is_empty(), {
     return(Option(TypeValue).None);
   });
-  (bucket : ArrayList(GenericImplEntry)) = match(
+  (bucket : ArrayList(ImplEntry)) = match(
     _impl_bucket_index(trait_key),
-    .Some(bi) => g_impl_registry_entry_lists.with({ bi }(xs) => xs.get(bi).cloned()).unwrap_or(ArrayList(GenericImplEntry).new()),
-    .None => ArrayList(GenericImplEntry).new()
+    .Some(bi) => g_impl_registry_entry_lists.with({ bi }(xs) => xs.get(bi).cloned()).unwrap_or(ArrayList(ImplEntry).new()),
+    .None => ArrayList(ImplEntry).new()
   );
   (i : usize) = usize(0);
   while(i < bucket.len(), i = (i + usize(1)), {
-    pattern := Rc.clone(bucket(i).receiver_type_pattern);
+    pattern := Rc.clone(bucket(i).*.receiver_type_pattern);
     params := _origin_parts(&pattern);
     (covers : bool) = ((struct_effective_ctor_fid(&pattern) == ctor) && (params.len() == args.len()));
     mut(spec) := subst_new();
@@ -7649,10 +7653,10 @@ _abstract_associated_type :: (fn(receiver : &TypeValue, label : &String, trait_k
       });
     });
     (f : usize) = usize(0);
-    while(covers && (f < bucket(i).field_names.len()), f = (f + usize(1)), {
-      if(bucket(i).field_names(f) == label.*, {
+    while(covers && (f < bucket(i).*.field_names.len()), f = (f + usize(1)), {
+      if(bucket(i).*.field_names(f) == label.*, {
         match(
-          bucket(i).field_values.get(f).cloned(),
+          bucket(i).*.field_values.get(f).cloned(),
           .Some(Rc(.TypeVal(at))) => {
             mut(map) := _OriginNameMap(names : ArrayList(String).new(), origins : ArrayList(TypeValue).new(), elided : Rc.clone(elided));
             _origin_name_map_into(&pattern, receiver, &mut map, u32(0));
@@ -7679,7 +7683,7 @@ associated_type_written :: (
   count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
   (i : usize) = usize(0);
   while(i < count, i = (i + usize(1)), {
-    found := g_impl_registry_entry_lists.with({ bucket, i, receiver, label }(xs) => _written_by(&xs(bucket)(i), receiver, label));
+    found := g_impl_registry_entry_lists.with({ bucket, i, receiver, label }(xs) => _written_by(xs(bucket)(i).as_ref(), receiver, label));
     if(found.is_some(), {
       return(found);
     });
@@ -11568,6 +11572,11 @@ move_only_declaring_trait_name :: (fn(trait_ty : &TypeValue, env : &Environment)
 _named_trait_key_is :: (fn(env : &Environment, name : &(str, static), key : &String) -> bool)(
   match(get_trait_type_from_env(env, String.from(name)), .Some(t) => (get_trait_key(&t) == key.*), .None => false)
 );
+/// Does the declaration `i` make `ty`, whose nominal id is `tid`, move-only?
+_move_only_decl_covers :: (fn(i : usize, ty : &TypeValue, tid : &String, requires(i < g_move_only_decls.with(_c_len_6)), ensures(!r || !tid.is_empty() || any_generic_impl())) -> (r : bool))({
+  (generic, named) := g_move_only_decls.with({ i, tid }(xs) => (xs(i).generic.clone(), xs(i).concrete_id == tid.*));
+  match(generic, .Some(ge) => try_match_generic_impl(ty, ge.as_ref(), &ge.*.definition_env, true).is_some(), .None => named)
+});
 /// The `MoveOnlyNominalFn` answer: the trait through which the value nominal
 /// `ty` declares move-only in a recorded impl, or `""`.
 nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
@@ -11619,20 +11628,9 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   (found : String) = String.new();
   (i : usize) = usize(0);
   while((i < g_move_only_decls.with(_c_len_6)) && found.is_empty(), {
-    match(
-      g_move_only_decls.with({ i }(xs) => xs.get(i).cloned()),
-      .Some(d) => {
-        hit := match(
-          &d.generic,
-          .Some(ge) => try_match_generic_impl(ty, &ge.*, &ge.definition_env, true).is_some(),
-          .None => (d.concrete_id == tid)
-        );
-        if(hit, {
-          found = d.trait_name.clone();
-        });
-      },
-      .None => ()
-    );
+    if(_move_only_decl_covers(i, ty, &tid), {
+      found = g_move_only_decls.with({ i }(xs) => xs(i).trait_name.clone());
+    });
     i = (i + usize(1));
   });
   // Owned key/value per by-value callback (`with_mut`'s callback).
@@ -11670,20 +11668,9 @@ nominal_drop_uses_roots :: (fn(ty : &TypeValue, std_path : &String) -> bool)({
   (owner : Option(String)) = .None;
   (i : usize) = usize(0);
   while((i < g_move_only_decls.with(_c_len_6)) && owner.is_none(), i = (i + usize(1)), {
-    match(
-      g_move_only_decls.with({ i }(xs) => xs.get(i).cloned()),
-      .Some(d) => {
-        hit := match(
-          &d.generic,
-          .Some(ge) => try_match_generic_impl(ty, &ge.*, &ge.definition_env, true).is_some(),
-          .None => (d.concrete_id == tid)
-        );
-        if(hit, {
-          owner = .Some(d.owner.clone());
-        });
-      },
-      .None => ()
-    );
+    if(_move_only_decl_covers(i, ty, &tid), {
+      owner = .Some(g_move_only_decls.with({ i }(xs) => xs(i).owner.clone()));
+    });
   });
   match(
     owner,
@@ -11746,7 +11733,7 @@ generic_instantiation_declares_drop :: (fn(ty : &TypeValue) -> bool)({
       g_move_only_decls.with({ i }(xs) => xs.get(i).cloned()),
       .Some(d) => match(
         &d.generic,
-        .Some(ge) => if(_generic_drop_impl_covers(&ge.*, &cfid, &args), {
+        .Some(ge) => if(_generic_drop_impl_covers(ge.as_ref(), &cfid, &args), {
           return(true);
         }),
         .None => ()
@@ -11987,7 +11974,7 @@ note_concrete_move_only_impl :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeVa
   if(is_value_nominal_type(receiver_ty), {
     tn := move_only_declaring_trait_name(trait_ty, env);
     if(!tn.is_empty(), {
-      _add_move_only_decl(MoveOnlyDecl(concrete_id : receiver_type_id.clone(), generic : Option(GenericImplEntry).None, trait_name : tn, owner : registration_owner()), !is_gen_struct_type(receiver_ty));
+      _add_move_only_decl(MoveOnlyDecl(concrete_id : receiver_type_id.clone(), generic : Option(ImplEntry).None, trait_name : tn, owner : registration_owner()), !is_gen_struct_type(receiver_ty));
     });
   });
 });
@@ -11996,7 +11983,7 @@ note_generic_move_only_impl :: (fn(entry : &GenericImplEntry) -> unit)({
   if(is_value_nominal_type(&entry.receiver_type_pattern), {
     tn := move_only_declaring_trait_name(&entry.trait_type, &entry.definition_env);
     if(!tn.is_empty(), {
-      _add_move_only_decl(MoveOnlyDecl(concrete_id : String.new(), generic : Option(GenericImplEntry).Some(entry.clone()), trait_name : tn, owner : registration_owner()), true);
+      _add_move_only_decl(MoveOnlyDecl(concrete_id : String.new(), generic : Option(ImplEntry).Some(Rc.new(entry.clone())), trait_name : tn, owner : registration_owner()), true);
     });
   });
 });
@@ -12134,8 +12121,8 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
         while(bi < bucket.len(), {
           match(
             bucket.get(bi).cloned(),
-            .Some(ce) => if(g_hand_written_clone_sites.with({ &ce }(m) => m.contains_key(ce.site.clone())) && _receiver_patterns_could_overlap(&ce.receiver_type_pattern, &entry.receiver_type_pattern) && _pattern_implements_via_hook(&ce.receiver_type_pattern, &cc.copy_tt, &ce.definition_env), {
-              return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).Some(ce.site.clone())))))));
+            .Some(ce) => if(g_hand_written_clone_sites.with({ &ce }(m) => m.contains_key(ce.*.*.site.clone())) && _receiver_patterns_could_overlap(&ce.*.receiver_type_pattern, &entry.receiver_type_pattern) && _pattern_implements_via_hook(&ce.*.receiver_type_pattern, &cc.copy_tt, &ce.*.definition_env), {
+              return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).Some(ce.*.site.clone())))))));
             }),
             .None => ()
           );
@@ -12176,7 +12163,7 @@ type_has_impl_shape_for :: (fn(ty : &TypeValue, trait_ty : &TypeValue) -> bool)(
   while(bi < bucket.len(), {
     match(
       bucket.get(bi).cloned(),
-      .Some(e) => if(try_match_generic_impl(ty, &e, &e.definition_env, false).is_some(), {
+      .Some(e) => if(try_match_generic_impl(ty, e.as_ref(), &e.*.definition_env, false).is_some(), {
         return(true);
       }),
       .None => ()
@@ -12220,13 +12207,13 @@ _generic_pattern_covered :: (fn(pattern : &TypeValue, trait_ty : &TypeValue, env
     match(
       bucket.get(bi).cloned(),
       .Some(e) => match(
-        try_match_generic_impl(pattern, &e, env, false),
+        try_match_generic_impl(pattern, e.as_ref(), env, false),
         .Some(bindings) => {
           s := subst_new();
           (fi : usize) = usize(0);
-          while((fi < e.forall_some_types.len()) && (fi < bindings.len()), {
+          while((fi < e.*.forall_some_types.len()) && (fi < bindings.len()), {
             match(
-              e.forall_some_types.get(fi).cloned(),
+              e.*.forall_some_types.get(fi).cloned(),
               .Some(Rc(.SomeT({ name : f_name, frame_level : f_level }))) => subst_add(&mut s, &f_name, f_level, match(bindings.get(fi).cloned(), .Some(b) => b, .None => t_unit())),
               _ => ()
             );
@@ -12234,9 +12221,9 @@ _generic_pattern_covered :: (fn(pattern : &TypeValue, trait_ty : &TypeValue, env
           });
           (all_hold : bool) = true;
           (wi : usize) = usize(0);
-          while((wi < e.where_constraint_traits.len()) && all_hold, {
-            w_subject := substitute(&mut s, match(e.where_constraint_some_types.get(wi).cloned(), .Some(t) => t, .None => t_unit()));
-            w_trait := match(e.where_constraint_traits.get(wi).cloned(), .Some(t) => t, .None => t_unit());
+          while((wi < e.*.where_constraint_traits.len()) && all_hold, {
+            w_subject := substitute(&mut s, match(e.*.where_constraint_some_types.get(wi).cloned(), .Some(t) => t, .None => t_unit()));
+            w_trait := match(e.*.where_constraint_traits.get(wi).cloned(), .Some(t) => t, .None => t_unit());
             all_hold = cond(
               is_some_type(&w_subject) => _implements_via_hook(&w_subject, &w_trait, env),
               type_mentions_some_type(&w_subject) => recur(&w_subject, &w_trait, env, depth + u32(1)),
@@ -12303,7 +12290,7 @@ CtorMethodImpl :: struct(
   binder_types : ArrayList(TypeValue),
   receiver_pattern : TypeValue,
   method_ty : TypeValue,
-  generic_entry : Option(GenericImplEntry),
+  generic_entry : Option(ImplEntry),
   site : String
 );
 derive(CtorMethodImpl, Clone);
@@ -12381,7 +12368,7 @@ _collect_generic_ctor_method_impls :: (fn(ctor_fid : &String, method : &String) 
   n_keys := g_impl_registry_keys.with(_c_len_2);
   (ki : usize) = usize(0);
   while(ki < n_keys, ki = (ki + usize(1)), {
-    entry_list := match(g_impl_registry_entry_lists.with(xs => xs.get(ki).cloned()), .Some(l) => l, .None => ArrayList(GenericImplEntry).new());
+    entry_list := match(g_impl_registry_entry_lists.with(xs => xs.get(ki).cloned()), .Some(l) => l, .None => ArrayList(ImplEntry).new());
     (ei : usize) = usize(0);
     while(ei < entry_list.len(), ei = (ei + usize(1)), {
       match(
@@ -12389,20 +12376,20 @@ _collect_generic_ctor_method_impls :: (fn(ctor_fid : &String, method : &String) 
         .Some(entry) => {
           (fi : usize) = usize(0);
           (found : Option(TypeValue)) = .None;
-          while((fi < entry.field_names.len()) && found.is_none(), fi = (fi + usize(1)), {
-            if(match(entry.field_names.get(fi).cloned(), .Some(n) => (n == method.*), .None => false), {
-              found = entry.field_types.get(fi).cloned();
+          while((fi < entry.*.field_names.len()) && found.is_none(), fi = (fi + usize(1)), {
+            if(match(entry.*.field_names.get(fi).cloned(), .Some(n) => (n == method.*), .None => false), {
+              found = entry.*.field_types.get(fi).cloned();
             });
           });
           match(
             found,
             .Some(mty) => {
               owner := match(g_impl_registry_entry_owners.with(xs => xs.get(ki).cloned()), .Some(ol) => match(ol.get(ei).cloned(), .Some(o) => o.clone(), .None => String.new()), .None => String.new());
-              if(is_function_type(&mty) && (instance_constructor_fid(&entry.receiver_type_pattern) == ctor_fid.*) && owner_visible_from_current(&owner), {
-                names := entry.forall_names.clone();
-                somes := entry.forall_some_types.clone();
-                pattern := entry.receiver_type_pattern.clone();
-                site := entry.site.clone();
+              if(is_function_type(&mty) && (instance_constructor_fid(&entry.*.receiver_type_pattern) == ctor_fid.*) && owner_visible_from_current(&owner), {
+                names := entry.*.forall_names.clone();
+                somes := entry.*.forall_some_types.clone();
+                pattern := entry.*.receiver_type_pattern.clone();
+                site := entry.*.site.clone();
                 out.push(CtorMethodImpl(binder_names : names, binder_types : somes, receiver_pattern : pattern, method_ty : Rc.clone(mty), generic_entry : .Some(entry), site : site));
               });
             },
