@@ -1092,6 +1092,13 @@ Decided with the cut:
   tree emitter's C too, where it saves up to 20 % (gcc) on `scripts/bench/async-chain.yo` and 5 % of its code.
 - **A check that fails passes one static record** (F7) when its report is known at build time. With eleven arguments
   the failing path alone kept clang from inlining a small function with four checks.
+- **A task's `Io` ends with the first suspension where no later code reads it** (F7, `Frame.param_ends`). Its field
+  then has the memory of the children that the frame embeds, and a wrapper of a wait has little else. The cell of a
+  task holds the `Io` too, since a join asks a running task for it. With this no frame of the async tests is larger
+  than the tree emitter's.
+- **A new frame is not cleared, and the release of a finished one is a test** (F7). The step writes a field before it
+  reads it, so the constructor writes only the state and what a release reads in every state. The drop of what an
+  aborted task left is a cold function: as an inline copy in the dispose it made each decrement of a count dearer.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
