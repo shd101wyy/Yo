@@ -13,7 +13,11 @@
 //! - `constants.yo` (constants, statics, known data) and `values.yo`
 //!   (operands, aggregates, `check`, `drop`): `p-values`; import `places.yo`;
 //! - `ops.yo` (`prim`) and `casts.yo` (`cast`): `p-ops`; import `values.yo`;
-//! - `calls.yo`: `p-calls`; imports `values.yo`;
+//! - `starts.yo` (an `io.async` literal, the starts and the waits of an
+//!   ordinary body); imports `values.yo`;
+//! - `steps.yo` (the frame, a `yield` and the end of a step): imports
+//!   `values.yo`;
+//! - `calls.yo`: `p-calls`; imports `values.yo` and `starts.yo`;
 //! - `collect.yo`: `p-reach`.
 //!
 //! **What every file keeps**
@@ -45,7 +49,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { t_ptr } :: import("../../types/creators.yo");
 { is_erased_type } :: import("../../layout/shape.yo");
-{ LocalId } :: import("../../yir/body.yo");
+{ BodyKind, LocalId } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
@@ -92,12 +96,15 @@ Printer :: struct(
   /// The position given to the lines written.
   at : Option(Token),
   /// How many C variables of the printer's own were made.
-  temps : usize
+  temps : usize,
+  /// What is printed is the step of a body of this kind, or the release of
+  /// its frame.
+  step : Option(BodyKind)
 );
 impl(
   Printer,
   new : (fn(ensures((p.lines.len() == usize(0)) && (p.depth == usize(1)))) -> (p : Self))(
-    Self(locals : ArrayList(CLocal).new(), lines : ArrayList(CLine).new(), depth : usize(1), at : .None, temps : usize(0))
+    Self(locals : ArrayList(CLocal).new(), lines : ArrayList(CLine).new(), depth : usize(1), at : .None, temps : usize(0), step : .None)
   ),
   /// Write `text` as a line of the statement being printed.
   line : (fn(self : &mut Self, text : &str, ensures(self.lines.len() == (old(self.lines.len()) + usize(1)))) -> unit)({

@@ -1,0 +1,33 @@
+//! What an ordinary body does with a future: the literal of an `io.async`,
+//! the start of a future, and the calls that start or wait for one
+//! (plans/backlog/LOWERED_IR.md §14.4 step 3, piece F3).
+//!
+//! `printer.yo` and `calls.yo` dispatch here. The future's own code, its
+//! frame and its constructors are not this file's: both emitters use one text
+//! for them.
+{ String } :: import("std/string");
+{ TypeValue } :: import("../../types/definitions.yo");
+{ Body, OperandList } :: import("../../yir/body.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ CNames } :: import("./names.yo");
+{ CPlace, CValue, Printer } :: import("./core.yo");
+/// The functions of the run time that no C function of that name is: the tree
+/// emitter writes a start or a wait in their place.
+starts_or_waits :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
+);
+/// The call of `name`, which `starts_or_waits`, with the signature `sig`.
+start_or_wait :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, name : &String, sig : &TypeValue, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))(
+  .Err(unprinted(Why.Suspend, `the call of ${name.*}`))
+);
+/// `future-start(value)` and `future-start(value, alloc)`: the cell of a
+/// future's value.
+future_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, args : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))(
+  .Err(unprinted(Why.Suspend, String.from("the start of a future")))
+);
+/// Store in `into` the future of an `io.async` literal, not started. `record`
+/// is its capture record, `.None` when the record has no bytes.
+async_literal :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &CPlace, record : &Option(String), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))(
+  .Err(unprinted(Why.Suspend, String.from("an async literal")))
+);
+export(starts_or_waits, start_or_wait, future_start, async_literal);

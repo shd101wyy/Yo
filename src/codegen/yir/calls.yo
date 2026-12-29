@@ -20,6 +20,7 @@
 { place, address_of } :: import("./places.yo");
 { pointee_of } :: import("./constants.yo");
 { operand, operand_code, type_of_operand, site_arguments } :: import("./values.yo");
+{ starts_or_waits, start_or_wait, future_start } :: import("./starts.yo");
 _other :: (fn(detail : String, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail));
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
 /// Whether two prototypes pass the same.
@@ -129,11 +130,6 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
   _result(n, &f.sig, code, &Option(String).Some(symbol.result.clone()), &f.name)
 });
-/// The functions of the run time that no C function of that name is: the tree
-/// emitter writes a start or a wait in their place.
-is_lowered_by_name :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
-  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
-);
 /// The functions that hand a closure, their last argument, to another thread.
 starts_a_thread :: (fn(name : &String, ensures(!r || name.starts_with("__yo_"))) -> (r : bool))(
   (name.* == "__yo_thread_spawn") || (name.* == "__yo_worker_pool_submit") || (name.* == "__yo_worker_pool_submit_to")
@@ -162,10 +158,7 @@ _thread_start :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &
 });
 /// The call of `f`, which `symbol` names in C. `declared`: a header declares
 /// it.
-_extern :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, symbol : &String, declared : bool, args : OperandList, ensures(r.is_err() || !is_lowered_by_name(symbol))) -> (r : Result(CValue, Unprinted)))({
-  if(is_lowered_by_name(symbol), {
-    return(.Err(unprinted(Why.Suspend, `the call of ${symbol.*}`)));
-  });
+_extern :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, symbol : &String, declared : bool, args : OperandList, ensures(r.is_err() || (symbol.len() > usize(0)))) -> (r : Result(CValue, Unprinted)))({
   mut(code) := `${symbol.*}${try(_c_arguments(p, n, body, &f.sig, args, &f.name))}`;
   result := match(sig_result(&f.sig), .Some(slot) => step_base(&slot), .None => return(.Err(_form(`${f.name} is no function`))));
   pointer := match(&result, Rc(.Pointer(_)) => Option(TypeValue).Some(Rc.clone(result)), _ => can_optimize_as_nullable_pointer(&result));
@@ -370,17 +363,31 @@ _plain :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, args : &ArrayLis
   });
   .Ok(code)
 });
+/// The call of `member` of the generator or coroutine that the first of `args`
+/// points at.
+_frame_member :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, sig : &TypeValue, args : &ArrayList(Operand), member : &str, requires(args.len() > usize(0)), ensures(r.is_err() || sig_result(sig).is_some())) -> (r : Result(CValue, Unprinted)))({
+  ty := try(type_of_operand(body, args(usize(0))));
+  frame := match(pointee_of(&ty), .Some(to) => step_base(&to), .None => return(.Err(_form(`${member} of what is no pointer`))));
+  name := match(n.frame_member(&frame, member), .Some(found) => found, .None => return(.Err(unprinted(Why.Suspend, `${member} of ${type_to_string_for_message(&frame)}, which has no frame`))));
+  mut(code) := `${name}(${try(operand_code(p, n, body, args(usize(0))))}`;
+  if(member == "resume", {
+    // An argument without bytes is one dead byte in C.
+    code.push_str(", ");
+    code.push_str(match(args.get(usize(1)), .Some(arg) => match(try(operand(p, n, body, arg.*)), .Code(text) => text, _ => String.from("0")), .None => String.from("0")).as_str());
+  });
+  code.push_str(")");
+  _result(n, sig, code, &Option(String).None, &name)
+});
 _runtime :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : RuntimeFn, sig : &TypeValue, list : OperandList, ensures(p.depth == old(p.depth))) -> Result(CValue, Unprinted))({
   mut(args) := ArrayList(Operand).new();
   for(list.first .. (list.first + list.count), i => {
     args.push(body.operands(usize(i)));
   });
-  arity := match(f, .GetRandom => usize(3), .CellNew => usize(2), .AtomicCellNew => usize(2), .Arc4RandomBuf => usize(2), .BcryptGenRandom => usize(2), .GetEntropy => usize(2), .Errno => usize(0), .Panic => args.len(), .CoroResume => args.len(), _ => usize(1));
+  arity := match(f, .GetRandom => usize(3), .CellNew => usize(2), .AtomicCellNew => usize(2), .Arc4RandomBuf => usize(2), .BcryptGenRandom => usize(2), .GetEntropy => usize(2), .Errno => usize(0), .Panic => args.len(), .CoroResume => if(args.len() == usize(1), usize(1), usize(2)), .FutureStart => args.len(), _ => usize(1));
   if(args.len() != arity, {
     return(.Err(_form(`a call of the run time with ${args.len()} operands`)));
   });
   name := String.from("a function of the run time");
-  suspends := unprinted(Why.Suspend, String.from("a step of a generator, a coroutine or a future"));
   match(
     f,
     .RcIncr => _count(p, n, body, args(usize(0)), "__yo_incr_rc", "__yo_dyn_retain"),
@@ -393,10 +400,10 @@ _runtime :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Runtim
     },
     .CellNew => _cell_new(p, n, body, sig, args(usize(0)), args(usize(1))),
     .AtomicCellNew => _cell_new(p, n, body, sig, args(usize(0)), args(usize(1))),
-    .GenNext => .Err(suspends),
-    .GenDrop => .Err(suspends),
-    .CoroResume => .Err(suspends),
-    .FutureStart => .Err(suspends),
+    .GenNext => _frame_member(p, n, body, sig, &args, "next"),
+    .GenDrop => _frame_member(p, n, body, sig, &args, "drop"),
+    .CoroResume => _frame_member(p, n, body, sig, &args, "resume"),
+    .FutureStart => future_start(p, n, body, sig, list),
     .Panic => _panic(p, n, body, &args),
     .MsSleep => {
       ms := try(operand_code(p, n, body, args(usize(0))));
@@ -442,7 +449,11 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
         .Yo => _direct(p, n, body, f, args),
         .CSymbol(symbol) => _extern(p, n, body, f, symbol, false, args),
         .CHeader(spelling, _) => _extern(p, n, body, f, spelling, true, args),
-        .Runtime(symbol) => if(starts_a_thread(symbol), _thread_start(p, n, body, f, symbol, args), _extern(p, n, body, f, symbol, false, args))
+        .Runtime(symbol) => cond(
+          starts_or_waits(symbol) => start_or_wait(p, n, body, symbol, &f.sig, args),
+          starts_a_thread(symbol) => _thread_start(p, n, body, f, symbol, args),
+          true => _extern(p, n, body, f, symbol, false, args)
+        )
       )
     },
     .Indirect(target, _) => {
@@ -455,4 +466,4 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
     .Runtime(f, sig) => _runtime(p, n, body, f.*, sig, args)
   )
 );
-export(call, is_lowered_by_name, starts_a_thread, alloc_scope_text);
+export(call, starts_a_thread, alloc_scope_text);

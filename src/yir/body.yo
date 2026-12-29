@@ -1027,6 +1027,18 @@ derive(Rejection, Clone);
 // ---------------------------------------------------------------------------
 // The body
 // ---------------------------------------------------------------------------
+/// What a frame holds in one state: the places that hold a value with drop
+/// glue, in the order in which they are dropped when the body is abandoned
+/// there. `stmt` is the `suspend` of the state, `.None` for state 0, before
+/// the first statement.
+FrameState :: struct(stmt : Option(StmtId), holds : ArrayList(PlaceId));
+derive(FrameState, Clone);
+/// Where a body that suspends keeps what outlives a suspension
+/// (`frames.yo`). `locals` are its fields, in field order; the capture record
+/// is in the frame too and not in the list. `states(k)` is the state with the
+/// number `k` (`Stmt.Suspend`). A body that has returned holds nothing.
+Frame :: struct(locals : ArrayList(LocalId), states : ArrayList(FrameState));
+derive(Frame, Clone);
 /// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
 /// `closed`: no local's type names an open type variable. `complete`: no
 /// `opaque` rvalue is left. `future_instances` holds the ids of the type
@@ -1092,7 +1104,9 @@ Body :: struct(
   data : ArrayList(Data),
   data_items : ArrayList(DataId),
   (externs_named : bool) ?= false,
-  (consts_valued : bool) ?= false
+  (consts_valued : bool) ?= false,
+  /// The frame, once the frames pass has laid it out.
+  (frame : Option(Frame)) ?= .None
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -2336,6 +2350,7 @@ export(DataId, DataList, DataKind, Data);
 export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, AsmBlock, FileAsm, asm_pieces, asm_of);
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
+export(FrameState, Frame);
 export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
