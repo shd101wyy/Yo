@@ -11,7 +11,7 @@
 { t_ptr } :: import("../../src/types/creators.yo");
 { MemberName, is_erased_type } :: import("../../src/layout/shape.yo");
 { Body } :: import("../../src/yir/body.yo");
-{ CNames, CSymbol } :: import("../../src/codegen/yir/names.yo");
+{ CNames, CSymbol, CFuture } :: import("../../src/codegen/yir/names.yo");
 /// `symbols` by the instance a `FnRef` names. The glue of every type is the
 /// one function `drop_glue_of_test`.
 TestNames :: struct(symbols : HashMap(String, CSymbol));
@@ -26,6 +26,7 @@ impl(
     type_c_name : ((self : &mut Self, ty : &TypeValue) -> _c_type(ty)),
     fn_symbol : ((self : &mut Self, instance : &FuncId) -> self.symbols.get(instance.text()).cloned()),
     fn_value : ((self : &mut Self, instance : &FuncId) -> self.symbols.get(instance.text()).map(s => s.name.clone())),
+    c_function_value : ((self : &mut Self, _sig : &TypeValue, c_name : &String) -> c_name.clone()),
     drop_glue : ((self : &mut Self, ty : &TypeValue) -> `drop_glue_of_test`),
     site_path : ((self : &Self, at : &Token, written : bool) -> `test`),
     member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => label.clone(), .Fixed(fixed) => fixed.clone())),
@@ -41,7 +42,12 @@ impl(
     use_intel_syntax : ((self : &mut Self) -> true),
     start_frame : ((self : &mut Self, _ty : &TypeValue, _at : &String, _record : &Option(String)) -> Option(ArrayList(String)).None),
     frame_member : ((self : &mut Self, _ty : &TypeValue, _member : &str) -> Option(String).None),
-    check_failed : ((self : &mut Self) -> `check_failed`)
+    check_failed : ((self : &mut Self) -> `check_failed`),
+    // Nor makes, starts or waits for a future.
+    future_value : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
+    future_literal : ((self : &mut Self, _ty : &TypeValue) -> Option(CFuture).None),
+    io_call : ((self : &Self, _io_ty : &TypeValue, _io_code : &String, _entry : &(str, static), _future : &String) -> Option(String).None),
+    task_wait : ((self : &mut Self, _future : &String) -> Option(String).None)
   )
 );
 /// The type of a function of these parameters.

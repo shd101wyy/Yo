@@ -16,15 +16,17 @@
 { is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
 { get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
 { FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
-{ should_skip_function_codegen, emitted_return_type_string, fn_value_c_name, generate_function_prototype } :: import("../functions/declarations.yo");
+{ should_skip_function_codegen, emitted_return_type_string, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
 { generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { emit_unsized_place_drop } :: import("../exprs/rc-fns.yo");
 { get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { panic_path_text } :: import("../exprs/panic.yo");
 { spawn_entry_function } :: import("../exprs/parallelism.yo");
+{ sig_is_variadic } :: import("../../yir/place-type.yo");
 { start_gen_frame, gen_member_name } :: import("../exprs/gen.yo");
 { CNames, CSymbol } :: import("./names.yo");
+{ value_c_type, future_value_of, future_literal_of, io_call_of, task_wait_of } :: import("./future-names.yo");
 /// The function a call of `instance` names, when a definition of it is
 /// printed.
 _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
@@ -134,7 +136,10 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
   // Whatever future the function returns, a pointer to it is called as
   // returning the interface (`fn_value_c_name`).
   erased := match(sig, Rc(.Func({ result : slot })) => erased_future_result_type_string(&t_slot_pointee(slot), &mut context.base), _ => Option(String).None);
-  generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false)
+  pointer := generate_function_prototype(sig, &String.from("(*)"), &mut context.base, &erased, false);
+  // A variadic C function takes its other arguments where the target's ABI
+  // puts them only when it is called as variadic.
+  if(sig_is_variadic(sig), `${pointer.substring(usize(0), pointer.len() - usize(1))}, ...)`, pointer)
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 /// The function a failed check calls, defined on its first use, so that a
@@ -163,9 +168,10 @@ _check_failed :: (fn(context : &mut FunctionGenerationContext, ensures(name == _
 impl(
   FunctionGenerationContext,
   CNames(
-    type_c_name : ((self : &mut Self, ty : &TypeValue) -> get_type_string(ty, &mut self.base)),
+    type_c_name : ((self : &mut Self, ty : &TypeValue) -> value_c_type(self, ty)),
     fn_symbol : ((self : &mut Self, instance : &FuncId) -> _fn_symbol(self, instance)),
     fn_value : ((self : &mut Self, instance : &FuncId) -> fn_value_c_name(instance, &mut self.base)),
+    c_function_value : ((self : &mut Self, sig : &TypeValue, c_name : &String) -> c_function_value_code(sig, c_name.clone(), &mut self.base)),
     drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self, ty)),
     site_path : ((self : &Self, at : &Token, written : bool) -> if(written, panic_path_text(at), guard_path_text(&at.*.*.module_path.*))),
     member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => c_field_name(owner, label), .Fixed(fixed) => fixed.clone())),
@@ -193,6 +199,10 @@ impl(
     ),
     start_frame : ((self : &mut Self, ty : &TypeValue, at : &String, record : &Option(String)) -> start_gen_frame(ty, at, record, self)),
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self)),
-    check_failed : ((self : &mut Self) -> _check_failed(self))
+    check_failed : ((self : &mut Self) -> _check_failed(self)),
+    future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self, ty)),
+    future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self, ty)),
+    io_call : ((self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String) -> io_call_of(io_ty, io_code, entry, future)),
+    task_wait : ((self : &mut Self, future : &String) -> task_wait_of(self, future))
   )
 );

@@ -1,0 +1,127 @@
+//! Futures made, started and waited for in ordinary functions. The body of
+//! each waits itself: one that does not is a function of its own.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ panic } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+number :: (fn(a : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ a }(e : Io) => {
+    e.await(yield_now(e));
+    a + i32(1)
+  })
+);
+/// The future keeps a copy of what the parameter lends: it runs after the
+/// call has returned.
+length :: (fn(s : &String, io : Io) -> Impl(Future(usize)))(
+  io.async((e : Io) => {
+    e.await(yield_now(e));
+    s.len()
+  })
+);
+text :: (fn(s : String, io : Io) -> Impl(Future(String)))(
+  io.async({ s }(e : Io) => {
+    e.await(yield_now(e));
+    `${s}!`
+  })
+);
+nothing :: (fn(io : Io) -> Impl(Future(unit)))(io.async((e : Io) => e.await(yield_now(e))));
+/// The receiver runs before the future, and once.
+seen :: (fn(what : &str, io : Io) -> Io)({
+  println(`${what} receiver`);
+  io
+});
+waits :: (fn(io : Io) -> unit)({
+  println(`value ${seen("value", io).await(number(i32(1), io))}`);
+  io.await(nothing(io));
+  println(`unit ${i32(0)}`);
+  println(`owned ${io.await(text(`ab`, io))}`);
+  // A result nobody takes is dropped.
+  io.await(text(`dropped`, io));
+  s := `four`;
+  println(`lent ${io.await(length(&s, io))}`);
+});
+tasks :: (fn(io : Io) -> unit)({
+  a := seen("task", io).spawn(number(i32(10), io));
+  b := io.spawn(text(`t`, io));
+  c := io.spawn(nothing(io));
+  // Nobody joins it.
+  _d := io.spawn(text(`detached`, io));
+  println(`task ${b.await().unwrap_or(`none`)} ${a.await().unwrap_or(i32(0))}`);
+  println(`nothing ${c.await().is_some()}`);
+  aborted := io.spawn(text(`never`, io));
+  aborted.abort();
+  println(`nothing ${aborted.await().is_none()}`);
+});
+boxes :: (fn(io : Io) -> unit)({
+  first := BoxFuture.new(number(i32(20), io));
+  second := BoxFuture.new(text(`b`, io));
+  println(`boxed ${io.await(first)} ${io.await(second)}`);
+  // An erased future is started by the slot it is stored in.
+  (third : BoxFuture(i32)) = BoxFuture.new(number(i32(30), io));
+  println(`boxed ${io.spawn(third).await().unwrap_or(i32(0))}`);
+});
+/// Futures that never start are dropped, as a value and as a cell.
+cold :: (fn(io : Io) -> unit)({
+  _value := text(`cold`, io);
+  _cell := BoxFuture.new(text(`colder`, io));
+  println(`cold ${i32(1)}`);
+});
+loops :: (fn(io : Io) -> unit)({
+  mut(sum) := i32(0);
+  for(i32(0) .. i32(3), i => {
+    sum = (
+      sum + io.await(
+        io.async({ i }(e : Io) => {
+          e.await(yield_now(e));
+          i * i
+        })
+      )
+    );
+  });
+  println(`loop ${sum}`);
+});
+/// The future borrows what it captures.
+borrows :: (fn(io : Io) -> unit)({
+  mut(count) := i32(5);
+  before := io.await(
+    io.async({ &count }(e : Io) => {
+      e.await(yield_now(e));
+      count.*
+    })
+  );
+  io.await(
+    io.async({ &mut count }(e : Io) => {
+      e.await(yield_now(e));
+      count.* = (count.* + i32(1));
+    })
+  );
+  println(`borrowed ${before} ${count}`);
+});
+/// The body of a future with the output `String` may never return.
+awaited :: (fn(f : Impl(Future(String)), go : bool, io : Io) -> String)(if(go, io.await(f), `not awaited`));
+never_returns :: (fn(io : Io) -> unit)({
+  f := io.async((e : Io) => {
+    e.await(yield_now(e));
+    panic("not run")
+  });
+  println(`never ${awaited(f, false, io)}`);
+});
+/// Each instance has a future of its own.
+kept :: (fn(generic(T : Type), value : T, io : Io) -> Impl(Future(T)))(
+  io.async({ value }(e : Io) => {
+    e.await(yield_now(e));
+    value
+  })
+);
+generics :: (fn(io : Io) -> unit)(println(`generic ${io.await(kept(i32(7), io))} ${io.await(kept(`seven`, io))}`));
+main :: (fn(io : Io) -> unit)({
+  waits(io);
+  tasks(io);
+  boxes(io);
+  cold(io);
+  loops(io);
+  borrows(io);
+  never_returns(io);
+  generics(io);
+});
+export(main);
