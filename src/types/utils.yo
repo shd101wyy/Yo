@@ -2280,6 +2280,10 @@ _static_origin_marks_list :: (fn(ts : &SharedList(TypeValue), out : &mut String,
     i = (i + usize(1));
   });
 });
+/// The type objects `static_origin_marks_text` was asked about, sorted by address, and
+/// their texts, in one epoch of the finals.
+_OriginMarks :: struct(handles : ArrayList(TypeValue), texts : ArrayList(String), epoch : u64);
+(g_origin_marks : RefCell(_OriginMarks)) = RefCell(_OriginMarks).new(_OriginMarks(handles : ArrayList(TypeValue).new(), texts : ArrayList(String).new(), epoch : u64(0)));
 /// VERDICTS-74 rule 1: `a` and `b` differ in their static bit at some origin
 /// position, or in an opaque value type they name (`_static_origin_marks`). Such types are two instantiations,
 /// never one memo entry.
@@ -2289,8 +2293,48 @@ static_origin_marks_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
 /// `ty`'s static bits and opaque types in walk order (`_static_origin_marks`):
 /// the part of its identity a `type_key` leaves out, for a memo keyed by
 /// `type_key` to append.
-static_origin_marks_text :: (fn(ty : &TypeValue) -> String)({
-  m := String.new();
+///
+/// A struct's or an enum's text is remembered by type object, as its variables are
+/// (`get_all_some_types`): the walk reads a type's nodes and the finals of its shells,
+/// and one that read a variable's bounds is not remembered.
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+static_origin_marks_text :: (fn(ty : &TypeValue, ensures(!is_static_origin(ty) || (text == "s"))) -> (text : String))({
+  if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
+    return(_walk_origin_marks(ty));
+  });
+  epoch := type_finals_epoch();
+  cells_before := type_cells_read();
+  known := g_origin_marks.with({ ty : &ty.*, epoch }(m) => {
+    slot := type_identity_slot(&m.handles, ty);
+    if((m.epoch == epoch) && type_identity_slot_holds(&m.handles, slot, ty), m.texts.get(slot).cloned(), Option(String).None)
+  });
+  match(
+    known,
+    .Some(text) => {
+      if(g_nominal_some_types_check && (text != _walk_origin_marks(ty)), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: static_origin_marks_text(${type_to_string(ty)}): ${text} remembered, ${_walk_origin_marks(ty)} found again`);
+      });
+      return(text);
+    },
+    .None => ()
+  );
+  text := _walk_origin_marks(ty);
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
+    g_origin_marks.with_mut({ ty : Rc.clone(ty), epoch, text : text.clone() }(m) => {
+      if((m.epoch != epoch) || (m.handles.len() >= _SOME_TYPES_CAP), {
+        m.handles.clear();
+        m.texts.clear();
+        m.epoch = epoch;
+      });
+      slot := type_identity_slot(&m.handles, &ty);
+      m.handles.insert(slot, Rc.clone(ty));
+      m.texts.insert(slot, text);
+    });
+  });
+  text
+});
+_walk_origin_marks :: (fn(ty : &TypeValue, ensures(!is_static_origin(ty) || (m == "s"))) -> (m : String))({
+  mut(m) := String.new();
   seen := _seen_types_new();
   _static_origin_marks(ty, &mut m, &mut seen, u32(0));
   m
@@ -4486,7 +4530,7 @@ _collect_some_types_into :: (
     _ => ()
   );
 });
-/// What `get_all_some_types` answered for a struct or an enum, by type object
+/// What `get_all_some_types` answered for a struct, an enum or a function type, by type object
 /// (sorted by address, `type_identity_slot`), in one epoch of the finals
 /// (`type_finals_epoch`, types/string.yo): the walk reads a type's nodes and the
 /// finals of its shells. One that read a variable's bounds is not remembered
@@ -4497,12 +4541,22 @@ _SOME_TYPES_CAP :: usize(16384);
 /// Returns an ArrayList containing each SomeT found (in pre-order traversal),
 /// except the opaque value types (`is_opaque_value_type`).
 ///
-/// A struct's or an enum's answer is remembered: the walk goes through every
-/// type it holds. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+/// The answer for a struct, an enum or a function type is remembered: the walk goes
+/// through every type it holds. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
 get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
-  if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
-    return(_walk_some_types(ty));
-  });
+  match(
+    ty,
+    Rc(.Struct(..)) => (),
+    Rc(.EnumT(..)) => (),
+    Rc(.Func(..)) => (),
+    // A type with one part mentions what the part does.
+    Rc(.Reference(pointee : part)) => return(recur(part)),
+    Rc(.Pointer(pointee : part)) => return(recur(part)),
+    Rc(.ValueSlot(part)) => return(recur(part)),
+    Rc(.SliceT(part)) => return(recur(part)),
+    Rc(.Array(element : part, _, _)) => return(recur(part)),
+    _ => return(_walk_some_types(ty))
+  );
   epoch := type_finals_epoch();
   cells_before := type_cells_read();
   known := g_nominal_some_types.with({ ty : &ty.*, epoch }(m) => {
