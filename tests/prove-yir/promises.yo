@@ -1,0 +1,196 @@
+// What nothing enforces in `unsafe` code. Two names of one place are made
+// here, a raw pointer in a private field and a `&mut`, and each function below
+// loses the value it wrote to a callee that the walk does not enter. The marks
+// are those of straight.yo; `main` runs one of them, by its number, and each
+// stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Keeper :: struct(_p : *usize);
+store :: (fn(k : &Keeper) -> unit)({
+  mut(nine) := usize(9);
+  unsafe({
+    from := addr_of(nine);
+    k._p.* = from.*;
+  });
+});
+// The callee writes itself.
+direct_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  store(k);
+  y.*
+});
+// It calls one that does. Too long to follow, or recursive, is the same.
+deeper :: (fn(k : &Keeper, n : usize) -> unit)(
+  if(n == usize(0), store(k), recur(k, n - usize(1)))
+);
+through_another_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  deeper(k, usize(2));
+  y.*
+});
+// What a `&` names is written too. The value behind a `&` parameter may be
+// passed as a copy; the one behind a `&` in a struct is not.
+Seen :: struct(at : &usize);
+shared_wrong :: (
+  fn(
+    k : &Keeper,
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := y.at.*;
+  store(k);
+  y.at.* == before
+});
+// A trait object.
+Pokes :: trait(poke : (fn(self : &Self) -> unit));
+impl(Keeper, Pokes(poke : (self -> store(self))));
+dyn_wrong :: (
+  fn(
+    k : &Dyn(Pokes),
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  k.poke();
+  y.*
+});
+// A closure that holds the pointer.
+closure_wrong :: (
+  fn(
+    f : &Impl(Fn() -> unit),
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  f();
+  y.*
+});
+// A function value, with nothing for an argument.
+(mut(g_at) : ?*usize) = .None;
+store_global :: (fn() -> unit)({
+  mut(nine) := usize(9);
+  match(
+    g_at,
+    .Some(at) => unsafe({
+      from := addr_of(nine);
+      at.* = from.*;
+    }),
+    .None => ()
+  );
+});
+value_wrong :: (
+  fn(
+    f : (fn() -> unit),
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  f();
+  y.*
+});
+// A module variable has the pointer, and the call has no argument at all.
+global_wrong :: (
+  fn(
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  store_global();
+  y.*
+});
+// A destructor.
+Last :: struct(_k : Keeper);
+impl(Last, Drop(drop : (self -> store(&self._k))));
+drop_wrong :: (
+  fn(
+    l : Last,
+    y : &mut usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  drop(l);
+  y.*
+});
+// In a loop, whose head is what it was after no turn.
+turns_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    n : usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  mut(i) := usize(0);
+  while(i < n, i = (i + usize(1)), {
+    store(k);
+  });
+  y.*
+});
+// A `&mut` that a callee made of its pointer.
+lend :: (fn(k : &mut Keeper) -> &mut usize)(unsafe(&mut k._p.*));
+handed_out_wrong :: (
+  fn(
+    k : &mut Keeper,
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := y.at.*;
+  r := lend(&mut k.*);
+  r.* = usize(9);
+  y.at.* == before
+});
+// Two parameters that are one place.
+parameters_wrong :: (
+  fn(
+    x : &mut usize,
+    y : Seen,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := y.at.*;
+  x.* = usize(9);
+  y.at.* == before
+});
+main :: (fn() -> unit)({
+  mut(z) := usize(0);
+  mut(k) := unsafe(Keeper(_p : addr_of(z)));
+  unsafe({
+    g_at = .Some(addr_of(z));
+  });
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("0"));
+  cond(
+    (which == "0") => println(`${direct_wrong(&k, &mut z)}`),
+    (which == "1") => println(`${through_another_wrong(&k, &mut z)}`),
+    (which == "2") => println(`${shared_wrong(&k, Seen(at : &z))}`),
+    (which == "3") => println(`${dyn_wrong(dyn(&k), &mut z)}`),
+    (which == "4") => println(`${closure_wrong(&({ k : &k }() => store(k)), &mut z)}`),
+    (which == "5") => println(`${value_wrong(store_global, &mut z)}`),
+    (which == "6") => println(`${global_wrong(&mut z)}`),
+    (which == "7") => println(`${drop_wrong(Last(_k : unsafe(Keeper(_p : addr_of(z)))), &mut z)}`),
+    (which == "8") => println(`${turns_wrong(&k, &mut z, usize(2))}`),
+    (which == "9") => println(`${handed_out_wrong(&mut k, Seen(at : &z))}`),
+    true => println(`${unsafe(parameters_wrong(&mut k._p.*, Seen(at : &z)))}`)
+  );
+});
+export(main);

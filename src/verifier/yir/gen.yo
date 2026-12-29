@@ -44,6 +44,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { replace } :: import("std/mem");
+{ env } :: import("std/env");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -72,6 +73,7 @@
   Region,
   RegionId,
   RegionKind,
+  RuntimeFn,
   Rvalue,
   Step,
   Stmt,
@@ -251,6 +253,8 @@ Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), am
 _MAX_FRAMES :: usize(6);
 _MAX_CALLEE :: usize(150);
 _MAX_FOLLOWED :: usize(6000);
+// MEASURING ONLY
+_strict :: (fn() -> usize)(match(env.var("YO_KY_STRICT"), .Ok(v) => v.parse(usize).ok().unwrap_or(usize(3)), .Err(_) => usize(3)));
 /// A walk of one body. `types`, `lent_mut` and `lent` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
@@ -267,6 +271,10 @@ Walk :: struct(
   followed : usize,
   /// The statement of the outermost frame that is walked now.
   now_at : StmtId,
+  strict : usize,
+  /// Of the bodies asked about, whether a call of it may write through a raw
+  /// pointer (`_may_write_raw`).
+  writers : HashMap(usize, bool),
   vars : Variables,
   names : HashSet(String),
   /// Why the last call was not followed.
@@ -330,6 +338,8 @@ impl(
       call : .None,
       followed : usize(0),
       now_at : u32(0),
+      strict : _strict(),
+      writers : HashMap(usize, bool).new(),
       vars : _no_variables(),
       names : HashSet(String).new(),
       declined : String.new(),
@@ -714,13 +724,19 @@ impl(
             if(at.exact, self.forget_raw(st));
             return(());
           },
-          !self.symbols.all(sym).entry => self.forget_lent(st),
+          // A callee may have made it of a raw pointer.
+          !self.symbols.all(sym).entry => if(self.strict >= usize(3), self.forget_raw(st), self.forget_lent(st)),
           true => ()
         );
       }
     );
     ty := match(self.root_type(at.loc.root), .Some(t) => t, .None => return(()));
     before := match(self.root_val(st, at.loc.root), .Some(b) => b, .None => return(()));
+    if((self.strict >= usize(4)) && match(at.loc.root, .Ref(_) => true, .Local(_) => false), {
+      st.pointed.clear();
+      st.mut_epoch = self._new_epoch();
+      st.ref_epoch = self._new_epoch();
+    });
     after := if(at.exact, self._with_part(body, st, &before, &ty, &at.loc.path, usize(0), v), {
       // The write lies somewhere inside `loc`.
       inner := match(self._loc_type(body, &at.loc), .Some(t) => t, .None => Rc.clone(ty));
@@ -1234,6 +1250,33 @@ _static_reach :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), en
   );
   r
 });
+/// The body of the function that `f` names in `body`, when it is at hand.
+_body_of :: (fn(bodies : &Bodies, body : &Body, f : FnRefId, requires(usize(f) < body.fns.len()), ensures(match(n, .Some(i) => (i < bodies.all.len()), .None => true))) -> (n : Option(usize)))(
+  match(&body.fns(usize(f)).instance, .Some(id) => bodies.find(id), .None => .None)
+);
+/// The compiler's own function `f` writes no place the program lent. The
+/// others run code of the program, or are handed a pointer to write to.
+_runtime_is_quiet :: (fn(f : RuntimeFn, ensures(!quiet || (f != RuntimeFn.CoroResume))) -> (quiet : bool))(
+  match(f, (.RcIncr | .RcDecr | .RcIncrAtomic | .RcDecrAtomic | .RcForgetPayload | .CellNew | .AtomicCellNew | .Panic | .MsSleep | .Errno) => true, _ => false)
+);
+/// The path of `place` goes through a raw pointer.
+_through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
+  pl := body.places(usize(place));
+  mut(through) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRaw => true, _ => false));
+  });
+  through
+});
+/// The path of `place` goes through a reference.
+_through_reference :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
+  pl := body.places(usize(place));
+  mut(through) := false;
+  for(usize(0) .. usize(pl.step_count), i => {
+    through = (through || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false));
+  });
+  through
+});
 _is_call_or_glue :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures(!is || (body.stmts.len() > usize(0)))) -> (is : bool))(
   match(
     &body.stmts(s),
@@ -1455,7 +1498,7 @@ impl(
           to := match(self.root_type(Root.Ref(id.*)), .Some(t) => t, .None => return(()));
           hidden := self.unknown(&to, "callee");
           self.write_loc(body, st, &_Resolved(loc : _whole(Root.Ref(id.*)), exact : true, raw : false), &hidden);
-        }, self.forget(st, reach));
+        }, self.forget(st, if((self.strict >= usize(3)) && reach.lends && !self.symbols.all(id.*).entry, Reach(lends : true, raw : true), reach)));
       }
     )
   ),
@@ -1530,7 +1573,7 @@ impl(
         while(i < vals.len(), i = (i + usize(1)), {
           self.hand_over(body, st, &vals(i));
         });
-        if(self.raw, {
+        if(self.raw || ((self.strict >= usize(1)) && self._may_write_raw(bodies, body, callee)), {
           self.forget_raw(st);
         });
         .Some(self.unknown(&ty, "callee"))
@@ -1586,6 +1629,139 @@ impl(
       },
       .Opaque(..) => .None
     )
+  }),
+  /// Whether statement `s` of the loop `r`, which is entered in `st`, may write
+  /// through a raw pointer: it calls or ends something that may, or it writes
+  /// through a `&mut` that a callee may have made of one.
+  _writes_what_it_likes : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &State, r : &Region, s : usize, requires(s < body.stmts.len()), ensures(!may || (body.stmts.len() > usize(0)))) -> (may : bool))(
+    match(
+      &body.stmts(s),
+      .Assign(_, .Call(callee, args)) => {
+        mut(operands) := ArrayList(Operand).new();
+        call_operands(body, callee, args.*, &mut operands);
+        mut(may) := ((self.strict >= usize(1)) && self._may_write_raw(bodies, body, callee));
+        for(&operands, o => {
+          lends := match(operand_type(body, o.*), .Ok(t) => reach_of(&t).lends, .Err(_) => true);
+          may = (may || ((self.strict >= usize(3)) && lends && !self._is_known_loan(body, st, r, o.*)));
+        });
+        may
+      },
+      .Assign(.Some(dest), _) => ((self.strict >= usize(3)) && _through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*)),
+      .Drop(..) => ((self.strict >= usize(2)) && _is_call_or_glue(body, s)),
+      _ => false
+    )
+  ),
+  /// Whether the operand `o` is a `&mut` that the body made itself, of a local
+  /// or of what a parameter of its own names, wherever it was made.
+  _is_known_loan : (fn(self : &Self, body : &Body, st : &State, r : &Region, o : Operand, ensures(!known || (body.stmts.len() > usize(0)))) -> (known : bool))({
+    place := match(o, .Copy(p) => p, .Move(p) => p, _ => return(false));
+    pl := body.places(usize(place));
+    if(pl.step_count != u32(0), {
+      return(false);
+    });
+    mut(made) := false;
+    mut(known) := true;
+    for(
+      &body.stmts,
+      s => match(
+        s,
+        .Assign(.Some(d), rv) => if(body.places(usize(d.*)).local == pl.local, {
+          made = true;
+          known = (
+            known && match(
+              rv,
+              .Ref(true, of, _) => ((!_through_reference(body, of.*) && !_through_raw(body, of.*)) || self._through_parameter(body, st, r, of.*)),
+              _ => false
+            )
+          );
+        }),
+        _ => ()
+      )
+    );
+    made && known
+  }),
+  /// Whether `place` is written through one `&mut` alone, a parameter's that
+  /// the loop `r` does not change.
+  _through_parameter : (fn(self : &Self, body : &Body, st : &State, r : &Region, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!is || _through_reference(body, place))) -> (is : bool))({
+    pl := body.places(usize(place));
+    mut(steps) := if(_through_raw(body, place), usize(2), usize(0));
+    for(
+      usize(0) .. usize(pl.step_count),
+      i => if(match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, _ => false), {
+        steps = (steps + usize(1));
+      })
+    );
+    entry := match(st.vals.get(self.base + usize(pl.local)), .Some(v) => match(v, Rc(.Sym(id)) => self.symbols.all(id.*).entry, _ => false), .None => false);
+    mut(same) := ((steps == usize(1)) && entry);
+    for(usize(r.first) .. usize(r.end).min(body.stmts.len()), s => {
+      same = (same && match(&body.stmts(s), .Assign(.Some(d), _) => ((body.places(usize(d.*)).local != pl.local) || _through_reference(body, d.*)), _ => true));
+    });
+    same
+  }),
+  /// Whether a call of `callee` may run code that writes through a raw
+  /// pointer: some body that it may enter does, or is not at hand. What such a
+  /// write hits is the promise of whoever wrote `unsafe(...)`, and nothing
+  /// checks it.
+  _may_write_raw : (fn(self : &mut Self, bodies : &Bodies, body : &Body, callee : &Callee, ensures(may || match(callee, .Direct(_) => true, .Runtime(..) => true, _ => false))) -> (may : bool))({
+    root := match(
+      callee,
+      .Direct(f) => match(_body_of(bodies, body, f.*), .Some(n) => n, .None => return(true)),
+      .Runtime(f, _) => return(!_runtime_is_quiet(f.*)),
+      _ => return(true)
+    );
+    match(
+      self.writers.get(&root).copied(),
+      .Some(w) => {
+        return(w);
+      },
+      .None => ()
+    );
+    mut(seen) := HashSet(usize).new();
+    mut(todo) := ArrayList(usize).new();
+    todo.push(root);
+    _new := seen.insert(root);
+    mut(may) := false;
+    while(!may && !todo.is_empty(), {
+      n := match(todo.pop(), .Some(n) => n, .None => break);
+      if(self.writers.get(&n).copied() == Option(bool).Some(false), continue);
+      one := bodies.all.index(n);
+      for(one.stmts.indices(), s => {
+        if(!may, {
+          may = match(
+            &one.stmts(s),
+            .Assign(dest, rv) => (
+              match(dest, .Some(d) => _through_raw(one, d.*), .None => false) ||
+                match(
+                  rv,
+                  .Ref(is_mut, place, _) => (is_mut.* && _through_raw(one, place.*)),
+                  .Call(.Direct(f), _) => match(
+                    _body_of(bodies, one, f.*),
+                    .Some(m) => {
+                      if(seen.insert(m), todo.push(m));
+                      false
+                    },
+                    .None => true
+                  ),
+                  .Call(.Runtime(f, _), _) => !_runtime_is_quiet(f.*),
+                  .Call(..) => true,
+                  .Opaque(..) => true,
+                  _ => false
+                )
+            ),
+            .Drop(..) => ((self.strict >= usize(2)) && _is_call_or_glue(one, s)),
+            .Suspend(..) => true,
+            .Asm(..) => true,
+            _ => false
+          );
+        });
+      });
+    });
+    if(may, {
+      _old := self.writers.insert(root, true);
+    }, for(seen.into_iter(), n => {
+      _old := self.writers.insert(n, false);
+    }));
+    may
   }),
   /// The obligation of a call `assert(cond, …)` of `std/assert`, which YIR
   /// has as an ordinary call: its first argument is what must hold. The
@@ -1768,7 +1944,7 @@ impl(
   /// Forget at the head of loop `r` all that one turn of it may write: each
   /// local it assigns, and what its writes through references, its calls and
   /// its drops reach. What is left holds before every turn.
-  enter_loop : (fn(self : &mut Self, body : &Body, st : &mut State, r : &Region, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
+  enter_loop : (fn(self : &mut Self, bodies : &Bodies, body : &Body, st : &mut State, r : &Region, ensures(st.vals.len() == old(st.vals.len()))) -> unit)({
     (mut(reach) : Reach) = Reach(lends : false, raw : self.raw);
     // How many turns ran before this one is not known either.
     _lose(st, String.from("loop"));
@@ -1790,7 +1966,7 @@ impl(
         ),
         _ => ()
       );
-      one := _static_reach(body, s);
+      one := if(self._writes_what_it_likes(bodies, body, st, r, s), Reach(lends : true, raw : true), _static_reach(body, s));
       reach = either_reach(reach, one);
     });
     self.forget(st, reach);
@@ -1851,7 +2027,7 @@ impl(
         region := body.regions(r);
         if((region.kind == RegionKind.Loop) && (usize(region.first) == s) && (region.end > region.first), {
           self.check_head(bodies, body, &st, u32(r), HeadEdge.Entry);
-          self.enter_loop(body, &mut st, &region);
+          self.enter_loop(bodies, body, &mut st, &region);
         });
       });
       self.statement(bodies, body, s, st, &mut waiting, &mut returned);
@@ -1898,7 +2074,8 @@ impl(
           .Some(v) => {
             _lose(&mut now, String.from("drop"));
             self.hand_over(body, &mut now, &v);
-            if(self.raw, {
+            // The destructor of a container frees its memory.
+            if(self.raw || (self.strict >= usize(2)), {
               self.forget_raw(&mut now);
             });
           },
