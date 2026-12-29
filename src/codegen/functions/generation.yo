@@ -23,7 +23,7 @@
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at, t_slot_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
-{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
+{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local, dropped_record_at } :: import("../../expr-info.yo");
 { HollowBodyError, SpecInstantiation, trial_body_site, lookup_generic_trial_error, lookup_spec_instantiation, emitted_block_statements } :: import("../../expr-info.yo");
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
@@ -495,6 +495,15 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       if(rc_write_audit_enabled(), {
         audit_rc_writes(&func_id, &body_box, &context.base.info_table);
       });
+      // The net under `forget_trial_records`: the body's entries were dropped, and
+      // the function is not one that only its instances stand for.
+      match(
+        dropped_record_at(&body_box),
+        .Some(at) => if(!fid_fully_specialized(func_id.clone()), {
+          codegen_fatal(`The records of the body at ${at} were dropped as a trial's, and ${c_function_name.*} is emitted from them`);
+        }),
+        .None => ()
+      );
       // Impl(Future(T))-returning async fns: override the C return type with the
       // returned io.async block's state-machine struct. MUST match the forward
       // declaration's override (generate_function_

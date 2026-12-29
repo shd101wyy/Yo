@@ -1,0 +1,58 @@
+//! What `tests/trial-records-of-an-import.test.yo` uses. Codegen emits functions
+//! of this module from the nodes that a trial evaluated, or beside them.
+Tr :: trait(
+  size : (fn(self : &Self) -> i32),
+  (ok : (fn(self : &Self) -> bool)) ?= (self -> (self.size() > i32(0))),
+  (least : (fn() -> i32)) ?= (() -> i32(100)),
+  twice : (fn(self : &Self) -> i32)
+);
+/// Generic over an origin alone, and over a `usize` alone: no open type.
+Single :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(v : &(i32, p)));
+impl(
+  generic(p : Origin),
+  Single(p),
+  Tr(
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.size() + Self.least()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(self.v.*)
+  )
+);
+Bytes :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : Array(u8, N)));
+impl(
+  generic(N : usize),
+  Bytes(N),
+  Tr(
+    twice : (fn(self : &Self) -> i32)(cond(self.ok() => (self.size() + Self.least()), true => i32(0))),
+    size : (fn(self : &Self) -> i32)(i32(N))
+  )
+);
+/// A generic function that declares a type with methods: its trial registers
+/// them, and each instance finds them by the type.
+declares_a_type :: (fn(generic(T : Type), _x : T, n : i32) -> i32)({
+  S :: struct(a : i32);
+  impl(S, Tr(size : (self -> self.a), twice : (fn(self : &Self) -> i32)(self.size() + self.size() + Self.least())));
+  impl(S, next : (fn(self : &Self) -> i32)(self.a + i32(1)));
+  s := S(a : n);
+  s.twice() + s.next()
+});
+/// The same behind a trait object, and with a result that names `T`.
+boxes_a_type :: (fn(generic(T : Type), x : T, n : i32) -> Option(T))({
+  S :: struct(a : i32);
+  impl(S, Tr(size : (self -> self.a), twice : (fn(self : &Self) -> i32)(self.size() + self.size())));
+  (b : Box(Dyn(Tr))) = dyn(Box.new(S(a : n)));
+  add :: (fn(z : i32) -> i32)(z + i32(1));
+  if(add(b.*.twice()) == ((n * i32(2)) + i32(1)), .Some(x), .None)
+});
+/// A generator and a closure in a generic body.
+sums :: (fn(generic(T : Type), _x : T, n : i32) -> i32)({
+  g := gen({ n }() => {
+    yield(n);
+    yield(n + i32(1));
+  });
+  (f : Impl(Fn(k : i32) -> i32)) = (k => (k + n));
+  mut(total) := i32(0);
+  for(g, v => {
+    total = (total + f(v));
+  });
+  total
+});
+export(Tr, Single, Bytes, declares_a_type, boxes_a_type, sums);

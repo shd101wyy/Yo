@@ -44,6 +44,7 @@
   ast_expr_text,
   ast_expr_is_fn_call_of,
   transparent_operand_id,
+  is_function_literal,
   BF_DOT,
   BF_UNSAFE
 } :: import("./expr.yo");
@@ -1962,6 +1963,51 @@ expr_info_table_get :: (fn(table : &ExprInfoTable, id : ExprId) -> Option(ExprIn
     true => table.data.*.with({ &id }(m) => m.get(id))
   )
 );
+/// Where each node stands whose entry `_drop_tree` dropped, under
+/// `YO_DROPPED_RECORDS`.
+(g_dropped_records : RefCell(HashMap(usize, String))) = RefCell(HashMap(usize, String)).new(HashMap(usize, String).new());
+(g_note_dropped_records : bool) = debug_knob(`YO_DROPPED_RECORDS`).is_some();
+/// Drop the entries of `root`'s tree up to the bodies of the functions in it.
+/// Such a body can be emitted from these very nodes: a method of a type that a
+/// generic function declares is registered by the function's trial, and the
+/// instances find it by the type.
+_drop_tree :: (fn(table : &ExprInfoTable, root : &AstExpr) -> unit)({
+  if(is_function_literal(root), {
+    return(());
+  });
+  id := ast_expr_id(root);
+  if(g_note_dropped_records && table.data.*.with({ &id }(m) => m.get(id)).is_some(), {
+    tok := ast_expr_token(root);
+    at := `${module_text(&tok.*.module_path.*)}:${tok.*.row + u32(1)}:${tok.*.column + u32(1)}`;
+    _o := g_dropped_records.with_mut({ id, at }(m) => m.insert(id, at));
+  });
+  table.data.*.with_mut(m => m.remove(&id));
+  match(
+    root,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      recur(table, callee);
+      for(args, a => recur(table, a));
+    },
+    Rc(.Atom(..)) => ()
+  );
+});
+/// Forget the trial evaluation of the body `trial` of a deferred definition,
+/// whose result is `evaluated`. A deferred definition is one that has to know
+/// its call: each call evaluates a clone of the body and codegen emits that
+/// instance, so nothing reads what the trial recorded. Only `compile` keeps one
+/// table to its end (`scope_release_set_table`).
+forget_trial_records :: (fn(table : &ExprInfoTable, trial : &AstExpr, evaluated : &ArrayList(AstExpr)) -> unit)(
+  if(g_scope_mode != usize(0), {
+    _drop_tree(table, trial);
+    for(evaluated, e => _drop_tree(table, e));
+  })
+);
+/// Where `body` stands when its entry was dropped, under `YO_DROPPED_RECORDS`:
+/// codegen has no way to emit it.
+dropped_record_at :: (fn(body : &AstExpr) -> Option(String))({
+  id := ast_expr_id(body);
+  g_dropped_records.with({ &id }(m) => m.get(id).cloned())
+});
 /// Drop every entry whose key `keep` does not hold; returns how many went.
 /// The Phase 0 step 3 upper-bound experiment (`YO_CODEGEN_KEEP`).
 expr_info_table_retain_keys :: (fn(table : &ExprInfoTable, keep : &HashSet(usize)) -> usize)({
@@ -3717,7 +3763,7 @@ export(
 );
 
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
-export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
+export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, forget_trial_records, dropped_record_at);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
