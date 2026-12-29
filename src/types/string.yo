@@ -115,11 +115,14 @@ TypeFact :: enum(
   Generator,
   /// One more bound of a variable, by the variable's id. Whoever asks notes it as
   /// missing whatever the bounds are, for they may grow.
-  Bounds
+  Bounds,
+  /// The instance over type variables of a constructor, by the constructor's id
+  /// (`lookup_ctor_over_variables`, value.yo).
+  OverVariables
 );
 derive(TypeFact, Copy, Clone);
 _type_fact_bit :: (fn(fact : TypeFact, ensures(b != u32(0))) -> (b : u32))(
-  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64), .Borrows => u32(128), .CaptureModes => u32(256), .Generator => u32(512), .Bounds => u32(1024))
+  match(fact, .BindingName => u32(1), .Arguments => u32(2), .Constructor => u32(4), .ConstructorValue => u32(8), .Declaration => u32(16), .Module => u32(32), .Captures => u32(64), .Borrows => u32(128), .CaptureModes => u32(256), .Generator => u32(512), .Bounds => u32(1024), .OverVariables => u32(2048))
 );
 /// The facts that somebody asked for and did not find, by id. Recording any other
 /// fact changes no answer that was given before.
@@ -140,7 +143,7 @@ note_type_fact_missing :: (fn(fact : TypeFact, id : &String, ensures(!first || (
   first
 });
 /// `fact` is now recorded for `id`, where nothing was. An enum's declaration is a
-/// part of its key too, and four of the facts are the type walk's alone.
+/// part of its key too, and five of the facts are the type walk's alone.
 type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch >= old(g_type_facts_epoch))) -> unit)(
   if((_type_facts_missed_of(id) & _type_fact_bit(fact)) != u32(0), {
     match(
@@ -149,6 +152,7 @@ type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch
       .CaptureModes => bump_type_walk_epoch(),
       .Generator => bump_type_walk_epoch(),
       .Bounds => bump_type_walk_epoch(),
+      .OverVariables => bump_type_walk_epoch(),
       .Declaration => {
         type_fact_changed();
         bump_type_key_epoch();
