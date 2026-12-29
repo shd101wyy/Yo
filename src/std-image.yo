@@ -600,12 +600,17 @@ _use :: (fn(fd : i32, rows : &ArrayList(ModuleVariable), ensures(match(&r, .Err(
     });
     at = (at + _round_up(rows(i).size, usize(8)));
   });
+  // The two writers had the executable at one address, so no word is known to
+  // move with it: right for one that never moves, and by chance for another.
+  moved := u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))).wrapping_sub(_word(head + (_H_ANCHOR * usize(8))));
+  if((moved != u64(0)) && (n_fixes == usize(0)), {
+    return(.Err(String.from("it is for the executable at another address, and says of no word that it moves")));
+  });
   if(_map(fd, heap_at, heap, base).is_none(), {
     return(.Err(String.from("its address is taken")));
   });
   // Nothing fails from here on.
-  moved := u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))).wrapping_sub(_word(head + (_H_ANCHOR * usize(8))));
-  if((moved != u64(0)) && (n_fixes > usize(0)), {
+  if(moved != u64(0), {
     end := (heap_at + heap);
     fixes := match(
       _map(fd, end, n_fixes * usize(8), usize(0)),
