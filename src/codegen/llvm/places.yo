@@ -157,13 +157,16 @@ impl(
   }),
   /// The `usize` constant `n`.
   size : (fn(self : &mut Self, n : usize, ensures(self.w.type_of_value(v) == self.word)) -> (v : IrValue))(self.w.const_decimal(self.word, `${n}`.as_str())),
-  /// The address of the bytes of `text`.
+  /// The address of the bytes of `text`. A NUL follows them: a literal is a C
+  /// string too (`docs/en-US/FFI.md`), wherever its pointer goes.
   text : (fn(self : &mut Self, text : &String, ensures(self.w.type_of_value(v) == IrType.Ptr)) -> (v : IrValue))(
     match(
       self.texts.get(text).copied(),
       .Some(at) => at,
       .None => {
-        at := self.w.bytes_data(text.as_bytes(), usize(1));
+        mut(bytes) := text.as_bytes().to_owned();
+        bytes.push(u8(0));
+        at := self.w.bytes_data(bytes.as_slice(), usize(1));
         self.texts.insert(text.clone(), at);
         at
       }
