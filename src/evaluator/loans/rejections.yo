@@ -253,6 +253,28 @@ _first_error_in :: (fn(bodies : &ArrayList(_LoanBody), root : ExprId, instance :
   });
   .None
 });
+/// The evaluator swallows the error of the body rooted at `root` in `instance`, in
+/// its last evaluation: it is the trial of a generic definition or of a default.
+loan_body_is_swallowed :: (fn(root : ExprId, instance : &String, ensures(!yes || g_borrow_facts)) -> (yes : bool))({
+  if(!g_borrow_facts, {
+    return(false);
+  });
+  match(
+    g_open_bodies.with({ root, instance }(xs) => _swallowed_in(xs, root, instance)),
+    .Some(yes) => yes,
+    .None => g_ended_bodies.with({ root, instance }(xs) => _swallowed_in(xs, root, instance)).unwrap_or(false)
+  )
+});
+_swallowed_in :: (fn(bodies : &ArrayList(_LoanBody), root : ExprId, instance : &String, ensures(yes.is_none() || !bodies.is_empty())) -> (yes : Option(bool)))({
+  (i : usize) = bodies.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(_is_rooted_at(&bodies(i), root) && (bodies(i).instance == instance.*), {
+      return(.Some(bodies(i).swallowed));
+    });
+  });
+  .None
+});
 /// The pass has said what becomes of the body rooted at `root` in `instance`,
 /// each evaluation of it included.
 loan_body_settled :: (fn(root : ExprId, instance : &String) -> unit)({
@@ -475,4 +497,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
