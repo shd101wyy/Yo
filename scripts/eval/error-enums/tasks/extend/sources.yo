@@ -1,0 +1,41 @@
+//! Where a service gets its port from. Do not change this file.
+{ Display } :: import("std/fmt");
+{ Error } :: import("std/error");
+{ String } :: import("std/string");
+/// Reading a setting failed.
+StoreError :: enum(Missing, Locked(by : i32));
+/// The text is no port.
+PortError :: enum(Empty, OutOfRange(value : i32));
+/// The port cannot be bound.
+BindError :: enum(InUse(owner : i32), Denied);
+derive(StoreError, Clone);
+derive(PortError, Clone);
+derive(BindError, Clone);
+impl(StoreError, Display(fmt : ((self, f) -> f.write(&match(self, .Missing => `no such setting`, .Locked(by) => `locked by ${by}`)))), Error());
+impl(PortError, Display(fmt : ((self, f) -> f.write(&match(self, .Empty => `empty`, .OutOfRange(value) => `${value} is no port`)))), Error());
+impl(BindError, Display(fmt : ((self, f) -> f.write(&match(self, .InUse(owner) => `in use by ${owner}`, .Denied => `denied`)))), Error());
+/// The text of the setting `name`.
+read_setting :: (fn(name : &str) -> Result(String, StoreError))(
+  cond(
+    (name == "web") => .Ok(`8080`),
+    (name == "blank") => .Ok(``),
+    (name == "huge") => .Ok(`70000`),
+    (name == "taken") => .Ok(`5432`),
+    (name == "system") => .Ok(`80`),
+    (name == "busy") => .Err(.Locked(by : i32(7))),
+    true => .Err(.Missing)
+  )
+);
+/// The port that `text` names.
+parse_port :: (fn(text : &str) -> Result(i32, PortError))({
+  if(text.is_empty(), {
+    return(.Err(.Empty));
+  });
+  value := text.parse(i32).unwrap_or(i32(-1));
+  cond(((value < i32(1)) || (value > i32(65535))) => .Err(.OutOfRange(value)), true => .Ok(value))
+});
+/// Bind `port`, and give the handle of the socket.
+bind_port :: (fn(port : i32) -> Result(i32, BindError))(
+  cond((port == i32(5432)) => .Err(.InUse(owner : i32(42))), (port < i32(1024)) => .Err(.Denied), true => .Ok(port + i32(100000)))
+);
+export(StoreError, PortError, BindError, read_setting, parse_port, bind_port);
