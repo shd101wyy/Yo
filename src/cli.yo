@@ -4071,10 +4071,11 @@ _hold_and_watch :: (
 /// is asked for. `tried` are the modules it set out to evaluate.
 _holds_any :: (fn(changed : &ArrayList(String), tried : &HashSet(String), std_is_checked : bool, ensures(!r || !changed.is_empty())) -> (r : bool))({
   data := data_files();
-  changed.iter().any(f => {
+  for(changed, f => {
     key := canonical_module_path(f);
-    tried.contains(&key) || module_cache_has(&key) || data.contains(&key) || _needs_new_watch(f, std_is_checked)
-  })
+    if(tried.contains(&key) || module_cache_has(&key) || data.contains(&key) || _needs_new_watch(f, std_is_checked), return(true));
+  });
+  false
 });
 /// What the holder knows goes to the watch, which makes the next one.
 _end_holder :: (fn(notes : &RoundNotes, how : &_Watch, io : Io, ensures(match(&r, .Ok(code) => (code.* == i32(0)), .Err(_) => true))) -> (r : Result(i32, AnyError)))({

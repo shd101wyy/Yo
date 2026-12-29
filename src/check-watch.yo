@@ -396,7 +396,7 @@ impl(
   /// changed module through imports, and those that failed. The whole list when a data file
   /// changed, for no edge says who read it.
   files_to_check : (fn(self : &Self, files : &ArrayList(String), changed : &ArrayList(String), ensures(r.len() <= files.len())) -> (r : ArrayList(String)))({
-    all := changed.iter().any(c => self.data.contains(&canonical_module_path(c)));
+    all := self._is_data(changed);
     reached := self._importers_of(changed);
     mut(out) := ArrayList(String).new();
     for(files, f => if(all || self.failed.contains(f) || reached.contains(&canonical_module_path(f)), out.push(f.clone())));
@@ -405,7 +405,7 @@ impl(
   /// The modules that a round after a change of `changed` needs and that the change cannot
   /// reach, in the order of `modules`. None when a data file changed.
   modules_to_hold : (fn(self : &Self, files : &ArrayList(String), changed : &ArrayList(String), ensures(r.len() <= self.modules.len())) -> (r : ArrayList(String)))({
-    if(changed.iter().any(c => self.data.contains(&canonical_module_path(c))), return(ArrayList(String).new()));
+    if(self._is_data(changed), return(ArrayList(String).new()));
     reached := self._importers_of(changed);
     mut(needed) := HashSet(String).new();
     mut(work) := self.files_to_check(files, changed).iter().map(f => canonical_module_path(f)).collect(ArrayList(String));
@@ -420,6 +420,11 @@ impl(
     mut(out) := ArrayList(String).new();
     for(&self.modules, m => if(needed.contains(m) && !reached.contains(m), out.push(m.clone())));
     out
+  }),
+  /// Whether one of `changed` was read as data.
+  _is_data : (fn(self : &Self, changed : &ArrayList(String), ensures(!r || !changed.is_empty())) -> (r : bool))({
+    for(changed, c => if(self.data.contains(&canonical_module_path(c)), return(true)));
+    false
   }),
   /// The keys of `changed` and of every module that reaches one of them through imports.
   _importers_of : (fn(self : &Self, changed : &ArrayList(String), ensures(changed.is_empty() == r.is_empty())) -> (r : HashSet(String)))({
