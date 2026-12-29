@@ -65,7 +65,11 @@ them `proved`:
 | `owned`, `owned_local` | the memory in a `Box` changes only through its owner |
 | `parameters`, `callee`, `owner_written`, `owner_read` | two parameters name two places, also when `unsafe` code made one of them of a raw pointer |
 
-`dyn` is the last one: a call through a `Dyn` was already taken to write anything.
+`tests/prove-yir/two-names.yo` has seven more of the last kind, from a second author who had only the rules: an `Rc`, a
+`Box` in a struct or an `Option`, an element, a variant, a covered write, a reference cut out of a parameter. develop
+reported all seven `proved`.
+
+`dyn` is the one of the 28 that it did not prove: a call through a `Dyn` was already taken to write anything.
 
 ## Fix
 
@@ -73,6 +77,6 @@ The rules are in [`PROOF_KERNEL`](../../plans/backlog/PROOF_KERNEL.md) §11.3, "
 A callee that may write through a raw pointer, itself or in what it calls, may write everything that was ever lent and
 all memory that a value owns.
 
-**Tests:** `tests/prove-yir/aliases.yo` (judged by Z3 in `tests/internal/prove-yir.test.yo`) and
+**Tests:** `tests/prove-yir/aliases.yo` and `two-names.yo` (judged by Z3 in `tests/internal/prove-yir.test.yo`) and
 `tests/cli-cases/test-prove-checks-does-not-prove-over-unsafe-code` (net N4: each test fails by a check that is not
 proved).
