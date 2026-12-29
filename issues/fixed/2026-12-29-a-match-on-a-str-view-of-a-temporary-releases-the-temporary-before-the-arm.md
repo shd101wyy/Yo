@@ -58,7 +58,7 @@ A subject of type `&str` or `&[T]` is matched through the reference, so its type
 
 Both ask `type_holds_no_reference` (`src/types/utils.yo`) instead: a scrutinee's temporaries live to the end of the `match` unless its type is known to hold no reference — a scalar, or an array, a tuple, a struct or an enum of such. Anything else holds them, `str`, `[T]`, a raw pointer, a function, a `Dyn`, an opaque type and a type variable among it. A `for`, a `try` and a destructuring over a view of a temporary are refused by the borrow checker (E0911, E0951), and a `cond` condition keeps no view.
 
-A view that leaves the `match` is a separate, open bug: `issues/2026-12-29-a-view-that-leaves-an-inner-construct-is-read-after-its-temporary-is-released.md`.
+A view that leaves the `match` was a separate bug: `issues/fixed/2026-12-29-a-view-that-leaves-an-inner-construct-is-read-after-its-temporary-is-released.md`.
 
 A second, smaller thing seen on the way: `println(v)` in that arm is E0914 saying `v : &T`, while `v.*` is E0621 saying `v` has type `str`.
 
