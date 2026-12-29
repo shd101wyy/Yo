@@ -880,6 +880,30 @@ derive(MoveOnlyDecl, Clone);
 /// `type_key`s being answered: a generic impl's where-clause check can ask
 /// about the same type again (it reaches `type_needs_drop`).
 (g_move_only_in_flight : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// The members of the generic impls that `owner` registered.
+generic_impl_values_owned_by :: (fn(owner : &String, ensures(r.is_empty() || (generic_impl_entry_count() > usize(0)))) -> (r : ArrayList(EvalValue)))({
+  mut(out) := ArrayList(EvalValue).new();
+  (ki : usize) = usize(0);
+  while(ki < g_impl_registry_entry_lists.with(_c_len_3), ki = (ki + usize(1)), {
+    mut(owned) := ArrayList(bool).new();
+    g_impl_registry_entry_owners.with({ ki, owner, owned : &mut owned }(xs) => match(xs.get(ki), .Some(os) => for(os, o => owned.push(o.* == owner.*)), .None => ()));
+    g_impl_registry_entry_lists.with({ ki, owned : &owned, out : &mut out }(xs) => match(
+      xs.get(ki),
+      .Some(list) => {
+        (i : usize) = usize(0);
+        while(
+          (i < list.len()) && (i < owned.len()),
+          i = (i + usize(1)),
+          if(owned(i) && !list(i).*.forall_names.is_empty(), {
+            out.extend(list(i).*.field_values.clone());
+          })
+        );
+      },
+      .None => ()
+    ));
+  });
+  out
+});
 /// Drop every generic-impl entry registered by `owner` (a `file://` abs
 /// module path). Phase B2 — called for each module the LSP invalidates.
 purge_generic_impls_owned_by :: (fn(owner : &String) -> unit)({
@@ -12481,7 +12505,7 @@ export(mark_concrete_impl_being_registered);
 export(unmark_concrete_impl_being_registered);
 export(has_negative_impl, register_negative_impl);
 export(GenericImplDocEntry, get_generic_impl_doc_entries, find_generic_impl_method_value);
-export(purge_generic_impls_owned_by, generic_impl_entry_count, generic_impl_binder_bound_counts);
+export(generic_impl_values_owned_by, purge_generic_impls_owned_by, generic_impl_entry_count, generic_impl_binder_bound_counts);
 // ---------------------------------------------------------------------------
 // Static-argument inference (plans/archive/STATIC_ARGUMENT_INFERENCE.md §2):
 // the impls a method called through an unapplied type constructor,
