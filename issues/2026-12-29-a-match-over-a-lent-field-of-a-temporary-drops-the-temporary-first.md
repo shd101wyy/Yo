@@ -1,6 +1,6 @@
 # A `match` over a lent field of a temporary drops the temporary before the arm runs
 
-**Severity:** S3 (a `Drop` with an effect runs too early; no freed memory is read, since the arm reads a copy of the field)
+**Severity:** S2 (a `Drop` with an effect runs too early; no freed memory is read, since the arm reads a copy of the field)
 
 **Status:** open. Only the C emitter that walks the tree does it. `YO_EMIT_VIA=yir` has the right order.
 
