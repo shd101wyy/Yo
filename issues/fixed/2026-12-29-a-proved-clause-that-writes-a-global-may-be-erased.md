@@ -53,10 +53,11 @@ Three places ask whether a statement writes something outside, and all three loo
 
 ## Fix
 
-One question for all three: does the statement assign a place that goes through a pointer, or whose local is of kind `Global` or `GlobalMut`?
-Such a clause stays. In `always` the destination of a call has to be asked too: the arm for a call comes first and does not look at
-it (the lowering gives a call a temporary today, so no program was found).
+One question, `changes_outside` (`src/yir/erase.yo`), for all three: does an access of the statement assign, take or drop
+a place that is behind a pointer, in a global, or in what a closure captured? It asks every access, so the destination of
+a call too. `Ranges.holds` and `_Asker.always` keep such a clause. `Ranges.fault` leaves it to them, as it does for a pointer: before, a
+clause that writes a global which its function uses as well broke rule V13, although the program is valid.
 
-Tests: two functions `stays_for_a_global` and `stays_for_a_global_in_a_call` in `tests/yir/erase/stops.yo`, which
-`tests/internal/prove-erase.test.yo` holds to their names. It belongs to step KE and lands before anything calls the pass
-(PROOF_KERNEL §11.5, rule 2).
+Tests: `stays_for_a_global` (its body reads the global, so it covers V13) and `stays_for_a_global_in_a_call` in
+`tests/yir/erase/stops.yo`, and `goes_with_a_global_that_is_read`, which shows that reading one keeps nothing.
+`tests/internal/prove-erase.test.yo` holds them to their names.
