@@ -105,7 +105,7 @@ note_lookup :: (fn(func_id : &FuncId, ensures(g_notes_lookups == old(g_notes_loo
   })
 );
 /// The ids asked for since the last call, and whether to note from now on.
-take_lookups :: (fn(go_on : bool, ensures(g_notes_lookups == go_on)) -> (ids : HashSet(FuncId)))({
+take_lookups :: (fn(go_on : bool, ensures((g_notes_lookups == go_on) && (ids.len() == old(g_lookups.with(asked => asked.len()))))) -> (ids : HashSet(FuncId)))({
   g_notes_lookups = go_on;
   g_lookups.with_mut(ids => replace(ids, HashSet(FuncId).new()))
 });
@@ -861,7 +861,7 @@ impl(
     self.functions.contains_key(func_id.text())
   ),
   /// Look up a registered function entry by func_id.
-  get_function_entry : (fn(self : &Self, func_id : &FuncId) -> Option(CodegenFunctionEntry))({
+  get_function_entry : (fn(self : &Self, func_id : &FuncId, ensures(match(&entry, .Some(e) => !e.c_name.is_empty(), .None => true))) -> (entry : Option(CodegenFunctionEntry)))({
     note_lookup(func_id);
     // Return an entry whose c_name is a CLONE, never the registry's own
     // String — Yo String is reference-semantics, so handing out the
