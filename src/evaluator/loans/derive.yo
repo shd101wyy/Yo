@@ -22,7 +22,8 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ ImplsFn, own_ties } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -103,7 +104,7 @@ derive(_Value, Clone);
 _OfVariable :: struct(slot : VariableSlot, is_ : VarId);
 derive(_OfVariable, Clone);
 /// The state of one derivation.
-_Derive :: struct(walk : TypeWalk, facts : Facts, variables : ArrayList(_OfVariable), literals : ArrayList(LiteralStores));
+_Derive :: struct(walk : TypeWalk, impls : Option(ImplsFn), facts : Facts, variables : ArrayList(_OfVariable), literals : ArrayList(LiteralStores));
 _fault :: (fn(stmt : StmtId, why : DeriveFault, ensures(e.stmt.is_some())) -> (e : DeriveError))(DeriveError(stmt : .Some(stmt), why : why));
 _add_var :: (fn(vars : &mut _Vars, v : VarId, ensures(vars.len() >= old(vars.len()))) -> unit)(
   if(!vars.contains(&v), vars.push(v))
@@ -855,6 +856,26 @@ _bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
   });
   .Ok(())
 });
+/// Make true, for each type that the call gives a bounded variable of `sig`, what
+/// the impl by which it has the trait puts from one part of it into another
+/// (`own_ties`): the trait's signature says nothing of the parts of a `Self`.
+_impl_ties :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, of : &Option(TypeValue), ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
+  impls := match(d.impls, .Some(f) => f, .None => return(.Ok(())));
+  if(c.bindings.is_empty(), {
+    return(.Ok(()));
+  });
+  slots := _slots_of(sig);
+  met := match(variables_of_signature(&slots), .Ok(vs) => vs, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  e := match(own_ties(&mut d.walk, impls, &met, &c.bindings, of), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  for(&e.flows, f => match(_find_slot(&c.variables, &f.from), .Some(from) => match(_find_slot(&c.variables, &f.into), .Some(into) => _one_into(d, from, into, c.stmt), .None => ()), .None => ()));
+  for(&e.into_static, x => match(_find_slot(&c.variables, x), .Some(from) => _one_into(d, from, STATIC_VAR, c.stmt), .None => ()));
+  .Ok(())
+});
+_one_into :: (fn(d : &mut _Derive, from : VarId, into : VarId, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
+  mut(held) := _Vars.new();
+  held.push(from);
+  _flows_into(d, &held, into, stmt);
+});
 /// The parameters' types and the result's.
 _slots_of :: (
   fn(
@@ -923,7 +944,8 @@ _held_inside :: (fn(d : &mut _Derive, c : &_Call, i : usize, ty : &TypeValue, re
 });
 /// `into = call(sig, operands)`: every operand goes to its parameter and the
 /// result to its place, all at the call. The answer is the call's reading of
-/// `sig`. `result_holds` is what the callee's body gave its opaque result.
+/// `sig`. `result_holds` is what the callee's body gave its opaque result, and
+/// `of_trait` the trait whose member it is (`FnRef.of_trait`).
 _call_by :: (
   fn(
     d : &mut _Derive,
@@ -934,6 +956,7 @@ _call_by :: (
     binders : &ArrayList(String),
     receiver : _Receiver,
     result_holds : Option(SharedList(String)),
+    of_trait : Option(TypeValue),
     operands : &ArrayList(Option(_Value)),
     into : &Option(_Value),
     stmt : StmtId,
@@ -980,6 +1003,7 @@ _call_by :: (
   });
   _cell_stores(d, &c, &params);
   try(_bound_stores(d, &c, sig));
+  try(_impl_ties(d, &c, sig, &of_trait));
   match(
     into,
     .Some(dest) => {
@@ -1005,7 +1029,7 @@ _signature_call :: (
     ensures(d.facts.vars.len() >= old(d.facts.vars.len()))
   ) -> Result(unit, DeriveError)
 )({
-  _c := try(_call_by(d, body, sig, in_scope, bindings, binders, receiver, .None, operands, into, stmt));
+  _c := try(_call_by(d, body, sig, in_scope, bindings, binders, receiver, .None, .None, operands, into, stmt));
   .Ok(())
 });
 /// The call that a bound lets the callee of `c` make (`bound_calls`): its
@@ -1296,7 +1320,7 @@ _function_call :: (
   mut(all) := bindings;
   calls := match(bound_calls(&_slots_of(&callee_fn.def_sig), &sig_params(&callee_fn.def_sig), &sig_params(&callee_fn.sig), &mut all), .Ok(cs) => cs, .Err(e) => return(.Err(_fault(stmt, .Shape(e)))));
   holds := match(&callee_fn.result_holds, .Some(names) => Option(SharedList(String)).Some(shared_list(names.clone())), .None => .None);
-  mut(c) := try(_call_by(d, body, &callee_fn.def_sig, false, all, &_origin_binders(&types), _no_receiver(), holds, operands, into, stmt));
+  mut(c) := try(_call_by(d, body, &callee_fn.def_sig, false, all, &_origin_binders(&types), _no_receiver(), holds, callee_fn.of_trait.clone(), operands, into, stmt));
   (mut(b) : usize) = usize(0);
   of_slots := c.variables.len();
   while(b < calls.len(), b = (b + usize(1)), {
@@ -1675,15 +1699,16 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 });
 /// What the pass is told beside the body. `origin_params` gives the names of a
 /// type constructor's origin parameters and `associated` what an impl writes for
-/// an associated type (`type_walk_take`), `literals` what the
+/// an associated type (`type_walk_take`), `impls` the impls by which a type has a
+/// trait (`own_ties`; with none a call ties nothing), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
 /// `std_path` is where std is, whose containers' destructors read nothing.
-Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String);
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
-  mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated), facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
+  mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone());
   derived := _derive_all(&mut d, body, given);
   { walk, facts } := d;
   // What the body's types taught the walk serves the next body.

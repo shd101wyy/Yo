@@ -37,6 +37,9 @@
   BK_FOR,
   BK_MATCH,
   BK_BREAK,
+  BK_STRUCT,
+  BK_NEWTYPE,
+  BK_ENUM,
   BK_COLON,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -170,7 +173,7 @@
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, is_discard_binding_name, debug_knob, display_module_path, canonical_module_path, module_text }
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
-{ EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_enum_cfid } :: import("../value.yo");
+{ EvalValue, EvalValueNode, is_unknown_val, is_type_value, is_var_ref, is_func_val, lookup_type_ctor_value, lookup_ctor_over_variables, lookup_enum_cfid } :: import("../value.yo");
 { t_value_slot, t_origin_of_argument, origin_argument_mark, origins_in_order, TYPE_WALK_MAX_DEPTH, is_origin_kind, fn_trait_base_serves, TypeValue, TypeValueNode, t_refine_inner, SharedList, no_flags, no_types, fn_param_mut_ref_flags, fn_param_by_value_flags, fn_param_is_by_value, fn_param_slots, fn_result_is_ref, fn_result_is_mut_ref, fn_result_origin_names, fn_result_composite_origin_names, fn_param_in_result_origin, fn_param_pointee_in_result_origin, fn_result_slot, fn_result_spells_static, shared_list, t_slot_is_mut_ref, t_slot_is_borrow, t_slot_pointee, t_reference, t_reference_with_origin, t_origin_named, t_origin_spelled_names, t_origin_elided, is_static_origin, origin_names_contain } :: import("../types/definitions.yo");
 { is_never_type, is_cell_primitive_type, is_unit_type, is_function_type, is_function_type_and_returns_comptime_value, is_box_type, is_dyn_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, is_primitive_type, is_pointer_type, is_bool_type, is_array_type, is_struct_type, is_tuple_type, is_some_type, is_type_kind, is_type_parameter_type, cell_handle_view, is_atomic_counted_handle_type, is_counted_cell_type, is_arc_type, is_counted_handle_value_type, unique_box_payload_type, is_fn_trait_type, is_trait_type, is_comptime_string_type, is_str_reference_type, is_unsafe_cell_type, is_f32_type } :: import("../types/guards.yo");
 { get_func_type, get_func_param_comptime, is_fn_ctfe_clone, is_closure_fn, is_io_async_sm_closure } :: import("../function-value.yo");
@@ -20425,6 +20428,24 @@ ctor_origin_param_names :: (
   });
   names
 });
+/// The instance of the constructor of `ty` whose arguments are type variables, each
+/// another one, where the program has made one: `IterMap(I, B, F)` for the `IterMap` of a
+/// call. Its fields say which of the arguments stands where, which the substituted
+/// fields of `ty` no longer do. `.None` too for a constructor that computes the type it
+/// gives, whose instances need not have one shape. It is what the loan-facts pass's type
+/// walk asks of the evaluator (`OverVariablesFn` in `loans/relate.yo`).
+ctor_over_variables :: (
+  fn(
+    ty : &TypeValue,
+    ensures(match(ty, Rc(.Struct({ id : _ })) => true, Rc(.EnumT({ id : _ })) => true, _ => made.is_none()))
+  ) -> (made : Option(TypeValue))
+)({
+  written := match(_ctor_value_of(ty), .Some(Rc(.FuncVal(made_by, _))) => Rc.clone(made_by.*.body), _ => return(.None));
+  if(!(ast_expr_is_fn_call_of(&written, BK_STRUCT, .None) || ast_expr_is_fn_call_of(&written, BK_NEWTYPE, .None) || ast_expr_is_fn_call_of(&written, BK_ENUM, .None)), {
+    return(.None);
+  });
+  match(ty, Rc(.Struct({ constructor_func_id })) => lookup_ctor_over_variables(constructor_func_id), Rc(.EnumT({ id })) => lookup_ctor_over_variables(&lookup_enum_cfid(id)), _ => .None)
+});
 /// The registered type constructor whose call produced the instance `ty`
 /// (`_ctor_param_name_at`'s lookup); `.None` for any other type or an
 /// unregistered constructor.
@@ -21149,6 +21170,6 @@ export(
   is_projection_result_value
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
-export(ctor_origin_param_names);
+export(ctor_origin_param_names, ctor_over_variables);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
 export(judge_capture_fnmut_at_fn_slot, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, reject_compile_time_exclusive_lend, component_lend_require_mut, place_root_binding, place_root_require_writable);

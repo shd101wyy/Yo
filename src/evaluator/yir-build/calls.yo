@@ -114,7 +114,7 @@
 // The one list of the builtins codegen emits inline: what makes a wrapper.
 { is_builtin_yo_inline_function } :: import("../../codegen/constants.yo");
 { call_default_arg, open_instance_base_of, specialized_base_of } :: import("../builtins/contracts.yo");
-{ bound_member_sig, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
+{ bound_member_sig, default_member_trait, get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { get_c_includes_for_extern } :: import("../exprs/c-include.yo");
 { type_implements_future } :: import("../trait-checking.yo");
 { get_func_param_comptime } :: import("../types/function.yo");
@@ -1462,7 +1462,9 @@ _enter_function :: (
   match(
     _trait_signature(lx, node, value, &def, sig, &name),
     .Some(w) => {
+      of := impl_member_trait(&def);
       f := lx.b.add_fn(name, def, &w.sig, sig, &w.type_args, Option(FuncId).Some(fid.clone()));
+      match(of, .Some(t) => lx.b.set_fn_trait(f, t), .None => ());
       _say_what_it_holds(lx, f, noted_result(&w.sig, &fid, sig, &w.type_args, false));
       return(.Ok(f));
     },
@@ -1473,7 +1475,9 @@ _enter_function :: (
   def_flags := _flags_at(&def, &def_ty);
   type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &Option(TypeValue).Some(Rc.clone(sig)), &def_ty, &def_flags, base.is_some()));
   def_sig := _runtime_sig(&def_ty, &def_flags);
+  of := default_member_trait(&def);
   f := lx.b.add_fn(name, def, &def_sig, sig, &type_args, Option(FuncId).Some(fid.clone()));
+  match(of, .Some(t) => lx.b.set_fn_trait(f, t), .None => ());
   _say_what_it_holds(lx, f, noted_result(&def_sig, &fid, sig, &type_args, true));
   .Ok(f)
 });
@@ -2318,17 +2322,32 @@ _written_slot :: (fn(lx : &Lower, l : LocalId, requires(usize(l) < lx.b.body.loc
   });
   .None
 });
-/// The closure trait `sig` as the definition of the body writes it: the slot
-/// of the parameter that `at` is (or that `at` is reached through, for a `&`
-/// slot), and `sig` itself for any other closure. An instance's own slot has
-/// the types of the call that made it and no longer says that a result is at
-/// a parameter's `T`.
-_definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+/// The type of the place `at` as the definition of the body writes it, when it
+/// is a parameter or a part of one: the parameter's slot with the steps of the
+/// place applied.
+_written_place :: (fn(lx : &Lower, at : PlaceId, requires(usize(at) < lx.b.body.places.len()), ensures(ty.is_none() || lx.spec.def_fn_ty.is_some())) -> (ty : Option(TypeValue)))({
   place := lx.b.body.places(usize(at));
-  if(place.step_count > u32(1), {
-    return(Rc.clone(sig.*));
+  (mut(written) : TypeValue) = match(_written_slot(lx, place.local), .Some(slot) => slot, .None => return(.None));
+  (mut(i) : u32) = u32(0);
+  while(i < place.step_count, i = (i + u32(1)), {
+    match(
+      step_type(&lx.b.body, &written, lx.b.body.steps(usize(place.first_step + i))),
+      .Ok(next) => {
+        written = next;
+      },
+      .Err(_) => return(.None)
+    );
   });
-  slot := match(_written_slot(lx, place.local), .Some(found) => found, .None => return(Rc.clone(sig.*)));
+  .Some(written)
+});
+/// The closure trait `sig` as the definition of the body writes it: what bounds
+/// the place `at`, a parameter or a part of one (`self._f` in `IterMap(I, B,
+/// F).next`), and `sig` itself for any other closure. An instance's own slot has
+/// the types of the call that made it and no longer says that a result is at
+/// a parameter's `T`: where two of its type arguments have one origin's name, an
+/// item of the one is not told from an item of the other.
+_definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requires(usize(at) < lx.b.body.places.len()), ensures(sig_params(&written).len() == sig_params(sig).len())) -> (written : TypeValue))({
+  slot := match(_written_place(lx, at), .Some(found) => found, .None => return(Rc.clone(sig.*)));
   declared := closure_fn_trait_of(&step_base(&t_slot_pointee(&step_base(&slot))));
   base := match(sig, Rc(.FnTraitT({ base_name : n })) => n.clone(), _ => return(Rc.clone(sig.*)));
   match(
@@ -2359,19 +2378,7 @@ _definition_fn_sig :: (fn(lx : &Lower, target : Operand, sig : &TypeValue, ensur
     .Some(.Assign(.Some(dest), .Use(from))) => match(from.*, .Copy(p) => if(in_temp && (dest.* == held), p, held), .Move(p) => if(in_temp && (dest.* == held), p, held), _ => held),
     _ => held
   );
-  place := lx.b.body.places(usize(read));
-  (mut(written) : TypeValue) = match(_written_slot(lx, place.local), .Some(slot) => slot, .None => return(Rc.clone(sig.*)));
-  (mut(i) : u32) = u32(0);
-  while(i < place.step_count, i = (i + u32(1)), {
-    match(
-      step_type(&lx.b.body, &written, lx.b.body.steps(usize(place.first_step + i))),
-      .Ok(next) => {
-        written = next;
-      },
-      .Err(_) => return(Rc.clone(sig.*))
-    );
-  });
-  written = step_base(&written);
+  (mut(written) : TypeValue) = match(_written_place(lx, read), .Some(ty) => step_base(&ty), .None => return(Rc.clone(sig.*)));
   if(!is_function_type(&written), {
     written = match(closure_fn_trait_of(&written), .Some(declared) => declared, .None => return(Rc.clone(sig.*)));
   });
