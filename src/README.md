@@ -24,6 +24,7 @@ binary. How to build, test and gate a change is in [`AGENTS.md`](../AGENTS.md) a
 | `module-manager.yo` | Demand loader, cached prelude env, shared codegen `ExprInfoTable`, std-path resolution |
 | `error.yo`, `diagnostics.yo`, `diagnostics-registry.yo` | Structured errors, their renderers, and the `yo explain` texts (en, zh-CN) |
 | `utils.yo`, `logger.yo`, `naming-checker.yo` | Shared helpers |
+| `source-display.yo` | The path of a source file as a program prints it |
 | `asm-registers.yo` | The registers an `asm` operand may name, per architecture: read by the evaluator's checks and by both C printers |
 
 ## Evaluator, verifier, codegen

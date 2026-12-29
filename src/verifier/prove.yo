@@ -25,12 +25,13 @@
 { sha256_hex } :: import("std/crypto/sha256");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
-{ canonical_module_file } :: import("../utils.yo");
+{ canonical_module_file, canonical_module_path } :: import("../utils.yo");
 { BodyKind, Callee, CheckKind, Rvalue, Stmt, StmtId } :: import("../yir/body.yo");
 { Token } :: import("../token.yo");
 { AstExpr, ast_expr_token } :: import("../expr.yo");
 { parse } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
+{ source_display_path } :: import("../source-display.yo");
 { Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file } :: import("./lean/slice.yo");
@@ -860,35 +861,38 @@ read_proofs_line :: (fn(line : &str, into : &mut Proofs, seen : &mut HashSet(Str
 /// The places of `p` where every check is proved, in each instance of its
 /// function: a program that has only these checks prints none of them as the
 /// place of a failure.
-proved_places :: (fn(p : &Proofs, ensures(r.len() <= p.rows.len())) -> (r : HashSet(String)))({
+proved_places :: (fn(p : &Proofs, std_path : &String, ensures(r.len() <= p.rows.len())) -> (r : HashSet(String)))({
   mut(proved) := HashSet(String).new();
   for(
     &p.rows,
     row => if(row.status == CheckStatus.Proved, {
-      _ := proved.insert(_canonical_place(&row.at));
+      _ := proved.insert(_printed_place(&row.at, std_path));
     })
   );
   for(
     &p.rows,
     row => if(row.status == CheckStatus.Runs, {
-      _ := proved.remove(&_canonical_place(&row.at));
+      _ := proved.remove(&_printed_place(&row.at, std_path));
     })
   );
   proved
 });
-/// `at` (`<file>:<row>:<column>`) with the file's one spelling.
-_canonical_place :: (fn(at : &String, ensures((r.len() > usize(0)) || at.is_empty())) -> (r : String))({
+/// `at` (`<file>:<row>:<column>`) with the file as the program itself prints
+/// it (`source_display_path`): from the root of its package, wherever the
+/// command runs. A relative `at` is read from the working directory, as a
+/// position of the compiler is.
+_printed_place :: (fn(at : &String, std_path : &String, ensures((r.len() > usize(0)) || at.is_empty())) -> (r : String))({
   parts := at.split(":").map(p => p.to_string()).collect(ArrayList(String));
   if(parts.len() < usize(3), {
     return(at.clone());
   });
   n := parts.len();
   file := parts.iter().take(n - usize(2)).map(p => p.clone()).collect(ArrayList(String)).join(":");
-  `${canonical_module_file(&file)}:${parts(n - usize(2))}:${parts(n - usize(1))}`
+  `${source_display_path(&canonical_module_path(&file), std_path)}:${parts(n - usize(2))}:${parts(n - usize(1))}`
 });
 /// The place in `places` that `output`, what a program printed, names as that
 /// of a failed check. Every check ends the process with `(at <place>)`.
-proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ensures(match(&r, .Some(at) => output.contains(at.as_str()), .None => true))) -> (r : Option(String)))({
+proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), std_path : &String, ensures(match(&r, .Some(at) => output.contains(at.as_str()), .None => true))) -> (r : Option(String)))({
   pieces := output.split("(at ").map(p => p.to_string()).collect(ArrayList(String));
   (mut(i) : usize) = usize(1);
   while(i < pieces.len(), i = (i + usize(1)), {
@@ -896,7 +900,7 @@ proved_check_that_failed :: (fn(output : &String, places : &HashSet(String), ens
       pieces(i).find(")"),
       .Some(end) => {
         at := pieces(i).substring(usize(0), end);
-        if(places.contains(&_canonical_place(&at)), {
+        if(places.contains(&at) || places.contains(&_printed_place(&at, std_path)), {
           return(.Some(at));
         });
       },
