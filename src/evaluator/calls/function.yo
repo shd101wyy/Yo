@@ -5875,14 +5875,18 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
 /// (`type_reaches_user_drop`). A closure value's own type holds its captures.
 _note_future_captures :: (fn(fut_ty : &TypeValue, body : &AstExpr, ctx : &EvalContext) -> unit)(
   match(
-    (fut_ty, expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(body)))),
-    (Rc(.SomeT({ id : fut_id })), .Some(info)) => note_future_captures(
-      fut_id,
-      match(
-        info.value(),
-        .Some(Rc(.FuncVal(fv, _))) => match(get_closure_capture_info(&fv.*.func_id), .Some(cci) => Rc.clone(cci.capture_type), .None => t_unit()),
-        _ => resolution_chain_end(&info.ty())
-      )
+    fut_ty,
+    Rc(.SomeT({ id : fut_id })) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(body))),
+      .Some(info) => note_future_captures(
+        fut_id,
+        match(
+          info.value(),
+          .Some(Rc(.FuncVal(fv, _))) => match(get_closure_capture_info(&fv.*.func_id), .Some(cci) => Rc.clone(cci.capture_type), .None => t_unit()),
+          _ => resolution_chain_end(&info.ty())
+        )
+      ),
+      .None => ()
     ),
     _ => ()
   )
