@@ -7920,12 +7920,14 @@ associated_type_written :: (
 });
 /// The impls of the trait `trait_ty` that may be the one `ty` has it by, as they are
 /// written (`ImplsFn`, `loans/ties.yo`): one for a binder alone, for the type
-/// constructor of `ty`, or for a type of its kind (`&T`, a tuple). A type without a
-/// binder has nothing for an impl's `where` to tie.
+/// constructor of `ty`, or for a type of its kind (`&T`, a tuple). An impl without a
+/// binder has nothing for its `where` to tie: it is one of them only where some impl of
+/// the trait spells an origin. With `spelled` there are none but where one does.
 impls_written :: (
   fn(
     ty : &TypeValue,
     trait_ty : &TypeValue,
+    spelled : bool,
     ensures(match(trait_ty, Rc(.TraitT({ id : _ })) => true, _ => impls.is_empty()))
   ) -> (impls : ArrayList(ImplWritten))
 )({
@@ -7933,9 +7935,26 @@ impls_written :: (
   if(match(trait_ty, Rc(.TraitT({ id : _ })) => false, _ => true), {
     return(impls);
   });
-  bucket := match(_impl_bucket_index(&get_base_trait_key(trait_ty)), .Some(bi) => bi, .None => return(impls));
-  count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
+  base := get_base_trait_key(trait_ty);
+  relevant := _o7b_key_relevant(&base);
+  if(spelled && !relevant, {
+    return(impls);
+  });
   (i : usize) = usize(0);
+  if(
+    relevant,
+    while(i < g_concrete_trait_impls.with(_c_len_5), i = (i + usize(1)), {
+      found := g_concrete_trait_impls.with({ i, base : &base, ty }(xs) => if((xs(i).base_key == base.*) && are_types_compatible_exact(&xs(i).receiver_ty, ty), Option(ConcreteTraitImpl).Some(xs(i).clone()), Option(ConcreteTraitImpl).None));
+      match(
+        found,
+        .Some(c) => impls.push(ImplWritten(self_ : Rc.clone(c.receiver_ty), trait_ : Rc.clone(c.trait_ty), bounded : ArrayList(TypeValue).new(), traits : ArrayList(TypeValue).new())),
+        .None => ()
+      );
+    })
+  );
+  bucket := match(_impl_bucket_index(&base), .Some(bi) => bi, .None => return(impls));
+  count := g_impl_registry_entry_lists.with({ bucket }(xs) => match(xs.get(bucket), .Some(entries) => entries.len(), .None => usize(0)));
+  i = usize(0);
   while(i < count, i = (i + usize(1)), {
     found := g_impl_registry_entry_lists.with({ bucket, i, ty }(xs) => _impl_as_written(&xs(bucket)(i).*, ty));
     match(found, .Some(written) => impls.push(written), .None => ());
@@ -7949,7 +7968,7 @@ _impl_as_written :: (fn(entry : &GenericImplEntry, ty : &TypeValue, ensures(writ
   });
   nominal := !struct_effective_ctor_fid(ty).is_empty();
   may := (is_some_type(&pattern) || if(nominal, _is_over_constructor_of(&pattern, ty), type_value_tag(&pattern) == type_value_tag(ty)));
-  if(may, Option(ImplWritten).Some(ImplWritten(self_ : pattern, bounded : entry.where_constraint_some_types.clone(), traits : entry.where_constraint_traits.clone())), .None)
+  if(may, Option(ImplWritten).Some(ImplWritten(self_ : pattern, trait_ : Rc.clone(entry.trait_type), bounded : entry.where_constraint_some_types.clone(), traits : entry.where_constraint_traits.clone())), .None)
 });
 /// `associated_type_written` of the one impl `entry`.
 _written_by :: (fn(entry : &GenericImplEntry, receiver : &TypeValue, label : &String, ensures(sig.is_none() || !entry.field_names.is_empty())) -> (sig : Option(TypeValue)))({
