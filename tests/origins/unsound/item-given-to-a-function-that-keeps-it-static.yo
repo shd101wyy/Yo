@@ -1,0 +1,20 @@
+// expect: E0912
+// An item goes through one named function into another that takes a `static` borrow alone. Only the
+// bounds of `relay` say what an `A` is, and it holds what the iterator does.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+H :: (fn(comptime(o) : Origin) -> comptime(Type))(struct(r : &(i32, o)));
+g :: i32(3);
+keep :: (fn(h : H(static)) -> unit)(println(&h.r.*));
+same :: (fn(generic(o : Origin), h : H(o)) -> H(o))(h);
+relay :: (fn(generic(I : Type, A : Type, G : Type, F : Type), it : I, g : G, f : F, where(I <: Iterator(Item := A)), where(G <: (Fn(a : A) -> A)), where(F <: (Fn(a : A) -> unit))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => f(g(a)), .None => ());
+});
+main :: (fn() -> unit)({
+  x := i32(7);
+  mut(l) := ArrayList(H(x)).new();
+  l.push(H(x)(r : &x));
+  relay(l.into_iter(), same, keep);
+});
+export(main);
