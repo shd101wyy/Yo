@@ -1,0 +1,408 @@
+//! What only a C header says of a type: its size, its alignment, where its
+//! fields are and how C passes it (plans/backlog/LLVM_BACKEND.md §3.3, "the
+//! facts probe").
+//!
+//! `learn_foreign_types` asks the C compiler once for all such types of a
+//! program: `FILE`, `atomic_size_t`, `struct tm`, the run time's mutex. It
+//! compiles a C file that begins with the program's own headers and the run
+//! time's declarations, as they stand in the program's C, to LLVM IR, and reads
+//! one line of numbers for each type. Every answer becomes the type's shape
+//! (`register_foreign_shape`), so `src/layout/` and the C ABI treat it like a
+//! type of the language.
+//!
+//! The answer is kept in the shared cache under everything it was made from:
+//! the compiler, its flags, and what the preprocessor makes of the file.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
+{ Command } :: import("std/process/command");
+{ sha256_hex } :: import("std/crypto/sha256");
+{ TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
+{ get_adopted_extern_c_type, is_unit_type } :: import("../../types/guards.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ TargetInfo } :: import("../../target.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ ScalarKind, MemberName, TypeShape, array_shape, declared_shape, declared_struct_fields, register_foreign_shape } :: import("../../layout/shape.yo");
+{ shape_layout } :: import("../../layout/layout.yo");
+{ headers_hash, keep_text, kept_text, object_key } :: import("../../shared-cache.yo");
+/// The C compiler of a program, with the options its headers are read under.
+/// `identity` tells it from another compiler in the shared cache; without one
+/// it is asked again and nothing is kept.
+CProbe :: struct(cc : String, flags : ArrayList(String), identity : Option(String), io : Io);
+/// A type that C lays out: its C name, and the fields the program declares.
+ForeignType :: struct(ty : TypeValue, c_name : String, fields : ArrayList(String));
+derive(ForeignType, Clone);
+/// What C calls the kind of a type, by the numbers `_KIND` gives.
+_Kind :: enum(Bool, Signed, Unsigned, Float, Double, LongDouble, Pointer, Aggregate, Other);
+derive(_Kind, Copy, Clone, Eq(_Kind));
+_kind_of :: (fn(number : usize) -> _Kind)(
+  match(
+    number,
+    1 => _Kind.Bool,
+    2 => _Kind.Signed,
+    3 => _Kind.Unsigned,
+    4 => _Kind.Float,
+    5 => _Kind.Double,
+    6 => _Kind.LongDouble,
+    7 => _Kind.Pointer,
+    8 => _Kind.Aggregate,
+    _ => _Kind.Other
+  )
+);
+/// The answer for one type. `floats`: C passes some of it in a register for
+/// floating-point numbers. `fields` is the size and the offset of each field.
+Facts :: struct(size : usize, align : usize, kind : _Kind, floats : bool, fields : ArrayList(Tuple(usize, usize)));
+derive(Facts, Clone);
+// ---------------------------------------------------------------------------
+// The question
+// ---------------------------------------------------------------------------
+/// The name the diagnostics of the C compiler give the lines of the question:
+/// line `k` asks for the type `k`.
+_LINES :: "yo-probe";
+/// The line that asks for the type `t`, which is the `k`th. The type is asked
+/// inside a struct of one field: C passes that one like the type itself, and an
+/// array type has no function that returns it.
+_question :: (fn(t : &ForeignType, k : usize, ensures(line.contains(t.c_name.as_str()))) -> (line : String))({
+  c := t.c_name.clone();
+  kind := `_Generic(*(${c}*)0, _Bool: 1, char: ((char)-1 < 0 ? 2 : 3), signed char: 2, short: 2, int: 2, long: 2, long long: 2, unsigned char: 3, unsigned short: 3, unsigned int: 3, unsigned long: 3, unsigned long long: 3, float: 4, double: 5, long double: 6, default: (__builtin_classify_type(*(${c}*)0) == 5 ? 7 : __builtin_classify_type(*(${c}*)0) >= 12 ? 8 : 0))`;
+  mut(asked) := `sizeof(${c}), _Alignof(${c}), ${kind}`;
+  for(&t.fields, f => asked.push_str(`, sizeof(((${c}*)0)->${f.*}), __builtin_offsetof(${c}, ${f.*})`.as_str()));
+  `typedef struct { ${c} v; } __yo_probe_t${k}; const unsigned long long __yo_probe_${k}[] = { ${asked} }; __yo_probe_t${k} __yo_probe_f${k}(__yo_probe_t${k}* p) { return *p; }`
+});
+/// The C file that asks for those of `types` that are not `refused`.
+_unit_text :: (fn(preamble : &String, types : &ArrayList(ForeignType), refused : &HashSet(usize), ensures(text.len() >= preamble.len())) -> (text : String))({
+  mut(text) := preamble.clone();
+  for(types.indices(), k => {
+    if(!refused.contains(&k), text.push_str(`\n#line ${k + usize(1)} "${_LINES}"\n${_question(types.index(k), k)}\n`.as_str()));
+  });
+  text
+});
+// ---------------------------------------------------------------------------
+// The answer
+// ---------------------------------------------------------------------------
+/// The numbers of `[5 x i64] [i64 40, i64 8, …]`, the values of an array in
+/// LLVM's text.
+_numbers :: (fn(line : &String, ensures(all.is_empty() || line.contains("[i64 "))) -> (all : ArrayList(usize)))({
+  mut(all) := ArrayList(usize).new();
+  start := match(line.find("[i64 "), .Some(at) => at, .None => return(all));
+  end := line.find("]", start).unwrap_or(line.len());
+  for(line.substring(start + usize(1), end).split(", ").map(item => item.to_string()).collect(ArrayList(String)), item => {
+    match(item.substring(usize(4), item.len()).parse(usize).ok(), .Some(n) => all.push(n), .None => return(ArrayList(usize).new()));
+  });
+  all
+});
+/// Whether the return type of the `define` line `line` has a floating-point
+/// number in it. Clang names a struct there when it is one of those only.
+_returns_floats :: (fn(line : &String, ensures(!floats || line.contains("@__yo_probe_f"))) -> (floats : bool))({
+  end := match(line.find("@__yo_probe_f"), .Some(at) => at, .None => return(false));
+  head := line.substring(usize(0), end);
+  head.contains("float") || head.contains("double") || head.contains("fp") || head.contains("%")
+});
+/// The lines of the LLVM IR `ir` that answer: they are what is kept.
+_answer_lines :: (fn(ir : &String, ensures(kept.len() <= (ir.len() + usize(1)))) -> (kept : String))({
+  mut(kept) := String.new();
+  for(ir.lines(), line => {
+    if(line.starts_with("@__yo_probe_") || (line.starts_with("define ") && line.contains("@__yo_probe_f")), {
+      kept.push_str(line);
+      kept.push_str("\n");
+    });
+  });
+  kept
+});
+/// The facts of the `k`th type in the kept lines `answer`; `.None` for a type
+/// that C refused.
+_facts :: (fn(answer : &ArrayList(String), t : &ForeignType, k : usize, ensures(match(&facts, .Some(f) => (f.fields.len() == t.fields.len()), .None => true))) -> (facts : Option(Facts)))({
+  value := `@__yo_probe_${k} `;
+  function := `@__yo_probe_f${k}(`;
+  mut(numbers) := ArrayList(usize).new();
+  (mut(floats) : bool) = false;
+  for(answer, line => {
+    cond(
+      line.starts_with(value.as_str()) => {
+        numbers = _numbers(line);
+      },
+      line.contains(function.as_str()) => {
+        floats = _returns_floats(line);
+      },
+      true => ()
+    );
+  });
+  if(numbers.len() != (usize(3) + (t.fields.len() * usize(2))), {
+    return(.None);
+  });
+  mut(fields) := ArrayList(Tuple(usize, usize)).new();
+  for(t.fields.indices(), i => fields.push((numbers(usize(3) + (i * usize(2))), numbers(usize(4) + (i * usize(2))))));
+  .Some(Facts(size : numbers(usize(0)), align : numbers(usize(1)), kind : _kind_of(numbers(usize(2))), floats : floats, fields : fields))
+});
+// ---------------------------------------------------------------------------
+// The shape
+// ---------------------------------------------------------------------------
+_unsigned :: (fn(bytes : usize, requires(bytes <= usize(8)), ensures(match(&ty, Rc(.Int(_, signed)) => !signed.*, _ => false))) -> (ty : TypeValue))(Rc.new(TypeValueNode.Int(u8(bytes * usize(8)), false)));
+_size_of :: (fn(shape : &TypeShape, target : &TargetInfo) -> usize)(match(shape_layout(shape, target), .Ok(l) => l.size, .Err(_) => usize(0)));
+/// Whether the struct `declared` is laid out as C lays it out, field by field.
+_same_layout :: (fn(declared : &TypeShape, facts : &Facts, target : &TargetInfo, ensures(!same || (_size_of(declared, target) == facts.size))) -> (same : bool))(
+  match(
+    shape_layout(declared, target),
+    .Ok(l) => (
+      (l.size == facts.size) && (l.align == facts.align) && match(
+        declared,
+        .Record(_, members) => (
+          (members.len() == facts.fields.len()) && facts.fields.indices().all({ l : &l, members, facts, target }(i) => ((l.offsets(i) == facts.fields(i).1) && (_size_of(members.index(i), target) == facts.fields(i).0)))
+        ),
+        // A struct of one field that is that field in C too.
+        .Same(_) => ((facts.fields.len() == usize(1)) && (facts.fields(usize(0)) == (facts.size, usize(0)))),
+        _ => false
+      )
+    ),
+    .Err(_) => false
+  )
+);
+/// Add `bytes` bytes as integers of `each`.
+_filler :: (fn(names : &mut ArrayList(MemberName), members : &mut ArrayList(TypeShape), bytes : usize, each : usize, requires((each > usize(0)) && (each <= usize(8))), ensures((names.len() - old(names.len())) == (members.len() - old(members.len())))) -> unit)({
+  if((bytes / each) > usize(0), {
+    names.push(MemberName.Fixed(name : `__yo_unnamed${names.len()}`));
+    members.push(array_shape(&_unsigned(each), bytes / each));
+  });
+});
+/// Add the bytes from `at` to `to`, for which the program declares no field. As
+/// many as can be are integers of `align`, for one of them may be why the
+/// record is aligned so.
+_gap :: (fn(names : &mut ArrayList(MemberName), members : &mut ArrayList(TypeShape), at : usize, to : usize, align : usize, requires((at <= to) && (align > usize(0)) && (align <= usize(8))), ensures((names.len() - old(names.len())) == (members.len() - old(members.len())))) -> unit)({
+  up := ((((at + align) - usize(1)) / align) * align).min(to);
+  _filler(names, members, up - at, usize(1));
+  _filler(names, members, to - up, align);
+  _filler(names, members, (to - up) % align, usize(1));
+});
+/// The shape of an aggregate whose fields are where C has them, with integers
+/// in the bytes that the program declares no field for.
+_padded :: (fn(t : &ForeignType, facts : &Facts, declared : &TypeShape, target : &TargetInfo, ensures(match(&shape, .Ok(.Record(names, members)) => (names.len() == members.len()), .Ok(_) => false, .Err(why) => !why.is_empty()))) -> (shape : Result(TypeShape, String)))({
+  if((facts.align > usize(8)) || (facts.size == usize(0)), {
+    return(.Err(`${t.c_name} has ${facts.size} bytes aligned to ${facts.align}`));
+  });
+  mut(names) := ArrayList(MemberName).new();
+  mut(members) := ArrayList(TypeShape).new();
+  // The fields in the order of their offsets.
+  mut(order) := facts.fields.indices().collect(ArrayList(usize));
+  order.sort_by({ facts }(a, b) => facts.fields(a.*).1.cmp(&facts.fields(b.*).1));
+  (mut(end) : usize) = usize(0);
+  for(&order, i => {
+    (size, at) := facts.fields(i.*);
+    if(at < end, {
+      return(.Err(`two fields of ${t.c_name} share their bytes`));
+    });
+    _gap(&mut names, &mut members, end, at, facts.align);
+    match(
+      declared,
+      .Record(all_names, all_members) => {
+        // C converts a field on its way when the program's type is wider.
+        if(_size_of(all_members.index(i.*), target) != size, {
+          return(.Err(`a field of ${t.c_name} has ${size} bytes and the program declares another size`));
+        });
+        names.push(all_names.index(i.*).clone());
+        members.push(all_members.index(i.*).clone());
+      },
+      _ => ()
+    );
+    end = (at + size);
+  });
+  _gap(&mut names, &mut members, end, facts.size, facts.align);
+  .Ok(TypeShape.Record(names : names, members : members))
+});
+/// The largest aggregate that C passes in registers for floating-point numbers,
+/// on any target: four `double`s.
+_LARGEST_IN_FLOATS :: usize(32);
+/// The shape of the type `t`, of which C says `facts`.
+foreign_shape :: (fn(t : &ForeignType, facts : &Facts, target : &TargetInfo, ensures(match(&shape, .Ok(_) => true, .Err(why) => !why.is_empty()))) -> (shape : Result(TypeShape, String)))({
+  is_enum := match(&t.ty, Rc(.EnumT(..)) => true, _ => false);
+  scalar := match(
+    facts.kind,
+    .Bool => Option(ScalarKind).Some(ScalarKind.Bool),
+    (.Signed | .Unsigned) => .Some(ScalarKind.Int(bytes : u8(facts.size))),
+    (.Float | .Double) => .Some(ScalarKind.Float(bytes : u8(facts.size))),
+    .LongDouble => .Some(ScalarKind.CLongDouble),
+    // An array (`jmp_buf`) is a pointer where C reads it.
+    .Pointer => if(facts.size == usize(target.pointer_size_bits / u32(8)), Option(ScalarKind).Some(ScalarKind.Pointer), .None),
+    .Aggregate => .None,
+    .Other => return(.Err(`C says no kind of ${t.c_name}`))
+  );
+  // A struct or an enum of the language that names a C type has its own shape
+  // when that is laid out as C says.
+  declared := match(&t.ty, Rc(.Struct(..)) => declared_shape(&t.ty), Rc(.EnumT(..)) => declared_shape(&t.ty), _ => TypeShape.Erased);
+  same := if(is_enum, scalar.is_some() && (_size_of(&declared, target) == facts.size), _same_layout(&declared, facts, target));
+  if(same, {
+    return(.Ok(declared));
+  });
+  if(is_enum, {
+    return(.Err(`${t.c_name} is no enum of ${facts.size} bytes`));
+  });
+  whole := match(
+    scalar,
+    .Some(kind) => TypeShape.Scalar(kind : kind),
+    .None => if(facts.floats && (facts.size <= _LARGEST_IN_FLOATS), return(.Err(`${t.c_name} has a floating-point number that no field names`)), try(_padded(t, facts, &declared, target)))
+  );
+  // The rules of `src/layout/` have the last word: what they make of the shape
+  // is what C said.
+  match(
+    shape_layout(&whole, target),
+    .Ok(l) => if((l.size == facts.size) && (l.align == facts.align), .Ok(whole), .Err(`${t.c_name} has ${facts.size} bytes aligned to ${facts.align}, and its shape ${l.size} aligned to ${l.align}`)),
+    .Err(why) => .Err(why)
+  )
+});
+// ---------------------------------------------------------------------------
+// The types of a program
+// ---------------------------------------------------------------------------
+/// The type a value of `ty` is, when a C header or the run time lays it out.
+_as_foreign :: (fn(ty : &TypeValue, ensures(match(&found, .Some(t) => !t.c_name.is_empty(), .None => true))) -> (found : Option(ForeignType)))(
+  match(
+    ty,
+    Rc(.ExternOpaqueT(_, c_name)) => if(c_name.is_empty() || (c_name.* == "__yo_io_future_t"), .None, .Some(ForeignType(ty : Rc.clone(ty), c_name : c_name.clone(), fields : ArrayList(String).new()))),
+    _ => match(
+      get_adopted_extern_c_type(ty),
+      .Some(adopted) => {
+        mut(fields) := ArrayList(String).new();
+        match(ty, Rc(.Struct(..)) => for(&declared_struct_fields(ty), f => fields.push(f.label.clone())), _ => ());
+        .Some(ForeignType(ty : Rc.clone(ty), c_name : adopted.c_name.clone(), fields : fields))
+      },
+      .None => .None
+    )
+  )
+);
+/// Whether C lays out a `ty`, or what one points to.
+is_foreign :: (fn(ty : &TypeValue, ensures(!r || !is_unit_type(ty))) -> (r : bool))({
+  base := step_base(ty);
+  match(
+    &base,
+    Rc(.Pointer(to)) => recur(to),
+    Rc(.Reference(to, _, _)) => recur(to),
+    _ => _as_foreign(&base).is_some()
+  )
+});
+/// Every type that C lays out among `types` and what they are made of, each
+/// once, in the order they are met.
+foreign_types :: (fn(types : &ArrayList(TypeValue), ensures(types.is_empty() || (found.len() >= usize(0)))) -> (found : ArrayList(ForeignType)))({
+  mut(found) := ArrayList(ForeignType).new();
+  mut(seen) := HashSet(String).new();
+  mut(work) := ArrayList(TypeValue).new();
+  for(types.indices(), i => work.push(Rc.clone(types(types.len() - usize(1) - i))));
+  while(work.len() > usize(0), {
+    ty := step_base(&work.pop().unwrap());
+    if(seen.insert(type_key(&ty)), {
+      match(_as_foreign(&ty), .Some(t) => found.push(t), .None => ());
+      match(
+        &ty,
+        Rc(.Struct({ field_types })) => for(usize(0) .. field_types.len(), i => work.push(field_types.get(i).unwrap())),
+        Rc(.Tuple({ field_types })) => for(usize(0) .. field_types.len(), i => work.push(field_types.get(i).unwrap())),
+        Rc(.Union({ field_types })) => for(usize(0) .. field_types.len(), i => work.push(field_types.get(i).unwrap())),
+        Rc(.EnumT({ variant_fields })) => for(usize(0) .. variant_fields.len(), v => {
+          fields := variant_fields.get(v).unwrap();
+          for(usize(0) .. fields.len(), i => work.push(fields.get(i).unwrap()));
+        }),
+        Rc(.Array(elem, _, _)) => work.push(Rc.clone(elem)),
+        Rc(.Pointer(to)) => work.push(Rc.clone(to)),
+        Rc(.Reference(to, _, _)) => work.push(Rc.clone(to)),
+        _ => ()
+      );
+    });
+  });
+  found
+});
+// ---------------------------------------------------------------------------
+// Asking
+// ---------------------------------------------------------------------------
+/// The types that the C compiler's diagnostics `said` refuse, by their numbers:
+/// an incomplete struct has no size.
+_refused_in :: (fn(said : &String, ensures(numbers.is_empty() || said.contains(_LINES))) -> (numbers : ArrayList(usize)))({
+  mut(numbers) := ArrayList(usize).new();
+  for(said.lines(), line => {
+    if(line.starts_with(`${_LINES}:`.as_str()) && line.contains(" error: "), {
+      parts := line.split(":").map(part => part.to_string()).collect(ArrayList(String));
+      match(parts(usize(1)).parse(usize).ok(), .Some(k) => if(k > usize(0), numbers.push(k - usize(1))), .None => ());
+    });
+  });
+  numbers
+});
+/// The file that asks for those of `types` that are not `refused`.
+_ask_file :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), refused : &HashSet(usize), ensures(match(&path, .Some(p) => p.ends_with(".c"), .None => true))) -> (path : Option(String)))({
+  text := _unit_text(preamble, types, refused);
+  keep_text(&`${sha256_hex(text.to_bytes())}.c`, &text, probe.io)
+});
+/// Ask the C compiler for `types`, whose file is `first`. A type it refuses is
+/// left out and the rest are asked again.
+_ask_now :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), first : &String, ensures(match(&answer, .Some(text) => text.contains("__yo_probe_"), .None => true))) -> (answer : Option(String)))({
+  io := probe.io;
+  mut(refused) := HashSet(usize).new();
+  mut(file) := first.clone();
+  while(true, {
+    mut(cmd) := Command.new(probe.cc.as_str());
+    for(&probe.flags, a => {
+      cmd = cmd.arg(a.as_str());
+    });
+    // Every error, each on one line, and no warning.
+    for(&ArrayList(String).from([`-w`, `-ferror-limit=0`, `-fno-caret-diagnostics`, `-O0`, `-S`, `-emit-llvm`, `-o`, `-`, file.clone()]), a => {
+      cmd = cmd.arg(a.as_str());
+    });
+    out := match(io.await(cmd.output(io)), .Ok(o) => o, .Err(_) => return(.None));
+    if(out.status.success(), {
+      answer := _answer_lines(&String.from_bytes(out.stdout.clone()));
+      return(if(answer.contains("__yo_probe_"), .Some(answer), .None));
+    });
+    before := refused.len();
+    for(&_refused_in(&String.from_bytes(out.stderr.clone())), k => {
+      _new := refused.insert(k.*);
+    });
+    if((refused.len() == before) || (refused.len() >= types.len()), {
+      return(.None);
+    });
+    file = try(_ask_file(probe, preamble, types, &refused));
+  });
+  .None
+});
+/// The answer of the C compiler for `types`, kept or asked now; `.None` when it
+/// gives none.
+_ask :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(ForeignType), ensures(match(&answer, .Some(text) => text.contains("__yo_probe_"), .None => true))) -> (answer : Option(String)))({
+  io := probe.io;
+  file := try(_ask_file(probe, preamble, types, &HashSet(usize).new()));
+  identity := match(&probe.identity, .Some(id) => id.*.clone(), .None => return(_ask_now(probe, preamble, types, &file)));
+  // The preprocessed file holds what each header gave, so no header is named.
+  read := try(headers_hash(&probe.cc, &probe.flags, &file, io));
+  none := String.new();
+  entry := `${object_key(&identity, &probe.flags, &none, &none, &none, &read)}.facts`;
+  match(kept_text(&entry, io), .Some(text) => if(text.contains("__yo_probe_"), return(.Some(text))), .None => ());
+  answer := try(_ask_now(probe, preamble, types, &file));
+  _kept := keep_text(&entry, &answer, io);
+  .Some(answer)
+});
+/// Ask C for every type among `types` that only it lays out, and record the
+/// shape of each. `preamble` is the C that declares them. The types with no
+/// answer keep none, and `why` they have none is returned.
+learn_foreign_types :: (fn(probe : &CProbe, preamble : &String, types : &ArrayList(TypeValue), target : &TargetInfo, ensures(why.is_empty() || (types.len() > usize(0)))) -> (why : ArrayList(String)))({
+  mut(why) := ArrayList(String).new();
+  asked := foreign_types(types);
+  if(asked.is_empty(), {
+    return(why);
+  });
+  answer := match(
+    _ask(probe, preamble, &asked),
+    .Some(text) => text,
+    .None => {
+      why.push(`the C compiler ${probe.cc} answers for none of ${asked.len()} types`);
+      return(why);
+    }
+  );
+  lines := answer.lines().map(line => line.to_owned()).collect(ArrayList(String));
+  for(asked.indices(), k => {
+    t := asked.index(k);
+    match(
+      _facts(&lines, t, k),
+      .Some(facts) => match(
+        foreign_shape(t, &facts, target),
+        .Ok(shape) => register_foreign_shape(&type_key(&t.ty), shape, facts.kind == _Kind.Signed),
+        .Err(reason) => why.push(reason)
+      ),
+      .None => why.push(`${t.c_name} has no size`)
+    );
+  });
+  why
+});
+export(CProbe, ForeignType, Facts, foreign_shape, foreign_types, is_foreign, learn_foreign_types);
+export(_facts, _answer_lines, _refused_in, _unit_text);
