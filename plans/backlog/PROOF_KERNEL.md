@@ -774,8 +774,8 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > 6. **The head of a loop** forgets what 1 to 5 say of any statement in it.
 >
 > So a proof trusts `unsafe(...)` for nothing about which names are one place. `tests/prove-yir/aliases.yo` and
-> `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost @@N@@ of
-> develop's 2,617 proved checks. A contract that runs at the call wins part of them back (§11.4, Y2).
+> `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
+> develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
 
 **What stays source.** A clause that cannot run (a quantifier, `==>`, a `logic` call, a ghost collection), a
 `lemma`, a `law`, a `decreases` and ghost code have no statement, and KY does not read them at KR or KE. They are
