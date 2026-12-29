@@ -1,0 +1,34 @@
+// expect: E0911
+// A trait's member returns a `gen` as `Impl(Iterator)`, and the caller keeps it.
+// The body keeps a reference to `x_` past the end of `x_`, which only the loans pass sees: with no verdict nothing refuses it.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Source :: trait(above : (fn(self : &Self, lo : i32) -> Impl(Iterator(Item := i32))));
+Plain :: struct(a : i32);
+impl(
+  Plain,
+  Source(
+    above : (
+      (self, lo) -> gen({ lo }() => {
+        yield(lo + i32(1));
+        yield(lo + i32(2));
+      })
+    )
+  )
+);
+main :: (fn() -> unit)({
+  y_ := i32(1);
+  mut(h_) := ArrayList(&i32).new();
+  h_.push(&y_);
+  {
+    x_ := i32(7);
+    mut(z_) := ArrayList(&i32).new();
+    z_.push(&x_);
+    h_.extend_from_slice(z_.as_slice());
+  };
+  println(&h_(usize(1)).*);
+  c := Plain(a : i32(1));
+  mut(g) := c.above(i32(1));
+  println(&g.next().unwrap());
+});
+export(main);
