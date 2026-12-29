@@ -1143,10 +1143,13 @@ yir_take_faults :: (fn(ensures((g_faults_n == usize(0)) && (lines.len() == old(g
 _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len())) -> (copy : ArrayList(String)))(lines.clone());
 /// Validate a built body (rules V1 to V7 and V9 to V11 of LOWERED_IR §7):
 /// each violation is a fault that names its rule and its statement. Then
-/// rule V8's report, counted by class (`V8 leak`, …) and not enforced yet;
-/// under `survey` each finding is printed with its body and its place.
+/// rule V8's report, counted by class (`V8 leak`, …); under `survey` each
+/// finding is printed with its body and its place.
 /// Returns whether rule V8 found a value that is not dropped, `.None` when the
-/// body broke an enforced rule. A finding of class `variant-not-stated` is
+/// body broke an enforced rule. Such a value is a fault too: a drop that the C
+/// has and the body does not is a use of a loan that nobody judges. The rest
+/// of the body is judged all the same, since a body with no verdict is left to
+/// the checker alone. A finding of class `variant-not-stated` is
 /// none: the body does not say which variant an enum holds there, and an
 /// exhaustive `match` with nested patterns never does on the path its last
 /// arm rules out.
@@ -1164,11 +1167,12 @@ _validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_ke
   (mut(k) : usize) = usize(0);
   while(k < findings.len(), k = (k + usize(1)), {
     _count(`V8 ${findings(k).class}`);
+    where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
     if(findings(k).class != "variant-not-stated", {
       leaks = true;
+      _fault(&String.from("V8"), root, &findings(k).message, &where);
     });
     if(g_survey, {
-      where := match(findings(k).stmt, .Some(st) => `s${st}`, .None => match(findings(k).local, .Some(l) => `_${l}`, .None => String.from("the body")));
       eprintln(`[yir] V8 ${findings(k).class}: body ${_key_text(root)}: ${findings(k).message} at ${where}`);
     });
   });

@@ -582,7 +582,10 @@ fails is not emitted.
   `DROPS.tsv`: a builder fault, or a leak or double drop of the compiler, which is filed. *Confirmed 2026-12-23
   by the interface lane: the evaluator places no drop under a run-time flag and no path drops twice
   (`merge_and_check_envs`, case 3, `src/evaluator/utils.yo`), so V8 holds as written. It still reports before it
-  is enforced, because its first findings will be the builder's faults.*
+  is enforced, because its first findings will be the builder's faults.* *Since 2026-12-29 a finding of the class `leak` is
+  a fault of the builder in every phase (`_validated`): the loans pass reads a drop as a use, so a drop that only the
+  C has is a hole in the borrow check. An enum the body takes apart without stating its variant is still a report
+  (`tests/yir/V8-KNOWN.tsv`).*
 - **The Core checker of PROVEN_CORE P2 grows from this file**: V3, V4, V6, V7 and V8 over the Core fragment are
   its typing and ownership rules, and the loans solver its borrow rules.
 
