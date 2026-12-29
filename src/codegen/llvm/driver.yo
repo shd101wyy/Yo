@@ -24,6 +24,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
+{ Emitter } :: import("../../emitter.yo");
 { debug_knob } :: import("../../utils.yo");
 { TargetInfo, is_target_wasm } :: import("../../target.yo");
 { Body } :: import("../../yir/body.yo");
@@ -31,7 +32,8 @@
 { Unprinted } :: import("../shared/unprinted.yo");
 { abi_family } :: import("./abi.yo");
 { Printer } :: import("./places.yo");
-{ print_body } :: import("./control.yo");
+{ print_body, print_step } :: import("./control.yo");
+{ FrameType, print_next, print_drop } :: import("./suspend.yo");
 { write_text, CLANG_FLOOR } :: import("./text.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
 /// The three answers of `YO_BACKEND`.
@@ -56,15 +58,35 @@ backend_for :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || !is_t
 );
 /// The module of the program being compiled, `.None` while nothing is in it.
 (g_module : RefCell(Option(Printer))) = RefCell(Option(Printer)).new(Option(Printer).None);
-/// Print `body` as the function `symbol` of the module. `site_path` spells the
-/// path of a module as a failure prints it (`report_site`).
-print_as_ir :: (fn(n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, site_path : (fn(module_path : &String, written : bool) -> String), ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+SitePath :: (fn(module_path : &String, written : bool) -> String);
+/// The module so far, or a new one, taken out of `g_module`.
+_open_module :: (fn(site_path : SitePath, ensures(p.mixed)) -> (p : Printer))({
   mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => Printer.new(site_path));
   p.mixed = true;
-  r := print_body(&mut p, n, body, symbol).map(_f => ());
+  p
+});
+_close_module :: (fn(p : Printer, ensures(g_module.with(m => m.is_some()))) -> unit)(
   g_module.with_mut({ p }(m) => {
     m.* = .Some(p);
-  });
+  })
+);
+/// Print `body` as the function `symbol` of the module. `site_path` spells the
+/// path of a module as a failure prints it (`report_site`).
+print_as_ir :: (fn(n : &mut Dyn(CNames), body : &Body, symbol : &CSymbol, site_path : SitePath, ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+  mut(p) := _open_module(site_path);
+  r := print_body(&mut p, n, body, symbol).map(_f => ());
+  _close_module(p);
+  r
+});
+/// The three functions of a generator or a coroutine.
+FrameFn :: enum(Step, Next, Drop);
+derive(FrameFn, Copy, Clone, Eq(FrameFn));
+/// Print the function `which` of the type `of`, whose body is `body`, into the
+/// module.
+print_frame_fn :: (fn(n : &mut Dyn(CNames), body : &Body, of : &FrameType, which : FrameFn, site_path : SitePath, ensures(match(&r, .Ok(_) => true, .Err(left) => !left.detail.is_empty()))) -> (r : Result(unit, Unprinted)))({
+  mut(p) := _open_module(site_path);
+  r := match(which, .Step => print_step(&mut p, n, body, of), .Next => print_next(&mut p, of), .Drop => print_drop(&mut p, n, body, of));
+  _close_module(p);
   r
 });
 /// The definition of `CHECK_FAILED` (its contract is the comment of
@@ -92,7 +114,17 @@ c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.s
 ir_module_symbols :: (fn() -> Option(ArrayList(String)))(
   g_module.with(m => match(m, .Some(p) => Option(ArrayList(String)).Some(p.w.symbols.keys().cloned().collect(ArrayList(String))), .None => .None))
 );
+/// Give the module's symbols the names that `emitter`, which has written all
+/// the C, gave them: a temporary's name in one is not the one it was made with.
+name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len() == old(emitter.code.len()))) -> unit)({
+  mut(names) := HashMap(String, String).new();
+  for(&ir_module_symbols().unwrap_or(ArrayList(String).new()), name => {
+    names.insert(name.clone(), emitter.written(name));
+  });
+  g_module.with_mut({ names }(m) => match(m, .None => (), .Some(p) => p.w.rename_symbols(&names)));
+});
 /// The module as text, and a new one is begun. `.None` when nothing was
 /// printed.
 take_ir_module :: (fn() -> Option(String))(match(g_module.with_mut(m => m.take()), .Some(p) => .Some(write_text(&p.w, CLANG_FLOOR)), .None => .None));
-export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, take_ir_module);
+export(FrameType, FrameFn, print_frame_fn);
+export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_module);

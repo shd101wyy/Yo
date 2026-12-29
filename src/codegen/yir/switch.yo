@@ -69,10 +69,12 @@
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
 { awaits_at_once } :: import("./steps.yo");
 { cast_to_handle } :: import("./calls.yo");
-{ Backend, backend_for, print_as_ir } :: import("../llvm/driver.yo");
-{ panic_site_path } :: import("../exprs/panic.yo");
-{ guard_path_text } :: import("../utils/index.yo");
-{ ContextNames } :: import("./context.yo");
+{ Backend, backend_for, print_as_ir, FrameType, FrameFn, print_frame_fn } :: import("../llvm/driver.yo");
+{ panic_site_path, baked_site_text } :: import("../exprs/panic.yo");
+{ guard_path_text, get_type_string } :: import("../utils/index.yo");
+{ get_current_target } :: import("../../target.yo");
+{ gen_type_info } :: import("../../evaluator/shared/gen-types.yo");
+{ ContextNames, closed_signature } :: import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
 EmitVia :: enum(Tree, Auto, Yir);
 derive(EmitVia, Copy, Clone, Eq(EmitVia));
@@ -520,7 +522,7 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
     .Ok(body) => {
       _note_named(&body);
       result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
-      symbol := CSymbol(name : c_name.clone(), sig : Rc.clone(function_type), result : result, takes_captures : is_closure_fn(func_id));
+      symbol := CSymbol(name : c_name.clone(), sig : closed_signature(context, function_type, root), result : result, takes_captures : is_closure_fn(func_id));
       mut(names_of_context) := ContextNames.over(&mut context.*);
       match(
         print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
@@ -600,21 +602,28 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
 /// The bodies whose frame is laid out, by the struct id of their type, until
 /// their step and their release are written.
 (g_steps : RefCell(HashMap(String, Body))) = RefCell(HashMap(String, Body)).new(HashMap(String, Body).new());
-/// Count the body at `root`, of the literal `closure`, as left for `missing`.
+/// Whether steps are printed from their lowered bodies: one of the printers of
+/// lowered bodies runs.
+_lowers_steps :: (fn(ensures(lowers || (g_via == EmitVia.Tree))) -> (lowers : bool))((g_via != EmitVia.Tree) || (backend_for(&get_current_target()) != Backend.C));
+/// Count the body at `root`, of the literal `closure`, as left for `missing` by
+/// the printers that run.
 _leave_step :: (fn(root : &AstExpr, closure : &FuncId, missing : &ArrayList(Unprinted), requires(missing.len() > usize(0)), ensures(!g_left_waits)) -> unit)({
-  _leave("yir", root, closure, &`the step of ${closure.text()}`, missing, g_via == EmitVia.Yir);
+  name := `the step of ${closure.text()}`;
+  backend := backend_for(&get_current_target());
+  if(backend != Backend.C, _leave("llvm", root, closure, &name, missing, backend == Backend.Llvm));
+  if(g_via != EmitVia.Tree, _leave("yir", root, closure, &name, missing, g_via == EmitVia.Yir));
   settle_left(false);
 });
 /// Lay out the frame of the `gen` or `coro` body `root`, the literal
 /// `closure`, whose type has the struct id `id`: the fields of its locals, in
-/// order. `.None` leaves the frame and the step to the tree emitter, under
-/// `tree` always.
+/// order. `.None` leaves the frame and the step to the tree emitter, always
+/// when no printer of lowered bodies runs (`_lowers_steps`).
 ///
 /// This comes before the functions are printed, since the frame is a C type.
 /// So a body that is laid out here is printed or is an error of the compiler
 /// (`write_step`).
-lay_out_step :: (fn(root : &AstExpr, closure : &FuncId, id : &String, ensures(fields.is_none() || (g_via != EmitVia.Tree))) -> (fields : Option(ArrayList(RuntimeStructField))))({
-  if(g_via == EmitVia.Tree, {
+lay_out_step :: (fn(root : &AstExpr, closure : &FuncId, id : &String, ensures(fields.is_none() || _lowers_steps())) -> (fields : Option(ArrayList(RuntimeStructField))))({
+  if(!_lowers_steps(), {
     return(.None);
   });
   mut(body) := match(
@@ -639,6 +648,55 @@ lay_out_step :: (fn(root : &AstExpr, closure : &FuncId, id : &String, ensures(fi
     _before := steps.insert(id, body);
   });
   .Some(fields)
+});
+/// Print the function `which` of the type with the struct id `id`, which
+/// `lay_out_step` accepted, into the LLVM module. False when C has to have it.
+print_frame_fn_via_llvm :: (fn(id : &String, which : FrameFn, context : &mut FunctionGenerationContext, ensures(!written || (backend_for(&context.base.target_info) != Backend.C))) -> (written : bool))({
+  backend := backend_for(&context.base.target_info);
+  if(backend == Backend.C, {
+    return(false);
+  });
+  info := match(gen_type_info(id), .Some(found) => found, .None => return(false));
+  body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(false));
+  name := get_type_string(&info.ty, &mut context.base);
+  of := FrameType(
+    ty : Rc.clone(info.ty),
+    name : name.clone(),
+    is_coro : info.is_coro,
+    item : Rc.clone(info.item),
+    ret : Rc.clone(info.ret),
+    resume : Rc.clone(info.resume),
+    answer : Rc.clone(info.option_ty),
+    ended : `panic: a coroutine was resumed after it completed (the coroutine at ${baked_site_text(&info.site)})\n`
+  );
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  printed := print_frame_fn(dyn(&mut names_of_context), &body, &of, which, _site_path);
+  // The step is the one that is a body of the program.
+  if(which == FrameFn.Step, {
+    match(
+      &printed,
+      .Ok(_) => {
+        for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+        g_llvm_report.with_mut(r => {
+          r.functions = (r.functions + usize(1));
+          r.printed = (r.printed + usize(1));
+        });
+        if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+          eprintln(`[emit] llvm: printed ${token_position(&body.key.at)}: the step of ${name}`);
+        });
+      },
+      .Err(why) => {
+        _leave("llvm", &info.body, &info.closure_fid, &`the step of ${name}`, &ArrayList(Unprinted).from([why.clone(),]), backend == Backend.Llvm);
+        settle_left(false);
+      }
+    );
+  });
+  if((which != FrameFn.Drop) || printed.is_err(), {
+    g_steps.with_mut({ body, id }(steps) => {
+      _before := steps.insert(id.clone(), body);
+    });
+  });
+  printed.is_ok()
 });
 /// The compiler's error for a body that was laid out and has no text.
 _refuse_step :: (fn(body : &Body, missing : &ArrayList(Unprinted), ensures(missing.len() == old(missing.len()))) -> unit)({
@@ -713,7 +771,7 @@ _INLINED_LINES :: usize(100);
 /// frame is `frame`. `.None` leaves it to the tree emitter, and an error of the
 /// compiler under `yir`.
 print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(task.is_none() || (g_via != EmitVia.Tree))) -> (task : Option(LoweredTask)))({
-  if(g_via == EmitVia.Tree, {
+  if(!_lowers_steps(), {
     return(.None);
   });
   mut(body) := match(
@@ -724,6 +782,11 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
       return(.None);
     }
   );
+  if(g_via == EmitVia.Tree, {
+    // The IR printer has no steps of tasks.
+    _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Suspend, String.from("an async body")),]));
+    return(.None);
+  });
   _note_named(&body);
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
@@ -786,4 +849,4 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
   });
 });
 export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, types_in_bodies, print_emit_report);
-export(lay_out_step, write_step, write_release, print_task, write_task);
+export(lay_out_step, print_frame_fn_via_llvm, write_step, write_release, print_task, write_task);

@@ -645,6 +645,37 @@ impl(
     self.data(usize(row)) = DataRow.Extern(String.from(name));
     self.symbols.insert(String.from(name), Symbol.Data(v));
   }),
+  /// Give each symbol the name that `names` has for it, and leave one it does
+  /// not have as it is.
+  rename_symbols : (fn(self : &mut Self, names : &HashMap(String, String), ensures(self.symbols.len() == old(self.symbols.len()))) -> unit)({
+    for(self.fns.indices(), i => {
+      match(
+        names.get(&self.fns(i).name).cloned(),
+        .Some(to) => {
+          self.fns(i).name = to;
+        },
+        .None => ()
+      );
+    });
+    for(self.data.indices(), i => {
+      to := match(&self.data(i), .Extern(name) => names.get(name).cloned(), _ => .None);
+      match(
+        to,
+        .Some(name) => {
+          self.data(i) = DataRow.Extern(name);
+        },
+        .None => ()
+      );
+    });
+    mut(symbols) := HashMap(String, Symbol).new();
+    for(&self.symbols, (name, symbol) => {
+      to := names.get(name).cloned().unwrap_or(name.clone());
+      if(symbols.insert(to.clone(), symbol.*).is_some(), {
+        _refuse(self, "rename_symbols", `two symbols are @${to}`);
+      });
+    });
+    self.symbols = symbols;
+  }),
   // -------------------------------------------------------------------------
   // Constants
   // -------------------------------------------------------------------------
