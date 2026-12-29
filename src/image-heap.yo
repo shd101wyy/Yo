@@ -1,0 +1,196 @@
+//! The compiler's heap while std's image is made or used
+//! (plans/backlog/COMPILE_TIME.md §5.2; the image is `src/std-image.yo`).
+//!
+//! Without an image it is mimalloc and one comparison. A process that writes an
+//! image (`YO_IMAGE_WRITE` is set when it starts) takes every block, from the
+//! first one, from one region at a fixed address, so that the evaluated state
+//! is one range of memory. A process that uses an image has that range mapped:
+//! a block in it is never given back, and one that grows moves out of it.
+//!
+//! Most of the five million blocks of an image are below 100 bytes, so a block
+//! up to `IMAGE_SMALL` bytes has no header: it lies in a slab of 64 KB with others of
+//! its size, and the slab says which. The larger ones, and the slabs, come from
+//! a `TlsfHeap` over the rest of the region.
+{ GlobalAlloc } :: import("std/heap/index");
+{ Mimalloc, MimallocAlloc } :: import("std/heap/mimalloc");
+{ TlsfHeap } :: import("std/heap/tlsf");
+{ memcpy, memset } :: import("std/libc/string");
+{ getenv } :: import("std/libc/stdlib");
+sys_mmap :: import("std/sys/mmap");
+{ IMAGE_BASE, IMAGE_SPAN, IMAGE_SMALL, IMAGE_SLAB, IMAGE_IS_SLAB_AT, IMAGE_TLSF_AT, image_small_size, image_payload_size, _address, _at, _word } :: import("./image-region.yo");
+/// What the process does with its heap. A static is zero before the program
+/// runs, so `_UNKNOWN` holds until the first block.
+_UNKNOWN :: usize(0);
+_NORMAL :: usize(1);
+_WRITING :: usize(2);
+ImageHeapAlloc :: struct(_mode : usize, _heap : TlsfHeap);
+/// Whether `p` is in the region.
+in_image_region :: (fn(p : *void, ensures(!r || (unsafe(_address(p)) >= IMAGE_BASE))) -> (r : bool))(unsafe(_address(p)).wrapping_sub(IMAGE_BASE) < IMAGE_SPAN);
+/// The first block of the process: read what it is for, and map the region
+/// when it writes an image.
+_begin :: (fn(state : *ImageHeapAlloc, ensures((mode == _NORMAL) || (mode == _WRITING))) -> (mode : usize))(
+  cond(
+    (unsafe(state.*._mode) != _UNKNOWN) => unsafe(state.*._mode),
+    unsafe(getenv("YO_IMAGE_WRITE")).is_none() => {
+      unsafe(state.*._mode = _NORMAL);
+      _NORMAL
+    },
+    true => {
+      got := unsafe(sys_mmap.mmap(.Some(_at(IMAGE_BASE)), IMAGE_SPAN, sys_mmap.PROT_READ | sys_mmap.PROT_WRITE, sys_mmap.MAP_PRIVATE | sys_mmap.MAP_ANONYMOUS, i32(-1), i64(0)));
+      placed := match(got, .Some(p) => (unsafe(_address((*void)(p))) == IMAGE_BASE), .None => false);
+      cond(
+        placed => {
+          unsafe(state.*._heap = TlsfHeap.over(_at(IMAGE_TLSF_AT), IMAGE_SPAN - (IMAGE_TLSF_AT - IMAGE_BASE)));
+          unsafe(state.*._mode = _WRITING);
+        },
+        // The writer finds no block in the region and says so.
+        true => {
+          unsafe(state.*._mode = _NORMAL);
+        }
+      );
+      unsafe(state.*._mode)
+    }
+  )
+);
+_ARENA :: (IMAGE_SLAB * usize(16));
+_SIZES :: ((IMAGE_SMALL / usize(8)) + usize(1));
+// At the start of the region: the first free block of each size, the free part
+// of each size's newest slab, and the free part of the newest arena.
+_FREE_AT :: IMAGE_BASE;
+_NEXT_AT :: (_FREE_AT + (_SIZES * usize(8)));
+_END_AT :: (_NEXT_AT + (_SIZES * usize(8)));
+_ARENA_AT :: (_END_AT + (_SIZES * usize(8)));
+_set_word :: (fn(address : usize, w : usize) -> unit)({
+  unsafe((*usize)(_at(address)).* = w);
+});
+/// A new slab for blocks of `size` bytes, or false.
+_new_slab :: (fn(state : *ImageHeapAlloc, size : usize, ensures(!made || ((_word(_END_AT + size) - _word(_NEXT_AT + size)) == (IMAGE_SLAB - usize(16))))) -> (made : bool))({
+  if(_word(_ARENA_AT) == _word(_ARENA_AT + usize(8)), {
+    match(
+      unsafe(TlsfHeap.alloc(_heap(state), _ARENA, IMAGE_SLAB)),
+      .Some(p) => {
+        _set_word(_ARENA_AT, unsafe(_address(p)));
+        _set_word(_ARENA_AT + usize(8), unsafe(_address(p)) + _ARENA);
+      },
+      .None => return(false)
+    );
+  });
+  slab := _word(_ARENA_AT);
+  _set_word(_ARENA_AT, slab + IMAGE_SLAB);
+  unsafe(_at(IMAGE_IS_SLAB_AT + ((slab - IMAGE_BASE) / IMAGE_SLAB)).* = u8(1));
+  // The first 16 bytes are the size, so the first block is aligned to 16.
+  _set_word(slab, size);
+  _set_word(_NEXT_AT + size, slab + usize(16));
+  _set_word(_END_AT + size, slab + IMAGE_SLAB);
+  true
+});
+/// A block of at least `size` bytes, at most `IMAGE_SMALL`, aligned to `align`, 8 or
+/// 16.
+_small_alloc :: (fn(state : *ImageHeapAlloc, asked : usize, align : usize, ensures(match(r, .Some(p) => (image_small_size(unsafe(_address(p))) >= asked), .None => true))) -> (r : ?*void))({
+  // The size of a type is a multiple of its alignment, so a block whose size is
+  // no multiple of 16 holds nothing that needs 16. Boxes ask for 16 always.
+  step := if((align > usize(8)) && ((asked % usize(16)) == usize(0)), usize(16), usize(8));
+  size := if(asked == usize(0), step, ((asked + (step - usize(1))) / step) * step);
+  free := _word(_FREE_AT + size);
+  if(free != usize(0), {
+    _set_word(_FREE_AT + size, _word(free));
+    _set_word(free, usize(0));
+    return(.Some((*void)(_at(free))));
+  });
+  if((_word(_END_AT + size) - _word(_NEXT_AT + size)) < size, {
+    if(!unsafe(_new_slab(state, size)), {
+      return(.None);
+    });
+  });
+  block := _word(_NEXT_AT + size);
+  _set_word(_NEXT_AT + size, block + size);
+  .Some((*void)(_at(block)))
+});
+_region_alloc :: (fn(state : *ImageHeapAlloc, size : usize, align : usize, ensures(match(r, .Some(p) => unsafe(in_image_region(p)), .None => true))) -> (r : ?*void))(
+  if((size <= IMAGE_SMALL) && (align <= usize(16)), unsafe(_small_alloc(state, size, align)), unsafe(TlsfHeap.alloc(_heap(state), size, align)))
+);
+/// Give `p` back. What it held is not evaluated state: an address of the stack
+/// in it would be a word that differs from writing to writing.
+_region_free :: (fn(state : *ImageHeapAlloc, p : *void) -> unit)({
+  unsafe(memset(p, int(0), image_payload_size(unsafe(_address(p)))));
+  small := image_small_size(unsafe(_address(p)));
+  if(small != usize(0), {
+    _set_word(unsafe(_address(p)), _word(_FREE_AT + small));
+    _set_word(_FREE_AT + small, unsafe(_address(p)));
+  }, {
+    unsafe(TlsfHeap.free(_heap(state), .Some(p)));
+  });
+});
+_heap :: (fn(state : *ImageHeapAlloc, ensures(unsafe(_address((*void)(h))) >= unsafe(_address((*void)(state))))) -> (h : *TlsfHeap))(unsafe(addr_of(state.*._heap)));
+_mimalloc :: (fn(state : *ImageHeapAlloc) -> *MimallocAlloc)((*MimallocAlloc)((*void)(state)));
+// A compile takes and gives back a block five million times, so `alloc`,
+// `realloc` and `free` do no more than ask one question before mimalloc's
+// function. What they do else is in functions that two places call: a C compiler
+// puts a function that one place calls into it, however large, and the registers
+// that it needs were then saved on every call: 5 percent of a check.
+/// `alloc` for the first block of a process, and for one that writes an image.
+_alloc_other :: (fn(state : *ImageHeapAlloc, size : usize, align : usize, ensures(match(r, .Some(p) => ((unsafe(state.*._mode) == _NORMAL) || unsafe(in_image_region(p))), .None => true))) -> (r : ?*void))(
+  cond(
+    (unsafe(_begin(state)) == _WRITING) => unsafe(_region_alloc(state, size, align)),
+    true => unsafe(MimallocAlloc.alloc(_mimalloc(state), size, align))
+  )
+);
+/// `free` for a block of the region.
+_free_in_region :: (fn(state : *ImageHeapAlloc, p : *void) -> unit)(
+  if(unsafe(state.*._mode) == _WRITING, {
+    unsafe(_region_free(state, p));
+  })
+);
+/// `realloc` for a block of the region, and for no block.
+_realloc_other :: (fn(state : *ImageHeapAlloc, ptr : ?*void, new_size : usize, align : usize, ensures(match(r, .Some(p) => ((unsafe(state.*._mode) == _NORMAL) || unsafe(in_image_region(p))), .None => true))) -> (r : ?*void))({
+  got := unsafe(_alloc_other(state, new_size, align));
+  match(
+    (ptr, got),
+    (.Some(p), .Some(q)) => {
+      held := image_payload_size(unsafe(_address(p)));
+      // SAFETY: `p` holds `held` bytes and `q` `new_size`; both are live, so they
+      // do not overlap.
+      unsafe(memcpy(q, p, if(held < new_size, held, new_size)));
+      unsafe(_free_in_region(state, p));
+    },
+    _ => ()
+  );
+  got
+});
+impl(
+  ImageHeapAlloc,
+  GlobalAlloc(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(
+      cond(
+        (unsafe(state.*._mode) == _NORMAL) => unsafe(MimallocAlloc.alloc(_mimalloc(state), size, align)),
+        true => unsafe(_alloc_other(state, size, align))
+      )
+    ),
+    realloc : (fn(state : *Self, ptr : ?*void, new_size : usize, align : usize) -> ?*void)(
+      match(
+        ptr,
+        .None => unsafe(_realloc_other(state, .None, new_size, align)),
+        .Some(p) => cond(
+          !unsafe(in_image_region(p)) => unsafe(MimallocAlloc.realloc(_mimalloc(state), ptr, new_size, align)),
+          true => unsafe(_realloc_other(state, ptr, new_size, align))
+        )
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, align : usize) -> unit)(
+      match(
+        ptr,
+        .None => (),
+        .Some(p) => cond(
+          !unsafe(in_image_region(p)) => unsafe(MimallocAlloc.free(_mimalloc(state), ptr, align)),
+          true => unsafe(_free_in_region(state, p))
+        )
+      )
+    )
+  )
+);
+/// The compiler's heap on Linux (`src/main.yo`), as it is before the first
+/// block. A function, not a constant: a `TlsfHeap` is not copied.
+image_heap :: (fn() -> comptime(ImageHeapAlloc))(
+  ImageHeapAlloc(_mode : _UNKNOWN, _heap : TlsfHeap(base : .None, len : usize(0), ready : false))
+);
+export(ImageHeapAlloc, image_heap);

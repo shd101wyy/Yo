@@ -21,6 +21,7 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
     ```
 
     Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
+- **Read the warnings of the two musl bundle jobs.** A bundle whose image of std could not be written or is not used ships all the same, and every run of it evaluates std (`COMPILE_TIME.md` §5.4): that is a bug to file, not a reason to stop the release.
 - **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
   - Remove the release's row from the "Now" table, and its "piece by piece" list, and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
   - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
