@@ -202,7 +202,7 @@ _shown :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, shown : Option(C
 });
 /// The bytes of the constant `id` when they are a literal, as a pointer and a
 /// number that may initialize a static object.
-_literal_bytes :: (fn(body : &Body, id : ConstId, ensures(match(&found, .Some(text) => text.starts_with("(const uint8_t*)"), .None => true))) -> (found : Option(String)))({
+literal_bytes :: (fn(body : &Body, id : ConstId, ensures(match(&found, .Some(text) => text.starts_with("(const uint8_t*)"), .None => true))) -> (found : Option(String)))({
   if(usize(id) >= body.consts.len(), {
     return(.None);
   });
@@ -235,14 +235,15 @@ check :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CheckK
   holds := try(operand_code(p, n, body, tested));
   site := try(site_arguments(p, n, body, fail.location, at, _is_written(kind)));
   shown := try(_shown(p, n, body, fail.shown));
-  fixed_message := _literal_bytes(body, fail.message);
-  fixed_detail := match(fail.detail, .None => Option(String).Some(String.from("NULL, 0")), .Some(said) => match(said, .Const(id) => _literal_bytes(body, id), _ => Option(String).None));
+  fixed_message := literal_bytes(body, fail.message);
+  fixed_detail := match(fail.detail, .None => Option(String).Some(String.from("NULL, 0")), .Some(said) => match(said, .Const(id) => literal_bytes(body, id), _ => Option(String).None));
   is_fixed := (fixed_message.is_some() && fixed_detail.is_some() && fail.location.is_none());
   message := match(fixed_message, .Some(text) => text, .None => try(_bytes(p, n, body, .Const(fail.message))));
   detail := match(fixed_detail, .Some(text) => text, .None => match(fail.detail, .Some(said) => try(_bytes(p, n, body, said)), .None => String.from("NULL, 0")));
   report := `${message}, ${detail}, ${site}, ${shown.how}`;
   if(is_fixed, {
-    p.line(`if (!${holds}) { static const ${CHECK_REPORT} __yo_report = { ${report} }; ${n.check_failed_with()}(&__yo_report, ${shown.numbers}); }`.as_str());
+    failed := if(shown.how == u32(0), `${n.check_failed_at()}(&__yo_report)`, `${n.check_failed_with()}(&__yo_report, ${shown.numbers})`);
+    p.line(`if (!${holds}) { static const ${CHECK_REPORT} __yo_report = { ${report} }; ${failed}; }`.as_str());
     return(.Ok(()));
   });
   p.line(`if (!${holds}) ${n.check_failed()}(${report}, ${shown.numbers});`.as_str());
@@ -266,4 +267,4 @@ drop_place :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, id : Pla
   p.line(`${glue}(${try(address_of(n, &at))});`.as_str());
   .Ok(())
 });
-export(operand, operand_code, type_of_operand, fill, array_of, aggregate, discriminant, len_of, site_arguments, check, drop_place);
+export(operand, operand_code, type_of_operand, fill, array_of, aggregate, discriminant, len_of, site_arguments, literal_bytes, check, drop_place);

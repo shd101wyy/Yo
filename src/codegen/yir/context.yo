@@ -145,6 +145,7 @@ _fn_pointer_type :: (fn(context : &mut FunctionGenerationContext, sig : &TypeVal
 });
 _CHECK_FAILED :: "__yo_ir_check_failed";
 _CHECK_FAILED_WITH :: "__yo_ir_check_failed_with";
+_CHECK_FAILED_AT :: "__yo_ir_check_failed_at";
 _UNSIGNED_DIFFERENCE :: "__yo_ir_unsigned_difference";
 /// The function a failed check calls, defined on its first use, so that a
 /// program printed by the tree emitter alone does not have it.
@@ -188,6 +189,19 @@ __attribute__((cold, noinline)) static _Noreturn void ${key}${params};
 }
 `.as_str()
     );
+  });
+  key
+});
+/// `_check_failed_with` for a report that shows no numbers. A C compiler
+/// counts the arguments of a call against the function around it.
+_check_failed_at :: (fn(context : &mut FunctionGenerationContext, ensures(name == _CHECK_FAILED_AT)) -> (name : String))({
+  key := String.from(_CHECK_FAILED_AT);
+  if(!context.base.drop_glue_names.contains_key(&key), {
+    _before := context.base.drop_glue_names.insert(key.clone(), key.clone());
+    failed := _check_failed_with(context);
+    head := `__attribute__((cold, noinline)) static _Noreturn void ${key}(const ${CHECK_REPORT}* r)`;
+    context.base.value_enum_rc_protos.push_str(`${head};\n`.as_str());
+    context.base.value_enum_rc_defs.push_str(`${head} { ${failed}(r, 0, 0); }\n`.as_str());
   });
   key
 });
@@ -247,6 +261,7 @@ impl(
     frame_member : ((self : &mut Self, ty : &TypeValue, member : &str) -> gen_member_name(ty, member, self)),
     check_failed : ((self : &mut Self) -> _check_failed(self)),
     check_failed_with : ((self : &mut Self) -> _check_failed_with(self)),
+    check_failed_at : ((self : &mut Self) -> _check_failed_at(self)),
     unsigned_difference : ((self : &mut Self) -> _unsigned_difference(self)),
     future_value : ((self : &mut Self, ty : &TypeValue) -> future_value_of(self, ty)),
     future_literal : ((self : &mut Self, ty : &TypeValue) -> future_literal_of(self, ty)),
