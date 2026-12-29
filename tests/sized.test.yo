@@ -79,18 +79,28 @@ test("an unsized type by value is E0619", {
 // issues/fixed/2026-12-29-an-annotated-str-local-holds-a-borrow-that-no-checker-sees.md
 test("a local annotated with an unsized type is E0619", {
   text :: "literal";
-  comptime_expect_error((a : str) = "literal", "the local `a`");
-  comptime_expect_error((a : str) = text.slice(1, 3), "the local `a`");
-  comptime_expect_error((a : str) = String.from("owned").as_str(), "the local `a`");
+  comptime_expect_error((a : str) = "literal", "the variable `a`");
+  comptime_expect_error((a : str) = text.slice(1, 3), "the variable `a`");
+  comptime_expect_error((a : str) = String.from("owned").as_str(), "the variable `a`");
   comptime_expect_error((mut(a) : str) = "literal", "needs a size");
   comptime_expect_error({
     a : str;
-  }, "the local `a`");
+  }, "the variable `a`");
   comptime_expect_error({
     a : [i32];
-  }, "the local `a`");
+  }, "the variable `a`");
+  // The help names the repair.
+  comptime_expect_error((a : str) = "literal", "write `a := ...`");
+  comptime_expect_error((a : str) = "literal", "`(a : &str)`");
   (a : &str) = text.slice(1, 3);
   assert(a.len() == usize(2), "a reference to one is a local");
+  b := text.slice(1, 3);
+  assert(b.len() == usize(2), "and so is the value's own type");
+});
+test("a closure type's result is no unsized value", {
+  comptime_expect_error(Impl(Fn() -> str), "a by-value result");
+  comptime_expect_error(Impl(FnMut(n : i32) -> [i32]), "a by-value result");
+  comptime_expect_error(Impl(FnOnce(a : str) -> usize), "the by-value parameter `a`");
 });
 
 _SzSpeak :: trait(sz_speak : (fn(self : &Self) -> i32));

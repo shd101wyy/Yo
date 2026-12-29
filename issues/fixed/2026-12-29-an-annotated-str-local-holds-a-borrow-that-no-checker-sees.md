@@ -31,8 +31,10 @@ checker had anything to follow.
 
 ## Fix
 
-`evaluate_binding` refuses a run-time binding whose type is unsized, as `docs/en-US/DATA_TYPES.md` says of a local:
-write `(a : &str)`. A test had such a local with a literal's slice in it (`tests/s2-triage.test.yo`), which was no error
+`evaluate_binding` refuses a run-time variable whose type is unsized (a local, a `mut` one, a declaration without a
+value, a module's variable), as `docs/en-US/DATA_TYPES.md` says of a local. The help names the repair: `a := …`, or
+`(a : &str)`. The result of a closure type had the same gap, `Impl(Fn() -> str)`, and is E0619 too
+(`evaluate_fn_trait_type`); a parameter, a function's result, a field and a payload were already. A test had such a local with a literal's slice in it (`tests/s2-triage.test.yo`), which was no error
 of memory; it is `&str` now.
 
 Tests: `tests/sized.test.yo`, "a local annotated with an unsized type is E0619";
