@@ -1,0 +1,458 @@
+//! What the functions of a generator and of a coroutine have that no other
+//! function has (plans/backlog/LLVM_BACKEND.md §5, lane `ll-frames`): the
+//! places of the frame, the switch on its state, a suspension, the end, and
+//! the two functions around the step, `next` or `resume` and `drop`. The
+//! statements between them are `control.yo`'s.
+//!
+//! The frame is a struct that C lays out as well: its fields are the shape's
+//! (`src/layout/shape.yo`), found by the names of `shared/step.yo`. The three
+//! functions have the prototypes that `exprs/gen.yo` writes, so a chunk of C
+//! calls the ones of the module and the module calls the ones of C:
+//!
+//! ```c
+//! int <G>_step(<G>* sm, Item* res);
+//! int <G>_step(<G>* sm, Return* res, Item* item, Resume arg);  // a coroutine
+//! Option(Item) <G>_next(<G>* self);
+//! CoroutineState(Item, Return) <G>_resume(<G>* self, Resume arg);
+//! void <G>_drop(<G>* sm);
+//! ```
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ t_i32, t_ptr, t_unit } :: import("../../types/creators.yo");
+{ type_to_string_for_message } :: import("../../types/string.yo");
+{ MemberName, declared_struct_fields } :: import("../../layout/shape.yo");
+{ Body, Operand, PlaceId } :: import("../../yir/body.yo");
+{ Graph } :: import("../../yir/graph.yo");
+{ step_base } :: import("../../yir/place-type.yo");
+{ CNames } :: import("../yir/names.yo");
+{ CParam, Carries } :: import("../shared/prototype.yo");
+{ STATE_FIELD, CAPTURE_FIELD, FRAME_LENT, FRAME_LOCAL, STATE_FINISHED, STEP_PENDING, STEP_READY, frame_local_field, held_places } :: import("../shared/step.yo");
+{ Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
+{ IrType, I32, IrBlock, IrFn, IrValue, IntCompare, Slot, FnAttr, SwitchCase } :: import("./writer.yo");
+{ plain } :: import("./abi-parts.yo");
+{ prototype_of } :: import("./abi.yo");
+{ StepAt, Printer, Hold, Kept, Held, Spot, kept_of, load, store, offset_from, field_offset, member_offset, payload_offset, store_variant, slot_of, spot_of } :: import("./places.yo");
+{ operand_value, type_of_operand } :: import("./ops.yo");
+{ Convention, convention_of, known_fn, pass, unpack, width, give, name_functions, drop_place } :: import("./calls.yo");
+{ name_objects } :: import("./boundary.yo");
+_form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
+/// A generator's or a coroutine's type, as its functions are written from it.
+FrameType :: struct(
+  ty : TypeValue,
+  /// Its name in C, which its functions' names begin with.
+  name : String,
+  is_coro : bool,
+  /// What a `yield` hands out.
+  item : TypeValue,
+  /// What a coroutine's body returns, and what a resume brings.
+  ret : TypeValue,
+  resume : TypeValue,
+  /// What `next` and `resume` answer.
+  answer : TypeValue,
+  /// What a resume after the end prints before it ends the process.
+  ended : String
+);
+derive(FrameType, Clone);
+// ---------------------------------------------------------------------------
+// The frame
+// ---------------------------------------------------------------------------
+/// A field of a frame: the byte it starts at, and its type.
+_Field :: struct(at : usize, ty : TypeValue);
+derive(_Field, Clone);
+/// The field `label` of the frame `frame`, `.None` when nothing needed one.
+_field :: (fn(p : &Printer, frame : &TypeValue, label : &str, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(Option(_Field), Unprinted)))({
+  for(&declared_struct_fields(frame), f => {
+    if(f.label == label.*, {
+      return(.Ok(.Some(_Field(at : try(member_offset(p, frame, &f.label, &f.ty)), ty : Rc.clone(f.ty)))));
+    });
+  });
+  .Ok(.None)
+});
+/// A capture that refers to a parameter lent to the function that made the
+/// frame. The frame has a copy of the value, as it may outlive that function.
+_Lent :: struct(
+  /// Where the frame's record keeps the reference.
+  reference : usize,
+  copy : _Field
+);
+derive(_Lent, Clone);
+/// The captures of `frame` that refer to a copy.
+_lent :: (fn(p : &Printer, n : &Dyn(CNames), frame : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(ArrayList(_Lent), Unprinted)))({
+  mut(all) := ArrayList(_Lent).new();
+  record := match(try(_field(p, frame, CAPTURE_FIELD)), .Some(found) => found, .None => return(.Ok(all)));
+  base := step_base(&record.ty);
+  (labels, types) := match(&base, Rc(.Struct({ field_labels, field_types })) => (Rc.clone(field_labels), Rc.clone(field_types)), _ => return(.Ok(all)));
+  for(usize(0) .. labels.len(), i => {
+    member := n.member(&base, &MemberName.Yo(label : labels.get_cloned(i).unwrap()));
+    match(
+      try(_field(p, frame, `${FRAME_LENT}${member}`.as_str())),
+      .Some(copy) => all.push(_Lent(reference : (record.at + try(field_offset(p, &base, i, &types.get(i).unwrap()))), copy : copy)),
+      .None => ()
+    );
+  });
+  .Ok(all)
+});
+/// The alignment of an address in memory.
+_address_align :: (fn(p : &Printer, ensures(align == usize(p.target.pointer_size_bits / u32(8)))) -> (align : usize))(usize(p.target.pointer_size_bits / u32(8)));
+/// Where the frame at `sm` has its state, and how it is held.
+_state :: (fn(p : &mut Printer, frame : &TypeValue, sm : IrValue, ensures(match(&r, .Ok(found) => (p.w.type_of_value(found.0) == IrType.Ptr), .Err(_) => true))) -> (r : Result(Tuple(IrValue, Kept), Unprinted)))({
+  field := match(try(_field(p, frame, STATE_FIELD)), .Some(found) => found, .None => return(.Err(_form(`${type_to_string_for_message(frame)} has no state`))));
+  kept := try(kept_of(p, &field.ty));
+  .Ok((offset_from(p, sm, field.at), kept))
+});
+/// The type the state has, which `kept` describes.
+_state_type :: (fn(kept : &Kept, ensures(match(kept.hold, .Word(held) => (ty == held), _ => (ty == IrType.Int(u32(8)))))) -> (ty : IrType))(match(kept.hold, .Word(ty) => ty, _ => IrType.Int(u32(8))));
+/// Give the locals of `body` that live in the frame their places in the one at
+/// `sm`. One without bytes is at its start.
+_place_locals :: (fn(p : &mut Printer, body : &Body, frame : &TypeValue, sm : IrValue, ensures(p.slots.len() == old(p.slots.len()))) -> Result(unit, Unprinted))({
+  match(
+    body.signature.captures,
+    .Some(l) => {
+      at := match(try(_field(p, frame, CAPTURE_FIELD)), .Some(found) => found.at, .None => usize(0));
+      p.slots(usize(l)) = .Some(offset_from(p, sm, at));
+    },
+    .None => ()
+  );
+  match(
+    &body.frame,
+    .Some(laid) => for(&laid.locals, l => {
+      at := match(try(_field(p, frame, frame_local_field(l.*).as_str())), .Some(found) => found.at, .None => usize(0));
+      p.slots(usize(l.*)) = .Some(offset_from(p, sm, at));
+    }),
+    .None => return(.Err(_form(String.from("a body without a frame"))))
+  );
+  .Ok(())
+});
+/// Make `into` a new generator or coroutine, not started, over the capture
+/// record `record` of type `ty`: zero but for the record and the copies of what
+/// it refers to.
+start_frame :: (fn(p : &mut Printer, n : &mut Dyn(CNames), into : &Spot, record : Held, ty : &TypeValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  // The question also asks C for the type's functions.
+  if(n.frame_member(&into.ty, "drop").is_none(), {
+    return(.Err(unprinted(Why.Suspend, String.from("an async literal"))));
+  });
+  frame := step_base(&into.ty);
+  for(&declared_struct_fields(&frame), f => {
+    known := ((f.label == STATE_FIELD) || (f.label == CAPTURE_FIELD) || f.label.starts_with(FRAME_LOCAL) || f.label.starts_with(FRAME_LENT));
+    if(!known, {
+      return(.Err(unprinted(Why.Suspend, String.from("a gen or coro literal whose step is printed from its tree"))));
+    });
+  });
+  kept := try(kept_of(p, &frame));
+  try(store(p, Held.Zero, &kept, into.at));
+  match(
+    try(_field(p, &frame, CAPTURE_FIELD)),
+    .Some(field) => {
+      own := try(kept_of(p, ty));
+      at := offset_from(p, into.at, field.at);
+      try(store(p, record, &own, at));
+    },
+    .None => ()
+  );
+  for(&try(_lent(p, n, &frame)), row => {
+    own := try(kept_of(p, &row.copy.ty));
+    held := offset_from(p, into.at, row.reference);
+    align := _address_align(p);
+    from := p.w.emit_load(IrType.Ptr, held, align);
+    v := load(p, &own, from);
+    to := offset_from(p, into.at, row.copy.at);
+    try(store(p, v, &own, to));
+  });
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The step
+// ---------------------------------------------------------------------------
+/// The convention of a C function whose first `addresses` parameters are
+/// addresses and whose last is a value of `arg`, if it has one more.
+_way :: (fn(p : &mut Printer, addresses : usize, arg : &Option(TypeValue), result : TypeValue, ensures(match(&r, .Ok(way) => (way.types.len() == (addresses + if(arg.is_some(), usize(1), usize(0)))), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  for(usize(0) .. addresses, _i => {
+    carries.push(CParam(yo : .None, carries : Carries.Value, by_ref : false));
+    types.push(t_ptr(&t_unit()));
+  });
+  match(
+    arg,
+    .Some(ty) => {
+      carries.push(CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(ty)));
+      types.push(Rc.clone(ty));
+    },
+    .None => ()
+  );
+  target := p.target.clone();
+  convention_of(p, &prototype_of(carries, types, result, &target))
+});
+/// The type a resume of `of` brings a value of.
+_brought :: (fn(of : &FrameType, ensures(ty.is_some() == of.is_coro)) -> (ty : Option(TypeValue)))(if(of.is_coro, .Some(step_base(&of.resume)), .None));
+/// The step of `of` and its convention.
+step_fn :: (fn(p : &mut Printer, of : &FrameType, ensures(p.w.current == old(p.w.current))) -> Result(Tuple(IrFn, Convention), Unprinted))({
+  way := try(_way(p, if(of.is_coro, usize(3), usize(2)), &_brought(of), t_i32()));
+  f := try(known_fn(p, &`${of.name}_step`, way.abi.sig));
+  .Ok((f, way))
+});
+/// The value that came as the last parameter of a function of `way`, whose IR
+/// parameters begin at `first`: where it is, and how it is held.
+_argument :: (fn(p : &mut Printer, way : &Convention, first : u32, requires(way.types.len() > usize(0)), ensures(p.w.current == old(p.w.current))) -> Result(Tuple(Held, Kept), Unprinted))({
+  last := (way.types.len() - usize(1));
+  kept := try(kept_of(p, &way.types(last)));
+  mut(got) := ArrayList(IrValue).new();
+  for(u32(0) .. u32(width(&way.abi.params(last))), k => got.push(p.w.param(first + k)));
+  .Ok((try(unpack(p, &kept, &way.abi.params(last), &got)), kept))
+});
+/// Begin the step of `body`: its frame, the switch on its state, and the start
+/// of the body, which is the open block. `p.step` is then what the statements
+/// ask.
+enter_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &FrameType, way : &Convention, g : &Graph, ensures(r.is_err() || p.step.is_some())) -> (r : Result(unit, Unprinted)))({
+  frame := step_base(&of.ty);
+  sm := p.w.param(u32(0));
+  try(_place_locals(p, body, &frame, sm));
+  // The frame may have moved since its last step.
+  for(&try(_lent(p, n, &frame)), row => {
+    copy := offset_from(p, sm, row.copy.at);
+    held := offset_from(p, sm, row.reference);
+    align := _address_align(p);
+    p.w.emit_store(copy, held, align);
+  });
+  (mut(argument) : Option(IrValue)) = .None;
+  if(of.is_coro, {
+    (v, kept) := try(_argument(p, way, u32(3)));
+    if(kept.hold != Hold.Nothing, {
+      at := p.w.emit_alloca(kept.size, kept.align);
+      try(store(p, v, &kept, at));
+      argument = .Some(at);
+    });
+  });
+  try(name_functions(p, n, body));
+  (state, kept) := try(_state(p, &frame, sm));
+  ty := _state_type(&kept);
+  mut(resumes) := ArrayList(Option(IrBlock)).new();
+  mut(cases) := ArrayList(SwitchCase).new();
+  match(
+    &body.frame,
+    .Some(laid) => for(laid.states.indices(), k => {
+      reached := match(laid.states.index(k).stmt, .Some(s) => g.reachable.get(usize(s)), .None => true);
+      resumes.push(
+        if(reached, {
+          b := p.w.new_block();
+          cases.push(SwitchCase(value : p.w.const_int(ty, i64(k)), target : b));
+          Option(IrBlock).Some(b)
+        }, .None)
+      );
+    }),
+    .None => ()
+  );
+  start := match(resumes.get(usize(0)).copied(), .Some(.Some(b)) => b, _ => return(.Err(_form(String.from("a frame without a first state")))));
+  now := p.w.emit_load(ty, state, kept.align);
+  over := p.w.new_block();
+  p.w.emit_switch(now, over, &cases);
+  // A finished body answers that it is finished.
+  p.w.start_block(over);
+  ready := p.w.const_int(I32, i64(STEP_READY));
+  p.w.emit_ret(ready);
+  p.w.start_block(start);
+  result := p.w.param(u32(1));
+  p.step = .Some(StepAt(state : state, state_kept : kept, result : result, item : if(of.is_coro, p.w.param(u32(2)), result), argument : argument, resumes : resumes));
+  // The first resume brings the parameter.
+  for(&body.signature.params, l => {
+    at := try(slot_of(p, body, l.*));
+    try(_take_argument(p, &body.locals.index(usize(l.*)).ty, at));
+  });
+  .Ok(())
+});
+/// Store the argument of the resume in progress at `at`, a place of type `ty`.
+_take_argument :: (fn(p : &mut Printer, ty : &TypeValue, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  from := match(&p.step, .Some(step) => step.argument, .None => .None);
+  kept := try(kept_of(p, ty));
+  match(
+    from,
+    .Some(held) => {
+      v := load(p, &kept, held);
+      store(p, v, &kept, at)
+    },
+    .None => if(kept.hold == Hold.Nothing, .Ok(()), .Err(_form(String.from("a resume that brings nothing to a place with bytes"))))
+  )
+});
+/// Store `k` as the state of the frame, and return `answer` from the step.
+_leave_step :: (fn(p : &mut Printer, step : &StepAt, k : i64, answer : i32, ensures(!p.w.is_open())) -> unit)({
+  now := p.w.const_int(_state_type(&step.state_kept), k);
+  p.w.emit_store(now, step.state, step.state_kept.align);
+  answered := p.w.const_int(I32, i64(answer));
+  p.w.emit_ret(answered);
+});
+/// `yield` in state `state`: hand out `value`, return, and go on here with the
+/// argument of the resume in `dest`.
+suspend_yield :: (fn(p : &mut Printer, body : &Body, state : Option(u32), value : Option(Operand), dest : Option(PlaceId), ensures(r.is_err() || p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  step := match(&p.step, .Some(found) => found.clone(), .None => return(.Err(_form(String.from("a yield outside a step")))));
+  k := match(state, .Some(number) => number, .None => return(.Err(_form(String.from("a suspension without a number")))));
+  next := match(step.resumes.get(usize(k)).copied(), .Some(.Some(b)) => b, _ => return(.Err(_form(`a suspension in state ${k}, which the frame does not have`))));
+  match(
+    value,
+    .Some(item) => {
+      kept := try(kept_of(p, &try(type_of_operand(body, item))));
+      v := try(operand_value(p, body, item));
+      try(store(p, v, &kept, step.item));
+    },
+    .None => ()
+  );
+  _leave_step(p, &step, i64(k), STEP_PENDING);
+  p.w.start_block(next);
+  match(
+    dest,
+    .Some(place) => {
+      spot := try(spot_of(p, body, place));
+      _take_argument(p, &spot.ty, spot.at)
+    },
+    .None => .Ok(())
+  )
+});
+/// The end of the step's body, whose result is at `slot`.
+finish :: (fn(p : &mut Printer, step : &StepAt, ty : &TypeValue, slot : IrValue, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  kept := try(kept_of(p, ty));
+  if(kept.hold != Hold.Nothing, {
+    v := load(p, &kept, slot);
+    try(store(p, v, &kept, step.result));
+  });
+  _leave_step(p, step, i64(STATE_FINISHED), STEP_READY);
+  .Ok(())
+});
+// ---------------------------------------------------------------------------
+// The functions around the step
+// ---------------------------------------------------------------------------
+/// Make the value at `at` the variant `label` of the enum `ty`, with what is at
+/// `from`, a value of `payload`, in it.
+_answer :: (fn(p : &mut Printer, ty : &TypeValue, label : &str, payload : Option(TypeValue), from : IrValue, at : IrValue, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  base := step_base(ty);
+  names := match(&base, Rc(.EnumT({ variant_names })) => Rc.clone(variant_names), _ => return(.Err(_form(`a step answers ${type_to_string_for_message(&base)}`))));
+  (mut(found) : Option(usize)) = .None;
+  for(usize(0) .. names.len(), i => {
+    if(names.get_cloned(i).unwrap() == label.*, {
+      found = .Some(i);
+    });
+  });
+  v := match(found, .Some(i) => i, .None => return(.Err(_form(`${type_to_string_for_message(&base)} has no ${label.*}`))));
+  try(store_variant(p, &base, v, at));
+  match(
+    payload,
+    .Some(held) => {
+      kept := try(kept_of(p, &held));
+      if(kept.hold != Hold.Nothing, {
+        to := offset_from(p, at, try(payload_offset(p, &base, v, usize(0))));
+        value := load(p, &kept, from);
+        try(store(p, value, &kept, to));
+      });
+    },
+    .None => ()
+  );
+  .Ok(())
+});
+/// End the process when the coroutine at `self`, of the type `of`, has ended.
+_refuse_the_ended :: (fn(p : &mut Printer, of : &FrameType, self : IrValue, ensures(r.is_err() || p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  if(!p.mixed, {
+    return(.Err(unprinted(Why.Extern, String.from("a module alone has no C unit"))));
+  });
+  (state, kept) := try(_state(p, &step_base(&of.ty), self));
+  ty := _state_type(&kept);
+  now := p.w.emit_load(ty, state, kept.align);
+  finished := p.w.const_int(ty, i64(STATE_FINISHED));
+  over := p.w.emit_compare_int(IntCompare.Eq, now, finished);
+  ended := p.w.new_block();
+  go := p.w.new_block();
+  p.w.emit_cond_br(over, ended, go);
+  p.w.start_block(ended);
+  name := p.c_function(&String.from("void"), &ArrayList(String).from([String.from("const uint8_t*"), String.from("size_t")]), &String.from("fflush(stdout); fwrite(a0, 1, a1, stderr); __yo_abort();"));
+  sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr), plain(p.word)]), plain(IrType.Void), false);
+  f := p.w.declare_fn(name.as_str(), sig, &ArrayList(FnAttr).new());
+  text := p.text(&of.ended);
+  len := p.size(of.ended.len());
+  p.w.emit_call(f, &ArrayList(IrValue).from([text, len]));
+  p.w.emit_trap();
+  p.w.start_block(go);
+  .Ok(())
+});
+/// The statements of `next` or `resume`: one step, and what it answered.
+_write_next :: (fn(p : &mut Printer, of : &FrameType, way : &Convention, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  in_memory := match(&way.abi.result, .Memory(_) => true, _ => false);
+  answer := try(kept_of(p, &way.result));
+  // The address of a result in memory comes first.
+  first := if(in_memory, u32(1), u32(0));
+  self := p.w.param(first);
+  into := if(in_memory, p.w.param(u32(0)), p.w.emit_alloca(answer.size, answer.align));
+  yielded := try(kept_of(p, &of.item));
+  item := p.w.emit_alloca(yielded.size, yielded.align);
+  returned := try(kept_of(p, &of.ret));
+  ret := if(of.is_coro, p.w.emit_alloca(returned.size, returned.align), item);
+  (step, step_way) := try(step_fn(p, of));
+  mut(args) := ArrayList(IrValue).from([self, ret]);
+  if(of.is_coro, {
+    try(_refuse_the_ended(p, of, self));
+    args.push(item);
+    (v, kept) := try(_argument(p, way, first + u32(1)));
+    try(pass(p, v, &kept, &step_way.abi.params(usize(3)), &mut args));
+  });
+  answered := match(p.w.emit_call(step, &args), .Some(v) => v, .None => return(.Err(_form(String.from("a step without an answer")))));
+  pending := p.w.const_int(I32, i64(STEP_PENDING));
+  suspended := p.w.emit_compare_int(IntCompare.Eq, answered, pending);
+  handed := p.w.new_block();
+  ended := p.w.new_block();
+  // One return for both answers: LLVM keeps two returned structs whole where
+  // they meet, and then a loop over the generator never learns its state.
+  both := p.w.new_block();
+  p.w.emit_cond_br(suspended, handed, ended);
+  p.w.start_block(handed);
+  try(_answer(p, &of.answer, if(of.is_coro, "Yielded", "Some"), .Some(Rc.clone(of.item)), item, into));
+  p.w.emit_br(both);
+  p.w.start_block(ended);
+  try(_answer(p, &of.answer, if(of.is_coro, "Complete", "None"), if(of.is_coro, Option(TypeValue).Some(Rc.clone(of.ret)), Option(TypeValue).None), ret, into));
+  p.w.emit_br(both);
+  p.w.start_block(both);
+  give(p, way, into)
+});
+/// The statements of `drop`: what the frame at the parameter holds in its state,
+/// in the order of `held_places`.
+_write_drop :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &FrameType, ensures(r.is_err() || !p.w.is_open())) -> (r : Result(unit, Unprinted)))({
+  frame := step_base(&of.ty);
+  sm := p.w.param(u32(0));
+  try(_place_locals(p, body, &frame, sm));
+  held := held_places(body);
+  if(held.len() > usize(0), {
+    (state, kept) := try(_state(p, &frame, sm));
+    ty := _state_type(&kept);
+    now := p.w.emit_load(ty, state, kept.align);
+    for(&held, row => {
+      holds := p.w.new_block();
+      after := p.w.new_block();
+      mut(cases) := ArrayList(SwitchCase).new();
+      for(&row.states, k => cases.push(SwitchCase(value : p.w.const_int(ty, i64(k.*)), target : holds)));
+      p.w.emit_switch(now, after, &cases);
+      p.w.start_block(holds);
+      try(drop_place(p, n, body, row.place));
+      p.w.emit_br(after);
+      p.w.start_block(after);
+    });
+  });
+  p.w.emit_ret_void();
+  .Ok(())
+});
+/// Print `next`, or `resume` for a coroutine.
+print_next :: (fn(p : &mut Printer, of : &FrameType, ensures(p.w.is_open() == old(p.w.is_open()))) -> Result(unit, Unprinted))({
+  way := try(_way(p, usize(1), &_brought(of), step_base(&of.answer)));
+  f := try(known_fn(p, &`${of.name}_${if(of.is_coro, "resume", "next")}`, way.abi.sig));
+  p.w.begin_fn(f);
+  r := _write_next(p, of, &way);
+  if(r.is_ok(), p.w.end_fn(), p.w.abandon_fn());
+  r
+});
+/// Print `drop` of the type `of`, whose step's body is `body`.
+print_drop :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &FrameType, ensures(p.w.is_open() == old(p.w.is_open()))) -> Result(unit, Unprinted))({
+  way := try(_way(p, usize(1), &Option(TypeValue).None, t_unit()));
+  f := try(known_fn(p, &`${of.name}_drop`, way.abi.sig));
+  p.start_body(body);
+  name_objects(p, n, body);
+  p.w.begin_fn(f);
+  r := _write_drop(p, n, body, of);
+  if(r.is_ok(), p.w.end_fn(), p.w.abandon_fn());
+  r
+});
+export(FrameType, start_frame, step_fn, enter_step, suspend_yield, finish, print_next, print_drop);

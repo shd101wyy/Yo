@@ -102,6 +102,7 @@
 { _pointer_arg_code } :: import("./sizeof.yo");
 { codegen_fatal, codegen_fatal_expr } :: import("../constants.yo");
 { STATE_FIELD, CAPTURE_FIELD, frame_lent_field } :: import("../shared/step.yo");
+{ FrameFn } :: import("../llvm/driver.yo");
 { trace_slots, trace_direct_drop } :: import("../utils/drop-trace.yo");
 /// One generator type's frame, as `preregister_gen_frames` laid it out.
 GenFrame :: struct(
@@ -151,6 +152,9 @@ StepPrinter :: struct(
   /// `closure`, whose type has the struct id `id`; `.None` when the tree
   /// emitter prints the step.
   lay_out : (fn(root : &AstExpr, closure : &FuncId, id : &String) -> Option(ArrayList(RuntimeStructField))),
+  /// Print one of the three functions of the type laid out for `id` as LLVM IR.
+  /// False when it is C's.
+  in_module : (fn(id : &String, which : FrameFn, context : &mut FunctionGenerationContext) -> bool),
   /// Write the statements of the step laid out for `id`.
   step : (fn(id : &String, context : &mut FunctionGenerationContext) -> unit),
   /// Write the statements that drop what a frame of `id` holds.
@@ -1157,20 +1161,24 @@ _emit_gen_functions :: (fn(frame : &GenFrame, lowered : &StepPrinter, context : 
   site := frame.info.site.clone();
   mut(local_drops) := ArrayList(String).new();
   if(frame.lowered, {
-    context.base.emitter.clear_yo_line_position();
-    _emit_step_head(frame, context);
-    _emit_lent_installs(frame, context);
     gen_step_enter(frame.struct_id.clone());
-    (lowered.step)(&frame.struct_id, context);
+    step_in_module := (lowered.in_module)(&frame.struct_id, FrameFn.Step, context);
+    if(!step_in_module, {
+      context.base.emitter.clear_yo_line_position();
+      _emit_step_head(frame, context);
+      _emit_lent_installs(frame, context);
+      (lowered.step)(&frame.struct_id, context);
+      context.base.emitter.clear_yo_line_position();
+      context.base.emitter.emit_string_line(String.from("}"));
+      context.base.emitter.emit_string_line(String.new());
+    });
     gen_step_leave();
-    context.base.emitter.clear_yo_line_position();
-    context.base.emitter.emit_string_line(String.from("}"));
-    context.base.emitter.emit_string_line(String.new());
   }, {
     local_drops = _emit_tree_step(frame, context);
   });
   opt_c := get_type_string(&frame.info.option_ty, &mut context.base);
-  if(frame.info.is_coro, {
+  next_in_module := (frame.lowered && (lowered.in_module)(&frame.struct_id, FrameFn.Next, context));
+  if(!next_in_module && frame.info.is_coro, {
     // resume: one step with the argument; a `yield` is `.Yielded`, the end
     // `.Complete`. A resume after the end traps (C10): no result is left.
     ret_c := _item_slot_c(&frame.info.ret, context);
@@ -1187,7 +1195,8 @@ _emit_gen_functions :: (fn(frame : &GenFrame, lowered : &StepPrinter, context : 
     context.base.emitter.emit_string_line(`  if (${c.clone()}_step(self, &__yo_ret, &__yo_item, arg) == __YO_STEP_PENDING) return ${yielded};`);
     context.base.emitter.emit_string_line(`  return ${complete};`);
     context.base.emitter.emit_string_line(String.from("}"));
-  }, {
+  });
+  if(!next_in_module && !frame.info.is_coro, {
     // next: one step; an item is `.Some`, the end `.None`.
     some := _option_code(&frame.info.option_ty, "Some", &Option(String).Some(String.from("__yo_item")), context);
     none := _option_code(&frame.info.option_ty, "None", &Option(String).None, context);
@@ -1200,6 +1209,9 @@ _emit_gen_functions :: (fn(frame : &GenFrame, lowered : &StepPrinter, context : 
   // drop: a frame that has not finished holds the locals its state keeps
   // (each slot's move flag says whether it holds a value); every frame holds
   // the captures it did not move.
+  if(frame.lowered && (lowered.in_module)(&frame.struct_id, FrameFn.Drop, context), {
+    return(());
+  });
   context.base.emitter.emit_string_line(`static inline void ${c.clone()}_drop(${c}* sm) {`);
   context.base.emitter.emit_string_line(String.from("  (void)sm;"));
   if(frame.lowered, {

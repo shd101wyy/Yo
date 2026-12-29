@@ -27,7 +27,7 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { IrType, I32, IrFn, IrSig, IrValue, Slot, FnAttr, CallTarget } :: import("./writer.yo");
 { Part, Passing, plain } :: import("./abi-parts.yo");
-{ FnAbi, Prototype, c_prototype, lower_signature } :: import("./abi.yo");
+{ FnAbi, Prototype, c_prototype, prototype_of, lower_signature } :: import("./abi.yo");
 { Printer, Hold, Kept, Held, kept_of, load, store, offset_from, slot_of, spot_of } :: import("./places.yo");
 { operand_value, operand_word, type_of_operand, report_site, panicked } :: import("./ops.yo");
 { Bridge, c_call, runtime_call, dyn_call, dyn_clone, spelled_cast, vtable_type_id, panic_parts } :: import("./boundary.yo");
@@ -42,17 +42,17 @@ derive(Convention, Clone);
 /// closure's.
 convention :: (fn(p : &mut Printer, sig : &TypeValue, takes_captures : bool, ensures(match(&r, .Ok(c) => ((c.abi.params.len() == c.types.len()) && (c.carries.len() == c.types.len())), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
   proto := match(c_prototype(sig, takes_captures, &p.target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("a callee whose type is no function")))));
-  _convention_of(p, &proto)
+  convention_of(p, &proto)
 });
 /// The convention of the C function `proto` declares.
-_convention_of :: (fn(p : &mut Printer, proto : &Prototype, ensures(match(&r, .Ok(c) => ((c.abi.params.len() == c.types.len()) && (c.carries.len() == c.types.len())), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
+convention_of :: (fn(p : &mut Printer, proto : &Prototype, ensures(match(&r, .Ok(c) => ((c.abi.params.len() == c.types.len()) && (c.carries.len() == c.types.len())), .Err(_) => true))) -> (r : Result(Convention, Unprinted)))({
   target := p.target.clone();
   abi := try(lower_signature(&mut p.w, &proto.params, &proto.returned, false, &target).map_err(why => unprinted(Why.Abi, why)));
   .Ok(Convention(abi : abi, carries : proto.carries.clone(), types : proto.types.clone(), result : Rc.clone(proto.result)))
 });
 /// The function `name` of the program with the signature `sig`. One name with
 /// two signatures is C's to sort out.
-_known_fn :: (fn(p : &mut Printer, name : &String, sig : IrSig, ensures(match(&r, .Ok(f) => (p.w.fns(usize(f.id)).sig == sig), .Err(why) => (why.why == Why.Abi)))) -> (r : Result(IrFn, Unprinted)))(
+known_fn :: (fn(p : &mut Printer, name : &String, sig : IrSig, ensures(match(&r, .Ok(f) => (p.w.fns(usize(f.id)).sig == sig), .Err(why) => (why.why == Why.Abi)))) -> (r : Result(IrFn, Unprinted)))(
   match(
     p.w.signature_of(name.as_str()),
     (.Some(known) && (known != sig)) => .Err(unprinted(Why.Abi, `${name} is declared with another signature in this module`)),
@@ -82,7 +82,7 @@ declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), symbol : &CSymbol, way : 
   if(!_returns_its_type(n, symbol), {
     return(.Err(if(_returns_a_future(&symbol.sig), unprinted(Why.Suspend, String.from("a function that returns an async literal")), unprinted(Why.Abi, `${symbol.name} returns ${symbol.result}`))));
   });
-  _known_fn(p, &symbol.name, way.abi.sig)
+  known_fn(p, &symbol.name, way.abi.sig)
 });
 // ---------------------------------------------------------------------------
 // A value that crosses
@@ -120,7 +120,7 @@ _is_pair :: (fn(parts : &ArrayList(Part), second : IrType, at : usize, ensures(!
   (parts.len() == usize(2)) && (parts(usize(0)).slot.ty == IrType.Ptr) && (parts(usize(1)).slot.ty == second) && (parts(usize(1)).at == at)
 );
 /// Add to `args` what the value `v` is as IR arguments under `way`.
-_pass :: (fn(p : &mut Printer, v : Held, kept : &Kept, way : &Passing, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
+pass :: (fn(p : &mut Printer, v : Held, kept : &Kept, way : &Passing, args : &mut ArrayList(IrValue), ensures(args.len() >= old(args.len()))) -> Result(unit, Unprinted))({
   match(
     way,
     .Nothing => (),
@@ -174,7 +174,7 @@ _pass :: (fn(p : &mut Printer, v : Held, kept : &Kept, way : &Passing, args : &m
 });
 /// The value that came as `got` under `way`: `got` in order are the IR
 /// parameters, or the parts of a result.
-_unpack :: (fn(p : &mut Printer, kept : &Kept, way : &Passing, got : &ArrayList(IrValue), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+unpack :: (fn(p : &mut Printer, kept : &Kept, way : &Passing, got : &ArrayList(IrValue), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
   short := unprinted(Why.Form, String.from("a value came without its parts"));
   first := match(got.get(usize(0)).copied(), .Some(v) => v, .None => return(if(kept.hold == Hold.Nothing, .Ok(Held.Nothing), .Err(short))));
   match(
@@ -211,7 +211,7 @@ _unpack :: (fn(p : &mut Printer, kept : &Kept, way : &Passing, got : &ArrayList(
   )
 });
 /// How many IR parameters `way` takes.
-_width :: (fn(way : &Passing) -> usize)(
+width :: (fn(way : &Passing, ensures(match(way, .Parts(parts, _) => (count == parts.len()), _ => (count <= usize(1))))) -> (count : usize))(
   match(way, .Nothing => usize(0), .Whole(_) => usize(1), .Parts(parts, _) => parts.len(), .Memory(_) => usize(1))
 );
 // ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ take_params :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(p.
   for(added .. way.types.len(), i => {
     l := body.signature.params(i - added);
     mut(got) := ArrayList(IrValue).new();
-    for(usize(0) .. _width(&way.abi.params(i)), _k => {
+    for(usize(0) .. width(&way.abi.params(i)), _k => {
       got.push(p.w.param(next));
       next = (next + u32(1));
     });
@@ -334,7 +334,7 @@ take_params :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(p.
       (true, false) => {
         // The local is a reference to the copy.
         at := if(in_memory, got(usize(0)), {
-          v := try(_unpack(p, &kept, &way.abi.params(i), &got));
+          v := try(unpack(p, &kept, &way.abi.params(i), &got));
           area := _area(p, &kept, usize(0), kept.align);
           try(store(p, v, &kept, area));
           area
@@ -351,7 +351,7 @@ take_params :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(p.
         if(in_memory, {
           p.slots(usize(l)) = .Some(got(usize(0)));
         }, {
-          v := try(_unpack(p, &kept, &way.abi.params(i), &got));
+          v := try(unpack(p, &kept, &way.abi.params(i), &got));
           slot := try(slot_of(p, body, l));
           try(store(p, v, &kept, slot));
         });
@@ -362,8 +362,12 @@ take_params :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(p.
 });
 /// Return the value of the result local.
 give_result :: (fn(p : &mut Printer, body : &Body, way : &Convention, ensures(match(&r, .Ok(_) => !p.w.is_open(), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
-  kept := try(kept_of(p, &way.result));
   slot := try(slot_of(p, body, body.signature.result));
+  give(p, way, slot)
+});
+/// Return the value at `slot`. One that goes to memory is there already.
+give :: (fn(p : &mut Printer, way : &Convention, slot : IrValue, ensures(match(&r, .Ok(_) => !p.w.is_open(), .Err(_) => true))) -> (r : Result(unit, Unprinted)))({
+  kept := try(kept_of(p, &way.result));
   match(
     &way.abi.result,
     (.Nothing | .Memory(_)) => p.w.emit_ret_void(),
@@ -421,7 +425,7 @@ _call :: (fn(p : &mut Printer, body : &Body, target : CallTarget, way : &Convent
       (true, false, _) => return(.Err(unprinted(Why.Abi, `argument ${i} is lent and is no address`))),
       _ => v
     );
-    try(_pass(p, passed, &kept, &way.abi.params(i), &mut ir));
+    try(pass(p, passed, &kept, &way.abi.params(i), &mut ir));
   });
   returned := match(target, .Direct(f) => p.w.emit_call(f, &ir), .Indirect(at) => p.w.emit_call_indirect(at, way.abi.sig, &ir));
   mut(got) := ArrayList(IrValue).new();
@@ -435,7 +439,7 @@ _call :: (fn(p : &mut Printer, body : &Body, target : CallTarget, way : &Convent
     }, got.push(v)),
     _ => ()
   );
-  _unpack(p, &result, &way.abi.result, &got)
+  unpack(p, &result, &way.abi.result, &got)
 });
 _other :: (fn(detail : &str, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail.to_owned()));
 /// A call under the convention `way` of a callee with the operands `args`,
@@ -480,8 +484,8 @@ _direct :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef,
 /// The call C spells, through the function of the C unit `spelled` made.
 _through_c :: (fn(p : &mut Printer, body : &Body, spelled : Result(Bridge, Unprinted), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
   bridge := try(spelled);
-  way := try(_convention_of(p, &bridge.proto));
-  f := try(_known_fn(p, &bridge.name, way.abi.sig));
+  way := try(convention_of(p, &bridge.proto));
+  f := try(known_fn(p, &bridge.name, way.abi.sig));
   _call(p, body, CallTarget.Direct(f), &way, .None, &bridge.args)
 });
 /// The two words of the text `operand` is, after `args`; of none, an empty one.
@@ -619,6 +623,24 @@ type_id_in_c :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, operan
   spelled := vtable_type_id(p, n, body, operand, ty);
   _through_c(p, body, spelled)
 });
+/// The call of the C function `member` (`next`, `resume` or `drop`) of the
+/// generator or coroutine that the first of `args` points at.
+_frame_member :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, member : &str, sig : &TypeValue, args : &ArrayList(Operand), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  for(args, o => {
+    ty := step_base(&try(type_of_operand(body, o.*)));
+    carries.push(CParam(yo : .None, carries : Carries.Value, by_ref : t_slot_is_borrow(&ty)));
+    types.push(ty);
+  });
+  frame := match(types.get(usize(0)).and_then(ty => pointee_of(ty)), .Some(to) => step_base(&to), .None => return(.Err(unprinted(Why.Form, `${member} of what is no pointer`))));
+  name := match(n.frame_member(&frame, member), .Some(found) => found, .None => return(.Err(unprinted(Why.Suspend, `${member} of ${type_to_string_for_message(&frame)}, which has no frame`))));
+  target := p.target.clone();
+  result := match(c_prototype(sig, false, &target), .Some(proto) => Rc.clone(proto.result), .None => return(.Err(unprinted(Why.Form, `${member} is no function`))));
+  way := try(convention_of(p, &prototype_of(carries, types, result, &target)));
+  f := try(known_fn(p, &name, way.abi.sig));
+  _call(p, body, CallTarget.Direct(f), &way, .None, args)
+});
 /// The value of the call of `callee` with the operands `args`; `Nothing` when
 /// it returns nothing.
 call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Callee, args : OperandList, token : &Token, ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))(
@@ -644,6 +666,9 @@ call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Call
     .Dyn(member, recv) => _dyn(p, n, body, body.members.index(usize(member.*)), recv.*, args),
     .Closure(_, recv, sig, _) => _closure(p, n, body, recv.*, sig, args),
     .Runtime(.Panic, _) => _panic(p, body, &_listed(body, args), token),
+    .Runtime(.GenNext, sig) => _frame_member(p, n, body, "next", sig, &_listed(body, args)),
+    .Runtime(.GenDrop, sig) => _frame_member(p, n, body, "drop", sig, &_listed(body, args)),
+    .Runtime(.CoroResume, sig) => _frame_member(p, n, body, "resume", sig, &_listed(body, args)),
     .Runtime(f, sig) => {
       spelled := runtime_call(p, n, body, f.*, sig, &_listed(body, args));
       _through_c(p, body, spelled)
@@ -669,10 +694,10 @@ drop_place :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, place : 
   );
   glue := p.helper(&n.drop_glue(&spot.ty));
   sig := p.w.signature(&ArrayList(Slot).from([plain(IrType.Ptr),]), plain(IrType.Void), false);
-  f := try(_known_fn(p, &glue, sig));
+  f := try(known_fn(p, &glue, sig));
   mut(args) := ArrayList(IrValue).new();
   args.push(at);
   p.w.emit_call(f, &args);
   .Ok(())
 });
-export(Convention, convention, declare, name_functions, take_params, give_result, call, convert_in_c, type_id_in_c, drop_place);
+export(Convention, convention, convention_of, known_fn, declare, pass, unpack, width, name_functions, take_params, give, give_result, call, convert_in_c, type_id_in_c, drop_place);

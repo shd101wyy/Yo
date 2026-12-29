@@ -2,8 +2,11 @@
 //! (plans/backlog/LLVM_BACKEND.md §5, lane `ll-body`).
 //!
 //! `print_body` writes a whole function or nothing. A body with a statement
-//! another family prints (a closure's call, a suspension) comes back
-//! as `Unprinted`, and the module is as if the function had not been started.
+//! this printer does not have (an `await`) comes back as `Unprinted`, and the
+//! module is as if the function had not been started.
+//!
+//! `print_step` does the same for the body of a generator or a coroutine, which
+//! becomes the step of its frame (`suspend.yo`).
 //!
 //! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
@@ -13,11 +16,12 @@
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
-{ Printer, kept_of, store, spot_of } :: import("./places.yo");
+{ Printer, kept_of, store, slot_of, spot_of } :: import("./places.yo");
 { operand_word, rvalue, check } :: import("./ops.yo");
 { Convention, convention, declare, name_functions, take_params, give_result, call, convert_in_c, type_id_in_c, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
 { asm_statement } :: import("./asm.yo");
+{ FrameType, start_frame, step_fn, enter_step, suspend_yield, finish } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
@@ -88,7 +92,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
           match(
             rv,
             .Aggregate(.Captures, ty, _) => if(n.type_c_name(ty) != n.type_c_name(&spot.ty), {
-              return(.Err(unprinted(Why.Suspend, String.from("an async, gen or coro literal"))));
+              return(start_frame(p, n, &spot, v, ty));
             }),
             _ => ()
           );
@@ -103,7 +107,11 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
     .StorageDead(_) => .Ok(()),
     .Drop(place, _, _) => drop_place(p, n, body, place.*),
     .Check(kind, operand, fail) => check(p, body, kind.*, operand.*, fail, &body.provenance.index(usize(s)).token),
-    .Suspend(..) => .Err(unprinted(Why.Suspend, String.from("a suspension"))),
+    .Suspend(kind, state, value, dest) => match(
+      kind.*,
+      .Yield => suspend_yield(p, body, state.*, value.*, dest.*),
+      .Await(_) => .Err(unprinted(Why.Suspend, String.from("an await in an async body")))
+    ),
     .Asm(template, ins, outs, noreturn) => {
       try(asm_statement(p, body, template.*, ins.*, outs.*));
       if(noreturn.*, p.w.emit_trap());
@@ -118,7 +126,15 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
       },
       _ => .Err(unprinted(Why.Form, String.from("a jump to no statement")))
     ),
-    .Return => give_result(p, body, way),
+    .Return => match(
+      p.step.clone(),
+      .Some(step) => {
+        l := body.signature.result;
+        slot := try(slot_of(p, body, l));
+        finish(p, &step, &body.locals.index(usize(l)).ty, slot)
+      },
+      .None => give_result(p, body, way)
+    ),
     // It follows a call that does not return.
     .Diverge => {
       p.w.emit_trap();
@@ -126,10 +142,16 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
     }
   )
 );
-/// Write the body of `f`.
-_write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, g : &Graph, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
-  try(take_params(p, body, way));
-  try(name_functions(p, n, body));
+/// Write the function of `body`, or its step when it has the frame of `of`.
+_write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, g : &Graph, of : &Option(FrameType), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+  match(
+    of,
+    .Some(frame) => try(enter_step(p, n, body, frame, way, g)),
+    .None => {
+      try(take_params(p, body, way));
+      try(name_functions(p, n, body));
+    }
+  );
   blocks := _blocks(p, body, g);
   for(body.stmts.indices(), s => {
     if(g.reachable.get(s), {
@@ -174,19 +196,24 @@ print_body :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol :
     return(.Err(unprinted(Why.Abi, `the prototype has ${way.types.len()} parameters and the body ${passed}`)));
   });
   f := try(declare(p, n, symbol, &way));
+  _define(p, n, body, f, &way, &g, &Option(FrameType).None).map(_done => f)
+});
+/// Give `f` the statements of `body`, or leave it as if it had not been begun.
+_define :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : IrFn, way : &Convention, g : &Graph, of : &Option(FrameType), ensures(p.w.current == NO_FN)) -> Result(unit, Unprinted))({
   p.start_body(body);
   name_objects(p, n, body);
   p.w.begin_fn(f);
-  match(
-    _write(p, n, body, &way, &g),
-    .Ok(_) => {
-      p.w.end_fn();
-      .Ok(f)
-    },
-    .Err(why) => {
-      p.w.abandon_fn();
-      .Err(why)
-    }
-  )
+  r := _write(p, n, body, way, g, of);
+  if(r.is_ok(), p.w.end_fn(), p.w.abandon_fn());
+  r
 });
-export(print_body);
+/// Print the step of `body`, whose frame is laid out, for the type `of`.
+print_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &FrameType, ensures(p.w.current == NO_FN)) -> Result(unit, Unprinted))({
+  if(match(body.kind, .Generator => of.is_coro, .Coroutine => !of.is_coro, _ => true), {
+    return(.Err(unprinted(Why.Form, String.from("a step of a body that is no gen or coro"))));
+  });
+  g := build_graph(body);
+  (f, way) := try(step_fn(p, of));
+  _define(p, n, body, f, &way, &g, &Option(FrameType).Some(of.clone()))
+});
+export(print_body, print_step);
