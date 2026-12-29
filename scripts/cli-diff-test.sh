@@ -74,6 +74,8 @@
 #                                         case that asserts WHICH lines come
 #                                         out, where their order follows the
 #                                         path of the checkout.
+#                  cwd=<dir>              run the yo commands in this directory
+#                                         of the sandbox project
 #                  network=1              (skipped unless --network is passed)
 #                  offline=0              run without YO_OFFLINE=1, which every
 #                                         other case without network=1 gets:
@@ -527,7 +529,9 @@ run_case() {
     envkv+=("$kv")
   done <<< "${CASE_ENV_RAW:-}"
 
-  local rc=0 line
+  local rc=0 line cwd
+  cwd="$proj/$(opt "$cdir" cwd "")"
+  cwd="${cwd%/}"
   # A case may provide a `stdin` file (raw bytes, e.g. framed LSP messages
   # for `yo lsp`); commands read /dev/null otherwise so an accidentally
   # interactive subcommand can never hang the harness. Resolve it to an
@@ -555,7 +559,7 @@ run_case() {
     eval "argv=($line)"
     {
       echo "\$ yo ${argv[*]}"
-      ( cd "$proj" && HOME="$home" YO_ORIGINAL_CWD="$proj" YO_STD="$REPO_ROOT/std" \
+      ( cd "$cwd" && HOME="$home" YO_ORIGINAL_CWD="$cwd" YO_STD="$REPO_ROOT/std" \
           run_with_timeout "$tmo" env ${envkv[@]+"${envkv[@]}"} "$YO_SELF_BIN" "${argv[@]}" 2>&1 \
           < "$stdin_file" )
       rc=$?
