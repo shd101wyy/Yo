@@ -691,10 +691,9 @@ Options:
   --offline              Fail if fetching dependencies would need the network (also YO_OFFLINE=1)
   --frozen               --locked and --offline
   --no-cache             Build everything again and take nothing from a cache
-  --watch                Rebuild on source changes (artifacts recompile in-process)
+  --watch                Rebuild on source changes
   --poll-ms <ms>         Watch poll interval (default 200)
-  --max-rss-mb <N>       Watch only: restart the resident process once it exceeds N MB
-  --profile              Per-phase timing; under --watch also one line per round
+  --profile              Under --watch: one line per round, with its time
 ```
 
 ### Incremental builds
@@ -756,31 +755,23 @@ clean` empties it, and `--no-cache` neither reads nor writes it.
 
 ### Watch mode
 
-`yo build --watch` keeps one compiler process alive. It runs the requested
-steps once, then polls the project's `.yo` files (`--poll-ms`, default 200 ms)
-and re-runs the steps on every change. A round that fails prints its errors, and
-the watch goes on. It looks at the `.yo` files it finds below the current
-directory after the first round, `build.yo` among them, but not in `vendor/`,
-`node_modules/` or `.git/`. Start it again after you add a file, or after you
-change `yo.toml`, a C header, the standard library, or a dependency outside the
-directory. Two things make a watch round cheaper than a fresh `yo build`:
+`yo build --watch` runs the requested steps once, then polls the project's `.yo`
+files (`--poll-ms`, default 200 ms) and runs the steps again after every change.
+Each round is a `yo build` of its own with the same arguments, so it does what a
+build without `--watch` does: it evaluates the project and the standard library it
+uses again, and an artifact whose recorded inputs are unchanged is skipped, as in
+the previous section. A round that fails prints its errors, and the watch goes on.
+Ctrl-C ends the watch and the round that runs.
 
-- **Artifacts recompile in-process.** A plain build spawns one `yo compile`
-  child per artifact, and every child evaluates the standard library and the
-  project's modules from scratch. A watch round compiles the artifact inside
-  the resident process, against the modules it already evaluated; only the
-  edited modules and the modules that import them, directly or not, are
-  evaluated again.
-  The C compiler still runs as a child process.
-- **The input stamp still applies.** An artifact whose recorded inputs are
-  unchanged is skipped exactly as in the previous section, so a round only
-  pays for the artifacts the edit reached.
+The watch looks at the `.yo` files below the current directory, `build.yo` among
+them, but not in `vendor/`, `node_modules/` or `.git/`. It lists them again for
+each round, so a file you add is watched from the next round on, and an edit made
+while a round runs starts another. A change of `yo.toml`, a C header, the standard
+library, or a dependency outside the directory starts no round; the next round
+sees it.
 
-`--profile` prints one line per round, `profile: watch round N <ms>
-rss=<MB>MB`; round 1 is the cold baseline. A resident process accumulates
-memory across rounds. `--max-rss-mb N` restarts it cleanly (same process id,
-fresh image) at the first round boundary after its resident set exceeds N MB;
-the default is never.
+`--profile` prints one line per round, `profile: watch round N <ms>`. There is no
+`--max-rss-mb` any more (since v0.2.96): the watch keeps nothing that grows.
 
 ### Chunked C emission
 

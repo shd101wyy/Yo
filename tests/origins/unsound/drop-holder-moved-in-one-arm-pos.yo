@@ -1,0 +1,29 @@
+// expect: accept
+// A holder with a user `Drop` that one arm moves is dropped at the end of the other arm, so
+// its borrow is over after the `if` on both paths
+{ assert } :: import("std/assert");
+Slots :: struct(a : i32, b : i32);
+Entry :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(m : &mut(Slots, p)));
+impl(
+  generic(p : Origin),
+  Entry(p),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.m.a = i32(-1);
+    })
+  )
+);
+impl(generic(p : Origin), Entry(p), finish : (fn(self : Self) -> unit)(()));
+_maybe_moved :: (fn(c : bool) -> i32)({
+  mut(s) := Slots(a : i32(0), b : i32(0));
+  e := Entry(s)(m : &mut s);
+  if(c, {
+    e.finish();
+  });
+  s.a
+});
+main :: (fn() -> unit)({
+  assert(_maybe_moved(true) == i32(-1), "dropped inside the call");
+  assert(_maybe_moved(false) == i32(-1), "dropped at the end of the other arm");
+});
+export(main);

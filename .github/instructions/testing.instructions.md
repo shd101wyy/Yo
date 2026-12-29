@@ -402,18 +402,16 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   with a whole check.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
-  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so only a
-  `build --watch` round catches a stale cache: smoke a new purge with a two-module `yo build --watch`
-  project (edit the import, break it, revert it, run the binary each round;
-  `issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
+  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs
+  catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
 - RSS grows across a long session; restart it when the machine gets tight.
 
-**`yo build --watch`** invalidates the changed files (`invalidate_changed_files`) and recompiles
-artifacts in-process against the warm module cache (the `cc` leg stays a child; the artifact stamp still
-decides what compiles). `--profile` prints `profile: watch round N <ms> rss=…MB` (round 1 is the cold
-baseline); `--max-rss-mb N` re-execs at a round boundary above N MB. Each round evaluates `build.yo` and
-the project's modules it imports again (`mm_forget_build_file`): that is what fills the build registry.
-`tests/cli-cases/build-watch-rebuilds-after-an-edit` runs three rounds and the program after each.
+**`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
+earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
+were taken out in v0.2.96: a repaired error stayed, the stamp named half
+of the inputs, and the C differed from a clean build's. They come back behind a comparison with clean builds.
+`tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
+after each.
 
 **A finished build is shared too** (`src/shared-cache.yo`, COMPILE_TIME §5.5): the same `compile` a second time, in any
 checkout, prints `Copied the same build from the shared cache` and evaluates nothing, and no `<output>.c` is written. A
@@ -616,7 +614,11 @@ PHASES=N1 YO=... bash scripts/origins-corpus.sh target                          
   `// expect: E09xx` or `// expect: accept` header, and a negative's positive twin is `<id>-pos.yo`. Gate:
   `YO=<binary> bash scripts/origins-unsound.sh` inside the nix shell (clang on `PATH`). A negative that
   passes `check` is compiled under ASan and run; every positive twin must run ASan-clean. `SHARD=i/n` runs
-  one stripe of the byte-sorted program list (CI runs four).
+  one stripe of the byte-sorted program list (CI runs four). A header speaks of the loan-facts pass alone
+  (`YO_BORROW_FACTS=pass`); each program is checked with both checkers as well, which is what a user gets, and one
+  that the pass accepts and the tree checker refuses has a row with its code in `tests/origins/BOTH-REFUSE.tsv`
+  (`plans/backlog/LOAN_FACTS_PASS.md` §8.5, item 2a). A language test cannot hold such a program: it is refused by
+  default.
 - **A change to what `check` accepts gates the whole corpus with the binary built from its final head.**
   A sweep or delta gate that runs only the programs each merge changed, or that runs an older binary,
   misses a program that reached develop in between: that is how a G-B row broke develop after VERDICTS-73

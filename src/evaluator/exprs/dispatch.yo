@@ -237,6 +237,7 @@ import("std/fmt");
 { is_some_type } :: import("../../types/guards.yo");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { expr_info_table_get, expr_info_table_set, record_node_eval, node_is_preevaluated, is_reference_slot_lend } :: import("../../expr-info.yo");
+{ raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { set_evaluate_expression_fn, set_evaluate_expression_raw_fn } :: import("./expr.yo");
 { evaluate_binding } :: import("./binding.yo");
@@ -271,6 +272,20 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
 { evaluate_identifier_and_operator } :: import("./identifer-and-operator.yo");
 { evaluate_anonymous_function_implementation } :: import("../values/anonymous-function.yo");
 { evaluate_gen, evaluate_coro, evaluate_yield, evaluate_gen_next, evaluate_coro_resume, evaluate_coro_arg, evaluate_step_type, evaluate_gen_drop, enter_anonymous_body, leave_anonymous_body, evaluate_yields } :: import("../builtins/gen.yo");
+/// The function values a branch or an array literal joins fill the type the
+/// join takes, which the first of them gives: each is judged against it as a
+/// value written into a slot of that type is
+/// (issues/fixed/2026-12-29-a-cond-match-or-array-takes-the-first-function-values-result-origin.md).
+_judge_joined_functions :: (
+  fn(joined : &AstExpr, what : &(str, static), ctx : &mut EvalContext, ensures(r.is_ok() || ast_expr_is_fn_call(joined))) -> (r : Result(unit, AnyError))
+)({
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(joined)),
+    .Some(info) => try(raise_function_value_origin_mismatch(&info.ty(), &info.ty(), joined, &ast_expr_token(joined), &`${what}, whose type the first one gives`, ctx)),
+    .None => ()
+  );
+  .Ok(())
+});
 /// An anonymous function literal, on the stack of bodies a `yield` reads
 /// (`enter_anonymous_body`): a `gen` or `coro` body's closure is its body, any other
 /// literal a body of its own (plans/backlog/GENERATORS.md G4).
@@ -754,9 +769,17 @@ _evaluate_expression :: (
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_TEST, .None)) =>
           .Ok(try(evaluate_test(expr, env, ctx))),
         ((__dk_len == usize(4)) && ast_expr_is_fn_call_of(expr, BK_COND, .None)) =>
-          .Ok(try(evaluate_cond(expr, env, ctx))),
+          {
+            joined := try(evaluate_cond(expr, env, ctx));
+            try(_judge_joined_functions(&joined, "An arm of this `cond`", ctx));
+            .Ok(joined)
+          },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_MATCH, .None)) =>
-          .Ok(try(evaluate_match(expr, env, ctx))),
+          {
+            joined := try(evaluate_match(expr, env, ctx));
+            try(_judge_joined_functions(&joined, "An arm of this `match`", ctx));
+            .Ok(joined)
+          },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_TUPLE, .None)) =>
           .Ok(try(evaluate_tuple_value(expr, env, ctx))),
         // `_(...)` literal with an expected ANONYMOUS struct type is a
@@ -816,7 +839,11 @@ _evaluate_expression :: (
           .None => .Ok(try(evaluate_anonymous_struct_value(expr, env, ctx)))
         ),
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_ARRAY_VAL, .None)) =>
-          .Ok(try(evaluate_array_value(expr, env, ctx))),
+          {
+            joined := try(evaluate_array_value(expr, env, ctx));
+            try(_judge_joined_functions(&joined, "An element of this array", ctx));
+            .Ok(joined)
+          },
         ((__dk_len == usize(13)) && ast_expr_is_fn_call_of(expr, BK_COMPTIME_LIST_VAL, .None)) =>
           .Ok(try(evaluate_comptime_list_value(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BK_DYN_LOWER, .None)) =>

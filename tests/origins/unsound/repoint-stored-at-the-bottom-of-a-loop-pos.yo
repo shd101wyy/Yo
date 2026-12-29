@@ -1,0 +1,21 @@
+// expect: accept
+// A handle declared before a loop, written at the top of the body and stored at the bottom.
+// The view of the turn before is overwritten before anything reads it, so the write at the
+// top meets no live borrow
+{ assert } :: import("std/assert");
+{ Arena } :: import("std/heap/bump");
+_Link :: struct(val : i64, next : Option(&Self));
+_loop :: (fn() -> i64)({
+  arena := Arena.new(Allocator.global());
+  a := arena.alloc(_Link(val : i64(1), next : .None));
+  mut(last) := Option(&_Link).None;
+  mut(i) := i32(0);
+  while(i < i32(2), {
+    a.val = (a.val + i64(1));
+    last = .Some(&a.*);
+    i = (i + i32(1));
+  });
+  match(last, .Some(l) => l.val, .None => i64(0))
+});
+main :: (fn() -> unit)(assert(_loop() == i64(3), "the last store is read after two writes"));
+export(main);
