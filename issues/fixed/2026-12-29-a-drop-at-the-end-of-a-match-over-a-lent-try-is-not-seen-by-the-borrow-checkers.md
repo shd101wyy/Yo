@@ -84,7 +84,8 @@ Rule V8 reports it 46 times in the compiler's own bodies, in v0.2.96 as in 217fb
 | `src/evaluator/builtins/build.yo:1006` (`evaluate_yo_build_functions`) | 45 |
 | `src/verifier/lean/graph.yo:479` (`_truth`) | 1 |
 
-`_truth` is the program above. That the 45 have the same cause is assumed from the class; their dump was not read.
+`_truth` is the program above. The 45 were taken to have the same cause and do not: they are a leak in the C,
+`2026-12-29-the-value-of-a-try-leaks-when-a-later-argument-leaves.md`.
 
 ## Repair
 
@@ -96,10 +97,14 @@ The walk bound the temporary's name to no local, so the drop scheduled under tha
 **Every other drop of the kind.** A drop whose variable has no local is still left out, and the note no longer has to be believed.
 A value the body holds is in a local, and rule V8 of the validator finds a local with drop glue that some path neither
 drops nor moves. Such a finding was a count. It is now a fault of the lowering (`_validated`), so `scripts/yir-lower-all.sh`,
-the internal tests and every run that prints from the lowered bodies fail on it. Two things had to be said right first:
+the internal tests and every run that prints from the lowered bodies fail on it. Two things had to be put right first:
 
 - An enum the body never takes apart is one value. V8 called a missing drop of it `variant-not-stated`, a class that is only reported.
 - `unsafe.cast(&held, Rc(T))` gives a view of what `held` owns. V8 asked for a drop of the view, which is no leak.
+
+With the `try` repaired, V8 still found 46 values in `src/`: the 45 of `build.yo`, and one in `src/types/utils.yo`, where the lowering
+of `__yo_ptr_eq(&a(i), &b(i))` moved the first handle out of its list into a temporary (the C compares the two and takes neither). It
+is lent now.
 
 **What the left-out drops are.** `YO_YIR=survey` counted 735 of them over std. None is a value the body holds:
 

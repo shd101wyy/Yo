@@ -18,6 +18,9 @@ the same 55, file by file. These nine are false by the reading below. The other 
 | variant-not-stated | `src/lsp/definition.yo:222` | 1 |
 | variant-not-stated | `src/verifier/lean/data.yo:122` | 1 |
 
+A tenth came with the printer of the starts of futures: `src/codegen/yir/starts.yo:91` (`_cell_of`), a `match` over a tuple of two `Option`s.
+Its last arm is reached with a `.Some` that no arm took, in the same way.
+
 The positions are those of 217fbda619. `tests/yir/V8-KNOWN.tsv` has the counts by file, and the script fails when one differs.
 
 ## Reproducer
