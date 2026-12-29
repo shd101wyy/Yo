@@ -50,14 +50,25 @@ _two :: (fn() -> Proofs)({
   _proofs(rows)
 });
 test("a proved check that fails is found in what the program printed", {
-  places := proved_places(&_two());
+  std_path := resolve_std_path();
+  places := proved_places(&_two(), &std_path);
   // A place that one instance leaves open may fail in that instance.
   assert(places.len() == usize(1), "the place with an open instance is not watched");
-  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:12:5)`, &places).is_some(), "it is watched by its place");
-  assert(proved_check_that_failed(&`ok (x)\nensures failed: r (at ./src/a.yo:12:5)\n`, &places).is_some(), "in either spelling of the file");
-  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:3:7)`, &places).is_none(), "an open check may fail");
-  assert(proved_check_that_failed(&`integer addition overflow (at src/b.yo:12:5)`, &places).is_none(), "and one of another file");
-  assert(proved_check_that_failed(&`src/a.yo:12:5: a warning (at `, &places).is_none(), "a place alone is no failure");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:12:5)`, &places, &std_path).is_some(), "it is watched by its place");
+  assert(proved_check_that_failed(&`ok (x)\nensures failed: r (at ./src/a.yo:12:5)\n`, &places, &std_path).is_some(), "in either spelling of the file");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/a.yo:3:7)`, &places, &std_path).is_none(), "an open check may fail");
+  assert(proved_check_that_failed(&`integer addition overflow (at src/b.yo:12:5)`, &places, &std_path).is_none(), "and one of another file");
+  assert(proved_check_that_failed(&`src/a.yo:12:5: a warning (at `, &places, &std_path).is_none(), "a place alone is no failure");
+});
+test("a proved check that fails is found when the command runs below the root of the package", {
+  std_path := resolve_std_path();
+  // A program names a place from the root of its package (the directory with its
+  // `yo.toml`), and the compiler from the working directory.
+  mut(rows) := ArrayList(CheckRow).new();
+  rows.push(_row("tests/cli-cases/test-prove-checks-below-the-root/fixture/sub/names.test.yo:12:5", "", CheckStatus.Proved));
+  places := proved_places(&_proofs(rows), &std_path);
+  assert(proved_check_that_failed(&`ensures failed: same (at sub/names.test.yo:12:5)`, &places, &std_path).is_some(), "from the root of the package");
+  assert(proved_check_that_failed(&`ensures failed: same (at names.test.yo:12:5)`, &places, &std_path).is_none(), "another file");
 });
 test("the name of a set depends on what is proved, not on the order", {
   one := _two();
