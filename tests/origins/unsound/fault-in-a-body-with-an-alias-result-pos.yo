@@ -1,0 +1,37 @@
+// expect: accept
+// The right program of `fault-in-a-body-with-an-alias-result`: `r` is read while `x_` lives. The same body in a generic
+// function is a trial as before, and its instance is judged.
+{ println } :: import("std/fmt");
+F :: Impl(Fn(y : i32) -> i32);
+OfSize :: (fn(comptime(N) : usize) -> comptime(Type))(struct(a : i32));
+mk :: (fn(comptime(N) : usize, x : i32) -> OfSize(N))(OfSize(N)(a : x));
+f :: (fn() -> F)({
+  y_ := i32(1);
+  mut(r) := &y_;
+  {
+    x_ := i32(7);
+    println(&r.*);
+    r = &x_;
+    println(&r.*);
+  };
+  s := mk(usize(3), i32(1));
+  println(&s.a);
+  x := i32(40);
+  y => (x + y)
+});
+g :: (fn(generic(T : Type), own_ : T, where(T <: Copy)) -> F)({
+  kept := own_;
+  r := &kept;
+  _again := r.*;
+  s := mk(usize(3), i32(1));
+  println(&s.a);
+  x := i32(40);
+  y => (x + y)
+});
+main :: (fn() -> unit)({
+  c := f();
+  println(&c(i32(2)));
+  d := g(u8(1));
+  println(&d(i32(3)));
+});
+export(main);

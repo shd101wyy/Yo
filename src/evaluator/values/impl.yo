@@ -179,7 +179,7 @@
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { origin_param_names_of, type_argument_is_invariant, rigid_param_slot, is_rigid_origin_name, check_where_clause_form, check_duck_clause, generic_bounds_check_on, gbc_note_duck_impl, gbc_note_blanket_impl, gbc_purge_blanket_impls_owned_by, gbc_forget_blanket_impl, gbc_bound_providing, gbc_bounds_entail, _gbc_some_id, _ctor_param_name_at, _field_read_receiver_instance } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
-{ note_signature_rejection } :: import("../loans/rejections.yo");
+{ loan_errors_swallowed, note_signature_rejection } :: import("../loans/rejections.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM, E_CONFLICTING_IMPL, E_IMPL_ARGUMENT, E_IMPL_OUTSIDE_ITS_MODULE } :: import("../../diagnostics.yo");
 { propagate_def_time_errors } :: import("../../types/flowability.yo");
@@ -9581,6 +9581,7 @@ _force_member_at :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFligh
       // Process-wide "where am I" state the surrounding trial owns — reset
       // to what an in-place evaluation of this member would see.
       prev_trial := set_in_def_time_trial(false);
+      prev_loans := loan_errors_swallowed(false);
       saved_where := take_active_where_trait_ids();
       saved_exp := match(impl_in_flight_ctx_copy_at(stack_idx), .Some(rc) => rc.expected_type.clone(), .None => Option(ExpectedTypeCtx).None);
       saved_wt_labels := match(impl_in_flight_ctx_copy_at(stack_idx), .Some(rc) => rc.current_impl_trait_field_labels.clone(), .None => ArrayList(String).new());
@@ -9603,6 +9604,7 @@ _force_member_at :: (fn(stack_idx : usize, field_idx : usize, hdr : &ImplInFligh
       });
       restore_active_where_trait_ids(&saved_where);
       ___rt := set_in_def_time_trial(prev_trial);
+      ___rl := loan_errors_swallowed(prev_loans);
       match(
         failure,
         .Some(msg) => {
@@ -9724,6 +9726,7 @@ _force_trait_default :: (fn(rec : &ImplInFlight, trait_ty : &TypeValue, label : 
   ctx.expected_type = Option(ExpectedTypeCtx).None;
   ctx.inherited_contract = Option(InheritedContract).None;
   prev_trial := set_in_def_time_trial(false);
+  prev_loans := loan_errors_swallowed(false);
   saved_where := take_active_where_trait_ids();
   depths := forcing_depths();
   match(
@@ -9736,6 +9739,7 @@ _force_trait_default :: (fn(rec : &ImplInFlight, trait_ty : &TypeValue, label : 
   );
   restore_active_where_trait_ids(&saved_where);
   _ := set_in_def_time_trial(prev_trial);
+  _on := loan_errors_swallowed(prev_loans);
 });
 /// Parse an impl's `where(...)` clause into parallel constraint arrays for
 /// `GenericImplEntry`. For each `X <: Trait` constraint whose LHS `X` is a
