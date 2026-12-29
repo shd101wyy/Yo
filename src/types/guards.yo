@@ -6,10 +6,10 @@
 { HashMap } :: import("std/collections/hash-map");
 { TypeValue, no_types } :: import("./definitions.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, t_str } :: import("./creators.yo");
+{ bump_type_key_epoch, note_type_fact_missing, type_fact_added } :: import("./string.yo");
 { t_refine_inner, t_unrefined, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../expr.yo");
 { RefCell } :: import("std/sync/refcell");
-{ bump_type_key_epoch } :: import("./string.yo");
 // ---------------------------------------------------------------------------
 // Type-declaration MODULE registry — which module declared a struct / enum /
 // union, keyed by the type id its declaration minted. `TypeValue` carries no
@@ -26,13 +26,21 @@ register_type_decl_module :: (fn(type_id_ : &String, module_path : &String) -> u
     type_id_owned := type_id_.clone();
     module_path_owned := module_path.clone();
     g_type_decl_modules.with_mut({ type_id_owned, module_path_owned }(m) => m.insert(type_id_owned.clone(), module_path_owned));
+    type_fact_added(.Module, type_id_);
   });
   ()
 });
 /// The module that declared the type with id `type_id`, if recorded (a clone —
 /// never the registry's own String).
 type_decl_module :: (fn(type_id_ : &String) -> Option(String))(
-  match(g_type_decl_modules.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()), .Some(m) => Option(String).Some(m.clone()), .None => Option(String).None)
+  match(
+    g_type_decl_modules.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
+    .Some(m) => Option(String).Some(m),
+    .None => {
+      _ := note_type_fact_missing(.Module, type_id_);
+      Option(String).None
+    }
+  )
 );
 // ---------------------------------------------------------------------------
 // enum id → DECLARATION identity (`stable_decl_key` of the `enum(...)` node),
@@ -54,6 +62,7 @@ register_enum_decl_identity :: (fn(enum_id : &String, decl : &String) -> unit)({
     enum_id_owned := enum_id.clone();
     decl_owned := decl.clone();
     g_enum_decl_identities.with_mut({ enum_id_owned, decl_owned }(m) => m.insert(enum_id_owned.clone(), decl_owned));
+    type_fact_added(.Declaration, enum_id);
   });
   ()
 });
@@ -101,7 +110,14 @@ enum_is_recursive :: (fn(eid : &String) -> bool)(
 );
 /// The declaration identity recorded for enum id `enum_id` (a clone).
 enum_decl_identity :: (fn(enum_id : &String) -> Option(String))(
-  g_enum_decl_identities.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned())
+  match(
+    g_enum_decl_identities.with({ enum_id : &enum_id.* }(m) => m.get(enum_id).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := note_type_fact_missing(.Declaration, enum_id);
+      Option(String).None
+    }
+  )
 );
 /// Whether two enum ids are renditions of two DIFFERENT recorded declarations.
 /// An id without a recorded declaration answers `false` (no evidence).
@@ -109,8 +125,8 @@ enum_decls_differ :: (fn(a_id : &String, e_id : &String) -> bool)(
   cond(
     (a_id.* == e_id.*) => false,
     true => match(
-      g_enum_decl_identities.with({ a_id : &a_id.* }(m) => m.get(a_id).cloned()),
-      .Some(ad) => match(g_enum_decl_identities.with({ e_id : &e_id.* }(m) => m.get(e_id).cloned()), .Some(ed) => (ad != ed), .None => false),
+      enum_decl_identity(a_id),
+      .Some(ad) => match(enum_decl_identity(e_id), .Some(ed) => (ad != ed), .None => false),
       .None => false
     )
   )
