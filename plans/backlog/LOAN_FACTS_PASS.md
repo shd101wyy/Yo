@@ -1195,7 +1195,7 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    the error, as v0.2.95 did: in the trial of a generic definition, whose specializations are judged (§2), and in the
    second check of a trait's default. Those places say so (`loan_errors_swallowed`). The argument of a `comptime_expect_error` inside a body is checked while that
    body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`).
-   `YO_BORROW_FACTS=off` gives the checker alone, and v0.2.97 removes it.
+   `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.98) removes it.
    So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
    `DISAGREEMENTS.tsv` that turn, the tests of §8.3's precision rows, and the manual (both languages).
