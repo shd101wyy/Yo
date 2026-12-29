@@ -588,6 +588,20 @@ src/main.yo`, both compilers built from the same tree by v0.2.94 and linked to g
 Gate: `check src/main.yo`, `check ./std` and the C of `src/main.yo` unchanged; the instruction ratchet
 (`scripts/bootstrap/memory-ratchet.tsv`) lowered in the same PR. Expected, after B2a: 10 to 15% off the 4,334 G of today's develop (E).
 
+**The evaluator asks less twice, landed (v0.2.97).** Ten steps on one theme, B2 and a part of B4 among them: an
+answer is remembered for as long as what it was read from stands. The memos are keyed by type object or by type key and
+rest on epochs that move only when a registry gets an entry that somebody asked for and did not find
+(`note_type_fact_missing`, `src/types/string.yo`). `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` finds each remembered answer again
+on every hit and aborts on a difference. One tree, the C of `src/main.yo` byte-identical (M):
+
+| Instructions | Before | After |
+| --- | ---: | ---: |
+| `check ./src` | 3,661.0 G | 2,183.9 G (-40.3%) |
+| The emission of `src/main.yo` | 4,232.0 G | 2,654.1 G (-37.3%) |
+| `check ./std` | 144.2 G | 112.1 G (-22.2%) |
+
+What is left has no large row: no function of the evaluator itself is above 3% of a check.
+
 ### 7.2 Decisions of older plans to reopen
 
 - **The allocator on macOS.** Yo links the system's, because mimalloc was slower there. It was then compiled in debug
