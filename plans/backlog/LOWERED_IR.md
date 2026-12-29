@@ -1104,7 +1104,7 @@ Decided with the cut:
   `scripts/bench-async-chain.sh` with gcc. For gcc's cells of `scripts/bench-generators.sh` and
   `scripts/bench-coroutines.sh` it holds for the sum of a column, and no coroutine cell is more than 15 % over. All of
   it holds: the generator columns with gcc go from 408 to 351 instructions an item (hand-written, inlined) and from
-  1,839 to 1,595 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
+  1,839 to 1,589 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
   generator cells are over 3 %: the hand-written tree walks W5 (63 to 99) and W8 (63 to 101), the hand-written W4
   (45.5 to 48.5) and the generator W6 (21 to 26). W4 and W6 were not traced.
 - **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
