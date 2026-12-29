@@ -3,7 +3,7 @@
 **Severity:** S1 (memory safety): a program without `unsafe` that both borrow checkers accept reads
 freed memory.
 
-Found 2026-12-29 in v0.2.96's develop (`d51c6650f5`). v0.2.95 refused the program with E0909, before
+Found 2026-12-29; v0.2.96 has it as a known issue. v0.2.95 refused the program with E0909, before
 such a future could be bound and returned.
 
 ## Reproducer
