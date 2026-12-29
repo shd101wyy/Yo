@@ -90,6 +90,17 @@ is_fnonce_closure_fn :: (fn(func_id : &FuncId) -> bool)(
 /// `evaluate_anonymous_function_implementation` for io.async closures.
 ClosureCaptureInfo :: struct(capture_type : TypeValue, frame_level : usize);
 (g_closure_capture_info : RefCell(HashMap(FuncId, ClosureCaptureInfo))) = RefCell(HashMap(FuncId, ClosureCaptureInfo)).new(HashMap(FuncId, ClosureCaptureInfo).new());
+/// The closures that registered each capture struct, by its id. One of them may have
+/// registered another struct since (`_registered_record`).
+(g_closures_of_record : RefCell(HashMap(String, ArrayList(FuncId)))) = RefCell(HashMap(String, ArrayList(FuncId))).new(HashMap(String, ArrayList(FuncId)).new());
+/// Is `struct_id` the capture struct that `func_id` has registered?
+_registered_record :: (fn(func_id : &FuncId, struct_id : &String, ensures(!is_it || g_closure_capture_info.with(m => (m.len() > usize(0))))) -> (is_it : bool))(
+  g_closure_capture_info.with({ func_id : &func_id.*, struct_id : &struct_id.* }(m) => match(
+    m.get(func_id),
+    .Some(info) => match(&info.*.capture_type, Rc(.Struct({ id })) => (id.* == struct_id.*), _ => false),
+    .None => false
+  ))
+);
 /// Record a closure's capture-struct type + defining frame level, by func_id.
 // Source-position identity for closures: every re-eval of the SAME source
 // closure (def-time trial, enclosing-fn specialization, deferred completion)
@@ -176,6 +187,16 @@ register_closure_capture_info :: (fn(func_id : &FuncId, info : &ClosureCaptureIn
   // Owned captures (`with_mut`'s callback is a by-value parameter).
   cci_key := func_id.clone();
   cci_info := info.clone();
+  match(
+    &info.capture_type,
+    Rc(.Struct({ id })) => {
+      record := id.clone();
+      of_record := match(g_closures_of_record.with_mut({ record : record.clone() }(m) => m.remove(&record)), .Some(known) => known, .None => ArrayList(FuncId).new());
+      if(!of_record.contains(func_id), of_record.push(func_id.clone()), ());
+      _old := g_closures_of_record.with_mut({ record, of_record }(m) => m.insert(record, of_record));
+    },
+    _ => ()
+  );
   g_closure_capture_info.with_mut({ cci_key, cci_info : cci_info.clone() }(m) => m.insert(cci_key, cci_info));
 });
 /// The recorded capture info for `func_id`, if any.
@@ -183,33 +204,19 @@ register_closure_capture_info :: (fn(func_id : &FuncId, info : &ClosureCaptureIn
 /// Used by the call path when a closure-typed FIELD's recorded type reached
 /// the call as the BARE capture struct (the where-clause `F` family): the
 /// struct id recovers the closure fid, whose registered func type carries the
-/// callable Func signature. Linear scan — only reached on the non-Func callee
-/// miss path.
-find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String) -> Option(FuncId))({
-  it := g_closure_capture_info.with(_capture_info_keys).into_iter();
-  (out : Option(FuncId)) = Option(FuncId).None;
-  (go : bool) = true;
-  while(go, {
-    match(
-      it.next(),
-      .Some(fid) => match(
-        g_closure_capture_info.with({ &fid }(m) => m.get(fid.clone()).cloned()),
-        .Some(ci) => match(
-          &ci.capture_type,
-          Rc(.Struct({ id : csid })) => if(csid.* == struct_id.*, {
-            out = Option(FuncId).Some(fid.clone());
-            go = false;
-          }),
-          _ => ()
-        ),
-        .None => ()
-      ),
-      .None => {
-        go = false;
-      }
-    );
+/// callable Func signature. When several closures registered it, the first in the
+/// order of `g_closure_capture_info` is the answer.
+find_closure_fid_by_capture_struct_id :: (fn(struct_id : &String, ensures(fid.is_none() || (g_closure_capture_info.with(m => m.len()) > usize(0)))) -> (fid : Option(FuncId)))({
+  known := match(g_closures_of_record.with({ struct_id : &struct_id.* }(m) => m.get(struct_id).cloned()), .Some(fids) => fids, .None => return(.None));
+  mut(holders) := ArrayList(FuncId).new();
+  for(&known, f => if(_registered_record(f, struct_id), holders.push(f.*.clone()), ()));
+  if(holders.len() <= usize(1), {
+    return(holders.pop());
   });
-  out
+  keys := g_closure_capture_info.with(_capture_info_keys);
+  (at : usize) = usize(0);
+  while((at < keys.len()) && !holders.contains(&keys(at)), at = (at + usize(1)), ());
+  keys.get(at).cloned()
 });
 get_closure_capture_info :: (fn(func_id : &FuncId) -> Option(ClosureCaptureInfo))({
   fid_info := g_closure_capture_info.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned());
