@@ -551,7 +551,8 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
   mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   _note_named(&body);
-  _settle_futures(dyn(&mut context.*), &mut body);
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  _settle_futures(dyn(&mut names_of_context), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {
@@ -559,7 +560,6 @@ _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, co
   });
   result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
   frame := CFrame(sig : Rc.clone(function_type), param_names : names, result : result, takes_captures : is_closure_fn(func_id));
-  mut(names_of_context) := ContextNames.over(&mut context.*);
   printed := print_body(dyn(&mut names_of_context), &body, &frame);
   if(printed.is_ok(), {
     for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
@@ -663,8 +663,9 @@ _count_printed :: (fn(body : &Body, ensures(body.stmts.len() == old(body.stmts.l
 /// struct id `id`, which `lay_out_step` accepted.
 write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
+  mut(names_of_context) := ContextNames.over(&mut context.*);
   match(
-    print_step(dyn(&mut context.*), &body),
+    print_step(dyn(&mut names_of_context), &body),
     .Ok(lines) => {
       _write(&lines, context);
       _count_printed(&body);
@@ -679,8 +680,9 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
 /// step was written.
 write_release :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
+  mut(names_of_context) := ContextNames.over(&mut context.*);
   match(
-    print_release(dyn(&mut context.*), &body),
+    print_release(dyn(&mut names_of_context), &body),
     .Ok(drops) => {
       if(!drops.is_empty(), context.base.emitter.emit_string_line(`  int s = sm->${STATE_FIELD};`));
       for(&drops, lines => _write(lines, context));
@@ -723,8 +725,9 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
     }
   );
   _note_named(&body);
-  _settle_futures(dyn(&mut context.*), &mut body);
-  at_once := awaits_at_once(dyn(&mut context.*), &body);
+  mut(names_of_context) := ContextNames.over(&mut context.*);
+  _settle_futures(dyn(&mut names_of_context), &mut body);
+  at_once := awaits_at_once(dyn(&mut names_of_context), &body);
   match(
     lay_out_frame(&mut body, &at_once),
     .Ok(_) => (),
@@ -733,8 +736,8 @@ print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context :
       return(.None);
     }
   );
-  step := print_step(dyn(&mut context.*), &body);
-  drops := print_release(dyn(&mut context.*), &body);
+  step := print_step(dyn(&mut names_of_context), &body);
+  drops := print_release(dyn(&mut names_of_context), &body);
   match(
     (step, drops),
     (.Ok(lines), .Ok(entries)) => {
