@@ -2716,6 +2716,19 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
   );
   load_module_from_cache(path)
 });
+/// Evaluate the module `key` with no file that imports it, for the processes of a watch that
+/// hold modules. Whether that ended without an error; the error itself is dropped, for the
+/// check that needs the module reports it.
+mm_evaluate_module :: (fn(key : &String, std_path : &String, ensures(!ok || module_cache_has(key))) -> (ok : bool))({
+  // What an entry's evaluation sets up for the modules it loads.
+  mm_set_loader_context(std_path);
+  ready := match(_load_imports_file(), .Ok(_) => _register_manifest_import_roots(&module_fs_path(key)).is_ok(), .Err(_) => false);
+  if(!ready, return(false));
+  register_evaluate_expression();
+  result := demand_load_module(key);
+  _said := _take_load_error();
+  result.module_error.is_none() && module_cache_has(key)
+});
 // ---------------------------------------------------------------------------
 // Loading a file
 // ---------------------------------------------------------------------------
@@ -3370,6 +3383,7 @@ export(
   set_imports_file_override,
   get_imports_file_override,
   mm_set_loader_context,
+  mm_evaluate_module,
   mm_prelude_env,
   mm_has_prelude_env,
   mm_clear_prelude_env,

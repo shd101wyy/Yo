@@ -181,7 +181,7 @@
   mm_set_project_root,
   mm_register_manifest_import_roots,
   mm_invalidate_document,
-  demand_load_module,
+  mm_evaluate_module,
   mm_eval_entry_exprs,
   module_load_outcome_ctx,
   mm_load_file,
@@ -3959,7 +3959,7 @@ _run_check_watch :: (
   (mut(ahead) : bool) = (!once && fork_supported());
   while(true, {
     try(_take_notes(&mut notes, notes_path, io));
-    if(!std_is_checked, _evaluate_std(&notes.modules));
+    if(!std_is_checked, _evaluate_std(&notes.modules, std_path));
     watched := _watched_files(&notes, files, &mut stats.*, io);
     changed := cond(
       ahead => {
@@ -4029,8 +4029,7 @@ _hold_and_watch :: (
       key := todo(i).clone();
       i = (i + usize(1));
       if(!module_cache_has(&key) && tried.insert(key.clone()), {
-        _loaded := demand_load_module(&key);
-        _said := _take_load_error();
+        _ok := mm_evaluate_module(&key, &how.std_path);
       });
       if(looked.elapsed().as_millis() > i64(200), {
         since := changed_since(&watched, &mut stats.*, io);
@@ -4053,13 +4052,17 @@ _hold_and_watch :: (
       if(_holds_any(&news, &tried, how.std_is_checked), return(_end_holder(&notes.*, how, io)));
       open.extend(news.clone());
     });
+    if(proc_env.var("YO_DEBUG_WATCH").is_ok(), {
+      held := module_cache_keys();
+      eprintln(`[watch] holds ${held.len().to_string()} module(s), ${held.iter().filter(k => is_std_module_key(k)).count().to_string()} of them std's`);
+    });
     pid := _fork_round();
     if(pid == i32(0), {
       return(_check_round(&notes.files_to_check(&how.files, &news), &how.std_path, &how.notes_path, &started, io));
     });
     code := _wait_round(pid);
-    if(how.once, return(.Ok(code)));
     try(_take_notes(&mut notes.*, &how.notes_path, io));
+    if(how.once, return(.Ok(code)));
     news = ArrayList(String).new();
   });
   .Ok(i32(0))
@@ -4134,11 +4137,11 @@ _end_round :: (fn(failed : &ArrayList(String), std_path : &String, notes_path : 
 });
 /// Evaluates those of the modules `keys` that are std's in the watch's own process, so that no round has to: the
 /// one place that makes the state a round starts from.
-_evaluate_std :: (fn(keys : &ArrayList(String)) -> unit)(
+_evaluate_std :: (fn(keys : &ArrayList(String), std_path : &String) -> unit)(
   for(
     keys,
     key => if(is_std_module_key(key), {
-      _loaded := demand_load_module(key);
+      _ok := mm_evaluate_module(key, std_path);
     })
   )
 );
