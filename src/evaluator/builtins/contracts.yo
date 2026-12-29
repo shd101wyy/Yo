@@ -77,7 +77,7 @@
 } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
-{ snapshot_env, new_environment, make_environment, make_frame, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
+{ snapshot_env, new_environment, make_environment, make_frame_of_list, variable_list, variable_list_of_runs, slices_without, generate_variable_id, capture_env_for, Frame, Environment, Variable, find_variable_in_env, variable_value_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, ClauseScope, register_clause_scope, clause_scope_of, trait_clause_scope_id } :: import("../../env.yo");
 { EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def, resolve_pending_definition, finished_walk_for, module_walk_force_env, mark_contract_signature, unmark_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, FuncValData, create_unknown_val, create_type_value, lookup_enum_cfid, enum_cfid_has_variant } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_pointee, t_slot_is_borrow, t_reference_with_origin, fn_param_slots, fn_result_slot, is_static_origin, t_origin_kind, t_origin_named, shared_list } :: import("../../types/definitions.yo");
@@ -5961,31 +5961,17 @@ _clause_scope_env :: (fn(scope : &ClauseScope, env : &Environment, ensures(r.fra
   while(i < env.frames_len(), i = (i + usize(1)), {
     from := match(env.frame_at(i), .Some(f) => f, .None => continue);
     kept := ArrayList(Variable).new();
-    if(i == usize(0), {
-      // `Self` is the receiver's, which the evaluation's context gives.
-      (d : usize) = usize(0);
-      while(d < scope.env.frames_len(), d = (d + usize(1)), {
-        match(
-          scope.env.frame_at(d),
-          .Some(df) => {
-            (dv : usize) = usize(0);
-            while(dv < df.variables_len(), dv = (dv + usize(1)), {
-              match(df.variable_at(dv), .Some(v) => if(v.*.name != "Self", kept.push(v)), .None => ());
-            });
-          },
-          .None => ()
-        );
-      });
-    }, {
+    if(i > usize(0), {
       (k : usize) = usize(0);
       while(k < from.variables_len(), k = (k + usize(1)), {
         match(from.variable_at(k), .Some(v) => if(scope.names.contains(&v.*.name) || v.*.name.starts_with("__yo_"), kept.push(v)), .None => ());
       });
     });
     frames.push(
-      make_frame(
+      make_frame_of_list(
         id : if(i == usize(0), generate_variable_id(String.from(""), String.from("frame")), from.id()),
-        variables : kept,
+        // `Self` is the receiver's, which the evaluation's context gives.
+        variables : if(i == usize(0), variable_list_of_runs(&slices_without(&scope.env, &String.from("Self"))), variable_list(kept)),
         is_begin_block : from.is_begin_block(),
         where_clause_constraints : from.where_clause_constraints(),
         index_key : generate_variable_id(String.from(""), String.from("fidx"))
