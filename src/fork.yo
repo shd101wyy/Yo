@@ -33,7 +33,7 @@ fork_process :: (fn(ensures(fork_supported() || (pid == i32(-1)))) -> (pid : i32
 /// only waits in pthread_join for the big-stack thread `main` runs on, which
 /// is this one. The child has this thread alone, so it inherits no lock
 /// another thread held.
-_fork_posix :: (fn() -> i32)({
+_fork_posix :: (fn(ensures(pid >= i32(-1))) -> (pid : i32))({
   { fork } :: import("std/libc/unistd");
   unsafe(fflush(.Some(stdout)));
   unsafe(fflush(.Some(stderr)));
@@ -48,7 +48,7 @@ wait_for_child :: (fn(pid : i32) -> ChildExit)(
     true => ChildExit(pid : i32(-1), status : i32(0))
   )
 );
-_wait_posix :: (fn(pid : i32) -> ChildExit)({
+_wait_posix :: (fn(pid : i32, ensures((ended.pid == pid) || (pid == i32(-1)) || (ended.pid == i32(-1)))) -> (ended : ChildExit))({
   { waitpid } :: c_include("<sys/wait.h>", waitpid : (fn(pid : int, status : *int, options : int) -> int));
   { EINTR } :: import("std/libc/errno");
   (st : int) = int(0);

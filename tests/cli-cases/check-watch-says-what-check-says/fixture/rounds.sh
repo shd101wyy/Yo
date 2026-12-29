@@ -46,7 +46,7 @@ echo 'use :: (fn(n : i32) -> i32)({
 });
 export(use);' > use.yo
 echo 'TEXT :: comptime_read_file("./words.txt");
-comptime_assert(TEXT == "hello", "the words are hello");' > data.yo
+comptime_assert(TEXT == "hello");' > data.yo
 printf hello > words.txt; start "two files and data"
 echo 'use :: (fn(n : i32) -> i32)({
   if(n > i32(0), {
