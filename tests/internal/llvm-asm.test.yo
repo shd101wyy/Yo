@@ -1,0 +1,70 @@
+//! Inline assembly in LLVM's spelling (`src/codegen/llvm/asm.yo`, `emit_asm`):
+//! what clang 18 and 22 make of the GNU C constraint, and the line of IR.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ Arch } :: import("../../src/target.yo");
+{ AbiAttr, AsmRow, FnAttr, I32, I64, IrType, IrValue, Slot, Writer } :: import("../../src/codegen/llvm/writer.yo");
+{ CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
+{ _is_known_clobber, _letters, _llvm_register } :: import("../../src/codegen/llvm/asm.yo");
+/// The constraint, then `m` when it may be memory and `r` when a register.
+_spelled :: (fn(given : &str, arch : Arch) -> String)(
+  match(_letters(&String.from(given), arch), .Some(l) => `${l.text}${if(l.memory, " m", "")}${if(l.register, " r", "")}`, .None => String.from("none"))
+);
+_is :: (fn(got : String, want : &str) -> unit)(assert(got.as_str() == want.*, `got ${got}, want ${want}`));
+test("llvm asm: constraints of x86-64", {
+  _is(_spelled("r", Arch.X86_64), "r r");
+  _is(_spelled("a", Arch.X86_64), "{ax} r");
+  _is(_spelled("S", Arch.X86_64), "{si} r");
+  _is(_spelled("D", Arch.X86_64), "{di} r");
+  _is(_spelled("m", Arch.X86_64), "m m");
+  _is(_spelled("i", Arch.X86_64), "i");
+  _is(_spelled("X", Arch.X86_64), "X m r");
+  _is(_spelled("g", Arch.X86_64), "imr m r");
+  _is(_spelled("Nd", Arch.X86_64), "N{dx} r");
+  _is(_spelled("w", Arch.X86_64), "none");
+  _is(_spelled("=r", Arch.X86_64), "none");
+  _is(_spelled("", Arch.X86_64), "none");
+});
+test("llvm asm: constraints of arm64", {
+  _is(_spelled("r", Arch.Aarch64), "r r");
+  _is(_spelled("w", Arch.Aarch64), "w r");
+  // Letters of x86 alone.
+  _is(_spelled("a", Arch.Aarch64), "none");
+  _is(_spelled("q", Arch.Aarch64), "none");
+});
+test("llvm asm: a clobber LLVM would pass over is not taken", {
+  assert(_is_known_clobber(&`rax`, Arch.X86_64) && _is_known_clobber(&`r12`, Arch.X86_64) && _is_known_clobber(&`memory`, Arch.X86_64), "x86-64");
+  assert(_is_known_clobber(&`x19`, Arch.Aarch64) && _is_known_clobber(&`v31`, Arch.Aarch64), "arm64");
+  assert(!_is_known_clobber(&`rax`, Arch.Aarch64) && !_is_known_clobber(&`nonsense`, Arch.X86_64), "of the other target, and of none");
+});
+// LLVM passes over `~{x30}`: a function that calls with `bl` returned to itself.
+test("llvm asm: the names of arm64's frame and link register", {
+  _is(_llvm_register(&`x30`), "lr");
+  _is(_llvm_register(&`x29`), "fp");
+  _is(_llvm_register(&`x28`), "x28");
+  _is(_llvm_register(&`rax`), "rax");
+});
+_plain :: (fn(ty : IrType) -> Slot)(Slot(ty : ty, abi : AbiAttr.None));
+test("llvm asm: the line of IR", {
+  mut(w) := Writer.new();
+  sig := w.signature(&ArrayList(Slot).from([_plain(I64), _plain(IrType.Ptr)]), _plain(IrType.Void), false);
+  f := w.declare_fn("f", sig, &ArrayList(FnAttr).new());
+  w.begin_fn(f);
+  a := w.param(u32(0));
+  at := w.param(u32(1));
+  both := w.struct_type(&ArrayList(IrType).from([I32, I64]));
+  _none := w.emit_asm(
+    &AsmRow(template : `mov $$1, \${0}\n"`, constraints : `=*m,r`, side_effect : true, intel : true, elements : ArrayList(Option(IrType)).from([Option(IrType).Some(I64), Option(IrType).None]), result : IrType.Void),
+    &ArrayList(IrValue).from([at, a])
+  );
+  _two := w.emit_asm(
+    &AsmRow(template : `nop`, constraints : `=&r,=r,0`, side_effect : false, intel : false, elements : ArrayList(Option(IrType)).from([Option(IrType).None,]), result : both),
+    &ArrayList(IrValue).from([a,])
+  );
+  w.emit_ret_void();
+  w.end_fn();
+  text := write_text(&w, CLANG_FLOOR);
+  assert(text.contains("call void asm sideeffect inteldialect \"mov $$1, ${0}\\0A\\22\", \"=*m,r\"(ptr elementtype(i64) %v1, i64 %v0)"), &text);
+  assert(text.contains("call { i32, i64 } asm \"nop\", \"=&r,=r,0\"(i64 %v0)"), &text);
+});
