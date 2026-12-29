@@ -1099,6 +1099,16 @@ Decided with the cut:
 - **A new frame is not cleared, and the release of a finished one is a test** (F7). The step writes a field before it
   reads it, so the constructor writes only the state and what a release reads in every state. The drop of what an
   aborted task left is a cold function: as an inline copy in the dispose it made each decrement of a count dearer.
+- **How the bar of 3 % is read** (F7). It holds for each cell of the benchmarks with clang, and for each mode of
+  `scripts/bench-async-chain.sh` with gcc. For the cells of `scripts/bench-generators.sh` with gcc it holds for the
+  sum of a column. Four of gcc's 16 "natural" cells are over it, in instructions an item: the hand-written tree
+  walks W5 (63 to 98) and W8 (63 to 118), the generator W6 (21 to 27) and the hand-written W4 (45.5 to 47.5). The
+  columns fall, 408 to 405 (hand-written) and 1,839 to 1,701 (generators). W5 and W8 follow one decision of gcc's
+  inliner about `ArrayList.try_push`: the lowered function is the smaller one (95 against 122 in gcc's count), and
+  both are over the limit of 70, which a bonus for speed lifts in the tree emitter's build alone. Such a cell moves
+  without a cause in our C. With the growth of the buffer split into a function of its own, in a copy of std, the
+  tree emitter's W5 went from 63 to 88. So there is no `always_inline` for gcc's sake and no change of std for one
+  inliner. W6 and W4 were not traced.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
