@@ -22,8 +22,7 @@ shutil.copytree(project, f"{root}/p", ignore=shutil.ignore_patterns(".git", "yo-
 os.chdir(f"{root}/p")
 top = checked if os.path.isdir(checked) else os.path.dirname(checked) or "."
 files = sorted(os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs if f.endswith(".yo"))
-# YO_DEBUG_P3DIFF: a round says how it checked the edited module.
-env = dict(os.environ, NO_COLOR="1", YO_DEBUG_P3DIFF="1", YO_MAIN_STACK_MB=os.environ.get("YO_MAIN_STACK_MB", "4096"))
+env = dict(os.environ, NO_COLOR="1", YO_MAIN_STACK_MB=os.environ.get("YO_MAIN_STACK_MB", "4096"))
 log = open(f"{root}/watch.log", "w+")
 watch = subprocess.Popen([yo, "check", checked, "--watch", "--std-path", std], stdout=log, stderr=subprocess.STDOUT, env=env)
 
@@ -104,7 +103,7 @@ while done < edits:
         time.sleep(1.1)  # the watch sees a change by its time stamp
         with open(path, "w") as out:
             out.write(content)
-        output = wait(start, r"watch: revalidated")
+        output = wait(start, r"watch: rechecked")
         got, want = errors(output), whole_check() if step == "edit" else first
         # A round goes on where a whole check stops at a file's first error.
         same = got == want if step == "back" else bool(got) == bool(want) and got <= want

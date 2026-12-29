@@ -1,6 +1,6 @@
 # Incremental compilation
 
-**Status: Phases A+B+C LANDED.** Phase A (build-runner artifact cache,
+**Status: Phases A and B LANDED; Phase C landed and was superseded in v0.2.97 (rounds are processes).** Phase A (build-runner artifact cache,
 #213). Phase B (LSP-correct invalidation, B1+B2, #219) — ~65 ms per edit on
 compiler-sized modules, registry sizes flat across edits. Phase C (revised
 scope: in-process `yo check --watch` on the Phase B machinery, and
@@ -108,6 +108,8 @@ A/B, 3 rounds each):
   documents.
 
 ## Phase C — in-process incrementality: `yo check --watch` (LANDED, revised scope)
+
+> **Superseded in v0.2.97.** A round of `yo check --watch` is a copy of a process that has evaluated std only (`src/fork.yo`, `_run_check_watch` in `src/cli.yo`). Rounds inside one process took new code for the code that stood in its place: [the issue](../../issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md) has the reason, and `testing.instructions.md`, "The incremental loop", what a round does now. What follows is the record of the older form; its figures no longer hold.
 
 The original Phase C (serialize evaluated exports across processes) stays
 deferred — see "The true cross-process boundary" below. The revised Phase C

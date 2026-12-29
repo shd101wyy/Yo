@@ -382,29 +382,21 @@ otherwise). CI does not use it: a read of freed memory whose value nobody uses c
 
 Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
 
-**`yo check <dir> --watch`** keeps one resident checker: one cold pass (~100 s for `./src`), then it polls
-(`--poll-ms`, default 200) and prints one line per round
-(`watch: revalidated 2 definition(s), rechecked 142 file(s), 0 failed (47158ms)`).
+**`yo check <dir> --watch`** makes one whole pass (~100 s for `./src`), then polls (`--poll-ms`, default 200) and
+prints one line per round (`watch: rechecked 142 file(s), 0 failed (47158ms)`).
 
-- A **fn-literal body or signature edit** (`name :: (fn(...) -> T)(body)`) re-forces that definition
-  and its dependents and re-points importers that destructured it: a comment-only round takes ms, one
-  leaf body ~80 ms.
-- **Everything else falls back to file level** (a new or removed definition, a struct/enum/trait, a
-  constant, an ordered statement): the file's reverse-import closure is re-checked.
-- A body whose readers destructure a re-forced name (a hub like `src/token.yo`'s
-  `is_identifier_continue`, read by `src/lexer.yo`'s `tokenize`) still re-checks those readers'
-  closures: about half a cold pass.
-- `YO_DEBUG_P3DIFF=1` explains a round on stderr (`[p3diff]`, `[p3rebind]`, `[p3round]` lines); read it
-  before calling a slow round a bug.
-- **A stale verdict IS a bug**: the oracle is `scripts/bootstrap/watch_verify.sh` (live session vs cold
-  check). File it with the edit sequence and add the shape to `tests/internal/check-watch.test.yo`.
-  `scripts/check-watch-rounds.py` makes random edits in a copy of any project and compares each round
-  with a whole check.
+- Its process evaluates std and never the project. A round is a copy of it, made with fork(2) (`src/fork.yo`), that
+  checks the files a change can reach through imports, and those that failed before, and ends. So a round costs
+  the evaluation of all that those files import: little for a small project, up to a whole pass for a module that much
+  of `./src` imports. Windows has no fork, and a round there is a new `yo check` of every file.
+- Any change of a file's time or size starts a round. What the text means is not compared.
+- Std, `yo.toml` and `yo.lock` start the watch anew. A new file is seen by the next watch.
+- **A round that says something else than a new `yo check` is a bug.** `scripts/check-watch-rounds.py` makes random
+  edits in a copy of any project and compares each round with a whole check. Add the edit to
+  `tests/cli-cases/check-watch-says-what-check-says`.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
-- **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
-  `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs
-  catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
-- RSS grows across a long session; restart it when the machine gets tight.
+- **Do not evaluate the project in the watch's process** to save time: a fact kept by source position then answers
+  for other code (`issues/fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md`).
 
 **`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
 earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
