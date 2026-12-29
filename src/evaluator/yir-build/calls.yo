@@ -191,16 +191,35 @@ _same_hidden_type :: (fn(declared : &TypeValue, seen : &TypeValue, ensures(!same
     .None => false
   )
 );
-/// The function type `declared` with the hidden type of its `Impl(...)`
-/// result given as `hidden`; itself when its result is no `Impl(...)`.
+/// The function type or the closure trait `declared` with the hidden type of its
+/// `Impl(...)` result given as `hidden`; itself when its result is no `Impl(...)`.
 _with_hidden :: (fn(declared : &TypeValue, hidden : &TypeValue, ensures(is_function_type(&sig) || !is_function_type(declared))) -> (sig : TypeValue))(
   match(
     declared,
+    Rc(.FnTraitT(base, labels, slots, result, foralls, wheres)) => cond(
+      (_hidden_type(result).is_some() && !t_slot_is_borrow(result)) => Rc.new(TypeValueNode.FnTraitT(base.clone(), Rc.clone(labels), Rc.clone(slots), t_slot_with_pointee(result, &t_with_resolution(&t_slot_pointee(result), hidden)), Rc.clone(foralls), Rc.clone(wheres))),
+      true => Rc.clone(declared.*)
+    ),
     Rc(.Func(foralls, slots, implicits, wheres, result, meta, variadic)) => cond(
       (_hidden_type(result).is_some() && !t_slot_is_borrow(result)) => Rc.new(TypeValueNode.Func(Rc.clone(foralls), Rc.clone(slots), Rc.clone(implicits), Rc.clone(wheres), t_slot_with_pointee(result, &t_with_resolution(&t_slot_pointee(result), hidden)), Rc.clone(meta), Rc.clone(variadic))),
       true => Rc.clone(declared.*)
     ),
     _ => Rc.clone(declared.*)
+  )
+);
+/// The signature `written`, as a trait or a definition writes the callee, with what
+/// its `Impl(...)` result hides where `sig`, the call's own signature, says it: a
+/// trait's member that returns `Impl(Iterator(...))` gives the frame of the impl's
+/// generator, and a function the closure of the one that it was given.
+_opened_at :: (fn(written : &TypeValue, sig : &TypeValue, ensures(is_function_type(&opened) || !is_function_type(written))) -> (opened : TypeValue))(
+  match(
+    (sig_result(written), sig_result(sig)),
+    (.Some(ours), .Some(theirs)) => if(
+      _is_unresolved_impl(&ours),
+      match(_known_type(&theirs), .Some(hidden) => _with_hidden(written, &hidden), .None => Rc.clone(written.*)),
+      Rc.clone(written.*)
+    ),
+    _ => Rc.clone(written.*)
   )
 );
 /// The run-time signature `sig` of the function `value` called at `node`,
@@ -1407,7 +1426,7 @@ _trait_signature :: (
       })
     );
   });
-  .Some(_Written(sig : written, type_args : entries))
+  .Some(_Written(sig : _opened_at(&written, sig), type_args : entries))
 });
 /// The declared result of the definition's type `ty` spells `static`.
 _writes_static_result :: (fn(ty : &TypeValue, ensures(!writes || is_function_type(ty))) -> (writes : bool))(
@@ -2299,7 +2318,7 @@ _definition_closure_sig :: (fn(lx : &Lower, at : PlaceId, sig : &TypeValue, requ
     .Some(Rc(.FnTraitT({ call_param_labels : names, call_param_types : params, call_result : result }))) => {
       written := Rc.new(TypeValueNode.FnTraitT(base, Rc.clone(names), Rc.clone(params), Rc.clone(result), no_labels(), no_types()));
       if(sig_params(&written).len() == sig_params(sig).len(), {
-        return(written);
+        return(_opened_at(&written, sig));
       });
     },
     _ => ()
@@ -2338,7 +2357,7 @@ _definition_fn_sig :: (fn(lx : &Lower, target : Operand, sig : &TypeValue, ensur
   if(!is_function_type(&written), {
     written = match(closure_fn_trait_of(&written), .Some(declared) => declared, .None => return(Rc.clone(sig.*)));
   });
-  if(sig_params(&written).len() == sig_params(sig).len(), written, Rc.clone(sig.*))
+  if(sig_params(&written).len() == sig_params(sig).len(), _opened_at(&written, sig), Rc.clone(sig.*))
 });
 /// The call `node` of the closure the node `callee` names, through the trait
 /// `declared`: the receiver is lent `&` for `Fn` and `&mut` for `FnMut`, and
