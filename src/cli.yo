@@ -158,7 +158,7 @@
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
 { BodyKind } :: import("./yir/body.yo");
-{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed } :: import("./verifier/prove.yo");
+{ Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
 // The demand-driven module loader, the cached prelude env, the shared codegen
@@ -966,6 +966,11 @@ _check_written_specs :: (fn(tasks : &ArrayList(VerifyTask), ensures(r || (g_spec
 /// What a `check --report` was asked to print.
 _ReportOptions :: struct(json : bool, explain : Option(String));
 derive(_ReportOptions, Clone);
+impl(
+  _ReportOptions,
+  /// Whether the report is lines of rows, which are printed as they come.
+  in_parts : (fn(self : &Self, ensures(!r || !self.json)) -> (r : bool))(!self.json && self.explain.is_none())
+);
 /// Whether bodies are lowered for their checks alone, and not because the
 /// builder's own knob is on: then its counts are nobody's question.
 (mut(g_lowered_to_prove) : bool) = false;
@@ -980,6 +985,13 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
 });
+/// A part of a report on stdout, there for a reader at once.
+_print_part :: (fn(text : &String) -> unit)(
+  if(!text.is_empty(), {
+    println(text);
+    unsafe(fflush(.Some(stdout)));
+  })
+);
 /// Prove what can be proved of the checks written in the modules the command
 /// reads as its own (PROOF_KERNEL §11.2, KR). The other bodies, std's among
 /// them, are read where one of these calls them. A test's body and what a
@@ -992,7 +1004,10 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
 /// A `logic` function and a `lemma` never run, so what their bodies hold is no
 /// check of the program: they have no row. They are kept, for the clause that
 /// calls one.
-_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
+///
+/// With `print` the rows go to stdout as they are there, among them those of the
+/// unchecked clauses.
+_prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
   yir_keep_bodies(false);
   _faults := yir_take_faults();
@@ -1007,23 +1022,35 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     if((every || own) && !gone, which.push(bodies.all.len()));
     bodies.add(body);
   });
-  prove_checks(&bodies, &which, std_path, record, known, io)
+  mut(parts) := ReportParts.new(&g_unchecked_clause_ids.clone());
+  proofs := prove_checks(
+    &bodies,
+    &which,
+    std_path,
+    record,
+    known,
+    &mut ({ parts : &mut parts, print }(rows) => if(print, _print_part(&parts.part(rows)))),
+    io
+  );
+  if(print, _print_part(&rows_text(&parts.waiting)));
+  proofs
 });
-/// Print what `yo check --report` found on stdout, and forget the unchecked
-/// clauses, whose rows are part of it. The summary goes to stderr, as the
+/// Print what `yo check --report` found on stdout, unless `_prove_kept_bodies`
+/// did, and forget the unchecked clauses, whose rows are part of it. The summary goes to stderr, as the
 /// unchecked count does.
 _print_check_report :: (fn(proofs : &Proofs, opts : &_ReportOptions, ensures(g_unchecked_clause_ids.clone().is_empty() || r.is_err())) -> (r : Result(unit, AnyError)))({
   ids := g_unchecked_clause_ids.clone();
   g_unchecked_clause_ids = ArrayList(String).new();
   g_unchecked_clause_seen = HashSet(String).new();
-  text := match(
-    report_text(proofs, &ids, opts.json, &opts.explain),
-    .Ok(t) => t,
-    .Err(why) => {
-      return(.Err(dyn(Box.new(`check: ${why}`))));
-    }
-  );
-  if(!text.is_empty(), println(&text));
+  if(!opts.in_parts(), {
+    match(
+      report_text(proofs, &ids, opts.json, &opts.explain),
+      .Ok(text) => if(!text.is_empty(), println(&text)),
+      .Err(why) => {
+        return(.Err(dyn(Box.new(`check: ${why}`))));
+      }
+    );
+  });
   eprintln(&proofs_summary(proofs, ids.len()));
   .Ok(())
 });
@@ -3874,9 +3901,10 @@ run_check :: (
     fi = (fi + usize(1));
   });
   if(report, {
-    proofs := _prove_kept_bodies(&std_path, false, proofs_to.is_some(), &String.new(), io);
+    opts := _ReportOptions(json : report_json, explain : explain);
+    proofs := _prove_kept_bodies(&std_path, false, proofs_to.is_some(), &String.new(), opts.in_parts(), io);
     match(&proofs_to, .Some(path) => try(io.await(write_string(Path.new(path.as_str()), proofs.records.as_str(), io))), .None => ());
-    try(_print_check_report(&proofs, &_ReportOptions(json : report_json, explain : explain)));
+    try(_print_check_report(&proofs, &opts));
   }, try(_report_unchecked_clauses(&Option(String).None, &Option(Proofs).None, io)));
   if(total > usize(1), {
     passed := (total - failed);
@@ -7282,7 +7310,7 @@ run_compile :: (
       );
     });
     known := match(&known_verdicts, .Some(path) => try(io.await(read_to_string(Path.new(path.as_str()), io))), .None => String.new());
-    proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, io)), Option(Proofs).None);
+    proofs := if(report, Option(Proofs).Some(_prove_kept_bodies(&std_path, report_every, false, &known, contracts_notice_to.is_none(), io)), Option(Proofs).None);
     match(
       &proofs,
       .Some(p) => if(

@@ -139,17 +139,17 @@ test("a function whose checks have cost what it may use tries no more of them, a
   for(yir_take_bodies(), body => bodies.add(body));
   mut(which) := ArrayList(usize).new();
   for(bodies.all.indices(), b => which.push(b));
-  free := prove_checks(&bodies, &which, &std_path, false, &String.new(), io);
+  free := prove_checks(&bodies, &which, &std_path, false, &String.new(), &mut (_ => ()), io);
   tried := (fn(p : &Proofs) -> usize)(p.rows.iter().filter(row => (!row.why.contains("not tried") && !row.why.contains("at the function's entry"))).count());
   assert(free.rows.iter().all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "every check but the entries is proved");
   // The first proof again, as if it had cost all that a function may use.
   first := free.verdicts.iter().filter(v => v.contains("\tproved\t")).next().unwrap().split("\t").map(c => c.to_string()).collect(ArrayList(String));
   dear := `${first(usize(0))}\t${first(usize(1))}\t${first(usize(2))}\t${FUNCTION_WORK}\t`;
-  spent := prove_checks(&bodies, &which, &std_path, false, &dear, io);
+  spent := prove_checks(&bodies, &which, &std_path, false, &dear, &mut (_ => ()), io);
   assert(spent.rows.len() == free.rows.len(), "each check has its row");
   assert((tried(&free) - tried(&spent)) == usize(2), `${tried(&free)} and ${tried(&spent)}: the two after it are not tried`);
   assert(spent.rows.iter().filter(row => (row.function == "second")).all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "another function has its own budget");
   // The same verdicts from a warm run give the same rows.
-  warm := prove_checks(&bodies, &which, &std_path, false, &free.verdicts.join("\n"), io);
+  warm := prove_checks(&bodies, &which, &std_path, false, &free.verdicts.join("\n"), &mut (_ => ()), io);
   assert(proved_set(&warm.rows) == proved_set(&free.rows), "a run that knows the verdicts proves the same set");
 });
