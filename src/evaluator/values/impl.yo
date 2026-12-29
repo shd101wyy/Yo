@@ -5029,7 +5029,13 @@ _find_methods_from_generic_impls_scan :: (
 //                 bug, not a slowdown. A closure growth that changes any
 //                 visibility verdict implies module loads, and any module
 //                 carrying impls bumps the epoch, so (owner, epoch) pins the
-//                 verdict.
+//                 verdict;
+//   trial         whether a definition's body is being tried, and whether the
+//                 question is about an open pattern: an impl's binder binds to
+//                 an open variable only then (`_abstract_bindings_ok`), and
+//                 two types of an unknown constructor unify by shape only in a
+//                 trial. `Slice(T).has_index` has no candidate outside and
+//                 three inside. Rendered with the owner (`_fmg_asked_from`).
 //
 // The caller's env is NOT part of the key: the receiver's SomeT resolution is
 // folded into the resolved-type key, the unify/given synthesis runs in fresh
@@ -5086,6 +5092,16 @@ _fmg_cache_key :: (fn(resolved : &TypeValue, method_name : &String, owner : &Str
   key.push_byte(u8(1));
   key.push_str(owner.as_str());
   key
+});
+/// Where a method is looked up from, as far as the answer depends on it: the
+/// module, whose imports decide which impls are visible, and what a binder may be
+/// bound to.
+_fmg_asked_from :: (fn(ensures(!from.is_empty())) -> (from : String))({
+  from := registration_owner();
+  from.push_byte(u8(1));
+  from.push_str(if(in_def_time_trial(), "t", "-"));
+  from.push_str(if(g_open_pattern_query, "o", "-"));
+  from
 });
 _fmg_cache_clear_fast :: (fn() -> unit)({
   g_fmg_fast.with_mut(xs => xs.clear());
@@ -5181,7 +5197,7 @@ find_methods_from_generic_impls :: (
     });
   });
   epoch := trait_impl_epoch();
-  owner := registration_owner();
+  owner := _fmg_asked_from();
   if(_fmg_cache_usable(), {
     match(
       _fmg_cache_get(&resolved, method_name, &owner, epoch),
@@ -5230,7 +5246,7 @@ find_trait_methods_from_generic_impls :: (
   cache_name.push_byte(u8(1));
   cache_name.push_str(type_key(wanted_trait).as_str());
   epoch := trait_impl_epoch();
-  owner := registration_owner();
+  owner := _fmg_asked_from();
   if(_fmg_cache_usable(), {
     match(
       _fmg_cache_get(&resolved, &cache_name, &owner, epoch),
