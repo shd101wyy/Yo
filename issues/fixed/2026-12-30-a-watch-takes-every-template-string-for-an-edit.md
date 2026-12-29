@@ -42,5 +42,6 @@ whole file was dropped with its importers.
 (`without_minted_digits`). A name of that form that the program wrote itself, edited in its
 digits alone, still counts: `_tree_shows_every_edit` sees it in the text.
 
-Test: `tests/internal/check-watch.test.yo`, "a template string that nobody edited is not an
-edit".
+Tests: `tests/internal/check-watch.test.yo`, "a template string that nobody edited is not an
+edit"; `tests/cli-cases/check-watch-says-what-check-says` saves such a file unchanged and
+wants 0 definitions and 0 files.

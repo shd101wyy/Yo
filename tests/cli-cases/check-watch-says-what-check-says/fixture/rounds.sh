@@ -80,6 +80,20 @@ mid i32 | edit "mid, right" mid.yo
 echo 'export(NOTHING);' | edit "side exports nothing" side.yo
 side n | edit "side again" side.yo
 
+# A definition with a template string is edited only when somebody edited it
+# (issues/fixed/2026-12-30-a-watch-takes-every-template-string-for-an-edit.md).
+lib() { printf '{ String } :: import("std/string");\ntext :: (fn(n : i32) -> String)(`<${n:>%s}>`);\nanswer :: (fn() -> i32)(i32(%s));\nexport(text, answer);\n' "$1" "$2"; }
+work() { sed -n 's/^watch: \(revalidated .*\), .* (.*/  \1/p' log.txt | tail -1; }
+project; lib 4 41 > lib.yo; echo '{ text, answer } :: import("./lib.yo");
+reads_text :: (fn() -> usize)(text(i32(1)).len());
+main :: (fn() -> unit)({
+  _n := answer();
+});
+export(main, reads_text);' > app.yo; start "a template string"
+lib 4 41 | edit "saved as it was" lib.yo; work
+lib 4 42 | edit "answer" lib.yo; work
+lib 5 42 | edit "the template" lib.yo; work
+
 # The rows of a message are those of the text, whichever parse of the file it is from.
 project; top 'true' > top.yo; mid i64 > mid.yo; low i32 n > low.yo; side '(n + absent)' > side.yo; text x '_ := x' > m.yo
 "$YO_SELF_BIN" check . > first.txt 2>&1
