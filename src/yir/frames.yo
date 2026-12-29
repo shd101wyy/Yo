@@ -168,6 +168,13 @@ lay_out_frame :: (fn(body : &mut Body, at_once : &ArrayList(StmtId), ensures(mat
       })
     );
   });
+  mut(param_ends) := (body.kind == BodyKind.Async);
+  for(
+    &kept.members(),
+    l => if(local_role(body, l.*) == LocalRole.Param, {
+      param_ends = false;
+    })
+  );
   // The fields, the widest first, so that none needs padding before it.
   mut(locals) := ArrayList(LocalId).new();
   for(&kept.members(), l => {
@@ -184,7 +191,7 @@ lay_out_frame :: (fn(body : &mut Body, at_once : &ArrayList(StmtId), ensures(mat
   aligned.sort_by((a, b) => match(b.0.cmp(&a.0), .Equal => a.1.cmp(&b.1), other => other));
   locals.clear();
   for(&aligned, row => locals.push(row.1));
-  body.frame = .Some(Frame(locals : locals, states : states));
+  body.frame = .Some(Frame(locals : locals, states : states, param_ends : param_ends));
   .Ok(())
 });
 export(kind_suspends, lay_out_frame);

@@ -8,7 +8,7 @@
 { integer_layout } :: import("../../types/utils.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, can_optimize_as_simple_enum } :: import("../../layout/shape.yo");
-{ Body, PlaceId, ConstId, Operand, OperandList, AggregateKind, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
+{ Body, PlaceId, DataId, StaticId, Operand, OperandList, AggregateKind, CheckKind, CheckFail, CheckShown } :: import("../../yir/body.yo");
 { step_base, operand_type, has_drop_glue } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { c_string_literal } :: import("../shared/c-text.yo");
@@ -200,9 +200,38 @@ _shown :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, shown : Option(C
   layout := match(integer_layout(&step_base(&try(type_of_operand(body, pair.found)))), .Some(l) => l, .None => return(.Err(_form(String.from("a check shows a value that is no integer")))));
   .Ok(_Shown(how : if(layout.signed, u32(2), u32(1)), numbers : `(uint64_t)${try(operand_code(p, n, body, pair.found))}, (uint64_t)${try(operand_code(p, n, body, pair.limit))}`))
 });
-/// The bytes of the constant `id` when they are a literal, as a pointer and a
-/// number that may initialize a static object.
-_literal_bytes :: (fn(body : &Body, id : ConstId, ensures(match(&found, .Some(text) => text.starts_with("(const uint8_t*)"), .None => true))) -> (found : Option(String)))({
+/// `bytes` as a pointer and a number that may initialize a static object.
+_bytes_and_length :: (fn(bytes : &String, ensures(text.starts_with("(const uint8_t*)"))) -> (text : String))(`(const uint8_t*)${c_string_literal(bytes)}, ${bytes.len()}`);
+/// The bytes that the known value `id` is, or is the address of.
+_known_bytes :: (fn(body : &Body, id : DataId, ensures(found.is_none() || (usize(id) < body.data.len()))) -> (found : Option(String)))({
+  if(usize(id) >= body.data.len(), {
+    return(.None);
+  });
+  row := body.data.index(usize(id));
+  match(
+    &row.kind,
+    .Bytes(bytes) => .Some(bytes.clone()),
+    .Address(s, path) => if(path.is_empty() && (usize(s.*) < body.statics.len()), _static_bytes(body, s.*), .None),
+    _ => .None
+  )
+});
+/// The bytes that the static `s` holds.
+_static_bytes :: (fn(body : &Body, s : StaticId, requires(usize(s) < body.statics.len()), ensures(found.is_none() || body.statics.index(usize(s)).value.is_some())) -> (found : Option(String)))(
+  match(
+    body.statics.index(usize(s)).value,
+    .Some(held) => match(body.data.get(usize(held)), .Some(row) => match(&row.kind, .Bytes(bytes) => .Some(bytes.clone()), _ => .None), .None => .None),
+    .None => .None
+  )
+);
+/// The string `o` as a pointer and a number that may initialize a static
+/// object, when its bytes are known where the program is built.
+literal_bytes :: (fn(body : &Body, o : Operand, ensures(match(&found, .Some(text) => text.starts_with("(const uint8_t*)"), .None => true))) -> (found : Option(String)))({
+  id := match(
+    o,
+    .Const(id) => id,
+    .Static(s) => return(if(usize(s) < body.statics.len(), _static_bytes(body, s).map(bytes => _bytes_and_length(&bytes)), .None)),
+    _ => return(.None)
+  );
   if(usize(id) >= body.consts.len(), {
     return(.None);
   });
@@ -210,11 +239,14 @@ _literal_bytes :: (fn(body : &Body, id : ConstId, ensures(match(&found, .Some(te
   made := match(&row.kind, .Made => true, _ => false);
   is_text := match(&step_base(&row.ty), Rc(.ComptimeString) => true, Rc(.Str) => true, _ => match(pointee_of(&row.ty), .Some(to) => match(&step_base(&to), Rc(.Str) => true, _ => false), .None => false));
   quoted := (is_text && (row.text.len() >= usize(2)) && row.text.starts_with("\"") && row.text.ends_with("\""));
-  if(row.value.is_some() || (!made && !quoted), {
-    return(.None);
-  });
-  bytes := if(made, row.text.clone(), str_lit_unquote_bytes(&row.text));
-  .Some(`(const uint8_t*)${c_string_literal(&bytes)}, ${bytes.len()}`)
+  bytes := cond(
+    !is_text => Option(String).None,
+    row.value.is_some() => row.value.and_then(value => _known_bytes(body, value)),
+    made => Option(String).Some(row.text.clone()),
+    quoted => Option(String).Some(str_lit_unquote_bytes(&row.text)),
+    true => Option(String).None
+  );
+  bytes.map(text => _bytes_and_length(&text))
 });
 /// The string `o` as a pointer and a number.
 _bytes :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, o : Operand, ensures(match(&r, .Ok(text) => text.contains(".len"), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
@@ -235,8 +267,8 @@ check :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, kind : CheckK
   holds := try(operand_code(p, n, body, tested));
   site := try(site_arguments(p, n, body, fail.location, at, _is_written(kind)));
   shown := try(_shown(p, n, body, fail.shown));
-  fixed_message := _literal_bytes(body, fail.message);
-  fixed_detail := match(fail.detail, .None => Option(String).Some(String.from("NULL, 0")), .Some(said) => match(said, .Const(id) => _literal_bytes(body, id), _ => Option(String).None));
+  fixed_message := literal_bytes(body, .Const(fail.message));
+  fixed_detail := match(fail.detail, .None => Option(String).Some(String.from("NULL, 0")), .Some(said) => literal_bytes(body, said));
   is_fixed := (fixed_message.is_some() && fixed_detail.is_some() && fail.location.is_none());
   message := match(fixed_message, .Some(text) => text, .None => try(_bytes(p, n, body, .Const(fail.message))));
   detail := match(fixed_detail, .Some(text) => text, .None => match(fail.detail, .Some(said) => try(_bytes(p, n, body, said)), .None => String.from("NULL, 0")));
@@ -266,4 +298,4 @@ drop_place :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, id : Pla
   p.line(`${glue}(${try(address_of(n, &at))});`.as_str());
   .Ok(())
 });
-export(operand, operand_code, type_of_operand, fill, array_of, aggregate, discriminant, len_of, site_arguments, check, drop_place);
+export(operand, operand_code, type_of_operand, fill, array_of, aggregate, discriminant, len_of, site_arguments, literal_bytes, check, drop_place);
