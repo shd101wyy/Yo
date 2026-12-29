@@ -2,7 +2,7 @@
 
 **Severity:** S1 (a use after free from safe code, accepted by v0.2.95, v0.2.96 and develop)
 
-**Status:** open.
+**Status:** fixed in v0.2.97. The repair is at the end.
 
 ```yo
 { println } :: import("std/fmt");
@@ -36,7 +36,7 @@ The loan-facts pass: the lowered body has no `drop` for the temporary, so the re
 The evaluator schedules the drop under the name of a variable, the walk finds no local for it, and leaves it out with the
 note `left out: a scheduled drop of a variable with no local` (`YO_YIR=survey`). Every drop that is left out so can be such a hole.
 
-The tree checker: not looked at.
+The tree checker: see the repair.
 
 ## The same without a `Drop` that reads
 
@@ -85,5 +85,36 @@ Rule V8 reports it 46 times in the compiler's own bodies, in v0.2.96 as in 217fb
 | `src/verifier/lean/graph.yo:479` (`_truth`) | 1 |
 
 `_truth` is the program above. That the 45 have the same cause is assumed from the class; their dump was not read.
-`tests/yir/V8-KNOWN.tsv` has the counts, and `scripts/yir-lower-all.sh` fails when one differs.
 
+## Repair
+
+**The `try`.** The evaluator gives the written `try(…)` node a temporary, and the node the `try` is lowered to is another one.
+The walk bound the temporary's name to no local, so the drop scheduled under that name found none. `lower_recorded`
+(`src/evaluator/yir-build/lowered.yo`) now binds the written node's temporary to the local of the node it became. The body then has
+`drop(_2, scope, uses-origins)`, and the pass refuses the program: E0911.
+
+**Every other drop of the kind.** A drop whose variable has no local is still left out, and the note no longer has to be believed.
+A value the body holds is in a local, and rule V8 of the validator finds a local with drop glue that some path neither
+drops nor moves. Such a finding was a count. It is now a fault of the lowering (`_validated`), so `scripts/yir-lower-all.sh`,
+the internal tests and every run that prints from the lowered bodies fail on it. Two things had to be said right first:
+
+- An enum the body never takes apart is one value. V8 called a missing drop of it `variant-not-stated`, a class that is only reported.
+- `unsafe.cast(&held, Rc(T))` gives a view of what `held` owns. V8 asked for a drop of the view, which is no leak.
+
+**What the left-out drops are.** `YO_YIR=survey` counted 735 of them over std. None is a value the body holds:
+
+| Class | What has no local |
+| --- | --- |
+| at an exit | a variable that is declared after the exit, or not made on the path to it (in `match(it.next(), …)`, the parts of another arm) |
+| at a scope's end | a temporary whose value the call or the literal wrote where it was going: an argument taken by value, a field, the result |
+| at a scope's end | the old value of an assignment, or a scrutinee taken by value, in the trial of a generic body: `Option(T)` has no known glue there, and each instance is judged with its own types |
+| at a scope's end | a name of a closure's or a future's literal, listed by the body around it: the literal is a body of its own |
+
+**The tree checker** accepts the program still. In a `match` over a lent temporary it gives the arm's bindings a place of their own to
+point into (`origin_scrutinee_temporary_place`), so it sees what points into the temporary. What the temporary itself points into (`s`)
+is recorded for no place: loans are kept for bindings, and a temporary has none. The same goes for a temporary that is a receiver, an
+operand or the left side of `&&`. The two checkers must both accept a program, so the program is refused.
+No rule is added to the tree checker, which goes away.
+
+Tests: `tests/origins/unsound/temporary-drop-reads-*.yo` (`try`, `unwrap`, a call, an `Option`, `if`, a block, nested matches, an argument,
+an operand, a condition, a future, a closure, and the counterparts that are accepted), and `tests/internal/yir-validator.test.yo`.
