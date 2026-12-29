@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-28.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-29.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -20,10 +20,10 @@ default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100, and the C backend stays maintained.
 
-## Now: v0.2.96 to v0.2.100, then v0.3.0
+## Now: v0.2.97 to v0.2.100, then v0.3.0
 
-Last published: v0.2.95 (2026-12-28), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.95>.
+Last published: v0.2.96 (2026-12-29), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.96>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -40,9 +40,8 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.96 | **The loan-facts pass becomes the borrow checker** (B4) and closes the S1s that wait for it. The C of a body that does not suspend can be printed from YIR, behind a knob; so can its LLVM IR, with C for each function the LLVM printer lacks. Two checkouts give the same C and share finished builds ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.5). | B4's gate ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.3); a late B4 holds v0.3.0 and not the printer |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. A trait impl stands in the module of its trait, its type, or a type argument of either (E0643, [`TRAIT_COHERENCE`](reference/TRAIT_COHERENCE.md)), so no program's answer depends on who imports what first. The LLVM printer builds the test suite and std on Linux with no function left to C. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter ([what is left](../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)). An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
+| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. A trait impl stands in the module of its trait, its type, or a type argument of either (E0643, [`TRAIT_COHERENCE`](reference/TRAIT_COHERENCE.md)), so no program's answer depends on who imports what first. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter ([what is left](../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)). An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
 | v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
 | v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
@@ -69,25 +68,28 @@ release.
 
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
-program: std is evaluated once per toolchain and stored (Linux in v0.2.97, macOS
-and Windows in v0.2.98). Beside it the compiler's own build, from v0.2.96. None
-holds a release.
+program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
+macOS and Windows). Beside it the compiler's own build, from v0.2.96: v0.2.97
+takes 40% fewer instructions to check the compiler's source (measured on its
+branch). None holds a release.
 
-### v0.2.96, piece by piece
+### v0.2.97, piece by piece
 
-Open:
+It is not cut without these:
 
-- The borrow checker (B4): the loan-facts pass decides, and it has a verdict on every body of `src/` and `std/`. In v0.2.96 the tree checker must accept too; the pass decides alone and the tree checker is deleted once the conditions of [`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5 (2a) hold, planned for v0.2.97.
-- The C printer that reads YIR, and the calling convention its LLVM twin needs ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14, [`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
+- No safe program found so far reads freed memory where v0.2.95 refused it: a future that nothing awaits is dropped after the value its `Drop` reads.
+- `map` over items that hold a borrow is accepted again, together with its root: an `impl` keeps the function bound of its `where`, and says which of its parameters may take values of another (S1).
+- A `match` on a text view of a temporary reads the text before the temporary is released (S1); a variable written with the type `str` is an error (S1).
+- No check is called `proved` because of a write that the prover did not see.
+
+Open, in the order they land:
+
+- The evaluator does less of the same work twice (40% fewer instructions for `check ./src`), and the names in the emitted C no longer depend on the order in which things are compiled ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
+- The loan-facts pass gives a verdict on nine more forms of function. While one form is left it does not decide alone ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
+- `async`, `gen` and `coro` through the C printer that reads YIR ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14), and `gen` and `coro` through the LLVM printer ([`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
 - The bundled C toolchain on Linux is published and opt-in. Before it is the default, G-T runs on every develop push and is green ten times ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
-- The names in the emitted C no longer depend on the order in which things are compiled, which the stored std needs first ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
 
-Open fixes:
-
-- Seven faults of async code, two of them S1s.
-- `--report` on a very large function takes gigabytes, because each check keeps a full copy of the facts before it.
-
-Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2.
+Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2; its ten batteries count once the raw-pointer fix is on develop.
 
 ### Rules until v0.3.0
 
@@ -95,7 +97,7 @@ Beside these, and holding nothing: the proof steps. What separates `--report` fr
 - **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
 - **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
-- **When lanes or build slots are short**: first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
+- **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
 
 ## v0.3.0
 
@@ -119,31 +121,47 @@ unscheduled list or closed
 [`SERIES_0_3`](backlog/SERIES_0_3.md) is the item list of each row below, with
 its gates, and counts as part of this roadmap.
 
-**The main theme is the correctness of a program that a model wrote.** A
-contract is an assert, and an assert checks only the inputs some run supplies.
-So each firm release adds one check that the author model did not write.
+**The order: proofs, then the compiler's speed, then correctness and everything
+else** (maintainer, 2026-12-29; `SERIES_0_3.order`). When lanes or build slots
+are short, a higher rank is staffed first. The goal under it has not changed: a
+program that a model wrote is right. A contract is an assert, and an assert
+checks only the inputs some run supplies; a proof covers them all. So what a
+proof stands on is proof work too: an S1 that breaks what a proof assumes, and
+the tests that look for a false one.
 
-| Release | The check it adds | Beside it | What its notes may then say |
-| --- | --- | --- | --- |
-| v0.3.1 | **Sound, and nothing assumed silently.** Every open S1 is closed, a nightly job compiles generated programs, and `yo audit` keeps a committed list of what a package assumes. | `x.narrow(T)` and `x.truncate(T)`, async generators (AG-1), number formatting without libc, a new performance baseline | "Safe code that the checker accepts has no memory-safety hole", if `scripts/test7.sh` passes and no S1 is open; [one more condition is undecided](../issues/questions/2026-12-22-may-v0-3-1-claim-soundness-before-the-second-opinion-has-run-clean.md) |
-| v0.3.2 | **Checked on inputs nobody chose.** `yo test --props` generates inputs for every contracted function, and every clause runs in a test build. | Fewer repair rounds for a model: better diagnostics, `yo gate`, `todo()`; async generators (AG-2, AG-3); the async DNS resolver | "Every clause that can run is run, on inputs its author did not choose" |
-| v0.3.3 | **A weak contract is named.** `yo test --strength` tries wrong bodies against each contract, and `yo context --spec` prints the page a person reads. | A fast `yo check`: std on demand, forked checking, less memory | "A weak contract on an exported function is named" |
+| Release | 1. Proofs | 2. The compiler's speed | 3. Correctness and the rest | What its notes may then say |
+| --- | --- | --- | --- | --- |
+| v0.3.1 | **Every build says what is proved**: a budget and a cache make the report cheap enough to need no flag. A call whose `requires` is proved skips the check (KE2). `yo test --props` generates inputs, which erasing by default waits for. Loops, calls and function values stop hiding what a program says: they are most of the 1,947 checks of std that are not proved (2,614 are) | A new baseline; the stored std on every host; a build with nothing to do under 1 s | Every open S1; a nightly job of generated programs; `yo audit`; `x.narrow(T)`; async generators (AG-1); number formatting without libc | "Every build says which of its checks are proved" |
+| v0.3.2 | **Proved checks are erased by default** (S6b). Products, bit operations, and clauses that call a contracted function (K5). The encoder's other sorts start (K4) | **An edit costs what it changes**: 5 s for one line of markdown-yo (232 s in v0.2.94). std on demand | Every clause runs in a test build; fewer repair rounds (better diagnostics, `yo gate`, `todo()`); AG-2, AG-3; the async DNS resolver | "A proved check is not in the program" |
+| v0.3.3 | **Facts about every element**: sorted, a `for` over a list, `lemma` by induction, termination (K4, K5). The parity count is published | Forked checking, less memory, a faster self-build | `yo test --strength` names a weak contract; `yo context --spec` prints the page a person reads | "A weak contract on an exported function is named" |
 
-A release cut without its check drops the sentence and not the date. No release
+A release cut without its item drops the sentence and not the date. No release
 calls a program "correct": that needs a person who read its spec (SERIES_0_3
-§1).
+§1). "Safe code that the checker accepts has no memory-safety hole" may be said
+by the first release with no open S1 whose candidate passes `scripts/test7.sh`
+([one more condition is undecided](../issues/questions/2026-12-22-may-v0-3-1-claim-soundness-before-the-second-opinion-has-run-clean.md)).
 
-**The kernel track** runs beside every release: a call whose `requires` is
-proved skips the check (KE2, v0.3.1), erase by default (S6b, not before
-v0.3.2), then parity (K6), and after it written specs by default (S6d) and
-proved by default (S7). K6, S6d and S7 have no date
-([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2, SERIES_0_3 §5).
+**From v0.3.4 the proofs set the releases** (maintainer, 2026-12-29: K6, S6d and S7 are planned in 0.3.x). Each row
+needs the one above it, so the order is fixed; the number is a target. A row lands when its gate holds, and if a release
+is needed before that, the rows move down by one. The compiler's speed (what v0.3.3 leaves) and the themes below fill
+the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) §5).
+
+| Release | Proofs | It lands when | What its notes may then say |
+| --- | --- | --- | --- |
+| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week | "No clause of a contract goes unchecked: it is proved, or it runs" |
+| v0.3.5 | **Written specs by default (S6d)**, in every package with a `yo.toml` | at most 15% of std's exported functions are waived; the eval has run and passed (its cost, about 100 USD, is not approved yet) | "Every function says what it promises, or is listed as one that does not" |
+| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "std is proved, except where it says `unsafe`" |
+| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | "The compiler is proved, except where it says `unsafe`" |
+| v0.3.8 | **Proved by default (S7)**: a function is proved, or contains `unsafe(...)`, or the build fails. No list exempts one | PD1 to PD9 of [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) | "What is not proved does not build" |
+
+v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
+from the count of v0.3.3.
 
 **The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
 missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
-**Then, in this order.** A theme has no number and no date, and takes the
+**Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the
 releases its gate needs (SERIES_0_3 §6).
 
 1. **Rust-parity borrows**: scoped threads, lending iterators, `Rc(&T)`, the container walls ([`BORROW_CHECKER_COMPLETENESS`](backlog/BORROW_CHECKER_COMPLETENESS.md)).
