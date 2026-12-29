@@ -675,7 +675,9 @@ night (`--upstream`). The suite is untrusted data: never run anything from it.
 
 `python3 -I scripts/kernel-mutants.py --bin <binary> --suite <tarball> --seed N` alters the suite's valid exports so that
 the right verdict is known without another checker, and reports each mutant that is accepted, crashes or gets no
-verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`.
+verdict. The nightly job runs it with a new seed. Run it after a change to `src/kernel/`. An accepted mutant is an S1
+until the altered field is shown to say nothing: then `says_the_same` in the script gets the reason, and its
+`--self-test` a check. The order of a block's recursors is such a field.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 
