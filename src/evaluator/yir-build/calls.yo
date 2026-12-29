@@ -899,6 +899,11 @@ _push_impl_origins :: (
 /// `.None` for the body's own (`recur`) or one nothing resolved. A binder of
 /// a value (`generic(N : usize)`) has no type and no entry.
 ///
+/// The result of a function that names a compile-time parameter (`-> Box(N)`) is a
+/// variable of its own in the definition's type, which was made before `N` had a
+/// value. No call binds it: its type is the one that `seen`, the call's signature,
+/// has there.
+///
 /// A binder with no binding is a fault. It is left as the type variable it
 /// is, which leaves the body open, only where `resolved` is false: the
 /// callee was not specialized, as in the trial of a generic body.
@@ -908,6 +913,7 @@ _type_args_of :: (
     node : &AstExpr,
     callee : &Option(EvalValue),
     at_call : &Option(_Sig),
+    seen : &Option(TypeValue),
     declared : &TypeValue,
     flags : &ArrayList(bool),
     resolved : bool,
@@ -962,7 +968,7 @@ _type_args_of :: (
       ty := match(
         known,
         .Some(t) => t,
-        .None => match(open, .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node))))
+        .None => match(open, .Some(t) => t, .None => match(_seen_at(declared, flags, seen, &name), .Some(t) => t, .None => return(.Err(lx.fault("type-argument", `nothing binds \`${name}\` of \`${_callee_name(node)}\` at this call`, node)))))
       );
       entries.push(TypeArg(name : name, ty : stored_type(&ty, true)));
     });
@@ -1465,7 +1471,7 @@ _enter_function :: (
   def_registered := get_func_type(&def);
   def_ty := if(is_function_type(&def_registered), def_registered, Rc.clone(declared));
   def_flags := _flags_at(&def, &def_ty);
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &def_ty, &def_flags, base.is_some()));
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).Some(Rc.clone(value)), &Option(_Sig).None, &Option(TypeValue).Some(Rc.clone(sig)), &def_ty, &def_flags, base.is_some()));
   def_sig := _runtime_sig(&def_ty, &def_flags);
   f := lx.b.add_fn(name, def, &def_sig, sig, &type_args, Option(FuncId).Some(fid.clone()));
   _say_what_it_holds(lx, f, noted_result(&def_sig, &fid, sig, &type_args, true));
@@ -1705,7 +1711,7 @@ _call_self :: (
   lowered := try(_lower_args(lx, args, &declared_sig.slots, &mut lends));
   sig := _at_futures(lx, &at_call, declared_sig, &lowered);
   operands := _futures_moved(lowered, &sig.slots);
-  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &def_ty, &flags, instance != def));
+  type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).None, &Option(TypeValue).Some(Rc.clone(sig.ty)), &def_ty, &flags, instance != def));
   f := lx.b.add_fn(_callee_name(node), def, &_runtime_sig(&def_ty, &flags), &sig.ty, &type_args, Option(FuncId).Some(instance));
   try(_fill_slots(lx, args, &operands, f));
   _emit_call(lx, node, Callee.Direct(f : f), &operands, &sig.result, &lends, want)
@@ -1714,9 +1720,11 @@ _call_self :: (
 /// `instance`: a call of the closure whose record the body is lent, lent
 /// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
 /// of an `FnOnce` owns its record and may have moved out of it: such a call
-/// is counted `unlowered: recur of a literal`. The body of a future that never
-/// suspends is such a closure too. The evaluator refuses `recur` in a body
-/// that suspends (`reject_recur_of_suspending_body`, `reject_recur_in_gen_body`).
+/// is counted `unlowered: recur of a literal`; the evaluator refuses it where
+/// the literal has a capture list (E0913). The body of a future calls itself
+/// so too: one that never suspends is such a closure, and `recur` is refused in
+/// one that does (`reject_recur_of_suspending_body`). A generator's body is no
+/// function (`reject_recur_in_gen_body`).
 _call_own_closure :: (
   fn(
     lx : &mut Lower,
@@ -1951,6 +1959,16 @@ _read_at :: (fn(declared : &TypeValue, sig : &_Sig, name : &String, ensures(read
   });
   .None
 });
+/// The type the variable `name` of `declared`, a definition's type with the
+/// compile-time parameters `flags`, has in `seen`, the signature of a call over the
+/// run-time parameters alone.
+_seen_at :: (fn(declared : &TypeValue, flags : &ArrayList(bool), seen : &Option(TypeValue), name : &String, ensures(read.is_none() || seen.is_some())) -> (read : Option(TypeValue)))(
+  match(
+    seen,
+    .Some(sig) => _read_at(&_runtime_sig(declared, flags), &_Sig(ty : Rc.clone(sig), slots : sig_params(sig), result : fn_result_slot(sig)), name),
+    .None => .None
+  )
+);
 /// The type of the member `label` of the one trait of `bounds` that has it, as
 /// that trait writes it: `next : (fn(self : &mut Self) -> Option(Item))`, with
 /// `Item` the trait's own variable also where the bound says what it is.
@@ -2089,7 +2107,7 @@ _call_named :: (
     written,
     .Some(w) => lx.b.add_fn(_callee_name(node), FuncId.new(def), &w.sig, &at_call.ty, &w.type_args, instance),
     .None => {
-      type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), declared, &ArrayList(bool).new(), false));
+      type_args := try(_type_args_of(lx, node, &Option(EvalValue).None, &Option(_Sig).Some(at_call.clone()), &Option(TypeValue).None, declared, &ArrayList(bool).new(), false));
       lx.b.add_fn(_callee_name(node), FuncId.new(def), declared, &at_call.ty, &type_args, instance)
     }
   );
