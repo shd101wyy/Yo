@@ -416,6 +416,28 @@ future_value_shape :: (fn(capture_type : &Option(TypeValue), lent_labels : &Arra
 some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
   match(t, Rc(.SomeT({ bounds })) => bounds.required().iter().any(b => is_future_trait_type(b)), _ => false)
 );
+/// The key of the output of the future that `t` says: a `Future(...)`, or the
+/// type variable of an `Impl(Future(T))`.
+_future_output_key :: (fn(t : &TypeValue, ensures(match(&key, .Some(text) => (text.len() > usize(0)), .None => true))) -> (key : Option(String)))(
+  match(
+    t,
+    Rc(.FutureTraitT({ output })) => .Some(type_key(&resolution_chain_end(output))),
+    Rc(.SomeT({ bounds })) => {
+      for(bounds.required(), bound => {
+        found := recur(&bound);
+        if(found.is_some(), {
+          return(found);
+        });
+      });
+      .None
+    },
+    _ => .None
+  )
+);
+/// `a` and `b` are `Impl(Future(T))` with the same output.
+same_future_output :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || !is_unit_type(a))) -> (same : bool))(
+  match(_future_output_key(a), .Some(output) => (_future_output_key(b) == Option(String).Some(output)), .None => false)
+);
 /// The extern type a future type variable stands for (`IoFuture` over
 /// `__yo_io_future_t`): it is heap-backed, so its value is a pointer.
 _is_extern_future :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r : bool))(
@@ -595,6 +617,7 @@ export(
   dyn_box_shape,
   future_value_shape,
   some_t_requires_future,
+  same_future_output,
   is_erased_type,
   declared_shape,
   type_shape

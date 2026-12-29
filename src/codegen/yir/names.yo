@@ -14,7 +14,7 @@
 { Token } :: import("../../token.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { is_unit_type, is_dyn_type } :: import("../../types/guards.yo");
-{ MemberName } :: import("../../layout/shape.yo");
+{ MemberName, same_future_output } :: import("../../layout/shape.yo");
 /// A function of the program as its prototype was written.
 CSymbol :: struct(
   name : String,
@@ -27,10 +27,20 @@ CSymbol :: struct(
   /// Its first C parameter is the capture record.
   takes_captures : bool,
   /// The future of the C type `result`, where the function returns one that
-  /// its body says and `sig` may not (`Impl(Future(T))`).
+  /// its body says and `sig` may not (`Impl(Future(T))`). Two instances of a
+  /// generic function share the nodes of a closure in it, so this may be the
+  /// future of the other one: `future_like` compares the outputs.
   (future : Option(TypeValue)) ?= .None
 );
 derive(CSymbol, Clone);
+impl(
+  CSymbol,
+  /// The future the function returns, where its caller holds it as `ty` and
+  /// expects the same output of it.
+  future_like : (fn(self : &Self, ty : &TypeValue, ensures(match(&like, .Some(_) => self.future.is_some(), .None => true))) -> (like : Option(TypeValue)))(
+    match(&self.future, .Some(future) => if(same_future_output(future, ty), Option(TypeValue).Some(Rc.clone(future)), .None), .None => .None)
+  )
+);
 /// The C names of the future of one `io.async`, whose value is what it holds
 /// until it starts and whose cell its constructor makes.
 CFuture :: struct(

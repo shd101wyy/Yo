@@ -123,7 +123,8 @@ _is_future_slot :: (fn(slot : &TypeValue, ensures(!is || !is_function_type(slot)
 /// goes to was given the function's (`_settle_futures`, switch.yo).
 _result_of :: (fn(n : &mut Dyn(CNames), sig : &TypeValue, code : &String, symbol : &CSymbol, name : &String, ensures(r.is_ok() || symbol.future.is_none())) -> (r : Result(CValue, Unprinted)))({
   called := _result(n, sig, code.clone(), &Option(String).Some(symbol.result.clone()), name);
-  if(called.is_err() && symbol.future.is_some(), .Ok(CValue.Code(code : code.clone())), called)
+  settled := match(sig_result(sig), .Some(slot) => symbol.future_like(&match(&slot, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(slot))).is_some(), .None => false);
+  if(called.is_err() && settled, .Ok(CValue.Code(code : code.clone())), called)
 });
 /// The call of the program's function `f`.
 _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, args : OperandList, ensures(r.is_err() || (body.operands.len() >= usize(args.count)))) -> (r : Result(CValue, Unprinted)))({
