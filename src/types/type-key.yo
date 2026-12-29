@@ -10,7 +10,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_label_lists, SharedList, no_discriminants } :: import("./definitions.yo");
-{ type_to_string, bump_type_key_epoch, type_key_epoch, type_shape_epoch } :: import("./string.yo");
+{ type_to_string, bump_type_key_epoch, type_key_epoch, type_finals_epoch, type_cells_read } :: import("./string.yo");
 { resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, enum_final_recorded_args, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { is_type_hierarchy_type, is_unit_type, is_some_type, enum_decl_identity, enum_is_recursive, is_prelude_enum_decl } :: import("./guards.yo");
 { is_bound_closure_identity, resolve_cell_chain, enum_phantom_type_args_masked, type_mentions_some_type, type_mentions_open_parameter, type_identity_slot, type_identity_slot_holds } :: import("./utils.yo");
@@ -1015,14 +1015,14 @@ TYPE_IDENTITY_CACHE_CAP :: usize(16384);
 (mut(g_type_key_memo_check) : u8) = u8(0);
 /// Whether an identity cache may record `ty`: it mentions no `SomeT`
 /// (`type_mentions_some_type`), so no part of it grows in place. Judged once
-/// per handle and type-shape epoch: the walk reads the nodes and the finals of
-/// the shells, and no name. `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each
+/// per handle and epoch of the finals: the walk reads the nodes and the finals of
+/// the shells, and no name; one that read a cell is not remembered (`type_cells_read`). `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each
 /// hit.
 type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
-  if(g_tk_cacheable_epoch != type_shape_epoch(), {
+  if(g_tk_cacheable_epoch != type_finals_epoch(), {
     g_tk_cacheable_handles.with_mut(xs => xs.clear());
     g_tk_cacheable_answers.with_mut(xs => xs.clear());
-    g_tk_cacheable_epoch = type_shape_epoch();
+    g_tk_cacheable_epoch = type_finals_epoch();
   });
   (slot : usize) = g_tk_cacheable_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
   if(g_tk_cacheable_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
@@ -1032,9 +1032,9 @@ type_identity_cacheable :: (fn(ty : &TypeValue) -> bool)({
     });
     return(known);
   });
-  shape_epoch := type_shape_epoch();
+  (epoch, cells_before) := (type_finals_epoch(), type_cells_read());
   answer := !type_mentions_some_type(ty);
-  if(shape_epoch == type_shape_epoch(), {
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
     if(g_tk_cacheable_handles.with(_c_len_1) >= TYPE_IDENTITY_CACHE_CAP, {
       g_tk_cacheable_handles.with_mut(xs => xs.clear());
       g_tk_cacheable_answers.with_mut(xs => xs.clear());

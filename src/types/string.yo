@@ -56,10 +56,27 @@ type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
 /// stamped with this epoch. It is not `g_type_key_epoch`, which `type_key`
 /// moves when it registers a signature.
 (mut(g_type_shape_epoch) : u64) = u64(0);
+/// The part of the type-shape epoch that is about the shell finals alone. The bounds
+/// of a type variable and the members of a trait grow with nearly every declaration,
+/// a final that somebody asked for is rare: the memo of a walk that read neither
+/// (`type_cells_read`) is stamped with this one.
+(mut(g_type_finals_epoch) : u64) = u64(0);
+bump_type_finals_epoch :: (fn(ensures(g_type_finals_epoch > old(g_type_finals_epoch))) -> unit)({
+  g_type_finals_epoch = (g_type_finals_epoch + u64(1));
+});
+type_finals_epoch :: (fn(ensures(e == g_type_finals_epoch)) -> (e : u64))(g_type_finals_epoch);
+/// How many times a walk of a type's nodes read what only the type-shape epoch
+/// covers: the bounds of a variable (`is_opaque_value_type`, types/utils.yo), and a
+/// substituted final, whose key spells them (`shell_subst_final`, types/creators.yo).
+(mut(g_type_cells_read) : u64) = u64(0);
+note_type_cell_read :: (fn(ensures(g_type_cells_read > old(g_type_cells_read))) -> unit)({
+  g_type_cells_read = (g_type_cells_read + u64(1));
+});
+type_cells_read :: (fn(ensures(n == g_type_cells_read)) -> (n : u64))(g_type_cells_read);
 bump_type_shape_epoch :: (fn() -> unit)({
   g_type_shape_epoch = (g_type_shape_epoch + u64(1));
 });
-type_shape_epoch :: (fn() -> u64)(g_type_shape_epoch);
+type_shape_epoch :: (fn(ensures(e >= g_type_finals_epoch)) -> (e : u64))(g_type_shape_epoch + g_type_finals_epoch);
 /// Bumped when a registry about one type id, other than those of the
 /// type-shape epoch, gains an entry: the constructor that made an enum
 /// (`register_enum_cfid`) and a constructor's value
@@ -129,10 +146,11 @@ type_fact_added :: (fn(fact : TypeFact, id : &String, ensures(g_type_facts_epoch
 type_fact_changed :: (fn(ensures(g_type_facts_epoch > old(g_type_facts_epoch))) -> unit)({
   g_type_facts_epoch = (g_type_facts_epoch + u64(1));
 });
+type_facts_epoch :: (fn(ensures(e == g_type_facts_epoch)) -> (e : u64))(g_type_facts_epoch);
 /// The epoch of a memo whose answer may read anything about a closed type: its
 /// key, its shape and the facts beside it. Each part only grows, so the sum is
 /// the same only when each part is. The impls have their own, `trait_impl_epoch`.
-type_answers_epoch :: (fn(ensures(e >= g_type_facts_epoch)) -> (e : u64))(g_type_key_epoch + g_type_shape_epoch + g_type_facts_epoch);
+type_answers_epoch :: (fn(ensures(e >= g_type_facts_epoch)) -> (e : u64))(g_type_key_epoch + type_shape_epoch() + g_type_facts_epoch);
 /// Record `display` (`Ctor(Arg, …)`) for the type with id `type_id`. The
 /// first registration wins — one id is minted by one constructor call.
 register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit)({
@@ -705,5 +723,5 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
 export(register_type_display_name, type_text_moved, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_ctor_epoch, type_ctor_epoch);
-export(TypeFact, note_type_fact_missing, type_fact_added, type_fact_changed, type_answers_epoch);
+export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_finals_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, bump_type_ctor_epoch, type_ctor_epoch);
+export(TypeFact, type_facts_epoch, note_type_fact_missing, type_fact_added, type_fact_changed, type_answers_epoch);

@@ -20,7 +20,7 @@
 { mm_set_open_document, mm_forget_open_document, resolve_std_path } :: import("../../src/module-manager.yo");
 { register_derived_marker, is_type_registered_as_trait } :: import("../../src/evaluator/trait-checking.yo");
 { trait_impl_epoch } :: import("../../src/types/utils.yo");
-{ GenericImplEntry, register_generic_impl, find_methods_from_generic_impls, generic_impl_binder_bound_counts, impls_of_constructor_method, note_concrete_ctor_method } :: import("../../src/evaluator/values/impl.yo");
+{ GenericImplEntry, register_generic_impl, find_methods_from_generic_impls, generic_impl_binder_bound_counts, impls_of_constructor_method, note_concrete_ctor_method, open_question, close_question, meet_question, meet_questions, is_any_question_open, begin_question_search, end_question_search } :: import("../../src/evaluator/values/impl.yo");
 {
   Environment,
   add_where_clause_constraint_for_type_application,
@@ -857,4 +857,26 @@ test("find_methods_from_generic_impls: the answer outside a trial is not given i
   _on := trial_flag_set(false);
   assert(find_methods_from_generic_impls(&open, &method, &env).len() == usize(0), "and outside it is not");
   assert(trait_impl_epoch() == before, "all in one epoch");
+});
+test("a remembered answer is not given below a question that its search read", {
+  (a, b) := (String.from("A:Comptime"), String.from("B:Comptime"));
+  meet_question(&a);
+  whole_from := begin_question_search();
+  meet_question(&a);
+  part_from := begin_question_search();
+  meet_question(&b);
+  meet_question(&b);
+  part := end_question_search(part_from);
+  whole := end_question_search(whole_from);
+  assert(part.len() == usize(1), "each question once, and none from before the search");
+  assert(whole.len() == usize(2), "a search has the questions of those inside it");
+  assert(!is_any_question_open(&whole), "none is open");
+  open_question(&a);
+  assert(is_any_question_open(&whole), "the outer answer read the guard of `A`");
+  assert(!is_any_question_open(&part), "the inner one did not");
+  taken_from := begin_question_search();
+  meet_questions(&whole);
+  assert(is_any_question_open(&end_question_search(taken_from)), "neither is one that took the outer answer given");
+  close_question();
+  assert(!is_any_question_open(&whole), "`A` is closed again");
 });

@@ -106,7 +106,7 @@
 } :: import("./type-trait-methods.yo");
 { reject_clauseless_member_function, reject_observer_member_form, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { t_origin_of_argument, origin_argument_mark, origins_in_order, is_origin_kind, is_static_origin, t_origin_static, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_reference_with_origin, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body, no_labels, t_slot_origin_names, origin_names_contain, t_origin_elided } :: import("../../types/definitions.yo");
-{ type_to_string, type_key_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
+{ type_to_string, type_key_epoch, type_facts_epoch, bump_type_shape_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions, nominal_values_differ } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, unique_box_payload_type, is_type_parameter_type, enum_decls_differ } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
@@ -114,7 +114,7 @@
 { Substitution, subst_new, subst_add, subst_limit_to, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
 { type_identity_slot, type_identity_slot_holds, get_all_some_types, gen_drop_uses_roots, is_gen_struct_type, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text, type_exposes_raw_pointer, is_type_variable, somes_all_opaque_values, opaque_types_text, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_key, trait_instance_key, integer_argument_text, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_cacheable, type_key_memo_check_enabled, no_value_bindings } :: import("../../types/type-key.yo");
-{ stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
+{ fnv1a64, stable_func_id, debug_knob, trace_dispatch, trace_impl_origins, trace_warm, canonical_module_path, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
 { note_opaque_result } :: import("../../lowering-records.yo");
 { header_values_exclude, HEADER_VARIABLE, HeaderBindings, header_bindings_new, header_applied, header_variable_name, header_variables, shown_header_type, nominal_root_identity, unify_headers, unify_header_lists, header_values_agree } :: import("./impl-header.yo");
@@ -166,6 +166,8 @@
   pending_answers_waited,
   register_pending_move_only_impls,
   move_only_impls_pending,
+  move_only_impls_noted,
+  move_only_impl_pending_of,
   force_pending_trait_impls_for_type_name,
   type_head_name_for_impl_forcing,
   type_head_of,
@@ -363,6 +365,66 @@ derive(ConcreteInherentMember, Clone);
 /// How deep `_param_clause_holds` has recursed (a generic impl's own clause
 /// judged through it): bounded, as the trait checks are.
 (mut(g_param_clause_depth) : usize) = usize(0);
+/// How often a question about a type and a trait was given up: it found itself
+/// already open, or the search had gone too deep. An answer that was found while the
+/// count stayed does not depend on the questions that were open above it.
+(mut(g_question_cuts) : u64) = u64(0);
+note_question_cut :: (fn(ensures(g_question_cuts > old(g_question_cuts))) -> unit)({
+  g_question_cuts = (g_question_cuts + u64(1));
+});
+question_cuts :: (fn(ensures(n == g_question_cuts)) -> (n : u64))(g_question_cuts);
+/// The questions about a type and a trait that are open, each by its key's hash:
+/// those of the four guards that cut a cycle.
+(g_questions_open : RefCell(ArrayList(u64))) = RefCell(ArrayList(u64)).new(ArrayList(u64).new());
+open_question :: (fn(key : &String, ensures(!g_questions_open.with(_c_is_empty_u64))) -> unit)({
+  question := fnv1a64(key);
+  g_questions_open.with_mut({ question }(xs) => xs.push(question));
+});
+close_question :: (fn(ensures(g_questions_open.with(_c_len_u64) <= old(g_questions_open.with(_c_len_u64)))) -> unit)({
+  _ := g_questions_open.with_mut(xs => xs.pop());
+});
+/// The questions whose guard was read while an answer that will be remembered was
+/// searched. Below an open question the answer stands when none of these is that
+/// one. It is not enough that no cycle was cut: a key names a struct by its id,
+/// which its unfinished shell and every instance made of it share, so a question
+/// about the one is cut below the same question about the other.
+(g_questions_met : RefCell(ArrayList(u64))) = RefCell(ArrayList(u64)).new(ArrayList(u64).new());
+/// How many searches want them.
+(mut(g_question_searches) : usize) = usize(0);
+meet_question :: (fn(key : &String, ensures(g_questions_met.with(_c_len_u64) >= old(g_questions_met.with(_c_len_u64)))) -> unit)(
+  if(g_question_searches > usize(0), {
+    question := fnv1a64(key);
+    g_questions_met.with_mut({ question }(xs) => xs.push(question));
+  })
+);
+/// The questions of a remembered answer are those of a search that takes it.
+meet_questions :: (fn(met : &ArrayList(u64), ensures(g_questions_met.with(_c_len_u64) >= old(g_questions_met.with(_c_len_u64)))) -> unit)(
+  if(g_question_searches > usize(0), {
+    g_questions_met.with_mut({ met : met.clone() }(xs) => xs.extend_from_slice(met.as_slice()));
+  })
+);
+is_any_question_open :: (fn(met : &ArrayList(u64), ensures(!r || (met.len() > usize(0)))) -> (r : bool))(
+  g_questions_open.with({ met }(open) => open.iter().any({ met }(question) => met.contains(question)))
+);
+/// Begin to note them; the place to hand to `end_question_search`.
+begin_question_search :: (fn(ensures(from == g_questions_met.with(_c_len_u64))) -> (from : usize))({
+  g_question_searches = (g_question_searches + usize(1));
+  g_questions_met.with(_c_len_u64)
+});
+/// Those met since `from`, each once. A search around this one keeps them.
+end_question_search :: (fn(from : usize, ensures(met.len() <= old(g_questions_met.with(_c_len_u64)))) -> (met : ArrayList(u64)))({
+  g_question_searches = (g_question_searches - usize(1));
+  kept := (g_question_searches > usize(0));
+  g_questions_met.with_mut({ from, kept }(xs) => {
+    once := ArrayList(u64).new();
+    for(from .. xs.len(), i => if(!once.contains(&xs(i)), once.push(xs(i))));
+    xs.truncate(from);
+    if(kept, xs.extend_from_slice(once.as_slice()));
+    once
+  })
+});
+_c_is_empty_u64 :: (fn(xs : &ArrayList(u64), ensures(r == (xs.len() == usize(0)))) -> (r : bool))(xs.is_empty());
+_c_len_u64 :: (fn(xs : &ArrayList(u64), ensures(n == xs.len())) -> (n : usize))(xs.len());
 // Registry storage (two parallel ArrayLists — avoids HashMap dependency).
 (g_impl_registry_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The position of each key in `g_impl_registry_keys`. A key is only ever
@@ -809,6 +871,11 @@ derive(MoveOnlyDecl, Clone);
 (g_move_only_fast : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
 (g_move_only_fast_answers : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (mut(g_move_only_fast_epoch) : u64) = u64(0);
+/// The pending `Drop` impls noted (`move_only_impls_noted`) and the epoch of the facts
+/// beside the types when its entries were known to be of types that no pending
+/// one names.
+(mut(g_move_only_fast_noted) : u64) = u64(0);
+(mut(g_move_only_fast_facts) : u64) = u64(0);
 /// `type_key`s being answered: a generic impl's where-clause check can ask
 /// about the same type again (it reaches `type_needs_drop`).
 (g_move_only_in_flight : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
@@ -1777,6 +1844,8 @@ _where_trait_mentions_no_forall :: (fn(ty : &TypeValue, foralls : &ArrayList(Typ
 /// How deep the trait-argument recovery (`_bind_forall_from_trait_args`)
 /// runs, through the generic impls of a where-clause's subject.
 (mut(g_trait_arg_bind_depth) : usize) = usize(0);
+/// Is a search for an impl inside one of the two that end at a depth?
+impl_clause_depth_is_counted :: (fn(ensures(r == ((g_param_clause_depth > usize(0)) || (g_trait_arg_bind_depth > usize(0))))) -> (r : bool))((g_param_clause_depth > usize(0)) || (g_trait_arg_bind_depth > usize(0)));
 /// The type `given` holds where `pattern`, a type over the impl binder
 /// `name`, holds that binder: the two walked side by side through slots,
 /// references, pointers, functions and type arguments. `.None` when
@@ -1949,7 +2018,7 @@ _trait_instances_of :: (fn(subject : &TypeValue, base : &String, env : &Environm
       );
     });
     g_trait_arg_bind_depth = (g_trait_arg_bind_depth - usize(1));
-  });
+  }, note_question_cut());
   out
 });
 /// A binder of `entry` that neither its receiver pattern nor an associated
@@ -3885,6 +3954,7 @@ _dyn_lists_trait_instance :: (fn(dyn_ty : &TypeValue, wanted : &TypeValue, base 
 /// (`_dyn_lists_trait_instance`).
 _param_clause_holds :: (fn(bound : &TypeValue, clause : &TypeValue, subst : &Substitution, env : &Environment) -> bool)({
   if(g_param_clause_depth >= usize(8), {
+    note_question_cut();
     return(false);
   });
   mut(s_w) := _subst_clone(subst);
@@ -11608,7 +11678,28 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // sits below the first use of its type) is forced now: whether the type is
   // move-only decides how every use of it is evaluated.
   // The head is named only when some move-only impl is pending: naming it
-  // allocates, and this runs for every move-only question.
+  // allocates, and this runs for every move-only question. A remembered answer
+  // was given when no pending impl named the type.
+  waited_at_first := pending_answers_waited();
+  if(move_only_impls_pending(), {
+    if((g_move_only_fast_noted != move_only_impls_noted()) || (g_move_only_fast_facts != type_facts_epoch()), {
+      g_move_only_fast.with_mut(xs => xs.clear());
+      g_move_only_fast_answers.with_mut(xs => xs.clear());
+      g_move_only_fast_noted = move_only_impls_noted();
+      g_move_only_fast_facts = type_facts_epoch();
+    });
+    known := _move_only_answer_by_object(ty);
+    match(
+      known,
+      .Some(answer) => {
+        if(type_key_memo_check_enabled() && move_only_impl_pending_of(&type_head_name_for_impl_forcing(ty)), {
+          panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: nominal_declares_move_only(${type_to_string(ty)}): answered from the identity cache while a \`Drop\` impl of it is pending`);
+        });
+        return(answer);
+      },
+      .None => ()
+    );
+  });
   match(
     if(move_only_impls_pending(), register_pending_move_only_impls(type_head_of(ty)), PendingAnswer.None),
     .Registered => _clear_move_only_memo(),
@@ -11616,37 +11707,27 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
     .Waits => return(String.from("Drop")),
     .None => ()
   );
-  if(g_move_only_fast_epoch != type_key_epoch(), {
-    g_move_only_fast.with_mut(xs => xs.clear());
-    g_move_only_fast_answers.with_mut(xs => xs.clear());
-    g_move_only_fast_epoch = type_key_epoch();
-  });
-  (slot : usize) = g_move_only_fast.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
-  if(g_move_only_fast.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
-    fast := match(g_move_only_fast_answers.with(xs => xs.get(slot).cloned()), .Some(a) => a, .None => String.new());
-    if(type_key_memo_check_enabled(), {
-      slow := g_move_only_memo.with({ ty : &ty.* }(m) => m.get(type_key(ty)).cloned());
-      if(match(&slow, .Some(m) => (m.* != fast), .None => true), {
-        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: nominal_declares_move_only(${type_to_string(ty)}): the identity cache answers "${fast}", the type_key memo ${match(slow, .Some(m) => `answers "${m}"`, .None => String.from("has no entry"))}`);
-      });
-    });
-    return(fast);
-  });
+  match(_move_only_answer_by_object(ty), .Some(answer) => return(answer), .None => ());
   key_epoch := type_key_epoch();
   key := type_key(ty);
   match(
     g_move_only_memo.with({ &key }(m) => m.get(key.clone()).cloned()),
     .Some(m) => {
-      _record_move_only_fast(ty, key_epoch, &m);
+      if(pending_answers_waited() == waited_at_first, {
+        _record_move_only_fast(ty, key_epoch, &m);
+      });
       return(m);
     },
     .None => ()
   );
+  meet_question(&key);
   if(g_move_only_in_flight.with({ &key }(m) => m.contains_key(key.clone())), {
+    note_question_cut();
     return(String.new());
   });
   mark_key := key.clone();
   g_move_only_in_flight.with_mut({ mark_key }(m) => m.insert(mark_key, true));
+  open_question(&key);
   waited_before := pending_answers_waited();
   tid := type_id_or_empty(ty);
   (found : String) = String.new();
@@ -11660,6 +11741,7 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   // Owned key/value per by-value callback (`with_mut`'s callback).
   in_flight_key := key.clone();
   g_move_only_in_flight.with_mut({ in_flight_key }(m) => m.remove(&in_flight_key));
+  close_question();
   // A generic `Drop` impl's bound can ask about a type whose impl waits.
   if(pending_answers_waited() != waited_before, {
     return(found);
@@ -11667,7 +11749,9 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
   memo_key := key.clone();
   memo_found := found.clone();
   g_move_only_memo.with_mut({ memo_key, memo_found }(m) => m.insert(memo_key, memo_found));
-  _record_move_only_fast(ty, key_epoch, &found);
+  if(pending_answers_waited() == waited_at_first, {
+    _record_move_only_fast(ty, key_epoch, &found);
+  });
   found
 });
 /// The `DropUsesRootsFn` answer (D1, `REFERENCES_AND_ORIGINS.md` O3 "Drops
@@ -11917,6 +12001,26 @@ _is_forall_of :: (fn(foralls : &ArrayList(TypeValue), t : &TypeValue) -> bool)({
 /// Record `ty`'s answer in the identity cache, when the key it is memoized
 /// under was computed in the current type-key epoch (else `ty`'s key may have
 /// changed since).
+/// The answer that the identity cache holds for the type object `ty`.
+_move_only_answer_by_object :: (fn(ty : &TypeValue, ensures(r.is_none() || (g_move_only_fast_epoch == type_key_epoch()))) -> (r : Option(String)))({
+  if(g_move_only_fast_epoch != type_key_epoch(), {
+    g_move_only_fast.with_mut(xs => xs.clear());
+    g_move_only_fast_answers.with_mut(xs => xs.clear());
+    g_move_only_fast_epoch = type_key_epoch();
+  });
+  (slot : usize) = g_move_only_fast.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
+  if(!g_move_only_fast.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
+    return(.None);
+  });
+  fast := match(g_move_only_fast_answers.with(xs => xs.get(slot).cloned()), .Some(a) => a, .None => String.new());
+  if(type_key_memo_check_enabled(), {
+    slow := g_move_only_memo.with({ ty : &ty.* }(m) => m.get(type_key(ty)).cloned());
+    if(match(&slow, .Some(m) => (m.* != fast), .None => true), {
+      panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: nominal_declares_move_only(${type_to_string(ty)}): the identity cache answers "${fast}", the type_key memo ${match(slow, .Some(m) => `answers "${m}"`, .None => String.from("has no entry"))}`);
+    });
+  });
+  .Some(fast)
+});
 _record_move_only_fast :: (fn(ty : &TypeValue, key_epoch : u64, answer : &String) -> unit)({
   if((key_epoch != type_key_epoch()) || !type_identity_cacheable(ty), {
     return(());
@@ -12274,6 +12378,7 @@ ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
 export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, set_associated_type_bound_fn, written_type_head, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
+export(note_question_cut, question_cuts, open_question, close_question, meet_question, meet_questions, is_any_question_open, begin_question_search, end_question_search, impl_clause_depth_is_counted);
 export(register_generic_impl, impl_member_trait, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, fn_static_origin_excess, _result_origin_roots, impl_bound_origin_tie, impl_associated_type_at, open_pattern_query_begin, open_pattern_query_restore, associated_type_origin_excess, associated_type_wanted_at_call, type_origin_names);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
