@@ -56,7 +56,7 @@ RawMutex.lock: locked again by the thread that already holds it (at std/sync/mut
 | bare `D(..);` in a loop body or a `cond` arm | end of that body | end of that body |
 | `lend(&mk(i))` as a `while` condition | each evaluation | each evaluation |
 
-No row releases a temporary while something still reads it. The use after free found beside this is its own issue (`2026-12-29-a-match-on-a-str-view-of-a-temporary-releases-the-temporary-before-the-arm.md`).
+No row releases a temporary while something still reads it. The use after free found beside this is its own issue (`issues/fixed/2026-12-29-a-match-on-a-str-view-of-a-temporary-releases-the-temporary-before-the-arm.md`).
 
 Not measured: closure and `io.async` bodies.
 
