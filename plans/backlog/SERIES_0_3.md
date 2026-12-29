@@ -67,8 +67,9 @@ answer to that question of VERDICTS-128.
   - a write through a raw pointer (266, of which 166 are the `requires` of a call): the callee's contract stands in
     for its body, which KE needs too;
   - a call through a function value, often the allocator (208): what such a call can change. A raw pointer may name
-    anything that was ever lent, so this needs a rule that `unsafe` code must keep, decided once for the prover and for
-    LLVM's `noalias` ([`LLVM_BACKEND`](LLVM_BACKEND.md) LB-D8). Until it is decided nothing assumes it;
+    anything that was ever lent, so the prover takes such a call for a write to all of it, and trusts no rule that
+    `unsafe` code would have to keep (decided 2026-12-29). LLVM's `noalias` will need one
+    ([`LLVM_BACKEND`](LLVM_BACKEND.md) LB-D8), and decides it then;
   - an operation with no rule (158): the operator table;
   - arithmetic about which the source says nothing (373): a `requires` in std, or a fact that every value of a type
     keeps. No pass can find it.
