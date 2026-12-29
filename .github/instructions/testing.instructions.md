@@ -785,7 +785,7 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
 
 ## The image of std (`YO_IMAGE`)
 
-`src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5). Linux only. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
+`src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
 
 ```bash
 yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
