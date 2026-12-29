@@ -23,7 +23,10 @@ The kernel checks each proof, so the search that finds a proof is not trusted. T
   ([`VERDICTS-136`](../verdicts/VERDICTS-136-prove-and-erase-in-stages.md)); the builds use a new one, over the compiler's IR;
 - **the kernel**, which says yes or no to a proof;
 - **the compiler that prints the C, the C compiler, and the machine**;
-- **code inside `unsafe(...)`, C functions, and a function marked `assumed()`.** Their contracts are believed.
+- **C functions, and a function marked `assumed()`.** What they state is believed;
+- **code inside `unsafe(...)`, for memory safety.** A write outside the memory it was given makes every statement about the
+  program void. A proof does not trust it for which names are one place: a call that may write through a raw pointer
+  is taken to write everything that was ever lent.
 
 "Proved" never means:
 
@@ -169,7 +172,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | OWN-1 | can | No use after a move, no dangling or conflicting borrow, in safe code | no clause needed | decided: `tests/ref-borrow-invalidation.test.yo`, `tests/move-only.test.yo` | none | none | done | The borrow checker does this, not the prover. A hole in it is a bug (S1, `issues/`) |
 | OWN-2 | can | What a call did to a `&mut` argument | `ensures(r == (n + i32(2)))` after two calls | runs: `cli/contracts-runtime-old-ensures` | proved: `valid/inout-call-old.yo#twice_bumped` | proved: `valid/inout-call-old.yo#twice_bumped` | KR | |
-| OWN-3 | can | What a call left alone | no clause needed | no clause | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | KR | Holds for a value the call was not passed. Not for a shared cell: OWN-5 |
+| OWN-3 | can | What a call left alone | no clause needed | no clause | proved: `valid/frame-owned-list-survives-a-call.yo#probe` | proved: `valid/frame-owned-list-survives-a-call.yo#probe`, `valid/frame-transitive.yo#probe_quiet` | KR | Holds for a value the call was not passed. Not for a shared cell: OWN-5. In a build, what is behind a reference is not known after a call that may write through a raw pointer, whatever the call was passed (`valid/frame-transitive.yo#probe_quiet`) |
 | OWN-4 | not yet | A function that returns a reference | `ensures(r.* > i32(0))` | runs: `cli/contracts-runtime-reference-result` | none | refused: `internal/verifier-negative.test.yo#a call whose result may keep a` | KR | Refused only where the result may keep a `&mut` parameter's borrow |
 | OWN-5 | not yet | The value inside a `Box`, `Rc`, `Arc`, `Cell` or `RefCell` | `ensures(c.*.with(v => v.*) == i32(0))` | runs: not tested | runs: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | refused: `valid/frame-boundary-cell-handle.yo#probe`, `valid/frame-boundary-cell-global.yo#probe` | S7 | A call that gets a handle by `&` can change the cell |
 
