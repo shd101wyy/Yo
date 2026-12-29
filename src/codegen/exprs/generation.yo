@@ -100,7 +100,8 @@
   BF_UNSIZE,
   BF_SLICE_LEN,
   BF_SLICE_PTR,
-  BF_SLICE_FROM_RAW_PARTS
+  BF_SLICE_FROM_RAW_PARTS,
+  ast_expr_computed_object
 } :: import("../../expr.yo");
 { CaptureFieldInit, expr_info_capture_field_inits, has_any_control_flow, ExprInfo, lookup_lowering, lookup_method_callee_value, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_lowered_to, scope_variables, is_c_function_value_site } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
@@ -1195,6 +1196,18 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
         // runtime string-building.
         skip_hole := ((is_struct_val(&v) || is_enum_val(&v)) && comptime_code.contains(String.from("/* skip generating value */")));
         if(!skip_hole, {
+          // The constant of a field read off a computed object
+          // (`make().tag`): the object still runs.
+          match(
+            ast_expr_computed_object(expr),
+            .Some(object) => if(match(context.base.get_expr_info(&object), .Some(oi) => match(oi.value(), .Some(ov) => is_unknown_val(&ov), .None => true), .None => false), {
+              ran := _call_generate_expr(&object, indent.clone(), context);
+              if(ran.len() > usize(0), {
+                context.base.emitter.emit_string_line(&`${indent}(void)(${ran});`);
+              });
+            }),
+            .None => ()
+          );
           return(_materialize_owned_rc_comptime_value(ast_expr_id(expr), &ei, &v, &comptime_code, indent.clone(), context));
         });
       });

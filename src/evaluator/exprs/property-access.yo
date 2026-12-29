@@ -48,7 +48,7 @@
 } :: import("../../expr-info.yo");
 { Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, PendingImplOutcome } :: import("../context.yo");
-{ get_struct_fields } :: import("../types/field.yo");
+{ get_struct_fields, declared_field_value } :: import("../types/field.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -2115,7 +2115,7 @@ _evaluate_property_access_node :: (
         .Some(fi_su) => {
           ft_su := match(su_types.get(fi_su), .Some(t) => t, .None => t_unit());
           out_su := new_expr_info(&env, &ft_su);
-          out_su.set_value(Option(EvalValue).Some(create_unknown_val(&ft_su)));
+          out_su.set_value(Option(EvalValue).Some(match(declared_field_value(&type_val_inner, fi_su), .Some(declared) => declared, .None => create_unknown_val(&ft_su))));
           out_su.set_is_accessing_property(Option(bool).Some(true));
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_su);
           expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&property_expr), &out_su);
@@ -3016,6 +3016,8 @@ _evaluate_property_access_node :: (
               },
               .None => ()
             );
+            // The type says the value of a `::` field, whatever holds it.
+            match(declared_field_value(&base_ty, fi_lbl), .Some(declared) => out_lbl.set_value(Option(EvalValue).Some(declared)), .None => ());
             attach_temp_variable_to_expr(expr, false, ctx);
             return(.Ok(Rc.clone(expr.*)));
           }

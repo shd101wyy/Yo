@@ -1827,6 +1827,20 @@ ast_expr_names_a_slot :: (
   operand := ast_expr_strip_unsafe(e);
   ast_expr_is_atom(&operand) || ast_expr_is_fn_call_of(&operand, BF_DOT, Option(usize).Some(usize(2)))
 });
+/// The object of the member access `e` when it is computed: `f()` and `xs(i)`
+/// of `f().name` and `xs(i).a.name`. `.None` for an access path of names, and
+/// for what is no member access.
+ast_expr_computed_object :: (fn(e : &AstExpr, ensures(object.is_none() || !ast_expr_is_atom(e))) -> (object : Option(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))), {
+    return(.None);
+  });
+  object := match(e, Rc(.FnCall(_, _, Rc(args), _, _)) => ast_expr_strip_borrow_marker(&ast_expr_strip_unsafe(&args(usize(0)))), Rc(.Atom(..)) => return(.None));
+  cond(
+    ast_expr_is_atom(&object) => .None,
+    ast_expr_is_fn_call_of(&object, BF_DOT, Option(usize).Some(usize(2))) => recur(&object),
+    true => .Some(object)
+  )
+});
 /// A call's arguments with each call-site borrow marker read through
 /// (`ast_expr_strip_borrow_marker`). The evaluator peels a lending marker
 /// from its own argument list and annotates the place, so a reader of the raw
@@ -4143,7 +4157,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of);
 export(ast_expr_is_fn_call_of);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_strip_unsafe, ast_expr_names_a_slot, ast_expr_computed_object, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, nested_body_capture_list, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 
 export(expect_expr_to_be_fn_call_of);
