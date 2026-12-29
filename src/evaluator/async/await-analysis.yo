@@ -726,12 +726,38 @@ register_closure_await_analysis :: (fn(func_id : &FuncId, result : &AwaitAnalysi
   result_handle := result.*.clone();
   g_closure_await_analysis.with_mut({ func_id_owned, result_handle }(m) => m.insert(func_id_owned, result_handle));
 });
+/// The types of the locals a suspending `io.async` body keeps over an `io.await`
+/// and of the futures it awaits, by the body's `func_id`
+/// (`register_await_points`): with its captures, what its frame owns
+/// (`note_future_frame`). Kept in every command, unlike the analysis.
+(g_suspended_locals : RefCell(HashMap(FuncId, ArrayList(TypeValue)))) = RefCell(HashMap(FuncId, ArrayList(TypeValue))).new(HashMap(FuncId, ArrayList(TypeValue)).new());
+/// What `register_await_points` kept for `func_id`; none for a body that does
+/// not suspend.
+suspended_locals_of :: (
+  fn(
+    func_id : &FuncId,
+    ensures((types.len() == usize(0)) || g_suspended_locals.with({ func_id : &func_id.* }(m) => m.contains_key(func_id.clone())))
+  ) -> (types : ArrayList(TypeValue))
+)(
+  match(g_suspended_locals.with({ func_id : &func_id.* }(m) => m.get(func_id.clone()).cloned()), .Some(ts) => ts, .None => ArrayList(TypeValue).new())
+);
 /// Record the await points of `body`, the evaluated body of the function
 /// `func_id`, where it has any: an `io.async` call whose body it is then
 /// suspends at them.
 register_await_points :: (fn(func_id : &FuncId, body : &AstExpr, table : &ExprInfoTable, ensures(!suspends || !codegen_tables_enabled() || get_closure_await_analysis(func_id).is_some())) -> (suspends : bool))({
   points := analyze_await_points_in_table(body, table);
   if(points.has_awaits, {
+    owned := ArrayList(TypeValue).new();
+    for(&points.captured_variables, v => {
+      owned.push(Rc.clone(v.base.ty));
+    });
+    for(&points.await_points, p => {
+      match(&p.future_type, .Some(t) => owned.push(Rc.clone(t)), .None => ());
+    });
+    fid := func_id.clone();
+    g_suspended_locals.with_mut({ fid, owned }(m) => {
+      _old := m.insert(fid, owned);
+    });
     register_closure_await_analysis(func_id, &points);
   });
   points.has_awaits
@@ -1614,6 +1640,7 @@ export(
   AwaitPointExtra,
   register_closure_await_analysis,
   register_await_points,
+  suspended_locals_of,
   reject_recur_of_suspending_body,
   get_closure_await_analysis,
   // The await graph (AFA-1)
