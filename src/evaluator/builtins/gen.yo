@@ -111,7 +111,7 @@
 } :: import("../../expr-info.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { fnv1a64, without_made_before_counts, debug_knob, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, is_any_temp_variable_name, site_text } :: import("../../utils.yo");
-{ Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit } :: import("../../env.yo");
+{ Environment, Variable, clause_scope_of, snapshot_env, push_env_frame, get_variables_from_env, variable_slot_type, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow, variable_moved_at_cleanup_point, variable_moved_before_exit, find_variable_in_env } :: import("../../env.yo");
 { _m3_last_comparable_token_in_expr, _exit_extent } :: import("../exprs/begin.yo");
 { EvalContext, ExpectedTypeCtx, enclosing_instance, set_in_suspendable_body, call_promote_index_places_for_write } :: import("../context.yo");
 { rejection_goes_on, pass_decides, loan_body_reopen, loan_body_end, loan_bodies_report } :: import("../loans/rejections.yo");
@@ -1339,7 +1339,7 @@ _may_capture_borrow :: (fn(e : &AstExpr, env : &Environment) -> bool)(
   match(
     e,
     Rc(.Atom(_, at)) => match(
-      get_variables_from_env(env, &at.*.*.value.*).last().cloned(),
+      find_variable_in_env(env, &at.*.*.value.*),
       .Some(v) => {
         vt := variable_slot_type(&v);
         t_slot_is_borrow(&vt) || type_carries_origin(&vt)
@@ -1904,7 +1904,7 @@ _var_of :: (fn(e : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
     Rc(.Atom(aid, t)) => if(t.*.*.kind != TokenKind.Identifier, Option(Variable).None, {
       match(
         expr_info_table_get(&ctx.expr_info_table, aid.*),
-        .Some(ai) => get_variables_from_env(&expr_info_adopt_env(&ai), &t.*.*.value.*).last().cloned(),
+        .Some(ai) => find_variable_in_env(&expr_info_adopt_env(&ai), &t.*.*.value.*),
         .None => Option(Variable).None
       )
     }),
@@ -2182,7 +2182,7 @@ _temp_var_of :: (fn(x : &AstExpr, ctx : &EvalContext) -> Option(Variable))(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(x)),
     .Some(i) => match(
       i.variable_name(),
-      .Some(n) => if(is_any_temp_variable_name(&n), get_variables_from_env(&expr_info_adopt_env(&i), &n).last().cloned(), Option(Variable).None),
+      .Some(n) => if(is_any_temp_variable_name(&n), find_variable_in_env(&expr_info_adopt_env(&i), &n), Option(Variable).None),
       .None => Option(Variable).None
     ),
     .None => Option(Variable).None

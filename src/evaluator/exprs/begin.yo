@@ -5,6 +5,7 @@
 { String } :: import("std/string");
 { is_fnonce_closure_fn } :: import("../../function-value.yo");
 { ArrayList } :: import("std/collections/array-list");
+{ HashSet } :: import("std/collections/hash-set");
 {
   AstExpr,
   ast_expr_token,
@@ -81,7 +82,7 @@
 } :: import("../../expr-info.yo");
 { yir_on, yir_body_evaluated } :: import("../yir-build/build.yo");
 { scope_release_active, scope_release_depth, scope_release_set_depth, scope_release_mark, scope_release_body, mark_fnonce_capture_drop, mark_node_preevaluated, record_immediate_old_value_drop, note_arg_move_region, ast_comparable_token_bounds } :: import("../../expr-info.yo");
-{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type } :: import("../../env.yo");
+{ Environment, Variable, Frame, add_variable_to_env, get_variables_from_env, variable_moved_at_cleanup_point, variable_moved_before_exit, variable_move_extent, SourceExtent, variable_undone_moves, snapshot_env, is_fnonce_capture_frame, env_adopt, variable_value_type, find_variable_in_env } :: import("../../env.yo");
 {
   EvalContext,
   ExpectedTypeCtx,
@@ -626,7 +627,7 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
       &ai.variable_name(),
       .None => .Ok(()),
       .Some(tname) => match(
-        get_variables_from_env(env, tname.clone()).last().cloned(),
+        find_variable_in_env(env, tname.clone()),
         .Some(tv) => {
           if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
             drop_expr := try(synthesized_drop_expr(tname));
@@ -972,14 +973,65 @@ _unrolled_copies_before :: (fn(e : &AstExpr, consumed : &Option(Token), steps_on
   });
   Option(ArrayList(AstExpr)).Some(out)
 });
+/// The nodes of some evaluated code that are an exit or hold one: a `return`,
+/// or a `break` or `continue`. The walks below are made for each variable the
+/// code moves, and most of a body holds no exit.
+_ExitNodes :: struct(returns : HashSet(ExprId), loop_exits : HashSet(ExprId));
+_exit_nodes_of :: (fn(code : &ArrayList(AstExpr), ctx : &EvalContext, ensures(!code.is_empty() || (r.returns.is_empty() && r.loop_exits.is_empty()))) -> (r : _ExitNodes))({
+  mut(out) := _ExitNodes(returns : HashSet(ExprId).new(), loop_exits : HashSet(ExprId).new());
+  for(code, e => {
+    _found := _note_exit_nodes(e, &mut out, ctx);
+  });
+  out
+});
+/// Note `e` and what it holds; whether it holds a `return`, and whether a
+/// `break` or `continue`. It enters all that the walks below may enter: the
+/// callee, the arguments, the lowering, and the copies of an unrolled loop.
+_note_exit_nodes :: (fn(e : &AstExpr, out : &mut _ExitNodes, ctx : &EvalContext, ensures((!r.0 || !out.returns.is_empty()) && (!r.1 || !out.loop_exits.is_empty()))) -> (r : Tuple(bool, bool)))({
+  (returns : bool) = (ast_expr_is_atom_of(e, BK_RETURN) || ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None));
+  (leaves : bool) = (ast_expr_is_atom_of(e, BK_BREAK) || ast_expr_is_atom_of(e, "continue") || ast_expr_is_fn_call_of(e, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(e, "continue", Option(usize).None));
+  match(
+    e,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => {
+      parts := ArrayList(AstExpr).new();
+      parts.push(Rc.clone(func));
+      match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
+        .Some(ei) => {
+          match(_expansion_of(e, &ei), .Some(mx) => parts.push(mx), .None => ());
+          match(expr_info_comptime_unrolled_bodies(&ei), .Some(l) => parts.extend(l), .None => ());
+          match(expr_info_comptime_unrolled_steps(&ei), .Some(l) => parts.extend(l), .None => ());
+        },
+        .None => ()
+      );
+      parts.extend(args.*.clone());
+      for(&parts, p => {
+        (r, l) := _note_exit_nodes(p, out, ctx);
+        returns = (returns || r);
+        leaves = (leaves || l);
+      });
+    },
+    Rc(.Atom(..)) => ()
+  );
+  if(returns, {
+    _new := out.returns.insert(ast_expr_id(e));
+  });
+  if(leaves, {
+    _new := out.loop_exits.insert(ast_expr_id(e));
+  });
+  (returns, leaves)
+});
 /// Recursively attach `drop_expr` (for `variable`) to every return in
 /// `expr` where the variable is live-but-not-yet-consumed.
-_attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
-  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_returns(expr, variable, drop_expr, &variable.*.*.consumed_at_token(), ctx), ())
+_attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, exits : &_ExitNodes, ctx : &EvalContext) -> unit)(
+  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_returns(expr, variable, drop_expr, &variable.*.*.consumed_at_token(), exits, ctx), ())
 );
 /// `_attach_early_return_only_drop_to_returns`'s walk; `consumed` is the move
 /// an exit in `expr` is ordered against (`_m3_consumed_for_arm`).
-_m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
+_m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), exits : &_ExitNodes, ctx : &EvalContext) -> unit)({
+  if(!exits.returns.contains(ast_expr_id(expr)), {
+    return(());
+  });
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom(expr), {
     if(ast_expr_is_atom_of(expr, BK_RETURN) && !variable_moved_at_cleanup_point(variable, &_exit_extent(expr, ast_expr_token(expr)), true), {
@@ -1004,18 +1056,18 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         (ri : usize) = usize(0);
         while(ri < args.len(), {
           operand_consumed := _m3_consumed_for_call_arg(expr, &args.*, ri, variable, consumed);
-          match(args.get(ri).cloned(), .Some(a) => recur(&a, variable, drop_expr, &operand_consumed, ctx), .None => ());
+          match(args.get(ri).cloned(), .Some(a) => recur(&a, variable, drop_expr, &operand_consumed, exits, ctx), .None => ());
           ri = (ri + usize(1));
         });
         return(());
       });
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
-        .Some(ei) => match(_expansion_of(expr, &ei), .Some(mx) => recur(&mx, variable, drop_expr, consumed, ctx), .None => ()),
+        .Some(ei) => match(_expansion_of(expr, &ei), .Some(mx) => recur(&mx, variable, drop_expr, consumed, exits, ctx), .None => ()),
         .None => ()
       );
       if(ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None), {
-        recur(&func.*, variable, drop_expr, consumed, ctx);
+        recur(&func.*, variable, drop_expr, consumed, exits, ctx);
         (ci : usize) = usize(0);
         while(ci < args.len(), {
           match(
@@ -1027,14 +1079,14 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
                 Rc(.FnCall(_, _, Rc(bargs), _, _)) => {
                   (bj : usize) = usize(0);
                   while(bj < bargs.len(), {
-                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
+                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, exits, ctx), .None => ());
                     bj = (bj + usize(1));
                   });
                 },
                 Rc(.Atom(..)) => ()
               );
             }, {
-              recur(&arg, variable, drop_expr, consumed, ctx);
+              recur(&arg, variable, drop_expr, consumed, exits, ctx);
             }),
             .None => ()
           );
@@ -1047,7 +1099,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         .Some(copies) => {
           (pi : usize) = usize(0);
           while(pi < copies.len(), pi = (pi + usize(1)), {
-            match(copies.get(pi).cloned(), .Some(copy) => recur(&copy, variable, drop_expr, consumed, ctx), .None => ());
+            match(copies.get(pi).cloned(), .Some(copy) => recur(&copy, variable, drop_expr, consumed, exits, ctx), .None => ());
           });
           return(());
         },
@@ -1056,11 +1108,11 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
       if(_is_function_boundary_for_early_drop(expr, ctx), {
         return(());
       });
-      recur(&func.*, variable, drop_expr, consumed, ctx);
+      recur(&func.*, variable, drop_expr, consumed, exits, ctx);
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         arg_consumed := _m3_consumed_for_call_arg(expr, &args.*, ai, variable, consumed);
-        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, exits, ctx), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -1078,12 +1130,15 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
 /// Without it, `b := make(); if(c, { break; }); sink(b);` in a loop body
 /// skipped `b`'s drop on the `break` path
 /// (issues/fixed/2026-10-23-a-break-or-continue-before-a-later-move-skips-the-drop-of-a-loop-body-local.md).
-_attach_consumed_drop_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
-  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_loop_exits(expr, variable, drop_expr, &variable.*.*.consumed_at_token(), ctx), ())
+_attach_consumed_drop_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, exits : &_ExitNodes, ctx : &EvalContext) -> unit)(
+  if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_loop_exits(expr, variable, drop_expr, &variable.*.*.consumed_at_token(), exits, ctx), ())
 );
 /// `_attach_consumed_drop_to_loop_exits`'s walk; `consumed` is the move an
 /// exit in `expr` is ordered against (`_m3_consumed_for_arm`).
-_m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
+_m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), exits : &_ExitNodes, ctx : &EvalContext) -> unit)({
+  if(!exits.loop_exits.contains(ast_expr_id(expr)), {
+    return(());
+  });
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom_of(expr, BK_BREAK) || ast_expr_is_atom_of(expr, "continue") || ast_expr_is_fn_call_of(expr, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(expr, "continue", Option(usize).None), {
     // A move the flow log undid for the paths after an arm this exit lies
@@ -1108,7 +1163,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         );
         (hi : usize) = usize(0);
         while(hi < heads.len(), hi = (hi + usize(1)), {
-          match(heads.get(hi).cloned(), .Some(head) => recur(&head, variable, drop_expr, consumed, ctx), .None => ());
+          match(heads.get(hi).cloned(), .Some(head) => recur(&head, variable, drop_expr, consumed, exits, ctx), .None => ());
         });
         return(());
       });
@@ -1120,7 +1175,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         .Some(ei) => match(
           _expansion_of(expr, &ei),
           .Some(mx) => {
-            recur(&mx, variable, drop_expr, consumed, ctx);
+            recur(&mx, variable, drop_expr, consumed, exits, ctx);
             return(());
           },
           .None => ()
@@ -1128,7 +1183,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         .None => ()
       );
       if(ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None), {
-        recur(&func.*, variable, drop_expr, consumed, ctx);
+        recur(&func.*, variable, drop_expr, consumed, exits, ctx);
         (ci : usize) = usize(0);
         while(ci < args.len(), {
           match(
@@ -1140,14 +1195,14 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
                 Rc(.FnCall(_, _, Rc(bargs), _, _)) => {
                   (bj : usize) = usize(0);
                   while(bj < bargs.len(), {
-                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, ctx), .None => ());
+                    match(bargs.get(bj).cloned(), .Some(bp) => recur(&bp, variable, drop_expr, &arm_consumed, exits, ctx), .None => ());
                     bj = (bj + usize(1));
                   });
                 },
                 Rc(.Atom(..)) => ()
               );
             }, {
-              recur(&arg, variable, drop_expr, consumed, ctx);
+              recur(&arg, variable, drop_expr, consumed, exits, ctx);
             }),
             .None => ()
           );
@@ -1155,11 +1210,11 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
         });
         return(());
       });
-      recur(&func.*, variable, drop_expr, consumed, ctx);
+      recur(&func.*, variable, drop_expr, consumed, exits, ctx);
       (ai : usize) = usize(0);
       while(ai < args.len(), {
         arg_consumed := _m3_consumed_for_call_arg(expr, &args.*, ai, variable, consumed);
-        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, ctx), .None => ());
+        match(args.get(ai).cloned(), .Some(a) => recur(&a, variable, drop_expr, &arg_consumed, exits, ctx), .None => ());
         ai = (ai + usize(1));
       });
     },
@@ -1401,7 +1456,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
       match(
         ei_opt,
         .Some(aei) => match(
-          get_variables_from_env(&aei.env(), v.*.*.name.clone()).last().cloned(),
+          find_variable_in_env(&aei.env(), v.*.*.name.clone()),
           .Some(rv) => if(rv.*.id() == v.*.*.id(), {
             _ic_read(&atok.*, site, acc);
           }),
@@ -3252,9 +3307,10 @@ _evaluate_begin_expression_impl :: (
               .Some(cv) => if(cv.*.consumed_at_token().is_some() && cv.*.is_owning_the_rc_value() && _variable_can_need_drop_ignoring_consumed(&cv), {
                 c_drop := try(evaluate_expression_raw(try(synthesized_drop_expr(&cv.*.name)), &env, ctx));
                 mark_fnonce_capture_drop(ast_expr_id(&c_drop));
+                c_exits := _exit_nodes_of(&begin_args, ctx);
                 (cdai : usize) = usize(0);
                 while(cdai < begin_args.len(), {
-                  match(begin_args.get(cdai).cloned(), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
+                  match(begin_args.get(cdai).cloned(), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, &c_exits, ctx), .None => ());
                   cdai = (cdai + usize(1));
                 });
                 try(_flush_unjoined_exits(ctx));
@@ -3289,6 +3345,8 @@ _evaluate_begin_expression_impl :: (
       // temporary is the block's too
       // (issues/fixed/2026-11-11-a-temporary-argument-leaks-when-a-later-argument-returns-continues-or-unwinds.md).
       (mut(block_start) : Option(Token)) = .None;
+      // The block's exits, found on first need: every variable has the same.
+      (mut(exits) : Option(_ExitNodes)) = .None;
       (evi : usize) = usize(0);
       while(evi < fr2.variables_len(), {
         match(
@@ -3313,19 +3371,21 @@ _evaluate_begin_expression_impl :: (
               drop_expr := try(synthesized_drop_expr(&ev.*.name));
               evaluated := try(evaluate_expression_raw(&drop_expr, &env, ctx));
               _m3_note_arg_move_region_in(&begin_args, &ev, ctx);
+              ev_exits := match(exits, .Some(found) => found, .None => _exit_nodes_of(&begin_args, ctx));
               (dai : usize) = usize(0);
               ev_init := match(ev.*.initialized_at_token(), .Some(it) => it, .None => Rc.clone(begin_tok));
               while(dai < begin_args.len(), {
                 match(
                   begin_args.get(dai).cloned(),
                   .Some(arg) => if(!_m3_is_binding_statement_at(&arg, &ev_init), {
-                    _attach_early_return_only_drop_to_returns(&arg, &ev, &evaluated, ctx);
-                    _attach_consumed_drop_to_loop_exits(&arg, &ev, &evaluated, ctx);
+                    _attach_early_return_only_drop_to_returns(&arg, &ev, &evaluated, &ev_exits, ctx);
+                    _attach_consumed_drop_to_loop_exits(&arg, &ev, &evaluated, &ev_exits, ctx);
                   }),
                   .None => ()
                 );
                 dai = (dai + usize(1));
               });
+              exits = .Some(ev_exits);
               try(_flush_unjoined_exits(ctx));
             });
           },
@@ -3361,9 +3421,10 @@ _evaluate_begin_expression_impl :: (
                 // scope-end list skips a consumed parameter, so nothing else
                 // drops it on that path
                 // (issues/fixed/an-early-return-skips-the-drop-of-an-owned-parameter.md).
+                p_exits := _exit_nodes_of(&begin_args, ctx);
                 (pdai : usize) = usize(0);
                 while(pdai < begin_args.len(), {
-                  match(begin_args.get(pdai).cloned(), .Some(parg) => _attach_early_return_only_drop_to_returns(&parg, &pev, &p_evaluated, ctx), .None => ());
+                  match(begin_args.get(pdai).cloned(), .Some(parg) => _attach_early_return_only_drop_to_returns(&parg, &pev, &p_evaluated, &p_exits, ctx), .None => ());
                   pdai = (pdai + usize(1));
                 });
                 try(_flush_unjoined_exits(ctx));
@@ -3601,8 +3662,11 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
     return(.Ok(()));
   });
   evaluated := try(evaluate_expression_raw(try(synthesized_drop_expr(&v.*.*.name)), env, ctx));
-  _attach_early_return_only_drop_to_returns(body, v, &evaluated, ctx);
-  _attach_consumed_drop_to_loop_exits(body, v, &evaluated, ctx);
+  code := ArrayList(AstExpr).new();
+  code.push(Rc.clone(body));
+  exits := _exit_nodes_of(&code, ctx);
+  _attach_early_return_only_drop_to_returns(body, v, &evaluated, &exits, ctx);
+  _attach_consumed_drop_to_loop_exits(body, v, &evaluated, &exits, ctx);
   try(_flush_unjoined_exits(ctx));
   .Ok(())
 });

@@ -1550,6 +1550,8 @@ ModuleWalkData :: struct(
   /// (plans/backlog/EVALUATOR_MEMORY_REDUCTION.md F1).
   ctx : RefCell(Option(EvalContext)),
   defs : ArrayList(PendingDef),
+  /// The `impl` and `derive` statements among `defs`, in their order.
+  impls : ArrayList(PendingDef),
   /// index in begin_exprs → its entry (the walker's per-statement check).
   by_index : HashMap(usize, PendingDef),
   /// The statement that the walker is at; those above it have run or are in
@@ -3302,6 +3304,8 @@ begin_module_walk :: (
     i = (i + usize(1));
   });
   _resolve_impl_receivers(&defs, begin_exprs);
+  impls := ArrayList(PendingDef).new();
+  for(&defs, d => if(d.*.*.is_impl, impls.push(Rc.clone(d.*))));
   // The module frame OBJECT (the walker pushed it immediately before calling
   // here — it is `env`'s last frame and carries `module_frame_id`). Held for
   // Phase 3b's post-walk re-forces: the walker pops the frame from `env` when
@@ -3320,6 +3324,7 @@ begin_module_walk :: (
       module_frame : module_frame,
       ctx : RefCell(Option(EvalContext)).new(Option(EvalContext).Some(copy_eval_context(ctx))),
       defs : defs.clone(),
+      impls : impls,
       by_index : by_index,
       reached : RefCell(usize).new(usize(0))
     )
@@ -4175,31 +4180,37 @@ _force_pending_impls_pass :: (fn(head : &TypeHead, declaring : &Option(String), 
     wi = (wi - usize(1));
     match(
       g_module_walks.with({ wi }(xs) => xs.get(wi).cloned()),
-      .Some(walk) => if(((wi + usize(1)) == innermost) || _find_def_by_name(&walk.*.defs, &head.name, false).is_some(), {
-        another := _name_is_another_type(&walk, &_find_def_by_name(&walk.*.defs, &head.name, false), head);
+      .Some(walk) => {
+        // Asked at the first statement that could be meant: most questions
+        // are about a type whose impls are all registered.
+        (another : Option(bool)) = .None;
         (di : usize) = usize(0);
-        while((di < walk.*.defs.len()) && err.is_none(), {
-          match(
-            walk.*.defs.get(di).cloned(),
-            .Some(def) => {
-              is_target := (def.*.is_impl && (def.*.is_derive() || !derives_only) && match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || (def.*.name.len() == usize(0))) && !(another && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
-              if(is_target, {
-                match(
-                  force_pending_def(&walk, &def),
-                  .Some(msg) => {
-                    err = Option(String).Some(msg);
-                  },
-                  .None => {
-                    forced = true;
-                  }
-                );
-              });
-            },
-            .None => ()
-          );
-          di = (di + usize(1));
+        while((di < walk.*.impls.len()) && err.is_none(), di = (di + usize(1)), {
+          def := Rc.clone(walk.*.impls(di));
+          if(!(match(def.*.state(), .Unforced => true, _ => false) && (def.*.is_impl_of(&head.name) || def.*.name.is_empty()) && (!derives_only || def.*.is_derive())), {
+            continue;
+          });
+          if(another.is_none(), {
+            declared := _find_def_by_name(&walk.*.defs, &head.name, false);
+            if(((wi + usize(1)) != innermost) && declared.is_none(), {
+              break;
+            });
+            another = .Some(_name_is_another_type(&walk, &declared, head));
+          });
+          is_target := (!(another.unwrap_or(false) && _names_own_type(&def)) && match(declaring, .Some(m) => _impl_expr_declares(&def.*.expr(), &m.*), .None => true) && match(naming, .Some(tn) => _impl_expr_names_trait(&def.*.expr(), &tn.*), .None => true));
+          if(is_target, {
+            match(
+              force_pending_def(&walk, &def),
+              .Some(msg) => {
+                err = Option(String).Some(msg);
+              },
+              .None => {
+                forced = true;
+              }
+            );
+          });
         });
-      }),
+      },
       .None => ()
     );
   });

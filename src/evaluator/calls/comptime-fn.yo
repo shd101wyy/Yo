@@ -23,7 +23,7 @@
 { panic } :: import("std/assert");
 { trait_instance_key, no_value_bindings, integer_argument_text } :: import("../../types/type-key.yo");
 { ExprInfo, expr_info_table_get, register_struct_ctor_value, register_trait_ctor_fid, register_trait_type_args, register_trait_value_args, register_trait_instance, register_trait_ctor_head, ComptimeRef, expr_info_adopt_env, expr_info_comptime_ref, purge_executed_clone_metadata } :: import("../../expr-info.yo");
-{ Variable, Environment, snapshot_env, get_variables_from_env, value_cell_of } :: import("../../env.yo");
+{ Variable, Environment, snapshot_env, find_variable_in_env, value_cell_of } :: import("../../env.yo");
 { TYPE_WALK_MAX_DEPTH, t_origin_of_argument, origin_argument_mark, origins_in_order, type_has_origin_position, with_origins_in_order, is_static_origin, TypeValue, TypeValueNode, shared_list, no_types, no_labels, no_type_lists, no_label_lists, no_discriminants, t_slot_pointee, SharedList, t_refine_inner } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, stamp_enum_final_type_arguments, stamp_struct_final_type_arguments, register_struct_ctor_fid, note_scoped_handle_ctor, lookup_struct_ctor_fid, ctor_phantom_flags, is_substituted_shell, resolve_enum_shell, resolve_struct_shell, forget_type_finals, update_struct_final_fields, update_enum_final_variant_fields, _shell_walk_visited, OPEN_VALUE_ARGUMENT, register_nominal_value_args, nominal_values_same, some_binder_kind_name } :: import("../../types/creators.yo");
 { are_types_compatible, are_types_identical } :: import("../../types/compatibility.yo");
@@ -1121,7 +1121,7 @@ _origin_type_args :: (
     t := match(&arg_vals(i), Rc(.TypeVal(Rc(.OriginSet(..)))) => t_unit(), Rc(.TypeVal(at)) => Rc.clone(at), _ => t_unit());
     if(type_carries_origin(&t) || type_has_origin_position(&t), {
       match(
-        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        find_variable_in_env(callee_env, &params(i)),
         .Some(binding) => {
           own := ArrayList(TypeValue).new();
           origins_in_order(&t, &mut own, u32(0));
@@ -1177,7 +1177,7 @@ _refined_type_args :: (
     match(
       _plain_type_argument(&Option(EvalValue).Some(Rc.clone(arg_vals(i)))),
       .Some(plain) => match(
-        get_variables_from_env(callee_env, &params(i)).last().cloned(),
+        find_variable_in_env(callee_env, &params(i)),
         .Some(binding) => {
           found.bindings.push(binding);
           found.given.push(Rc.clone(arg_vals(i)));

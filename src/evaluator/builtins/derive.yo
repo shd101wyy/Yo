@@ -41,6 +41,7 @@
   add_variable_to_env,
   add_comptime_var,
   synthetic_token,
+  find_variable_in_env,
   get_variables_from_env,
   variable_value_type
 } :: import("../../env.yo");
@@ -242,7 +243,7 @@ _check_derive_trait_constructor_applied :: (
     return(.Ok(()));
   });
   params := match(
-    get_variables_from_env(env, key).last().cloned(),
+    find_variable_in_env(env, key),
     .Some(v) => match(trait_constructor_params_of(&v.*.value().get(usize(0)), &variable_value_type(&v)), .Some(ps) => ps, .None => return(.Ok(()))),
     .None => return(.Ok(()))
   );
@@ -714,7 +715,7 @@ _derive_prelude_env :: (fn(env : &Environment, std_path : &String) -> Option(Env
 );
 /// The value `name` is bound to in `env`, if any.
 _derive_bound_value :: (fn(env : &Environment, name : &String) -> Option(EvalValue))(
-  match(get_variables_from_env(env, name).last().cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
+  match(find_variable_in_env(env, name), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
 );
 /// Bind every std name `trait`'s body uses under its hidden name in `env`,
 /// valued from the prelude's own binding.
@@ -726,7 +727,7 @@ _derive_bind_std_names :: (fn(which : _DeriveTrait, env : &Environment, std_path
     if(get_variables_from_env(env, &hidden).is_empty(), {
       prelude_var := match(
         _derive_prelude_env(env, std_path),
-        .Some(pe) => get_variables_from_env(&pe, &names(i)).last().cloned(),
+        .Some(pe) => find_variable_in_env(&pe, &names(i)),
         .None => Option(Variable).None
       );
       match(
@@ -1593,7 +1594,7 @@ _shape_form_is_named_fn :: (fn(e : &AstExpr) -> bool)(_shape_form_is_place(e));
 _shape_form_is_reference_binding :: (fn(e : &AstExpr, env : &Environment) -> bool)(
   ast_expr_is_atom(e) && {
     name := ast_expr_token(e).*.value.*.clone();
-    match(get_variables_from_env(env, &name).last().cloned(), .Some(v) => variable_is_reference_binding(&v), .None => false)
+    match(find_variable_in_env(env, &name), .Some(v) => variable_is_reference_binding(&v), .None => false)
   }
 );
 /// A context that is a `&mut` reference held by a place: a `&mut` binding
@@ -1602,7 +1603,7 @@ _shape_form_context_is_mut_reference_place :: (fn(cn : &AstExpr, env : &Environm
   cond(
     ast_expr_is_atom(cn) => (
       (ast_expr_token(cn).*.kind == TokenKind.Identifier) && match(
-        get_variables_from_env(env, &ast_expr_token(cn).*.value.*).last().cloned(),
+        find_variable_in_env(env, &ast_expr_token(cn).*.value.*),
         .Some(v) => (variable_is_reference_binding(&v) && variable_is_mut_borrow(&v)),
         .None => false
       )
@@ -1643,7 +1644,7 @@ _shape_form_place_type :: (fn(place : &AstExpr, env : &Environment) -> Option(Ty
     place,
     Rc(.Atom(_, ptok)) => {
       name := ptok.*.*.value.*.clone();
-      match(get_variables_from_env(env, &name).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None)
+      match(find_variable_in_env(env, &name), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None)
     },
     Rc(.FnCall(_, _, Rc(pa), _, _)) => {
       base := Rc.clone(pa(usize(0)));
@@ -1711,7 +1712,7 @@ _shape_form_helper_type :: (fn(form : _ShapeForm, helper : &AstExpr, env : &Envi
   shown := ast_expr_to_string(helper);
   bound := match(
     helper,
-    Rc(.Atom(_, atok)) => match(get_variables_from_env(env, &atok.*.*.value.*.clone()).last().cloned(), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None),
+    Rc(.Atom(_, atok)) => match(find_variable_in_env(env, &atok.*.*.value.*.clone()), .Some(v) => Option(TypeValue).Some(variable_value_type(&v)), .None => Option(TypeValue).None),
     Rc(.FnCall(..)) => Option(TypeValue).None
   );
   ty := match(

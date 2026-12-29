@@ -89,6 +89,7 @@
   mark_reference_capture_binding,
   synthetic_token,
   snapshot_env,
+  find_variable_in_env,
   get_variables_from_env,
   mint_funcval_env_key,
   register_funcval_cap_slices,
@@ -1046,7 +1047,7 @@ references_spelled_in :: (fn(body : &AstExpr, env : &Environment, ensures(r.iter
   spelled_names_of(body, &in_scope, &mut spelled);
   for(&spelled, name => {
     match(
-      get_variables_from_env(env, name.clone()).last().cloned(),
+      find_variable_in_env(env, name.clone()),
       // The innermost binding of the name is the one the body reads.
       .Some(v) => if(_is_shared_reference_binding(&v), {
         found.push(v);
@@ -1181,7 +1182,7 @@ register_literal_borrows :: (
         cond(
           type_holds_closure_loans(&info.ty) => collect_type_borrows(&info.ty, &mut borrows),
           type_carries_origin(&info.ty) => match(
-            get_variables_from_env(env, name.clone()).last().cloned(),
+            find_variable_in_env(env, name.clone()),
             .Some(v) => _capture_origin_borrows(name, &variable_holder_roots(&v), &info.token, env, &mut borrows),
             .None => ()
           ),
@@ -1263,7 +1264,7 @@ _evaluate_capture_list :: (
     (ref_copy_var : Option(Variable)) = Option(Variable).None;
     if(!is_borrow && ast_expr_is_atom(&init_e) && is_valid_variable_name(&init_e) && deref_rule_applies(ast_expr_token(&init_e), ctx) && !is_reference_deref_site(ast_expr_token(&init_e)), {
       match(
-        get_variables_from_env(env, ast_expr_token(&init_e).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&init_e).*.value.*.clone()),
         .Some(rcv) => if(variable_is_reference_binding(&rcv), {
           ref_copy_var = Option(Variable).Some(rcv);
         }),
@@ -1511,7 +1512,7 @@ _capture_origin_borrows :: (
   while(ri < roots.len(), {
     r := roots(ri).clone();
     match(
-      get_variables_from_env(env, r.place.root_name.clone()).last().cloned(),
+      find_variable_in_env(env, r.place.root_name.clone()),
       .Some(rv) => if(!rv.*.is_compile_time_only() && (rv.*.token.*.module_path == r.place.root_decl.*.module_path) && (rv.*.token.*.byte_offset == r.place.root_decl.*.byte_offset), {
         out.push(
           CaptureBorrow(
