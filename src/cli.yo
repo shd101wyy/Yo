@@ -3697,6 +3697,12 @@ _token_is_code :: (fn(kind : TokenKind) -> bool)(
     _ => true
   )
 );
+/// The process of the round that runs, or 0, and the signal the watch received
+/// while it ran, or 0.
+(mut(g_watch_round_pid) : i32) = i32(0);
+(mut(g_watch_signal) : i32) = i32(0);
+/// The signals that `_catch_watch_signals` has a handler for now.
+(g_watch_caught : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
 run_check :: (
   fn(
     argv : &ArrayList(String),
@@ -12241,10 +12247,6 @@ _watch_round_args :: (fn(argv : &ArrayList(String), ensures(r.len() <= argv.len(
   });
   out
 });
-/// The process of the round that runs, or 0, and the signal the watch received
-/// while it ran, or 0.
-(mut(g_watch_round_pid) : i32) = i32(0);
-(mut(g_watch_signal) : i32) = i32(0);
 /// In a signal handler: pass `signum` on to the round's process.
 _end_watch_round :: (fn(signum : i32) -> unit)({
   g_watch_signal = signum;
@@ -12255,8 +12257,6 @@ _end_watch_round :: (fn(signum : i32) -> unit)({
 _on_watch_sighup :: (fn(data : *u8) -> unit)(_end_watch_round(i32(1)));
 _on_watch_sigint :: (fn(data : *u8) -> unit)(_end_watch_round(i32(2)));
 _on_watch_sigterm :: (fn(data : *u8) -> unit)(_end_watch_round(i32(15)));
-/// The signals that `_catch_watch_signals` has a handler for now.
-(g_watch_caught : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
 /// From here to `_release_watch_signals` a signal that ends the watch ends the round's process
 /// first. Ctrl-C reaches both by itself; a `kill` of the watch does not, so it is passed on.
 /// Windows has only Ctrl-C.
