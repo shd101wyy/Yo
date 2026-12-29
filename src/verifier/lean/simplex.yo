@@ -48,7 +48,7 @@ Simplex :: struct(
   value : ArrayList(Q),
   /// The variable of each atom, and the atom of each variable (`_NONE` for a
   /// sum of atoms).
-  _of_atom : HashMap(u32, u32),
+  _of_atom : ArrayList(u32),
   atoms : ArrayList(u32),
   /// What each variable is a sum of.
   _terms : ArrayList(ArrayList(Mono)),
@@ -57,6 +57,9 @@ Simplex :: struct(
   _high : ArrayList(Option(_Bound)),
   _row_of : ArrayList(u32),
   _rows : ArrayList(_Row),
+  /// `_marks_of` each row: most rows have not the variable that is asked for, and
+  /// this says so without a look at the row.
+  _marks : ArrayList(u64),
   _trail : ArrayList(_Undo),
   /// The pivots and the rows of cuts so far, and how many are allowed.
   pivots : usize,
@@ -192,12 +195,15 @@ _place :: (fn(r0 : &_Row, v : u32, ensures(match(at, .Some(i) => (r0.vars(i) == 
 _coef :: (fn(r0 : &_Row, v : u32, ensures(r.is_zero() || r0.vars.contains(&v))) -> (r : Q))(
   match(_place(r0, v), .Some(i) => Q.ratio(r0.coefs(i).clone(), r0.den.clone()), .None => Q.zero())
 );
+/// The bit of the variable `v` in `_marks_of`, by its last six bits.
+_mark :: (fn(v : u32, ensures(m != u64(0))) -> (m : u64))(u64(1) << (v & u32(63)));
+_marks_of :: (fn(r0 : &_Row, ensures(r0.vars.is_empty() == (m == u64(0)))) -> (m : u64))(r0.vars.iter().fold(u64(0), (acc, v) => (acc | _mark(v.*))));
 impl(
   Simplex,
   new : (fn(max_pivots : usize, max_work : usize, ensures(r.value.is_empty() && (r.pivots == usize(0)))) -> (r : Self))(
     Self(
       value : ArrayList(Q).new(),
-      _of_atom : HashMap(u32, u32).new(),
+      _of_atom : ArrayList(u32).new(),
       atoms : ArrayList(u32).new(),
       _terms : ArrayList(ArrayList(Mono)).new(),
       _sums : HashMap(String, u32).new(),
@@ -205,6 +211,7 @@ impl(
       _high : ArrayList(Option(_Bound)).new(),
       _row_of : ArrayList(u32).new(),
       _rows : ArrayList(_Row).new(),
+      _marks : ArrayList(u64).new(),
       _trail : ArrayList(_Undo).new(),
       pivots : usize(0),
       max_pivots : max_pivots,
@@ -221,16 +228,21 @@ impl(
     self._row_of.push(_NONE);
     u32(self.value.len() - usize(1))
   }),
+  /// The variable of `atom`, if a fact names it.
+  _known : (fn(self : &Self, atom : u32, ensures(match(&r, .Some(v) => (v.* != _NONE), .None => true))) -> (r : Option(u32)))({
+    v := self._of_atom.get(usize(atom)).copied().unwrap_or(_NONE);
+    if(v == _NONE, .None, .Some(v))
+  }),
   _atom : (fn(self : &mut Self, atom : u32, ensures(self.atoms(usize(r)) == atom)) -> (r : u32))({
-    known := self._of_atom.get(&atom).cloned();
     match(
-      known,
+      self._known(atom),
       .Some(v) => v,
       .None => {
         mut(one) := ArrayList(Mono).new();
         one.push(Mono(atom : atom, k : Z.of(i64(1))));
         v := self._variable(atom, one, Q.zero());
-        _ := self._of_atom.insert(atom, v);
+        if(usize(atom) >= self._of_atom.len(), self._of_atom.resize(usize(atom) + usize(1), &_NONE));
+        self._of_atom(usize(atom)) = v;
         v
       }
     )
@@ -269,6 +281,7 @@ impl(
     s := self._variable(_NONE, terms.clone(), at);
     row.basic = s;
     self._row_of(usize(s)) = u32(self._rows.len());
+    self._marks.push(_marks_of(&row));
     self._rows.push(row);
     _ := self._sums.insert(name, s);
     s
@@ -277,13 +290,15 @@ impl(
   _move : (fn(self : &mut Self, x : u32, to : Q, ensures(self.value(usize(x)) == to)) -> unit)({
     d := to.sub(&self.value(usize(x)));
     self.work = (self.work + self._rows.len());
-    (mut(j) : usize) = usize(0);
-    while(j < self._rows.len(), j = (j + usize(1)), {
-      c := _coef(&self._rows(j), x);
-      if(!c.is_zero(), {
-        b := usize(self._rows(j).basic);
-        next := self.value(b).add(&c.mul(&d));
-        self.value(b) = next;
+    m := _mark(x);
+    for(self._marks.indices(), j => {
+      if((self._marks(j) & m) != u64(0), {
+        c := _coef(&self._rows(j), x);
+        if(!c.is_zero(), {
+          b := usize(self._rows(j).basic);
+          next := self.value(b).add(&c.mul(&d));
+          self.value(b) = next;
+        });
       });
     });
     self.value(usize(x)) = to.clone();
@@ -364,8 +379,8 @@ impl(
     .Open
   }),
   /// The value of `atom` in the last solution, if a fact names it.
-  value_of : (fn(self : &Self, atom : u32, ensures(r.is_none() || self._of_atom.contains_key(&atom))) -> (r : Option(Q)))(
-    match(self._of_atom.get(&atom), .Some(v) => .Some(self.value(usize(v.*)).clone()), .None => .None)
+  value_of : (fn(self : &Self, atom : u32, ensures(r.is_some() == self._known(atom).is_some())) -> (r : Option(Q)))(
+    match(self._known(atom), .Some(v) => .Some(self.value(usize(v)).clone()), .None => .None)
   ),
   /// Whether every atom has an integer for its value.
   is_int : (fn(self : &Self, ensures(r || !self.value.is_empty())) -> (r : bool))({
@@ -392,7 +407,11 @@ impl(
         up := (low.is_none() && high.is_some());
         (mut(d) : Option(Q)) = match(if(up, high, low), .Some(b) => .Some(b.at.sub(&here)), .None => .None);
         (mut(stop) : usize) = self._rows.len();
-        for(self._rows.indices(), j => {
+        m := _mark(x);
+        for(self._marks.indices(), j => {
+          if((self._marks(j) & m) == u64(0), {
+            continue;
+          });
           c := _coef(&self._rows(j), x);
           if(!c.is_zero(), {
             b := usize(self._rows(j).basic);
@@ -619,15 +638,20 @@ impl(
       solved.coefs.push(Z.new(c.neg, den.clone()));
     });
     solved.den = c.mag.clone();
-    (mut(i) : usize) = usize(0);
-    while(i < self._rows.len(), i = (i + usize(1)), {
-      if((i != j) && _place(&self._rows(i), x).is_some(), {
-        k := _coef(&self._rows(i), x);
+    m := _mark(x);
+    for(self._marks.indices(), i => {
+      if((i == j) || ((self._marks(i) & m) == u64(0)), {
+        continue;
+      });
+      k := _coef(&self._rows(i), x);
+      if(!k.is_zero(), {
         next := _plus(&self._rows(i), x, &k, &solved);
         self.work = (self.work + self._rows(i).vars.len() + _size(&next));
+        self._marks(i) = _marks_of(&next);
         self._rows(i) = next;
       });
     });
+    self._marks(j) = _marks_of(&solved);
     self._rows(j) = solved;
     self._row_of(usize(b)) = _NONE;
     self._row_of(usize(x)) = u32(j);

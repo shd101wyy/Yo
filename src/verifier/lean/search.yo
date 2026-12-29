@@ -306,6 +306,8 @@ Search :: struct(
   _wanted : ArrayList(u32),
   /// Whether `_wanted` has the atom, by its number.
   _is_wanted : ArrayList(bool),
+  /// Whether the atom has few values, by its number.
+  _few : ArrayList(bool),
   _conflict : Option(ArrayList(Part)),
   /// Conditions that stop the reading of an `N_ITE`.
   _waiting : ArrayList(u32),
@@ -358,6 +360,24 @@ _union :: (fn(to : &mut ArrayList(u32), from : &ArrayList(u32), not : u32, ensur
     if((x.* != not) && !to.contains(x), to.push(x.*));
   });
 });
+/// Whether an atom has few values, by its number: a sign, a flag, and how often a
+/// sum wrapped around.
+_few_values :: (fn(g : &Graph, ensures(r.len() == (g.nodes.len() * usize(_VIEWS)))) -> (r : ArrayList(bool)))({
+  mut(few) := ArrayList(bool).new();
+  few.resize(g.nodes.len() * usize(_VIEWS), &false);
+  for(g.nodes.indices(), i => {
+    op := g.nodes(i).op;
+    if(op >= N_VAR, {
+      few(usize(_key(u32(i), K_SIGN))) = true;
+      few(usize(_key(u32(i), K_ZERO))) = true;
+    });
+    if(((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT), {
+      few(usize(_key(u32(i), K_QUOT))) = true;
+      few(usize(_key(u32(i), K_QUOT_SIGNED))) = true;
+    });
+  });
+  few
+});
 impl(
   Search,
   new : (fn(g : Graph, limits : Limits, ensures(r.cases == usize(0))) -> (r : Self))({
@@ -380,6 +400,7 @@ impl(
       });
     });
     wants_of := _wants_of(&g);
+    few := _few_values(&g);
     // Every premise is to be asked once.
     mut(queue) := PriorityQueue(Reverse(u32)).new();
     for(g.premises.indices(), k => queue.push(Reverse(u32)(u32(k))));
@@ -411,6 +432,7 @@ impl(
       _stated_trail : ArrayList(u64).new(),
       _wanted : ArrayList(u32).new(),
       _is_wanted : is_wanted,
+      _few : few,
       _conflict : .None,
       _waiting : ArrayList(u32).new(),
       _apart : ArrayList(u32).new(),
@@ -818,12 +840,20 @@ impl(
     if(!self._waiting.is_empty(), {
       open = .Some(self._waiting(usize(0)));
     });
-    for([true, false], broken => {
-      for(&self.g.premises, p => {
-        if(open.is_none() && (self._vs(usize(p.*)) == T_OPEN) && (!broken || found(usize(p.*)).is_zero()), {
-          open = .Some(p.*);
-        });
+    (mut(kept) : Option(u32)) = .None;
+    (mut(k) : usize) = usize(0);
+    while(open.is_none() && (k < self.g.premises.len()), k = (k + usize(1)), {
+      p := self.g.premises(k);
+      if(self._vs(usize(p)) == T_OPEN, {
+        if(found(usize(p)).is_zero(), {
+          open = .Some(p);
+        }, if(kept.is_none(), {
+          kept = .Some(p);
+        }));
       });
+    });
+    if(open.is_none(), {
+      open = kept;
     });
     if(open.is_none() && (self._vs(usize(self.g.goal)) == T_OPEN), {
       open = .Some(self.g.goal);
@@ -862,7 +892,7 @@ impl(
     sums := (self._cuts % usize(2));
     for([usize(0), usize(1)], turn => {
       if(cut.is_none(), {
-        cut = if(turn == sums, self._lp.face(u8(1)), self._lp.atom(&self._small(), false));
+        cut = if(turn == sums, self._lp.face(u8(1)), self._lp.atom(&self._few, false));
       });
     });
     if(cut.is_none(), {
@@ -931,23 +961,6 @@ impl(
       });
     });
     .None
-  }),
-  /// Whether an atom has few values, by its number.
-  _small : (fn(self : &Self, ensures(r.len() == (self.g.nodes.len() * usize(_VIEWS)))) -> (r : ArrayList(bool)))({
-    mut(small) := ArrayList(bool).new();
-    small.resize(self.g.nodes.len() * usize(_VIEWS), &false);
-    for(self.g.nodes.indices(), i => {
-      op := self.g.nodes(i).op;
-      if(op >= N_VAR, {
-        small(usize(_key(u32(i), K_SIGN))) = true;
-        small(usize(_key(u32(i), K_ZERO))) = true;
-      });
-      if(((op >= N_ADD) && (op <= N_NEG)) || (op == N_SHL) || (op == N_EXT), {
-        small(usize(_key(u32(i), K_QUOT))) = true;
-        small(usize(_key(u32(i), K_QUOT_SIGNED))) = true;
-      });
-    });
-    small
   }),
   _join : (fn(self : &mut Self, id : u32, yes : &Lin, no : &Lin, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Tuple(_Closed, Option(_Closed)))))({
     match(
