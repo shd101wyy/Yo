@@ -32,6 +32,7 @@
 { EvalValue, EvalValueNode, create_unknown_val_with_name, value_cell_new } :: import("../../value.yo");
 { TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_unit, t_extern_opaque } :: import("../../types/creators.yo");
+{ register_extern_type_decl } :: import("../../types/guards.yo");
 { type_needs_drop, type_carries_origin, no_origin_position_error, slot_is_over_a_reference } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
 { E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
@@ -385,7 +386,11 @@ evaluate_extern :: (
     field_val := match(
       &result.field_type,
       Rc(.TypeUni(fv_lvl)) => cond(
-        (fv_lvl.* == usize(0)) => Rc.new(EvalValueNode.TypeVal(t_extern_opaque(result.label.clone(), String.new()))),
+        (fv_lvl.* == usize(0)) => {
+          opaque := t_extern_opaque(result.label.clone(), String.new());
+          register_extern_type_decl(&opaque, &ast_expr_token(expr).*.module_path.*);
+          Rc.new(EvalValueNode.TypeVal(opaque))
+        },
         true => create_unknown_val_with_name(&field_ty_with_extern, result.label.clone())
       ),
       _ => create_unknown_val_with_name(&field_ty_with_extern, result.label.clone())

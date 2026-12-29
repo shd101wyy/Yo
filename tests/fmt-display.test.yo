@@ -210,12 +210,15 @@ test("a derive reads a handle field through the handle's impls", {
   assert(hash_one(&h1) == hash_one(&h2), "derive(Hash)");
   assert(h1.debug_string() == "_FdHolder(hi, 3)", "derive(Debug)");
 });
+_Held :: struct(n : i32);
+derive(_Held, Clone, Eq(_Held), Ord(_Held), Hash, Debug);
+impl(_Held, Display(fmt : ((self, f) -> f.write_str("held"))));
 test("a second impl of a handle's value trait is E0612; `.` still never reads through a handle", {
-  comptime_expect_error(impl(Rc(i32), Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Rc(i32)\"");
-  comptime_expect_error(impl(Box(i32), Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Box(i32)\"");
-  comptime_expect_error(impl(Arc(i32), Eq(Arc(i32))((==) : ((lhs, rhs) -> false))), "is already implemented for type \"Arc(i32)\"");
-  comptime_expect_error(impl(Arc(i32), Hash(hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)())), "is already implemented for type \"Arc(i32)\"");
-  comptime_expect_error(impl(Box(i32), Ord(Box(i32))((<) : ((lhs, rhs) -> false), (<=) : ((lhs, rhs) -> false), (>) : ((lhs, rhs) -> true), (>=) : ((lhs, rhs) -> true))), "is already implemented for type \"Box(i32)\"");
+  comptime_expect_error(impl(Rc(_Held), Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Rc(_Held)\"");
+  comptime_expect_error(impl(Box(_Held), Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Box(_Held)\"");
+  comptime_expect_error(impl(Arc(_Held), Eq(Arc(_Held))((==) : ((lhs, rhs) -> false))), "is already implemented for type \"Arc(_Held)\"");
+  comptime_expect_error(impl(Arc(_Held), Hash(hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)())), "is already implemented for type \"Arc(_Held)\"");
+  comptime_expect_error(impl(Box(_Held), Ord(Box(_Held))((<) : ((lhs, rhs) -> false), (<=) : ((lhs, rhs) -> false), (>) : ((lhs, rhs) -> true), (>=) : ((lhs, rhs) -> true))), "is already implemented for type \"Box(_Held)\"");
   r := Rc.new(String.from("len"));
   comptime_expect_error(r.len(), "`.` does not read through a handle.");
   comptime_expect_error(r.len(), "write `r.*.len(...)`");
