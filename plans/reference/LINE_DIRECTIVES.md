@@ -126,8 +126,7 @@ What shipped, and where each piece lives:
 - **Chunking** (`src/codegen/chunk_assembly.yo`): `assemble_chunks` takes the
   driver's `<base>_chunk` name prefix and rewrites each chunk's markers to
   that chunk's own file (the emitter cannot know which chunk a function lands
-  in) and chunk-local honest numbers (the file is `#include` + body, so a
-  marker at body line L names L+2). The code spill stays OFF with the flag on
+  in) and chunk-local honest numbers (a marker at line L names L+1). The code spill stays OFF with the flag on
   — a marker inside the spill file could not be patched in place.
 - **The wrapper** (acceptance 4, `src/main.yo`): with the flag on, the
   single-file C leg captures instead of streaming (`CcPlan.capture_cc`,

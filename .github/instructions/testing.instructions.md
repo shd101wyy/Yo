@@ -422,8 +422,9 @@ asks for the C with `--emit-c-to`.
 `--chunk-by module`, `--no-chunk-lto`) splits the C into translation units, whose objects every checkout
 shares in `<cache>/objects/` (named by the unit's C, the C headers, the flags and the C compiler), and reports
 `chunks: 10 unit(s), 7 cached, 3 to compile (jobs=8)`. The C leg is the small part of a self-build;
-the evaluator dominates. Fids embed source positions, so an INSERTION above a definition dirties every
-caller's unit below it; a body-only edit dirties one unit. `--chunk-by module` keeps a module in one unit.
+the evaluator dominates. Each unit carries the declarations it reaches and there is no shared header, and no name in a
+unit counts what the program has elsewhere, so an edit compiles again the units whose code it changes
+(`plans/backlog/COMPILE_TIME.md` §5.6). `--chunk-by module` keeps a module in one unit.
 
 **`YO_TEST_IN_PROCESS=1`** compiles every batch of a `yo test` run in one resident evaluator (about half
 the wall time). Opt-in and never CI: one `tests/internal` file already exceeds 4 GB, so the default
@@ -923,6 +924,8 @@ heavy_take "<who>: check-time A/B" exclusive  # runs alone
 - **Take the slot in the process that outlives the job.** The owner line records `$$`, which in a
   `( … ) &` subshell is the PARENT's pid: if that returns at once, the next waiter reclaims the slot while
   the job runs. Put the gate in a script and start that (`nohup bash gate.sh &`).
+- **Never pipe `heavy_take`** (`heavy_take "…" | tail -1`): a pipe runs it in a subshell, so `heavy_drop` does not
+  know the slot and frees nothing until the script ends. To hide its output, use `> /dev/null`.
 - **Never backdate a ticket** (overriding `_heavy_now_ns`): an `exclusive` waiter claims slots only while
   oldest, so a backdated ticket deadlocks the queue. A restarted job queues at the tail.
 - **`priority` is the one sanctioned queue jump, for release blockers only**:
