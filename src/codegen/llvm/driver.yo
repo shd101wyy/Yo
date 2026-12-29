@@ -32,8 +32,8 @@
 { Unprinted } :: import("../shared/unprinted.yo");
 { abi_family } :: import("./abi.yo");
 { Printer } :: import("./places.yo");
-{ print_body, print_step } :: import("./control.yo");
-{ FrameType, print_next, print_drop } :: import("./suspend.yo");
+{ print_body, print_step, print_task_step } :: import("./control.yo");
+{ FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
 { write_text, CLANG_FLOOR } :: import("./text.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
 /// The three answers of `YO_BACKEND`.
@@ -89,6 +89,15 @@ print_frame_fn :: (fn(n : &mut Dyn(CNames), body : &Body, of : &FrameType, which
   _close_module(p);
   r
 });
+/// Print the step of the task `body`, whose frame has the name `frame` in C,
+/// into the module. What C writes as its step: the call of it.
+print_task_fn :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &String, site_path : SitePath, ensures(match(&r, .Ok(text) => text.starts_with("  "), .Err(left) => !left.detail.is_empty()))) -> (r : Result(String, Unprinted)))({
+  mut(p) := _open_module(site_path);
+  r := print_task_step(&mut p, n, body, frame);
+  _close_module(p);
+  name := task_step_name(frame);
+  r.map({ name }(_done) => `  extern int ${name}(void*, void*, void*);\n  return ${name}(sm, __yo_res, __yo_task);`)
+});
 /// The definition of `CHECK_FAILED` (its contract is the comment of
 /// `check_failed` in `ops.yo`).
 _CHECK_FAILED_IN_C :: "(const uint8_t* message, size_t message_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) {\n  fflush(stdout);\n  fprintf(stderr, \"%.*s\", (int)message_len, (const char*)message);\n  if (shown == 1) fprintf(stderr, \": %llu not in [0, %llu)\", (unsigned long long)found, (unsigned long long)limit);\n  if (shown == 2) fprintf(stderr, \": %lld not in [0, %lld)\", (long long)found, (long long)limit);\n  fprintf(stderr, \" (at %.*s:%u:%u)\\n\", (int)file_len, (const char*)file, (unsigned)line, (unsigned)column);\n  __yo_abort();\n}\n";
@@ -107,7 +116,7 @@ _settle_statics :: (fn(p : &mut Printer, in_c : &HashMap(String, String), ensure
 /// C is written, and `in_c` are the statics it defines.
 c_half :: (fn(in_c : &HashMap(String, String), ensures(text.is_empty() || text.starts_with("_Noreturn"))) -> (text : String))({
   g_module.with_mut({ in_c }(m) => match(m, .None => (), .Some(p) => _settle_statics(p, in_c)));
-  g_module.with(m => match(m, .None => String.new(), .Some(p) => `_Noreturn void ${CHECK_FAILED}${_CHECK_FAILED_IN_C}_Noreturn void ${PANICKED}${_PANICKED_IN_C}${p.c_half}`))
+  g_module.with(m => match(m, .None => String.new(), .Some(p) => `_Noreturn void ${CHECK_FAILED}${_CHECK_FAILED_IN_C}_Noreturn void ${PANICKED}${_PANICKED_IN_C}${p.c_half}${p.c_functions}`))
 });
 /// The symbols of the module, defined or declared. `.None` when nothing was
 /// printed.
@@ -126,5 +135,5 @@ name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len(
 /// The module as text, and a new one is begun. `.None` when nothing was
 /// printed.
 take_ir_module :: (fn() -> Option(String))(match(g_module.with_mut(m => m.take()), .Some(p) => .Some(write_text(&p.w, CLANG_FLOOR)), .None => .None));
-export(FrameType, FrameFn, print_frame_fn);
+export(FrameType, FrameFn, print_frame_fn, print_task_fn);
 export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_module);
