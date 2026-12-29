@@ -57,6 +57,9 @@ impl(
   ),
   negate : (fn(self : &Self, ensures(r.den == self.den)) -> (r : Self))(Self(num : self.num.negate(), den : self.den.clone())),
   add : (fn(self : &Self, other : &Self, ensures(!r.den.is_zero())) -> (r : Self))({
+    if(self.den.is_one() && other.den.is_one(), {
+      return(Self.int(self.num.add(&other.num)));
+    });
     if(self.den == other.den, {
       return(Self.ratio(self.num.add(&other.num), self.den.clone()));
     });
@@ -66,7 +69,11 @@ impl(
   }),
   sub : (fn(self : &Self, other : &Self, ensures(!r.den.is_zero())) -> (r : Self))(self.add(&other.negate())),
   mul : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.is_zero() || other.is_zero()))) -> (r : Self))(
-    Self.ratio(self.num.mul(&other.num), self.den.mul(&other.den))
+    if(
+      self.den.is_one() && other.den.is_one(),
+      Self.int(self.num.mul(&other.num)),
+      Self.ratio(self.num.mul(&other.num), self.den.mul(&other.den))
+    )
   ),
   /// `1 / self`.
   invert : (fn(self : &Self, requires(!self.num.is_zero()), ensures(r.den == self.num.mag)) -> (r : Self))(
