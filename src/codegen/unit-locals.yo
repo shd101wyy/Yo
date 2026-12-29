@@ -1,0 +1,162 @@
+//! The names of the hidden locals of a C unit (plans/backlog/COMPILE_TIME.md §5.6).
+//!
+//! A temporary, a loop's label or another binding that the compiler made is
+//! named by a number that counts over the whole program, so one more instance
+//! of a generic function renames locals of others. In a unit's text such a
+//! local gets its order in its own function, `__yo_l<k>`.
+//!
+//! A name that C reads inside a function is declared there or at file scope.
+//! So a name that no text outside of all function bodies holds is a local of
+//! each function that names it, and may be spelled anew in each. A member
+//! (`a.b`, `a->b`) keeps its name.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ end_of_word, word_hash, end_of_literal, is_word_start, is_digit, is_directive, directive_end, depth_after_directive } :: import("./unit-declarations.yo");
+/// Do the bytes of `b` from `at` spell `text`?
+_spells :: (fn(b : &[u8], at : usize, text : &str, ensures(!r || ((at + text.len()) <= b.len()))) -> (r : bool))({
+  if((at + text.len()) > b.len(), return(false));
+  (mut(i) : usize) = usize(0);
+  while(i < text.len(), i = (i + usize(1)), {
+    if(b(at + i) != text.as_bytes()(i), return(false));
+  });
+  true
+});
+/// Is the word `b[from, to)` one that the compiler numbered over the program?
+/// These are `…_temp_` and the hash of a site in twenty digits, `0` or `1`
+/// first, with the temporary's number after it (`_TempNumbers`); and `__yo_…`
+/// or `__sf…` with `_n<k>` at the end (`stable_label_id`) or `_e<k>`
+/// (`emitted_minted_name`).
+_is_counted :: (fn(b : &[u8], from : usize, to : usize, requires((from < to) && (to <= b.len())), ensures(!r || (b(from) == u8(95)))) -> (r : bool))({
+  if((b(from) != u8(95)) || _spells(b, from, "__yo_v_"), return(false));
+  reserved := (_spells(b, from, "__yo_") || _spells(b, from, "__sf"));
+  (mut(i) : usize) = from;
+  while((i + usize(2)) < to, i = (i + usize(1)), {
+    if(b(i) == u8(95), {
+      is_temp := _spells(b, i, "_temp_");
+      kind := b(i + usize(1));
+      digits := (i + if(is_temp, usize(6), usize(2)));
+      if(is_temp || (reserved && ((kind == u8(110)) || (kind == u8(101)))), {
+        (mut(end) : usize) = digits;
+        while((end < to) && is_digit(b(end)), end = (end + usize(1)), {});
+        counted := cond(
+          is_temp => ((end > (digits + usize(20))) && (b(digits) <= u8(49))),
+          (kind == u8(110)) => ((end > digits) && (end == to)),
+          true => ((end > digits) && ((end == to) || (b(end) == u8(95))))
+        );
+        if(counted, return(true));
+      });
+    });
+  });
+  false
+});
+/// The depth in braces after the byte at `at`, where no literal starts.
+_depth_after :: (fn(b : &[u8], at : usize, depth : usize, requires(at < b.len()), ensures(r <= (depth + usize(1)))) -> (r : usize))(
+  cond(
+    (b(at) == u8(123)) => (depth + usize(1)),
+    (b(at) == u8(125)) => depth.saturating_sub(usize(1)),
+    true => depth
+  )
+);
+/// Add the counted names in `text` to `names`, each as its hash: those outside
+/// of function bodies, or all of them if `bodies_too`.
+note_counted_names :: (fn(text : &String, bodies_too : bool, names : &mut HashSet(u64), ensures(names.len() >= old(names.len()))) -> unit)({
+  b := text.as_bytes();
+  (mut(depth) : usize) = usize(0);
+  mut(branches) := ArrayList(usize).new();
+  (mut(i) : usize) = usize(0);
+  while(i < b.len(), {
+    cond(
+      is_word_start(b(i)) => {
+        end := end_of_word(b, i);
+        if((bodies_too || (depth == usize(0))) && _is_counted(b, i, end), {
+          names.insert(word_hash(b, i, end));
+          ()
+        });
+        i = end;
+      },
+      is_digit(b(i)) => {
+        i = end_of_word(b, i);
+      },
+      is_directive(b, i) => {
+        depth = depth_after_directive(b, i, depth, &mut branches);
+        i = directive_end(b, i);
+      },
+      true => {
+        end := end_of_literal(b, i);
+        if(end > i, {
+          i = end;
+        }, {
+          depth = _depth_after(b, i, depth);
+          i = (i + usize(1));
+        });
+      }
+    );
+  });
+});
+/// `text`, the functions of a unit, with each counted name inside a function
+/// replaced by its order there. `outside` holds the names that text outside of
+/// function bodies has; they stay.
+number_locals :: (fn(text : &String, outside : &HashSet(u64), ensures(!text.is_empty() || r.is_empty())) -> (r : String))({
+  b := text.as_bytes();
+  mut(out) := String.new();
+  mut(known) := HashMap(String, usize).new();
+  (mut(depth) : usize) = usize(0);
+  mut(branches) := ArrayList(usize).new();
+  // What is copied up to here, and the last byte that is no blank.
+  (mut(done) : usize) = usize(0);
+  (mut(before) : u8) = u8(0);
+  (mut(i) : usize) = usize(0);
+  while(i < b.len(), {
+    cond(
+      is_word_start(b(i)) => {
+        end := end_of_word(b, i);
+        if((depth > usize(0)) && (before != u8(46)) && _is_counted(b, i, end) && !outside.contains(&word_hash(b, i, end)), {
+          name := text.substring(i, end);
+          next := known.len();
+          number := match(
+            known.get(&name).copied(),
+            .Some(k) => k,
+            .None => {
+              known.insert(name, next);
+              next
+            }
+          );
+          out.push_str(text.substring(done, i).as_str());
+          out.push_str("__yo_l");
+          out.push_str(number.to_string().as_str());
+          done = end;
+        });
+        before = u8(97);
+        i = end;
+      },
+      is_digit(b(i)) => {
+        before = u8(48);
+        i = end_of_word(b, i);
+      },
+      is_directive(b, i) => {
+        depth = depth_after_directive(b, i, depth, &mut branches);
+        i = directive_end(b, i);
+      },
+      true => {
+        end := end_of_literal(b, i);
+        if(end > i, {
+          i = end;
+        }, {
+          was := depth;
+          depth = _depth_after(b, i, depth);
+          if((was > usize(0)) && (depth == usize(0)), known.clear());
+          arrow := ((b(i) == u8(62)) && (i > usize(0)) && (b(i - usize(1)) == u8(45)));
+          if((b(i) != u8(32)) && (b(i) != u8(10)) && (b(i) != u8(9)), {
+            before = if(arrow, u8(46), b(i));
+          });
+          i = (i + usize(1));
+        });
+      }
+    );
+  });
+  out.push_str(text.substring(done, text.len()).as_str());
+  out
+});
+export(note_counted_names, number_locals);

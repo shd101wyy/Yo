@@ -4067,7 +4067,7 @@ _remove_batch_artifact :: (fn(path : &String, io : Io) -> unit)({
   });
 });
 /// Remove the C of the batch `bin`: the file `c_path`, or what a chunked build
-/// wrote beside `bin` (`<bin>_chunk000.c`, `<bin>_shared.h`, …), the layout
+/// wrote beside `bin` (`<bin>_chunk000.c`, …), the layout
 /// `YO_BACKEND` builds in, which has no `c_path`.
 _remove_batch_c :: (fn(bin : &String, c_path : &String, io : Io) -> unit)({
   cut := match(bin.rfind("/"), .Some(at) => (at + usize(1)), .None => usize(0));
@@ -4588,9 +4588,9 @@ _mimalloc_object :: (
 /// cache still applies.
 ///
 /// The objects are the ones every checkout shares (`shared-cache.yo`), named
-/// by the hash of what they are made from: the unit's text and the shared
-/// header's, what the C headers gave, the flags and the C compiler. So nothing
-/// that changes one of these finds an old object, and the same unit of another
+/// by the hash of what they are made from: the unit's text, what the C headers
+/// gave, the flags and the C compiler. So nothing that changes one of these
+/// finds an old object, and the same unit of another
 /// checkout is found. A unit is compiled under a name of this process and
 /// renamed once all are done. `YO_BUILD_NO_CACHE=1` and `--no-cache` compile
 /// every unit to its own `.o` beside the program.
@@ -5096,7 +5096,7 @@ CcPlan :: struct(
   /// hash of what the headers give them (`headers_hash`).
   chunk_probe : String,
   jobs : usize,
-  /// CHUNKED: the largest unit's C bytes (its body plus the shared header),
+  /// CHUNKED: the largest unit's C bytes (its declarations and its functions),
   /// and whether `jobs` was the default, which the memory cap may lower
   /// (`_chunk_jobs_for_memory`); an explicit `--jobs` is kept as given.
   chunk_max_bytes : usize,
@@ -6728,10 +6728,10 @@ run_compile :: (
   });
   // Both flags decide what C files get WRITTEN, so the combination is
   // ambiguous rather than merely redundant: `--emit-c-to` names ONE file, and
-  // the chunked path writes a header plus N chunks. (`--emit-c`, which only
+  // the chunked path writes N chunks. (`--emit-c`, which only
   // PRINTS the single-file equivalent, stays allowed.)
   if(((emit_chunks >= usize(1)) || emit_chunks_auto) && (emit_c_to.len() > usize(0)), {
-    return(.Err(dyn(Box.new(String.from("compile: --emit-c-to writes one C file and --emit-chunks writes a header plus N chunks — pass only one")))));
+    return(.Err(dyn(Box.new(String.from("compile: --emit-c-to writes one C file and --emit-chunks writes N of them — pass only one")))));
   });
   // `--emit-chunks auto` cap (Phase 1): YO_JOBS wins when set to a usable
   // value, else the hardware thread count. A malformed YO_JOBS warns and
@@ -6974,7 +6974,7 @@ run_compile :: (
   // ---------------------------------------------------------------------
   (c_path : String) = String.new();
   // Chunked emission: every written chunk `.c` (all become cc inputs), plus a
-  // content hash per chunk, the shared header's text included, taken AT WRITE
+  // content hash per chunk, its declarations included, taken AT WRITE
   // TIME (the `.o` cache key's text half — hashing here avoids re-reading
   // ~140 MB back off disk at link time).
   chunk_c_files := ArrayList(String).new();
@@ -7330,42 +7330,24 @@ run_compile :: (
     prof_write_t0 := Instant.now();
     cond(
       (emit_chunks >= usize(1)) => {
-        // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2): parts[0] is
-        // the shared header, parts[1..] the linkage-split translation-unit
-        // bodies. Each chunk #includes the header BY BASENAME (quoted
-        // includes resolve relative to the including file, and the files are
-        // siblings by construction — a full relative path would double the
-        // directory prefix). Every chunk file becomes a cc input.
-        shared_h := `${c_base}_shared.h`;
-        shared_h_base := match(Path.new(shared_h.as_str()).file_name(), .Some(bn) => bn, .None => shared_h.clone());
-        try(
-          io.await(
-            write_string(Path.new(shared_h.as_str()), match(chunk_parts.get(usize(0)).cloned(), .Some(x) => x, .None => String.new()).as_str(), io)
-          )
-        );
-        // Every unit reads the shared header, so its text is in each unit's hash:
-        // a type's layout can change while the text that uses it does not.
-        shared_hash := sha256_hex(match(chunk_parts.get(usize(0)), .Some(x) => x.clone(), .None => String.new()).to_bytes());
-        probe_text := `#include "${shared_h_base}"\n`;
+        // Chunked emission (plans/reference/CHUNKED_C_EMISSION.md step 2):
+        // parts[1..] are the translation units, each with the declarations it
+        // reaches, so its own text is all that its object depends on but the
+        // C headers. What those give is asked once for the program, with the
+        // preprocessor lines of all units: those of parts[0], the text the
+        // declarations came from, and those between the functions.
+        mut(probe_text) := match(chunk_parts.get(usize(0)), .Some(h) => directive_lines(h), .None => String.new());
         (pi2 : usize) = usize(1);
-        while(pi2 < chunk_parts.len(), {
+        while(pi2 < chunk_parts.len(), pi2 = (pi2 + usize(1)), {
           cf := `${c_base}_chunk${_pad3(pi2 - usize(1))}.c`;
-          cbody := String.new();
-          cbody.push_str("#include \"");
-          cbody.push_str(shared_h_base.as_str());
-          cbody.push_str("\"\n");
-          cbody.push_str(match(chunk_parts.get(pi2).cloned(), .Some(x) => x, .None => String.new()).as_str());
-          try(io.await(write_string(Path.new(cf.as_str()), cbody.as_str(), io)));
+          try(io.await(write_string(Path.new(cf.as_str()), chunk_parts(pi2).as_str(), io)));
           chunk_c_files.push(cf);
-          chunk_text_hashes.push(sha256_hex(`${shared_hash}\n${cbody}`.to_bytes()));
-          probe_text.push_str(directive_lines(&cbody).as_str());
-          unit_bytes := (cbody.len() + match(chunk_parts.get(usize(0)).cloned(), .Some(h) => h.len(), .None => usize(0)));
-          if(unit_bytes > chunk_max_bytes, {
-            chunk_max_bytes = unit_bytes;
+          chunk_text_hashes.push(sha256_hex(chunk_parts(pi2).to_bytes()));
+          probe_text.push_str(directive_lines(&chunk_parts(pi2)).as_str());
+          if(chunk_parts(pi2).len() > chunk_max_bytes, {
+            chunk_max_bytes = chunk_parts(pi2).len();
           });
-          pi2 = (pi2 + usize(1));
         });
-        c_units.push(shared_h.clone());
         c_units.extend(chunk_c_files.clone());
         // Not one of `c_units`, which are read for preprocessor lines.
         match(
