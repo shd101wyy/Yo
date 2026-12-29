@@ -207,8 +207,9 @@ _known_bytes :: (fn(body : &Body, id : DataId, ensures(found.is_none() || (usize
   if(usize(id) >= body.data.len(), {
     return(.None);
   });
+  row := body.data.index(usize(id));
   match(
-    &body.data.index(usize(id)).kind,
+    &row.kind,
     .Bytes(bytes) => .Some(bytes.clone()),
     .Address(s, path) => if(path.is_empty() && (usize(s.*) < body.statics.len()), _static_bytes(body, s.*), .None),
     _ => .None
@@ -241,9 +242,9 @@ literal_bytes :: (fn(body : &Body, o : Operand, ensures(match(&found, .Some(text
   bytes := cond(
     !is_text => Option(String).None,
     row.value.is_some() => row.value.and_then(value => _known_bytes(body, value)),
-    made => .Some(row.text.clone()),
-    quoted => .Some(str_lit_unquote_bytes(&row.text)),
-    true => .None
+    made => Option(String).Some(row.text.clone()),
+    quoted => Option(String).Some(str_lit_unquote_bytes(&row.text)),
+    true => Option(String).None
   );
   bytes.map(text => _bytes_and_length(&text))
 });
