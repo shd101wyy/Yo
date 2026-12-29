@@ -186,6 +186,40 @@ impl(
     );
     Self.of_big(self.big().shl(n))
   }),
+  /// The lowest `w` bits.
+  low : (fn(self : &Self, w : u32, ensures(r.bits() <= usize(w))) -> (r : Self))({
+    if(self.bits() <= usize(w), {
+      return(self.clone());
+    });
+    match(
+      self,
+      .Word(h, l) => cond(
+        (w >= u32(64)) => .Word(hi : if(w == u32(64), u64(0), h.* & (u64.MAX >> u64(u32(128) - w))), lo : l.*),
+        (w == u32(0)) => Self.zero(),
+        true => .Word(hi : u64(0), lo : (l.* & (u64.MAX >> u64(u32(64) - w))))
+      ),
+      .Big(n) => Self.of_big(n.sub(&n.shr(w).shl(w)))
+    )
+  }),
+  shr : (fn(self : &Self, n : u32, ensures(r <= self.*)) -> (r : Self))(
+    match(
+      self,
+      .Word(h, l) => if(n >= u32(128), Self.zero(), {
+        d := _down(_Two(hi : h.*, lo : l.*), n);
+        .Word(hi : d.hi, lo : d.lo)
+      }),
+      .Big(x) => Self.of_big(x.shr(n))
+    )
+  ),
+  and : (fn(self : &Self, other : &Self, ensures((r <= self.*) && (r <= other.*))) -> (r : Self))(
+    match(_words(self, other), .Some(p) => .Word(hi : (p.a.hi & p.b.hi), lo : (p.a.lo & p.b.lo)), .None => Self.of_big(self.big().and(&other.big())))
+  ),
+  or : (fn(self : &Self, other : &Self, ensures((r >= self.*) && (r >= other.*))) -> (r : Self))(
+    match(_words(self, other), .Some(p) => .Word(hi : (p.a.hi | p.b.hi), lo : (p.a.lo | p.b.lo)), .None => Self.of_big(self.big().or(&other.big())))
+  ),
+  xor : (fn(self : &Self, other : &Self, ensures(r.is_zero() == (self.* == other.*))) -> (r : Self))(
+    match(_words(self, other), .Some(p) => .Word(hi : (p.a.hi ^ p.b.hi), lo : (p.a.lo ^ p.b.lo)), .None => Self.of_big(self.big().xor(&other.big())))
+  ),
   /// The quotient and what is left.
   div_rem : (fn(self : &Self, by : &Self, requires(!by.is_zero()), ensures((r.0 <= self.*) && (r.1 < by.*))) -> (r : Tuple(Self, Self)))({
     if(by.is_one(), {

@@ -12,6 +12,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { Nat } :: import("./nat.yo");
+{ node_value, refutes } :: import("./model.yo");
 { Z, Q } :: import("./num.yo");
 { Mono, Lin, Part, Answer, Fraction, Simplex } :: import("./simplex.yo");
 {
@@ -657,14 +658,25 @@ impl(
       },
       .None => ()
     );
-    // A condition or a clause that is still open.
+    // The numbers that were found may refute the obligation. Then there is no
+    // proof, in this case or in another.
+    self.visits = (self.visits + self.g.nodes.len());
+    found := self._numbers();
+    if(refutes(&self.g, &found), {
+      self.why = `no refutation`;
+      return(.None);
+    });
+    // A condition or a clause that is still open: first a clause that these numbers
+    // break, since one that they keep may need no case.
     (mut(open) : Option(u32)) = .None;
     if(!self._waiting.is_empty(), {
       open = .Some(self._waiting(usize(0)));
     });
-    for(&self.g.premises, p => {
-      if(open.is_none() && (self._vs(usize(p.*)) == T_OPEN), {
-        open = .Some(p.*);
+    for([true, false], broken => {
+      for(&self.g.premises, p => {
+        if(open.is_none() && (self._vs(usize(p.*)) == T_OPEN) && (!broken || found(usize(p.*)).is_zero()), {
+          open = .Some(p.*);
+        });
       });
     });
     if(open.is_none() && (self._vs(usize(self.g.goal)) == T_OPEN), {
@@ -727,6 +739,35 @@ impl(
         self.why = `no refutation`;
         .None
       }
+    )
+  }),
+  /// The value of each node when the variables have the numbers of the last solution,
+  /// rounded down, and a truth value that is open is false.
+  _numbers : (fn(self : &Self, ensures(r.len() == self.g.nodes.len())) -> (r : ArrayList(Nat)))({
+    mut(vs) := ArrayList(Nat).with_capacity(self.g.nodes.len());
+    for(self.g.nodes.indices(), i => {
+      n := self.g.nodes(i);
+      v := cond(
+        (n.op == N_BVAR) => if(self._vs(i) == T_YES, Nat.one(), Nat.zero()),
+        (n.op == N_VAR) => self._number(u32(i), n.w),
+        true => node_value(n, &vs)
+      );
+      vs.push(v);
+    });
+    vs
+  }),
+  /// The number of the variable that is node `i`, in `w` bits; 0 when no fact names
+  /// it.
+  _number : (fn(self : &Self, i : u32, w : u32, ensures(r.bits() <= usize(w))) -> (r : Nat))({
+    (at : Option(Q)) = match(self._lp.value_of(_key(i, V_PLAIN)), .Some(q) => .Some(q), .None => self._lp.value_of(_key(i, V_SIGNED)));
+    match(
+      at,
+      .Some(q) => {
+        z := q.floor();
+        m := z.mag.low(w);
+        if(z.neg && !m.is_zero(), Nat.one().shl(w).sub(&m), m)
+      },
+      .None => Nat.zero()
     )
   }),
   /// The first equality that is false and not split yet: with `met`, one whose
