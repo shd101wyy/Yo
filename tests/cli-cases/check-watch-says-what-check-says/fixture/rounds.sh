@@ -8,14 +8,15 @@ start() {
   for i in $(seq 1 1200); do grep -q "^watch: watching" log.txt && break; sleep 0.1; done
   sleep 0.5; echo "$1: $(codes < log.txt)"
 }
-# edit <name> <file>: its new text is on stdin. Prints what the round says, and what a new
+# edit <name> <file>: its new text is on stdin. Prints what the round says (not how many files it
+# checked: that depends on what the processes of the watch hold by then), and what a new
 # check says when that is something else.
 edit() {
   n=$(rounds); from=$(wc -l < log.txt); cat > ../new.txt; mv ../new.txt "$2"
   for i in $(seq 1 600); do [ "$(rounds)" -gt "$n" ] && break; sleep 0.1; done
   [ "$(rounds)" -gt "$n" ] || { echo "$1: no round"; return; }
   sleep 0.3; said=$(tail -n +$((from + 1)) log.txt | codes); new=$("$YO_SELF_BIN" check . 2>&1 | codes)
-  echo "$1: ${said:-ok}, $(tail -n +$((from + 1)) log.txt | sed -n 's/^watch: rechecked \(.*\) (.*/\1/p')"
+  echo "$1: ${said:-ok}, $(tail -n +$((from + 1)) log.txt | sed -n 's/^watch: rechecked .*, \(.*\) (.*/\1/p')"
   [ "$said" = "$new" ] || echo "  a new check says: ${new:-ok}"
 }
 project() { [ -n "$watch" ] && { kill $watch; wait $watch 2>/dev/null; }; cd "$top"; rm -rf work; mkdir work; cd work; }
