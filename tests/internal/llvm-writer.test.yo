@@ -125,6 +125,24 @@ declare void @a.$_Z(...) nounwind
 `
   );
 });
+test("llvm writer: a definition has an unwind table when the module asks for them, a declaration has none", {
+  mut(w) := Writer.new();
+  w.unwind_tables = true;
+  f := _declare(&mut w, "with_a_table", I32);
+  _outside := _declare(&mut w, "outside", I32);
+  w.begin_fn(f);
+  w.emit_ret(w.param(u32(0)));
+  w.end_fn();
+  assert_eq(
+    &write_text(&w, CLANG_FLOOR),
+    &`define i32 @with_a_table(i32 %v0, i32 %v1) nounwind uwtable {
+b0:
+  ret i32 %v0
+}
+declare i32 @outside(i32, i32) nounwind
+`
+  );
+});
 test("llvm writer: an integer constant is in the signed range of its type, and a type or a signature is one id", {
   mut(w) := Writer.new();
   f := _declare(&mut w, "constants", IrType.Void);
