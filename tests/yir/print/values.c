@@ -14,6 +14,9 @@ typedef struct { int32_t _0; tup_int32_t_double _1; } tup_int32_t_tup_int32_t_do
 typedef struct { int32_t data[4]; } arr4_int32_t;
 int64_t __yo_sat_i64(double v, int64_t lo, int64_t hi) { return v != v ? 0 : v <= (double)lo ? lo : v >= (double)hi ? hi : (int64_t)v; }
 _Noreturn void check_failed(const uint8_t* message, size_t message_len, const uint8_t* detail, size_t detail_len, const uint8_t* file, size_t file_len, uint32_t line, uint32_t column, uint32_t shown, uint64_t found, uint64_t limit) { exit(3); }
+typedef struct { const uint8_t* message; size_t message_len; const uint8_t* detail; size_t detail_len; const uint8_t* file; size_t file_len; uint32_t line; uint32_t column; uint32_t shown; } __yo_ir_report;
+_Noreturn void check_failed_with(const __yo_ir_report* report, uint64_t found, uint64_t limit) { exit(3); }
+#define unsigned_difference(a, b, to) (*(to) = (a) - (b), (a) >= (b))
 tup_double_int32_t swap(tup_int32_t_double p0) {
   tup_double_int32_t __yo_l0;
   tup_int32_t_double __yo_l1;
@@ -96,7 +99,8 @@ bool fits_i64(int64_t p0, int64_t p1) {
   int64_t __yo_l2;
   __yo_l1 = p0;
   __yo_l2 = p1;
-  __yo_l0 = (!__builtin_mul_overflow(__yo_l1, __yo_l2, &((int64_t){0}))); // 2
+  int64_t __yo_t0; // 2
+  __yo_l0 = (!__builtin_mul_overflow(__yo_l1, __yo_l2, &__yo_t0)); // 2
   return __yo_l0; // 3
 }
 bool fits_u8(uint8_t p0, uint8_t p1) {
@@ -105,7 +109,8 @@ bool fits_u8(uint8_t p0, uint8_t p1) {
   uint8_t __yo_l2;
   __yo_l1 = p0;
   __yo_l2 = p1;
-  __yo_l0 = (__yo_l1 >= __yo_l2); // 2
+  uint8_t __yo_t0; // 2
+  __yo_l0 = unsigned_difference(__yo_l1, __yo_l2, &__yo_t0); // 2
   return __yo_l0; // 3
 }
 int32_t rem_i32(int32_t p0, int32_t p1) {
@@ -227,8 +232,8 @@ int32_t guarded(__yo_slice_t p0, size_t p1, void* p2) {
   __yo_l3 = (void*)p2;
   __yo_l4 = __yo_l1.len; // 2
   __yo_l5 = ((bool)(__yo_l2 < __yo_l4)); // 2
-  if (!__yo_l5) check_failed((const uint8_t*)"index out of bounds", 19, NULL, 0, (const uint8_t*)"spine.yo", 8, 2, 1, 1, (uint64_t)__yo_l2, (uint64_t)__yo_l4); // 2
-  if (!__yo_l5) check_failed((const uint8_t*)"requires failed: i < a.len()", 28, ((__yo_str){ .ptr = (const uint8_t*)"no such element", .len = 15 }).ptr, ((__yo_str){ .ptr = (const uint8_t*)"no such element", .len = 15 }).len, (const uint8_t*)"spine.yo", 8, 2, 1, 0, 0, 0); // 2
+  if (!__yo_l5) { static const __yo_ir_report __yo_report = { (const uint8_t*)"index out of bounds", 19, NULL, 0, (const uint8_t*)"spine.yo", 8, 2, 1, 1 }; check_failed_with(&__yo_report, (uint64_t)__yo_l2, (uint64_t)__yo_l4); } // 2
+  if (!__yo_l5) { static const __yo_ir_report __yo_report = { (const uint8_t*)"requires failed: i < a.len()", 28, (const uint8_t*)"no such element", 15, (const uint8_t*)"spine.yo", 8, 2, 1, 0 }; check_failed_with(&__yo_report, 0, 0); } // 2
   __yo_l0 = ((int32_t (*)(int32_t))__yo_l3)(((int32_t*)__yo_l1.ptr)[(size_t)__yo_l2]); // 3
   return __yo_l0; // 4
 }
