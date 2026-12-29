@@ -404,6 +404,63 @@ test("a view into a scrutinee's temporary outlives the arms that read it", {
     .None => assert(false, "the separator occurs")
   );
 });
+// A match on a `&str` or a `&[T]` reads through the reference, so the subject's
+// type is the bare `str`, which carries no origin: the temporaries were
+// released before the arm, which read a freed `String`. A scrutinee's
+// temporaries live to the end of the `match` unless its type is known to hold
+// no reference
+// (issues/fixed/2026-12-29-a-match-on-a-str-view-of-a-temporary-releases-the-temporary-before-the-arm.md).
+impl(_ScrTok, view : (fn(self : &Self) -> &str)(self.s.as_str()));
+_scr_same :: (fn(v : &str) -> &str)(v);
+_scr_ptr :: (fn(t : &mut _ScrTok) -> *i32)(unsafe(addr_of(t.n)));
+test("a `str` view of a scrutinee's temporary outlives the arms that read it", {
+  before := g_scr_tok_drops;
+  match(
+    _scr_tok(i32(1)).view(),
+    v => {
+      assert(g_scr_tok_drops == before, "a method's view: the temporary is alive in the arm");
+      assert(v == "payload", "a method's view");
+    }
+  );
+  assert(g_scr_tok_drops == (before + i32(1)), "released once, after the match");
+  match(
+    _scr_tok(i32(2)).s.as_str(),
+    v => {
+      assert(g_scr_tok_drops == (before + i32(1)), "a view of a field: the temporary is alive in the arm");
+      assert(v == "payload", "a view of a field");
+    }
+  );
+  match(
+    Box(_ScrTok).new(_scr_tok(i32(3))).*.s.as_str(),
+    v => {
+      assert(g_scr_tok_drops == (before + i32(2)), "a view into a box: the box is alive in the arm");
+      assert(v == "payload", "a view into a box");
+    }
+  );
+  match(
+    _scr_same(_scr_tok(i32(4)).s.as_str()),
+    "nope" => assert(false, "no"),
+    v => {
+      assert(g_scr_tok_drops == (before + i32(3)), "a view passed through a call: the temporary is alive in the arm");
+      assert(v == "payload", "a view passed through a call");
+    }
+  );
+  match(
+    (_scr_tok(i32(5)).view(), usize(1)),
+    (v, _) => {
+      assert(g_scr_tok_drops == (before + i32(4)), "a view in a tuple: the temporary is alive in the arm");
+      assert(v == "payload", "a view in a tuple");
+    }
+  );
+  match(
+    _scr_ptr(&mut _scr_tok(i32(6))),
+    p => {
+      assert(g_scr_tok_drops == (before + i32(5)), "a raw view: the temporary is alive in the arm");
+      assert(unsafe(p.*) == i32(6), "a raw view");
+    }
+  );
+  assert(g_scr_tok_drops == (before + i32(6)), "each released once");
+});
 // A field read of a struct value with a runtime field: a literal
 // (`Point(x : f(), y : 1).x`) or a `match` binding over an inline literal. The
 // evaluator knows the value's shape, so codegen read the field like a module

@@ -290,6 +290,12 @@ function body the arm's names are run-time bindings: `mut(v)` keeps every
 write, and a borrow of `v` ends with the arm. An immutable binding keeps its
 known value, so it can still be an array length.
 
+A temporary the scrutinee creates on the way, such as the value `mk()` returns in
+`match(mk().view(), v => …)`, lives to the end of the `match` when the
+scrutinee's type can hold a reference (`str`, a slice, a raw pointer, a type
+parameter, or a struct or enum with such a part), so an arm can read what it was
+lent. When the type holds none, the temporary may be dropped before the arm runs.
+
 A `mut` place is exclusive while it is live: the arm reads, writes or moves the
 scrutinee only through it (E0911), and `&mut` needs a writable place (a binding
 declared without `mut` is E0917, a temporary is an error). Inside an `io.async` body a place
