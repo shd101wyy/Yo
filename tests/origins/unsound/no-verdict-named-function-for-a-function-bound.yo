@@ -1,0 +1,37 @@
+// expect: E0911
+// A named function is given to a parameter that a function trait bounds (`fold`).
+// The body keeps a reference to `x_` past the end of `x_`, which only the loans pass sees: with no verdict nothing refuses it.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+MyRange :: struct(_cur : i32, _end : i32);
+impl(
+  MyRange,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self._cur >= self._end) => .None,
+        true => {
+          v := self._cur;
+          self._cur = (self._cur + i32(1));
+          .Some(v)
+        }
+      )
+    )
+  )
+);
+add :: (fn(acc : i32, x : i32) -> i32)(acc + x);
+main :: (fn() -> unit)({
+  y_ := i32(1);
+  mut(h_) := ArrayList(&i32).new();
+  h_.push(&y_);
+  {
+    x_ := i32(7);
+    mut(z_) := ArrayList(&i32).new();
+    z_.push(&x_);
+    h_.extend_from_slice(z_.as_slice());
+  };
+  println(&h_(usize(1)).*);
+  println(&MyRange(i32(1), i32(6)).fold(i32(0), add));
+});
+export(main);
