@@ -2727,6 +2727,15 @@ _stands_below_an_open_binding :: (fn(walk : &ModuleWalk, def : &PendingDef, ensu
 });
 /// Whether any move-only impl head is pending: lets a caller skip naming the
 /// type.
+/// How many pending impls that declare `Drop` were noted. While the count and what is
+/// recorded beside the types stay (`type_facts_epoch`, which a type's name rests on), a
+/// type that no pending impl named is named by none.
+(mut(g_move_only_impls_noted) : u64) = u64(0);
+move_only_impls_noted :: (fn(ensures(n == g_move_only_impls_noted)) -> (n : u64))(g_move_only_impls_noted);
+/// Whether one of them is of a type called `type_name`.
+move_only_impl_pending_of :: (fn(type_name : &String, ensures(!r || (g_pending_move_only_heads.with(_c_len_2) > usize(0)))) -> (r : bool))(
+  g_pending_move_only_heads.with({ type_name }(m) => (m.contains_key(type_name) || _pending_heads_has_empty(m)))
+);
 move_only_impls_pending :: (fn() -> bool)(g_pending_move_only_heads.with(_c_len_2) > usize(0));
 /// Register the pending impls of `head` that declare `Drop`
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.4): a type's move-only status
@@ -2798,6 +2807,7 @@ _note_pending_impl_head :: (fn(name : &String, e : &AstExpr) -> unit)({
   if(_impl_expr_declares_move_only(e), {
     name_owned := name.clone();
     g_pending_move_only_heads.with_mut({ name_owned }(m) => m.insert(name_owned.clone(), true));
+    g_move_only_impls_noted = (g_move_only_impls_noted + u64(1));
     note_move_only_possible();
   });
   if(_impl_expr_names_copy_kind(e), {
@@ -5273,6 +5283,8 @@ export(
   negative_impl_pending_of,
   pending_impl_denies,
   move_only_impls_pending,
+  move_only_impls_noted,
+  move_only_impl_pending_of,
   force_pending_copy_kind_impls_of,
   note_borrowing_argument,
   closure_literal_is_borrowed,

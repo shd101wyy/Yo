@@ -113,6 +113,16 @@
   nominal_drop_uses_roots,
   is_concrete_impl_being_registered,
   concrete_impls_being_registered,
+  note_question_cut,
+  question_cuts,
+  open_question,
+  close_question,
+  meet_question,
+  meet_questions,
+  is_any_question_open,
+  begin_question_search,
+  end_question_search,
+  impl_clause_depth_is_counted,
   any_generic_impl,
   mark_concrete_impl_being_registered : impl_mark_concrete_impl_being_registered,
   unmark_concrete_impl_being_registered : impl_unmark_concrete_impl_being_registered,
@@ -375,6 +385,7 @@ _denied_trait_name :: (fn(trait_type : &TypeValue, env : &Environment) -> String
 /// (`${type_id}:${trait_id}`). Used by step 4b to break cycles on
 /// self-referential types.
 _ondemand_guard_contains :: (fn(key : &String) -> bool)({
+  meet_question(key);
   (i : usize) = usize(0);
   (found : bool) = false;
   while((i < g_ondemand_marker_guard.with(_c_len_1)) && !found, {
@@ -387,6 +398,7 @@ _ondemand_guard_contains :: (fn(key : &String) -> bool)({
     );
     i = (i + usize(1));
   });
+  if(found, note_question_cut());
   found
 });
 /// Extract the unique structural ID from a struct/enum/union TypeValue.
@@ -907,7 +919,12 @@ _names_the_usual_traits :: (fn(env : &Environment, ensures(!r || (g_usual_traits
 });
 /// Whether the generic impls give a type a trait, by the trait's id: type
 /// handles sorted by address (`type_identity_slot`) and their answers.
-_ImplAnswers :: struct(handles : ArrayList(TypeValue), answers : ArrayList(bool));
+_ImplAnswers :: struct(handles : ArrayList(TypeValue), answers : ArrayList(_ImplAnswer));
+/// `whole`: no cycle was cut while the answer was found. It is given below an open
+/// question too when that one is none of `met`, the questions whose guard the
+/// search read: the search there would do the same.
+_ImplAnswer :: struct(holds : bool, whole : bool, met : ArrayList(u64));
+derive(_ImplAnswer, Clone);
 /// Where the answers about the trait `trait_ty` are kept. Two types unify more
 /// loosely while a definition's body is tried, so those answers are kept apart.
 _impl_answers_key :: (fn(trait_ty : &TypeValue, ensures(!trial_flag_get() || !key.is_empty())) -> (key : String))({
@@ -923,7 +940,8 @@ _impl_answers_are_current :: (fn(ensures(!r || (g_impl_answers_impl_epoch == tra
 /// - `target` mentions no type variable, so no binding of `env` is read for it;
 /// - `trait_ty` is known by its id: it is no application (`Eq(T)`), whose id
 ///   an impl states for its own binder, and asks for no associated type;
-/// - no question is open above this one: a cycle answers `false` inside itself;
+/// - no `Send` is being derived, which is assumed for its type;
+/// - no clause of an impl is being judged, where the search ends at a depth;
 /// - no impl is being registered, which answers `true` for its type;
 /// - the traits looked up by name are the usual ones.
 _impl_answer_is_reusable :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment, ensures(!r || type_identity_cacheable(target))) -> (r : bool))(
@@ -933,12 +951,15 @@ _impl_answer_is_reusable :: (fn(target : &TypeValue, trait_ty : &TypeValue, env 
     _ => false
   )
   && type_identity_cacheable(target)
-  && g_trait_check_recursion_guard.with(_c_is_empty_2)
-  && g_ondemand_marker_guard.with(_c_is_empty_2)
   && g_send_derivation_in_progress.with(_c_is_empty_2)
-  && g_lacks_copy_in_progress.with(_c_is_empty_2)
+  && !impl_clause_depth_is_counted()
   && !concrete_impls_being_registered()
   && _names_the_usual_traits(env)
+);
+/// Is no trait question open? Below an open one a cycle is cut by an answer that
+/// is not the question's own.
+_no_question_is_open :: (fn(ensures(!r || g_trait_check_recursion_guard.with(_c_is_empty_2))) -> (r : bool))(
+  g_trait_check_recursion_guard.with(_c_is_empty_2) && g_ondemand_marker_guard.with(_c_is_empty_2) && g_lacks_copy_in_progress.with(_c_is_empty_2)
 );
 _remembered_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, ensures(r.is_none() || _impl_answers_are_current())) -> (r : Option(bool)))({
   if(!_impl_answers_are_current(), {
@@ -949,12 +970,15 @@ _remembered_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, ensur
     m.get(id),
     .Some(a) => {
       slot := type_identity_slot(&a.handles, target);
-      if(type_identity_slot_holds(&a.handles, slot, target), a.answers.get(slot).copied(), Option(bool).None)
+      if(type_identity_slot_holds(&a.handles, slot, target) && (_no_question_is_open() || (a.answers(slot).whole && !is_any_question_open(&a.answers(slot).met))), {
+        meet_questions(&a.answers(slot).met);
+        Option(bool).Some(a.answers(slot).holds)
+      }, Option(bool).None)
     },
     .None => Option(bool).None
   ))
 });
-_remember_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, answer : bool) -> unit)({
+_remember_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, answer : _ImplAnswer) -> unit)({
   if(!_impl_answers_are_current(), {
     g_impl_answers.with_mut(m => m.clear());
     g_impl_answers_impl_epoch = trait_impl_epoch();
@@ -963,7 +987,7 @@ _remember_impl_answer :: (fn(target : &TypeValue, trait_ty : &TypeValue, answer 
   id := _impl_answers_key(trait_ty);
   // Taken out and put back: `get` hands out a copy (as `register_type_trait_value`).
   key := id.clone();
-  of_trait := match(g_impl_answers.with_mut({ key }(m) => m.remove(&key)), .Some(a) => a, .None => _ImplAnswers(handles : ArrayList(TypeValue).new(), answers : ArrayList(bool).new()));
+  of_trait := match(g_impl_answers.with_mut({ key }(m) => m.remove(&key)), .Some(a) => a, .None => _ImplAnswers(handles : ArrayList(TypeValue).new(), answers : ArrayList(_ImplAnswer).new()));
   if(of_trait.handles.len() >= TYPE_IDENTITY_CACHE_CAP, {
     of_trait.handles.clear();
     of_trait.answers.clear();
@@ -997,9 +1021,13 @@ _find_matching_generic_impl :: (fn(target : &TypeValue, trait_ty : &TypeValue, e
   // epochs it ends in only when they are those it started in.
   (impl_epoch, type_epoch) := (trait_impl_epoch(), type_answers_epoch());
   waited_before := pending_answers_waited();
+  cuts_before := question_cuts();
+  met_from := begin_question_search();
   answer := _search_generic_impls(target, trait_ty, env);
-  if((impl_epoch == trait_impl_epoch()) && (type_epoch == type_answers_epoch()) && (waited_before == pending_answers_waited()), {
-    _remember_impl_answer(target, trait_ty, answer);
+  met := end_question_search(met_from);
+  whole := (cuts_before == question_cuts());
+  if((whole || _no_question_is_open()) && (impl_epoch == trait_impl_epoch()) && (type_epoch == type_answers_epoch()) && (waited_before == pending_answers_waited()), {
+    _remember_impl_answer(target, trait_ty, _ImplAnswer(holds : answer, whole : whole, met : met));
   });
   answer
 });
@@ -1046,10 +1074,12 @@ _impl_question_key :: (fn(target : &TypeValue, trait_type : &TypeValue, ensures(
 /// inside it is a cycle.
 _search_generic_impls :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment, ensures(!r || any_generic_impl())) -> (r : bool))({
   guard_key := _impl_question_key(target, trait_ty);
+  open_question(&guard_key);
   g_trait_check_recursion_guard.with_mut({ guard_key }(xs) => xs.push(guard_key));
   result := find_matching_generic_impl(target, trait_ty, env);
   last_idx := (g_trait_check_recursion_guard.with(_c_len_1) - usize(1));
   g_trait_check_recursion_guard.with_mut({ last_idx }(xs) => xs.remove(last_idx));
+  close_question();
   result
 });
 /// Returns true if (type_id, trait_id) is currently being registered.
@@ -1841,9 +1871,11 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     },
     .None => ()
   );
+  meet_question(&key);
   (ipi : usize) = usize(0);
   while(ipi < g_lacks_copy_in_progress.with(_c_len_1), {
     if(match(g_lacks_copy_in_progress.with({ ipi }(xs) => xs.get(ipi).cloned()), .Some(ik) => (ik == key), .None => false), {
+      note_question_cut();
       return(false);
     });
     ipi = (ipi + usize(1));
@@ -1855,6 +1887,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
   _ := force_pending_copy_kind_impls_of(&ty);
   progress_key := key.clone();
   g_lacks_copy_in_progress.with_mut({ progress_key }(xs) => xs.push(progress_key));
+  open_question(&key);
   answer := cond(
     type_is_comptime_only_full(&ty, &env) => false,
     true => match(
@@ -1867,6 +1900,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     )
   );
   _ := g_lacks_copy_in_progress.with_mut(xs => xs.pop());
+  close_question();
   // An impl of the type, or of a part of it, is being registered with its
   // `Copy` derive still pending: the answer is asked again after that.
   if(pending_answers_waited() != waited_before, {
@@ -2489,6 +2523,7 @@ type_implements_trait :: (
       match(
         fields_opt,
         .Some(fields) => {
+          open_question(&ondemand_key);
           g_ondemand_marker_guard.with_mut(xs => xs.push(ondemand_key.clone()));
           (all_pass : bool) = true;
           (fi : usize) = usize(0);
@@ -2502,6 +2537,7 @@ type_implements_trait :: (
             fi = (fi + usize(1));
           });
           g_ondemand_marker_guard.with_mut(xs => xs.drain((xs.len() - usize(1)) .. xs.len()));
+          close_question();
           if(all_pass, {
             return(TraitCheckResult(implemented : true, env : Rc.clone(env)));
           });
@@ -2737,6 +2773,7 @@ type_implements_trait :: (
   });
   // 8. Generic impl registry — delegated to impl.yo via _find_matching_generic_impl.
   guard_key := _impl_question_key(&target, trait_type);
+  meet_question(&guard_key);
   // Recursion guard: return false if already checking this pair.
   (already_checking : bool) = false;
   gn := g_trait_check_recursion_guard.with(_c_len_1);
@@ -2756,6 +2793,7 @@ type_implements_trait :: (
     gi = (gi + usize(1));
   });
   if(already_checking, {
+    note_question_cut();
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
   result := _find_matching_generic_impl(&target, trait_type, env);

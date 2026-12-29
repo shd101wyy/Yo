@@ -46,7 +46,7 @@
 (g_capture_borrows : RefCell(HashMap(String, ArrayList(CaptureBorrow)))) = RefCell(HashMap(String, ArrayList(CaptureBorrow))).new(HashMap(String, ArrayList(CaptureBorrow)).new());
 { origin_argument_mark, TYPE_WALK_MAX_DEPTH, TypeValue, TypeValueNode, FuncMeta, no_labels, t_refine_inner, no_types, SharedList, shared_list, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_borrow, fn_result_is_ref, t_origin_spelled_names, get_struct_field_comptime_flags, is_maybe_sized_kind, is_static_origin, fn_param_slots, is_origin_kind, t_static_str_ref, t_origin_elided, fn_result_slot } :: import("./definitions.yo");
 { type_intern_key } :: import("./intern.yo");
-{ bump_type_ctor_epoch, type_shape_epoch, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
+{ bump_type_ctor_epoch, type_shape_epoch, type_finals_epoch, note_type_cell_read, type_cells_read, type_to_string, type_to_string_for_message, type_display_name, type_answers_epoch } :: import("./string.yo");
 { type_value_tag, resolve_enum_shell, resolve_struct_shell, enum_phantom_positions, nominal_value_args, OPEN_VALUE_ARGUMENT } :: import("./creators.yo");
 { TypeTag } :: import("./tags.yo");
 {
@@ -4348,9 +4348,10 @@ _collect_some_types_into :: (
   );
 });
 /// What `get_all_some_types` answered for a struct or an enum, by type object
-/// (sorted by address, `type_identity_slot`), in one type-shape epoch
-/// (types/string.yo): the walk reads a type's nodes, the finals of its shells
-/// and the bounds of its variables, and each change of those moves the epoch.
+/// (sorted by address, `type_identity_slot`), in one epoch of the finals
+/// (`type_finals_epoch`, types/string.yo): the walk reads a type's nodes and the
+/// finals of its shells. One that read a variable's bounds is not remembered
+/// (`type_cells_read`).
 _NominalSomeTypes :: struct(handles : ArrayList(TypeValue), lists : ArrayList(ArrayList(TypeValue)), epoch : u64);
 _SOME_TYPES_CAP :: usize(16384);
 /// Collect all SomeT (generic type variable) instances found anywhere in `ty`.
@@ -4363,7 +4364,8 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
   if(!match(ty, Rc(.Struct(..)) => true, Rc(.EnumT(..)) => true, _ => false), {
     return(_walk_some_types(ty));
   });
-  epoch := type_shape_epoch();
+  epoch := type_finals_epoch();
+  cells_before := type_cells_read();
   known := g_nominal_some_types.with({ ty : &ty.*, epoch }(m) => {
     slot := type_identity_slot(&m.handles, ty);
     if((m.epoch == epoch) && type_identity_slot_holds(&m.handles, slot, ty), m.lists.get(slot).cloned(), Option(ArrayList(TypeValue)).None)
@@ -4377,7 +4379,7 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
     .None => ()
   );
   found := _walk_some_types(ty);
-  if(epoch == type_shape_epoch(), {
+  if((epoch == type_finals_epoch()) && (cells_before == type_cells_read()), {
     g_nominal_some_types.with_mut({ ty : Rc.clone(ty), epoch, list : found.clone() }(m) => {
       if((m.epoch != epoch) || (m.handles.len() >= _SOME_TYPES_CAP), {
         m.handles.clear();
@@ -4968,6 +4970,7 @@ is_opaque_value_type :: (fn(t : &TypeValue) -> bool)(
   is_bound_closure_identity(t) && match(
     t,
     Rc(.SomeT({ bounds : ov_bnd })) => {
+      note_type_cell_read();
       ov_req := ov_bnd.required();
       (ov_fn : bool) = false;
       (ov_i : usize) = usize(0);
