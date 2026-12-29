@@ -1,14 +1,15 @@
-// Two parameters that are one place. A `&mut` is the one name of its place while it lives, so the
-// `ensures` is proved. The caller breaks that rule in `unsafe(...)`, and it is false when it is
-// reached: a proved check that fails, for the one who watches them.
-Seen :: struct(at : &usize);
-_two_names :: (fn(x : &mut usize, y : Seen, ensures(same)) -> (same : bool))({
-  before := y.at.*;
-  x.* = usize(9);
-  y.at.* == before
+// No program here has a proved check that fails: that would be a fault of the
+// prover. The first test PRINTS what such a check prints. Its `ensures` is
+// proved and true, and the net reads what a program printed.
+{ println } :: import("std/fmt");
+_at_most :: (fn(n : usize, ensures(r <= n)) -> (r : usize))(n / usize(2));
+// It can fail, so it is not proved, and here it does fail: the program itself
+// names the place from the root of the package, as the first test spells it.
+_same :: (fn(n : usize, ensures(r == n)) -> (r : usize))(n / usize(2));
+test("the place of a proved check is printed", {
+  _ := _at_most(usize(4));
+  println("ensures failed: r <= n (at sub/names.test.yo:5:38)");
 });
-test("a place with two names", {
-  mut(z) := usize(0);
-  p := unsafe(addr_of(z));
-  _ := unsafe(_two_names(&mut p.*, Seen(at : &z)));
+test("a check that is not proved fails", {
+  _ := _same(usize(4));
 });

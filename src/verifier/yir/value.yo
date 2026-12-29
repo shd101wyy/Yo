@@ -10,9 +10,10 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList } :: import("../../types/definitions.yo");
 { t_u8 } :: import("../../types/creators.yo");
-{ is_unsafe_cell_type } :: import("../../types/guards.yo");
+{ cell_handle_view, is_cell_primitive_type, is_unsafe_cell_type, unique_box_payload_type } :: import("../../types/guards.yo");
 { type_carries_origin, type_holds_unsafe_cell } :: import("../../types/utils.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Body, Step, OwnKind } :: import("../../yir/body.yo");
@@ -131,9 +132,9 @@ same_val :: (fn(a : &Val, b : &Val, ensures(same || !match(a, Rc(.Sym(x)) => mat
 // Symbols
 // ---------------------------------------------------------------------------
 /// A symbol: its type, and whether the value came in with a parameter and no
-/// callee has written it since (`entry`). A `&mut` that is an `entry` is the
-/// only way to its referent; any other one may be a loan a callee returned,
-/// of a place the state also knows by another name.
+/// callee has written it since (`entry`). What an `entry`
+/// reference points at is no local of the body; any other one may be a loan a
+/// callee returned, of a local that the state also knows by its own name.
 Symbol :: struct(ty : TypeValue, entry : bool, why : String);
 Symbols :: struct(
   all : ArrayList(Symbol),
@@ -218,7 +219,8 @@ variant_payloads :: (fn(ty : &TypeValue, ensures(vs.is_none() || match(ty, Rc(.B
 /// `Dyn` that may hold one, a cell with a reference inside). `raw`: anything
 /// a raw pointer may name (a bare raw pointer in it). A raw pointer that is
 /// a field of a named type is that type's own business, as its origins are:
-/// a type that points into a borrowed place carries the origin.
+/// a type that points into a borrowed place carries the origin. That is what
+/// the types say; `unsafe` code may do more (`_may_write_raw` in `gen.yo`).
 Reach :: struct(lends : bool, raw : bool);
 derive(Reach, Copy, Clone, Eq(Reach));
 _NOTHING :: Reach(lends : false, raw : false);
@@ -325,7 +327,71 @@ reach_of :: (fn(ty : &TypeValue, ensures(!r.lends || match(ty, Rc(.BoolT) => fal
   mut(seen) := ArrayList(String).new();
   _reach(ty, _Path(named : false, shared : false), &mut seen, u32(0))
 });
-export(Root, PathStep, Loc, path_step, same_loc, goes_through_counted);
+/// The id of a named type, empty for any other.
+_named_id :: (fn(ty : &TypeValue, ensures(id.is_empty() || match(ty, Rc(.BoolT) => false, _ => true))) -> (id : String))(
+  match(ty, Rc(.Struct({ id : id })) => id.clone(), Rc(.EnumT({ id : id })) => id.clone(), _ => String.new())
+);
+/// Whether a value of type `ty` has a part in memory of its own, which a step
+/// `deref-own` goes to: a `Box` or a counted handle is in it, by value. A type
+/// that is not listed as harmless has one. `known` keeps the answer for each
+/// named type that was asked about.
+owns_memory :: (fn(ty : &TypeValue, known : &mut HashMap(String, bool), ensures(!owns || match(ty, Rc(.BoolT) => false, _ => true))) -> (owns : bool))({
+  asked := _named_id(&step_base(ty));
+  match(
+    known.get(&asked).copied(),
+    .Some(o) => {
+      return(o);
+    },
+    .None => ()
+  );
+  mut(owns) := false;
+  mut(seen) := HashSet(String).new();
+  mut(todo) := ArrayList(TypeValue).new();
+  todo.push(Rc.clone(ty));
+  while(!owns && !todo.is_empty(), {
+    base := match(todo.pop(), .Some(t) => step_base(&t), .None => break);
+    id := _named_id(&base);
+    if(!id.is_empty() && !seen.insert(id), continue);
+    match(
+      &base,
+      Rc(.Unit | .BoolT | .Void | .Never | .Str | .Usize | .Isize) => (),
+      Rc(.Int(..) | .Float(_)) => (),
+      Rc(.CChar | .CShort | .CUShort | .CInt | .CUInt | .CLong | .CULong | .CLongLong | .CULongLong | .CLongDouble) => (),
+      Rc(.Func({ result : _ })) => (),
+      Rc(.Pointer(_) | .Reference(..)) => (),
+      Rc(.SliceT(elem)) => todo.push(Rc.clone(elem)),
+      Rc(.Array(element : elem, length : _)) => todo.push(Rc.clone(elem)),
+      Rc(.Tuple(_, fts)) => _push_all(fts, &mut todo),
+      Rc(.Struct({ field_types : fts, is_reference_semantics : is_ref })) => if(is_ref.* || unique_box_payload_type(&base).is_some() || cell_handle_view(&base).is_some() || is_cell_primitive_type(&base), {
+        owns = true;
+      }, _push_all(fts, &mut todo)),
+      Rc(.EnumT({ variant_fields : vfs, is_reference_semantics : is_ref })) => {
+        owns = is_ref.*;
+        for(usize(0) .. vfs.len(), v => match(vfs.get(v), .Some(fields) => _push_all(&fields, &mut todo), .None => ()));
+      },
+      _ => {
+        owns = true;
+      }
+    );
+  });
+  if(!asked.is_empty(), {
+    _old := known.insert(asked, owns);
+  });
+  owns
+});
+_push_all :: (fn(ts : &SharedList(TypeValue), into : &mut ArrayList(TypeValue), ensures(into.len() >= old(into.len()))) -> unit)({
+  for(usize(0) .. ts.len(), i => match(ts.get(i), .Some(t) => into.push(t), .None => ()));
+});
+/// The path goes into memory that a value owns.
+goes_through_owned :: (fn(loc : &Loc, ensures(!owned || (loc.path.len() > usize(0)))) -> (owned : bool))({
+  mut(owned) := false;
+  for(&loc.path, one => {
+    owned = (owned || match(one.step, .DerefOwn(_) => true, _ => false));
+  });
+  owned
+});
+export(owns_memory);
+export(Root, PathStep, Loc, path_step, same_loc, goes_through_counted, goes_through_owned);
 export(ValNode, Val, same_term, same_val, Symbol, Symbols);
 export(path_step_type, Referent, referent_of, record_fields, variant_payloads);
 export(Reach, either_reach, reach_of);
