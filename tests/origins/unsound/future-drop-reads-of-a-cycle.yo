@@ -1,0 +1,19 @@
+// expect: E0911
+// The function that drops the future is called by the function that makes it.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(v : &str);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.v))));
+run :: (fn(n : i32, io : Io) -> unit)({
+  mut(t) := String.from("hello heap string");
+  g := mk(&t, n, io);
+  t = String.from("other");
+  println(&t);
+});
+mk :: (fn(s : &String, n : i32, io : Io) -> Impl(Future(usize)))({
+  if(n > i32(0), run(n - i32(1), io));
+  d := D(v : s.as_str());
+  io.async({ d }(_io : Io) => d.v.len())
+});
+main :: (fn(io : Io) -> unit)(run(i32(1), io));
+export(main);
