@@ -113,14 +113,17 @@ _one :: (fn(lx : &mut Lower, operand : Operand, ensures(list.count == u32(1))) -
 // ---------------------------------------------------------------------------
 // Components
 // ---------------------------------------------------------------------------
+/// Whether `ty` is a type of compile time alone.
+_is_untyped :: (fn(ty : &TypeValue, ensures(!untyped || !is_struct_type(ty))) -> (untyped : bool))(is_comptime_int_type(ty) || is_comptime_float_type(ty) || is_comptime_string_type(ty));
 /// A constant the evaluator typed at compile time takes the type `slot` of
-/// the field it fills.
+/// the field it fills, and the constant of a compile-time field, which is no
+/// part of the value, has that field's type.
 _type_const :: (fn(lx : &mut Lower, operand : Operand, slot : &TypeValue, ensures(lx.b.body.consts.len() == old(lx.b.body.consts.len()))) -> unit)(
   match(
     operand,
     .Const(id) => {
       ty := Rc.clone(lx.b.body.consts(usize(id)).ty);
-      if(is_comptime_int_type(&ty) || is_comptime_float_type(&ty) || is_comptime_string_type(&ty), {
+      if(_is_untyped(&ty) || _is_untyped(slot), {
         lx.b.body.consts(usize(id)).ty = Rc.clone(slot);
       });
     },

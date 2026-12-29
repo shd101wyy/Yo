@@ -51,7 +51,7 @@
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
-{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
+{ ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_capture_type, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -936,10 +936,19 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
     _ => .None
   )
 });
-/// What the variable that `root` yields hides, when its type is an opaque
-/// `Impl(...)`: `c` of `{ c := Counter({ … }); c }`. The evaluator types a block
-/// at an `Impl(...)` that a `::` names (`Counter :: Impl(Fn(…) -> i32)`) by that
-/// name, and `c` by its value.
+/// The type at the end of what `ty` hides, unless that is a type variable too.
+_settled :: (fn(ty : &TypeValue, ensures(match(&end, .Some(t) => !is_some_type(t), .None => true))) -> (end : Option(TypeValue)))({
+  end := resolution_chain_end(&step_base(ty));
+  if(is_some_type(&end), .None, .Some(end))
+});
+/// Whether `a` and `b` are the same type variable.
+_same_variable :: (fn(a : &TypeValue, b : &TypeValue, ensures(!same || is_some_type(a))) -> (same : bool))(
+  match(a, Rc(.SomeT({ id : of_a })) => match(b, Rc(.SomeT({ id : of_b })) => (of_a.* == of_b.*), _ => false), _ => false)
+);
+/// What the closure or the variable that `root` yields hides: `c` of
+/// `{ c := Counter({ … }); c }`. The evaluator types a block, or a literal, at an
+/// `Impl(...)` that a `::` names (`Counter :: Impl(Fn(…) -> i32)`) by that name
+/// alone; `c` is typed by its value, and the literal has its capture record.
 _hidden_in_tail :: (fn(root : &AstExpr, infos : &ExprInfoTable, ensures(match(&hidden, .Some(_) => expr_info_table_get(infos, ast_expr_id(root)).is_some(), .None => true))) -> (hidden : Option(TypeValue)))({
   if(expr_info_table_get(infos, ast_expr_id(root)).is_none(), {
     return(.None);
@@ -958,8 +967,8 @@ _hidden_in_tail :: (fn(root : &AstExpr, infos : &ExprInfoTable, ensures(match(&h
       }
     );
   });
-  yielded := match(expr_info_table_get(infos, ast_expr_id(&tail)), .Some(i) => i.source_variable(), .None => .None);
-  match(yielded, .Some(v) => some_resolution(&variable_slot_type(&v)), .None => .None)
+  info := match(expr_info_table_get(infos, ast_expr_id(&tail)), .Some(i) => i, .None => return(.None));
+  match(info.source_variable(), .Some(v) => _settled(&variable_slot_type(&v)), .None => expr_info_capture_type(&info))
 });
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
@@ -999,7 +1008,8 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
   // with no resolution that the await graph names. The evaluator leaves
   // such a result unresolved (a caller reads the body's type), and the
   // result local has to name the instance: `future_start_due` asks it.
-  resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None);
+  // One that leads back to the slot's own variable says nothing.
+  resolved := if(is_some_type(&given), some_resolution(&given), Option(TypeValue).None).filter(ty => !_same_variable(&resolution_chain_end(ty), slot));
   hidden := cond(
     !is_some_type(&given) => Option(TypeValue).Some(given),
     resolved.is_some() => resolved,
