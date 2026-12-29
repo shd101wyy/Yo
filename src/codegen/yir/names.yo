@@ -14,7 +14,7 @@
 { Token } :: import("../../token.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { is_unit_type, is_dyn_type } :: import("../../types/guards.yo");
-{ MemberName } :: import("../../layout/shape.yo");
+{ MemberName, same_future_output } :: import("../../layout/shape.yo");
 /// A function of the program as its prototype was written.
 CSymbol :: struct(
   name : String,
@@ -25,9 +25,22 @@ CSymbol :: struct(
   /// The C type the prototype returns, `void` for none.
   result : String,
   /// Its first C parameter is the capture record.
-  takes_captures : bool
+  takes_captures : bool,
+  /// The future of the C type `result`, where the function returns one that
+  /// its body says and `sig` may not (`Impl(Future(T))`). Two instances of a
+  /// generic function share the nodes of a closure in it, so this may be the
+  /// future of the other one: `future_like` compares the outputs.
+  (future : Option(TypeValue)) ?= .None
 );
 derive(CSymbol, Clone);
+impl(
+  CSymbol,
+  /// The future the function returns, where its caller holds it as `ty` and
+  /// expects the same output of it.
+  future_like : (fn(self : &Self, ty : &TypeValue, ensures(match(&like, .Some(_) => self.future.is_some(), .None => true))) -> (like : Option(TypeValue)))(
+    match(&self.future, .Some(future) => if(same_future_output(future, ty), Option(TypeValue).Some(Rc.clone(future)), .None), .None => .None)
+  )
+);
 /// The C names of the future of one `io.async`, whose value is what it holds
 /// until it starts and whose cell its constructor makes.
 CFuture :: struct(
@@ -45,6 +58,22 @@ CFuture :: struct(
   returns : bool
 );
 derive(CFuture, Clone);
+/// An `await` of a task's step, with the C of its operands.
+CAwait :: struct(
+  /// The state in which the task waits.
+  state : u32,
+  future_ty : TypeValue,
+  future : String,
+  io_ty : TypeValue,
+  io : String,
+  /// The type of the result and the place it goes to, which holds nothing;
+  /// `.None` for a result without bytes.
+  into : Option(Tuple(TypeValue, String))
+);
+derive(CAwait, Clone);
+/// The statements of an `await`. Without `suspends` the step goes on at once,
+/// and they have no label to come back to.
+CAwaited :: struct(lines : ArrayList(String), suspends : bool);
 CNames :: trait(
   /// The C type of a value of type `ty`: `void` for a type without values
   /// or bytes to pass (`unit`, `never`).
@@ -135,6 +164,14 @@ CNames :: trait(
   /// the message is followed by `: <found> not in [0, <limit>)`, the numbers
   /// read as unsigned for 1 and as signed for 2.
   check_failed : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The function of a check whose report is a static record:
+  /// `_Noreturn static void f(const CHECK_REPORT* report, uint64_t found,
+  /// uint64_t limit)`. The record's fields are the first nine parameters of
+  /// `check_failed`, in their order.
+  check_failed_with : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
+  /// The macro `f(a, b, to)` for two values of one unsigned type: it stores
+  /// `a - b` in `*to`, and is true when `a` is not less than `b`.
+  unsigned_difference : (fn(self : &mut Self, ensures(name.len() > usize(0))) -> (name : String)),
   // Futures (F3)
   /// The future of an `io.async` that a value of type `ty` is, `.None` for a
   /// value that is no future or is a cell already (`BoxFuture`, `IoFuture`).
@@ -146,8 +183,24 @@ CNames :: trait(
   /// `Io` of type `io_ty`, on the future `future`. `.None` when `io_ty` has no
   /// such table.
   io_call : (fn(self : &Self, io_ty : &TypeValue, io_code : &String, entry : &(str, static), future : &String, ensures(call.is_none() || !is_unit_type(io_ty))) -> (call : Option(String))),
+  /// The body of the future that a value of type `ty` is never waits, so a wait
+  /// for it never suspends.
+  runs_at_once : (fn(self : &mut Self, ty : &TypeValue, ensures(!at_once || !is_unit_type(ty))) -> (at_once : bool)),
+  /// The statements of `wait` in the step being printed: they start the
+  /// future, suspend until it is done, and store its result. `.None` outside
+  /// a task's step.
+  await_lines : (fn(self : &mut Self, wait : &CAwait, ensures(awaited.is_none() || (wait.future.len() > usize(0)))) -> (awaited : Option(CAwaited))),
+  /// A new operation of the loop: in a task's step it is in the frame's place
+  /// for one, and elsewhere it has a cell of its own.
+  new_operation : (fn(self : &mut Self, ensures(code.len() > usize(0))) -> (code : String)),
+  /// The statements that declare `cell`, the cell of the future `future` of
+  /// type `ty`, in the field `member` of the frame whose step is printed.
+  /// `.None` when the future is a cell already, or outside a task's step.
+  scoped_cell : (fn(self : &mut Self, member : &String, ty : &TypeValue, future : &String, cell : &String, ensures(lines.is_none() || !is_unit_type(ty))) -> (lines : Option(ArrayList(String)))),
   /// The statement that runs the task `future` to its end under the `Io` it
   /// was started with, `.None` in a program without the prelude's `Io`.
   task_wait : (fn(self : &mut Self, future : &String, ensures(wait.is_none() || (future.len() > usize(0)))) -> (wait : Option(String)))
 );
-export(CSymbol, CFuture, CNames);
+/// The C type of a check's report (`CNames.check_failed_with`).
+CHECK_REPORT :: "__yo_ir_report";
+export(CHECK_REPORT, CSymbol, CFuture, CAwait, CAwaited, CNames);

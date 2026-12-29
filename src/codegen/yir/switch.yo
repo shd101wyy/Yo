@@ -48,23 +48,29 @@
 { debug_knob } :: import("../../utils.yo");
 { TypeValue } :: import("../../types/definitions.yo");
 { record_global_asm } :: import("../../expr-info.yo");
-{ Body, BodyKind, linkage_is_extern, token_position } :: import("../../yir/body.yo");
-{ ERASED_FUTURE, Kept, kept_key, same_body, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
+{ Body, BodyKind, Callee, PlaceId, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
+{ step_base, operand_type } :: import("../../yir/place-type.yo");
+{ clone_some_fresh } :: import("../../types/creators.yo");
+{ type_key } :: import("../../types/type-key.yo");
+{ Kept, kept_key, same_body, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
 { record_id } :: import("../../evaluator/yir-build/walk.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { emitted_return_type_string, prototype_param_name } :: import("../functions/declarations.yo");
 { is_closure_fn } :: import("../../function-value.yo");
 { codegen_user_error } :: import("../constants.yo");
 { Why, why_name, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ RuntimeStructField } :: import("../../layout/shape.yo");
+{ RuntimeStructField, some_t_requires_future } :: import("../../layout/shape.yo");
 { lay_out_frame } :: import("../../yir/frames.yo");
 { CLine, has_no_bytes } :: import("./core.yo");
-{ frame_local_field } :: import("../shared/step.yo");
+{ pointee_of } :: import("./constants.yo");
+{ CNames, CSymbol } :: import("./names.yo");
+{ STATE_FIELD, frame_local_field, frame_drops_captures } :: import("../shared/step.yo");
+{ LoweredTask } :: import("../exprs/async.yo");
 { CFrame, print_body, print_step, print_release } :: import("./printer.yo");
+{ awaits_at_once } :: import("./steps.yo");
 { Backend, backend_for, print_as_ir } :: import("../llvm/driver.yo");
 { panic_site_path } :: import("../exprs/panic.yo");
 { guard_path_text } :: import("../utils/index.yo");
-{ CSymbol } :: import("./names.yo");
 import("./context.yo");
 /// The three answers of `YO_EMIT_VIA`.
 EmitVia :: enum(Tree, Auto, Yir);
@@ -386,8 +392,77 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
   match(
     mine,
     .Lowered(body, leaks) => if(leaks, .Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))), .Ok(body)),
-    .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine) || (why == ERASED_FUTURE), Why.Suspend, Why.Unlowered), why))
+    .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine), Why.Suspend, Why.Unlowered), why))
   )
+});
+/// The type of a value of type `ty`, which may be the slot of a signature.
+_value_type :: (fn(ty : &TypeValue, ensures(match(&held, Rc(.ValueSlot(_)) => match(ty, Rc(.ValueSlot(_)) => true, _ => false), _ => true))) -> (held : TypeValue))(
+  match(ty, Rc(.ValueSlot(inner)) => Rc.clone(inner), _ => Rc.clone(ty))
+);
+/// The type of the future that a call of `callee` in `body` returns, when it is
+/// not `ty`, the one the body gives it: what the called function returns, and
+/// for a function value a handle that says no more than `Impl(Future(T))`.
+_returned_future :: (fn(n : &mut Dyn(CNames), body : &Body, callee : &Callee, ty : &TypeValue, ensures(returned.is_none() || some_t_requires_future(ty))) -> (returned : Option(TypeValue)))({
+  if(!some_t_requires_future(ty), {
+    return(.None);
+  });
+  have := n.type_c_name(ty);
+  match(
+    callee,
+    .Direct(f) => {
+      row := body.fns.index(usize(f.*));
+      match(n.fn_symbol(&match(&row.instance, .Some(id) => id.clone(), .None => row.def.clone())), .Some(symbol) => if(have != symbol.result, symbol.future_like(ty), .None), .None => .None)
+    },
+    .Closure(_, recv, _, _) => match(
+      operand_type(body, recv.*),
+      .Ok(held) => {
+        value := step_base(&held);
+        record := match(pointee_of(&value), .Some(to) => step_base(&to), .None => value);
+        match(n.closure_symbol(&record), .Some(symbol) => if(have != symbol.result, symbol.future_like(ty), .None), .None => .None)
+      },
+      .Err(_) => .None
+    ),
+    .Indirect(target, _) => match(
+      operand_type(body, target.*),
+      .Ok(sig) => {
+        pointer := n.fn_pointer_type(&step_base(&sig));
+        if(pointer.starts_with(`${have} (*)`), .None, .Some(clone_some_fresh(ty)))
+      },
+      .Err(_) => .None
+    ),
+    _ => .None
+  )
+});
+/// Give the locals of `body` that hold the future of a call the type the call
+/// returns (`_returned_future`). The lowering met a call in a recursion before
+/// the function's own future was known.
+_settle_futures :: (fn(n : &mut Dyn(CNames), body : &mut Body, ensures(body.locals.len() == old(body.locals.len()))) -> unit)({
+  for(body.stmts.indices(), s => {
+    met := match(
+      &body.stmts(s),
+      .Assign(.Some(at), rv) => match(rv, .Call(callee, _) => Option(Tuple(PlaceId, Callee)).Some((at.*, callee.clone())), _ => .None),
+      _ => .None
+    );
+    match(
+      met,
+      .Some((at, callee)) => {
+        given := _value_type(&body.locals(usize(body.places(usize(at)).local)).ty);
+        match(
+          _returned_future(n, &body.*, &callee, &given),
+          .Some(returned) => {
+            key := type_key(&given);
+            for(body.locals.indices(), i => {
+              if(type_key(&_value_type(&body.locals(i).ty)) == key, {
+                body.locals.index_mut(i).ty = Rc.clone(returned);
+              });
+            });
+          },
+          .None => ()
+        );
+      },
+      .None => ()
+    );
+  });
 });
 /// The body the LLVM printer left, for the printer after it.
 (g_left_body : RefCell(Option(Tuple(ExprId, Body)))) = RefCell(Option(Tuple(ExprId, Body))).new(Option(Tuple(ExprId, Body)).None);
@@ -443,8 +518,9 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
 });
 /// The lines of the function, or why it is left.
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
-  body := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
+  mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
   _note_named(&body);
+  _settle_futures(dyn(&mut context.*), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
   mut(names) := ArrayList(String).new();
   for(body.signature.params.indices(), i => {
@@ -492,10 +568,9 @@ print_function_via_yir :: (fn(root : &AstExpr, func_id : &FuncId, function_type 
 /// The bodies whose frame is laid out, by the struct id of their type, until
 /// their step and their release are written.
 (g_steps : RefCell(HashMap(String, Body))) = RefCell(HashMap(String, Body)).new(HashMap(String, Body).new());
-/// Count the body at `root`, of the literal `closure`, as left for `why`.
-_leave_step :: (fn(root : &AstExpr, closure : &FuncId, why : &Unprinted, ensures(!g_left_waits)) -> unit)({
-  missing := ArrayList(Unprinted).from([why.clone(),]);
-  _leave("yir", root, closure, &`the step of ${closure.text()}`, &missing, g_via == EmitVia.Yir);
+/// Count the body at `root`, of the literal `closure`, as left for `missing`.
+_leave_step :: (fn(root : &AstExpr, closure : &FuncId, missing : &ArrayList(Unprinted), requires(missing.len() > usize(0)), ensures(!g_left_waits)) -> unit)({
+  _leave("yir", root, closure, &`the step of ${closure.text()}`, missing, g_via == EmitVia.Yir);
   settle_left(false);
 });
 /// Lay out the frame of the `gen` or `coro` body `root`, the literal
@@ -514,28 +589,20 @@ lay_out_step :: (fn(root : &AstExpr, closure : &FuncId, id : &String, ensures(fi
     _body_of(root, closure),
     .Ok(found) => found,
     .Err(why) => {
-      _leave_step(root, closure, &why);
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
       return(.None);
     }
   );
   _note_named(&body);
   match(
-    if(body.kind == BodyKind.Async, Result(unit, String).Err(String.from("an async body")), lay_out_frame(&mut body)),
+    if(body.kind == BodyKind.Async, Result(unit, String).Err(String.from("a task")), lay_out_frame(&mut body, &ArrayList(StmtId).new())),
     .Ok(_) => (),
     .Err(why) => {
-      _leave_step(root, closure, &unprinted(Why.Form, why));
+      _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Form, why),]));
       return(.None);
     }
   );
-  mut(fields) := ArrayList(RuntimeStructField).new();
-  match(
-    &body.frame,
-    .Some(frame) => for(&frame.locals, l => {
-      ty := Rc.clone(body.locals.index(usize(l.*)).ty);
-      if(!has_no_bytes(&ty), fields.push(RuntimeStructField(label : frame_local_field(l.*), ty : ty)));
-    }),
-    .None => ()
-  );
+  fields := _frame_fields(&body);
   g_steps.with_mut({ body, id : id.clone() }(steps) => {
     _before := steps.insert(id, body);
   });
@@ -549,6 +616,17 @@ _refuse_step :: (fn(body : &Body, missing : &ArrayList(Unprinted), ensures(missi
     codegen_user_error(&body.key.at, &text);
   });
 });
+/// Count `body`, whose step is printed, in the report.
+_count_printed :: (fn(body : &Body, ensures(body.stmts.len() == old(body.stmts.len()))) -> unit)({
+  for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
+  g_report.with_mut(r => {
+    r.functions = (r.functions + usize(1));
+    r.printed = (r.printed + usize(1));
+  });
+  if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
+    eprintln(`[emit] yir: printed ${token_position(&body.key.at)}: the step of ${body.name}`);
+  });
+});
 /// Write the lines between the `{` and the `}` of the step whose type has the
 /// struct id `id`, which `lay_out_step` accepted.
 write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
@@ -557,14 +635,7 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
     print_step(dyn(&mut context.*), &body),
     .Ok(lines) => {
       _write(&lines, context);
-      for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
-      g_report.with_mut(r => {
-        r.functions = (r.functions + usize(1));
-        r.printed = (r.printed + usize(1));
-      });
-      if(debug_knob(`YO_EMIT_REPORT`).is_some(), {
-        eprintln(`[emit] yir: printed ${token_position(&body.key.at)}: the step of ${body.name}`);
-      });
+      _count_printed(&body);
     },
     .Err(missing) => _refuse_step(&body, &missing)
   );
@@ -576,7 +647,95 @@ write_step :: (fn(id : &String, context : &mut FunctionGenerationContext, ensure
 /// step was written.
 write_release :: (fn(id : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)({
   body := match(g_steps.with_mut({ id }(steps) => steps.remove(id)), .Some(found) => found, .None => return(()));
-  match(print_release(dyn(&mut context.*), &body), .Ok(lines) => _write(&lines, context), .Err(why) => _refuse_step(&body, &ArrayList(Unprinted).from([why,])));
+  match(
+    print_release(dyn(&mut context.*), &body),
+    .Ok(drops) => {
+      if(!drops.is_empty(), context.base.emitter.emit_string_line(`  int s = sm->${STATE_FIELD};`));
+      for(&drops, lines => _write(lines, context));
+    },
+    .Err(why) => _refuse_step(&body, &ArrayList(Unprinted).from([why,]))
+  );
+});
+/// The printed steps of tasks, by the name of their frame, until they are
+/// written.
+(g_tasks : RefCell(HashMap(String, ArrayList(CLine)))) = RefCell(HashMap(String, ArrayList(CLine))).new(HashMap(String, ArrayList(CLine)).new());
+/// The fields of the frame of `body`, in order: its locals that have bytes.
+_frame_fields :: (fn(body : &Body, ensures(body.frame.is_some() || fields.is_empty())) -> (fields : ArrayList(RuntimeStructField)))({
+  mut(fields) := ArrayList(RuntimeStructField).new();
+  match(
+    &body.frame,
+    .Some(frame) => for(&frame.locals, l => {
+      ty := Rc.clone(body.locals.index(usize(l.*)).ty);
+      if(!has_no_bytes(&ty), fields.push(RuntimeStructField(label : frame_local_field(l.*), ty : ty)));
+    }),
+    .None => ()
+  );
+  fields
+});
+/// A step of more lines than this is not copied into each body that waits for
+/// it. The `timeout` and `select` of std have about 75.
+_INLINED_LINES :: usize(100);
+/// Print the step of the task's body `root`, the literal `closure`, whose
+/// frame is `frame`. `.None` leaves it to the tree emitter, and an error of the
+/// compiler under `yir`.
+print_task :: (fn(root : &AstExpr, closure : &FuncId, frame : &String, context : &mut FunctionGenerationContext, ensures(task.is_none() || (g_via != EmitVia.Tree))) -> (task : Option(LoweredTask)))({
+  if(g_via == EmitVia.Tree, {
+    return(.None);
+  });
+  mut(body) := match(
+    _body_of(root, closure),
+    .Ok(found) => found,
+    .Err(why) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
+      return(.None);
+    }
+  );
+  _note_named(&body);
+  _settle_futures(dyn(&mut context.*), &mut body);
+  at_once := awaits_at_once(dyn(&mut context.*), &body);
+  match(
+    lay_out_frame(&mut body, &at_once),
+    .Ok(_) => (),
+    .Err(why) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([unprinted(Why.Form, why),]));
+      return(.None);
+    }
+  );
+  step := print_step(dyn(&mut context.*), &body);
+  drops := print_release(dyn(&mut context.*), &body);
+  match(
+    (step, drops),
+    (.Ok(lines), .Ok(entries)) => {
+      // State 0 is the one before the body begins.
+      wraps_a_wait := match(&body.frame, .Some(laid) => ((laid.states.len() <= usize(2)) && (lines.len() <= _INLINED_LINES)), .None => false);
+      g_tasks.with_mut({ frame : frame.clone(), lines }(tasks) => {
+        _before := tasks.insert(frame, lines);
+      });
+      _count_printed(&body);
+      .Some(LoweredTask(fields : _frame_fields(&body), drops : entries.iter().map(entry => _joined(entry)).collect(ArrayList(String)), drops_captures : frame_drops_captures(&body), has_await_slot : false, wraps_a_wait : wraps_a_wait))
+    },
+    (.Err(missing), _) => {
+      _leave_step(root, closure, &missing);
+      .None
+    },
+    (_, .Err(why)) => {
+      _leave_step(root, closure, &ArrayList(Unprinted).from([why,]));
+      .None
+    }
+  )
+});
+/// Write the step that `print_task` printed for the frame `frame`.
+write_task :: (fn(frame : &String, context : &mut FunctionGenerationContext, ensures(context.base.emitter.code.len() >= old(context.base.emitter.code.len()))) -> unit)(
+  match(g_tasks.with_mut({ frame }(tasks) => tasks.remove(frame)), .Some(lines) => _write(&lines, context), .None => ())
+);
+/// The text of `lines`.
+_joined :: (fn(lines : &ArrayList(CLine), ensures(lines.is_empty() || (text.len() >= lines.index(usize(0)).text.len()))) -> (text : String))({
+  mut(text) := String.new();
+  for(lines, l => {
+    if(!text.is_empty(), text.push_str("\n"));
+    text.push_str(l.text.as_str());
+  });
+  text
 });
 /// Write `lines` to the code section, each under the source position of its
 /// statement.
@@ -592,4 +751,4 @@ _write :: (fn(lines : &ArrayList(CLine), context : &mut FunctionGenerationContex
   });
 });
 export(EmitVia, emit_via_of, print_function_via_llvm, print_function_via_yir, settle_left, print_emit_report);
-export(lay_out_step, write_step, write_release);
+export(lay_out_step, write_step, write_release, print_task, write_task);

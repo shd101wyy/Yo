@@ -21,7 +21,7 @@ fs_file :: import("std/fs/file");
 { env } :: import("std/env");
 { parse } :: import("../../src/parser.yo");
 { mm_eval_entry_exprs, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path } :: import("../../src/module-manager.yo");
-{ Body, Phase, token_position } :: import("../../src/yir/body.yo");
+{ Body, Phase, StmtId, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { kind_suspends, lay_out_frame } :: import("../../src/yir/frames.yo");
 { report_v8, rule_name, validate } :: import("../../src/yir/validate.yo");
@@ -38,7 +38,7 @@ _Run :: struct(dumps : String, frames : String, bodies : usize, wrong : ArrayLis
 _frame :: (fn(body : &Body, wrong : &mut ArrayList(String)) -> String)({
   mut(framed) := body.clone();
   match(
-    lay_out_frame(&mut framed),
+    lay_out_frame(&mut framed, &ArrayList(StmtId).new()),
     .Ok(_) => (),
     .Err(why) => {
       wrong.push(`${body.name}: no frame: ${why}`);
@@ -46,12 +46,13 @@ _frame :: (fn(body : &Body, wrong : &mut ArrayList(String)) -> String)({
     }
   );
   framed.phase = Phase.Emit;
-  for(&validate(&framed, Phase.Emit), v => {
+  for(validate(&framed, Phase.Emit), v => {
     // A two-phase reference is a mark of phase `built` (rule V9).
     if(rule_name(v.rule).* != "V9", wrong.push(`${body.name}: ${rule_name(v.rule)}: ${v.message}`));
   });
   mut(text) := `body ${body.name}\n`;
-  for(dump_body(&framed).split("\n"), line => {
+  dump := dump_body(&framed);
+  for(dump.split("\n"), line => {
     if(line.starts_with("  frame") || line.starts_with("  state "), {
       text.push_str(line);
       text.push_str("\n");

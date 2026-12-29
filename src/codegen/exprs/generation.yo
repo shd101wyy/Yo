@@ -138,7 +138,7 @@
 { generate_match_expression } :: import("./match.yo");
 { capture_list_entry_codes, generate_other_function_call, place_addr_code, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
 { is_closure_construction, generate_closure_construction, generate_yo_capture_field } :: import("./closures.yo");
-{ thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
+{ thin_deref_code, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type, scope_stack_contains, fresh_local_name, node_number } :: import("../utils/index.yo");
 { sm_temp_slot_of, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { guard_site_is_proved, index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
@@ -674,7 +674,8 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // A scoped child's task block is a field of the calling frame (AFA-6).
   // Any other `io.async` future's value starts here: its constructor makes
   // the task's cell (AFA-2), placed by an `alloc : a` argument (AFA-4).
-  if(!(is_io_spawn_scoped_call(expr) && emit_scoped_child_place(expr, &future_type_name, &future_code, &spawn_var, indent, context)), {
+  is_placed := (is_io_spawn_scoped_call(expr) && context.base.future_values.contains_key(&future_type_name));
+  if(!(is_placed && emit_scoped_child_place(&`__yo_scoped_${node_number(ast_expr_id(expr))}`, &future_type_name, &future_code, &spawn_var, indent, context)), {
     start_code := _io_start_code(expr, &future_type_name, &future_code, indent, context);
     context.base.emitter.emit_string_line(`${indent.clone()}${future_cell_c_type_of_c_type(&future_type_name, &context.base)} ${spawn_var.clone()} = ${start_code};`);
   });

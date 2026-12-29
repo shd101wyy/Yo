@@ -1673,10 +1673,9 @@ _call_self :: (
 /// `instance`: a call of the closure whose record the body is lent, lent
 /// again as the body has it, `&` for `Fn` and `&mut` for `FnMut`. The body
 /// of an `FnOnce` owns its record and may have moved out of it: such a call
-/// is counted `unlowered: recur of a literal`. So is one in the body of a
-/// future or a generator (`recur of a future or a generator`): it is a plain
-/// call where the body never suspends, and the evaluator refuses it in a body
-/// that does (`reject_recur_of_suspending_body`, `reject_recur_in_gen_body`).
+/// is counted `unlowered: recur of a literal`. The body of a future that never
+/// suspends is such a closure too. The evaluator refuses `recur` in a body
+/// that suspends (`reject_recur_of_suspending_body`, `reject_recur_in_gen_body`).
 _call_own_closure :: (
   fn(
     lx : &mut Lower,
@@ -1689,8 +1688,8 @@ _call_own_closure :: (
     ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))
   ) -> Result(Lowered, Stop)
 )({
-  if(lx.b.body.kind != BodyKind.Closure, {
-    return(.Err(lx.unlowered_as(node, "recur of a future or a generator")));
+  if((lx.b.body.kind != BodyKind.Closure) && (lx.b.body.kind != BodyKind.Async), {
+    return(.Err(lx.unlowered_as(node, "recur of a generator")));
   });
   captures := match(lx.b.body.signature.captures, .Some(l) => l, .None => return(.Err(lx.unlowered_as(node, "recur of a literal"))));
   record := Rc.clone(lx.b.body.locals(usize(captures)).ty);

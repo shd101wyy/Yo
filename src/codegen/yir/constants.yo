@@ -42,18 +42,11 @@ expression_of :: (fn(c_type : &String, init : &String, ensures(code.len() >= ini
 zero_init :: (fn(ty : &TypeValue, ensures(init.starts_with("{"))) -> (init : String))(
   match(&type_shape(&step_base(ty)), .Record(..) => String.from("{}"), .Overlay(..) => String.from("{}"), .Same(inner) => recur(inner), _ => String.from("{0}"))
 );
-/// `parts` without those of the compile-time fields of `base`
-/// (`tag :: "counter"`), for which C has no member.
-stored_parts :: (fn(base : &TypeValue, parts : &ArrayList(Option(String)), ensures(stored.len() == parts.len())) -> (stored : ArrayList(Option(String))))({
-  mut(stored) := parts.clone();
-  flags := match(base, Rc(.Struct({ id })) => match(get_struct_field_comptime_flags(id), .Some(found) => found, .None => return(stored)), _ => return(stored));
-  for(stored.indices(), i => {
-    if(flags.get(i).copied() == .Some(true), {
-      stored(i) = .None;
-    });
-  });
-  stored
-});
+/// Whether part `i` of a value of `base` is a compile-time field of a struct
+/// (`tag :: "counter"`): the type holds its value, and C has no member for it.
+is_compile_time_field :: (fn(base : &TypeValue, i : usize, ensures(match(base, Rc(.Struct(..)) => true, _ => !held))) -> (held : bool))(
+  match(base, Rc(.Struct({ id })) => (get_struct_field_comptime_flags(id).and_then(flags => flags.get(i).copied()) == .Some(true)), _ => false)
+);
 /// `{ .a = x, .b = y }` over the members that have a value.
 _members :: (fn(n : &mut Dyn(CNames), owner : &TypeValue, names : &ArrayList(MemberName), parts : &ArrayList(Option(String)), requires(names.len() == parts.len()), ensures(init.starts_with("{"))) -> (init : String))({
   mut(init) := String.from("{");
@@ -144,7 +137,7 @@ aggregate_init :: (fn(n : &mut Dyn(CNames), kind : AggregateKind, ty : &TypeValu
     return(.Ok(String.from("{}")));
   });
   mut(names) := ArrayList(MemberName).new();
-  mut(held) := stored_parts(&base, parts);
+  mut(held) := parts.clone();
   for(parts.indices(), i => {
     name := try(field_member(&base, i));
     if((kind == AggregateKind.Captures) && n.holds_lent_value(&base, &name), {
@@ -318,9 +311,10 @@ _datum :: (fn(n : &mut Dyn(CNames), body : &Body, id : DataId, deep : usize, ens
     .Zeroed => .Ok(zero_init(&row.ty)),
     .Parts(kind, list) => {
       mut(parts) := ArrayList(Option(String)).new();
+      base := step_base(&row.ty);
       for(list.first .. (list.first + list.count), i => {
         part := body.data_items(usize(i));
-        erased := match(body.data.get(usize(part)), .Some(held) => has_no_bytes(&held.ty), .None => false);
+        erased := (is_compile_time_field(&base, usize(i - list.first)) || match(body.data.get(usize(part)), .Some(held) => has_no_bytes(&held.ty), .None => false));
         parts.push(if(erased, Option(String).None, Option(String).Some(try(recur(n, body, part, deep + usize(1))))));
       });
       aggregate_init(n, kind.*, &row.ty, &parts)
@@ -347,4 +341,4 @@ constant :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usize
   );
   .Ok(CValue.Code(code : expression_of(&c_type, &init)))
 });
-export(pointee_of, expression_of, zero_init, aggregate_init, stored_parts, function_address, function_name, static_operand, constant);
+export(pointee_of, expression_of, zero_init, aggregate_init, is_compile_time_field, function_address, function_name, static_operand, constant);
