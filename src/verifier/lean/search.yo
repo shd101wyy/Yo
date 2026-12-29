@@ -170,7 +170,8 @@ _Closed :: struct(cert : Rc(Cert), uses : ArrayList(u32));
 _CASE :: u32(2147483648);
 _Fact :: struct(kind : u8, i : u32, k : u32, uses : ArrayList(u32));
 /// A node that must have the value `want`, and why it cannot have the other.
-_Forced :: struct(node : u32, want : bool, other : _Closed);
+/// `_changed` had `before` nodes before it was decided.
+_Forced :: struct(node : u32, want : bool, other : _Closed, before : usize);
 _Want :: struct(node : u32, want : bool);
 derive(_Want, Copy, Clone);
 /// Truth values that may be unknown.
@@ -179,6 +180,55 @@ T_YES :: u8(1);
 T_OPEN :: u8(2);
 _flip :: (fn(t : u8, ensures(r == T_OPEN == (t == T_OPEN))) -> (r : u8))(cond((t == T_OPEN) => T_OPEN, (t == T_YES) => T_NO, true => T_YES));
 _truth_of :: (fn(b : bool, ensures(r != T_OPEN)) -> (r : u8))(if(b, T_YES, T_NO));
+/// The truth value of `n`, a node that no one decided, from those of its parts.
+_value :: (fn(n : Node, vs : &ArrayList(u8), ensures(r <= T_OPEN)) -> (r : u8))({
+  a := if((n.op >= N_NOT) && (n.op <= N_BITE), vs(usize(n.a)), T_OPEN);
+  b := if((n.op >= N_AND) && (n.op <= N_BITE), vs(usize(n.b)), T_OPEN);
+  cond(
+    (n.op == N_BLIT) => _truth_of(n.a == u32(1)),
+    (n.op == N_NOT) => _flip(a),
+    (n.op == N_AND) => cond(((a == T_NO) || (b == T_NO)) => T_NO, ((a == T_YES) && (b == T_YES)) => T_YES, true => T_OPEN),
+    (n.op == N_OR) => cond(((a == T_YES) || (b == T_YES)) => T_YES, ((a == T_NO) && (b == T_NO)) => T_NO, true => T_OPEN),
+    (n.op == N_BEQ) => if((a == T_OPEN) || (b == T_OPEN), T_OPEN, _truth_of(a == b)),
+    (n.op == N_BITE) => cond((a == T_YES) => b, (a == T_NO) => vs(usize(n.c)), true => T_OPEN),
+    true => T_OPEN
+  )
+});
+_NO_PREMISE :: u32(4294967295);
+/// Which nodes `_value` reads: how many of `a`, `b` and `c`.
+_reads :: (fn(op : u8, ensures(r <= usize(3))) -> (r : usize))(
+  cond((op == N_BITE) => usize(3), ((op == N_AND) || (op == N_OR) || (op == N_BEQ)) => usize(2), (op == N_NOT) => usize(1), true => usize(0))
+);
+_Readers :: struct(readers : ArrayList(u32), from : ArrayList(u32));
+/// The nodes whose truth value is read from node `i`, for each `i`.
+_readers_of :: (fn(g : &Graph, ensures(r.from.len() == (g.nodes.len() + usize(1)))) -> (r : _Readers))({
+  // First how many each has, then where the next one of each goes.
+  mut(from) := ArrayList(u32).new();
+  from.resize(g.nodes.len() + usize(1), &u32(0));
+  each := (fn(n : Node, k : usize) -> usize)(usize(cond((k == usize(0)) => n.a, (k == usize(1)) => n.b, true => n.c)));
+  for(
+    &g.nodes,
+    n => for(usize(0) .. _reads(n.op), k => {
+      at := (each(n.*, k) + usize(1));
+      from(at) = (from(at) + u32(1));
+    })
+  );
+  for(usize(0) .. g.nodes.len(), i => {
+    from(i + usize(1)) = (from(i + usize(1)) + from(i));
+  });
+  mut(next) := from.clone();
+  mut(readers) := ArrayList(u32).new();
+  readers.resize(usize(from(g.nodes.len())), &u32(0));
+  for(g.nodes.indices(), i => {
+    n := g.nodes(i);
+    for(usize(0) .. _reads(n.op), k => {
+      at := each(n, k);
+      readers(usize(next(at))) = u32(i);
+      next(at) = (next(at) + u32(1));
+    });
+  });
+  _Readers(readers : readers, from : from)
+});
 Search :: struct(
   g : Graph,
   limits : Limits,
@@ -188,6 +238,15 @@ Search :: struct(
   why : String,
   _lp : Simplex,
   _decided : ArrayList(u8),
+  /// The truth value of every node, as `Yo.Lia.ev` finds it from `_decided`.
+  _vs : ArrayList(u8),
+  /// The nodes whose value a decision on this path gave, in their order.
+  _changed : ArrayList(u32),
+  /// The nodes that read the node `i`: `_readers` from `_from(i)` up to `_from(i + 1)`.
+  _readers : ArrayList(u32),
+  _from : ArrayList(u32),
+  /// The first premise that is node `i`, or `_NO_PREMISE`.
+  _premise_of : ArrayList(u32),
   _facts : ArrayList(_Fact),
   /// The facts that are stated on this path.
   _stated : HashMap(u64, bool),
@@ -255,6 +314,20 @@ impl(
     decided.resize(g.nodes.len(), &T_OPEN);
     mut(is_wanted) := ArrayList(bool).new();
     is_wanted.resize(g.nodes.len() * usize(_VIEWS), &false);
+    mut(vs) := ArrayList(u8).with_capacity(g.nodes.len());
+    for(&g.nodes, n => {
+      v := _value(n.*, &vs);
+      vs.push(v);
+    });
+    { readers, from } := _readers_of(&g);
+    mut(premise_of) := ArrayList(u32).new();
+    premise_of.resize(g.nodes.len(), &_NO_PREMISE);
+    for(g.premises.indices(), k => {
+      p := usize(g.premises(k));
+      if(premise_of(p) == _NO_PREMISE, {
+        premise_of(p) = u32(k);
+      });
+    });
     Self(
       g : g,
       limits : limits,
@@ -263,6 +336,11 @@ impl(
       why : String.new(),
       _lp : Simplex.new(limits.pivots, limits.work / _ENTRY),
       _decided : decided,
+      _vs : vs,
+      _changed : ArrayList(u32).new(),
+      _readers : readers,
+      _from : from,
+      _premise_of : premise_of,
       _facts : ArrayList(_Fact).new(),
       _stated : HashMap(u64, bool).new(),
       _stated_trail : ArrayList(u64).new(),
@@ -281,123 +359,150 @@ impl(
   /// The certificate that the premises give the goal, or `.None` with the
   /// reason in `why`.
   run : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(Rc(Cert))))(
-    match(self._case(), .Some(c) => .Some(Rc.clone(&c.cert)), .None => .None)
+    match(self._case(self._false_premise()), .Some(c) => .Some(Rc.clone(&c.cert)), .None => .None)
+  ),
+  /// The earliest premise that is false before anything is decided.
+  _false_premise : (fn(self : &Self, ensures((r == _NO_PREMISE) || (usize(r) < self.g.premises.len()))) -> (r : u32))(
+    match(self.g.premises.iter().position(p => (self._vs(usize(p.*)) == T_NO)), .Some(k) => u32(k), .None => _NO_PREMISE)
   ),
   _at : (fn(self : &Self, i : u32, ensures(r == self.g.nodes(usize(i)))) -> (r : Node))(self.g.nodes(usize(i))),
   // ── Truth values ────────────────────────────────────────────────────────
-  /// The truth value of every node, as `Yo.Lia.ev` finds it.
-  _values : (fn(self : &Self, ensures(r.len() == self.g.nodes.len())) -> (r : ArrayList(u8)))({
-    mut(vs) := ArrayList(u8).new();
-    for(self.g.nodes.indices(), i => {
-      n := self.g.nodes(i);
-      d := self._decided(i);
-      a := if((n.op >= N_NOT) && (n.op <= N_BITE), vs(usize(n.a)), T_OPEN);
-      b := if((n.op >= N_AND) && (n.op <= N_BITE), vs(usize(n.b)), T_OPEN);
-      v := cond(
-        (d != T_OPEN) => d,
-        (n.op == N_BLIT) => _truth_of(n.a == u32(1)),
-        (n.op == N_NOT) => _flip(a),
-        (n.op == N_AND) => cond(((a == T_NO) || (b == T_NO)) => T_NO, ((a == T_YES) && (b == T_YES)) => T_YES, true => T_OPEN),
-        (n.op == N_OR) => cond(((a == T_YES) || (b == T_YES)) => T_YES, ((a == T_NO) && (b == T_NO)) => T_NO, true => T_OPEN),
-        (n.op == N_BEQ) => if((a == T_OPEN) || (b == T_OPEN), T_OPEN, _truth_of(a == b)),
-        (n.op == N_BITE) => cond((a == T_YES) => b, (a == T_NO) => vs(usize(n.c)), true => T_OPEN),
-        true => T_OPEN
-      );
-      vs.push(v);
+  /// Decides the open node `i`, and gives every node its value that has one now.
+  /// A value never changes but from open, so each node is looked at once for
+  /// each node that it reads. The earliest premise that is false now, or
+  /// `_NO_PREMISE`.
+  _decide : (fn(self : &mut Self, i : u32, v : u8, requires((self._vs(usize(i)) == T_OPEN) && (v != T_OPEN)), ensures((self._vs(usize(i)) == v) && (self._changed.len() > old(self._changed.len())))) -> (r : u32))({
+    self._decided(usize(i)) = v;
+    self._vs(usize(i)) = v;
+    (mut(at) : usize) = self._changed.len();
+    self._changed.push(i);
+    (mut(false_at) : u32) = _NO_PREMISE;
+    while(at < self._changed.len(), at = (at + usize(1)), {
+      c := usize(self._changed(at));
+      if((self._vs(c) == T_NO) && (self._premise_of(c) < false_at), {
+        false_at = self._premise_of(c);
+      });
+      (mut(k) : usize) = usize(self._from(c));
+      end := usize(self._from(c + usize(1)));
+      self.visits = (self.visits + usize(1) + (end - k));
+      while(k < end, k = (k + usize(1)), {
+        j := usize(self._readers(k));
+        if(self._vs(j) == T_OPEN, {
+          w := _value(self.g.nodes(j), &self._vs);
+          if(w != T_OPEN, {
+            self._vs(j) = w;
+            self._changed.push(u32(j));
+          });
+        });
+      });
     });
-    vs
+    false_at
+  }),
+  /// Takes back the decision of node `i`, which was made when `_changed` had
+  /// `n` nodes, and all later ones.
+  _open_again : (fn(self : &mut Self, i : u32, n : usize, requires(n < self._changed.len()), ensures(self._changed.len() == n)) -> unit)({
+    self._decided(usize(i)) = T_OPEN;
+    while(self._changed.len() > n, {
+      match(
+        self._changed.pop(),
+        .Some(c) => {
+          self._vs(usize(c)) = T_OPEN;
+        },
+        .None => ()
+      );
+    });
   }),
   /// The decided nodes that give node `i` its value, added to `out`.
-  _because : (fn(self : &Self, vs : &ArrayList(u8), i : u32, out : &mut ArrayList(u32), ensures(out.len() >= old(out.len()))) -> unit)({
+  _because : (fn(self : &Self, i : u32, out : &mut ArrayList(u32), ensures(out.len() >= old(out.len()))) -> unit)({
     n := self._at(i);
     cond(
       (self._decided(usize(i)) != T_OPEN) => if(!out.contains(&i), out.push(i)),
-      (n.op == N_NOT) => self._because(vs, n.a, out),
+      (n.op == N_NOT) => self._because(n.a, out),
       ((n.op == N_AND) || (n.op == N_OR)) => {
         // One side is enough when it has the value that decides.
         one := if(n.op == N_AND, T_NO, T_YES);
         cond(
-          (vs(usize(n.a)) == one) => self._because(vs, n.a, out),
-          (vs(usize(n.b)) == one) => self._because(vs, n.b, out),
+          (self._vs(usize(n.a)) == one) => self._because(n.a, out),
+          (self._vs(usize(n.b)) == one) => self._because(n.b, out),
           true => {
-            self._because(vs, n.a, out);
-            self._because(vs, n.b, out);
+            self._because(n.a, out);
+            self._because(n.b, out);
           }
         );
       },
       (n.op == N_BEQ) => {
-        self._because(vs, n.a, out);
-        self._because(vs, n.b, out);
+        self._because(n.a, out);
+        self._because(n.b, out);
       },
       (n.op == N_BITE) => {
-        self._because(vs, n.a, out);
-        self._because(vs, if(vs(usize(n.a)) == T_YES, n.b, n.c), out);
+        self._because(n.a, out);
+        self._because(if(self._vs(usize(n.a)) == T_YES, n.b, n.c), out);
       },
       true => ()
     );
   }),
-  /// The case is closed when the goal is true or a premise is false.
-  _evaluates : (fn(self : &Self, vs : &ArrayList(u8), ensures(match(&r, .Some(c) => (c.uses.len() <= self.g.nodes.len()), .None => true))) -> (r : Option(_Closed)))({
+  /// The case is closed when the goal is true or a premise is false, the earliest
+  /// of which is `k`.
+  _evaluates : (fn(self : &Self, k : u32, ensures(match(&r, .Some(c) => (c.uses.len() <= self.g.nodes.len()), .None => true))) -> (r : Option(_Closed)))({
     mut(uses) := ArrayList(u32).new();
-    if(vs(usize(self.g.goal)) == T_YES, {
-      self._because(vs, self.g.goal, &mut uses);
-      return(.Some(_Closed(cert : Rc.new(Cert.Goal), uses : uses)));
-    });
-    for(self.g.premises.indices(), k => {
-      p := self.g.premises(k);
-      if(vs(usize(p)) == T_NO, {
-        self._because(vs, p, &mut uses);
-        return(.Some(_Closed(cert : Rc.new(Cert.Prem(at : u32(k))), uses : uses)));
-      });
-    });
-    .None
+    cond(
+      (self._vs(usize(self.g.goal)) == T_YES) => {
+        self._because(self.g.goal, &mut uses);
+        .Some(_Closed(cert : Rc.new(Cert.Goal), uses : uses))
+      },
+      (k != _NO_PREMISE) => {
+        self._because(self.g.premises(usize(k)), &mut uses);
+        .Some(_Closed(cert : Rc.new(Cert.Prem(at : k)), uses : uses))
+      },
+      true => .None
+    )
   }),
   /// A node to decide that must have one value for node `i` to have the value
   /// `want`.
-  _implied : (fn(self : &Self, vs : &ArrayList(u8), i : u32, want : bool, ensures(match(&r, .Some(w) => (vs(usize(w.node)) == T_OPEN), .None => true))) -> (r : Option(_Want)))({
-    if(vs(usize(i)) != T_OPEN, {
+  _implied : (fn(self : &Self, i : u32, want : bool, ensures(match(&r, .Some(w) => (self._vs(usize(w.node)) == T_OPEN), .None => true))) -> (r : Option(_Want)))({
+    if(self._vs(usize(i)) != T_OPEN, {
       return(.None);
     });
     n := self._at(i);
     cond(
       ((n.op == N_BVAR) || ((n.op >= N_SLT) && (n.op <= N_EQ))) => .Some(_Want(node : i, want : want)),
-      (n.op == N_NOT) => self._implied(vs, n.a, !want),
+      (n.op == N_NOT) => self._implied(n.a, !want),
       ((n.op == N_AND) || (n.op == N_OR)) => {
-        a := vs(usize(n.a));
-        b := vs(usize(n.b));
+        a := self._vs(usize(n.a));
+        b := self._vs(usize(n.b));
         // Both sides have the value, or the other side does not decide.
         both := (n.op == N_AND == want);
-        (first : Option(_Want)) = if(both || (b != T_OPEN), self._implied(vs, n.a, want), .None);
+        (first : Option(_Want)) = if(both || (b != T_OPEN), self._implied(n.a, want), .None);
         if(first.is_some(), {
           return(first);
         });
-        if(both || (a != T_OPEN), self._implied(vs, n.b, want), .None)
+        if(both || (a != T_OPEN), self._implied(n.b, want), .None)
       },
       (n.op == N_BEQ) => {
-        a := vs(usize(n.a));
-        b := vs(usize(n.b));
+        a := self._vs(usize(n.a));
+        b := self._vs(usize(n.b));
         cond(
-          (a != T_OPEN) => self._implied(vs, n.b, a == T_YES == want),
-          (b != T_OPEN) => self._implied(vs, n.a, b == T_YES == want),
+          (a != T_OPEN) => self._implied(n.b, a == T_YES == want),
+          (b != T_OPEN) => self._implied(n.a, b == T_YES == want),
           true => .None
         )
       },
       (n.op == N_BITE) => {
-        c := vs(usize(n.a));
-        if(c == T_OPEN, .None, self._implied(vs, if(c == T_YES, n.b, n.c), want))
+        c := self._vs(usize(n.a));
+        if(c == T_OPEN, .None, self._implied(if(c == T_YES, n.b, n.c), want))
       },
       true => .None
     )
   }),
   /// The first node to decide under node `i`, whose value is open.
-  _leaf : (fn(self : &Self, vs : &ArrayList(u8), i : u32, ensures((r == i) || (r < i))) -> (r : u32))({
+  _leaf : (fn(self : &Self, i : u32, ensures((r == i) || (r < i))) -> (r : u32))({
     n := self._at(i);
     cond(
-      (n.op == N_NOT) => self._leaf(vs, n.a),
-      ((n.op == N_AND) || (n.op == N_OR) || (n.op == N_BEQ)) => self._leaf(vs, if(vs(usize(n.a)) == T_OPEN, n.a, n.b)),
+      (n.op == N_NOT) => self._leaf(n.a),
+      ((n.op == N_AND) || (n.op == N_OR) || (n.op == N_BEQ)) => self._leaf(if(self._vs(usize(n.a)) == T_OPEN, n.a, n.b)),
       (n.op == N_BITE) => {
-        c := vs(usize(n.a));
-        self._leaf(vs, cond((c == T_OPEN) => n.a, (c == T_YES) => n.b, true => n.c))
+        c := self._vs(usize(n.a));
+        self._leaf(cond((c == T_OPEN) => n.a, (c == T_YES) => n.b, true => n.c))
       },
       true => i
     )
@@ -410,7 +515,9 @@ impl(
     _Closed(cert : Rc.new(Cert.Split(node : node, yes : Rc.clone(&yes.cert), no : Rc.clone(&no.cert))), uses : uses)
   }),
   // ── One case ────────────────────────────────────────────────────────────
-  _case : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+  /// One case. `at` is the earliest premise that the last decision made false, or
+  /// `_NO_PREMISE`.
+  _case : (fn(self : &mut Self, at : u32, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
     self.cases = (self.cases + usize(1));
     if(self.cases > self.limits.cases, {
       self.why = `limit: cases`;
@@ -418,10 +525,10 @@ impl(
     });
     mut(forced) := ArrayList(_Forced).new();
     (mut(found) : Option(_Closed)) = .None;
+    (mut(false_at) : u32) = at;
     (mut(more) : bool) = true;
     while(more, {
       more = false;
-      self.visits = (self.visits + self.g.nodes.len());
       if(self.visits > self.limits.visits, {
         self.why = `limit: visits`;
         return(.None);
@@ -430,26 +537,26 @@ impl(
         self.why = `limit: work`;
         return(.None);
       });
-      vs := self._values();
-      found = self._evaluates(&vs);
+      found = self._evaluates(false_at);
       if(found.is_none(), {
-        (mut(next) : Option(_Want)) = self._implied(&vs, self.g.goal, false);
+        (mut(next) : Option(_Want)) = self._implied(self.g.goal, false);
         (mut(k) : usize) = usize(0);
         while(next.is_none() && (k < self.g.premises.len()), k = (k + usize(1)), {
-          next = self._implied(&vs, self.g.premises(k), true);
+          next = self._implied(self.g.premises(k), true);
         });
+        self.visits = (self.visits + k + usize(1));
         match(
           next,
           .Some(w) => {
-            self._decided(usize(w.node)) = _truth_of(!w.want);
-            against := self._values();
-            other := self._evaluates(&against);
-            self._decided(usize(w.node)) = T_OPEN;
+            n := self._changed.len();
+            against := self._decide(w.node, _truth_of(!w.want));
+            other := self._evaluates(against);
+            self._open_again(w.node, n);
             match(
               other,
               .Some(o) => {
-                self._decided(usize(w.node)) = _truth_of(w.want);
-                forced.push(_Forced(node : w.node, want : w.want, other : o));
+                false_at = self._decide(w.node, _truth_of(w.want));
+                forced.push(_Forced(node : w.node, want : w.want, other : o, before : n));
                 more = true;
               },
               .None => ()
@@ -458,7 +565,7 @@ impl(
           .None => ()
         );
         if(!more, {
-          found = self._arithmetic(&vs);
+          found = self._arithmetic();
         });
       });
     });
@@ -466,8 +573,8 @@ impl(
       match(
         forced.pop(),
         .Some(f) => {
-          { node, want, other } := f;
-          self._decided(usize(node)) = T_OPEN;
+          { node, want, other, before } := f;
+          self._open_again(node, before);
           found = match(
             found,
             .Some(c) => cond(
@@ -491,7 +598,7 @@ impl(
     mut(uses) := ArrayList(u32).new();
     uses.push(_CASE + id);
     self._state(F_HYP, id, u32(0), form, false, uses);
-    c := self._case();
+    c := self._case(_NO_PREMISE);
     self._undo(m, t);
     c
   }),
@@ -508,15 +615,16 @@ impl(
       );
     });
   }),
-  _arithmetic : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+  _arithmetic : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    self.visits = (self.visits + self.g.nodes.len());
     m := self._lp.mark();
     t := self._stated_trail.len();
-    found := self._arithmetic_in(vs);
+    found := self._arithmetic_in();
     self._undo(m, t);
     found
   }),
-  _arithmetic_in : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
-    self._state_all(vs);
+  _arithmetic_in : (fn(self : &mut Self, ensures(r.is_some() || (self.why.len() > usize(0)))) -> (r : Option(_Closed)))({
+    self._state_all();
     if(self._conflict.is_none(), {
       match(
         self._lp.solve(),
@@ -555,29 +663,30 @@ impl(
       open = .Some(self._waiting(usize(0)));
     });
     for(&self.g.premises, p => {
-      if(open.is_none() && (vs(usize(p.*)) == T_OPEN), {
+      if(open.is_none() && (self._vs(usize(p.*)) == T_OPEN), {
         open = .Some(p.*);
       });
     });
-    if(open.is_none() && (vs(usize(self.g.goal)) == T_OPEN), {
+    if(open.is_none() && (self._vs(usize(self.g.goal)) == T_OPEN), {
       open = .Some(self.g.goal);
     });
     match(
       open,
       .Some(o) => {
-        node := self._leaf(vs, o);
-        self._decided(usize(node)) = T_YES;
-        yes := self._case();
-        self._decided(usize(node)) = T_OPEN;
+        node := self._leaf(o);
+        n := self._changed.len();
+        when := self._decide(node, T_YES);
+        yes := self._case(when);
+        self._open_again(node, n);
         return(
           match(
             yes,
             .None => .None,
             .Some(y) => if(!y.uses.contains(&node), .Some(y), {
-              self._decided(usize(node)) = T_NO;
-              no := self._case();
-              self._decided(usize(node)) = T_OPEN;
-              match(no, .None => .None, .Some(n) => if(!n.uses.contains(&node), .Some(n), .Some(Self._split(node, y, n))))
+              unless := self._decide(node, T_NO);
+              no := self._case(unless);
+              self._open_again(node, n);
+              match(no, .None => .None, .Some(o) => if(!o.uses.contains(&node), .Some(o), .Some(Self._split(node, y, o))))
             })
           )
         );
@@ -918,7 +1027,7 @@ impl(
   }),
   /// States what the definition of node `i` says of its value in one view, and
   /// asks for the values that it names.
-  _define : (fn(self : &mut Self, vs : &ArrayList(u8), i : u32, view : u32, ensures(self._wanted.len() >= old(self._wanted.len()))) -> unit)({
+  _define : (fn(self : &mut Self, i : u32, view : u32, ensures(self._wanted.len() >= old(self._wanted.len()))) -> unit)({
     n := self._at(i);
     signed := (view == V_SIGNED);
     me := _key(i, view);
@@ -967,11 +1076,11 @@ impl(
         self._want(n.a, view);
       },
       (n.op == N_ITE) => {
-        c := vs(usize(n.a));
+        c := self._vs(usize(n.a));
         if(c == T_OPEN, self._waiting.push(n.a), {
           from := if(c == T_YES, n.b, n.c);
           mut(uses) := ArrayList(u32).new();
-          self._because(vs, n.a, &mut uses);
+          self._because(n.a, &mut uses);
           mut(l) := _lin(Z.zero());
           _with(&mut l, one, me);
           _with(&mut l, minus, _key(from, view));
@@ -1059,7 +1168,7 @@ impl(
     )
   }),
   /// States every fact about the decided comparisons and the values they name.
-  _state_all : (fn(self : &mut Self, vs : &ArrayList(u8), ensures(self._waiting.len() <= (self.g.nodes.len() * usize(2)))) -> unit)({
+  _state_all : (fn(self : &mut Self, ensures(self._waiting.len() <= (self.g.nodes.len() * usize(2)))) -> unit)({
     for(self._wanted.indices(), k => {
       self._is_wanted(usize(self._wanted(k))) = false;
     });
@@ -1091,7 +1200,7 @@ impl(
     while(rounds, {
       while(done < self._wanted.len(), done = (done + usize(1)), {
         k := self._wanted(done);
-        self._define(vs, k / u32(8), k % u32(8));
+        self._define(k / u32(8), k % u32(8));
         // Both views of one value are tied.
         if(self._wants(k ^ u32(1)), self._sign(k / u32(8)));
       });
