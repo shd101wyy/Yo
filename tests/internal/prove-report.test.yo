@@ -13,6 +13,7 @@
   CheckStatus,
   FUNCTION_WORK,
   Proofs,
+  ReportParts,
   no_proofs,
   prove_checks,
   proofs_lines,
@@ -21,7 +22,8 @@
   proved_places,
   proved_set,
   read_proofs_line,
-  report_text
+  report_text,
+  rows_text
 } :: import("../../src/verifier/prove.yo");
 _row :: (fn(at : &str, instance : &str, status : CheckStatus) -> CheckRow)(
   CheckRow(
@@ -120,6 +122,22 @@ test("a line names three of the things that are not known, and says how many mor
   all := report_text(&p, &none, false, &Option(String).Some(`push`)).ok().expect("a report");
   assert(all.contains("the prover does not know e"), "--explain names all");
 });
+test("a report in parts has the unchecked clauses in their places", {
+  mut(ids) := ArrayList(String).new();
+  ids.push(`fn@src/b.yo:1:1 ensures#0`);
+  ids.push(`fn@src/a.yo:4:1 ensures#0`);
+  mut(parts) := ReportParts.new(&ids);
+  mut(rows) := ArrayList(CheckRow).new();
+  rows.push(_row("src/a.yo:3:7", "i32", CheckStatus.Proved));
+  first := parts.part(&rows);
+  assert(first == rows_text(&rows), "nothing stands before the first function");
+  rows.push(_row("src/a.yo:12:5", "i32", CheckStatus.Proved));
+  second := parts.part(&rows);
+  lines := second.split("\n").map(l => l.to_string()).collect(ArrayList(String));
+  assert((lines.len() == usize(3)) && lines(usize(1)).starts_with("src/a.yo:4:1: ensures"), &second);
+  assert(parts.part(&ArrayList(CheckRow).new()).is_empty(), "a function without checks has no part");
+  assert((parts.waiting.len() == usize(1)) && (parts.waiting(usize(0)).at == "src/b.yo:1:1"), "the clause of the next file waits");
+});
 /// Two functions. The three checks of the first have obligations of their own,
 /// and the check of the second has that of the first one's last.
 _SPENDS :: "first :: (fn(a : u8, b : u8, c : u8, requires((a < u8(10)) && (b < u8(20)) && (c < u8(30)))) -> u8)(((a + b) + c) + a);\nsecond :: (fn(a : u8, requires(a < u8(9)), ensures(r > a)) -> (r : u8))(a + u8(1));\nexport(first, second);\n";
@@ -139,7 +157,19 @@ test("a function whose checks have cost what it may use tries no more of them, a
   for(yir_take_bodies(), body => bodies.add(body));
   mut(which) := ArrayList(usize).new();
   for(bodies.all.indices(), b => which.push(b));
-  free := prove_checks(&bodies, &which, &std_path, false, &String.new(), &mut (_ => ()), io);
+  mut(calls) := ArrayList(ArrayList(CheckRow)).new();
+  free := prove_checks(
+    &bodies,
+    &which,
+    &std_path,
+    false,
+    &String.new(),
+    &mut ({ calls : &mut calls }(rows) => calls.push(rows.clone())),
+    io
+  );
+  assert(calls.len() == usize(2), "each function's rows come by themselves");
+  assert(calls(usize(0)).iter().all(row => (row.function == "first")) && calls(usize(1)).iter().all(row => (row.function == "second")), "in the order of the source");
+  assert((calls(usize(0)).len() + calls(usize(1)).len()) == free.rows.len(), "and each row once");
   tried := (fn(p : &Proofs) -> usize)(p.rows.iter().filter(row => (!row.why.contains("not tried") && !row.why.contains("at the function's entry"))).count());
   assert(free.rows.iter().all(row => ((row.status == CheckStatus.Proved) || (row.kind == "requires"))), "every check but the entries is proved");
   // The first proof again, as if it had cost all that a function may use.
