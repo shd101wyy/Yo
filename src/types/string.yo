@@ -6,6 +6,7 @@
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { TypeValue, SharedList, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_slot_is_value_ref } :: import("./definitions.yo");
 { RefCell } :: import("std/sync/refcell");
 
@@ -22,8 +23,14 @@ import("std/fmt");
 // nothing but `type_to_string` reads it, so identity is untouched
 // (issues/fixed/lsp-shows-internal-type-placeholders-to-users.md).
 (g_type_display_names : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The type ids `type_to_string` asked a display name of and got none (it
+/// printed the id), and the nameless traits whose members it printed: a name
+/// registered later, or a further member, changes what it prints. For an id
+/// nobody asked about it changes nothing that was printed before.
+(g_type_display_missed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 /// The type-key epoch: bumped whenever a registry that `type_key`
-/// (types/type-key.yo) reads gains or changes an entry. `type_key` and
+/// (types/type-key.yo) reads gains or changes an entry that an earlier render
+/// can have read, as missing or with its earlier value. `type_key` and
 /// `type_to_string` of one `TypeValue` handle are functions of the handle's
 /// node and of these registries: this table, the struct/enum finals, the
 /// phantom-position tables (types/creators.yo), and the cfid-key and
@@ -33,13 +40,24 @@ import("std/fmt");
 /// `type_key` may be fronted by an identity cache that is cleared when the
 /// epoch moves (`type_identity_slot`, types/utils.yo).
 (mut(g_type_key_epoch) : u64) = u64(0);
+/// The type-registry epoch: bumped whenever one of those registries gains or
+/// changes any entry. It moves with each new type, so a memo of an answer that
+/// also reads something no epoch covers (the constructor values, the closures'
+/// capture verdicts) is stamped with this one.
+(mut(g_type_registry_epoch) : u64) = u64(0);
+bump_type_registry_epoch :: (fn(ensures(type_registry_epoch() != u64(0))) -> unit)({
+  g_type_registry_epoch = (g_type_registry_epoch + u64(1));
+});
+type_registry_epoch :: (fn(ensures(e == g_type_registry_epoch)) -> (e : u64))(g_type_registry_epoch);
+/// Move both epochs.
 bump_type_key_epoch :: (fn() -> unit)({
   g_type_key_epoch = (g_type_key_epoch + u64(1));
+  bump_type_registry_epoch();
 });
 type_key_epoch :: (fn() -> u64)(g_type_key_epoch);
 /// The type-shape epoch: bumped whenever something a structural walk of a
-/// `TypeValue` handle can read, other than the handle's own immutable nodes,
-/// gains or changes an entry: the shell finals (`register_enum_final`,
+/// `TypeValue` handle can have read, other than the handle's own immutable
+/// nodes, gains or changes an entry: the shell finals (`register_enum_final`,
 /// `stamp_enum_final_type_arguments`, `register_struct_final`,
 /// `register_shell_subst_final`, types/creators.yo), and the two mutable
 /// cells inside a type, a `SomeT`'s bounds and a trait's body, which
@@ -75,12 +93,34 @@ register_type_display_name :: (fn(type_id_ : &String, display : &String) -> unit
     tdn_key := type_id_.clone();
     tdn_val := display.clone();
     _prev := g_type_display_names.with_mut({ tdn_key, tdn_val }(m) => m.insert(tdn_key, tdn_val));
-    bump_type_key_epoch();
+    type_text_moved(type_id_);
   });
 });
+/// Note that a render of type `id` depends on a name or a member it may still
+/// get; true when it is the first time.
+_note_type_text :: (fn(id : &String, ensures(!first || (g_type_display_missed.with(m => m.len()) > usize(0)))) -> (first : bool))({
+  first := !g_type_display_missed.with({ id : &id.* }(m) => m.contains(id));
+  if(first, {
+    missed := id.clone();
+    _ := g_type_display_missed.with_mut({ missed }(m) => m.insert(missed));
+  });
+  first
+});
+/// What `type_to_string` prints for the type `id` changed: a name was
+/// registered, or a nameless trait got a member.
+type_text_moved :: (fn(id : &String, ensures(type_registry_epoch() != u64(0))) -> unit)(
+  if(g_type_display_missed.with({ id : &id.* }(m) => m.contains(id)), bump_type_key_epoch(), bump_type_registry_epoch())
+);
 /// The registered display name for `type_id`, if any.
 type_display_name :: (fn(type_id_ : &String) -> Option(String))(
-  g_type_display_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned())
+  match(
+    g_type_display_names.with({ type_id_ : &type_id_.* }(m) => m.get(type_id_).cloned()),
+    .Some(known) => Option(String).Some(known),
+    .None => {
+      _ := _note_type_text(type_id_);
+      Option(String).None
+    }
+  )
 );
 /// One id serves every origin of a constructor instance (decision 43 step 3,
 /// N2a T3: the memo erases origins), so the first call's display names the
@@ -124,6 +164,7 @@ _display_with_own_origins :: (fn(id : &String, tas : &SharedList(TypeValue)) -> 
 clear_type_display_names :: (fn() -> unit)({
   g_type_display_names.with_mut(m => m.clear());
   g_type_display_origin_templates.with_mut(m => m.clear());
+  g_type_display_missed.with_mut(m => m.clear());
   bump_type_key_epoch();
 });
 /// Is `s` already on the expansion path? (`visited`, see `_tts`.)
@@ -370,6 +411,7 @@ _tts :: (fn(t : &TypeValue, _d : usize, visited : &mut ArrayList(String)) -> Str
         if(n.len() > usize(0), {
           return(n.clone());
         });
+        _ := _note_type_text(&t_id.*);
         if(fls.len() == usize(0), {
           return(n.clone());
         });
@@ -614,5 +656,5 @@ type_to_string_key :: (fn(t : &TypeValue) -> String)(
   _tts(t, usize(36), ArrayList(String).new())
 );
 export(type_to_string, type_to_string_key, format_param_with_mode, type_to_string_for_message);
-export(register_type_display_name, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
-export(bump_type_key_epoch, type_key_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_ctor_epoch, type_ctor_epoch);
+export(register_type_display_name, type_text_moved, register_type_display_origin_template, DISPLAY_ORIGIN_MARK, type_display_name, clear_type_display_names);
+export(bump_type_key_epoch, type_key_epoch, bump_type_registry_epoch, type_registry_epoch, bump_type_shape_epoch, type_shape_epoch, bump_type_ctor_epoch, type_ctor_epoch);

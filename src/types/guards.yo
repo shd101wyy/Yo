@@ -9,6 +9,7 @@
 { t_refine_inner, slot_pointee_at, t_slot_pointee } :: import("./definitions.yo");
 { BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../expr.yo");
 { RefCell } :: import("std/sync/refcell");
+{ bump_type_key_epoch } :: import("./string.yo");
 // ---------------------------------------------------------------------------
 // Type-declaration MODULE registry — which module declared a struct / enum /
 // union, keyed by the type id its declaration minted. `TypeValue` carries no
@@ -82,14 +83,17 @@ is_prelude_enum_decl :: (fn(decl : &String) -> bool)(
 (g_recursive_enums : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 mark_enum_recursive :: (fn(enum_id : &String) -> unit)({
   rk := enum_id.clone();
-  _ := g_recursive_enums.with_mut({ rk }(m) => m.insert(rk));
+  (is_new : bool) = g_recursive_enums.with_mut({ rk }(m) => m.insert(rk));
   match(
     enum_decl_identity(enum_id),
     .Some(decl) => {
-      _ := g_recursive_enums.with_mut({ decl }(m) => m.insert(decl));
+      new_decl := g_recursive_enums.with_mut({ decl }(m) => m.insert(decl));
+      is_new = (is_new || new_decl);
     },
     .None => ()
   );
+  // `type_key` reads it for the id and for every instance of the declaration.
+  if(is_new, bump_type_key_epoch(), ());
 });
 enum_is_recursive :: (fn(eid : &String) -> bool)(
   g_recursive_enums.with({ eid : &eid.* }(m) => m.contains(eid))
