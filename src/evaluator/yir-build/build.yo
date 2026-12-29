@@ -47,7 +47,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, BF_GLOBAL_ASM, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_GLOBAL_ASM, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
@@ -74,7 +74,7 @@
 { ctor_origin_param_names } :: import("../utils.yo");
 { associated_type_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind } :: import("./bindings.yo");
@@ -673,6 +673,15 @@ lower_node :: (
   );
   // 5. A value the evaluator knows.
   if(node_is_constant(lx, node), {
+    // The constant of a field read off a computed object (`make().tag`): the
+    // object still runs.
+    match(
+      ast_expr_computed_object(node),
+      .Some(object) => if(match(lx.info_opt(&object), .Some(oi) => match(oi.value(), .Some(ov) => is_unknown_val(&ov), .None => true), .None => false), {
+        try(lower_effect(lx, &object));
+      }),
+      .None => ()
+    );
     return(_lower_known(lx, node, match(kind_opt, .Some(kind) => Reach.Head(kind : kind), .None => Reach.ValueCallee), want));
   });
   // 6. The awaits, which have no head of their own.
