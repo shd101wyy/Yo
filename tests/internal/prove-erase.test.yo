@@ -1,9 +1,11 @@
 //! The proved checks that may go, and the bodies without them
 //! (plans/backlog/PROOF_KERNEL.md §11.5, step KE).
 //!
-//! `tests/yir/erase/stops.yo` is lowered and its checks are proved. Each
-//! function there has an `ensures` that the kernel proves, and says in its name
-//! whether the clause itself can end a run or write what is read later.
+//! The programs of `tests/yir/erase/` are lowered and their checks are proved.
+//! Each function of `stops.yo` has an `ensures` that the kernel proves, and says
+//! in its name whether the clause itself can end a run or write what is read
+//! later. Those of `premises.yo` say whether what their addition's check
+//! follows from is enforced (net N8).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { println } :: import("std/fmt");
@@ -18,11 +20,13 @@
 { Bodies } :: import("../../src/verifier/yir/gen.yo");
 { prove_checks } :: import("../../src/verifier/prove.yo");
 { erasable_checks } :: import("../../src/verifier/erasable.yo");
-test("prove erase: a proved clause goes only when nothing in it can end a run or write what is read later", {
+/// The checks of `kind` in the functions of `path` that are named `goes_` or
+/// `stays_`: how many there are, after each was held against its name. With `all_proved`
+/// the ones that stay are proved as well.
+_held_to_their_names :: (fn(path : String, kind : CheckKind, all_proved : bool, io : Io) -> usize)({
   std_path := resolve_std_path();
   yir_set_mode(YirMode.Off);
   assert(mm_preload_prelude(&std_path, false, io).unwrap_or(false), "the prelude evaluates");
-  path := `tests/yir/erase/stops.yo`;
   text := io.await(read_to_string(&path, io)).ok().expect("the program is read");
   exprs := parse(&text, &path).ok().expect("the program parses");
   yir_keep_bodies(true);
@@ -45,7 +49,7 @@ test("prove erase: a proved clause goes only when nothing in it can end a run or
   for(bodies.all.indices(), n => {
     body := bodies.all.index(n);
     // Its definition starts there or on a line above.
-    here := body.key.at.*.module_path.*.ends_with("stops.yo");
+    here := body.key.at.*.module_path.*.contains(&path);
     (mut(at) : usize) = usize(body.key.at.*.row);
     while(here && (at > usize(0)) && !lines(at).contains(" :: "), {
       at = (at - usize(1));
@@ -54,15 +58,15 @@ test("prove erase: a proved clause goes only when nothing in it can end a run or
     for(body.stmts.indices(), s => {
       match(
         &body.stmts(s),
-        .Check(kind, _, _) => {
+        .Check(k, _, _) => {
           goes := gone(n).contains(&u32(s));
           proved := proofs.proved_at(n).contains(&u32(s));
           println(`${body.name} s${s}: proved ${proved}, goes ${goes}`);
           assert(!goes || proved, "only a proved check goes");
-          assert(!goes || (kind.* != CheckKind.Requires), "a requires stays");
-          if((kind.* == CheckKind.Ensures) && (name.starts_with("goes_") || name.starts_with("stays_")), {
-            assert(proved, `the ensures is proved of ${name}`);
-            assert(goes == name.starts_with("goes_"), `the ensures of ${name}`);
+          assert(!goes || (k.* != CheckKind.Requires), "a requires stays");
+          if((k.* == kind) && (name.starts_with("goes_") || name.starts_with("stays_")), {
+            assert(proved == (all_proved || name.starts_with("goes_")), `proved ${proved}: ${name}`);
+            assert(goes == name.starts_with("goes_"), `goes ${goes}: ${name}`);
             seen = (seen + usize(1));
           });
         },
@@ -72,5 +76,13 @@ test("prove erase: a proved clause goes only when nothing in it can end a run or
     r := erase_checks(body, &gone(n));
     assert(validate(&r, Phase.Built).is_empty() && report_v8(&r).is_empty(), `${body.name} is valid without them`);
   });
+  seen
+});
+test("prove erase: a proved clause goes only when nothing in it can end a run or write what is read later", {
+  seen := _held_to_their_names(`tests/yir/erase/stops.yo`, CheckKind.Ensures, true, io);
   assert(seen == usize(10), `${seen} clauses`);
+});
+test("prove erase: a check stays when what it follows from is said and never checked", {
+  seen := _held_to_their_names(`tests/yir/erase/premises.yo`, CheckKind.Overflow, false, io);
+  assert(seen == usize(7), `${seen} additions`);
 });
