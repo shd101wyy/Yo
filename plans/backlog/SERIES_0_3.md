@@ -225,31 +225,51 @@ approved.
 before the tool exists (10 each strong, weak, vacuous and restated) are classified as labelled. For the compiler's
 speed: the latency table of RO16, v0.3.0 against v0.3.3, and the instruction, allocation and memory ratchets only fall.
 
-## 5. The proofs after v0.3.3
+## 5. v0.3.4 to v0.3.8: the proofs, to proved by default
 
-The first rank goes on, ahead of every theme of §6. None of these has a date: each lands when its gate holds. The steps
-and gates are [`PROOF_KERNEL`](PROOF_KERNEL.md) §11.2. Z3 stays in CI until K6. A function the kernel path calls proved
-keeps its asserts under `yo test`, for good: a proof and a run that disagree are the detector of a wrong obligation
-that needs no solver.
+The maintainer asked on 2026-12-29 for K6, S6d and S7 to be planned in the 0.3.x series (`SERIES_0_3.k6-s6d-s7`). They
+had no release before. The steps and gates are [`PROOF_KERNEL`](PROOF_KERNEL.md) §11.2's. Which release is which is the
+coordinator's, and may be overturned.
 
-1. **K6, parity**: every row of Z3's record is proved, and the count has held at 100% for a week. Then a clause that
+| Release | Step | It needs |
+| --- | --- | --- |
+| v0.3.4 | **K6**, and K3 | K4 and the quantified facts of K5 (v0.3.3) |
+| v0.3.5 | **S6d** | K6; std's exported contracts re-admitted by strength (v0.3.3); the eval |
+| v0.3.6 | PROVED_BY_DEFAULT stages B and C: std is clean | K6; S6b (v0.3.2); L6's frames for the bodies that suspend |
+| v0.3.7 | Stage D: `src/` is clean | stage C |
+| v0.3.8 | **S7** | PD1 to PD9 |
+
+- **The order is fixed and the numbers are targets.** Unlike §2 to §4, a row here is not cut without its item: a flip that
+  fails builds cannot be half done. A release that is needed earlier takes the next number and the rows move down by one.
+- **Work of a later row starts before its release.** Stages B and C need no flip, so their constructs land from v0.3.1 on,
+  one by one, by the number of checks each unlocks; the count of functions that are not proved may only fall.
+- **The estimate is weak.** [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) §9 puts S7 in 2028, from figures older than Yo's own
+  prover. At v0.3.3 it is made again from the parity count, the share of std's checks that are proved (2,614 of 4,561 at
+  v0.2.96), and what a month of K5 added.
+- **What only the maintainer can give:** the eval of S6d (condition T3) calls models, about 100 USD (Q8). Without it S6d
+  waits, or T3 is dropped by their decision; K6 and stages B to D do not wait for it. PD6 of S7 is an eval too.
+
+A function the kernel path calls proved keeps its asserts under `yo test`, for good: a proof and a run that disagree are
+the detector of a wrong obligation that needs no solver.
+
+1. **K6, parity (v0.3.4)**: every row of Z3's record is proved, and the count has held at 100% for a week. Then a clause that
    cannot run is proved or the build fails, `unchecked` ends, and Z3 leaves CI. With it, the degenerate-body check is
    repeated with the prover; trap-freedom, overflow included, becomes an obligation for exported functions
    ([question](../../issues/questions/2026-10-14-overflow-trap-freedom-as-a-default-obligation.md)); a
    counter-example is printed as a Yo test.
-2. **K3**, Mathlib checked nightly. It waits for K4 and not for K6, and starts when a proof wants a lemma from it
+2. **K3 (v0.3.4)**, Mathlib checked nightly. It waits for K4 and not for K6, and starts when a proof wants a lemma from it
    (pending Q6).
-3. **Written specs by default** ([`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) S6d, added by VERDICTS-129:
+3. **Written specs by default (v0.3.5)** ([`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) S6d, added by VERDICTS-129:
    K6, std's baseline at 15% waivers or under, and the eval; how the audit changes T2 and T3 is in VERDICTS-128,
    pending Q4 and Q9).
-4. **More of the language can be proved**: [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) stages A to C,
+4. **More of the language can be proved (from v0.3.1, complete for v0.3.6)**: [`PROVED_BY_DEFAULT`](PROVED_BY_DEFAULT.md) stages A to C,
    VERIFIED_FOR_LOOPS VF-2 to VF-4, contracts for closures (LANGUAGE_FEATURE_CANDIDATES N1, as a design doc first),
    and bodies that suspend ([`LOWERED_IR`](LOWERED_IR.md) L6).
-5. [`SELF_VERIFICATION`](SELF_VERIFICATION.md)'s ladder, suspended until std's exported API is done.
-6. **Proved by default** (PROVED_BY_DEFAULT S7: PD1 to PD9).
+5. [`SELF_VERIFICATION`](SELF_VERIFICATION.md)'s ladder, suspended until std's exported API is done; then the way to v0.3.7.
+6. **Proved by default (v0.3.8)** (PROVED_BY_DEFAULT S7: PD1 to PD9).
 
 [`SAFE_MODE`](SAFE_MODE.md)'s two open pieces go with this rank: guards inside an imported module
-([`SAFE_MODE_5B`](SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md) Phase 3) with KE, and strict mode (Phase 6) with S7.
+([`SAFE_MODE_5B`](SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md) Phase 3) with KE, and strict mode (Phase 6) with S7 in v0.3.8.
 
 [`PROVEN_CORE`](PROVEN_CORE.md)'s rungs are a track of their own with no release. Its Core is the fragment of YIR with
 a Lean specification ([`LOWERED_IR`](LOWERED_IR.md)), so its P1 builds no printer; its P3 checks K4's propositions.

@@ -7,6 +7,8 @@
 > priority, then the compilation performance, after that the correctness and other aspects". This replaces rulings 2
 > and 3 (the firm releases built on the audit's steps, the kernel track beside them, the three ranks). The items are
 > the same; [`SERIES_0_3`](../backlog/SERIES_0_3.md) has them in the new order (`SERIES_0_3.order`).
+> The same day they asked for K6, S6d and S7 to have releases, which this record had refused them: they are v0.3.4,
+> v0.3.5 and v0.3.8, as targets behind their gates (`SERIES_0_3.k6-s6d-s7`).
 
 Status: **Proposed 2026-12-22 by the roadmap planner (Fable 5.2), at the coordinator's request, on the maintainer's three instructions below. "No v0.4.x" and the main theme are the maintainer's and are decided. The order of the releases, the rule for a breaking change, the choices between the audit and the S6c ruling, and the list of what is left out are this record's, and are the maintainer's to overturn ("Choices the maintainer may want to overturn"). Nine questions of the verification audit are the maintainer's alone (Q1 to Q9 below); the plan follows the audit's recommendation for each and marks the item "pending Q*n*".** The plan itself is [`plans/ROADMAP.md`](../ROADMAP.md), "After v0.3.0: the 0.3.x series"; the registry rows are `VERDICTS-128.0-3-x-only` and `VERDICTS-128.breaking-changes-in-0-3-x` in `plans/DECISIONS.tsv`. The number 129 is held by the S6c ruling of the same day (VERDICTS-129), which its lane checks in.
 

@@ -95,7 +95,7 @@ Beside these, and holding nothing: the proof steps. What separates `--report` fr
 - **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
 - **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
-- **When lanes or build slots are short**: first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
+- **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
 
 ## v0.3.0
 
@@ -139,11 +139,21 @@ calls a program "correct": that needs a person who read its spec (SERIES_0_3
 by the first release with no open S1 whose candidate passes `scripts/test7.sh`
 ([one more condition is undecided](../issues/questions/2026-12-22-may-v0-3-1-claim-soundness-before-the-second-opinion-has-run-clean.md)).
 
-**After v0.3.3 the proofs go on, ahead of every theme below** and without dates:
-parity, after which a clause that cannot run is proved or the build fails (K6);
-Mathlib (K3); written specs by default (S6d); more of the language that can be
-proved; proved by default (S7) ([`PROOF_KERNEL`](backlog/PROOF_KERNEL.md) §11.2,
-SERIES_0_3 §5).
+**From v0.3.4 the proofs set the releases** (maintainer, 2026-12-29: K6, S6d and S7 are planned in 0.3.x). Each row
+needs the one above it, so the order is fixed; the number is a target. A row lands when its gate holds, and if a release
+is needed before that, the rows move down by one. The compiler's speed (what v0.3.3 leaves) and the themes below fill
+the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) §5).
+
+| Release | Proofs | It lands when | What its notes may then say |
+| --- | --- | --- | --- |
+| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week | "No clause of a contract goes unchecked: it is proved, or it runs" |
+| v0.3.5 | **Written specs by default (S6d)**, in every package with a `yo.toml` | at most 15% of std's exported functions are waived; the eval has run and passed (its cost, about 100 USD, is not approved yet) | "Every function says what it promises, or is listed as one that does not" |
+| v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "std is proved, except where it says `unsafe`" |
+| v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | "The compiler is proved, except where it says `unsafe`" |
+| v0.3.8 | **Proved by default (S7)**: a function is proved, or contains `unsafe(...)`, or the build fails. No list exempts one | PD1 to PD9 of [`PROVED_BY_DEFAULT`](backlog/PROVED_BY_DEFAULT.md) | "What is not proved does not build" |
+
+v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
+from the count of v0.3.3.
 
 **The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
 missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
