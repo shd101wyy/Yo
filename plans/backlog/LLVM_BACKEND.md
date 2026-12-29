@@ -617,7 +617,7 @@ A function that left with one reason may stay with another: the first and the fo
 type of a header too. The last column counts the step of a generator and of a coroutine as a function; the two before
 it did not. What still suspends is `io.async`: 1,975 literals, 323 bodies, 245 starts, waits and futures of a function
 value (`ll-frames`). A type variable was open, and a closure's record no result, only in the signature the printers were
-handed: an instance's result is the type of its body. A body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)).
+handed: an instance's result is the type of its body. A body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/fixed/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)).
 
 ## 8. The schedule
 
