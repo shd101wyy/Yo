@@ -92,6 +92,11 @@ derive(CLine, Clone);
 /// when they are written as two operations.
 CSum :: struct(code : String, name : String);
 derive(CSum, Clone);
+/// A capture that the step being printed has read once (`Frame.kept`): the
+/// field of the capture record, the C local that has its value, and its place
+/// in the frame.
+CKept :: struct(field : u32, name : String, home : String);
+derive(CKept, Clone);
 /// One body being printed.
 Printer :: struct(
   /// Where each local of the body is.
@@ -112,12 +117,14 @@ Printer :: struct(
   sum : Option(CSum),
   /// The C type of the future's handle that the function returns, where its
   /// body has the future's value or another handle.
-  handle : Option(String)
+  handle : Option(String),
+  /// The captures that the step reads from C locals.
+  kept : ArrayList(CKept)
 );
 impl(
   Printer,
   new : (fn(ensures((p.lines.len() == usize(0)) && (p.depth == usize(1)))) -> (p : Self))(
-    Self(locals : ArrayList(CLocal).new(), lines : ArrayList(CLine).new(), depth : usize(1), at : .None, temps : usize(0), step : .None, resumes : ArrayList(u32).new(), sum : .None, handle : .None)
+    Self(locals : ArrayList(CLocal).new(), lines : ArrayList(CLine).new(), depth : usize(1), at : .None, temps : usize(0), step : .None, resumes : ArrayList(u32).new(), sum : .None, handle : .None, kept : ArrayList(CKept).new())
   ),
   /// Write `text` as a line of the statement being printed.
   line : (fn(self : &mut Self, text : &str, ensures(self.lines.len() == (old(self.lines.len()) + usize(1)))) -> unit)({
@@ -186,4 +193,4 @@ as_passed :: (fn(n : &mut Dyn(CNames), ty : &TypeValue, code : &String, ensures(
   thin := (t_slot_is_borrow(ty) && !t_slot_is_mut_ref(ty) && type_is_sized(&pointee));
   if(thin, `((${n.type_c_name(&pointee)}*)${code})`, code.clone())
 });
-export(CValue, CPlace, CLocal, CLine, CSum, Printer, local_c_name, has_no_bytes, c_type_of, c_type_with_bytes, pointer_c_type, as_passed);
+export(CValue, CPlace, CLocal, CLine, CSum, CKept, Printer, local_c_name, has_no_bytes, c_type_of, c_type_with_bytes, pointer_c_type, as_passed);

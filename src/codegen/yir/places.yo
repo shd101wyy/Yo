@@ -156,6 +156,21 @@ _erased_type :: (fn(body : &Body, id : PlaceId, requires(usize(id) < body.places
   });
   .Ok(if(has_no_bytes(&ty), .Some(ty), .None))
 });
+/// The C local that the step has read the capture of place `id` into.
+_kept_at :: (fn(p : &Printer, body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(name.is_none() || (p.kept.len() > usize(0)))) -> (name : Option(String)))({
+  row := body.places(usize(id));
+  in_record := match(body.signature.captures, .Some(c) => (c == row.local), .None => false);
+  if((row.step_count == u32(0)) || !in_record, {
+    return(.None);
+  });
+  field := match(body.steps(usize(row.first_step)), .Field(i) => i, _ => return(.None));
+  for(&p.kept, k => {
+    if(k.field == field, {
+      return(.Some(k.name.clone()));
+    });
+  });
+  .None
+});
 /// The place `id`, `.None` when its type has no bytes (then nothing is read or
 /// written there).
 place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(.Some(answer)) => (answer.code.len() > usize(0)), _ => true))) -> (r : Result(Option(CPlace), Unprinted)))({
@@ -164,6 +179,7 @@ place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, req
   });
   row := body.places(usize(id));
   local := body.locals.index(usize(row.local));
+  kept := _kept_at(p, body, id);
   code := match(
     &p.locals(usize(row.local)),
     .Var(name) => name.clone(),
@@ -175,7 +191,11 @@ place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, req
   for(row.first_step .. (row.first_step + row.step_count), s => {
     step := body.steps(usize(s));
     next := match(step_type(body, &at.ty, step), .Ok(t) => t, .Err(message) => return(.Err(unprinted(Why.Form, message))));
-    at = try(_stepped(p, n, &at, step, &next));
+    at = match(
+      if(s == row.first_step, kept.clone(), Option(String).None),
+      .Some(name) => CPlace(code : name, ty : next, fat : false),
+      .None => try(_stepped(p, n, &at, step, &next))
+    );
   });
   .Ok(.Some(at))
 });

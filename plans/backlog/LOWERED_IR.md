@@ -1109,7 +1109,27 @@ Decided with the cut:
   it holds: the generator columns with gcc go from 408 to 351 instructions an item (hand-written, inlined) and from
   1,839 to 1,589 (generators), and every coroutine cell is at or under the tree emitter's. Four of gcc's 16 inlined
   generator cells are over 3 %: the hand-written tree walks W5 (63 to 99) and W8 (63 to 101), the hand-written W4
-  (45.5 to 48.5) and the generator W6 (21 to 26). W4 and W6 were not traced.
+  (45.5 to 48.5) and the generator W6 (21 to 26). W4 was not traced.
+- **Cycles beside instructions** (amended 2026-12-30, for G-b). A division counts as one instruction, so the bar above
+  did not see W6 take 1.6 to 5 times the cycles. For the generator and the coroutine benchmarks, with clang and gcc
+  alike: no column's sum is more than 3 % over the tree emitter's in cycles, and no cell more than 15 %. A cell over
+  that is allowed only with its cause written here and a line in the release notes. A benchmark's setup is a cell of
+  its own: the figures leave it out, and it is a plain loop of `ArrayList.push`. A column with one cell is a cell, so
+  15 % is its limit. The setups of all columns together are one sum per compiler, with the limit of 3 %.
+  `scripts/bench-cycles.py` measures
+  it on binaries that `yo compile` built: the median of 7 or more runs of `cycles:u`, both programs in turn on one
+  core. A cell is over when all its paired differences point the same way. When they disagree it is measured again
+  with more pairs and more items, and one that still disagrees is undecided, which is no pass. A cell near the limit
+  is confirmed on the Mac mini.
+- **A step reads a capture once** (`Frame.kept`, v0.2.98). The generator W6 computes `i % k`, and `k` is a capture, 64
+  in the benchmark. `ArrayList.push(&frame.buf)` stays a call, so the C compiler takes every field of the frame as
+  changed after it: it no longer knew that `k` is 64 and divided twice an item, where the tree emitter's build has
+  `and $0x3f`. The frame pass lists the fields of the capture record that a step may keep: scalars that no statement
+  assigns or lends (by `&`, to a closure or by `addr_of`), read in a loop that suspends. A capture with drop glue is
+  no scalar, so the frame stays its one owner. A step of a `gen` or a `coro` reads each into a C local where it is
+  entered. It also stores it back before it suspends: the frame has the value already, but without the store the next
+  resume reads a field that the call may have changed, and W6 stays at 14.6 cycles. W6 went from 12.9 to 8.5 cycles
+  with clang (the tree emitter's: 8.1) and from 14.9 to 3.8 with gcc (3.9).
 - **`ArrayList.try_push` with gcc at `-O2` is left as it is** (measured 2026-12-29; do not try it again). W5 and W8
   follow gcc's inliner, whose limit is 70. The lowered `try_push` needs neither the zeroed payload of `.Ok(())` nor the
   copy of its result, and without the two gcc counts 55 instead of 80. The loops call `push`, though, which holds
@@ -1135,7 +1155,7 @@ the tree.
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have. (9) The cycles of §14.4 hold (`scripts/bench-cycles.py`) |
 | **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
 
 The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
@@ -1151,7 +1171,8 @@ The loans pass has the same shape of gate (§14.6): a state for B2, a count of b
 | 5 | | `tests/yir/known-failing.tsv` does not exist yet |
 | 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
 | 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
-| 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
+| 8 | W6: a step keeps the captures that nothing changes (§14.4) | W5 and W8: gcc's inliner refuses `ArrayList.try_push` in the loop; the spelling that avoids it |
+| 9 | the script; every cell measured once | with gcc: the setups (`push` in a loop), W5 and W8 hand-written, and cells of a few cycles an item |
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator

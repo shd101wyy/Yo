@@ -9,12 +9,12 @@
 //! argument of the resume in progress.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, BodyKind, LocalId, Operand, PlaceId, StmtId, Stmt, SuspendKind } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalId, Operand, PlaceId, Step, StmtId, Stmt, SuspendKind } :: import("../../yir/body.yo");
 { step_base } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { STATE_FIELD, CAPTURE_FIELD, TASK_PARAM_FIELD, STATE_FINISHED, STATE_RUNNING, frame_local_field } :: import("../shared/step.yo");
 { CAwait, CNames } :: import("./names.yo");
-{ CLocal, Printer, local_c_name } :: import("./core.yo");
+{ CKept, CLocal, Printer, c_type_with_bytes, local_c_name } :: import("./core.yo");
 { place } :: import("./places.yo");
 { operand, operand_code, type_of_operand } :: import("./values.yo");
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
@@ -28,6 +28,29 @@ step_local :: (fn(body : &Body, l : LocalId, ensures(match(&where_, .At(code) =>
     true => CLocal.Var(name : local_c_name(l))
   )
 );
+/// Read the captures that the frame says a step may keep (`Frame.kept`) into C
+/// locals, and return the lines that do it. From here on the places of `p`
+/// read the locals.
+keep_captures :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(lines) => (lines.len() == p.kept.len()), .Err(_) => true))) -> (r : Result(ArrayList(String), Unprinted)))({
+  mut(kept) := ArrayList(CKept).new();
+  mut(lines) := ArrayList(String).new();
+  fields := match(&body.frame, .Some(frame) => frame.kept.clone(), .None => return(.Err(_form(String.from("a body without a frame")))));
+  p.kept.clear();
+  for(&fields, id => {
+    field := match(body.steps(usize(body.places(usize(id.*)).first_step)), .Field(i) => i, _ => return(.Err(_form(String.from("a kept capture that is no field")))));
+    match(
+      try(place(p, n, body, id.*)),
+      .Some(at) => {
+        name := `__yo_keep_${field}`;
+        lines.push(`${try(c_type_with_bytes(n, &at.ty))} ${name} = ${at.code};`);
+        kept.push(CKept(field : field, name : name, home : at.code.clone()));
+      },
+      .None => ()
+    );
+  });
+  p.kept = kept;
+  .Ok(lines)
+});
 /// The jump to where the step goes on, which is one of the labels written
 /// (`Printer.resumes`), and the label of the body's start. A
 /// finished `gen` or `coro` answers that it is finished; nothing steps a
@@ -100,6 +123,11 @@ suspend_yield :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, state
     ),
     .None => ()
   );
+  // The frame has these values already. Written once more, they are known to a
+  // C compiler that inlines the next step, whatever a call that took the
+  // address of another field may have done (LOWERED_IR §14.4).
+  kept := p.kept.clone();
+  for(&kept, c => p.line(`${c.home} = ${c.name};`.as_str()));
   p.line(`sm->${STATE_FIELD} = ${k};`.as_str());
   p.line("return __YO_STEP_PENDING;");
   p.line(`__yo_resume_${k}: ;`.as_str());
@@ -135,4 +163,4 @@ in_states :: (fn(states : &ArrayList(usize), requires(states.len() > usize(0)), 
   });
   text
 });
-export(step_local, dispatch, suspend_yield, suspend_await, awaits_at_once, finish, in_states);
+export(step_local, keep_captures, dispatch, suspend_yield, suspend_await, awaits_at_once, finish, in_states);

@@ -36,7 +36,7 @@
 { call } :: import("./calls.yo");
 { asm_statement } :: import("./asm.yo");
 { async_literal } :: import("./starts.yo");
-{ step_local, dispatch, suspend_yield, suspend_await, finish, in_states } :: import("./steps.yo");
+{ step_local, keep_captures, dispatch, suspend_yield, suspend_await, finish, in_states } :: import("./steps.yo");
 /// The definition a body is printed into: its prototype as it was written.
 CFrame :: struct(
   /// The `Func` type the prototype was written from.
@@ -471,7 +471,7 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _, kept : _ } => .Ok(lines))
 });
 /// The state of the printer for the step of `body`, or for the release of its
 /// frame.
@@ -506,6 +506,14 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
     }
   );
   g := build_graph(body);
+  loads := match(
+    keep_captures(&mut p, n, body),
+    .Ok(lines) => lines,
+    .Err(why) => {
+      missing.push(why);
+      return(.Err(missing));
+    }
+  );
   // The first resume of a `coro` brings the parameter.
   if(
     body.kind == BodyKind.Coroutine,
@@ -518,12 +526,13 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
   statements := replace(&mut p.lines, ArrayList(CLine).new());
   p.at = .None;
   match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  for(&loads, l => p.line(l.as_str()));
   dispatch(&mut p, body);
   p.lines.extend(statements);
   if(missing.len() > usize(0), {
     return(.Err(missing));
   });
-  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _ } => .Ok(lines))
+  match(p, { locals : _, lines : lines, depth : _, at : _, temps : _, step : _, resumes : _, sum : _, handle : _, kept : _ } => .Ok(lines))
 });
 /// The lines that drop what the frame of `body` holds, one list for each value
 /// in the order of the drops. Each tests the state, which is in `s`. A body

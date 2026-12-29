@@ -296,7 +296,7 @@ _v1_consts :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len
       &constant.value,
       .Some(v) => cond(
         (usize(v.*) >= body.data.len()) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a known value the body does not have`),
-        _is_scalar(&constant.ty) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a scalar, whose text is its value, and has data`),
+        is_scalar(&constant.ty) => _report(out, Rule.V1, .None, .None, `constant ${c} (${constant.text}) is a scalar, whose text is its value, and has data`),
         true => ()
       ),
       .None => if(body.consts_valued && is_value && const_needs_data(&constant.ty) && asm_of(body, u32(c)).is_none(), {
@@ -380,7 +380,7 @@ _v4_data :: (fn(body : &Body, out : &mut ArrayList(Violation), ensures(out.len()
     row := body.data.index(d);
     (why : Option(String)) = match(
       &row.kind,
-      .Scalar(_) => cond((_is_scalar(&row.ty) || _is_extern(&row.ty)) => .None, true => .Some(String.from("a scalar is an integer, a float, a boolean, a raw pointer or a value of a C type"))),
+      .Scalar(_) => cond((is_scalar(&row.ty) || _is_extern(&row.ty)) => .None, true => .Some(String.from("a scalar is an integer, a float, a boolean, a raw pointer or a value of a C type"))),
       .Bytes(_) => cond((is_str_type(&step_base(&row.ty)) || is_comptime_string_type(&step_base(&row.ty))) => .None, true => .Some(String.from("bytes are a `str` or a compile-time string"))),
       .Parts(kind, parts) => {
         mut(types) := ArrayList(TypeValue).new();
@@ -1459,7 +1459,7 @@ _is_extern :: (fn(t : &TypeValue, ensures(!is_extern || !is_bool_type(t))) -> (i
 });
 /// A scalar C converts to and from: an integer, a floating-point number,
 /// `bool` or a raw pointer.
-_is_scalar :: (fn(t : &TypeValue, ensures(!scalar || !is_unit_type(t))) -> (scalar : bool))(
+is_scalar :: (fn(t : &TypeValue, ensures(!scalar || !is_unit_type(t))) -> (scalar : bool))(
   _is_int(t) || _is_float(t) || is_bool_type(&step_base(t)) || _is_ptr(t)
 );
 /// An enum.
@@ -1607,7 +1607,7 @@ _v4_cast :: (fn(kind : CastKind, from : &TypeValue, to : &TypeValue, ensures(mat
     .DynUpcast => (_same_pointer_kind(from, to) && _views_a_dyn(to)),
     .DynDowncast => _same_pointer_kind(from, to),
     .Transparent => true,
-    .Foreign => ((_is_extern(from) && (_is_scalar(to) || _is_extern(to))) || (_is_scalar(from) && _is_extern(to)))
+    .Foreign => ((_is_extern(from) && (is_scalar(to) || _is_extern(to))) || (is_scalar(from) && _is_extern(to)))
   );
   cond(ok => .None, true => .Some(`cast(${name}) from ${type_to_string_for_message(from)} to ${type_to_string_for_message(to)}: the kind does not fit these types`))
 });
@@ -3924,4 +3924,4 @@ report_v12 :: (fn(body : &Body, instances : &HashSet(FuncId), ensures(body.compl
   out
 });
 export(Rule, RULE_COUNT, rule_name, all_rules, Violation, Judged, validate, validate_and_report_v8, validate_resolved, report_v8, report_v12, const_needs_data);
-export(HeldValue, HeldAt, held_at_suspensions);
+export(HeldValue, HeldAt, held_at_suspensions, is_scalar);
