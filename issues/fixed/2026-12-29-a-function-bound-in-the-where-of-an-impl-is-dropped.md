@@ -27,7 +27,7 @@ Accepted by develop at d51c6650f5, and by v0.2.97 too. `W(bool)` has no `Tag`, s
 
 The member itself does no harm. Its body is typed again for each instance, and a call of `self.f` is refused there (E0610 for a `bool`, E0601 for a closure of
 another type, E0908 for an `FnMut` closure through `&Self`), with a message that names the body and not the bound. An `FnOnce` closure that owns what it
-captures is not refused, and one call is a double free. That is so without an impl as well: `issues/2026-12-30-a-once-closure-in-a-field-is-called-again.md`.
+captures was not refused, and one call is a double free. That was so without an impl as well: `issues/fixed/2026-12-30-a-once-closure-in-a-field-is-called-again.md`.
 
 ## 2. The loan pass does not know what the bound says
 
