@@ -1,0 +1,22 @@
+// expect: accept
+// The payload outlives the other handles of it: nothing can write what the borrow reaches.
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+{ String } :: import("std/string");
+Counter :: struct(n : i32, name : Option(String));
+_counter :: (fn(n : i32) -> Rc(Counter))(
+  Rc.new(Counter(n : n, name : Option(String).Some(String.from("a name on the heap"))))
+);
+main :: (fn(io : Io) -> unit)({
+  c := _counter(i32(4));
+  t := io.async({ c : Rc.clone(&c) }(io : Io) => {
+    s := &c.*.name;
+    io.await(yield_now(io));
+    match(s, .Some(name) => name.len(), .None => usize(0))
+  });
+  {
+    _gone := c;
+  };
+  assert(io.await(t) == usize(18), "the task's own handle keeps the payload");
+});
+export(main);

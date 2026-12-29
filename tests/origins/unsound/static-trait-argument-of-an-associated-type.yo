@@ -1,0 +1,19 @@
+// expect: E0923
+// A trait that bounds its associated type by `Give(Option(&(str, static)))`, implemented
+// with a type that gives a borrow at the impl's own origin
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Give :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(give : (fn(self : &Self) -> T)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : T));
+impl(generic(T : Type), where(T <: Copy), K(T), Give(T)(give : (fn(self : &Self) -> T)(self.c)));
+Src :: trait(It : Type, it : (fn(self : &Self) -> Self.It), where(Self.It <: Give(Option(&(str, static)))));
+L :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(s : &(str, p)));
+impl(generic(p : Origin), L(p), Src(It : K(Option(&(str, p))), it : (fn(self : &Self) -> K(Option(&(str, p))))(K(Option(&(str, p)))(c : .Some(self.s)))));
+get2 :: (fn(generic(S : Type), s : &S, where(S <: Src)) -> Option(&(str, static)))(s.it().give());
+main :: (fn() -> unit)({
+  mut(x) := String.from("hello heap string");
+  r := get2(&L(x)(s : x.as_str()));
+  x = String.from("o");
+  match(r, .Some(s) => println(s), .None => ());
+});
+export(main);

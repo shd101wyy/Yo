@@ -26,7 +26,7 @@
 #     --sum <log>…     run nothing: add up the `[yir]` lines of these logs
 #                      (the logs scripts/yir-facts-gate.sh keeps under $OUT,
 #                      which are the programs of tests/origins)
-#     --pass           the loans pass decides (YO_BORROW_FACTS=errors): the
+#     --pass           the loans pass decides (YO_BORROW_FACTS=pass): the
 #                      bodies it has no verdict on, `[yir] pass: no verdict`,
 #                      are as many as tests/origins/facts/NO-VERDICT.tsv says
 #                      for the leg. More is a body the pass lost, fewer is a
@@ -54,7 +54,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --only) legs+=("${2:-}"); shift 2 ;;
     --report) report=1; shift ;;
-    --pass) pass=1; export YO_BORROW_FACTS=errors; shift ;;
+    --pass) pass=1; export YO_BORROW_FACTS=pass; shift ;;
     --sum)
       shift
       while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do
