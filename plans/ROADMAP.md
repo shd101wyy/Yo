@@ -18,7 +18,8 @@ run is checked at run time, and `--report` says which checks the kernel proved
 (step KR, v0.2.95). Builds remove those on request from v0.2.99 (KE), and by
 default not before v0.3.2 (S6b). Every program
 is still built through C: LLVM becomes the default on Linux and macOS in
-v0.2.100, and the C backend stays maintained.
+v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
+maintained.
 
 ## Now: v0.2.97 to v0.2.100, then v0.3.0
 
@@ -42,13 +43,14 @@ v0.2.100; "G-L" is its gate for one platform
 | --- | --- | --- |
 | v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. A trait impl stands in the module of its trait, its type, or a type argument of either (E0643, [`TRAIT_COHERENCE`](reference/TRAIT_COHERENCE.md)), so no program's answer depends on who imports what first. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter ([what is left](../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)). An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
 | v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
-| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
+| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
-| v0.2.101 | Only if needed: **Windows flips**, and the release's own binaries are built through LLVM. | G-L on Windows. Holds v0.3.0 for neither: else v0.3.1 |
-| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-11 (a judgment, LLVM_BACKEND §8; two weeks later than without the backend). If G-L does not hold by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C |
+| v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default **on Linux, macOS and Windows** for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-18 (a judgment, LLVM_BACKEND §8). If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
-**LLVM becomes the default before v0.3.0, platform by platform, and the C
-backend stays maintained** (maintainer, 2026-12-25;
+**LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
+by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
+2026-12-29 for Windows;
 [`VERDICTS-137`](verdicts/VERDICTS-137-llvm-is-the-default-backend-and-c-stays.md)).
 `yo` writes LLVM IR as text and clang compiles it. No LLVM is linked into `yo`,
 so `yo.c` still builds with any C compiler. The two wasm targets stay on C until
@@ -157,8 +159,8 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 v0.3.6 and v0.3.7 are the large ones: the only estimate, older than Yo's own prover, puts S7 in 2028. It is made again
 from the count of v0.3.3.
 
-**The LLVM backend after v0.3.0**, in any release whose gate holds: Windows if it
-missed v0.2.101, and the two wasm targets (LLVM_BACKEND §3.10). A stage of the
+**The LLVM backend after v0.3.0**, in any release whose gate holds: the two wasm
+targets (LLVM_BACKEND §3.10). A stage of the
 bundled toolchain that missed v0.3.0 lands the same way (BUNDLED_TOOLCHAIN §10).
 
 **Then, below the proofs and the compiler's speed, in this order.** A theme has no number and no date, and takes the

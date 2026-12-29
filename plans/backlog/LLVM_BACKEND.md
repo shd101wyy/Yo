@@ -10,6 +10,11 @@ recommendation on a design matter; the ruling and its reasons are
 > like to make it the default backend while still maintaining the C backend, like Zig. And I also would like to have it
 > shipped before v0.3.0 so please also plan it and update the ROADMAP.md."
 
+> **The maintainer, 2026-12-29:** "Lets make sure the roadmap has Windows using llvm backend by default as well before
+> v0.3.0"
+
+The second sentence overturns row 2 of §12: Windows was allowed to flip after v0.3.0, and now v0.3.0 waits for it.
+
 So three things are not open: LLVM becomes the default, the C backend is maintained, and it ships before v0.3.0. This
 document is how, in what order, and what it costs and moves.
 
@@ -33,7 +38,7 @@ the freeze it amended (`AGENTS.never-freeze`).
 
 | # | Question | Decision |
 | --- | --- | --- |
-| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS. Windows flips when its gate holds, which may be after v0.3.0. The two wasm targets stay on C |
+| LB-D1 | What ships, and when? | **LLVM is the default backend before v0.3.0, per target and by gate (§7), and the C backend stays a maintained backend with jobs of its own (§7.3).** v0.2.100 flips Linux and macOS, and v0.2.101 at the latest Windows: v0.3.0 waits for all three (*amended 2026-12-29*). The two wasm targets stay on C |
 | LB-D2 | How does `yo` produce LLVM input? | **It writes LLVM IR text, and a clang driver compiles it.** LLVM is never linked into `yo`. The text is a subset that clang 18 to 22, Apple clang 21 and `zig cc` read (M), with a table for the spellings that differ by version. A bitcode writer behind the same writer interface is the named fallback, with its triggers (§3.2) |
 | LB-D3 | What is replaced? | **One function body at a time.** An IR-printed function has the symbol, the C ABI signature and the layouts of the C that the C backend prints for it. So the backends mix function by function inside the chunked-emission layout: the shared header and chunk 0 stay C, and a chunk's bodies may be IR (§3.1) |
 | LB-D4 | Who knows a layout? | **Yo computes it, and the C compiler checks it.** `layout_of(type, triple)` by C's rules; the C backend prints one `_Static_assert` per type and field, so every C compile of every CI leg checks the engine. What only C defines (an extern type, a type of the runtime's header) is asked of clang once and cached (§3.3) |
@@ -421,7 +426,7 @@ the texts read on 2026-12-25; not legal advice):
 | `x86_64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L (§7.2) on Linux | the release's musl build already compiles with clang (R) |
 | `aarch64-unknown-linux-gnu`, `-musl` | v0.2.100 | G-L on the arm64 leg | |
 | `aarch64-apple-darwin`, `x86_64-apple-darwin` | v0.2.100 | G-L on macOS | the Intel leg is the battery's slowest (R: `CI_ONE_HOUR`) |
-| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | when G-L holds there: v0.2.100, v0.2.101 or v0.3.1 | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item I would not promise before v0.3.0 |
+| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, and their `-gnullvm` twins once BUNDLED_TOOLCHAIN S3 has them | v0.2.100, else v0.2.101; v0.3.0 waits for it | G-L on Windows | the largest runtime template (R: 5,808 lines), a second ABI family, `long` of 32 bits. The item with the least known about it, so its first program is run early (§8) |
 | `wasm32-wasip1`, `wasm32-unknown-emscripten` | after v0.3.0 | G-L with wasmtime and node | they stay on C. `usize` is 32 bits there, and the layout oracle checks them from v0.2.95 all the same |
 
 `--backend llvm` works on a target before it flips, wherever the printer has its ABI family.
@@ -620,10 +625,10 @@ A row is a target, as in the roadmap. The dates of v0.2.95 to v0.2.99 are the ch
 | v0.2.96 | The pass decides (B4); printed behind the knob | `YO_BACKEND=auto` builds and runs programs on Linux x86-64; the fallback count per reason is published and falls; every body of the corpus passes OL3; the boundary and the probe | 2027-01-04 to 01-16 |
 | v0.2.97 | Frames behind the knob | Frames in IR. `YO_BACKEND=llvm`, no fallback, on the suite and std on Linux; ASan and TSan; OL5 to OL7 on Linux | 2027-01-09 to 01-28 |
 | v0.2.98 | The default C printer is YIR's | macOS, Linux arm64, musl and Windows legs in `native.yml`; debug rungs 1 and 2; the compiler matrix; `--backend` and `--emit-llvm` public, default `c` | 2027-01-13 to 02-03 |
-| v0.2.99 | The tree emitter is deleted | G-L's items 1 to 5 hold on Linux and macOS, and the count of item 6 runs. `backend-c.yml` exists | 2027-01-17 to 02-10 |
+| v0.2.99 | The tree emitter is deleted | G-L's items 1 to 5 hold on Linux and macOS, and the count of item 6 runs. The language suite and std run through LLVM on both Windows legs, with each body left to C counted by reason. `backend-c.yml` exists | 2027-01-17 to 02-10 |
 | **v0.2.100** | | **LLVM is the default on Linux and macOS** (G-L). Windows too if its gate holds. The release's own binaries are still built through C | 2027-01-27 to 03-02 |
-| v0.2.101 (if needed) | | Windows, if it missed v0.2.100 and holds now. The release's binaries built through LLVM, when OL5 and OL6 have held on every release target for the soak; else that waits for v0.3.1. It holds v0.3.0 for neither | one week after |
-| **v0.3.0** | the notes and the docs pass | on a compiler whose default has been LLVM for at least 4 days and 15 batteries on Linux and macOS, with nobody needing `--backend c` to get work done | **2027-02-01 to 2027-03-11** |
+| v0.2.101 | | **LLVM is the default on Windows** (G-L), if it missed v0.2.100. v0.3.0 waits for it. The release's binaries built through LLVM, when OL5 and OL6 have held on every release target for the soak; else that waits for v0.3.1 and does not hold v0.3.0 | one week after |
+| **v0.3.0** | the notes and the docs pass | on a compiler whose default has been LLVM for at least 4 days and 15 batteries on Linux, macOS and Windows, with nobody needing `--backend c` to get work done | **2027-02-01 to 2027-03-18** |
 
 **The critical path** is the campaign's own up to L6, then: frames in IR and no fallback on Linux (5 to 9 days), the
 other platforms with the twin compilers and the sanitizers (5 to 10 days, partly beside it), the count of G-L (4 to 6
@@ -631,6 +636,12 @@ days), v0.2.100 as the default (4 to 7 days). That is 18 to 32 days after L6, wh
 13. So **v0.3.0 moves by 10 to 19 days, about two weeks**: from "2027-01-22 to 2027-02-20" to "2027-02-01 to
 2027-03-11". No date before 2027-02-01 can be supported, and the low end needs every link at its low end: plan on the
 upper half.
+
+**Windows is a link of that path since 2026-12-29**, and may be its last one. If it flips in v0.2.101 and not in v0.2.100,
+v0.3.0 comes about a week later, so the range ends on 2027-03-18. That week is a judgment with little under it: nothing was
+run on Windows yet (§9). So the unknowns are met early and not at the end: a program printed as IR is linked and run on
+`windows-latest` and `windows-11-arm` as soon as a lane is free, before v0.2.98's legs need it. It covers what §9 lists as
+read and not tried: linking for the MSVC triples, unwind tables, stack probes and thread-local storage.
 
 **What moves or is cut because of it.**
 
@@ -649,7 +660,8 @@ upper half.
 | --- | --- | --- |
 | v0.2.95's part | a layout engine checked on every C compile, and nothing else | v0.3.0 on the campaign's dates; the engine serves compile-time `size_of` and STABLE_C_ABI later |
 | v0.2.97's or v0.2.98's part | `--backend llvm` works on Linux, default `c` | v0.3.0 with LLVM as an option. **This is what ships if G-L does not hold by about 2027-03-01**: the maintainer then chooses between waiting and a v0.3.0 whose default is C |
-| v0.2.100 | the default on Linux and macOS | v0.3.0 |
+| v0.2.100 | the default on Linux and macOS | nothing yet: v0.3.0 waits for Windows. If that gate does not hold by about 2027-03-01, the maintainer chooses here too |
+| v0.2.101 | the default on Linux, macOS and Windows | v0.3.0 |
 
 **What would make me stop.** OL1 or OL2 finding a class of type the engine cannot lay out or pass as C does: then the
 layouts and signatures of that class are asked of clang, which costs a front-end pass per build and removes the risk.
@@ -784,7 +796,7 @@ repeated here.
 
 1. **v0.3.0 moves by about two weeks** (§8), and it carries a default that is one to two weeks old. The C backend is
    one flag away for good, which is what makes that acceptable.
-2. **Windows may flip after v0.3.0** (§3.10).
+2. ~~Windows may flip after v0.3.0.~~ Overturned by the maintainer on 2026-12-29: v0.3.0 waits for Windows (§3.10, §8).
 3. A machine with only gcc gets an error (§3.9). ("No bundled toolchain before v0.3.0" stood here until 2026-12-25; the
    maintainer overturned it, [`BUNDLED_TOOLCHAIN`](BUNDLED_TOOLCHAIN.md).)
 4. **The C ABI for Yo's own calls** (LB-D3, LB-D5): about 1,500 lines the proposal's design did not need, bought for
