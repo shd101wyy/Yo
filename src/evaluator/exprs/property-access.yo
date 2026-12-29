@@ -46,7 +46,7 @@
   is_pattern_field_lend,
   mark_reference_self_place
 } :: import("../../expr-info.yo");
-{ Environment, Variable, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
+{ Environment, Variable, find_variable_in_env, get_variables_from_env, get_receiver_methods_by_name_from_env, in_flight_member_of_trait, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, record_module_member_read, sns_module_of, is_dot_callee, force_pending_impls_for_type_name, type_head_of, PendingImplOutcome } :: import("../context.yo");
 { get_struct_fields } :: import("../types/field.yo");
 {
@@ -498,7 +498,7 @@ _payload_by_field_error :: (
     });
   });
   owners.push_str("`");
-  variable := if(ast_expr_is_atom(&object), get_variables_from_env(env, &object_s).last().cloned(), Option(Variable).None);
+  variable := if(ast_expr_is_atom(&object), find_variable_in_env(env, &object_s), Option(Variable).None);
   is_reference := match(&variable, .Some(v) => variable_is_reference_binding(v), .None => false);
   is_compile_time := match(&variable, .Some(v) => v.*.*.is_compile_time_only(), .None => false);
   scrutinee := cond(
@@ -537,7 +537,7 @@ member_behind_deref_error :: (
   ref_binding := cond(
     ref_star_written => Option(String).None,
     ast_expr_is_atom(&stripped) => match(
-      get_variables_from_env(env, ast_expr_token(&stripped).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(&stripped).*.value.*.clone()),
       .Some(rb_v) => cond(
         variable_is_reference_binding(&rb_v) => Option(String).Some(cond(variable_is_mut_borrow(&rb_v) => String.from("&mut "), true => String.from("&"))),
         true => Option(String).None
@@ -1703,7 +1703,7 @@ _evaluate_property_access_node :: (
     // read as `self.*` on `self : &Self` in std/sync/atomic.yo).
     if(ast_expr_is_atom(&object_expr), {
       match(
-        get_variables_from_env(&env, ast_expr_token(&object_expr).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(&env, ast_expr_token(&object_expr).*.value.*.clone()),
         .Some(deref_b_v) => if((deref_b_v.*.is_ref() || deref_b_v.*.is_imm_borrow()) &&
           !match(
             obj_ty_deref,

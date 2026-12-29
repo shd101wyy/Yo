@@ -915,7 +915,7 @@ _marker_place_of_syntax :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
     Rc(.Atom(_, tok)) => cond(
       (tok.*.*.kind != TokenKind.Identifier) => _MarkerPlace.NotAPlace,
       true => match(
-        get_variables_from_env(env, &tok.*.*.value.*).last().cloned(),
+        find_variable_in_env(env, &tok.*.*.value.*),
         .Some(v) => cond(
           v.*.is_compile_time_only() => _MarkerPlace.NotAPlace,
           // A `match` binding that borrows the part it binds (`match(&o, …)`,
@@ -3137,6 +3137,9 @@ compute_compile_time_signature :: (
 /// by the stable func_id shares one cache across every caller for the whole
 /// process lifetime.
 (g_specialized_fn_caches : RefCell(ArrayList(SpecializedFunctionCacheEntry))) = RefCell(ArrayList(SpecializedFunctionCacheEntry)).new(ArrayList(SpecializedFunctionCacheEntry).new());
+/// Where `g_specialized_fn_caches` holds the entry of each function: an entry
+/// is added once and keeps its place.
+(g_specialized_fn_at : RefCell(HashMap(FuncId, usize))) = RefCell(HashMap(FuncId, usize)).new(HashMap(FuncId, usize).new());
 /// Look up a cached specialization by `func_id` and compile-time args.
 ///
 /// Returns `Some(specialized_func_val)` if a matching cache entry is found,
@@ -3211,15 +3214,13 @@ _find_specialization_cache :: (
     runtime_parameter_types : &ArrayList(TypeValue)
   ) -> Option(EvalValue)
 )({
-  n_entries := g_specialized_fn_caches.with(_c_len_2);
-  (ei : usize) = usize(0);
   (result : Option(EvalValue)) = Option(EvalValue).None;
-  while((ei < n_entries) && result.is_none(), {
-    // Each entry's id and compile-time arguments are compared in place, and
-    // only a specialization that matches them is copied: copying the entry
-    // copies every specialization of the function, for each lookup.
-    is_entry := g_specialized_fn_caches.with({ func_id, ei }(xs) => (xs(ei).func_id == func_id.*));
-    n_caches := if(is_entry, g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len()), usize(0));
+  ei := match(g_specialized_fn_at.with({ func_id }(m) => m.get(func_id).copied()), .Some(at) => at, .None => return(result));
+  {
+    // The compile-time arguments are compared in place, and only a
+    // specialization that matches them is copied: copying the entry copies
+    // every specialization of the function, for each lookup.
+    n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
     (ci : usize) = usize(0);
     while((ci < n_caches) && result.is_none(), {
       ct_match := g_specialized_fn_caches.with({ compile_time_arg_values, ei, ci }(xs) => _compile_time_args_equal(&xs(ei).caches(ci).compile_time_arg_values, compile_time_arg_values));
@@ -3363,8 +3364,7 @@ _find_specialization_cache :: (
       });
       ci = (ci + usize(1));
     });
-    ei = (ei + usize(1));
-  });
+  };
   result
 });
 /// Store a specialization in the cache, with its body result
@@ -3410,25 +3410,18 @@ _store_specialization_cache :: (
   );
   // Push into the existing entry for this func_id, or add one, in place: an
   // entry is a value, so a copy's push would be lost.
-  g_specialized_fn_caches.with_mut({ want : func_id.clone(), c : new_cache }(xs) => {
-    (found : Option(usize)) = Option(usize).None;
-    (i : usize) = usize(0);
-    while((i < xs.len()) && found.is_none(), {
-      if(xs(i).func_id == want, {
-        found = Option(usize).Some(i);
-      });
-      i = (i + usize(1));
-    });
-    match(
-      found,
-      .Some(fi) => xs(fi).caches.push(c),
-      .None => {
-        new_caches := ArrayList(SpecializedFunctionCache).new();
-        new_caches.push(c);
-        xs.push(SpecializedFunctionCacheEntry(func_id : want.clone(), caches : new_caches));
-      }
-    );
-  });
+  match(
+    g_specialized_fn_at.with({ func_id }(m) => m.get(func_id).copied()),
+    .Some(ei) => g_specialized_fn_caches.with_mut({ ei, c : new_cache }(xs) => xs(ei).caches.push(c)),
+    .None => {
+      at := g_specialized_fn_caches.with(_c_len_2);
+      new_caches := ArrayList(SpecializedFunctionCache).new();
+      new_caches.push(new_cache);
+      entry := SpecializedFunctionCacheEntry(func_id : func_id.clone(), caches : new_caches);
+      g_specialized_fn_caches.with_mut({ entry }(xs) => xs.push(entry));
+      _prev := g_specialized_fn_at.with_mut({ key : func_id.clone(), at }(m) => m.insert(key, at));
+    }
+  );
 });
 /// The body result recorded for the specialization whose function id is
 /// `spec_func_id` (`SpecializedFunctionCache.body_result`); `.None` when no
@@ -6012,7 +6005,7 @@ create_specialized_function_inline :: (
             match(
               spec_pointer_borrows(spb_i),
               .Some(spb_ptr) => match(
-                get_variables_from_env(callee_env, &params(spb_i)).last().cloned(),
+                find_variable_in_env(callee_env, &params(spb_i)),
                 .Some(spb_v) => if((spb_v.*.is_ref() != spb_ptr) && !spb_v.*.is_compile_time_only(), {
                   variable_set_is_ref(&spb_v, spb_ptr);
                 }),
@@ -7560,7 +7553,7 @@ _check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &FuncId,
   if(!match(&wce.trait_ty, Rc(.TraitT({ assoc_constraint_types : at })) => (at.len() > usize(0)), _ => false), {
     return(.Ok(()));
   });
-  target := match(get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
+  target := match(find_variable_in_env(callee_env, &wce.lhs_label), .Some(v) => match(v.*.value().get(usize(0)), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))), .None => return(.Ok(())));
   func_ty := get_func_type(func_id);
   labels := match(&func_ty, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => no_labels());
   shared := fn_param_slots(&func_ty);
@@ -7569,7 +7562,7 @@ _check_bound_item_origins :: (fn(wce : &WhereConstraintEntry, func_id : &FuncId,
   (i : usize) = usize(0);
   while(i < shared.len(), i = (i + usize(1)), {
     slots.push(shared.get(i).unwrap_or(t_unit()));
-    args.push(match(get_variables_from_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())).last().cloned(), .Some(v) => variable_slot_type(&v), .None => t_unit()));
+    args.push(match(find_variable_in_env(callee_env, &labels.get_cloned(i).unwrap_or(String.new())), .Some(v) => variable_slot_type(&v), .None => t_unit()));
   });
   if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
     (di : usize) = usize(0);
@@ -7655,7 +7648,7 @@ validate_where_constraints_for_call :: (
     // requires a bound, whatever the trait (marker or not).
     if(generic_bounds_check_on() && !wce.is_negated, {
       match(
-        get_variables_from_env(callee_env, &wce.lhs_label).last().cloned(),
+        find_variable_in_env(callee_env, &wce.lhs_label),
         .Some(gbc_lhs) => match(
           gbc_lhs.*.value().get(usize(0)),
           .Some(Rc(.TypeVal(gbc_bound))) => gbc_callee_site(&wce.lhs_label, &wce.trait_ty, &gbc_bound, callee_env, tok, ctx),
@@ -8004,7 +7997,7 @@ _decided_requires_error :: (
   while(vi < seen.len(), vi = (vi + usize(1)), {
     nm := match(seen.get(vi).cloned(), .Some(n) => n, .None => String.new());
     match(
-      get_variables_from_env(callee_env, &nm).last().cloned(),
+      find_variable_in_env(callee_env, &nm),
       .Some(nv) => match(
         nv.*.value().get(usize(0)),
         .Some(val) => {

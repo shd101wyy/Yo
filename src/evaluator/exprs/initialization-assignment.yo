@@ -82,6 +82,7 @@
   Variable,
   value_cell_of,
   add_variable_to_env,
+  find_variable_in_env,
   get_variables_from_env,
   variable_set_doc_comment,
   variable_set_inout_borrow_root_id,
@@ -1113,7 +1114,7 @@ _bind_contract_exit_reference :: (fn(expr : &AstExpr, name_expr : &AstExpr, rhs 
     );
     label := match(&ft, Rc(.Func({ meta : pm })) => match(pm.*.*.param_labels.get_cloned(pi), .Some(l) => l, .None => String.new()), _ => String.new());
     if(in_result && (label.len() > usize(0)), {
-      match(get_variables_from_env(env, &label).last().cloned(), .Some(pv) => places.push(local_borrow_place_of_variable(&pv)), .None => ());
+      match(find_variable_in_env(env, &label), .Some(pv) => places.push(local_borrow_place_of_variable(&pv)), .None => ());
     });
   });
   if(places.len() > usize(0), {
@@ -1307,7 +1308,7 @@ _bind_projection_result :: (
         continue;
       });
       if((!is_mut || cr.is_mut) && !match(chain_walked.get(cr_i).copied(), .Some(w) => w, .None => false), {
-        match(get_variables_from_env(env, cr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+        match(find_variable_in_env(env, cr.place.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
         root_labels.push(String.from("the result"));
         root_names.push(cr.place.root_name.clone());
         places.push(cr.place.clone());
@@ -1368,7 +1369,7 @@ _bind_projection_result :: (
       while(sli < sl_roots.len(), sli = (sli + usize(1)), {
         slr := sl_roots(sli).clone();
         if(!is_mut || slr.is_mut, {
-          match(get_variables_from_env(env, slr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+          match(find_variable_in_env(env, slr.place.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
           root_labels.push(root.label.clone());
           root_names.push(slr.place.root_name.clone());
           places.push(slr.place.clone());
@@ -1418,7 +1419,7 @@ _bind_projection_result :: (
         while(crj < cr_roots.len(), crj = (crj + usize(1)), {
           crr := cr_roots(crj).clone();
           if((crr.place.root_name != ORIGIN_TEMPORARY_ROOT) && (!is_mut || crr.is_mut), {
-            match(get_variables_from_env(env, crr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+            match(find_variable_in_env(env, crr.place.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
             root_labels.push(root.label.clone());
             root_names.push(crr.place.root_name.clone());
             places.push(crr.place.clone());
@@ -1442,7 +1443,7 @@ _bind_projection_result :: (
           (rvi : usize) = usize(0);
           while(rvi < rv_held.len(), rvi = (rvi + usize(1)), {
             rvr := rv_held(rvi).clone();
-            match(get_variables_from_env(env, rvr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+            match(find_variable_in_env(env, rvr.place.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
             root_labels.push(root.label.clone());
             root_names.push(rvr.place.root_name.clone());
             places.push(rvr.place.clone());
@@ -1463,7 +1464,7 @@ _bind_projection_result :: (
     root_arg_is_ref_binding := match(
       &root.arg,
       Rc(.Atom(..)) => match(
-        get_variables_from_env(env, ast_expr_token(&root.arg).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&root.arg).*.value.*.clone()),
         .Some(rarv) => variable_is_reference_binding(&rarv),
         .None => false
       ),
@@ -1476,7 +1477,7 @@ _bind_projection_result :: (
     );
     for(&holder_roots, hr => {
       if(!is_mut || hr.is_mut, {
-        match(get_variables_from_env(env, hr.place.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+        match(find_variable_in_env(env, hr.place.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
         root_labels.push(root.label.clone());
         root_names.push(hr.place.root_name.clone());
         places.push(hr.place.clone());
@@ -1496,7 +1497,7 @@ _bind_projection_result :: (
       match(
         local_borrow_place_of(&root.arg, env, ctx),
         .Some(hp) => {
-          match(get_variables_from_env(env, hp.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+          match(find_variable_in_env(env, hp.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
           root_labels.push(root.label.clone());
           root_names.push(hp.root_name.clone());
           places.push(hp);
@@ -1518,7 +1519,7 @@ _bind_projection_result :: (
           if(cell_lend, {
             cell_lent_places.push(places.len());
           });
-          match(get_variables_from_env(env, lp.root_name.clone()).last().cloned(), .Some(rv) => root_vars.push(rv), .None => ());
+          match(find_variable_in_env(env, lp.root_name.clone()), .Some(rv) => root_vars.push(rv), .None => ());
           root_labels.push(root.label.clone());
           root_names.push(lp.root_name.clone());
           places.push(lp);
@@ -1642,7 +1643,7 @@ _bind_projection_result :: (
     // through the binding is judged by it (`local_borrow_require_writable`:
     // a `&` borrow is read-only, E0908), and no access conflicts with it.
     match(
-      get_variables_from_env(env, var_name.clone()).last().cloned(),
+      find_variable_in_env(env, var_name.clone()),
       .Some(rt_v) => {
         rt_info := local_borrow_register(var_name.clone(), &name_tok, is_mut, &local_borrow_place_of_variable(&rt_v), &range, &step_pin);
         rt_info.places.clear();
@@ -1808,7 +1809,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   name_tok := ast_expr_token(&name_expr);
   name := name_tok.*.value.*.clone();
   cur_var := match(
-    get_variables_from_env(&env, name.clone()).last().cloned(),
+    find_variable_in_env(&env, name.clone()),
     .Some(v) => v,
     .None => {
       return(.Err(dyn(Box.new(format_error_message(&name_tok, `Variable "${name}" is not defined.`)))))
@@ -1931,7 +1932,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   });
   root_tok := ast_expr_token(&root_atom);
   root_var := match(
-    get_variables_from_env(&env, root_tok.*.value.*.clone()).last().cloned(),
+    find_variable_in_env(&env, root_tok.*.value.*.clone()),
     .Some(v) => v,
     .None => {
       return(.Err(dyn(Box.new(format_error_message(&root_tok, `Variable "${root_tok.*.value.*}" is not defined.`)))))
@@ -2130,12 +2131,12 @@ is_reference_repoint_by_move :: (fn(expr : &AstExpr, env : &Environment, ctx : &
     return(false);
   });
   lhs_ok := match(
-    get_variables_from_env(env, ast_expr_token(&lhs).*.value.*.clone()).last().cloned(),
+    find_variable_in_env(env, ast_expr_token(&lhs).*.value.*.clone()),
     .Some(lv) => (variable_is_reference_binding(&lv) && local_borrow_info_of_variable(&lv).is_some()),
     .None => false
   );
   lhs_ok && match(
-    get_variables_from_env(env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
+    find_variable_in_env(env, ast_expr_token(&rhs).*.value.*.clone()),
     .Some(rv) => (variable_is_reference_binding(&rv) || variable_holds_reference_value(&rv)),
     .None => false
   )
@@ -2155,8 +2156,8 @@ evaluate_reference_repoint_by_move :: (fn(expr : &AstExpr, env_in : &Environment
   rhs_tok := ast_expr_token(&rhs);
   name := lhs_tok.*.value.*.clone();
   src := rhs_tok.*.value.*.clone();
-  cur_var := match(get_variables_from_env(&env, name.clone()).last().cloned(), .Some(v) => v, .None => make_err_variable(&env));
-  src_var := match(get_variables_from_env(&env, src.clone()).last().cloned(), .Some(v) => v, .None => make_err_variable(&env));
+  cur_var := match(find_variable_in_env(&env, name.clone()), .Some(v) => v, .None => make_err_variable(&env));
+  src_var := match(find_variable_in_env(&env, src.clone()), .Some(v) => v, .None => make_err_variable(&env));
   info := match(local_borrow_info_of_variable(&cur_var), .Some(i) => i, .None => local_borrow_info_placeholder(name.clone(), &lhs_tok));
   src_is_mut := t_slot_is_mut_ref(&variable_slot_type(&src_var));
   if(info.is_mut != src_is_mut, {
@@ -2277,7 +2278,7 @@ is_reference_assign_candidate :: (fn(expr : &AstExpr, env : &Environment, ctx : 
     return(false);
   });
   match(
-    get_variables_from_env(env, ast_expr_token(&lhs).*.value.*.clone()).last().cloned(),
+    find_variable_in_env(env, ast_expr_token(&lhs).*.value.*.clone()),
     .Some(lv) => variable_is_reference_binding(&lv),
     .None => false
   )
@@ -2301,7 +2302,7 @@ evaluate_reference_assign :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &
   lhs := match(args.get(usize(0)).cloned(), .Some(a) => a, .None => make_err_expr());
   rhs := match(args.get(usize(1)).cloned(), .Some(a) => a, .None => make_err_expr());
   name := ast_expr_token(&lhs).*.value.*.clone();
-  cur_var := match(get_variables_from_env(&env, name.clone()).last().cloned(), .Some(v) => v, .None => make_err_variable(&env));
+  cur_var := match(find_variable_in_env(&env, name.clone()), .Some(v) => v, .None => make_err_variable(&env));
   info_opt := local_borrow_info_of_variable(&cur_var);
   info := match(&info_opt, .Some(i) => i.clone(), .None => local_borrow_info_placeholder(name.clone(), &ast_expr_token(&lhs)));
   chain_leaves := if(is_result_chain_node(&rhs), ref_chain_leaves_of(&rhs, &env, deref_rule_applies(ast_expr_token(&rhs), ctx)), Option(ArrayList(AstExpr)).None);
@@ -2449,7 +2450,7 @@ is_annotated_reference_binding_candidate :: (fn(expr : &AstExpr, env : &Environm
   cond(
     ast_expr_is_atom(&rhs) => (
       !is_reference_deref_site(ast_expr_token(&rhs)) && match(
-        get_variables_from_env(env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
+        find_variable_in_env(env, ast_expr_token(&rhs).*.value.*.clone()),
         .Some(rv) => variable_is_reference_binding(&rv),
         .None => false
       )
@@ -2511,7 +2512,7 @@ evaluate_annotated_reference_binding :: (fn(expr : &AstExpr, env_in : &Environme
   // spelled `&m.*`, VERDICTS-76 Q1 row 6).
   if(ast_expr_is_atom(&rhs), {
     match(
-      get_variables_from_env(&env, ast_expr_token(&rhs).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(&env, ast_expr_token(&rhs).*.value.*.clone()),
       .Some(rv) => if(t_slot_is_mut_ref(&variable_slot_type(&rv)) != ann_mut, {
         return(_annotated_binding_as_written(expr, &ann, &Option(AstExpr).None, &env, ctx));
       }),
@@ -2618,7 +2619,7 @@ _lending_destructure_source :: (fn(rhs : &AstExpr, env : &Environment, ctx : &Ev
     // binding (its value, `deref_rule_applies`): the derived `__yo_drop_glue`'s
     // `{ f : a } := self` destructures the referent.
     (ast_expr_is_atom(rhs) && deref_rule_applies(ast_expr_token(rhs), ctx)) => match(
-      get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, ast_expr_token(rhs).*.value.*.clone()),
       .Some(lv) => cond(
         variable_is_reference_binding(&lv) => Option(_LendSource).Some(_LendSource(place : Rc.clone(rhs.*), is_mut : variable_is_mut_borrow(&lv), is_sigil : false)),
         true => Option(_LendSource).None
@@ -2685,7 +2686,7 @@ _evaluate_lending_destructuring :: (fn(expr : &AstExpr, lhs : &AstExpr, rhs : &A
       match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev_place)), .Some(pi) => Rc.clone(pi.ty()), .None => t_unit())
     },
     true => match(
-      get_variables_from_env(env, rtok.*.value.*.clone()).last().cloned(),
+      find_variable_in_env(env, rtok.*.value.*.clone()),
       .Some(sv) => variable_value_type(&sv),
       .None => t_unit()
     )
@@ -2814,7 +2815,7 @@ _declare_global_allocator :: (fn(tok : &Token, env : &Environment, ctx : &mut Ev
   if((entry.len() > usize(0)) && (decl_path != entry), {
     return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &`\`global_allocator\` is declared in ${display_module_path(&decl_path)}, which is not the root module of this program (${display_module_path(&entry)}): only the root chooses the process heap`, Option(String).Some(String.from("move the declaration into the root module"))), E_GLOBAL_ALLOCATOR_NOT_IN_ROOT)))));
   });
-  ga_var := match(get_variables_from_env(env, String.from("global_allocator")).last().cloned(), .Some(v) => v, .None => return(.Ok(())));
+  ga_var := match(find_variable_in_env(env, String.from("global_allocator")), .Some(v) => v, .None => return(.Ok(())));
   ga_ty := variable_value_type(&ga_var);
   ga_value := match(ga_var.*.value().get(usize(0)), .Some(v) => v, .None => return(.Ok(())));
   ga_ty_text := type_to_string(&ga_ty);
@@ -4014,7 +4015,7 @@ Use \`::\` for compile-time definitions inside impl.`
               rds.get(rdi).cloned(),
               .Some(rd) => if((type_carries_origin(&rd.ty) || type_holds_scoped_handle(&rd.ty)) && !(rd.variable_name == ""), {
                 match(
-                  get_variables_from_env(&env, rd.variable_name.clone()).last().cloned(),
+                  find_variable_in_env(&env, rd.variable_name.clone()),
                   .Some(rd_var) => try(bind(expr, &rhs, &rd.variable_name, &rd_var.*.token, &env, ctx)),
                   .None => ()
                 );
