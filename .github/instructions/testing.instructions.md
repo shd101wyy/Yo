@@ -424,6 +424,11 @@ checkout, prints `Copied the same build from the shared cache` and evaluates not
 measurement, or a script that reads the C beside the program, passes `--no-cache` (or sets `YO_BUILD_NO_CACHE=1`), or
 asks for the C with `--emit-c-to`.
 
+**A report keeps what it could not prove** (`_prove_with_kept_failures`, `src/cli.yo`): `--report` writes the obligations
+without a proof, each by its sha256, to `<cache>/objects/<key>.failures`, and the next report of the same compiler over the
+same files does not search for them again. Proofs are not kept: they are made and checked again. To measure the prover set
+`YO_BUILD_NO_CACHE=1`, or a second run looks fast.
+
 **Chunked C emission** (`yo compile src/main.yo --emit-chunks auto --jobs 8 --profile`; also
 `--chunk-by module`, `--no-chunk-lto`) splits the C into translation units, whose objects every checkout
 shares in `<cache>/objects/` (named by the unit's C, the C headers, the flags and the C compiler), and reports
