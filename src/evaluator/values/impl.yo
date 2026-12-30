@@ -10279,6 +10279,22 @@ _impl_entry_trait :: (fn(entry : &AstExpr, found : &Option(TypeValue), env : &En
     message := if(is_trait, `\`${ast_expr_to_string(entry)}\` names a trait and gives it no members.`, `\`${head}\` is not a trait.`);
     return(.Err(_impl_argument_error(entry, &message, &help)));
   });
+  // `impl(T, Tr(Item :: X)(…))`: the entry of a narrowed trait. Its head's
+  // arguments are read again as statements (`_trait_with_rigid_arguments`),
+  // where `Item :: X` is a definition and would pass.
+  match(
+    entry,
+    Rc(.FnCall(_, Rc(.FnCall(_, narrowed, Rc(fixed), _, _)), _, _, _)) => {
+      fixed_given := ArrayList(String).new();
+      narrowed_owner := `the entry \`${ast_expr_to_string(&narrowed.*)}\``;
+      for(&fixed, f => {
+        if(ast_expr_is_fn_call_of(f, BK_CONST, .Some(usize(2))), {
+          try(_check_impl_member_form(f, &mut fixed_given, &narrowed_owner));
+        });
+      });
+    },
+    _ => ()
+  );
   members := match(entry, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(..)) => ArrayList(AstExpr).new());
   given := ArrayList(String).new();
   owner := `the entry \`${match(entry, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(&callee.*), Rc(.Atom(..)) => String.new())}\``;
