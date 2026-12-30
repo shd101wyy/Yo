@@ -240,3 +240,22 @@ test("a payload that the program computes picks its own arm", {
   assert(match((i32(1), Option(i32).Some(_mk_number(i32(0)))), (i32(1), .Some(i32(0))) => i32(1), _ => i32(2)) == i32(1), "in a tuple");
   assert(match(MkText(s : "bc", n : _mk_number(i32(3))), MkText(s : "bc", n : i32(3)) => i32(1), _ => i32(2)) == i32(1), "in a struct, beside a known string");
 });
+_MkIn :: enum(A(n : i32), B(l : i32, r : i32));
+_MkOut :: enum(One(e : _MkIn), Two(k : i32));
+_mk_text :: (fn() -> &(str, static))("bc");
+test("a payload that the program computes, in each kind of pattern", {
+  zero := i32(0);
+  assert(match(Option(i32).Some(_mk_number(zero)), .Some(i32(3) | i32(0)) => i32(1), _ => i32(2)) == i32(1), "an or-pattern");
+  assert(match(Option(i32).Some(_mk_number(zero)), (w := .Some(i32(0))) => w.unwrap_or(i32(7)), _ => i32(2)) == i32(0), "a name for the whole");
+  assert(match(&Option(i32).Some(_mk_number(zero)), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(1), "behind a borrow");
+  assert(match(Result(i32, bool).Ok(_mk_number(zero)), .Ok(i32(0)) => i32(1), .Ok(_) => i32(2), .Err(_) => i32(3)) == i32(1), "a result");
+  assert(match(_MkOut.One(.A(_mk_number(zero))), .One(.A(i32(0))) => i32(1), .One(_) => i32(2), _ => i32(3)) == i32(1), "nested");
+  assert(match(_MkIn.B(_mk_number(zero), i32(5)), .A(_) => i32(4), .B(i32(0), i32(5)) => i32(1), .B(_, i32(5)) => i32(2), _ => i32(3)) == i32(1), "beside a known payload");
+  assert(match(_MkIn.B(_mk_number(zero), i32(5)), .B(i32(0), i32(6)) => i32(1), .B(i32(0), _) => i32(2), _ => i32(3)) == i32(2), "a known payload that differs");
+  assert(match(Option(&(str, static)).Some(_mk_text()), .Some("bc") => i32(1), _ => i32(2)) == i32(1), "a string");
+  mut(n) := i32(0);
+  while(match(Option(i32).Some(n + _mk_number(zero)), .Some(i32(0) .. i32(3)) => true, _ => false), {
+    n = (n + i32(1));
+  });
+  assert(n == i32(3), "as the condition of a loop");
+});
