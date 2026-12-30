@@ -20,11 +20,16 @@ it calls these functions. `src/`, `std/` and mimalloc call none of them (searche
 **Found by** a failed build: `toolchain.lock` pins Alpine's `musl-dev` 1.2.6-r7 for the container that builds `yo-cc`, and Alpine
 replaced it (run 52802419905: `musl-dev-1.2.6-r9: breaks: world[musl-dev=1.2.6-r7]`). Nothing else tells of a new fix.
 
-**Checked:** both patches apply to musl 1.2.6 after the three that were there. Not checked: a build with them, and the faults
-themselves.
+**Reproduced** with the published `libc.a` (22.1.8-2, x86_64), by two programs that harm nothing but themselves:
+`scripts/toolchain/proof/musl-regcomp.c` ends with a segmentation fault, and `musl-netlink.c` gets a forged interface from
+`if_nameindex`. With a musl that has the two fixes, `regcomp` refuses the pattern and the packet is ignored. Of the 1,346 members of
+`libc.a`, `regcomp.lo` and `netlink.lo` alone differ. `scripts/toolchain/prove-yo-cc.sh` runs both programs on every new archive.
+
+**The released `yo`** (v0.2.97, both Linux archives) is built in Alpine 3.20 and does not have the faulty functions in it (`nm`: no
+`getifaddrs`, `if_nameindex` or `regcomp`). Alpine 3.20's musl lacks the two fixes.
 
 **What is left**
 
-- Archives of a new id for every host, with a `libc.a` that has the two fixes.
-- `toolchain.lock`: `musl-dev` 1.2.6-r9 and the three `apk-set` hashes. Until then neither `yo-cc` nor the libraries can be built.
+- Archives of the id 22.1.8-3 for every host, with a `libc.a` that has the two fixes.
+- `toolchain.lock`: the Alpine packages of the Linux `yo-cc`, from a place that keeps them. The libraries no longer pin any.
 - Something that tells of the next fix sooner, such as the nightly job comparing the pinned Alpine packages with the current ones.
