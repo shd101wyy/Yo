@@ -119,6 +119,22 @@ declared_field_value :: (fn(ty : &TypeValue, i : usize, ensures(match(ty, Rc(.St
     _ => .None
   )
 );
+/// The index in `fields` of the field that the argument at `position` of a
+/// constructor call fills: the fields whose declaration gives their value
+/// (`tag :: "counter"`) take no argument. `fields.len()` when there is none.
+positional_field_index :: (fn(fields : &ArrayList(TypeField), position : usize, ensures(i <= fields.len())) -> (i : usize))({
+  (at : usize) = usize(0);
+  (left : usize) = position;
+  while(at < fields.len(), at = (at + usize(1)), {
+    if(fields(at).assigned_value.is_none(), {
+      if(left == usize(0), {
+        return(at);
+      });
+      left = (left - usize(1));
+    });
+  });
+  fields.len()
+});
 /// The bindings a closure capture struct's fields hold, by declaration site:
 /// `<struct id>|<label>|<decl site>` per field, and every struct id with a
 /// record. A capture struct is name-keyed, so its labels alone cannot tell the
@@ -864,7 +880,7 @@ evaluate_type_field :: (
   .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult, instantiate_field_default);
-export(register_struct_fields, get_struct_fields, declared_field_value);
+export(register_struct_fields, get_struct_fields, declared_field_value, positional_field_index);
 export(register_capture_field_decl_site, is_capture_field_binding, capture_struct_has_decl_sites);
 export(type_implements_fn);
 export(evaluate_type_field);
