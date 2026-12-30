@@ -277,6 +277,17 @@ _by_alignment :: (fn(fields : &ArrayList(RuntimeStructField)) -> ArrayList(Runti
 /// A type that names a generic function's own parameters: the instance its
 /// definition-time pass made, never run (each specialization has its own).
 _is_abstract :: (fn(t : &TypeValue) -> bool)(type_contains_some_type_deep(t) && !type_somes_all_resolve_concrete(t));
+/// How many `yield`s the body has. A point of the analysis stands for the
+/// `yield`s at one depth of every arm of a `cond` or `match`, and the step
+/// numbers each of them.
+_yield_count :: (fn(analysis : &AwaitAnalysisResult, ensures(count >= analysis.await_points.len())) -> (count : usize))({
+  mut(n) := usize(0);
+  for(&analysis.await_points, point => {
+    arms := match(&point.base.cond_branch_suspension_exprs, .Some(exprs) => exprs.len(), .None => usize(1));
+    n = (n + cond((arms == usize(0)) => usize(1), true => arms));
+  });
+  n
+});
 /// The narrowest signed integer that holds the states 0 to `bound` and -1.
 _state_type :: (fn(bound : usize, ensures(!is_unit_type(&ty))) -> (ty : TypeValue))(cond((bound < usize(127)) => t_i8(), (bound < usize(32767)) => t_i16(), true => t_i32()));
 /// Push the frame's own copy of each `&T` parameter that the capture record
@@ -329,7 +340,7 @@ _register_lowered_frame :: (
 )({
   struct_id := _struct_id_of(&info.ty);
   mut(fields) := ArrayList(RuntimeStructField).new();
-  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(analysis.await_points.len() * usize(2))));
+  fields.push(RuntimeStructField(label : String.from(STATE_FIELD), ty : _state_type(_yield_count(&analysis) * usize(2))));
   mut(lent_labels) := ArrayList(String).new();
   match(
     &capture_type,
@@ -387,7 +398,7 @@ _layout_gen_frame :: (fn(info : &GenTypeInfo, lowered : &StepPrinter, context : 
   );
   // The state: the narrowest signed integer that holds every resume state
   // the step can number (two per `yield`, a bound on re-emission) and -1.
-  bound := ((raw.await_points.len() * usize(2)) + usize(2));
+  bound := ((_yield_count(&raw) * usize(2)) + usize(2));
   kinded := kind_frame_captures(raw, &capture_type);
   register_sm_captured_names(&kinded.captured_variables);
   // A coroutine's parameter: the body's local for it, which the frame
