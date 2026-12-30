@@ -62,9 +62,12 @@ _texts :: (fn(units : &IrUnits) -> ArrayList(String))({
 /// How many of the files differ.
 _changed :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> usize)({
   (mut(n) : usize) = usize(0);
-  for(a.indices(), u => if(a(u) != b(u), {
-    n = (n + usize(1));
-  }));
+  for(
+    a.indices(),
+    u => if(a(u) != b(u), {
+      n = (n + usize(1));
+    })
+  );
   n
 });
 test("llvm units: each function and each static is defined once, a constant in each file that names it", {
@@ -72,18 +75,24 @@ test("llvm units: each function and each static is defined once, a constant in e
   texts := _texts(&units);
   for(usize(0) .. usize(12), i => assert(_count(&texts, `define i32 @f${i}()`.as_str()) == usize(1), `f${i} is not defined once`));
   (mut(with_code) : usize) = usize(0);
-  for(&texts, t => if(t.contains("define "), {
-    with_code = (with_code + usize(1));
-  }));
+  for(
+    &texts,
+    t => if(t.contains("define "), {
+      with_code = (with_code + usize(1));
+    })
+  );
   assert(with_code > usize(1), "the functions are in one file");
   assert(_count(&texts, " = hidden global [4 x i8]") == usize(1), "the static is not defined once");
   assert(_count(&texts, "external hidden global i8") >= (with_code - usize(1)), "a file does not name the static");
   assert(_count(&texts, "private constant [4 x i8] c\"text\"") == with_code, "a constant is not private to each file");
   assert(_count(&texts, "declare i32 @f0()") >= (with_code - usize(1)), "f0 is not declared where it is called");
-  for(&texts, t => if(!t.is_empty() && t.contains("define "), {
-    assert(t.contains("!0 = distinct !DISubprogram("), "the debug information of a file is not numbered from its own start");
-    assert(t.contains("!llvm.dbg.cu = "), "a file with places has no unit for them");
-  }));
+  for(
+    &texts,
+    t => if(!t.is_empty() && t.contains("define "), {
+      assert(t.contains("!0 = distinct !DISubprogram("), "the debug information of a file is not numbered from its own start");
+      assert(t.contains("!llvm.dbg.cu = "), "a file with places has no unit for them");
+    })
+  );
 });
 test("llvm units: an edit changes the file it is in, and a new function no other one", {
   before := _texts(&_module(usize(12), usize(99), usize(4)));
