@@ -31,4 +31,12 @@ v0.2.96 prints `254`, `false` and `510`. Right are `18446744073709551614`, `true
 `_left_shift_expr` (`src/codegen/exprs/inline-fns.yo`) casts the shift of a type narrower than 32 bits back to that type,
 as `_unop_narrowed` does for `~` and `-`. `>>` needs none: its result is never wider than its operand.
 
-Test: `tests/int-checked-arithmetic.test.yo`, "a left shift has the width of its operand".
+## The compiler and std
+
+Not hit. Every `<<` in the Yo code of `src/` and `std/` was read. Most have 32 or 64 bits. One of a narrow type is stored
+in a value of that type (`std/net/addr.yo`, `std/net/dns.yo`, `std/prelude.yo`'s `checked_shl` and `wrapping_shl`), or its operand is
+masked so that the result fits (`std/encoding/{base64,hex,percent}.yo`). So a stage 1 and the portable `yo.c`, which the
+printer of an older release writes, are right.
+
+Tests: `tests/narrow-integers.test.yo`, every operator and method on the four types in five uses, and
+`tests/int-checked-arithmetic.test.yo`, "a left shift has the width of its operand".
