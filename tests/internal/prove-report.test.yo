@@ -217,6 +217,22 @@ _kept_for :: (fn(lines : &ArrayList(String), id : &String) -> usize)({
   });
   n
 });
+/// `step` has a contract and is walked. In `two` the first counter's bound is
+/// proved through it, and the second's from that one; in `nested` it is met in
+/// the outer turn, after the inner loop.
+_LOOPS_THROUGH :: "step :: (fn(i : u32, n : u32, requires(i < n), ensures(r > i)) -> (r : u32))(i + u32(1));\ntwo :: (fn(n : u32, requires(n < u32(1000)), ensures(r <= n)) -> (r : u32))({\n  mut(i) := u32(0);\n  while(i < n, { i = step(i, n); });\n  mut(j) := u32(0);\n  while(j < i, j = (j + u32(1)), ());\n  j\n});\nnested :: (fn(n : u32, requires(n < u32(1000))) -> u32)({\n  mut(i) := u32(0);\n  mut(s) := u32(0);\n  while(i < n, {\n    mut(j) := u32(0);\n    while(j < i, j = (j + u32(1)), ());\n    s = (n - j);\n    i = step(i, n);\n  });\n  s\n});\nexport(two, nested);\n";
+test("a check that uses the bound of a counter rests on every body that the bound was proved through", {
+  proofs := _proved_of(_LOOPS_THROUGH, &String.new(), io);
+  mut(seen) := usize(0);
+  for(
+    &proofs.rows,
+    row => if((row.function != "step") && (row.status == CheckStatus.Proved), {
+      seen = (seen + usize(1));
+      assert(row.through.contains(&"step".to_string()), `${row.at}: ${row.function} is proved through the body of a callee`);
+    })
+  );
+  assert(seen == usize(6), `${seen} checks of the two are proved`);
+});
 test("a run asks again what was proved and not what was not, and its report is the same", {
   // The first sum can overflow and the second cannot.
   text := "open :: (fn(a : u8, b : u8) -> u8)(a + b);\nclosed :: (fn(a : u8, requires(a < u8(9))) -> u8)(a + u8(1));\nexport(open, closed);\n";
