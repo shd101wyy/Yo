@@ -46,12 +46,12 @@ form, with `_setjmp` at `-O0`, gave the right answer, which nothing promises.
 
 ## Repair
 
-The caller stays in C with `auto`, and `llvm` refuses it with a message (`_returning_twice`, `src/codegen/llvm/calls.yo`).
+The caller stays in C with `auto`, and `llvm` refuses it with a message (`_left_to_c`, `src/codegen/llvm/calls.yo`).
 
 1. **By what clang says**, because a macro can have any name, as `mark` above. In the IR that clang makes of a C function whose body
    is `return mark(a0);`, the call is one of a function with the attribute `returns_twice`. Clang 18, 21 and 22 say so. The facts
    probe (`src/codegen/llvm/probe.yo`), which already compiles the program's headers to IR before the first body is printed, asks
-   it for each function of a header that a body names. One that clang gives no answer for keeps its caller in C too.
+   it for each function of a header that a body names. One that clang gives no answer for keeps its caller in C too, with that as the reason.
 2. **By name** for a function that the program declares itself (`extern("c")`), of which clang knows nothing else: `setjmp`,
    `sigsetjmp`, `vfork`, `getcontext` and their variants. One that returns twice under another name is not found, and C has the same
    gap: nothing tells clang.
