@@ -1,0 +1,16 @@
+{ println } :: import("std/fmt");
+{ malloc, free } :: import("std/libc/stdlib");
+// The one access of the freed block is a load of this function.
+read_at :: (fn(p : *i32) -> i32)(unsafe(p.*));
+main :: (fn() -> unit)({
+  block := unsafe(malloc(usize(16))).unwrap();
+  p := (*i32)(block);
+  unsafe({
+    p.* = i32(7);
+  });
+  println(`before ${unsafe(read_at(p))}`);
+  unsafe(free(.Some(block)));
+  k := unsafe(read_at(p));
+  println(`after ${k}`);
+});
+export(main);

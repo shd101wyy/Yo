@@ -317,10 +317,12 @@ frame is laid out after optimization and is smaller, and the two backends would 
   Rung 2: named locals with
   scalar and pointer types. Rung 3: aggregate types from `type_shape`. The flip needs rungs 1 and 2. The C path's
   `#line` shows C-level variables under mangled names today, so rung 2 is not a loss.
-- **ASan and TSan**: the attribute on every function when `--sanitize` asks (M: without it the overrun and the race
-  are missed with rc 0; with it both are caught). Under ASan the printer also writes `llvm.lifetime.end` at each
-  `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it does not). So
-  use-after-scope tests the lowering's storage ends on every run, which no test does today.
+- **ASan and TSan**: the attribute on every function when `--sanitize` asks (`src/sanitizer.yo`; M: without it the
+  overrun and the race are missed with rc 0; with it both are caught). Under ASan the printer also writes
+  `llvm.lifetime.end` at each `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it
+  does not). So use-after-scope tests the lowering's storage ends on every run, which no test does today. *Not written
+  yet: a local of a loop's body is assigned again after its end, so its storage needs a `llvm.lifetime.start` too, and
+  YIR states no point for one.*
 - **UBSan**: none over IR. The overflow, shift, bounds and division checks are YIR's own and are always on. For the
   rest the printer has a **self-check mode** (`YO_IR_CHECK`): before a `load` or `store` through a computed pointer it
   tests null and alignment and traps. It runs over the suite in CI. `ubsan.yml` stays on the C backend, where it
