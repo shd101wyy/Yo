@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-29.** One line per item; the linked doc holds the detail and
+**Updated 2026-12-30.** One line per item; the linked doc holds the detail and
 the history. A PR that lands, starts, slips or adds an item updates its line
 here, and puts anything longer in the linked doc.
 
@@ -21,10 +21,10 @@ is still built through C: LLVM becomes the default on Linux and macOS in
 v0.2.100 and on Windows by v0.2.101, before v0.3.0, and the C backend stays
 maintained.
 
-## Now: v0.2.97 to v0.2.100, then v0.3.0
+## Now: v0.2.98 to v0.2.101, then v0.3.0
 
-Last published: v0.2.96 (2026-12-29), release notes:
-<https://github.com/shd101wyy/Yo/releases/tag/v0.2.96>.
+Last published: v0.2.97 (2026-12-30), release notes:
+<https://github.com/shd101wyy/Yo/releases/tag/v0.2.97>.
 
 A row is a target, not a gate. A release that only bumps the seed or carries
 S1 fixes takes the next number and the rows below move. After v0.2.99 comes
@@ -41,12 +41,11 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.97 | **`async`, `gen` and `coro` bodies are printed from YIR too**, behind the knob. A type definition names every origin it holds, rules O2-e and O2-d ([`VERDICTS-135`](verdicts/VERDICTS-135-a-type-definition-names-every-origin-it-holds.md)), in the first release after B4. A trait impl stands in the module of its trait, its type, or a type argument of either (E0643, [`TRAIT_COHERENCE`](reference/TRAIT_COHERENCE.md)), so no program's answer depends on who imports what first. CI runs the test suite from the lowered bodies, and fails when a body that does not suspend goes to the old emitter. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). | The compiler builds itself through YIR alone |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. The shipped compilers are compiled with a profile made in the release ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §7.4). | Gate G-b (§14.5) |
-| v0.2.99 | **The old emitter is deleted.** `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
-| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, 20 develop batteries over 4 days |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). | Gate G-b (§14.5) |
+| v0.2.99 | **The old emitter is deleted**, then every definition, import and field of the compiler that nothing uses. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
+| v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
 | v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
-| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM has been the default **on Linux, macOS and Windows** for 4 days and 15 batteries. Between about 2027-02-01 and 2027-03-18 (a judgment, LLVM_BACKEND §8). If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
+| v0.3.0 | **The 0.3 series starts**: the notes for the whole v0.2 series and the docs pass. | LLVM is the default **on Linux, macOS and Windows**. If G-L does not hold on all three by about 2027-03-01, the maintainer chooses between waiting and a v0.3.0 whose default is C where it does not hold |
 
 **LLVM becomes the default on Linux, macOS and Windows before v0.3.0, platform
 by platform, and the C backend stays maintained** (maintainer, 2026-12-25, and
@@ -62,8 +61,8 @@ program faster (`noalias`) is switched on before it.
 [`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md)): one executable of our own
 with clang and lld, and the C library of every bundled target, as a separate
 download that the installer fetches. The two Linux hosts are built and proved (32
-and 30 MB) and `--cc bundled` uses them; they are published for v0.2.97 and
-become the default after ten develop batteries with G-T green. macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
+and 30 MB) and `--cc bundled` uses them; they are published and
+become the default when one complete run of G-T is green. macOS in v0.2.98, Windows in v0.2.99 with `-gnullvm` as a
 Windows host's default target, and Emscripten fetched on first use in v0.2.100.
 Each stage has the gate G-T on a machine with no C compiler, and none holds a
 release.
@@ -72,35 +71,18 @@ release.
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
 program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
 macOS and Windows). `yo build --watch` keeps std evaluated between its rounds in v0.2.98
-(§5.7, not on Windows). Beside it the compiler's own build, from v0.2.96: v0.2.97
-takes 40% fewer instructions to check the compiler's source (measured on its
-branch). None holds a release.
+(§5.7, not on Windows). Beside it the compiler's own build. None holds a release.
 
-### v0.2.97, piece by piece
-
-It is not cut without these:
-
-- No safe program found so far reads freed memory where v0.2.95 refused it: a future that nothing awaits is dropped after the value its `Drop` reads.
-- `map` over items that hold a borrow is accepted again, together with its root: an `impl` keeps the function bound of its `where`, and says which of its parameters may take values of another (S1).
-- A `match` on a text view of a temporary reads the text before the temporary is released (S1); a variable written with the type `str` is an error (S1).
-- No check is called `proved` because of a write that the prover did not see.
-
-Open, in the order they land:
-
-- The evaluator does less of the same work twice (40% fewer instructions for `check ./src`), and the names in the emitted C no longer depend on the order in which things are compiled ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
-- The loan-facts pass gives a verdict on nine more forms of function. While one form is left it does not decide alone ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
-- `async`, `gen` and `coro` through the C printer that reads YIR ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14), and `gen` and `coro` through the LLVM printer ([`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
-- The bundled C toolchain on Linux is published and opt-in. Before it is the default, G-T runs on every develop push and is green ten times ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
-
-Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2; its ten batteries count once the raw-pointer fix is on develop.
+Beside the rows, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2.
 
 ### Rules until v0.3.0
 
+- **No gate waits for time to pass** (maintainer, 2026-12-30; `AGENTS.no-soak-time`). A gate is a state of one commit: when every check it names is green in one complete run, the next step lands. Work on the later rows goes on beside the earlier ones.
 - **The language is never frozen**, at v0.3.0 or at any other release (maintainer, 2026-12-25; `AGENTS.never-freeze`). A change to the syntax, a type, std or a rule lands in the release it is ready for, under "Changing the language" below. Nothing is rushed into a release, or dropped from the plan, because a later one would be too late.
 - **What must be written in both emitters waits for v0.2.99**, when the old one is deleted: a new emitted form, a new builtin head, a change to where a drop runs that fixes no S1. It is a limit on double work, and an item worth the cost is let through ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14.8).
 - **No new accepted origin surface until B3** ([`VERDICTS-130`](verdicts/VERDICTS-130-the-borrow-checker-and-a-loan-facts-pass.md) §5): the old borrow checker is being replaced, and a rule added to it is thrown away.
 - **An S1 whose fix would be a new rule in the old borrow checker waits for the pass** and is a known issue in each release's notes ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §12).
-- **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. Once the frames step (v0.2.97) is merged, the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 then waits for them (LOWERED_IR §14.8, §16.1).
+- **When lanes or build slots are short**, until v0.3.0 is cut (after it proofs go first): first the step the YIR campaign is on, then the S1s that are fixed now, then the kernel track, then the LLVM lanes, then the rest. The frames step (v0.2.97) is merged, so the LLVM lanes go before the kernel track except KR and KE, because v0.3.0 waits for them (LOWERED_IR §14.8, §16.1).
 
 ## v0.3.0
 
@@ -151,7 +133,7 @@ the rest of each release, in that order ([`SERIES_0_3`](backlog/SERIES_0_3.md) �
 
 | Release | Proofs | It lands when | What its notes may then say |
 | --- | --- | --- | --- |
-| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record, for a week; an author has a way out; what replaces Z3 is there (PROOF_KERNEL §11.6) | "No clause of a contract goes unchecked: it is proved, or it runs" |
+| v0.3.4 | **Parity (K6).** A clause that cannot run is proved or the build fails; `unchecked` ends; Z3 leaves CI. Mathlib is checked nightly (K3) | Yo's kernel proves every row of Z3's record; an author has a way out; what replaces Z3 is there (PROOF_KERNEL §11.6) | "No clause of a contract goes unchecked: it is proved, or it runs" |
 | v0.3.5 | **Written specs by default (S6d)**, in every package with a `yo.toml` | at most 15% of std's exported functions are waived; the eval has run and passed (its cost, about 100 USD, is not approved yet) | "Every function says what it promises, or is listed as one that does not" |
 | v0.3.6 | **std is proved**: closures, `Dyn`, globals, floats and bodies that suspend can be proved (PROVED_BY_DEFAULT stages B and C) | every function of std is proved or contains `unsafe(...)` | "Outside `unsafe`, every index, division, shift and `requires` in std is proved, and every contract it states" |
 | v0.3.7 | **The compiler is proved** (stage D) | the same for every function of `src/` | The same sentence, of the compiler. Neither says that a function has a contract, or that an addition cannot trap |

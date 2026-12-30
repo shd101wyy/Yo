@@ -1130,16 +1130,19 @@ and moves the shared leaf functions (gate G-c). Each is one commit, so each can 
 "Needed" is the maintainer's decision of 2026-12-23. "Faithful" was to be read from 14 nights. Nights stood for
 two things: enough different inputs, and time for a rare failure to show. Develop takes 15 to 40 merges a day, and
 every battery can compile the compiler twice and compare about 126 MB of C, so different inputs arrive by the
-battery, not by the night. The time for a rare failure is kept, and most of it is spent with the fallback still in
-the tree.
+battery, not by the night.
+
+**No gate waits for time to pass** (maintainer, 2026-12-30; `AGENTS.no-soak-time`). A gate is a state of one commit: every
+check it names is green in one complete run. The counts of batteries and days that stood here until then are gone. What
+they stood for, a rare failure, is looked for by running the parts that can be flaky many times side by side.
 
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
-| **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on one commit. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
+| **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published, so one release has the fallback. The deletion is green in one complete run: the suites, the fixpoint, the example projects and the native legs, with no function on any target left without a lowered form. No miscompile that made somebody set `YO_EMIT_VIA=tree` is open |
 
-The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
+The loans pass has the same shape of gate (§14.6): a state, for B2 and for B4.
 
 **What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
 
@@ -1150,7 +1153,7 @@ The loans pass has the same shape of gate (§14.6): a state for B2, a count of b
 | 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
 | 4 | | all of it |
 | 5 | | `tests/yir/known-failing.tsv` does not exist yet |
-| 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
+| 6 | | items 1 to 5 on one commit |
 | 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
 | 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
 
@@ -1169,8 +1172,7 @@ and `e1` of VERDICTS-130 become legal and the open holes become errors. v0.3.0 s
 lanes on the tree checker are writing code that B4 deletes, at several S1s found a day.
 
 **B4's gate.** B2's gate and ablation; no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design` in
-`DISAGREEMENTS.tsv`, and `code` and `site` empty; G-A to G-D green; held on 20 consecutive develop batteries over
-at least 4 days; VERDICTS-130's cost rule (above 10% of `check ./src` the pass stays a CI job). If B2 fails for a
+`DISAGREEMENTS.tsv`, and `code` and `site` empty; G-A to G-D green, all on one commit; VERDICTS-130's cost rule (above 10% of `check ./src` the pass stays a CI job). If B2 fails for a
 structural reason, the pass stays a second opinion and the flip goes on without B4.
 
 **Until B4: what happens to an S1.** From the v0.2.93 tag. This is the rule of
@@ -1345,7 +1347,7 @@ away; and the oracles are the strongest the project will ever have for this, bec
 - **After B4**, the probing lanes find holes in the pass at the rate they found them in the tree checker, for a
   week. Then the missing part is in the rules and not in where they run, claim (S) is not made at v0.3.0, and the
   flip is not affected.
-- **After 4a**, a miscompile reaches a published seed and no oracle saw it. The count of G-c starts again and the
+- **After 4a**, a miscompile reaches a published seed and no oracle saw it. G-c is open again and the
   missing oracle is added first. A second one stops the deletion until the adviser has read both.
 
 ### 14.12 What this changes in the design
@@ -1410,7 +1412,8 @@ away; and the oracles are the strongest the project will ever have for this, bec
 
 1. **v0.3.0 moves by one to two months.** §14.1's table has the two other choices.
 2. **B4 before v0.3.0**, and with it v0.2.94 and v0.2.95 ship with S1s that wait for the pass (§14.6).
-3. **20 batteries over 4 days in place of 14 nights**, twice, and the deletion one release after the default.
+3. **The deletion one release after the default.** (The 20 batteries over 4 days in place of 14 nights were overturned on
+   2026-12-30: no gate waits for time to pass.)
 4. **The 10% bound on the compile under `yir` is published and does not gate** (§8.5), by the rule that no
    performance gate delays a release.
 5. **Nothing else of the emitter or the drop elaboration changes for the length of the campaign** (§14.7, §14.8),
