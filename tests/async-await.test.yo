@@ -7766,25 +7766,11 @@ test("a future made through a function value is assumed to borrow what the call 
   io.await(fp(&mut c, io));
   assert(c.n == i32(1), "awaited in place, the call through the function value runs");
 });
-// io.await evaluates its `Io` (the receiver) after the future is made
-// (issues/fixed/an-await-bundle-can-overwrite-the-place-its-future-borrows.md).
-test("a borrowing future's io.await has a receiver that is a place (§3.13 A2)", {
+// What the `Io` expression writes of a place the future borrows is written before the future
+// is made: tests/origins/unsound/io-receiver-that-awaits-a-write-of-what-its-future-reads-pos.yo.
+test("a borrowing future's io.await takes a place as its receiver (§3.13 A2)", {
   mut(s) := ArrayList(i32).new();
   s.push(i32(7));
-  comptime_expect_error(
-    ({
-      s = ArrayList(i32).new();
-      io
-    }).await(_a2_count(&s, io)),
-    "the receiver must be a place"
-  );
-  comptime_expect_error(
-    ({
-      io.await(_a2_push(&mut s, io));
-      io
-    }).await(_a2_count(&s, io)),
-    "the receiver must be a place"
-  );
   assert(io.await(_a2_count(&s, io)) == usize(1), "a place receiver is accepted");
 });
 // A pattern binding is a binding
