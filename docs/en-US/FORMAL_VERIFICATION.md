@@ -1155,8 +1155,13 @@ from an earlier Lean, is read, but its inductive types lack facts that theory
 needs, so a file with an inductive type in it is not judged. Export it again
 with Lean v4.38 or later.
 
-An accepted file rests on the axioms it states, and the report lists them. With
-`--axioms` any other axiom is refused. `propext`, `Classical.choice` and
+An accepted file rests on the axioms that its declarations use, and the report lists
+them. With `--axioms` a declaration that uses any other axiom is refused, in its type
+or in its value, and nothing after it is looked at. An axiom that the file states and
+no declaration uses is reported on a line of its own. No declaration rests on it, so the list does
+not refuse it: an export of all of Lean's `Init` states `sorryAx`, which stands for a
+missing proof, and uses it nowhere. Such an axiom is not a theorem, whatever it is called.
+`propext`, `Classical.choice` and
 `Quot.sound` must also state what they state in Lean. For any other listed name
 the list bounds the name and not the statement: the report prints the name, and
 what the axiom states is for you to look up in the file.

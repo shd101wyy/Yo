@@ -2,8 +2,8 @@
 
 **Severity:** S2 — the check that PROOF_KERNEL §10 plans for Mathlib (`--axioms propext,Quot.sound,Classical.choice`) refuses any export that holds `Init`, so it can never pass
 
-**Status:** open. Found 2026-12-30 by the early trial of step K3
-([`KERNEL_LEAN_CORE_TRIAL.md`](../plans/backlog/KERNEL_LEAN_CORE_TRIAL.md)).
+**Status:** fixed (v0.2.98). Found 2026-12-30 by the early trial of step K3
+([`KERNEL_LEAN_CORE_TRIAL.md`](../../plans/backlog/KERNEL_LEAN_CORE_TRIAL.md)).
 
 `Init.Prelude` declares the axiom `sorryAx`. An export of a whole module holds every constant of it, so it holds that
 declaration too. In the exports of `Init`, `Std` and `Lean` (Lean 4.38.0-rc1) no other declaration names it: no
@@ -27,10 +27,16 @@ later declaration uses it.
 `--axioms propext,Quot.sound,Classical.choice,sorryAx` passes, and says nothing any more: a theorem proved by
 `sorry` would pass with it.
 
-## A fix
+## The fix
 
-Declare an axiom that is not in the list, and mark it. A declaration that names a marked one, or that names a
-declaration marked for that reason, is what the list refuses. The report then says "declared and used by nothing:
-`sorryAx`". The mark needs one bit for each constant, and a walk over the constants of each type and value, which the check
-visits anyway. Its tests: an unused axiom beside a list that lacks it (accepted), one used directly, one used through a
-second theorem, and one used only in a type (refused all three).
+`src/kernel/axiom-use.yo` walks the type and the value of each declaration before it is judged, and marks the axioms that they
+name. A declaration that names one outside the list is refused, so nothing that passes needs a mark of its own. The
+report lists the axioms that nothing uses on a line apart.
+
+- A string or byte-array literal uses the constants it is made of, though its term names none of them: the kernel compares only
+  the types of some, so an axiom can stand in the place of `UInt8.ofNat`.
+- `Session`, which the prover opens on its slice, refuses an unlisted axiom where it is stated, as before: a term that it judges
+  later could name it.
+
+Tests: `tests/internal/kernel-check.test.yo` ("axioms: …", "a theorem that uses a theorem …", "the report tells …") and the
+cli-cases `kernel-check-axiom-names` and `kernel-check-forged-prelude`.
