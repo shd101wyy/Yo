@@ -244,7 +244,7 @@
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, macos_sdk, run_toolchain_cmd } :: import("./toolchain.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -6288,7 +6288,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
 /// evaluation and that the artifact depends on. `.None` when it cannot be
 /// shared.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), bundled : &Option(BundledCc), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6317,6 +6317,15 @@ _share_key :: (
   });
   mut(text) := ArrayList(String).new();
   text.push(String.from("yo-build 1"));
+  // What the bundled toolchain takes from the machine: its libraries, its loader, Apple's SDK.
+  match(
+    bundled,
+    .Some(b) => {
+      text.push(`${b.flags.join(" ")} ${b.link_flags.join(" ")}`);
+      for(&b.link_flags, f => match(f.strip_prefix("-Wl,-L"), .Some(d) => dirs.push(d.to_string()), .None => ()));
+    },
+    .None => ()
+  );
   text.push(compiler);
   text.push(yo_environment());
   text.push(c_environment());
@@ -7206,7 +7215,7 @@ run_compile :: (
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, io),
+      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, &bundled, io),
       .Some(key) => {
         found := find_shared_build(&key, &program, io);
         match(
@@ -8242,7 +8251,14 @@ run_compile :: (
     cmd.arg("-lsecur32");
     cmd.arg("-lcrypt32");
   });
-  match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  match(
+    &bundled,
+    .Some(b) => {
+      for(&b.link_flags, flag => cmd.arg(flag.as_str()));
+      for(&nix_store_rpaths(&target, &cmd.recorded), flag => cmd.arg(flag.as_str()));
+    },
+    .None => ()
+  );
   // The runtime names this function weakly, for a C library that has none, and
   // a linker takes no member out of a static library for a weak name: without
   // this, a child process with a directory of its own is ENOSYS in every static

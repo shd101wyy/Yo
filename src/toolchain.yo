@@ -23,7 +23,7 @@
 { tls_available } :: import("std/crypto/tls");
 { sha256_hex } :: import("std/crypto/sha256");
 { platform, Platform } :: import("std/process");
-{ file_exists_sync } :: import("./manifest.yo");
+{ file_exists_sync, read_file_sync } :: import("./manifest.yo");
 { get_global_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
 { yo_releases_download_url } :: import("./version.yo");
 { download_file } :: import("./version-cache.yo");
@@ -253,6 +253,71 @@ _machine_library_dirs :: (fn(target : &TargetInfo, ensures(!r.is_empty())) -> (r
   multiarch := `${arch_triple_str(target.arch)}-linux-gnu`;
   ArrayList(String).from([`/usr/lib/${multiarch}`, `/lib/${multiarch}`, String.from("/usr/lib64"), String.from("/lib64"), String.from("/usr/lib"), String.from("/lib")])
 });
+/// `at` and the bytes after it as a little-endian number, 0 where the file ends before.
+_le_number :: (fn(bytes : &ArrayList(u8), at : usize, width : usize) -> usize)(
+  (usize(0) .. width).fold(usize(0), (sum, i) => (sum | (usize(bytes.get(at + i).cloned().unwrap_or(u8(0))) << (usize(8) * i))))
+);
+/// The loader that the 64-bit ELF program `path` names (its `PT_INTERP`), or `.None`: no such file, another kind of
+/// file, or a static program.
+elf_loader :: (fn(path : &String, ensures(match(&r, .Some(loader) => loader.starts_with("/"), .None => true))) -> (r : Option(String)))({
+  file := match(read_file_sync(path), .Ok(b) => b, .Err(_) => return(.None));
+  // "\x7fELF", 64 bits, little-endian.
+  if(_le_number(&file, usize(0), usize(6)) != usize(0x0102464C457F), return(.None));
+  headers := _le_number(&file, usize(32), usize(8));
+  size := _le_number(&file, usize(54), usize(2));
+  for(usize(0) .. _le_number(&file, usize(56), usize(2)), i => {
+    header := headers.wrapping_add(i * size);
+    if((header < file.len()) && (_le_number(&file, header, usize(4)) == usize(3)), {
+      from := _le_number(&file, header + usize(8), usize(8));
+      loader := String.from_bytes(file.iter().skip(from).take(_le_number(&file, header + usize(32), usize(8)).saturating_sub(usize(1))).cloned().collect(ArrayList(u8)));
+      return(if(loader.starts_with("/"), .Some(loader), .None));
+    });
+  });
+  .None
+});
+/// The loader in Nix's own notes on the C compiler of its shell, whose libraries are Nix's too; `.None` outside one.
+_nix_shell_loader :: (fn(ensures(match(&r, .Some(loader) => file_exists_sync(loader), .None => true))) -> (r : Option(String)))(
+  match(
+    env.var("NIX_CC"),
+    .Ok(cc) => read_file_sync(&`${cc}/nix-support/dynamic-linker`).ok().map(b => String.from_bytes(b).trim().to_string()).filter(loader => file_exists_sync(loader)),
+    .Err(_) => .None
+  )
+);
+/// The directories after each `option` in the flags of a Nix shell: `-isystem <dir>`, `-L<dir>`.
+_nix_dirs :: (fn(name : &(str, static), option : &(str, static), ensures(!r.contains(&String.new()))) -> (r : ArrayList(String)))({
+  mut(dirs) := ArrayList(String).new();
+  (mut(next) : bool) = false;
+  words := env.var(name).unwrap_or(String.new());
+  for(words.split(" ").filter(word => !word.is_empty()), word => {
+    dir := if(next, word, word.strip_prefix(option).unwrap_or(""));
+    if(!dir.is_empty() && !dirs.contains(&dir.to_string()), dirs.push(dir.to_string()));
+    next = (word == option);
+  });
+  dirs
+});
+/// `-rpath` for each directory of the Nix store that `args` finds one of its libraries in, as Nix's own linker adds it:
+/// the loader looks for a library in no directory of the store unless the program names it. For a program of this
+/// machine; nothing for another target.
+nix_store_rpaths :: (fn(target : &TargetInfo, args : &ArrayList(String), ensures(r.iter().all(f => f.starts_with("-Wl,-rpath,/nix/store/")))) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  if(is_target_musl(target) || (target.triple != host_target().triple), return(out));
+  dirs := args.iter().filter_map(a => a.strip_prefix("-Wl,-L").or(a.strip_prefix("-L")).map(d => d.to_string())).collect(ArrayList(String));
+  for(args, a => {
+    match(
+      a.strip_prefix("-l"),
+      .Some(name) => match(
+        dirs.iter().find(dir => file_exists_sync(&`${dir}/lib${name}.so`)),
+        .Some(dir) => {
+          flag := `-Wl,-rpath,${dir}`;
+          if(dir.starts_with("/nix/store/") && !out.contains(&flag), out.push(flag));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  out
+});
 /// Can the machine's OpenSSL be linked into a program of `target`? It is a library of the machine's own target alone,
 /// and a static musl program needs its static form, which a distribution packages apart (Alpine: openssl-libs-static).
 bundled_links_openssl :: (fn(target : &TargetInfo, ensures(!r || (target.triple == host_target().triple))) -> (r : bool))(
@@ -304,8 +369,22 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
   }));
   // The machine's own libraries (OpenSSL, what `-l` names), for a program of this machine alone, after the sysroot's.
   if(target.triple == host_target().triple, {
-    for(&ArrayList(String).from([`/usr/include/${arch_triple_str(target.arch)}-linux-gnu`, String.from("/usr/include")]), include => flags.push(`-idirafter${include}`));
-    for(&_machine_library_dirs(target), lib => link_flags.push(`-Wl,-L${lib}`));
+    nix := _nix_shell_loader();
+    (includes, libs) := match(
+      &nix,
+      .Some(_) => (_nix_dirs("NIX_CFLAGS_COMPILE", "-isystem"), _nix_dirs("NIX_LDFLAGS", "-L")),
+      .None => (ArrayList(String).from([`/usr/include/${arch_triple_str(target.arch)}-linux-gnu`, String.from("/usr/include")]), _machine_library_dirs(target))
+    );
+    for(&includes, include => flags.push(`-idirafter${include}`));
+    for(&libs, lib => link_flags.push(`-Wl,-L${lib}`));
+    // The loader of NixOS and of a Nix shell is not at the place that glibc's programs name. `/usr/bin/env` is there too.
+    if(!is_target_musl(target) && !shared_library, {
+      match(
+        nix.or_else(() => elf_loader(&String.from("/usr/bin/env"))),
+        .Some(loader) => if(!loader.starts_with("/lib"), link_flags.push(`-Wl,--dynamic-linker=${loader}`)),
+        .None => ()
+      );
+    });
     // They may need a newer glibc than the sysroot's stubs name: the machine has it.
     if(!is_target_musl(target), link_flags.push(String.from("-Wl,--allow-shlib-undefined")));
   });
@@ -415,6 +494,8 @@ export(
   missing_toolchain_message,
   default_cc,
   macos_sdk,
+  elf_loader,
+  nix_store_rpaths,
   cc_subcommand,
   bundled_cc,
   bundled_links_openssl,
