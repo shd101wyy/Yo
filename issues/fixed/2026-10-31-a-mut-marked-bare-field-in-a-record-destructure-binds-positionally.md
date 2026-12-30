@@ -1,6 +1,23 @@
 # A `mut(...)`-marked bare field in a record destructure binds positionally, while the same field unmarked binds by label
 
-**Severity:** S3 — `{ a, mut(b) } := s` binds `b` from `s`'s field at that INDEX, while `{ a, b } := s` binds `b` from `s`'s field NAMED `b`. For a record whose field order differs from the destructure order, the marked form silently binds the wrong field. Pre-existing (identical tree before and after the desugar-time strip, below); discovered by decision 47's new parser tests.
+**Severity:** S1 (raised from S3 on 2026-12-30: a wrong value without a diagnostic) — `{ mut(p) } := t` bound the FIRST field of `t`, whatever its name, while `{ p } := t` binds the field `p`.
+
+**Status:** fixed 2026-12-30 (v0.2.98). `yo fix` wrote the marked form for E0917, so a repair could change which field a name read.
+
+```yo
+{ println } :: import("std/fmt");
+T :: struct(q : i32, p : i32);
+main :: (fn() -> unit)({
+  t := T(q : i32(1), p : i32(2));
+  { mut(p) } := t;
+  println(p);
+});
+export(main);
+```
+
+It printed 1 and prints 2. In a `match` arm the marked field always bound by its name.
+
+**Repair:** `_strip_destructuring_fields` (`src/expr.yo`) turns a bare marked field of a record into the pair `b : b`, as recommended below. Tuples and variant payloads keep their positions.
 
 ## Symptom
 
@@ -29,6 +46,6 @@ The marker is not part of the field-name grammar the parser's pair-ification cov
 
 In `_strip_destructuring_fields`, strip a BARE marked field of an ANON_STRUCT (`_`) destructure to the PAIR `b : b` (the parser's own pair-ified shape) instead of the bare atom — tuple and variant payloads stay positional by design. That makes `{ a, mut(b) } := s` bind by label like `{ a, b } := s`, and the parser-test assertion can go back to comparing the two parses. Tuples (`(a, mut(b)) := t`) and variant payloads (`.Some(mut(b))`) must keep positional binding.
 
-## Verification of the current behavior
+## Tests
 
-`tests/internal/parser.test.yo` "decision 47: a binder's mut(name) is stripped at desugar" pins the current (positional) tree with a literal; the issue reference there points here.
+`tests/mut-bindings.test.yo` ("a destructuring takes mut(...) per name") and `tests/internal/parser.test.yo` ("decision 47: a binder's mut(name) is stripped at desugar").

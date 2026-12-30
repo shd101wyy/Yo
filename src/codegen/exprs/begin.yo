@@ -12,7 +12,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { AstExpr, ExprId, ast_expr_id, ast_expr_token } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
-{ ExprInfo, has_any_control_flow, emitted_block_statements, is_lent_temp_token, lent_temp_token_key } :: import("../../expr-info.yo");
+{ ExprInfo, has_any_control_flow, emitted_block_statements, token_site_key, temporary_of_statement, statement_start_token } :: import("../../expr-info.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -152,14 +152,11 @@ _drop_list_has_id :: (fn(drops : &Option(ArrayList(AstExpr)), id : ExprId) -> bo
 /// emitted early, and the emitted-once guard keeps the block-end flush (and
 /// every exit after the statement) from releasing it a second time.
 ///
-/// Correlated by TOKEN against the pending drops: the evaluator marks only
-/// the LENT EXPRESSION's source token (`note_lent_temporary` — a call
-/// argument is evaluated several times and each pass mints its own temp
-/// name, so the token is the one stable fact), and a temp's mint token lies
-/// inside its statement's span — at or after the statement's own start token
-/// and, in the same module, before the next sibling's. `next_stmt` is the
-/// following statement of the same block (`.None` only where no flush can
-/// run anyway).
+/// Correlated by TOKEN against the pending drops (`temporary_of_statement`, the
+/// one rule the loan pass and both emitters read): a call argument is evaluated
+/// several times and each pass mints its own temp name, so the token is the one
+/// stable fact. `next_stmt` is the following statement of the same block
+/// (`.None` only where no flush can run anyway).
 ///
 /// `own_drops` is the scope-end drop list of the block whose statement this
 /// is. Only a drop on it is a candidate: the pending list also carries every
@@ -172,7 +169,17 @@ _drop_list_has_id :: (fn(drops : &Option(ArrayList(AstExpr)), id : ExprId) -> bo
 /// token (`for(&e.items, x => …)` mints the receiver's temporary AND the
 /// loop body's element binding at the `for` token)
 /// (issues/fixed/2026-11-07-a-lent-temporary-of-an-enclosing-statement-is-released-at-an-inner-statements-end.md).
-_flush_stmt_lent_temp_drops :: (fn(stmt : &AstExpr, next_stmt : &Option(AstExpr), own_drops : &Option(ArrayList(AstExpr)), ei : &ExprInfo, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+_flush_stmt_temp_drops :: (
+  fn(
+    stmt : &AstExpr,
+    next_stmt : &Option(AstExpr),
+    own_drops : &Option(ArrayList(AstExpr)),
+    ei : &ExprInfo,
+    indent : &String,
+    context : &mut FunctionGenerationContext,
+    ensures(context.pending_deferred_drops.is_some() == old(context.pending_deferred_drops.is_some()))
+  ) -> unit
+)({
   // Two phases: SCAN the pending list under its shared borrow, COLLECT the
   // matching drop nodes, then EMIT them with the mutable context — holding
   // the `&` borrow across `_emit_one_deferred_drop(..., context)` would be
@@ -183,16 +190,13 @@ _flush_stmt_lent_temp_drops :: (fn(stmt : &AstExpr, next_stmt : &Option(AstExpr)
     &context.pending_deferred_drops,
     .Some(pending) => {
       if(pending.len() > usize(0), {
-        stmt_tok := ast_expr_token(stmt);
-        if(stmt_tok.*.module_path.*.starts_with(String.from("auto-generated://")), {
-          return(());
-        });
+        stmt_tok := statement_start_token(stmt);
         (next_tok : Option(Token)) = match(
           next_stmt,
-          .Some(ns) => Option(Token).Some(ast_expr_token(&ns.*)),
+          .Some(ns) => Option(Token).Some(statement_start_token(&ns.*)),
           .None => Option(Token).None
         );
-        (g_dbg_lt : bool) = debug_knob(`YO_DEBUG_LENT_TEMP`).is_some();
+        (g_dbg_lt : bool) = debug_knob(`YO_DEBUG_TEMP_FLUSH`).is_some();
         (pi : usize) = usize(0);
         while(pi < pending.len(), {
           match(
@@ -208,20 +212,11 @@ _flush_stmt_lent_temp_drops :: (fn(stmt : &AstExpr, next_stmt : &Option(AstExpr)
                 // their release (`for(&make(), …)` drops its hidden owning
                 // local after the loop). User-named locals keep their
                 // scope-end drop the same way.
-                if(_drop_list_has_id(own_drops, ast_expr_id(&de)) && (is_temp_variable_name(&ei.env().module_path().*, tv.*.name.clone()) || _looks_like_minted_temp(tv.*.name.clone())) && is_lent_temp_token(&tv.*.token) && (tv.*.token.*.module_path.* == stmt_tok.*.module_path.*) && ((stmt_tok.*.row < tv.*.token.*.row) || ((stmt_tok.*.row == tv.*.token.*.row) && (stmt_tok.*.column <= tv.*.token.*.column))), {
-                  // The upper bound: a LATER sibling of the same module ends
-                  // the statement's span.
-                  in_span := match(
-                    &next_tok,
-                    .Some(nt) => !((nt.*.*.module_path.* == stmt_tok.*.module_path.*) && ((nt.*.*.row < tv.*.token.*.row) || ((nt.*.*.row == tv.*.token.*.row) && (nt.*.*.column <= tv.*.token.*.column)))),
-                    .None => true
-                  );
-                  if(in_span, {
-                    if(g_dbg_lt, {
-                      eprintln(`[lent-flush] stmt=${ast_expr_id(stmt).to_string()} temp=${tv.*.name} tok=${lent_temp_token_key(&tv.*.token)}`);
-                    });
-                    matching.push(de);
+                if(_drop_list_has_id(own_drops, ast_expr_id(&de)) && (is_temp_variable_name(&ei.env().module_path().*, tv.*.name.clone()) || _looks_like_minted_temp(tv.*.name.clone())) && temporary_of_statement(&stmt_tok, &next_tok, &tv.*.token), {
+                  if(g_dbg_lt, {
+                    eprintln(`[temp-flush] stmt=${ast_expr_id(stmt).to_string()} temp=${tv.*.name} tok=${token_site_key(&tv.*.token)}`);
                   });
+                  matching.push(de);
                 });
               },
               .None => ()
@@ -362,7 +357,7 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
               // IS its statement end: nothing runs in between).
               if(!is_last, {
                 nxt := args.get(idx + usize(1)).cloned();
-                _flush_stmt_lent_temp_drops(&arg, &nxt, &ei.deferred_drop_expressions(), &arg_ei, &indent2, context);
+                _flush_stmt_temp_drops(&arg, &nxt, &ei.deferred_drop_expressions(), &arg_ei, &indent2, context);
               });
               last_arg_code = result;
               last_arg_expr = Option(AstExpr).Some(arg.clone());
@@ -434,7 +429,7 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
                 context.base.get_expr_info(&arg),
                 .Some(fei) => {
                   nxt := stmts.get(idx + usize(1)).cloned();
-                  _flush_stmt_lent_temp_drops(&arg, &nxt, &ei.deferred_drop_expressions(), &fei, &indent2, context);
+                  _flush_stmt_temp_drops(&arg, &nxt, &ei.deferred_drop_expressions(), &fei, &indent2, context);
                 },
                 .None => ()
               );
@@ -455,4 +450,4 @@ generate_begin :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     }
   )
 });
-export(generate_begin, _flush_stmt_lent_temp_drops, late_frame_entry_before);
+export(generate_begin, _flush_stmt_temp_drops, late_frame_entry_before);

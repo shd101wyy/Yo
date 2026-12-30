@@ -160,7 +160,7 @@ r := match(
 `mut` 管控对绑定及其下每个位置的四种写入：
 
 - 重新赋值（`x = v`）；
-- 写入字段或元素（`p.x = v`、`a(i) = v`）；
+- 写入字段或元素（`p.x = v`、`a(i) = v`），`ArrayList` 以及任何实现了 `IndexMut` 的类型的元素与 `Array` 的元素一样；
 - 以 `&mut` 借出（`f(&mut x)`、`y := &mut x.f`、`match(&mut x, …)`、`&mut x` 捕获）；
 - 调用 `&mut self` 方法（在 `String` 上调用 `s.push_str("!")`）。
 
