@@ -28,6 +28,7 @@
   ast_expr_is_atom,
   make_err_expr,
   ast_expr_to_string,
+  BK_BEGIN,
   BK_TUPLE,
   clone_expr_fresh_ids,
   ast_expr_is_capture_mode_entry,
@@ -227,6 +228,7 @@ _is_unresolved_impl_future_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+_capture_list_before_arrow_error :: (fn(tok : &Token) -> YoError)(format_error_message(tok, String.from("A `->` function literal captures nothing, so it takes no capture list. Write the closure with `=>`: `{ x }(params) => body`.")));
 /// Helper: get the operator string from an anonymous function expression.
 /// For `(x) -> body`, returns "->"; for `(x) => body`, returns "=>"; etc.
 _get_anon_op :: (fn(expr : &AstExpr) -> String)(
@@ -302,6 +304,15 @@ _get_param_name_from_expr :: (fn(param_expr : &AstExpr, fallback : &String) -> S
       Rc(.FnCall(..)) => fallback.clone()
     )
   )
+);
+/// A literal's parameter is a name, alone or with its type. Any other call names
+/// nothing: `foo(n) => n` bound the expected label and dropped the head
+/// (issues/fixed/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md).
+_reject_call_as_param :: (fn(param_expr : &AstExpr, ensures(r.is_err() || ast_expr_is_atom(param_expr) || ast_expr_is_fn_call_of(param_expr, ":", Option(usize).Some(usize(2))))) -> (r : Result(unit, AnyError)))(
+  if(ast_expr_is_atom(param_expr) || ast_expr_is_fn_call_of(param_expr, ":", Option(usize).Some(usize(2))), .Ok(()), {
+    shown := ast_expr_to_string(param_expr);
+    .Err(dyn(Box.new(format_error_message(ast_expr_token(param_expr), `\`${shown}\` is no parameter of a function literal: a parameter is a name, \`n\`, or a name with its type, \`n : T\`.`))))
+  })
 );
 /// E0407 for a closure parameter named in the `__yo_` namespace: the name is
 /// `x` itself, or the `x` of `x : T` / `x : &T` / `x : &mut T` (the borrow
@@ -1584,6 +1595,10 @@ evaluate_anonymous_function_implementation :: (
   // (decision 42 Generation B), E0009, named before anything else is asked
   // of the literal.
   match(&cap_list_raw, .Some(entries) => try(_reject_old_closure_param_list(&entries.*)), .None => ());
+  // `{ z }(n) -> n`: before `->` the parser reads the braces as a block.
+  if((op_str == "->") && match(&param_decl, Rc(.FnCall(_, callee, _, _, _)) => ast_expr_is_fn_call_of(&callee.*, BK_BEGIN, .None), Rc(.Atom(..)) => false), {
+    return(.Err(dyn(Box.new(_capture_list_before_arrow_error(&tok)))));
+  });
   if(ast_expr_is_capture_list_params(&param_decl), try(_reject_old_closure_param_list(&cap_list_params)), try(_reject_old_closure_params(&param_decl)));
   // -------------------------------------------------------------------------
   // Resolve the expected type from context.
@@ -1636,7 +1651,7 @@ evaluate_anonymous_function_implementation :: (
   op_is_arrow := (op_str == "->");
   is_creating_closure := !op_is_arrow;
   if(op_is_arrow && cap_list_raw.is_some(), {
-    return(.Err(dyn(Box.new(format_error_message(&tok, String.from("A `->` function literal captures nothing, so it takes no capture list. Write the closure with `=>`: `{ x }(params) => body`."))))));
+    return(.Err(dyn(Box.new(_capture_list_before_arrow_error(&tok)))));
   });
   // Decision 44: a closure or function literal in a `Dyn(Fn(...))` slot, or
   // in its owning handle's (`Box(Dyn(Fn(...)))`, decision 49), is
@@ -2221,6 +2236,7 @@ evaluate_anonymous_function_implementation :: (
       _ => Rc.clone(rp_ty_raw)
     );
     // Derive the actual parameter name from the user's expression.
+    try(_reject_call_as_param(&rpe));
     param_name := _get_param_name_from_expr(&rpe, exp_label.clone());
     try(_reject_reserved_param_name(&rpe, ctx));
     try(_check_annotation_at_slot(&rpe, &t_slot_with_pointee(&match(param_types.get(rp_i), .Some(sl) => sl, .None => t_unit()), &rp_ty), env, ctx));

@@ -4152,7 +4152,7 @@ and in git, not a silent edit.
         migrated copy through a TEMP path override until markdown_yo
         v0.0.15 is released.
       - **Filed:**
-        `issues/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md`
+        `issues/fixed/a-closure-parameter-written-as-a-call-is-accepted-under-the-expected-label.md`
         (S3): `foo(n) => …` is bound under the expected label; the mode words
         are E0009 now, any other head still falls back.
         `issues/fixed/a-by-value-self-called-through-a-dyn-frees-the-payload.md`

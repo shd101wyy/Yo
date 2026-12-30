@@ -4,6 +4,8 @@
 
 Found 2026-10-10 while deleting the mode-word spelling (plans/VALUES_BY_DEFAULT.md decision 42 Generation B).
 
+**Status:** fixed 2026-12-30 (v0.2.99): any parameter that is no name, alone or with a type, is an error. Test: `tests/closure-capture-list.test.yo`.
+
 ## Reproducer
 
 ```yo
