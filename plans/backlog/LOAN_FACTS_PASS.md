@@ -1235,7 +1235,7 @@ The switch and the deletion are separate commits, so the switch can be reverted 
 1. **What an opaque result holds comes from the callee's body** (§4.6; before the switch, ruled 2026-12-25). Without it
    the switch refuses three bodies of our own source that lend a local to a callee which copies it. No verdict of
    the tree checker changes.
-2. **The switch** (v0.2.98). The pass's errors (`loans/decide.yo`, `loans/explain.yo`) end a body, and nothing else
+2. **The switch** (v0.2.99). The pass's errors (`loans/decide.yo`, `loans/explain.yo`) end a body, and nothing else
    raises the five codes but the rules about signatures (§6.6).
    - **A body on which the pass has no verdict is an internal compiler error** that names the function (`_no_verdict` in
      `yir-build/build.yo`, `loans/verdicts.yo`): a form with no lowering, a fault of the builder, or a body that looks like a
@@ -1244,6 +1244,11 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      evaluation ends. `tests/internal/yir-build-roots.test.yo` plants a form without a lowering.
    - **The definition of a function with a `generic` or `Impl(...)` parameter** is no body of the program: it is judged at each
      call, and one that nothing calls is not judged (the manual's limits say so).
+     Open, a condition of the deletion (2026-12-31): one with an `Impl(...)` parameter is to be judged at its definition. The tree checker judged the
+     trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)` that returns `t` was E0923 though nothing called it).
+     For `generic(T : Type)`, or a method of a generic `impl`, neither said anything before a call. The body of such a trial is lowered and only its judgement
+     is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and
+     codegen keeps what is lowered of them.
    - **The argument of a `comptime_expect_error`** (`loans/expected.yo`) waits for the body around it, which is
      judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
      (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's

@@ -8782,7 +8782,7 @@ bound_types_conflict :: (fn(a : &TypeValue, b : &TypeValue, ensures(!conflict ||
 );
 /// Whether `e` reads a compile-time binding that has no value yet: `N` in the
 /// definition-time trial of a function with `generic(N : usize)`.
-_reads_open_binding :: (fn(e : &AstExpr, env : &Environment) -> bool)(
+_reads_open_binding :: (fn(e : &AstExpr, env : &Environment, ensures(!reads || (env.frames_len() > usize(0)))) -> (reads : bool))(
   match(
     e,
     Rc(.Atom(_, tok)) => match(
@@ -8790,7 +8790,9 @@ _reads_open_binding :: (fn(e : &AstExpr, env : &Environment) -> bool)(
       .Some(v) => (v.*.*.is_compile_time_only() && match(v.*.*.value().get(usize(0)), .Some(value) => is_unknown_val(&value), .None => false)),
       .None => false
     ),
-    Rc(.FnCall(_, f, Rc(args), _, _)) => (recur(f, env) || args.iter().any({ env }(a) => _reads_open_binding(a, env)))
+    Rc(.FnCall(_, f, Rc(args), _, _)) => (
+      recur(f, env) || args.iter().any({ env }(a) => _reads_open_binding(a, env))
+    )
   )
 );
 /// The type arguments written at a call, `args` of its `generic(...)`,
@@ -8852,8 +8854,8 @@ evaluate_written_type_args :: (
           // holds one of compile time, as `N` itself does there.
           held := match(
             info.value(),
-            .Some(v) => if(wants_type || !is_runtime_only_unknown_val(&v), Option(EvalValue).Some(v), .None),
-            .None => .None
+            .Some(v) => if(wants_type || !is_runtime_only_unknown_val(&v), Option(EvalValue).Some(v), Option(EvalValue).None),
+            .None => Option(EvalValue).None
           );
           match(
             held,

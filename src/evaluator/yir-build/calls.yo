@@ -1486,7 +1486,9 @@ _enter_function :: (
   ) -> (r : Result(FnRefId, Stop))
 )({
   fid := _func_id_of(value);
-  base := specialized_base_of(&fid);
+  // An instance that calls itself is still open: it is one of its definition's
+  // all the same.
+  base := open_instance_base_of(&fid);
   def := match(&base, .Some(b) => b.clone(), .None => fid.clone());
   match(
     _trait_signature(lx, node, value, &def, sig, &name),
@@ -1730,7 +1732,7 @@ _call_self :: (
   if(instance.is_empty(), {
     return(.Err(lx.unlowered_as(node, "recur of a literal")));
   });
-  def := match(specialized_base_of(&instance), .Some(base) => base, .None => instance.clone());
+  def := match(open_instance_base_of(&instance), .Some(base) => base, .None => instance.clone());
   registered := get_func_type(&def);
   def_ty := cond(
     is_function_type(&registered) => registered,
