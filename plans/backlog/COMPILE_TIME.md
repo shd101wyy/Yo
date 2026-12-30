@@ -628,6 +628,14 @@ are of a shared machine):
 | `yo test tests/try.test.yo` | 32.5 s | 12.5 s |
 | `yo test tests/closure.test.yo` | 35.0 s | 17.6 s |
 
+`yo build` takes std for `build.yo` from the image too (M; stage 2 on v0.2.98's first batch, x86_64 Linux, three runs each,
+the compiler and what it starts, C compiler and linker included):
+
+| `yo build` of a `println` program | Without an image | An image for the compile alone | For `build.yo` too |
+| --- | ---: | ---: | ---: |
+| Nothing to do | 9.5 G instructions | 9.5 G | 0.26 G |
+| After an edit | 31 G | 14.6 G | 5.4 G |
+
 An image for `check` is 202 MB on disk, one for `compile` 490 MB (269 and 560 MB before captured scopes shared their
 lists); writing one takes two evaluations of std. The mapped pages count as resident memory once they are read, which is
 the 30 and 130 MB more. The 490 MB are why no image ships yet (§5.4).
