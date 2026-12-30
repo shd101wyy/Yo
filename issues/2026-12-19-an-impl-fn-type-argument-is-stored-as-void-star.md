@@ -73,3 +73,25 @@ A result or a parameter of such a type is refused now (E0644), the first reprodu
 `Option(Impl(Fn(...)))`, was an S1: `issues/fixed/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`. A local with
 a value of a known type runs, `(o : Option(Impl(Fn() -> i64))) = Option(type_of(f)).Some(f)`. Left are locals whose annotation gives the
 type and whose value is a literal: `.Some(f)`, `(f, i32(1))` and the list of the second reproducer are invalid C.
+
+## A generic function that gives back `Option(F)` (added 2026-12-30)
+
+The same where the closure's type is a type variable with a function bound. v0.2.96 and v0.2.97 pass `yo check` and give C that clang refuses:
+
+```yo
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+op :: (fn(generic(F : Type), f : F, where(F <: (Fn() -> usize))) -> Option(F))(.Some(f));
+main :: (fn() -> unit)({
+  s := String.from("hello heap string, long");
+  g := op(() => s.len());
+  match(g, .Some(h) => println(h()), .None => ());
+});
+export(main);
+```
+
+```text
+error: initializing '__yo_t_..._struct' with an expression of incompatible type '__yo_t_..._struct'
+```
+
+With a `struct` of `F` as the result (`W(F)`), with a `String` for `F`, and with an `ArrayList(F)` the call is right.
