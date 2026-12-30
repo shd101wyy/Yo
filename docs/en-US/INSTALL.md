@@ -89,7 +89,8 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   under `YO_OFFLINE=1`.
 - It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from either.
   A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
-  static and contains musl's code (MIT licence).
+  static and contains musl's code (MIT licence), whose notice goes with the program
+  ([what a program contains](./BUILD_SYSTEM.md#licences-of-what-a-program-contains)).
 - The machine's own libraries, OpenSSL for `std/crypto/tls` among them, are found
   only in a build for the machine's own target. On a musl machine they are needed
   in their static form (Alpine: `openssl-libs-static`).

@@ -108,4 +108,4 @@ export(main);
 
 ## 许可证
 
-[Apache License 2.0 with LLVM Exceptions](../../LICENSE.md)
+[Apache License 2.0 with LLVM Exceptions](../../LICENSE.md)。其中他人作品的声明见 [THIRD-PARTY-NOTICES.txt](../../THIRD-PARTY-NOTICES.txt)。
