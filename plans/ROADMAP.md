@@ -89,7 +89,7 @@ Open, in the order they land:
 - The evaluator does less of the same work twice (40% fewer instructions for `check ./src`), and the names in the emitted C no longer depend on the order in which things are compiled ([`COMPILE_TIME`](backlog/COMPILE_TIME.md)).
 - The loan-facts pass gives a verdict on nine more forms of function. While one form is left it does not decide alone ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5).
 - `async`, `gen` and `coro` through the C printer that reads YIR ([`LOWERED_IR`](backlog/LOWERED_IR.md) §14), and `gen` and `coro` through the LLVM printer ([`LLVM_BACKEND`](backlog/LLVM_BACKEND.md)).
-- The bundled C toolchain on Linux is published and opt-in. It becomes the default after G-T, which runs every night on develop, is green on ten different commits ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
+- The bundled C toolchain on Linux is published and opt-in. Before it is the default, G-T runs on every develop push and is green ten times ([`BUNDLED_TOOLCHAIN`](backlog/BUNDLED_TOOLCHAIN.md) §10).
 
 Beside these, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2; its ten batteries count once the raw-pointer fix is on develop.
 

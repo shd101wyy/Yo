@@ -8,9 +8,7 @@ run-name: ${{ (github.event_name == 'schedule' || inputs.archives_run == 'publis
 # Building it is started by hand. NOT a `merge-gate` need: LLVM takes hours on a hosted runner.
 #
 # Every night the gate G-T runs with the published archives and the `yo` of develop's tip, unless a run of that commit is
-# green already. By hand: `gh workflow run toolchain.yml --ref <branch> -f archives_run=published`. The
-# bundled toolchain becomes the default on Linux after ten green runs on ten commits of develop (§10); the summary of the
-# job `tip` counts them.
+# green already. By hand: `gh workflow run toolchain.yml --ref <branch> -f archives_run=published`.
 # It publishes nothing: the archives are artifacts of the run.
 #
 # No Actions cache: the repository's 10 GB hold the compiler binaries that every battery restores.
@@ -49,7 +47,7 @@ defaults:
 
 jobs:
   tip:
-    name: Which gate runs count
+    name: Does the gate run
     if: github.event_name == 'schedule' || inputs.archives_run == 'published'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -63,11 +61,10 @@ jobs:
         run: |
           gh run list --workflow toolchain.yml --branch develop --status success --limit 100 --json displayTitle,headSha \
             --jq '.[] | select(.displayTitle == "G-T with the published archives") | .headSha' | sort -u > green
-          echo "G-T was green on $(wc -l < green) commits of develop." | tee -a "$GITHUB_STEP_SUMMARY"
           gate=true
           if [ "$GITHUB_EVENT_NAME" = schedule ] && grep -qx "$GITHUB_SHA" green; then
             gate=false
-            echo "$GITHUB_SHA is one of them: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "G-T is green on $GITHUB_SHA already: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           echo "gate=$gate" >> "$GITHUB_OUTPUT"
 
@@ -310,7 +307,7 @@ jobs:
           - { os: ubuntu-latest, arch: x86_64 }
           - { os: ubuntu-24.04-arm, arch: aarch64 }
         image: ["debian:stable-slim", alpine]
-        part: [smoke, self, "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
+        part: [smoke, self, "again 3", "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
     steps:
       - uses: actions/checkout@v4
         with:
