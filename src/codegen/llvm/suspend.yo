@@ -44,6 +44,7 @@
 { plain } :: import("./abi-parts.yo");
 { prototype_of } :: import("./abi.yo");
 { StepAt, TaskAt, Printer, Hold, Kept, Held, Spot, kept_of, load, store, offset_from, field_offset, member_offset, member_at, payload_offset, store_variant, slot_of, spot_of, value_base } :: import("./places.yo");
+{ hold_addresses } :: import("./debug.yo");
 { operand_value, type_of_operand } :: import("./ops.yo");
 { Convention, convention_of, known_fn, pass, unpack, width, give, name_functions, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
@@ -233,6 +234,7 @@ enter_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &Fr
   frame := step_base(&of.ty);
   sm := p.w.param(u32(0));
   try(_place_locals(p, body, &frame, sm));
+  hold_addresses(p, body);
   // The frame may have moved since its last step.
   lent := match(body.signature.captures, .Some(l) => try(_lent(p, n, &frame, &body.locals.index(usize(l)).ty)), .None => ArrayList(_Lent).new());
   for(&lent, row => {
@@ -388,6 +390,7 @@ enter_task :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, frame : 
     kept := try(kept_of(p, &body.locals.index(usize(row.0)).ty));
     p.slots(usize(row.0)) = .Some(if(kept.hold == Hold.Nothing, sm, _task_field(p, &at, &row.1)));
   });
+  hold_addresses(p, body);
   try(name_functions(p, n, body));
   state := _task_field(p, &at, &String.from(STATE_FIELD));
   mut(resumes) := ArrayList(Option(IrBlock)).new();

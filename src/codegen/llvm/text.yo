@@ -28,6 +28,9 @@
   CastOp,
   OverflowOp,
   Rows,
+  Encoding,
+  MetaId,
+  MetaRow,
   Inst,
   InstRow,
   FnRow,
@@ -66,7 +69,8 @@ Construct :: enum(
   AlwaysInline,
   Cold,
   SanitizeAddress,
-  SanitizeThread
+  SanitizeThread,
+  DebugDeclare
 );
 derive(Construct, Copy, Clone, Eq(Construct));
 /// How `what` is spelled for clang `since` and newer, until the next row of
@@ -78,7 +82,7 @@ derive(Spelling, Copy, Clone);
 /// first or to read it as something else, and for no other reason. There is
 /// none: clang 18, 19, 20, 21 and 22 read one text and its programs gave the
 /// same answers (`tests/internal/llvm-text-clang.test.yo`).
-SPELLINGS :: Array(Spelling, usize(23))(
+SPELLINGS :: Array(Spelling, usize(24))(
   Spelling(what : Construct.SAddOverflow, since : CLANG_FLOOR, text : "llvm.sadd.with.overflow"),
   Spelling(what : Construct.UAddOverflow, since : CLANG_FLOOR, text : "llvm.uadd.with.overflow"),
   Spelling(what : Construct.SSubOverflow, since : CLANG_FLOOR, text : "llvm.ssub.with.overflow"),
@@ -101,7 +105,9 @@ SPELLINGS :: Array(Spelling, usize(23))(
   Spelling(what : Construct.AlwaysInline, since : CLANG_FLOOR, text : "alwaysinline"),
   Spelling(what : Construct.Cold, since : CLANG_FLOOR, text : "cold"),
   Spelling(what : Construct.SanitizeAddress, since : CLANG_FLOOR, text : "sanitize_address"),
-  Spelling(what : Construct.SanitizeThread, since : CLANG_FLOOR, text : "sanitize_thread")
+  Spelling(what : Construct.SanitizeThread, since : CLANG_FLOOR, text : "sanitize_thread"),
+  // Clang 19 and later have a record of their own for it, and read this.
+  Spelling(what : Construct.DebugDeclare, since : CLANG_FLOOR, text : "llvm.dbg.declare")
 );
 /// The spelling of `what` for clang `clang`: the row with the highest `since`
 /// that is not above it.
@@ -429,6 +435,70 @@ _inst_text :: (fn(w : &Writer, o : &mut _Out, row : InstRow, ensures(text.len() 
   )
 );
 // ---------------------------------------------------------------------------
+// Debug information
+// ---------------------------------------------------------------------------
+_encoding_name :: (fn(e : Encoding) -> &(str, static))(
+  match(e, .Boolean => "DW_ATE_boolean", .Signed => "DW_ATE_signed", .Unsigned => "DW_ATE_unsigned", .Float => "DW_ATE_float")
+);
+/// `text` in quotes.
+_string :: (fn(text : &String, ensures(quoted.len() >= (text.len() + usize(2)))) -> (quoted : String))(`"${_quoted(text.as_bytes())}"`);
+/// The node of `row`. A size is in bits there. DWARF has no name for Yo among
+/// its languages: what a debugger reads of the unit, how it shows a value and
+/// parses an expression, is C's.
+_meta_text :: (fn(w : &Writer, row : &MetaRow, ensures(!text.is_empty())) -> (text : String))(
+  match(
+    row,
+    .File(path) => `!DIFile(filename: ${_string(path)}, directory: "")`,
+    .Unit(file) => `distinct !DICompileUnit(language: DW_LANG_C11, file: !${file.id}, producer: "yo", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false, nameTableKind: None)`,
+    .Function(f, name, file, line, unit) => {
+      symbol := &w.fns(usize(f.id)).name;
+      linked := if(symbol.* == name.*, String.new(), `, linkageName: ${_string(symbol)}`);
+      `distinct !DISubprogram(name: ${_string(name)}${linked}, scope: !${file.id}, file: !${file.id}, line: ${line}, type: !DISubroutineType(types: !{null}), scopeLine: ${line}, spFlags: DISPFlagDefinition, unit: !${unit.id})`
+    },
+    .Block(parent, file, line, column) => `distinct !DILexicalBlock(scope: !${parent.id}, file: !${file.id}, line: ${line}, column: ${column})`,
+    .Elsewhere(parent, file) => `!DILexicalBlockFile(scope: !${parent.id}, file: !${file.id}, discriminator: 0)`,
+    .Location(line, column, scope) => `!DILocation(line: ${line}, column: ${column}, scope: !${scope.id})`,
+    .Variable(name, argument, scope, file, line, ty) => {
+      number := if(argument.* == u32(0), String.new(), ` arg: ${argument},`);
+      `!DILocalVariable(name: ${_string(name)},${number} scope: !${scope.id}, file: !${file.id}, line: ${line}, type: !${ty.id})`
+    },
+    .Basic(name, size, encoding) => `!DIBasicType(name: ${_string(name)}, size: ${size.* * usize(8)}, encoding: ${_encoding_name(encoding.*)})`,
+    .Pointer(to, size) => {
+      base := match(to, .Some(m) => `!${m.id}`, .None => String.from("null"));
+      `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${base}, size: ${size.* * usize(8)})`
+    },
+    .Record(name, size, align, members, overlaid) => {
+      mut(parts) := String.new();
+      for(members.indices(), i => {
+        m := members.index(i);
+        parts.push_str(if(i == usize(0), "", ", "));
+        parts.push_str(`!DIDerivedType(tag: DW_TAG_member, name: ${_string(&m.name)}, baseType: !${m.ty.id}, size: ${m.size * usize(8)}, offset: ${m.offset * usize(8)})`.as_str());
+      });
+      tag := if(overlaid.*, "DW_TAG_union_type", "DW_TAG_structure_type");
+      `!DICompositeType(tag: ${tag}, name: ${_string(name)}, size: ${size.* * usize(8)}, align: ${align.* * usize(8)}, elements: !{${parts}})`
+    },
+    .Elements(of, count, size) => `!DICompositeType(tag: DW_TAG_array_type, baseType: !${of.id}, size: ${size.* * usize(8)}, elements: !{!DISubrange(count: ${count})})`
+  )
+);
+/// The debug information of the module, and what form it takes in the object.
+_write_metas :: (fn(w : &Writer, text : &mut String, ensures(text.len() >= old(text.len()))) -> unit)({
+  if(w.metas.is_empty(), {
+    return(());
+  });
+  for(w.metas.indices(), i => {
+    row := w.metas.index(i);
+    match(
+      row,
+      .Unit(_) => text.push_str(`!llvm.dbg.cu = !{!${i}}\n`.as_str()),
+      _ => ()
+    );
+    text.push_str(`!${i} = ${_meta_text(w, row)}\n`.as_str());
+  });
+  n := w.metas.len();
+  form := if(w.codeview, "!{i32 2, !\"CodeView\", i32 1}", "!{i32 7, !\"Dwarf Version\", i32 4}");
+  text.push_str(`!llvm.module.flags = !{!${n}, !${n + usize(1)}}\n!${n} = !{i32 2, !"Debug Info Version", i32 3}\n!${n + usize(1)} = ${form}\n`.as_str());
+});
+// ---------------------------------------------------------------------------
 // The module
 // ---------------------------------------------------------------------------
 /// The attributes after a function's parameters.
@@ -484,6 +554,14 @@ _write_body :: (fn(w : &Writer, o : &mut _Out, body : BodyRow, ensures(o.text.le
         slot := w.allocas(usize(body.allocas.first + a));
         o.text.push_str(`  ${_operand(w, slot.address)} = alloca [${slot.size} x i8], align ${slot.align}\n`.as_str());
       });
+      (mut(v) : u32) = u32(0);
+      while(v < body.variables.count, v = (v + u32(1)), {
+        row := w.variables(usize(body.variables.first + v));
+        name := `@${spelling(Construct.DebugDeclare, o.clang)}`;
+        _use_intrinsic(o, `declare void ${name}(metadata, metadata, metadata)`);
+        way := if(row.through, "DW_OP_deref", "");
+        o.text.push_str(`  call void ${name}(metadata ptr ${_operand(w, row.slot)}, metadata !${row.variable.id}, metadata !DIExpression(${way})), !dbg !${row.location.id}\n`.as_str());
+      });
     });
     (mut(at) : usize) = usize(w.blocks(usize(block.id)).first);
     while(at < usize(w.blocks(usize(block.id)).end), at = (at + usize(1)), {
@@ -525,7 +603,8 @@ write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is
     f => match(
       &f.body,
       .Some(body) => {
-        o.text.push_str(`define${_fn_head(w, f, clang)} {\n`.as_str());
+        described := match(f.described, .Some(m) => ` !dbg !${m.id}`, .None => String.new());
+        o.text.push_str(`define${_fn_head(w, f, clang)}${described} {\n`.as_str());
         _write_body(w, &mut o, body.*);
         o.text.push_str("}\n");
       },
@@ -538,6 +617,7 @@ write_text :: (fn(w : &Writer, clang : u32, ensures(text.is_empty() == (w.fns.is
       all.push_str(line.as_str());
       all.push_str("\n");
     });
+    _write_metas(w, &mut all);
     all
   })
 });

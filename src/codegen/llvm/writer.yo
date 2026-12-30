@@ -87,11 +87,9 @@ derive(IrFn, Copy, Clone, Eq(IrFn));
 /// An index into `Writer.sigs`.
 IrSig :: struct(id : u32);
 derive(IrSig, Copy, Clone, Eq(IrSig));
-/// The number of a metadata node. The place debug information goes: the node
-/// table is the debug printer's (lane `ll-debug`), an instruction only names
-/// its location.
+/// An index into `Writer.metas`: a row of the debug information.
 MetaId :: struct(id : u32);
-derive(MetaId, Copy, Clone, Eq(MetaId));
+derive(MetaId, Copy, Clone, Eq(MetaId), Hash);
 /// The owner of a value that belongs to the module, and the current function
 /// when none is being written.
 NO_FN :: u32(4294967295);
@@ -146,6 +144,41 @@ derive(DataRow, Clone);
 /// What a symbol name stands for.
 Symbol :: enum(Fn(f : IrFn), Data(address : IrValue));
 derive(Symbol, Copy, Clone);
+// ---------------------------------------------------------------------------
+// Debug information
+// ---------------------------------------------------------------------------
+/// What the bytes of a scalar are to a debugger.
+Encoding :: enum(Boolean, Signed, Unsigned, Float);
+derive(Encoding, Copy, Clone, Eq(Encoding));
+/// A field of a `MetaRow.Record`: `offset` bytes into it.
+MetaMember :: struct(name : String, ty : MetaId, size : usize, offset : usize);
+derive(MetaMember, Clone);
+/// A row of the debug information (`debug.yo`). Lines and columns count from 1;
+/// line 0 is a place in no source text.
+MetaRow :: enum(
+  File(path : String),
+  /// The one compilation unit. It names the file it began with.
+  Unit(file : MetaId),
+  /// The function `f`, which the program calls `name`.
+  Function(f : IrFn, name : String, file : MetaId, line : u32, unit : MetaId),
+  /// A block with locals of its own in the function or the block `parent`.
+  Block(parent : MetaId, file : MetaId, line : u32, column : u32),
+  /// Text of another file in the function or the block `parent`.
+  Elsewhere(parent : MetaId, file : MetaId),
+  Location(line : u32, column : u32, scope : MetaId),
+  /// A local. `argument` is its number among the parameters, 0 for none.
+  Variable(name : String, argument : u32, scope : MetaId, file : MetaId, line : u32, ty : MetaId),
+  Basic(name : String, size : usize, encoding : Encoding),
+  /// `.None`: to what is not said.
+  Pointer(to : Option(MetaId), size : usize),
+  Record(name : String, size : usize, align : usize, members : ArrayList(MetaMember), overlaid : bool),
+  Elements(of : MetaId, count : usize, size : usize)
+);
+derive(MetaRow, Clone);
+/// A local that a debugger shows: the slot it is in, or when `through`, the slot
+/// that has its address.
+VariableRow :: struct(slot : IrValue, variable : MetaId, through : bool, location : MetaId);
+derive(VariableRow, Copy, Clone);
 // ---------------------------------------------------------------------------
 // Instructions
 // ---------------------------------------------------------------------------
@@ -232,11 +265,13 @@ derive(BlockState, Copy, Clone, Eq(BlockState));
 BlockRow :: struct(owner : u32, number : u32, state : BlockState, first : u32, end : u32);
 derive(BlockRow, Copy, Clone);
 /// What a function with a body has: its parameters (`first_param` and on), its
-/// stack slots, and its blocks in the order they were started.
-BodyRow :: struct(first_param : u32, allocas : Rows, blocks : Rows);
+/// stack slots, its locals for a debugger, and its blocks in the order they were
+/// started.
+BodyRow :: struct(first_param : u32, allocas : Rows, variables : Rows, blocks : Rows);
 derive(BodyRow, Copy, Clone);
-/// A function: a declaration until `end_fn` gives it a body.
-FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow));
+/// A function: a declaration until `end_fn` gives it a body. `described` is its
+/// `MetaRow.Function`.
+FnRow :: struct(name : String, sig : IrSig, attrs : ArrayList(FnAttr), address : IrValue, body : Option(BodyRow), described : Option(MetaId));
 derive(FnRow, Clone);
 // ---------------------------------------------------------------------------
 // Helpers of the checks
@@ -298,6 +333,8 @@ Writer :: struct(
   args : ArrayList(IrValue),
   cases : ArrayList(SwitchCase),
   asms : ArrayList(AsmRow),
+  metas : ArrayList(MetaRow),
+  variables : ArrayList(VariableRow),
   /// The blocks of every function in the order they were started.
   order : ArrayList(IrBlock),
   /// The function being written, `NO_FN` between two.
@@ -310,14 +347,21 @@ Writer :: struct(
   /// instruments no function of IR that does not: a use after free or a data
   /// race in it is then missed without a word.
   sanitizer : Sanitizer,
+  /// The debug information becomes CodeView, which Microsoft's debuggers read,
+  /// and not DWARF.
+  codeview : bool,
   _aggregate_ids : HashMap(AggregateType, u32),
   _sig_ids : HashMap(Signature, IrSig),
   _open : Option(IrBlock),
   _location : Option(MetaId),
+  /// Where a call stands that has no location: LLVM refuses one in a described
+  /// function when the callee may be inlined.
+  _call_location : Option(MetaId),
   _value_count : u32,
   _first_param : u32,
   _first_block : u32,
   _first_alloca : u32,
+  _first_variable : u32,
   _first_order : u32,
   _first_inst : u32
 );
@@ -343,18 +387,23 @@ impl(
       args : ArrayList(IrValue).new(),
       cases : ArrayList(SwitchCase).new(),
       asms : ArrayList(AsmRow).new(),
+      metas : ArrayList(MetaRow).new(),
+      variables : ArrayList(VariableRow).new(),
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
       unwind_tables : false,
       sanitizer : Sanitizer.None,
+      codeview : false,
       _aggregate_ids : HashMap(AggregateType, u32).new(),
       _sig_ids : HashMap(Signature, IrSig).new(),
       _open : .None,
       _location : .None,
+      _call_location : .None,
       _value_count : u32(0),
       _first_param : u32(0),
       _first_block : u32(0),
       _first_alloca : u32(0),
+      _first_variable : u32(0),
       _first_order : u32(0),
       _first_inst : u32(0)
     )
@@ -584,7 +633,7 @@ impl(
       .None => {
         f := IrFn(id : u32(self.fns.len()));
         address := self._value(IrType.Ptr, NO_FN, ValueDef.FnAddr(f));
-        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None));
+        self.fns.push(FnRow(name : String.from(name), sig : sig, attrs : attrs.clone(), address : address, body : .None, described : .None));
         self.symbols.insert(String.from(name), Symbol.Fn(f));
         f
       }
@@ -768,10 +817,12 @@ impl(
     });
     self.current = f.id;
     self._location = .None;
+    self._call_location = .None;
     self._value_count = u32(0);
     self._first_param = u32(self.values.len());
     self._first_block = u32(self.blocks.len());
     self._first_alloca = u32(self.allocas.len());
+    self._first_variable = u32(self.variables.len());
     self._first_order = u32(self.order.len());
     self._first_inst = u32(self.insts.len());
     for(sig.params.indices(), i => {
@@ -811,6 +862,7 @@ impl(
       BodyRow(
         first_param : self._first_param,
         allocas : Rows(first : self._first_alloca, count : (u32(self.allocas.len()) - self._first_alloca)),
+        variables : Rows(first : self._first_variable, count : (u32(self.variables.len()) - self._first_variable)),
         blocks : Rows(first : self._first_order, count : (u32(self.order.len()) - self._first_order))
       )
     );
@@ -828,6 +880,8 @@ impl(
     self.insts.truncate(usize(self._first_inst));
     self.blocks.truncate(usize(self._first_block));
     self.allocas.truncate(usize(self._first_alloca));
+    self.variables.truncate(usize(self._first_variable));
+    self.fns(usize(self.current)).described = .None;
     self.order.truncate(usize(self._first_order));
     self._open = .None;
     self.current = NO_FN;
@@ -869,17 +923,57 @@ impl(
   set_location : (fn(self : &mut Self, location : Option(MetaId), ensures(self._location == location)) -> unit)({
     self._location = location;
   }),
+  // -------------------------------------------------------------------------
+  // Debug information
+  // -------------------------------------------------------------------------
+  /// A row of the debug information.
+  meta : (fn(self : &mut Self, row : MetaRow, ensures(usize(m.id) == old(self.metas.len()))) -> (m : MetaId))({
+    self.metas.push(row);
+    MetaId(id : u32(self.metas.len() - usize(1)))
+  }),
+  /// Say again what the row `m` is: a type is given its row before its members,
+  /// which may point at it.
+  set_meta : (fn(self : &mut Self, m : MetaId, row : MetaRow, requires(usize(m.id) < self.metas.len()), ensures(self.metas.len() == old(self.metas.len()))) -> unit)({
+    self.metas(usize(m.id)) = row;
+  }),
+  /// The function being written is the one of the row `m`, and a call that has
+  /// no location stands at `nowhere`.
+  describe_fn : (fn(self : &mut Self, m : MetaId, nowhere : MetaId, ensures(self._call_location == .Some(nowhere))) -> unit)({
+    if(self.current == NO_FN, {
+      _refuse(self, "describe_fn", String.from("no function was begun"));
+    });
+    self.fns(usize(self.current)).described = .Some(m);
+    self._call_location = .Some(nowhere);
+  }),
+  /// Whether `v` is a slot of the frame of the function being written.
+  is_slot : (fn(self : &Self, v : IrValue, ensures(!r || !self.allocas.is_empty())) -> (r : bool))({
+    (mut(i) : usize) = usize(self._first_alloca);
+    while(i < self.allocas.len(), i = (i + usize(1)), {
+      if(self.allocas(i).address == v, return(true));
+    });
+    false
+  }),
+  /// A debugger finds the local `row.variable` at `row.slot`, a slot.
+  describe_variable : (fn(self : &mut Self, row : VariableRow, ensures(self.variables.len() == (old(self.variables.len()) + usize(1)))) -> unit)({
+    if(!self.is_slot(row.slot), {
+      _refuse(self, "describe_variable", String.from("the local is in no slot"));
+    });
+    self.variables.push(row);
+  }),
   /// The type of `v`.
   type_of_value : (fn(self : &Self, v : IrValue, ensures(ty == self.values(usize(v.id)).ty)) -> (ty : IrType))(self._use("type_of_value", v)),
   // -------------------------------------------------------------------------
   // Pushing
   // -------------------------------------------------------------------------
+  _location_of : (fn(self : &Self, inst : &Inst, ensures(self._location.is_none() || (location == self._location))) -> (location : Option(MetaId)))(
+    match(self._location, .Some(m) => .Some(m), .None => match(inst, .Call(..) => self._call_location, _ => .None))
+  ),
   _effect : (fn(self : &mut Self, inst : Inst, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
-    self.insts.push(InstRow(inst : inst, result : .None, location : self._location));
+    self.insts.push(InstRow(inst : inst, result : .None, location : self._location_of(&inst)));
   }),
   _define : (fn(self : &mut Self, inst : Inst, ty : IrType, ensures((self.insts.len() == (old(self.insts.len()) + usize(1))) && (self.values(usize(v.id)).ty == ty))) -> (v : IrValue))({
     v := self._value(ty, self.current, ValueDef.Result);
-    self.insts.push(InstRow(inst : inst, result : .Some(v), location : self._location));
+    self.insts.push(InstRow(inst : inst, result : .Some(v), location : self._location_of(&inst)));
     v
   }),
   /// Write the terminator `inst`: the open block is closed.
@@ -1319,6 +1413,7 @@ impl(
 );
 export(IrType, I1, I8, I16, I32, I64, I128, AggregateType);
 export(IrValue, IrBlock, IrFn, IrSig, MetaId, NO_FN);
+export(Encoding, MetaMember, MetaRow, VariableRow);
 export(AbiAttr, Slot, Signature, FnAttr);
 export(ValueDef, ValueRow, DataPart, DataRow, Symbol);
 export(BinaryOp, IntCompare, FloatCompare, CastOp, OverflowOp, Overflow, CallTarget, Rows, AsmRow, SwitchCase, Inst);

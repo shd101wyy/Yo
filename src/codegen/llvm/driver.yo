@@ -25,13 +25,14 @@
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
 { Emitter } :: import("../../emitter.yo");
-{ debug_knob } :: import("../../utils.yo");
+{ debug_knob, module_fs_path } :: import("../../utils.yo");
+{ debug_info_asked } :: import("../../debug-info.yo");
 { TargetInfo, is_target_wasm } :: import("../../target.yo");
 { Body } :: import("../../yir/body.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
 { Unprinted } :: import("../shared/unprinted.yo");
 { abi_family } :: import("./abi.yo");
-{ Printer } :: import("./places.yo");
+{ DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
 { write_text, CLANG_FLOOR } :: import("./text.yo");
@@ -61,8 +62,11 @@ backend_for :: (fn(target : &TargetInfo, ensures((backend == Backend.C) || !is_t
 SitePath :: (fn(module_path : &String, written : bool) -> String);
 /// The module so far, or a new one, taken out of `g_module`.
 _open_module :: (fn(site_path : SitePath, ensures(p.mixed)) -> (p : Printer))({
-  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => Printer.new(site_path));
+  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => return(found), .None => Printer.new(site_path));
   p.mixed = true;
+  if(debug_info_asked(), {
+    p.debug = .Some(DebugState.new(module_fs_path));
+  });
   p
 });
 _close_module :: (fn(p : Printer, ensures(g_module.with(m => m.is_some()))) -> unit)(

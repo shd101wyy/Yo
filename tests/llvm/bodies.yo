@@ -62,7 +62,7 @@
 } :: import("../../src/yir/body.yo");
 { Unprinted } :: import("../../src/codegen/shared/unprinted.yo");
 { IrFn } :: import("../../src/codegen/llvm/writer.yo");
-{ Printer } :: import("../../src/codegen/llvm/places.yo");
+{ DebugState, Printer } :: import("../../src/codegen/llvm/places.yo");
 { print_body } :: import("../../src/codegen/llvm/control.yo");
 { TestNames, symbol_for } :: import("./names.yo");
 // ---------------------------------------------------------------------------
@@ -181,8 +181,8 @@ tailed :: (fn() -> TypeValue)(struct_of("Tailed", ArrayList(TypeValue).from([t_u
 /// A body of kind `fn` with the parameters `_1`, `_2`, ….
 start :: (fn(name : &str, params : &ArrayList(TypeValue), result : &TypeValue) -> BodyBuilder)({
   mut(b) := BodyBuilder.new(BodyKey(root : usize(1), at : tok(u32(0), u32(0)), instance : String.from("")), name.to_owned(), BodyKind.Function, result, &tok(u32(0), u32(0)));
-  for(params, ty => {
-    b.add_local(LocalKind.Param, ty, .None, &tok(u32(0), u32(0)));
+  for(params.indices(), i => {
+    b.add_local(LocalKind.Param, params.index(i), .Some(`p${i}`), &tok(u32(0), u32(0)));
   });
   b
 });
@@ -868,9 +868,15 @@ slice_at :: (fn() -> Body)({
 });
 /// A printer whose sites are the module path behind `src/`.
 new_printer :: (fn() -> Printer)(Printer.new((fn(module_path : &String, written : bool) -> String)(if(written, `src/${module_path.*}`, module_path.clone()))));
-/// The module of every body of this file.
-build_bodies :: (fn() -> Printer)({
+/// Ask `p` for debug information. The files are where `clang` is run.
+describe :: (fn(p : &mut Printer) -> unit)({
+  p.debug = .Some(DebugState.new((fn(module_path : &String) -> String)(`tests/llvm/${module_path.*}`)));
+});
+/// The module of every body of this file, with debug information when it is
+/// `described`.
+build_bodies :: (fn(described : bool) -> Printer)({
   mut(p) := new_printer();
+  if(described, describe(&mut p));
   _operators(&mut p);
   _conversions(&mut p);
   _places(&mut p);
@@ -885,4 +891,4 @@ build_bodies :: (fn() -> Printer)({
   put(&mut p, known_inside());
   p
 });
-export(print_as, tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer, build_bodies);
+export(print_as, tok, at, no_fields, mixed, color, big, start, copy_of, give, path, checked_add, color_number, slice_at, static_of, scalar_of, parts_of, known_all, known_inside, new_printer, describe, build_bodies);

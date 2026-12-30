@@ -14,7 +14,7 @@ fs_file :: import("std/fs/file");
 { remove_file } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { Command } :: import("std/process/command");
-{ write_text } :: import("../../src/codegen/llvm/text.yo");
+{ CLANG_FLOOR, write_text } :: import("../../src/codegen/llvm/text.yo");
 { build_bodies } :: import("../llvm/bodies.yo");
 { clangs, report } :: import("../llvm/clangs.yo");
 test("llvm body: clang compiles the bodies and each operator gives the answer written for it", {
@@ -23,19 +23,23 @@ test("llvm body: clang compiles the bodies and each operator gives the answer wr
   ir := `${dir.path()}/bodies.ll`;
   half := `${dir.path()}/bodies.o`;
   exe := `${dir.path()}/bodies`;
-  p := build_bodies();
+  plain := write_text(&build_bodies(false).w, CLANG_FLOOR);
+  described := write_text(&build_bodies(true).w, CLANG_FLOOR);
+  assert(!plain.contains("!dbg") && described.contains("!dbg"), "debug information is there when it is asked for");
   tried := clangs(io);
   for(&tried, found => {
     clang := &found.command;
     major := found.major;
-    io.await(fs_file.write_string(&ir, write_text(&p.w, major).as_str(), io)).unwrap();
     // Compiled once: the levels are for the IR.
     c_half := io.await(Command.new(clang.as_str()).arg("-O0").arg("-c").arg("tests/llvm/bodies.c").arg("-o").arg(half.as_str()).output(io)).unwrap();
     assert(c_half.status.success(), report(clang, &c_half));
-    for(&ArrayList(String).from([`-O0`, `-O2`]), level => {
-      what := `${clang} (LLVM ${major}) ${level}`;
-      built := io.await(Command.new(clang.as_str()).arg(level.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
+    for(&ArrayList(Tuple(String, bool)).from([(`-O0`, false), (`-O2`, false), (`-O0`, true), (`-O2`, true)]), row => {
+      what := `${clang} (LLVM ${major}) ${row.0}${if(row.1, " -g", "")}`;
+      io.await(fs_file.write_string(&ir, if(row.1, described.as_str(), plain.as_str()), io)).unwrap();
+      built := io.await(Command.new(clang.as_str()).arg(row.0.as_str()).arg("-Wno-override-module").arg(half.as_str()).arg(ir.as_str()).arg("-lm").arg("-o").arg(exe.as_str()).output(io)).unwrap();
       assert(built.status.success(), report(&what, &built));
+      // clang drops debug information it finds wrong, says so, and goes on.
+      assert(built.stderr.is_empty(), report(&what, &built));
       ran := io.await(Command.new(exe.as_str()).output(io)).unwrap();
       assert(ran.status.success(), report(&what, &ran));
       stopped := io.await(Command.new(exe.as_str()).arg("tag").output(io)).unwrap();
