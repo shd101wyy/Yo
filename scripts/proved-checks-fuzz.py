@@ -11,7 +11,8 @@ fails is a fault of the prover, and the script ends with 1 and names the program
 
 Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
-global which the body writes by its name.
+global which the body writes by its name. A prover that forgets what the drop of an argument writes after the callee's
+`ensures` were checked is found, too (tried by breaking it).
 
     scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
 
@@ -80,7 +81,7 @@ poke :: (fn(v : u32) -> unit)(match(kept_at, .Some(p) => unsafe({ p.* = v; }), .
 call_it :: (fn(f : &mut Impl(FnMut(w : u32) -> unit), v : u32) -> unit)(f(v));
 poke_kept :: (fn(k : &Keeper, v : u32) -> unit)(unsafe({ k._p.* = v; }));
 // Functions that a proof does not walk into, since each takes an address: what is known of a call is their `ensures`.
-// A drop runs after the `ensures` were checked, and writes what they speak of.
+// The drop of a parameter runs after the `ensures` were checked, and writes what they speak of.
 Late :: struct(_at : *u32);
 impl(
   Late,
@@ -95,8 +96,9 @@ grow :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by)), e
   p.* = was.wrapping_add(by);
   was
 });
-grow_late :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by))) -> unit)({
-  _late := Late(_at : unsafe(addr_of(p.*)));
+grow_late :: (fn(p : &mut u32, _late : Late, by : u32, ensures(p.* == old(p.*).wrapping_add(by))) -> unit)({
+  mut(far) := by;
+  consume(unsafe(addr_of(far)));
   p.* = p.*.wrapping_add(by);
 });
 set_total :: (fn(v : u32, ensures(total == v)) -> unit)({
@@ -104,8 +106,9 @@ set_total :: (fn(v : u32, ensures(total == v)) -> unit)({
   consume(unsafe(addr_of(far)));
   total = v;
 });
-set_total_late :: (fn(v : u32, ensures(total == v)) -> unit)({
-  _late := Late(_at : unsafe(addr_of(total)));
+set_total_late :: (fn(_late : Late, v : u32, ensures(total == v)) -> unit)({
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
   total = v;
 });
 // Several returns: what holds at one of them is not said by the others.
@@ -473,13 +476,18 @@ class Fn:
             out.append(f'{r} := ' + call(f'grow({lent}, {by})'))
             claims = [f'{seen} == {after}', f'{r} == {before}', f'{seen} {self.same()} {before}', f'{seen} >= {r}', f'{seen}.wrapping_sub({by}) == {r}']
         elif k == 'grow_late':
-            out.append(call(f'grow_late({lent}, {by})'))
+            late = self.name()
+            out += [f'{late} := Late(_at : unsafe(addr_of({seen})))', call(f'grow_late({lent}, {late}, {by})')]
             claims = [f'{seen} == {after}', f'{seen} == {after}.wrapping_add(u32(1))', f'{seen} {self.same()} {before}']
         elif k == 'low':
             out.append(f'{r} := ' + call(f'low({lent}, ({by} % u32({rnd.choice([100, 100, 101, 8])})))'))
             claims = [f'{r} <= u32(99)', f'{r} <= u32(9)', f'({seen} == ({by} % u32(100))) || ({r} == u32(0))', f'{seen} == ({by} % u32(100))', f'{seen} {self.same()} {before}', f'{r} == {seen}']
         else:
-            out.append(f'{k}({by})')
+            if k == 'set_total_late':
+                late = self.name()
+                out += [f'{late} := Late(_at : unsafe(addr_of(total)))', f'{k}({late}, {by})']
+            else:
+                out.append(f'{k}({by})')
             claims = [f'total == {by}', f'total == {by}.wrapping_add(u32(1))', f'total {self.same()} {before}']
         if rnd.random() < 0.3:
             out += self.straight(depth)
