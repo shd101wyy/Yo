@@ -833,6 +833,63 @@ note_comptime_string_lend :: (fn(place : &AstExpr, info : &ExprInfo, pointee : &
     info.set_ty(t_static_str_ref());
   })
 );
+/// E0601 when the argument `arg` of a `&U` or `&mut U` parameter (`pointee` is
+/// `U`) is itself a reference to a reference: a bare name declared `&&U`, or a
+/// lend `&r.*` of one, which lends the inner reference. Nothing coerces it into
+/// a reference to its referent, and the C passed the bits of a pointer
+/// (issues/fixed/2026-12-29-a-reference-to-a-reference-passed-for-a-reference-is-c-that-does-not-compile.md).
+/// `r.*` on a reference binding is rewritten to the name `r` at a deref site,
+/// so a name there holds one reference less. `&r` of a plain name is left to
+/// the lend check of `check_if_function_parameter_matches_argument`.
+reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, takes_mut : bool, ctx : &EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ast_expr_is_atom(arg)))) -> (r : Result(unit, AnyError)))({
+  // A receiver is evaluated before its call and reads through every level.
+  if(!ast_expr_is_atom(arg) || node_is_preevaluated(ast_expr_id(arg)), {
+    return(.Ok(()));
+  });
+  (arg_ty, bound) := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arg)),
+    .Some(info) => match(info.source_variable(), .Some(v) => (info.ty(), variable_slot_type(&v)), .None => return(.Ok(()))),
+    .None => return(.Ok(()))
+  );
+  if(!(t_slot_is_borrow(&arg_ty) && (type_key(&t_slot_pointee(&arg_ty)) == type_key(pointee))), {
+    return(.Ok(()));
+  });
+  (mut(declared) : TypeValue) = bound.clone();
+  // A parameter whose pointee is a reference takes one level more.
+  if(t_slot_is_borrow(pointee), {
+    declared = t_slot_pointee(&declared);
+  });
+  if(!(t_slot_is_borrow(&declared) && t_slot_is_borrow(&t_slot_pointee(&declared))), {
+    return(.Ok(()));
+  });
+  deref_site := is_reference_deref_site(&ast_expr_token(arg));
+  lent := peeled_lend_marker(ast_expr_id(arg)).is_some();
+  if(deref_site && !lent && !t_slot_is_borrow(&t_slot_pointee(&t_slot_pointee(&declared))), {
+    return(.Ok(()));
+  });
+  if(lent && !deref_site, {
+    return(.Ok(()));
+  });
+  name := ast_expr_token(arg).*.value.*.clone();
+  written := if(deref_site, `${name}.*`, name.clone());
+  sig := if(takes_mut, "&mut ", "&");
+  message := if(lent, `\`${sig}${written}\` lends the reference \`${written}\` itself, and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces a reference to a reference into a reference to its referent.`, `\`${written}\` is a reference to a reference (\`${name}\` is a \`${type_to_string(&bound)}\`), and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces it into a reference to the referent.`);
+  help := cond(
+    lent => `lend \`${sig}${written}.*\``,
+    takes_mut => `lend \`&mut ${written}.*.*\``,
+    true => `pass \`${written}.*\``
+  );
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(ast_expr_token(arg), &message, Option(String).Some(help)),
+        E_INCOMPATIBLE_TYPES
+      ),
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// A shared `&U` reference passed bare to a `&U` parameter (VERDICTS-49
 /// gap 4: `lhs.*` with `lhs : & &U`, which `_marker_place_of` classes as a
 /// borrow by its type). The slot takes a place of type `U`, and the argument
@@ -2389,6 +2446,9 @@ check_if_function_parameter_matches_argument :: (
   ctx.expected_type = saved_exp;
   // A shared reference passed bare to a `&U` slot binds as the place it
   // refers to (VERDICTS-49 gap 4).
+  if(!is_ct_only && !param_is_owning && !slot_of_reference, {
+    try(reject_reference_to_a_reference(&evaled_arg0, &resolved_pt, param_is_ref, ctx));
+  });
   evaled_arg := if(is_ct_only || param_is_owning || param_is_ref || slot_of_reference, evaled_arg0, try(reference_argument_as_referent(&actual_arg, evaled_arg0, &resolved_pt, caller_env, ctx)));
   // A `comptime(V) : Type` parameter carries `where(V <: Sized)` (decision
   // 49): an unsized type argument is E0619 at the call; `comptime(V) : ?Sized`
@@ -11617,7 +11677,7 @@ export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers,
 export(specialization_is_pending, specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
-export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
+export(check_if_function_parameter_matches_argument, reference_argument_as_referent, reject_reference_to_a_reference, as_str_view_error, settle_open_argument, _mentions_forall_binder, _type_names_binder, _fv_type_vars_are_callers_binders, unsolved_argument_error);
 export(validate_where_constraints_for_call, check_decided_requires_for_call);
 export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);
