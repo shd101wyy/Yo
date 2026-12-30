@@ -81,7 +81,10 @@
   is_prelude_io_struct,
   is_counted_handle_value_type,
   is_fn_trait_type,
-  is_box_future_type
+  is_box_future_type,
+  is_struct_type,
+  is_bool_type,
+  get_adopted_extern_c_type
 }
 :: import("./guards.yo");
 { Token } :: import("../token.yo");
@@ -299,6 +302,12 @@ integer_layout :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is
     _ => Option(IntLayout).None
   )
 });
+/// A field of type `field` of the struct `owner` may be a bit-field, which has
+/// no address: a header declares the struct (`c_include("...", Name : Type)`),
+/// and nothing tells the compiler which of its integers are bit-fields.
+may_be_a_bit_field :: (fn(owner : &TypeValue, field : &TypeValue, ensures(!may || is_struct_type(owner))) -> (may : bool))(
+  is_struct_type(owner) && get_adopted_extern_c_type(owner).is_some() && (integer_layout(field).is_some() || is_bool_type(field))
+);
 /// The range a compile-time number converted to `ty` must fit: a fixed-width
 /// integer type's or a C integer type's at the target.
 converted_integer_type_range :: (fn(ty : &TypeValue, ensures(!is_comptime_int_type(ty) || r.is_none())) -> (r : Option(IntRange)))(
@@ -6328,6 +6337,7 @@ export(type_carries_origin, nominal_may_carry_origin, nominal_has_hidden_origin,
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
+export(may_be_a_bit_field);
 export(get_target_pointer_size_bytes);
 export(get_integer_type_bits);
 export(IntRange);

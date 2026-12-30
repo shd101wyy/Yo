@@ -213,11 +213,32 @@ address_of :: (fn(n : &mut Dyn(CNames), at : &CPlace, ensures(match(&r, .Ok(code
 /// The address of the place `id`: `ref` and `addr_of`. Nothing reads through
 /// the address of a value without bytes; it is no null, which an
 /// `Option(&unit)` keeps for `.None`.
-address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
-  match(
-    try(place(p, n, body, id)),
-    .Some(at) => address_of(n, &at),
-    .None => .Ok(String.from("((void*)1)"))
-  )
-);
+address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  at := match(try(place(p, n, body, id)), .Some(found) => found, .None => return(.Ok(String.from("((void*)1)"))));
+  row := body.places(usize(id));
+  if((row.step_count > u32(0)) && p.at.is_some(), {
+    last := ((row.first_step + row.step_count) - u32(1));
+    match(
+      body.steps(usize(last)),
+      .Field(i) => {
+        (mut(owner) : TypeValue) = Rc.clone(body.locals.index(usize(row.local)).ty);
+        for(row.first_step .. last, s => {
+          owner = match(step_type(body, &owner, body.steps(usize(s))), .Ok(next) => next, .Err(message) => return(.Err(unprinted(Why.Form, message))));
+        });
+        base := step_base(&owner);
+        if(!is_its_part(&base), {
+          match(
+            &p.at,
+            .Some(token) => {
+              _asked := n.takes_address(token, &base, &try(field_member(&base, usize(i))), &step_base(&at.ty));
+            },
+            .None => ()
+          );
+        });
+      },
+      _ => ()
+    );
+  });
+  address_of(n, &at)
+});
 export(is_its_part, field_member, payload_members, refat, place, address_of, address);
