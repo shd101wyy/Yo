@@ -10,7 +10,7 @@
 { write, write_string, read_to_string } :: import("std/fs/file");
 { env } :: import("std/env");
 base64 :: import("std/encoding/base64");
-{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
+{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
 { TargetInfo, Os, host_target, is_target_musl, parse_target, zig_triple } :: import("../../src/target.yo");
 _target :: (fn(triple : &(str, static)) -> TargetInfo)(parse_target(String.from(triple)).unwrap());
 _write :: (fn(path : String, text : &(str, static), io : Io) -> unit)({
@@ -45,26 +45,39 @@ test("the toolchain is taken from YO_TOOLCHAIN_DIR, and serves the targets it ha
   _set := env.set_var("YO_TOOLCHAIN_DIR", dir.as_str());
   assert(find_toolchain() == .Some(dir.clone()), "the directory it names");
   none := String.new();
-  musl := bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, false).unwrap();
+  musl := bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, false, io).unwrap();
   assert(musl.flags.contains(&String.from("--target=x86_64-unknown-linux-musl")), "the target");
   assert(musl.flags.contains(&`--sysroot=${dir}/sysroot/x86_64-unknown-linux-musl`), "its C library");
   assert(musl.link_flags.contains(&String.from("-static")), "musl is linked statically");
-  assert(bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, true).is_err(), "no shared library of musl");
+  assert(bundled_cc(&_target("x86_64-unknown-linux-musl"), &none, false, true, io).is_err(), "no shared library of musl");
   host := host_target();
-  // Not the host, whose C library the test wrote above.
-  other := if(host.triple == "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-apple-darwin");
-  mac := bundled_cc(&_target(other), &none, false, false);
-  assert(match(mac, .Err(why) => why.contains(other), .Ok(_) => false), "a target with no C library in the toolchain");
-  own := bundled_cc(&_target("x86_64-unknown-freebsd"), &String.from("/freebsd"), false, false).unwrap();
+  for(&ArrayList(String).from([`aarch64-apple-darwin`, `x86_64-apple-darwin`]), triple => {
+    mac := bundled_cc(&parse_target(triple.clone()).unwrap(), &none, false, false, io);
+    match(
+      macos_sdk(io),
+      .Some(sdk) => assert(mac.unwrap().flags.contains(&`-isysroot${sdk}`), "a Mac's own SDK is the C library of both macOS targets"),
+      .None => assert(match(mac, .Err(why) => why.contains(triple.as_str()), .Ok(_) => false), "a macOS target has no C library without Apple's SDK")
+    );
+  });
+  own := bundled_cc(&_target("x86_64-unknown-freebsd"), &String.from("/freebsd"), false, false, io).unwrap();
   assert(!own.flags.iter().any(f => f.starts_with("--sysroot")), "the user's sysroot is not the toolchain's");
-  assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
+  assert(match(bundled_cc(&_target("wasm32-wasip1"), &none, false, false, io), .Err(why) => why.contains("emcc"), .Ok(_) => false), "WebAssembly is Emscripten's");
   if((host.os == Os.Linux) && !is_target_musl(&host), {
-    native := bundled_cc(&host, &none, false, false).unwrap();
+    native := bundled_cc(&host, &none, false, false, io).unwrap();
     assert(native.flags.contains(&String.from("-idirafter/usr/include")), "the machine's headers come after the sysroot's");
     assert(native.link_flags.contains(&String.from("-Wl,-L/usr/lib")), "and so do its libraries");
-    assert(bundled_cc(&host, &none, true, false).is_err(), "there is no static glibc");
+    assert(bundled_cc(&host, &none, true, false, io).is_err(), "there is no static glibc");
   });
   _unset := env.set_var("YO_TOOLCHAIN_DIR", "");
+});
+test("the macOS SDK is the one SDKROOT names, and nobody else has one", {
+  tmp := io.await(TempDir.new(io)).expect("a directory");
+  sdk := tmp.path().to_string();
+  _write(`${sdk}/usr/lib/libSystem.tbd`, "", io);
+  _set := env.set_var("SDKROOT", sdk.as_str());
+  found := macos_sdk(io);
+  _unset := env.set_var("SDKROOT", "");
+  assert(found == if(host_target().os == Os.Macos, .Some(sdk.clone()), .None), "SDKROOT comes first on a Mac");
 });
 test("the shipped mimalloc serves a plain optimized build of the same source", {
   tmp := io.await(TempDir.new(io)).expect("a directory");
@@ -81,7 +94,7 @@ test("the shipped mimalloc serves a plain optimized build of the same source", {
   _write(`${dir}/runtime/mimalloc/source.sha256`, "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603\n", io);
   _set := env.set_var("YO_TOOLCHAIN_DIR", dir.as_str());
   target := _target("x86_64-unknown-linux-musl");
-  cc := bundled_cc(&target, &String.new(), false, false).unwrap();
+  cc := bundled_cc(&target, &String.new(), false, false, io).unwrap();
   mut(flags) := ArrayList(String).from([`clang`, `-std=c11`, `-O2`, `-Wno-everything`, `-DMI_BUILD_RELEASE`]);
   assert(bundled_mimalloc_object(&cc, &target, &flags, &source, io) == .Some(`${dir}/runtime/x86_64-unknown-linux-musl/mimalloc.o`), "a plain build takes it");
   flags.push(String.from("-fsanitize=undefined"));
@@ -97,6 +110,11 @@ test("a sanitizer with no runtime for the target is refused", {
   host := host_target();
   cross := _target(if(host.triple.starts_with("x86_64"), "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"));
   assert(bundled_sanitizer_problem(&String.from("address"), &cross).is_some(), "no runtime for another machine");
+  if(host.os == Os.Macos, {
+    assert(bundled_sanitizer_problem(&String.from("address"), &host).is_none(), "ASan on macOS");
+    assert(bundled_sanitizer_problem(&String.from("thread"), &host).is_none(), "TSan on macOS");
+    assert(match(bundled_sanitizer_problem(&String.from("leak"), &host), .Some(why) => why.contains("detect_leaks"), .None => false), "leaks are ASan's on macOS");
+  });
   if(host.os == Os.Linux, {
     gnu := _target(if(host.triple.starts_with("x86_64"), "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"));
     musl := _target(if(host.triple.starts_with("x86_64"), "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"));

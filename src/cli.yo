@@ -239,7 +239,7 @@
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, macos_sdk, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -4594,6 +4594,13 @@ _thin_link_args :: (fn(linker : &ThinLinker, jobs : usize, cache_dir : &String, 
           words.push(`/opt:lldltojobs=${jobs}`);
           if(!cache_dir.is_empty(), words.push(`/lldltocache:${cache_dir.*}`));
         },
+        is_target_macos(target) => {
+          words.push(`--thinlto-jobs=${jobs}`);
+          if(!cache_dir.is_empty(), {
+            words.push(String.from("-cache_path_lto"));
+            words.push(cache_dir.clone());
+          });
+        },
         // The names of `lld` for MinGW are not tried.
         is_target_windows(target) => (),
         true => {
@@ -4672,9 +4679,11 @@ _cc_identity :: (fn(cc : &String, io : Io, ensures(r.starts_with(cc))) -> (r : S
     .None => ()
   );
   probe = probe.arg("--version");
+  // An update of Apple's SDK comes with another Apple clang, and with the same bundled one.
+  sdk := match(macos_sdk(io), .Some(dir) => tool_identity(&`${dir}/SDKSettings.json`, io), .None => String.new());
   match(
     io.await(probe.output(io)),
-    .Ok(out) => `${tool_identity(cc, io)}\n${String.from_bytes(out.stdout.clone())}`,
+    .Ok(out) => `${tool_identity(cc, io)}\n${sdk}\n${String.from_bytes(out.stdout.clone())}`,
     .Err(_) => cc.clone()
   )
 });
@@ -7064,9 +7073,9 @@ run_compile :: (
   // front end's work, and with the target known.
   (bundled : Option(BundledCc)) = Option(BundledCc).None;
   if((cc == BUNDLED_CC) && !skip_cc, {
-    try(fetch_missing_toolchain(io));
+    try(fetch_missing_toolchain(&target, &sysroot, io));
     bundled = match(
-      bundled_cc(&target, &sysroot, static_link, shared_library),
+      bundled_cc(&target, &sysroot, static_link, shared_library, io),
       .Ok(found) => .Some(found),
       .Err(why) => return(.Err(dyn(Box.new(`compile: ${why}`))))
     );

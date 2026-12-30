@@ -6,6 +6,9 @@
 Run from the repository root. <sysroots> is the output of build-sysroots.sh; <sources dir> holds the unpacked archives
 of toolchain.lock, for their licence texts. Writes the tree and its .tar.xz into <output dir>. The archive depends on the
 files alone: no time, no owner, names in order.
+
+For a macOS host <sysroots> is the output of sysroots-of-archive.sh with that of build-runtimes-macos.sh copied over it.
+Nothing of Apple's SDK may be in it: `origin` knows no such file, and an unknown file stops the script.
 """
 import hashlib
 import lzma
@@ -32,12 +35,18 @@ NOTICES = {
     "wasi-libc-mit.txt": "wasi-libc/LICENSE-MIT",
     "wasi-libc-musl.txt": "wasi-libc/libc-top-half/musl/COPYRIGHT",
 }
+MACOS_NOTICES = {
+    "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
+    "libcxxabi.txt": "llvm/libcxxabi/LICENSE.TXT",
+}
 LLVM = "Apache-2.0 WITH LLVM-exception"
 
 
-def origin(path):
+def origin(path, macos):
     """(the pin of toolchain.lock, the licence) of a file of the tree."""
     parts = path.split("/")
+    if parts[0] == "bin" and macos:
+        return "llvm, with its libc++, zlib and zstd", f"{LLVM}; Zlib; BSD-3-Clause"
     if parts[0] == "bin":
         return "llvm, with musl, mimalloc, zlib, zstd and gcc's libstdc++", (
             f"{LLVM}; MIT; Zlib; BSD-3-Clause; GPL-3.0 WITH GCC-exception-3.1"
@@ -69,21 +78,40 @@ def main():
     tree = out / name
     shutil.rmtree(tree, ignore_errors=True)
     arch = triple.split("-")[0]
+    macos = triple.endswith("-apple-darwin")
     parts = [yo_cc, sysroots / "common"]
     # A sanitizer's runtime is brought for the host's own targets alone.
-    parts += sorted((sysroots / "sanitizers").glob(f"{arch}-*"))
+    parts += sorted((sysroots / "sanitizers").glob(f"{arch}-apple-darwin" if macos else f"{arch}-*-linux-*"))
     for part in parts:
         shutil.copytree(part, tree, symlinks=True, dirs_exist_ok=True)
     notices = tree / "NOTICES"
     notices.mkdir()
-    for to, source in NOTICES.items():
+    if macos:
+        shutil.copytree(sysroots / "NOTICES", notices, dirs_exist_ok=True)
+    else:
+        shutil.copyfile("vendor/mimalloc/LICENSE", notices / "mimalloc.txt")
+        for text in Path("scripts/toolchain/notices").iterdir():
+            shutil.copyfile(text, notices / f"{text.name}.txt")
+    for to, source in (MACOS_NOTICES if macos else NOTICES).items():
         shutil.copyfile(sources / source, notices / to)
-    shutil.copyfile("vendor/mimalloc/LICENSE", notices / "mimalloc.txt")
-    for text in Path("scripts/toolchain/notices").iterdir():
-        shutil.copyfile(text, notices / f"{text.name}.txt")
+
+    if macos:
+        # A Mac's disk keeps one of two names that differ in case alone. Linux's netfilter headers have such pairs, and
+        # half of a pair includes the other half: both go.
+        folded = {}
+        for path in sorted(p for p in tree.rglob("*") if p.is_file()):
+            folded.setdefault(path.relative_to(tree).as_posix().lower(), []).append(path)
+        for pair in (paths for paths in folded.values() if len(paths) > 1):
+            for path in pair:
+                if "/include/linux/netfilter" not in path.as_posix():
+                    raise SystemExit(f"{path} has a twin that differs in case alone")
+                print(f"left out: {path.relative_to(tree)}")
+                path.unlink()
 
     files = sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*") if not p.is_dir() or p.is_symlink())
-    urls = {p[0]: p[3] for p in pins if len(p) > 3 and p[3].startswith("http")}
+    # The lines `*-macos` are tools; zlib and zstd are Alpine's in the Linux executable (`apk`).
+    skip = ("cmake-macos", "ninja-macos") if macos else ("cmake-macos", "ninja-macos", "zlib", "zstd")
+    urls = {p[0]: p[3] for p in pins if len(p) > 3 and p[3].startswith("http") and p[0] not in skip}
     with open(tree / "manifest.tsv", "w") as manifest:
         manifest.write(f"# {name}\n# file, SHA-256 (or -> the file a link names), origin, licence\n")
         for pin, url in urls.items():
@@ -94,7 +122,7 @@ def main():
                 what = f"-> {os.readlink(file)}"
             else:
                 what = hashlib.sha256(file.read_bytes()).hexdigest()
-            manifest.write("\t".join((path, what, *origin(path))) + "\n")
+            manifest.write("\t".join((path, what, *origin(path, macos))) + "\n")
 
     archive = out / f"{name}.tar.xz"
 

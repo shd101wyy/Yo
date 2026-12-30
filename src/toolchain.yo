@@ -4,9 +4,11 @@
 //!
 //! ```text
 //! <dir>/bin/yo-cc                    every tool, chosen by the first argument (`yo-cc clang …`)
-//! <dir>/sysroot/<triple>/            the C library of a target
+//! <dir>/sysroot/<triple>/            the C library of a Linux target
 //! <dir>/runtime/<triple>/mimalloc.o  mimalloc, compiled
 //! ```
+//!
+//! The C library of a macOS target is Apple's SDK on the machine (`macos_sdk`): the toolchain brings none of it.
 { String } :: import("std/string");
 { println, eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
@@ -14,7 +16,7 @@
 { Path } :: import("std/path");
 { env } :: import("std/env");
 { read, write } :: import("std/fs/file");
-{ create_dir_all, rename } :: import("std/fs/dir");
+{ create_dir_all, read_link, rename } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { walk, remove_dir_all } :: import("std/fs/walker");
 { Command } :: import("std/process/command");
@@ -33,6 +35,7 @@
   clang_triple,
   host_target,
   is_target_linux,
+  is_target_macos,
   is_target_musl,
   is_target_wasm,
   _find_available_compiler
@@ -176,9 +179,13 @@ _download_and_install :: (
   });
   install_toolchain_file(file, pin, dest, io)
 });
-/// Bring the toolchain here when `yo` was not told to stay off the network and an archive is published for this
-/// machine. The compile that follows says what is missing when it is still not there.
-fetch_missing_toolchain :: (fn(io : Io) -> Result(unit, AnyError))({
+/// Bring the toolchain here for a build of `target` when `yo` was not told to stay off the network and an archive is
+/// published for this machine. The compile that follows says what is missing when it is still not there.
+fetch_missing_toolchain :: (fn(target : &TargetInfo, sysroot : &String, io : Io) -> Result(unit, AnyError))({
+  // The download would not help.
+  if(_lacks_sdk(target, sysroot, io), {
+    return(.Ok(()));
+  });
   offline := match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false);
   match(
     toolchain_pin(),
@@ -207,6 +214,33 @@ cc_subcommand :: (fn(program : &String) -> Option(String))(
     true => .None
   )
 );
+/// The macOS SDK of this machine, as `xcrun` finds it: `$SDKROOT`, then the developer directory that `$DEVELOPER_DIR` or
+/// `xcode-select` names, then Xcode and the Command Line Tools at their usual places. `xcrun` itself is not asked: on a
+/// Mac without either it opens a window that offers to install them. `.None` on another system.
+macos_sdk :: (fn(io : Io, ensures(match(&r, .Some(sdk) => file_exists_sync(&`${sdk}/usr/lib/libSystem.tbd`), .None => true))) -> (r : Option(String)))({
+  if(host_target().os != Os.Macos, return(.None));
+  places := ArrayList(String).new();
+  match(env.var("SDKROOT"), .Ok(sdk) => places.push(sdk), .Err(_) => ());
+  developer := ArrayList(String).new();
+  match(env.var("DEVELOPER_DIR"), .Ok(dir) => developer.push(dir), .Err(_) => ());
+  match(io.await(read_link(Path.new("/var/db/xcode_select_link"), io)), .Ok(dir) => developer.push(dir.to_string()), .Err(_) => ());
+  developer.push(String.from("/Applications/Xcode.app/Contents/Developer"));
+  developer.push(String.from("/Library/Developer/CommandLineTools"));
+  for(&developer, dir => {
+    places.push(`${dir}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk`);
+    places.push(`${dir}/SDKs/MacOSX.sdk`);
+  });
+  for(&places, sdk => {
+    if(file_exists_sync(&`${sdk}/usr/lib/libSystem.tbd`), {
+      return(.Some(sdk.clone()));
+    });
+  });
+  .None
+});
+/// Does a build of `target` on this Mac need Apple's SDK, which is not there?
+_lacks_sdk :: (fn(target : &TargetInfo, sysroot : &String, io : Io, ensures(!r || is_target_macos(target))) -> (r : bool))(
+  is_target_macos(target) && (host_target().os == Os.Macos) && sysroot.is_empty() && macos_sdk(io).is_none()
+);
 /// The bundled C compiler for one target.
 BundledCc :: struct(
   dir : String,
@@ -231,9 +265,12 @@ bundled_links_openssl :: (fn(target : &TargetInfo, ensures(!r || (target.triple 
 /// The bundled compiler for `target`, with the sysroot the user named (`--sysroot`, else empty). `static_link` and
 /// `shared_library` are the command's own `--static` and `--shared-library`. `.Err` says why the toolchain cannot
 /// build this.
-bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, shared_library : bool, ensures(match(&r, .Ok(cc) => !cc.flags.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(BundledCc, String)))({
+bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, shared_library : bool, io : Io, ensures(match(&r, .Ok(cc) => !cc.flags.is_empty(), .Err(why) => !why.is_empty()))) -> (r : Result(BundledCc, String)))({
   if(is_target_wasm(target), {
     return(.Err(`--cc bundled does not build ${target.triple} yet: that target is built by Emscripten (--cc emcc).`));
+  });
+  if(_lacks_sdk(target, sysroot, io), {
+    return(.Err(`a program for ${target.triple} needs Apple's SDK, which comes with Apple's Command Line Tools and is not on this machine. Install them with 'xcode-select --install'. The bundled C toolchain builds for Linux without it (--target ${arch_triple_str(target.arch)}-unknown-linux-musl).`));
   });
   dir := match(find_toolchain(), .Some(d) => d, .None => return(.Err(missing_toolchain_message())));
   flags := ArrayList(String).new();
@@ -242,6 +279,18 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
   if(!sysroot.is_empty(), {
     // The flag itself is passed with the rest of the command's own.
     return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
+  });
+  if(is_target_macos(target), {
+    match(
+      macos_sdk(io),
+      .Some(sdk) => {
+        // Not `--sysroot`: clang reads the SDK's version, the oldest macOS the program runs on when nothing else says
+        // it, from this option alone.
+        flags.push(`-isysroot${sdk}`);
+        return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
+      },
+      .None => ()
+    );
   });
   own := `${dir}/sysroot/${target.triple}`;
   if(!file_exists_sync(&own), {
@@ -272,6 +321,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
   same_machine := ((host.arch == target.arch) && (host.os == target.os));
   cond(
     !same_machine => .Some(`the bundled C toolchain has sanitizer runtimes for the machine it runs on (${host.triple}), not for ${target.triple}.`),
+    (is_target_macos(target) && (kind.* == "leak")) => .Some(`there is no leak sanitizer of its own for ${target.triple}. Use --sanitize address and run the program with ASAN_OPTIONS=detect_leaks=1.`),
     (is_target_musl(target) && (kind.* != "undefined")) => .Some(`there is no ${kind} sanitizer for musl; only \`undefined\` works on ${target.triple}. Use --target ${arch_triple_str(target.arch)}-unknown-linux-gnu.`),
     true => .None
   )
@@ -280,7 +330,7 @@ bundled_sanitizer_problem :: (fn(kind : &String, target : &TargetInfo, ensures(m
 /// object: a warning, an include path, the target and its C library?
 _is_plain_mimalloc_flag :: (fn(flag : &String) -> bool)({
   plain := ArrayList(String).from([`clang`, `-std=c11`, `-fno-strict-aliasing`, `-fwrapv`, `-ffp-contract=off`, `-O2`, `-DMI_BUILD_RELEASE`, `-static`, `-flto=thin`]);
-  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`]);
+  prefixes := ArrayList(String).from([`-W`, `-I`, `-idirafter`, `--target=`, `--sysroot=`, `-isysroot`]);
   plain.contains(flag) || prefixes.iter().any({ flag }(prefix) => flag.starts_with(prefix.as_str()))
 });
 /// The toolchain's own object of mimalloc for a program of `target` compiled with `flags`, or `.None` when it has none
@@ -367,6 +417,7 @@ export(
   find_toolchain,
   missing_toolchain_message,
   default_cc,
+  macos_sdk,
   cc_subcommand,
   bundled_cc,
   bundled_links_openssl,
