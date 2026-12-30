@@ -42,7 +42,7 @@ env:
   # lockstep by the auto-bump in publish-release below and the consistency
   # guard in test.yml's `changes` job
   # (plans/backlog/SEED_VERSION_AUTOMATION.md).
-  SEED_VERSION: v0.2.96
+  SEED_VERSION: v0.2.97
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -421,7 +421,7 @@ jobs:
             The `yo-v*-<os>-<arch>.tar.gz` assets attached below are this commit's
             self-hosted compiler, built by the PREVIOUS release's compiler — the
             seed (`bin/yo` + `std/` + `vendor/mimalloc/` +
-            `pack` + LICENSE). The
+            `pack` + LICENSE and THIRD-PARTY-NOTICES). The
             TypeScript compiler that used to build them was retired in P2.5 and
             is frozen at the `src-attic-final` tag. See
             `plans/archive/SELF_HOSTING_COMPLETION.md` Phase 2 for the trust chain and
@@ -483,7 +483,7 @@ jobs:
   # self-hosted binary "one last time" per platform; the tarballs attached to
   # the release are what the 2.3 CI migration downloads instead of setting up
   # bun/node. Bundle layout: <name>/bin/yo, <name>/std/, <name>/vendor/mimalloc/,
-  # <name>/pack, <name>/LICENSE.md (init templates are
+  # <name>/pack, <name>/LICENSE.md, <name>/THIRD-PARTY-NOTICES.txt (init templates are
   # generated inline by the binary — nothing else to ship).
   # CI consumers extract it, put bin/ on PATH, and set YO_STD to the bundled
   # std/. The Linux bundles are static musl only (2026-08-20; see the
@@ -891,27 +891,8 @@ jobs:
           . scripts/release_asset_triple.sh
           ASSET=$(asset_triple "${{ matrix.target }}")
           BUNDLE="yo-v${{ needs.release.outputs.version }}-$ASSET"
-          mkdir -p "$BUNDLE/bin"
-          if [ -f yo-seed.exe ]; then cp yo-seed.exe "$BUNDLE/bin/yo.exe"; else cp yo-seed "$BUNDLE/bin/yo"; fi
-          cp -R std "$BUNDLE/std"
-          # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
-          find "$BUNDLE/std" -name "*.test.yo" -delete
-          bash scripts/lean-slice/check-bundle.sh "$BUNDLE/std"
-          # vendor/mimalloc must ship as a SIBLING of std (see the native
-          # legs' comment).
-          mkdir -p "$BUNDLE/vendor"
-          cp -R vendor/mimalloc "$BUNDLE/vendor/mimalloc"
-          # The agent context pack rides along so `yo context` works from an
-          # installed bundle: the exe-walk-up looks for pack/context.md
-          # beside the version dir, the same way it resolves std/.
-          cp -R pack "$BUNDLE/pack"
-          # The English manuals ride along so `yo context --docs` / `--doc
-          # <name>` print the copy matching this toolchain: the exe-walk-up
-          # looks for docs/en-US/ beside the version dir, like pack/.
-          mkdir -p "$BUNDLE/docs"
-          cp -R docs/en-US "$BUNDLE/docs/en-US"
-          cp LICENSE.md "$BUNDLE/"
-          tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          if [ -f yo-seed.exe ]; then EXE=yo-seed.exe; else EXE=yo-seed; fi
+          bash scripts/assemble-bundle.sh "$BUNDLE" "$EXE"
           echo "BUNDLE=$BUNDLE" >> $GITHUB_ENV
 
       # Same native smoke as the other legs: the bundle must prove itself
@@ -1177,28 +1158,7 @@ jobs:
           . scripts/release_asset_triple.sh
           ASSET=$(asset_triple "${{ matrix.target }}")
           BUNDLE="yo-v${{ needs.release.outputs.version }}-$ASSET"
-          mkdir -p "$BUNDLE/bin"
-          cp yo-musl "$BUNDLE/bin/yo"
-          cp -R std "$BUNDLE/std"
-          # Sibling tests (`std/**/*.test.yo`) are for `yo test ./std`, not for users.
-          find "$BUNDLE/std" -name "*.test.yo" -delete
-          bash scripts/lean-slice/check-bundle.sh "$BUNDLE/std"
-          # vendor/mimalloc must ship as a SIBLING of std: both compilers
-          # resolve it as dirname(std)/vendor, and mimalloc is the DEFAULT
-          # allocator, so a bundle without it cannot compile anything.
-          mkdir -p "$BUNDLE/vendor"
-          cp -R vendor/mimalloc "$BUNDLE/vendor/mimalloc"
-          # The agent context pack rides along so `yo context` works from an
-          # installed bundle: the exe-walk-up looks for pack/context.md
-          # beside the version dir, the same way it resolves std/.
-          cp -R pack "$BUNDLE/pack"
-          # The English manuals ride along so `yo context --docs` / `--doc
-          # <name>` print the copy matching this toolchain: the exe-walk-up
-          # looks for docs/en-US/ beside the version dir, like pack/.
-          mkdir -p "$BUNDLE/docs"
-          cp -R docs/en-US "$BUNDLE/docs/en-US"
-          cp LICENSE.md "$BUNDLE/"
-          tar -czf "$BUNDLE.tar.gz" "$BUNDLE"
+          bash scripts/assemble-bundle.sh "$BUNDLE" yo-musl
           echo "BUNDLE=$BUNDLE" >> $GITHUB_ENV
 
       # Smoked ON Alpine, because Alpine is the entire point of this bundle —
@@ -1393,7 +1353,7 @@ jobs:
           . scripts/release_asset_triple.sh
           for arm in arms/*.c; do
             t=$(basename "$arm" .c)
-            gzip -9 -c "$arm" > "yo-v${VER}-$(asset_triple "$t").c.gz"
+            bash scripts/pack-portable-c.sh "$arm" "yo-v${VER}-$(asset_triple "$t").c.gz"
           done
           ls -la yo-v*.c.gz
           gh release upload "v${VER}" yo-v${VER}-*.c.gz --clobber

@@ -4,6 +4,7 @@ codes() { grep -oE '^error\[E[0-9]+\]|^error:' | sort -u | paste -sd, -; }
 rounds() { grep -c "^watch: revalidated" log.txt; }
 # start: a watch over the files that are there, and its first pass.
 start() {
+  : > log.txt   # the first grep can come before the watch has opened it
   "$YO_SELF_BIN" check . --watch --poll-ms 50 > log.txt 2>&1 & watch=$!
   for i in $(seq 1 1200); do grep -q "^watch: watching" log.txt && break; sleep 0.1; done
   sleep 0.5; echo "$1: $(codes < log.txt)"
