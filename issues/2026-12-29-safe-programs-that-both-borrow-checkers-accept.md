@@ -7,15 +7,10 @@ programs here have no `unsafe`, read a freed or replaced string, and pass both. 
 who only tried to break the pass. v0.2.95 accepts q04, n03b, n03e, z12 and ze1 of the tester's list as well (`yo check`
 of each), so they are older than the pass. Target: v0.2.97. A program goes into `tests/origins/unsound/` with its fix.
 
-**Status:** fixed, section 1 but for its second program and section 3 in v0.2.97, the second program of section 1 and section 2 in v0.2.98. The causes and their fixes:
-
-- section 1, a bound or a `Dyn` that spells what its member is given:
-  `2026-12-29-a-bound-of-an-elided-origin-is-met-by-a-type-that-keeps-one-origin.md`;
-- section 1, a bound that says an associated type: `2026-12-29-a-bounds-associated-type-does-not-say-what-its-value-holds.md`;
-- section 2: a pair of two opaque positions is an equality, unless the hidden type is known and has no cell
-  (`may_hide_a_cell`, `src/evaluator/loans/relate.yo`), or the source is an origin of the body's signature. An opaque result of a call is one with the opaque
-  arguments that it holds. Tests: `tests/origins/unsound/opaque-*`;
-- section 3: `2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`.
+**What is left.** v0.2.97 refuses every program here but two: the second of section 1 (`go`, a bound that says an associated type) and
+the one of section 2. The others are closed by
+`issues/fixed/2026-12-29-a-bound-of-an-elided-origin-is-met-by-a-type-that-keeps-one-origin.md` and
+`issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`.
 
 ## 1. A loan given to a method of a bound, a `Dyn` or an `Impl` is not tied to the value that keeps it
 
@@ -115,7 +110,7 @@ says that one goes into what `s` holds. An elided position of a bound is a loan 
 it does not meet the bound for a value that lives longer. So the call has to ask, for each member of the trait, how the
 impl's member relates its parameter to `Self`: the rule that the slot of a closure has (LOAN_FACTS_PASS §6.3). For the
 second program the bound's associated type has to be read for the parameters of a member as well
-(`issues/fixed/2026-12-29-a-bounds-associated-type-does-not-say-what-its-value-holds.md` has its other half).
+(`issues/2026-12-29-a-bounds-associated-type-does-not-say-what-its-value-holds.md` has its other half).
 
 ## 2. An opaque value that is moved forgets what its hidden cell may get
 
