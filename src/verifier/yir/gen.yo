@@ -393,6 +393,10 @@ Walk :: struct(
   frames : ArrayList(FuncId),
   call : Option(_Call),
   followed : usize,
+  /// The statements of contracts run at calls that are not walked. They have
+  /// the limit of `followed` for themselves: a contract that is read must not
+  /// keep the walk from a later callee.
+  read : usize,
   /// The statement of the outermost frame that is walked now.
   now_at : StmtId,
   /// Of the bodies asked about, whether a call of it may write through a raw
@@ -488,6 +492,7 @@ impl(
       frames : ArrayList(FuncId).new(),
       call : .None,
       followed : usize(0),
+      read : usize(0),
       now_at : u32(0),
       writers : HashMap(usize, bool).new(),
       owners : HashMap(String, bool).new(),
@@ -2328,10 +2333,10 @@ impl(
     for(&contract.*.posts, r => {
       cost = (cost + (r.check - r.from));
     });
-    if((self.followed + cost) > _MAX_FOLLOWED, {
+    if((self.read + cost) > _MAX_FOLLOWED, {
       return(.None);
     });
-    self.followed = (self.followed + cost);
+    self.read = (self.read + cost);
     before := st.clone();
     caller := self.base;
     base := self.types.len();
@@ -2823,6 +2828,7 @@ impl(
   _turn : (fn(self : &mut Self, bodies : &Bodies, body : &Body, first : usize, end : usize, head : &State, requires((first < body.stmts.len()) && (end <= body.stmts.len())), ensures(self.out.len() == old(self.out.len()))) -> (backs : ArrayList(State)))({
     asked := self.out.len();
     followed := self.followed;
+    read := self.read;
     declared := self.vars.declared.len();
     now_at := self.now_at;
     outer := replace(&mut self.dry, true);
@@ -2835,6 +2841,7 @@ impl(
     self.dry = outer;
     self.now_at = now_at;
     self.followed = followed;
+    self.read = read;
     self.out.truncate(asked);
     for(declared .. self.vars.declared.len(), k => {
       _was := self.names.remove(&self.vars.declared(k).name);
