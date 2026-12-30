@@ -870,14 +870,15 @@ test("a byte-array literal over another `List`, `Array` or `UInt8` has no type",
   _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.ofNat : (-> Bool UInt8)", _BYTE_ARRAY), "UInt8.ofNat");
   _no_literal(_bytes_over(_LIST, _ARRAY, "UInt8.of : (-> Nat UInt8)", _BYTE_ARRAY), "no UInt8.ofNat");
 });
-/// `String` over `_bytes`, with `String.ofList` as given.
-_strings :: (fn(of_list : &str) -> _World)({
+/// `String` over `_bytes`, with `Char.ofNat` and `String.ofList` as given.
+_strings_over :: (fn(char : &str, of_type : &str, of_list : &str) -> _World)({
   mut(w) := _bytes(_BYTE_ARRAY);
-  _type(&mut w.k, &w.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
+  _type(&mut w.k, &w.nat, "Char", "Type", char);
   _type(&mut w.k, &w.nat, "String", "Type", "String.mk : (-> ByteArray String)");
-  _def(&mut w.k, &w.nat, "String.ofList", "(-> (List{0} Char) String)", of_list);
+  _def(&mut w.k, &w.nat, "String.ofList", of_type, of_list);
   w
 });
+_strings :: (fn(of_list : &str) -> _World)(_strings_over("Char.ofNat : (-> Nat Char)", "(-> (List{0} Char) String)", of_list));
 /// One byte for each character: right below 128, wrong above.
 _ASCII :: "(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.rec{1,0} Char (fun x (List{0} Char) (List{0} UInt8)) (List.nil{0} UInt8) (fun c Char (fun t (List{0} Char) (fun h (List{0} UInt8) (List.cons{0} UInt8 (Char.rec{1} (fun x Char UInt8) (fun n Nat (UInt8.ofNat n)) c) h)))) l)))))";
 /// Checks that the string literal `text` has no type.
@@ -886,34 +887,85 @@ _no_string :: (fn(k : &mut Checker, text : &str) -> unit)({
   k.start(EMPTY);
   ck(match(k.check(x), .Ok(_) => false, .Err(e) => (e.message() == KernelError.StringLiteralWithoutString.message())), String.from(text));
 });
-test("a string literal has a type when its characters give its bytes", {
+/// Checks that the string literal `text` is a `String`, and gives its first field.
+_first_of :: (fn(k : &mut Checker, text : &str) -> u32)({
+  l := _lit(k, text, true);
+  ty := read_term(k, "String");
+  k.start(EMPTY);
+  ck(match(k.check(l), .Ok(t) => (t == ty), .Err(_) => false), String.from(text));
+  string := dotted(&mut k.st, "String");
+  k.st.proj(string, u32(0), l)
+});
+/// Checks that the string literal `text` is a `String`, and that nothing is said of its first field.
+_no_first :: (fn(k : &mut Checker, text : &str) -> unit)({
+  first := _first_of(k, text);
+  b := _lit(k, text, false);
+  why := KernelError.StringLiteralWithoutString.message();
+  k.start(EMPTY);
+  ck(match(k.whnf(first), .Ok(_) => false, .Err(e) => (e.message() == why)), `${text}: reduced`);
+  k.start(EMPTY);
+  ck(match(k.def_eq(first, b), .Ok(_) => false, .Err(e) => (e.message() == why)), `${text}: compared`);
+});
+test("the first field of a string literal is its bytes when its characters give them", {
   mut(w) := _strings(_ASCII);
-  l := _lit(&mut w.k, "Lean", true);
-  ty := read_term(&mut w.k, "String");
-  w.k.start(EMPTY);
-  ck(match(w.k.check(l), .Ok(t) => (t == ty), .Err(_) => false), "Lean");
-  string := dotted(&mut w.k.st, "String");
-  first := w.k.st.proj(string, u32(0), l);
+  first := _first_of(&mut w.k, "Lean");
   b := _lit(&mut w.k, "Lean", false);
   ck(_equal(&mut w.k, first, b), "its first field is its bytes");
+  l := _lit(&mut w.k, "Lean", true);
   e := _lit(&mut w.k, "", true);
   ck(!_equal(&mut w.k, l, e), "another literal");
   // These characters have two, three and four bytes; that `ofList` gives one.
-  _no_string(&mut w.k, "é");
-  _no_string(&mut w.k, "€");
-  _no_string(&mut w.k, "𝄞");
+  _no_first(&mut w.k, "é");
+  _no_first(&mut w.k, "€");
+  _no_first(&mut w.k, "𝄞");
 });
-test("a string literal over a forged `String.ofList` has no type", {
-  mut(w) := _strings("(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))");
-  l := _lit(&mut w.k, "a", true);
+test("a string literal is `String.ofList` of its characters", {
+  mut(w) := _strings(_ASCII);
+  l := _lit(&mut w.k, "ab", true);
+  chars := "(String.ofList (List.cons{0} Char (Char.ofNat x) (List.cons{0} Char (Char.ofNat y) (List.nil{0} Char))))";
+  f := read_term(&mut w.k, `(fun x Nat (fun y Nat ${chars}))`.as_str());
+  a := w.k.st.nat_small(u64(97));
+  b := w.k.st.nat_small(u64(98));
+  fa := w.k.st.app(f, a);
+  fab := w.k.st.app(fa, b);
+  ck(_equal(&mut w.k, l, fab), "ab");
+  fb := w.k.st.app(f, b);
+  fba := w.k.st.app(fb, a);
+  ck(!_equal(&mut w.k, l, fba), "ba");
+});
+test("the type of a string literal does not depend on its length", {
+  mut(w) := _strings(_ASCII);
+  mut(long) := String.new();
+  for(usize(0) .. usize(60000), _ => long.push_str("a"));
+  l := _lit(&mut w.k, long.as_str(), true);
   w.k.start(EMPTY);
-  ck(w.k.check(l).is_err(), "a");
+  ck(w.k.check(l).is_ok(), "60000 characters");
+  ck(w.k.steps() < u64(20), `${w.k.steps()} judgements`);
+});
+test("a string literal over a forged `String.ofList` has no first field", {
+  mut(w) := _strings("(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))");
+  _no_first(&mut w.k, "a");
+  // The empty text has the bytes that it gives.
+  first := _first_of(&mut w.k, "");
+  b := _lit(&mut w.k, "", false);
+  ck(_equal(&mut w.k, first, b), "the empty text");
+});
+test("a string literal over constants of other types has no type", {
   mut(v) := _bytes(_BYTE_ARRAY);
-  m := _lit(&mut v.k, "a", true);
-  v.k.start(EMPTY);
-  ck(v.k.check(m).is_err(), "no String at all");
+  _no_string(&mut v.k, "a");
   // A `String` and a `Char`, and nothing that makes one of the other.
   _type(&mut v.k, &v.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
   _type(&mut v.k, &v.nat, "String", "Type", "String.mk : (-> ByteArray String)");
   _no_string(&mut v.k, "a");
+  to := "(-> (List{0} Char) String)";
+  mut(c) := _strings_over("Char.ofNat : (-> Bool Char)", to, _ASCII_OF_ANY);
+  _no_string(&mut c.k, "a");
+  mut(d) := _strings_over("Char.of : (-> Nat Char)", to, _ASCII_OF_ANY);
+  _no_string(&mut d.k, "a");
+  mut(e) := _strings_over("Char.ofNat : (-> Nat Char)", "(-> (List{0} UInt8) String)", "(fun l (List{0} UInt8) (String.mk (ByteArray.mk (Array.mk{0} UInt8 l))))");
+  _no_string(&mut e.k, "a");
+  mut(g) := _strings_over("Char.ofNat : (-> Nat Char)", "(-> (List{0} Char) Nat)", "(fun l (List{0} Char) Nat.zero)");
+  _no_string(&mut g.k, "a");
 });
+/// `String.ofList` of the right type, whatever a `Char` is made of.
+_ASCII_OF_ANY :: "(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))";

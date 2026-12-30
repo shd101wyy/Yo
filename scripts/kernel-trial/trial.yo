@@ -2,6 +2,7 @@
 //! goes on after a declaration that fails (plans/backlog/KERNEL_LEAN_CORE_TRIAL.md).
 //!
 //!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--both] [--quiet]
+//!   trial - --go-on [--quiet]
 //!
 //! It prints a line for each declaration, with tabs: `d`, the line in the file, the
 //! kind, the verdict, judgements, terms built, microseconds of CPU, the name and
@@ -16,6 +17,9 @@
 //! after it, as the prover does. With `--both` each `match` that goes straight to its
 //! branch is reduced the ordinary way too, and the last line counts the results that
 //! differ. An inductive type is always judged, because its data is needed.
+//! The export `-` is standard input, read as it comes: memory holds a part of the text and
+//! all of its terms. With `--go-on` the tool ends in a line that says what failed by name.
+//! It is never an acceptance, and neither is the exit code: 1 when a declaration was refused, else 2.
 //! The judge is `src/kernel/driver.yo`'s `_declare`, written again: that one is private.
 //! It leaves out two things: the rule that universe parameters differ, and `unsafe`
 //! declarations, which it judges like the others. The verdict on a file is `yo kernel check`'s.
@@ -25,6 +29,7 @@
 { panic } :: import("std/assert");
 { args } :: import("std/env");
 { clock_gettime } :: import("std/sys/clock");
+{ exit } :: import("std/libc/stdlib");
 { Mimalloc } :: import("std/heap/mimalloc");
 fcntl :: import("std/libc/fcntl");
 unistd :: import("std/libc/unistd");
@@ -74,6 +79,28 @@ _read :: (fn(path : &String) -> ArrayList(u8))({
   });
   unsafe(unistd.close(fd));
   out
+});
+/// Takes the lines before `from` out of `src` and reads up to 16 MB of standard input after
+/// the rest, which starts at 0 then. Whether there was any.
+_more :: (fn(src : &mut ArrayList(u8), from : &mut usize) -> bool)({
+  rest := (src.len() - from.*);
+  (mut(i) : usize) = usize(0);
+  while(i < rest, i = (i + usize(1)), {
+    src(i) = src(from.* + i);
+  });
+  from.* = usize(0);
+  room := usize(16777216);
+  src.resize_with_byte(rest + room, int(0));
+  (mut(at) : usize) = rest;
+  (mut(open) : bool) = true;
+  while(open && (at < (rest + room)), {
+    n := i64(unsafe(unistd.read(int(0), (*void)(src.ptr().unwrap().add(at)), u32((rest + room) - at))));
+    if(n < i64(0), panic("cannot read standard input"));
+    open = (n > i64(0));
+    at = (at + usize(n));
+  });
+  src.truncate(at);
+  at > rest
 });
 _const :: (fn(kind : u8, h : Header, value : u32, hint : u32, data : u32) -> Const)(
   Const(kind : kind, name : h.name, params : h.params, ty : h.ty, value : value, hint : hint, data : data)
@@ -163,6 +190,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(quiet) : bool) = false;
   (mut(keep) : bool) = false;
   (mut(both) : bool) = false;
+  (mut(go_on) : bool) = false;
   // Whether declarations are passed over, up to the next `-`.
   (mut(preload) : bool) = false;
   (mut(a) : usize) = usize(2);
@@ -193,13 +221,21 @@ main :: (fn(io : Io) -> unit)({
       (o == "--both") => {
         both = true;
       },
+      (o == "--go-on") => {
+        go_on = true;
+      },
       (o == "--quiet") => {
         quiet = true;
       },
       true => panic(`unknown option ${o}`)
     );
   });
-  src := _read(&argv(usize(1)));
+  stream := (argv(usize(1)) == "-");
+  mut(src) := if(stream, ArrayList(u8).new(), _read(&argv(usize(1))));
+  // The declarations that failed, by name, and how many of them were refused.
+  mut(failed) := ArrayList(String).new();
+  (mut(refused) : usize) = usize(0);
+  (mut(whole) : bool) = true;
   mut(ck) := Checker.new(Store.new());
   ck.both = both;
   nat := Native.new(&mut ck);
@@ -215,9 +251,12 @@ main :: (fn(io : Io) -> unit)({
   (mut(head_) : usize) = usize(0);
   while((head_ < src.len()) && (src(head_) != u8(10)), head_ = (head_ + usize(1)), ());
   (mut(begun) : u64) = _cpu();
-  while((from < src.len()) && ((last == usize(0)) || (line < last)), {
+  while(((from < src.len()) || (stream && _more(&mut src, &mut from))) && ((last == usize(0)) || (line < last)), {
     (mut(stop) : usize) = from;
     while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
+    if(stream && (stop >= src.len()) && _more(&mut src, &mut from), {
+      continue;
+    });
     line = (line + usize(1));
     // A `-`: another export follows, with its own numbering and no header.
     if((from < stop) && (src(from) == u8(45)), {
@@ -243,6 +282,7 @@ main :: (fn(io : Io) -> unit)({
       rd.line(&mut ck.st, &src, from, stop),
       .Err(e) => {
         println(`stopped\t${line}\t${e}`);
+        whole = false;
         break;
       },
       .Ok(.None) => (),
@@ -275,11 +315,17 @@ main :: (fn(io : Io) -> unit)({
             taken_on = (taken_on + usize(1));
           }
         );
+        why := match(&r, .Err(e) => `${e}`, .Ok(_) => String.new());
         if((judged && !quiet) || r.is_err(), {
-          why := match(&r, .Err(e) => `${e}`, .Ok(_) => String.new());
           println(`d\t${line}\t${kind}\t${verdict}\t${steps}\t${built}\t${spent}\t${name_text(&ck.st, name)}\t${why}`);
         });
-        if(r.is_err(), ck.env.release(em));
+        if(r.is_err(), {
+          ck.env.release(em);
+          failed.push(`line ${line}, ${kind} ${name_text(&ck.st, name)}: ${why}`);
+          if(verdict == "refused", {
+            refused = (refused + usize(1));
+          });
+        });
         match(
           _stated(&d),
           .Some(c) => if(!ck.env.taken(c.name), {
@@ -297,5 +343,17 @@ main :: (fn(io : Io) -> unit)({
   });
   all := (_cpu() - begun);
   println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}\tcompared ${ck.compared}\tapart ${ck.apart}`);
+  if(go_on, {
+    println(`${refused} refused, ${failed.len() - refused} not judged, each taken as an assumption by the ones after it:`);
+    for(&failed, x => println(`  ${x.*}`));
+    println(
+      cond(
+        !whole => `the file was not read to its end: not accepted`,
+        (failed.len() > usize(0)) => `${refused} refused, ${failed.len() - refused} not judged: not accepted`,
+        true => `none refused and none left out, and still no verdict: \`yo kernel check\` gives it`
+      )
+    );
+    unsafe(exit(if(refused > usize(0), int(1), int(2))));
+  });
 });
 export(main);
