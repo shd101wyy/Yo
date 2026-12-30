@@ -564,6 +564,8 @@ def judge(opts, seed, where):
                 faults.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
             k = last + 1
+    for f in faults:
+        print(f, flush=True)
     return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
 
 
@@ -594,8 +596,6 @@ def main():
     for g in broken:
         print(f'g{g["seed"]} did not compile:\n{g["broken"]}')
     faults = [f for g in good for f in g['faults']]
-    for f in faults:
-        print(f)
     total = lambda k: sum(g[k] for g in good)
     print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
     sys.exit(1 if faults or broken else 0)
