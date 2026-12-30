@@ -21,7 +21,7 @@
 #   SHARD=<i>/<n>         CI: the programs whose index is i modulo n
 #   OUT=<dir>             keep the logs and the manifest there
 #   KNOBS="A=1 B=2"       the environment of each compile (default
-#                         "YO_DROP_TRACE=1 YO_YIR=all YO_BORROW_FACTS=pass")
+#                         "YO_DROP_TRACE=1 YO_YIR=all")
 # The sets: `origins` is every program of tests/origins/unsound whose header
 # says `// expect: accept` (a rejected one emits nothing); `tests` is every
 # language test file (not tests/internal, tests/cli-cases, tests/origins or
@@ -34,7 +34,7 @@ set -uo pipefail
 YO=${YO:-yo}
 ROOT=$PWD
 JOBS=${JOBS:-4}
-KNOBS=${KNOBS:-"YO_DROP_TRACE=1 YO_YIR=all YO_BORROW_FACTS=pass"}
+KNOBS=${KNOBS:-"YO_DROP_TRACE=1 YO_YIR=all"}
 [ -d tests/origins/unsound ] && [ -d std ] || { echo "run from the repository root" >&2; exit 2; }
 
 sets=()

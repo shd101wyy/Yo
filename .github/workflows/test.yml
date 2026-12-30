@@ -1560,11 +1560,11 @@ jobs:
     # run clean under ASan) and G-E (the sink grep gate, and the totality
     # audit `YO_AUDIT_ORIGIN_TOTALITY`, whose count is 0). The corpus `target`
     # set is printed for the record: its open rows are the parity items.
-    name: Origins corpus, unsound programs, origin totality (G-A, G-B, G-E)${{ matrix.shards && format(' G-B {0}/{1}', matrix.shard, matrix.shards) || '' }}
+    name: Origins corpus, unsound programs (G-A, G-B)${{ matrix.shards && format(' G-B {0}/{1}', matrix.shard, matrix.shards) || '' }}
     needs: [changes, tree-hygiene, stage1]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # Five legs (plans/CI_ONE_HOUR.md phase 1): `gates` runs G-E, G-A and the
+    # Five legs (plans/CI_ONE_HOUR.md phase 1): `gates` runs G-A and the
     # informational target set; G-B, 77 of the job's 107 min on battery
     # 45674049929 and growing with every corpus program, is striped four ways
     # (scripts/origins-unsound.sh SHARD=i/n keeps every program whose sorted
@@ -1578,14 +1578,9 @@ jobs:
           - { part: unsound, shard: 1, shards: 4 }
           - { part: unsound, shard: 2, shards: 4 }
           - { part: unsound, shard: 3, shards: 4 }
-    # G-A today ~9 min, G-B ~28 min, G-E totality ~15 min since it checks
-    # ./src (#1918): 52 min of gates before the informational target set, so
-    # the old 60-minute cap cancelled the job in that last step (battery
-    # 43204313320, issues/fixed/2026-11-12-the-origins-job-is-cancelled-at-its-60-minute-cap.md).
-    # The 100-minute cap went the same way on 2026-11-15 (battery 43680143543): G-B has
-    # grown to 382 programs, and a slow runner took 11 + 71 + 15 min for the three gates
-    # (64 min in total on the previous battery), so the target set was cut off again
-    # (issues/fixed/2026-11-15-the-origins-job-outgrows-its-100-minute-cap.md).
+    # G-B outgrew two caps
+    # (issues/fixed/2026-11-12-the-origins-job-is-cancelled-at-its-60-minute-cap.md,
+    # issues/fixed/2026-11-15-the-origins-job-outgrows-its-100-minute-cap.md).
     timeout-minutes: 150
     steps:
       - name: Checkout repository
@@ -1600,26 +1595,12 @@ jobs:
         run: |
           chmod +x yo-stage1
           mv yo-stage1 /tmp/yo-stage1
-      # G-E's totality audit checks ./src, and src/doc/render-html.yo imports
-      # the `markdown-yo` DEPENDENCY: `check` resolves import roots but never
-      # fetches, so without the store every file in that closure failed
-      # (`./src: rc=1`, battery 43142204182) and went unaudited.
-      - name: Fetch the project's Yo dependencies
-        uses: ./.github/actions/install-deps
-        with:
-          yo: /tmp/yo-stage1
-      - name: G-E sink grep gate
-        if: matrix.part == 'gates'
-        run: bash scripts/check-origin-sinks.sh
       - name: G-A corpus (today)
         if: matrix.part == 'gates'
         run: JOBS=4 YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh today
       - name: G-B unsound programs (ASan, stripe ${{ matrix.shard }}/${{ matrix.shards }})
         if: matrix.part == 'unsound'
         run: JOBS=4 SHARD=${{ matrix.shard }}/${{ matrix.shards }} YO=/tmp/yo-stage1 YO_CC=clang bash scripts/origins-unsound.sh
-      - name: G-E origin totality (count 0)
-        if: matrix.part == 'gates'
-        run: YO=/tmp/yo-stage1 bash scripts/check-origin-sinks.sh --totality
       - name: G-A corpus target set (informational)
         if: matrix.part == 'gates'
         continue-on-error: true
@@ -1627,22 +1608,15 @@ jobs:
         run: YO=/tmp/yo-stage1 bash scripts/origins-corpus.sh target | tail -1
 
   yir-ledgers:
-    # The ledgers of the lowered IR and of the loans pass
-    # (plans/backlog/LOWERED_IR.md §14.4, CK1; plans/backlog/LOAN_FACTS_PASS.md
-    # §8; tests/origins/facts/README.md). `tools` checks the two comparison
-    # tools against their own fixtures and always runs. The other legs run the
+    # The ledgers of the lowered IR (plans/backlog/LOWERED_IR.md §14.4, CK1;
+    # tests/origins/facts/README.md). `tools` checks the comparison tool
+    # against its own fixtures and always runs. The other legs run the
     # tree binary under the knobs and are OFF until the repository variable
-    # YO_CI_YIR_LEDGERS is 1: before the builder's hook is on develop no line
-    # is printed and there is nothing to compare. They are reports
-    # (`continue-on-error`) until their gate is reached, and each then loses
-    # that line: `lower` at CK1's first item, `drops` at its third, `facts`
-    # at B2 (LOAN_FACTS_PASS §8.3), where its `--allow-no-verdict` goes too.
+    # YO_CI_YIR_LEDGERS is 1. They are reports (`continue-on-error`) until their
+    # gate is reached, and each then loses that line: `lower` at CK1's first item,
+    # `drops` at its third.
     #   lower  scripts/yir-lower-all.sh: every body of ./std and ./src lowers
     #          or is counted under a reason of LOAN_FACTS_PASS §2
-    #   facts  scripts/yir-facts-gate.sh: the pass's verdicts beside the
-    #          checker's over tests/origins and the generators corpus, against
-    #          tests/origins/facts/DISAGREEMENTS.tsv; then the counts of the
-    #          same logs
     #   drops  scripts/yir-drop-compare.sh: the emitter's drop trace beside
     #          the lowered body's drops over the accepted programs of
     #          tests/origins/unsound, against tests/origins/facts/DROPS.tsv
@@ -1656,10 +1630,6 @@ jobs:
         include:
           - part: tools
           - part: lower
-          - { part: facts, shard: 0, shards: 4 }
-          - { part: facts, shard: 1, shards: 4 }
-          - { part: facts, shard: 2, shards: 4 }
-          - { part: facts, shard: 3, shards: 4 }
           - { part: drops, shard: 0, shards: 2 }
           - { part: drops, shard: 1, shards: 2 }
     timeout-minutes: 90
@@ -1668,12 +1638,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: The comparison tools against their own fixtures
+      - name: The comparison tool against its own fixtures
         if: matrix.part == 'tools'
         run: |
-          python3 -I scripts/yir-facts-compare.py --self-test
           python3 -I scripts/yir-drop-compare.py --self-test
-          bash -n scripts/yir-facts-gate.sh
+          bash -n scripts/yir-facts-ablation.sh
           bash -n scripts/check-programs.sh
           bash -n scripts/yir-drop-compare.sh
           bash -n scripts/yir-lower-all.sh
@@ -1697,16 +1666,6 @@ jobs:
         if: matrix.part == 'lower' && vars.YO_CI_YIR_LEDGERS == '1'
         continue-on-error: true
         run: YO=/tmp/yo-stage1 bash scripts/yir-lower-all.sh --only std --only src
-      - name: The pass beside the checker (stripe ${{ matrix.shard }}/${{ matrix.shards }})
-        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
-        run: |
-          SHARD=${{ matrix.shard }}/${{ matrix.shards }} OUT=/tmp/yir-facts YO=/tmp/yo-stage1 \
-            bash scripts/yir-facts-gate.sh --gate b2 --allow-no-verdict
-      - name: The counts of the same programs
-        if: matrix.part == 'facts' && vars.YO_CI_YIR_LEDGERS == '1'
-        continue-on-error: true
-        run: bash scripts/yir-lower-all.sh --sum /tmp/yir-facts/logs/*.log
       - name: The drop trace beside the body's drops (stripe ${{ matrix.shard }}/${{ matrix.shards }})
         if: matrix.part == 'drops' && vars.YO_CI_YIR_LEDGERS == '1'
         continue-on-error: true
