@@ -3,7 +3,7 @@
 **Severity:** S2 — Windows `status_changed` composes creation-time seconds with last-write nanoseconds — a timestamp of no real event
 
 **Found:** 2026-09-11, during the `std/` `///` documentation sweep (reading, not running).
-**Status:** OPEN — filed, not fixed (documentation-only PR).
+**Status:** fixed in v0.2.99 by option 1: the creation time, with its own nanoseconds. The test is in `tests/fs/metadata.test.yo` and can fail only on Windows.
 **Severity:** wrong value, Windows only. Not memory-unsafe.
 
 ## What the code does

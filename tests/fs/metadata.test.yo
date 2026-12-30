@@ -12,6 +12,9 @@ fs_dir :: import("std/fs/dir");
 { temp_dir, path_join } :: import("../helper");
 { SystemTime } :: import("std/time/instant");
 { eprintln } :: import("std/fmt");
+{ platform, Platform } :: import("std/process");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
 // ============================================================================
 // metadata on a regular file
 // ============================================================================
@@ -254,4 +257,19 @@ test("Metadata.modified advances when the file is rewritten", {
   // writes at the same instant. It must never go BACKWARDS.
   assert(second >= first, "the second write is not stamped earlier than the first");
   io.await(fs_dir.remove_file(&fpath, io)).expect("unexpected error");
+});
+test("Metadata.status_changed is one event: the last change, or the creation on Windows", {
+  tmp := temp_dir();
+  fpath := Path.new(path_join(&tmp, `yo_fs_meta_ctime.txt`).as_str());
+  io.await(fs_file.write_string(&fpath, "first", io)).expect("the first write");
+  first := io.await(fs_metadata.metadata(&fpath, io)).expect("the first metadata").status_changed();
+  io.await(sleep(Duration.from_millis(i64(30)), io));
+  io.await(fs_file.write_string(&fpath, "second write, longer", io)).expect("the second write");
+  second := io.await(fs_metadata.metadata(&fpath, io)).expect("the second metadata").status_changed();
+  if(platform == Platform.Windows, {
+    assert(second == first, "a write leaves the creation time alone, its nanoseconds too");
+  }, {
+    assert(second >= first, "a write does not move the change time back");
+  });
+  io.await(fs_dir.remove_file(&fpath, io)).expect("the file is removed");
 });
