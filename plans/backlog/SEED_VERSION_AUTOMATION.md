@@ -133,6 +133,15 @@ build file that needs it calls the builtin directly (the cli case `build-test-su
 `(timeout : usize) ?= usize(60)`, `test` passes `config.timeout` as the eighth argument, and
 `docs/{en-US,zh-CN}/TESTING.md` and `BUILD_SYSTEM.md` name the field.
 
+## Seed-gated follow-up (2026-12-30): the steps of `build.yo` get a `backend` field (LLVM_BACKEND §3.11)
+
+**Generation A (v0.2.98):** `__yo_build_backend(<step name>, "c" | "llvm")` gives an artifact or a test suite its
+backend. A build file that needs it calls the builtin directly (the cli case `backend-of-a-build-step`).
+
+**Generation B (parked, once `SEED_VERSION` carries the builtin):** `std/build.yo` gets `Backend :: enum(Default, C, Llvm)`,
+and `Executable`, `SharedLibrary`, `StaticLibrary` and `TestSuite` get `(backend : Backend) ?= Backend.Default`; the
+functions that register them call the builtin for the other two. `docs/{en-US,zh-CN}/BUILD_SYSTEM.md` names the field.
+
 ## Seed-gated follow-up (2026-12-21): the artifact builtins drop the held `proved_checks` position (PROOF_KERNEL K-D7)
 
 **Generation A (branch `v0292/k0`):** `proved_checks` and `--proved-checks` are deleted at PROOF_KERNEL K0. The

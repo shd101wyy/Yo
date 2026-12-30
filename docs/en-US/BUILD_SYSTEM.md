@@ -678,6 +678,7 @@ Options:
   --build-file <path>    Path to build file (default: ./build.yo)
   --target <triple>      Override target for all artifacts
   --sysroot <path>       Sysroot directory for cross-compilation
+  --backend <c|llvm>     Backend of every step (default: c; see INSTALL.md, "C or LLVM IR")
   --cc <compiler>        C compiler: clang, gcc, zig, cc, emcc, bundled
   --verbose, -v          Verbose build output
   --dry-run              Resolve the build graph and print it; build nothing

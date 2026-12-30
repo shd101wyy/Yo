@@ -451,8 +451,26 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
 | `--line-directives` | the C backend's (`#line`). Under LLVM the debug flag gives debug metadata, and this flag is an error |
 | `YO_BACKEND=llvm\|auto\|c`, `YO_BACKEND_C=<names or a hash range>`, `YO_ABI_CHECK`, `YO_IR_CHECK` | the knobs of development, the bisection and the self-checks. `auto` is not a public mode: a public build has no fallback |
 
-Until v0.2.98 only the environment knobs exist, as the campaign's do, so no CLI case and no std wrapper changes
-before the printer is whole.
+**In v0.2.98** the options are public (`src/backend.yo`, `src/backend-options.yo`; the CLI cases `backend-llvm-*` and
+`backend-of-a-build-step`). What the table does not say, decided there:
+
+- The option goes before `YO_BACKEND`. `auto` is no value of it.
+- The errors have codes: E1507 (the C compiler does not read the IR), E1508 (the target), E1509 (an option that the
+  chosen backend has no place for), E1510 (a function that the printer cannot write). Each names `--backend c`.
+- Without `--cc` the first of clang, `cc` and zig that reads the IR is taken, then a bundled toolchain that is installed.
+  Apple counts its own versions: its floor is 17, which is LLVM 19 (16 is LLVM 17). `--cc gcc` is refused on macOS too,
+  where it is Apple clang: the flags of a build follow the name.
+- `emcc` compiles for wasm alone, so it is no compiler of this backend until the wasm targets are.
+- `--emit-llvm <path>` names the IR file, and the C unit has its name: `<path without .ll>_chunk000.c`. It writes no
+  second copy, as `--emit-c-to` does not.
+- In a build file it is `__yo_build_backend(<step>, "llvm")` until the seed has it. `yo build --backend` goes before that
+  for every step.
+- `--static-library` is refused for now
+  ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
+- `--sanitize address|thread` is refused until the printer writes the attributes (§3.8), and `yo test --backend llvm`
+  runs without ASan and says so: a check that passes without checking is worse than a refusal. `--sanitize undefined`
+  stays refused, since IR has no UBSan; `YO_BACKEND=auto` makes C of the whole program for it. `--sanitize leak` works:
+  it reads the heap at the end.
 
 ## 4. What YIR gains, while its lanes are open
 
