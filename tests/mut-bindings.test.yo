@@ -307,6 +307,22 @@ test("a destructuring takes mut(...) per name", {
     qy = qx;
   }, "a pattern binding declared without `mut`");
 });
+// The marked field binds by its name, at any position
+// (issues/fixed/2026-10-31-a-mut-marked-bare-field-in-a-record-destructure-binds-positionally.md).
+test("a marked field of a destructuring binds by its name, alone", {
+  pt := _MbPoint(x : i32(1), y : i32(2));
+  { mut(y) } := pt;
+  y = (y + i32(10));
+  assert(y == i32(12), "the field y, not the first one");
+  comptime_expect_error({
+    { mut(z) } := pt;
+  }, "No field \"z\"");
+});
+test("a marked field of a destructuring binds by its name, in another order", {
+  { y, mut(x) } := _MbPoint(x : i32(1), y : i32(2));
+  x = (x + i32(10));
+  assert((x == i32(11)) && (y == i32(2)), "{ y, mut(x) }");
+});
 
 // A destructuring of an owned value consumes it (VERDICTS-76 Q2): each
 // name owns its element, so a `mut(name)` one is written and released once
