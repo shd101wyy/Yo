@@ -238,6 +238,7 @@
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, run_toolchain_cmd } :: import("./toolchain.yo");
+{ warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
 { is_function_type, is_prelude_io_struct, is_prelude_allocator_struct, is_prelude_join_handle_struct, is_box_future_type, box_future_output, unique_box_payload_type, type_decl_module } :: import("./types/guards.yo");
@@ -7016,6 +7017,7 @@ run_compile :: (
       }
     );
   });
+  if(!skip_cc, warn_of_gcc_fault(&cc, io));
   // emcc implies wasm32-unknown-emscripten when no target was given.
   if((cc == "emcc") && (target_triple == ""), {
     target_triple = String.from("wasm32-unknown-emscripten");
@@ -9841,12 +9843,15 @@ run_test :: (
   // target alone (`bundled_sanitizer_problem`): elsewhere the default ASan is
   // left out and the run says so. A YO_TEST_SANITIZE is an order, and the
   // compile answers it.
-  if(
-    (test_cc == "") && !test_target.starts_with("wasm"),
-    if(default_cc(io).is_some_and(found => (found == BUNDLED_CC)), {
+  (mut(batch_cc) : String) = test_cc.clone();
+  if((test_cc == "") && !test_target.starts_with("wasm"), {
+    batch_cc = default_cc(io).unwrap_or(String.new());
+    if(batch_cc == BUNDLED_CC, {
       test_cc = String.from(BUNDLED_CC);
-    })
-  );
+    });
+  });
+  // Here, and not in each batch's compile.
+  if(!list_only, warn_of_gcc_fault(&batch_cc, io));
   if((test_cc == BUNDLED_CC) && !no_sanitize && proc_env.var("YO_TEST_SANITIZE").is_err(), {
     sanitized_target := match(parse_target(&test_target), .Ok(t) => t, .Err(_) => host_target());
     match(
