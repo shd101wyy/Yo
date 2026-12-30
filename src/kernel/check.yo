@@ -1226,9 +1226,14 @@ impl(
   /// `NONE`. These are the steps of `_unfold` and `whnf_core`, but an argument is instantiated
   /// only where it is needed: the motive and the other branches never are. It goes on when
   /// the branch is such a term again, unless `once` is set.
+  ///
+  /// `once` is for a comparison, and there only abbreviations are passed over, which is what
+  /// Lean makes `casesOn` and a `match`. They are unfolded before anything else in any case.
+  /// Before another definition the comparison has to look at both terms: they may be equal
+  /// as they stand, where evaluating what the `match` is on has no end in sight.
   _straight : (fn(self : &mut Self, t : u32, once : bool, ensures(match(&r, .Ok(x_out) => ((x_out.* == NONE) || (self._delta(t) != NONE)), .Err(_) => true))) -> (r : Result(u32, KernelError)))({
     i0 := self._delta(t);
-    if((i0 == NONE) || !self._is_helper(i0), {
+    if((i0 == NONE) || (once && (self.env.consts(usize(i0)).hint != HINT_ABBREV)) || !self._is_helper(i0), {
       return(.Ok(NONE));
     });
     mut(cs) := _Calls.new();
@@ -1329,7 +1334,7 @@ impl(
                 });
               });
             },
-            (!(once && taken) && (self.ops.get(e, u32(0)) == NONE) && (self._delta(e) != NONE) && self._is_helper(i)) => {
+            (!(once && (taken || (c.hint != HINT_ABBREV))) && (self.ops.get(e, u32(0)) == NONE) && (self._delta(e) != NONE) && self._is_helper(i)) => {
               e = self._value_at(i, n.b);
               under = NONE;
             },

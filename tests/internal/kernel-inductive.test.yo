@@ -7,7 +7,7 @@
 { String } :: import("std/string");
 { Mark, Store, ANONYMOUS, EMPTY } :: import("../../src/kernel/store.yo");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
-{ Const, Flags, C_AXIOM, C_DEF, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
+{ Const, Flags, C_AXIOM, C_DEF, HINT_ABBREV, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
 { NONE } :: import("../../src/kernel/tables.yo");
 { Checker } :: import("../../src/kernel/check.yo");
 { BlockType, BlockCtor, InductiveDecl, add_type, add_ctor, add_rec } :: import("../../src/kernel/inductive.yo");
@@ -516,6 +516,39 @@ test("the turns on the way to a branch are not a step each", {
   had := k.steps();
   ck(match(k.whnf(t), .Ok(w) => (w == one), .Err(_) => false), "the value at zero");
   ck((k.steps() - had) < u64(5000), `${k.steps() - had} steps for 1000 turns`);
+});
+/// Checks that `name`, unfolded as `hint` says, is found equal to what it is defined as, within a few steps.
+_at_once :: (fn(name : &str, hint : u32) -> unit)({
+  mut(k) := _matching();
+  // Evaluating `deep` goes through a match for each number below its argument.
+  _const(&mut k, "", "deep", "(-> Nat Nat)", "(fun x Nat (Nat.rec{1} (fun w Nat Nat) Nat.zero (fun n Nat (fun ih Nat (pred ih))) x))");
+  _const(&mut k, "", name, "(-> Nat (-> Nat Nat))", "(fun x Nat (fun y Nat (pick (deep x) y)))");
+  n := dotted(&mut k.st, name);
+  at := usize(k.env.find(n));
+  k.env.consts(at).hint = hint;
+  k.start(EMPTY);
+  succ := read_term(&mut k, "Nat.succ");
+  (mut(m) : u32) = read_term(&mut k, "Nat.zero");
+  for(usize(0) .. usize(1000), _ => {
+    m = k.st.app(succ, m);
+  });
+  nat := read_term(&mut k, "Nat");
+  y := k.st.fvar(ANONYMOUS, u8(0), nat, NONE);
+  f := read_term(&mut k, name);
+  fm := k.st.app(f, m);
+  fmy := k.st.app(fm, y);
+  deep := read_term(&mut k, "deep");
+  dm := k.st.app(deep, m);
+  pick := read_term(&mut k, "pick");
+  pm := k.st.app(pick, dm);
+  pmy := k.st.app(pm, y);
+  ck(match(k.def_eq(fmy, pmy), .Ok(b) => b, .Err(_) => false), String.from(name));
+  ck(k.steps() < u64(50), `${name}: ${k.steps()} steps`);
+});
+test("a comparison looks at the terms before it evaluates what a match is on", {
+  // The definition is unfolded first, as the higher one or as an abbreviation. Then both sides are the same term.
+  _at_once("top", u32(2));
+  _at_once("short", HINT_ABBREV);
 });
 test("a long recursion through a match ends where the ordinary steps do", {
   mut(k) := _matching();
