@@ -165,6 +165,9 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// `yir_keep_bodies_to_prove`). For codegen alone a body is kept without its
 /// provenance (`for_printing`) and the text of its instance (`_kept_instance`).
 (mut(g_whole) : bool) = false;
+/// Whether the body being judged, or the one its literal is in, is a function's with an
+/// `Impl(...)` parameter where it is defined (`_lower_and_count`).
+(mut(g_per_call) : bool) = false;
 /// Whether codegen prints functions from what is kept.
 (mut(g_emits) : bool) = _other_backend();
 (mut(g_registered) : bool) = false;
@@ -1475,8 +1478,8 @@ _say_open :: (fn(body : &Body, l : usize, requires(l < body.locals.len()), ensur
 );
 /// Under what a built body whose locals are not closed is counted:
 /// "skipped: abstract trial" when a local's type names an open type
-/// variable, a binder bound to nothing, or a parameter's type an
-/// `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
+/// variable, a binder bound to nothing; "skipped: Impl parameter" when none does and a
+/// parameter's type names an `Impl(...)`, which each caller binds; "skipped: unresolved Impl" when
 /// every open variable is an `Impl(...)` in a local that is no parameter
 /// and whose hidden type is not known yet (listed by the survey).
 /// That one is no trial: a function that binds the result of its own
@@ -1487,13 +1490,17 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
   // The types to read, and the local each is found in.
   mut(work) := ArrayList(TypeValue).new();
   mut(from) := ArrayList(usize).new();
+  (mut(by_caller) : bool) = false;
   (mut(l) : usize) = usize(0);
   while(l < body.locals.len(), l = (l + usize(1)), {
     // An `Impl(...)` in a parameter's type is the caller's: the function
     // is instantiated for each argument, and this body is its trial.
     if((body.locals(l).kind == LocalKind.Param) && _names_type_variable_or_impl(&body.locals(l).ty), {
       _say_open(body, l);
-      return(String.from("skipped: abstract trial"));
+      if(_names_type_variable(&body.locals(l).ty), {
+        return(String.from("skipped: abstract trial"));
+      });
+      by_caller = true;
     });
     work.push(Rc.clone(body.locals(l).ty));
     from.push(l);
@@ -1530,7 +1537,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
       .None => ()
     );
   });
-  String.from("skipped: unresolved Impl")
+  String.from(if(by_caller, "skipped: Impl parameter", "skipped: unresolved Impl"))
 });
 /// Whether a parameter of `body` is typed over a type variable bound to
 /// nothing that a type ARGUMENT names: `self : &Tag(T)` in a member of
@@ -1570,7 +1577,7 @@ _keep_checker_error :: (fn(root : &AstExpr, loans : &Option(String)) -> unit)(
 );
 /// What the pass asks about the body `spec`, whose literals ask for `literals`.
 _given :: (fn(spec : &BodySpec, literals : &ArrayList(LiteralStores), ensures(given.literals.len() == literals.len())) -> (given : Given))(
-  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables))
+  Given(origin_params : .Some(ctor_origin_param_names), associated : .Some(associated_type_written), literals : literals.clone(), std_path : spec.std_path.clone(), impls : .Some(impls_written), over_variables : .Some(ctor_over_variables), judged_per_call : g_per_call)
 );
 /// The loans pass on the lowered body rooted at `root`, under
 /// `YO_BORROW_FACTS`: its errors are kept for the body when it decides, and
@@ -1750,7 +1757,17 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
       // with its own types. No other walk reaches those of a body that is open
       // by an unresolved `Impl(...)` alone, and each is judged by its own.
       open_by := if(built.body.closed, String.new(), _open_reason(&built.body));
-      trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial"));
+      // A function with an `Impl(...)` parameter is judged where it is defined, with
+      // the parameter as it is written: nobody may call it. Its instances are the ones
+      // that codegen asks for, so nothing is kept of this body or of its literals.
+      by_caller := (open_by == "skipped: Impl parameter");
+      judged_here := (by_caller && borrow_facts_on() && !_trial_by_argument(&built.body) && !_is_swallowed_trial(spec, loans));
+      trial := (_trial_by_argument(&built.body) || (open_by == "skipped: abstract trial") || (by_caller && !judged_here));
+      (keeps, per_call) := (g_keep, g_per_call);
+      if(judged_here, {
+        g_keep = false;
+        g_per_call = true;
+      });
       mut(literals) := ArrayList(LiteralStores).new();
       (mut(i) : usize) = usize(0);
       waits := (trial && !(g_emits && _open_by_erased_futures(&built.body)));
@@ -1758,6 +1775,8 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
         asked := _lower_and_count(&built.literals(i), infos, loans);
         match(built.literals(i).made_at, .Some(node) => literals.push(LiteralStores(node : node, asked : asked)), .None => ());
       });
+      g_keep = keeps;
+      g_per_call = per_call;
       (mut(e) : usize) = usize(0);
       while(e < built.events.len(), e = (e + usize(1)), {
         if(g_survey, {
@@ -1785,12 +1804,14 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             }),
             .None => ()
           );
-          _count_open(spec, &built.body, open_by);
+          _count_open(spec, &built.body, if(judged_here, String.from("skipped: abstract trial"), open_by));
           // The body is complete: what is not known is the hidden type of an
           // `Impl(...)`, which the pass never looks into (an opaque position).
           if(borrow_facts_on(), {
             if(_validated(&built.body, &spec.root).is_some(), {
+              g_per_call = (per_call || judged_here);
               asks = _judge_loans(spec, loans, &built.body, &literals);
+              g_per_call = per_call;
             }, {
               _give_half(&spec.root, loans, String.from("pass=skip:refused"), false, &Option(String).None);
             });
@@ -2033,7 +2054,8 @@ _mistyped :: (fn(root : &AstExpr, fn_ty : &TypeValue, infos : &ExprInfoTable, en
 /// - "skipped: unresolved Impl" (a body with a local typed by an `Impl(...)`
 ///   whose hidden type is not known yet: `_open_reason`);
 /// - "skipped: abstract trial" (a definition-time trial of a generic body:
-///   a local's type names an open type variable);
+///   a local's type names an open type variable, or a parameter's an `Impl(...)`; the
+///   loans of the second kind are judged all the same);
 /// - "skipped: no loan" (under `loans`, `_holds_a_loan` is false and the
 ///   result is no `Impl(...)`).
 ///

@@ -2064,13 +2064,16 @@ _union_steps :: (fn(d : &mut _Derive, body : &Body, requires(d.facts.union_steps
 /// an associated type (`type_walk_take`), `impls` the impls by which a type has a
 /// trait (`own_ties`; with none a call ties nothing), `literals` what the
 /// bodies of the literals in this one ask of them (`literal_stores`), and
-/// `std_path` is where std is, whose containers' destructors read nothing.
-Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None);
+/// `std_path` is where std is, whose containers' destructors read nothing. With
+/// `judged_per_call` the body is a definition's whose calls are judged by themselves
+/// (`TypeWalk`).
+Given :: struct(origin_params : Option(OriginParamsFn), associated : Option(AssociatedTypeFn), literals : ArrayList(LiteralStores), std_path : String, (impls : Option(ImplsFn)) ?= .None, (over_variables : Option(OverVariablesFn)) ?= .None, (judged_per_call : bool) ?= false);
 /// The facts of `body`, a body as the builder finishes it.
 derive_facts :: (
   fn(body : &Body, given : &Given, requires(body.phase == Phase.Built), ensures(match(&r, .Ok(f) => (f.named.len() == body.signature.origins.len()), .Err(_) => true))) -> (r : Result(Facts, DeriveError))
 )({
   mut(d) := _Derive(walk : type_walk_take(given.origin_params, given.associated, given.over_variables), impls : given.impls, facts : Facts.new(body), variables : ArrayList(_OfVariable).new(), literals : given.literals.clone(), shared : ArrayList(Equality).new(), handed : ArrayList(Flow).new(), writes : ArrayList(Flow).new(), writing : false);
+  d.walk.judged_per_call = given.judged_per_call;
   derived := _derive_all(&mut d, body, given);
   { walk, facts } := d;
   // What the body's types taught the walk serves the next body.

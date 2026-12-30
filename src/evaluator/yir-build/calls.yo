@@ -111,6 +111,7 @@
   static_origin_marks_text,
   spelled_origin_names,
   capture_struct_is_fnmut,
+  is_closure_capture_struct,
   is_gen_struct_type
 } :: import("../../types/utils.yo");
 { trait_member_type_under_bindings } :: import("../../types/substitution.yo");
@@ -1798,7 +1799,7 @@ _call_function :: (
   );
   mut(lends) := _no_lends(_keeps_a_reference(&sig));
   lowered := try(_lower_args(lx, args, &sig.slots, &mut lends));
-  at_call := _at_futures(lx, &run_time, sig, &lowered);
+  at_call := _at_records(lx, _at_futures(lx, &run_time, sig, &lowered), &lowered);
   operands := _futures_moved(lowered, &at_call.slots);
   f := try(_enter_function(lx, node, value, &declared, &at_call.ty, name));
   try(_fill_slots(lx, args, &operands, f));
@@ -2035,6 +2036,27 @@ _at_futures :: (
         operand_type(&lx.b.body, operands(i)),
         .Ok(t) => if((!none_is_open(kept_some_types(&written(i))) && _is_resolved_impl(&t)) || _same_record(&slots(i), &t), {
           slots(i) = t;
+        }),
+        .Err(_) => ()
+      );
+    });
+  });
+  _with_slots(&sig, slots)
+});
+/// `sig` with the capture record of a closure literal at each slot that is typed by the
+/// literal's function type: the evaluator says so of the instance that it makes of a
+/// generic callee for a literal whose captures hide a type it does not know.
+_at_records :: (
+  fn(lx : &Lower, sig : _Sig, operands : &ArrayList(Operand), ensures(r.slots.len() == old(sig.slots.len()))) -> (r : _Sig)
+)({
+  mut(slots) := sig.slots.clone();
+  (mut(i) : usize) = usize(0);
+  while((i < slots.len()) && (i < operands.len()), i = (i + usize(1)), {
+    if(is_function_type(&t_slot_pointee(&slots(i))), {
+      match(
+        operand_type(&lx.b.body, operands(i)),
+        .Ok(t) => if(is_closure_capture_struct(&t_slot_pointee(&t)), {
+          slots(i) = t_slot_with_pointee(&slots(i), &t_slot_pointee(&t));
         }),
         .Err(_) => ()
       );

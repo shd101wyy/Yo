@@ -1,0 +1,89 @@
+//! A function with an `Impl(...)` parameter is judged where it is defined, whether or
+//! not somebody calls it (plans/backlog/LOAN_FACTS_PASS.md §8.5). What the parameter
+//! hides is not known there, and each call's instance is judged with it.
+{ assert } :: import("std/assert");
+{ Mutex } :: import("std/sync/mutex");
+// Nobody calls the functions of this part. They are right.
+_plain :: (fn(g : &mut Impl(FnMut() -> unit)) -> unit)(g());
+_generic :: (fn(generic(R : Type), g : &mut Impl(FnMut() -> R)) -> R)(g());
+_by_value :: (fn(g : Impl(FnOnce() -> unit)) -> unit)(g());
+_moves_the_lend_on :: (fn(f : &mut Impl(FnMut() -> unit)) -> unit)(
+  _plain({ f }() => {
+    f();
+  })
+);
+_lends_it_again :: (fn(f : &mut Impl(FnMut() -> unit)) -> unit)(
+  _plain({ f : &mut f.* }() => {
+    f();
+  })
+);
+_gives_the_closure_away :: (fn(f : &mut Impl(FnMut() -> unit)) -> unit)(
+  _by_value({ f : &mut f.* }() => {
+    f();
+  })
+);
+_to_a_generic_callee :: (fn(f : &mut Impl(FnMut() -> i32)) -> i32)(_generic({ f : &mut f.* }() => f()));
+_under_a_lock :: (fn(m : &Mutex(i32), f : &mut Impl(FnMut() -> unit)) -> unit)({
+  m.with_lock({ f : &mut f.* }(_g) => {
+    f();
+  });
+});
+_gives_back_an_argument :: (fn(s : &i32, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
+  _ := f();
+  s
+});
+// The box takes only what borrows no place. A call that gives a closure over a borrow is E0909.
+_in_a_box :: (fn(f : &Impl(Fn() -> i32)) -> i32)({
+  (d : Box(Dyn(Fn() -> i32))) = dyn(Box.new({ f : f.* }() => f()));
+  d()
+});
+// Nobody calls these either. They are wrong.
+comptime_expect_error(
+  _gives_back_another :: (fn(s : &i32, t : &i32, f : &mut Impl(FnMut() -> i32)) -> &(i32, s))({
+    _ := f();
+    t
+  }),
+  "`t`"
+);
+comptime_expect_error(
+  _uses_a_dead_local :: (fn(g : &Impl(Fn() -> i32)) -> i32)({
+    y := i32(1);
+    mut(r) := &y;
+    {
+      x := i32(2);
+      r = &x;
+    };
+    g() + r.*
+  }),
+  "`x`"
+);
+comptime_expect_error(
+  _writes_under_a_borrow :: (fn(g : &Impl(Fn(v : &i32) -> i32)) -> i32)({
+    (mut(x) : i32) = i32(1);
+    r := &x;
+    x = i32(2);
+    g(r)
+  }),
+  "`x`"
+);
+test("the same forms, called", {
+  (mut(n) : i32) = i32(0);
+  _moves_the_lend_on({ &mut n }() => {
+    n.* = (n.* + i32(1));
+  });
+  _lends_it_again({ &mut n }() => {
+    n.* = (n.* + i32(1));
+  });
+  _gives_the_closure_away({ &mut n }() => {
+    n.* = (n.* + i32(1));
+  });
+  assert(n == i32(3), "each callee ran the closure once");
+  assert(_to_a_generic_callee({ &mut n }() => n.*) == i32(3), "the closure's value came back");
+  m := Mutex(i32).new(i32(0));
+  _under_a_lock(&m, { &mut n }() => {
+    n.* = i32(7);
+  });
+  assert(n == i32(7), "the closure ran under the lock");
+  k := i32(8);
+  assert(_in_a_box(&(() => k)) == i32(8), "the boxed closure ran");
+});

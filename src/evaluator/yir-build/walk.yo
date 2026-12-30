@@ -2023,6 +2023,30 @@ impl(
     );
     .Ok(())
   }),
+  /// What an `Impl(...)` parameter hides is not known where the function is defined, and
+  /// each call is judged again with the type it gives (`TypeWalk.judged_per_call`). Whether
+  /// that borrows a place that ends is told there: here it is known to be `static`.
+  _enter_unknown_hidden : (fn(self : &mut Self, ensures(self.b.body.signature.known.len() >= old(self.b.body.signature.known.len()))) -> unit)({
+    (mut(i) : usize) = usize(0);
+    while((i < self.param_tables.len()) && (i < self.param_locals.len()), i = (i + usize(1)), {
+      (mut(k) : usize) = usize(0);
+      while(k < self.param_tables(i).positions.len(), k = (k + usize(1)), {
+        p := self.param_tables(i).positions(k).clone();
+        open := (
+          (p.kind == PositionKind.Opaque) && match(&p.of, Rc(.SomeT({ name, resolution })) => ((name.* == "Impl") && resolution.is_none()), _ => false)
+        );
+        row := if(open, self._row_of(self.param_locals(i), k), Option(PositionOrigin).None);
+        match(
+          row,
+          .Some(.Named(o)) => if(self.b.body.signature.origins(usize(o)).kind != OriginKind.Static, {
+            ends_never := self._named_origin(String.from("static"), OriginKind.Static);
+            self._know(o, ends_never, false);
+          }),
+          _ => ()
+        );
+      });
+    });
+  }),
   /// The parameters are declared: enter the result's origin positions,
   /// read from the function type's result slot as a parameter's are from
   /// its own (`enter_param_origins`); what the signature names nowhere is
@@ -2030,6 +2054,7 @@ impl(
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
     self._enter_bound_stores();
     try(self._enter_named_stores());
+    self._enter_unknown_hidden();
     result := self.b.body.signature.result;
     match(
       &self.spec.fn_ty,
