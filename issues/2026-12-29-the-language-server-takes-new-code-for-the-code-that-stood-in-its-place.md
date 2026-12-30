@@ -39,4 +39,8 @@ The server publishes an empty list for the second text. A server that opens the 
 
 ## Root cause
 
-`g_mut_binder_sites` (`src/expr.yo`) says by source position and name which bindings are `mut`, and nothing removes an entry when the module is evaluated again (`mm_invalidate_document`). More variables are kept by position; see [the issue on the watch](2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md), where each round is to become a process of its own. The server cannot do the same as simply: it answers questions about the state it holds.
+`g_mut_binder_sites` (`src/expr.yo`) says by source position and name which bindings are `mut`, and nothing removes an entry when the module is evaluated again (`mm_invalidate_document`). More variables are kept by position; see [the issue on the watch](fixed/2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md).
+
+## Recommendation
+
+The repair of the watch, rows of its own for every parse, needs more here: the server compares the rows of tokens with positions from the editor in about 45 places (`src/lsp/`), and all of them would have to take the offset off.
