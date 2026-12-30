@@ -230,3 +230,13 @@ test("a payload with a `Drop` beside a string is dropped once", {
   assert(n == i32(3), "the arm of the string");
   assert((mk_drops() == (before + usize(1))) && (mk_last_drop() == i32(3)), "once");
 });
+// A payload that the program computes, in a value that is built at the `match`:
+// the variant is known, the payload's test has no value while compiling.
+_mk_number :: (fn(n : i32) -> i32)(n);
+test("a payload that the program computes picks its own arm", {
+  assert(match(Option(i32).Some(_mk_number(i32(0))), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(1), "a literal");
+  assert(match(Option(i32).Some(_mk_number(i32(4))), .Some(i32(0)) => i32(1), _ => i32(2)) == i32(2), "another literal");
+  assert(match(Option(i32).Some(_mk_number(i32(4))), .None => i32(0), .Some(i32(1)) => i32(1), .Some(i32(2) .. i32(5)) => i32(2), .Some(_) => i32(3)) == i32(2), "a range behind a literal");
+  assert(match((i32(1), Option(i32).Some(_mk_number(i32(0)))), (i32(1), .Some(i32(0))) => i32(1), _ => i32(2)) == i32(1), "in a tuple");
+  assert(match(MkText(s : "bc", n : _mk_number(i32(3))), MkText(s : "bc", n : i32(3)) => i32(1), _ => i32(2)) == i32(1), "in a struct, beside a known string");
+});
