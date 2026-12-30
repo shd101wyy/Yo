@@ -1,8 +1,8 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-3`) and pinned in `yo`. G-T passed on them. What is left
-of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
+Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
+those of 22.1.8-1, which have the same `yo-cc`. What is left of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -168,7 +168,8 @@ packed (M).
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
 headers beside them. Output is static. MIT. musl 1.2.6 has four known security faults with a fix and no release: the
-fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl.
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl. **Open:** nothing
+tells of the next fix. The nightly job could compare the patches with those in Alpine's recipe.
 
 ### 5.2 Linux, glibc
 

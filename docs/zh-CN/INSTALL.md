@@ -68,7 +68,7 @@ $ sudo pacman -S clang pkgconf
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
 ```bash
-$ yo toolchain install                  # 下载（约 33 MB）
+$ yo toolchain install                  # 下载（约 45 MB）
 $ yo toolchain install <file>           # 或者取自文件，不需要网络
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app

@@ -21,6 +21,5 @@ unnecessary for a program linked with the C++ library; it is added because it co
 - A Windows host built with MSVC also needs the MIT notice of `llvm/include/llvm/WindowsDriver/MSVCSetupApi.h`; the Linux
   builds do not compile it.
 
-**Fixed 2026-12-30:** the archives of `toolchain-22.1.8-2` have both texts in `NOTICES/` (`gpl-3.0.txt`,
-`llvm-third-party-licences.txt`), and `assemble.py` stops when that list is not for the versions of LLVM and GCC in use. The release
-`toolchain-22.1.8-1` has them as assets beside its archives.
+> **Fixed 2026-12-31:** `yo` pins `toolchain-22.1.8-3`, whose archives have both texts in `NOTICES/` (`gpl-3.0.txt`,
+> `llvm-third-party-licences.txt`), as those of -2 have. The release `toolchain-22.1.8-1` has them as assets beside its archives.
