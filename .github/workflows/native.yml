@@ -37,8 +37,8 @@ on:
         # end instead of to the first failure, and wasm-lowered joins them.
         description: "Print the C of the suites from the lowered bodies: auto, or yir (a function that is left is an error)"
         type: choice
-        options: ["tree", "auto", "yir"]
-        default: "tree"
+        options: ["auto", "yir", "tree"]
+        default: "auto"
 
 # Same rule as test.yml for develop: a running battery finishes, a burst of
 # pushes collapses into one pending run at the newest tip. A dispatch with
@@ -439,9 +439,12 @@ jobs:
           # type it declares: this target's C compiler checks it
           # (src/codegen/types/layout-check.yo).
           YO_LAYOUT_CHECK: "1"
-          YO_EMIT_VIA: ${{ inputs.emit_via || 'tree' }}
-          BAIL: ${{ (inputs.emit_via || 'tree') == 'tree' && '--bail' || '' }}
+          # A push runs what a user runs, without the knob, and stops at the
+          # first failure.
+          EMIT_VIA: ${{ inputs.emit_via }}
+          BAIL: ${{ inputs.emit_via && ' ' || '--bail' }}
         run: |
+          if [ -n "$EMIT_VIA" ]; then export YO_EMIT_VIA="$EMIT_VIA"; fi
           # The macOS Intel runner is lost mid-job about 5% of the time and a lost
           # runner's log never lands (issues/2026-11-05-the-macos-26-intel-test-
           # runner-repeatedly-loses-communication.md): sample the VM every 30 s
@@ -629,9 +632,12 @@ jobs:
       - name: Run tests
         env:
           YO_LAYOUT_CHECK: "1" # as in the test-native job
-          YO_EMIT_VIA: ${{ inputs.emit_via || 'tree' }}
-          BAIL: ${{ (inputs.emit_via || 'tree') == 'tree' && '--bail' || '' }}
+          # A push runs what a user runs, without the knob, and stops at the
+          # first failure.
+          EMIT_VIA: ${{ inputs.emit_via }}
+          BAIL: ${{ inputs.emit_via && ' ' || '--bail' }}
         run: |
+          if [ -n "$EMIT_VIA" ]; then export YO_EMIT_VIA="$EMIT_VIA"; fi
           chmod +x /tmp/yo-test-stage2/yo-stage2
           S1=/tmp/yo-test-stage2/yo-stage2
           export YO_STD="$PWD/std"
