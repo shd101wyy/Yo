@@ -63,5 +63,5 @@ an equality. What a member can store is another matter: `Dyn(Sink(&str))` has a 
 keeps its argument. That loan needs a place of its own, which is the trait's argument: give `Dyn(Tr(A))` the positions of
 `A`, invariant, beside the hidden one, and relate them at `dyn(&mut k)` to what `k`'s impl of `Tr` writes there. The same
 positions let the pass see the stores of section 1 of
-`issues/fixed/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md` through a `Dyn`, and compare a trait's argument that
+`issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md` through a `Dyn`, and compare a trait's argument that
 says `static` (`issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`).
