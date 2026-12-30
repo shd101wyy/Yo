@@ -9383,6 +9383,11 @@ _run_test_windows :: (
     )
   })
 });
+/// The test binary `path` as a command. `YO_BACKEND` says how the tests are
+/// compiled; a compiler inside the test does not follow it.
+_native_test_binary :: (fn(path : &String) -> Command)(
+  if(debug_knob(`YO_BACKEND`).is_some(), Command.new(path.as_str()).env("YO_BACKEND", "c"), Command.new(path.as_str()))
+);
 /// Run one test's process under `--timeout` (`limit_s` seconds, 0 = none). A
 /// run without a limit, or on a host with neither process groups nor job
 /// objects, is `Command.output`.
@@ -10632,7 +10637,7 @@ run_test :: (
               nc = nc.arg(tmp_bin.as_str());
               nc
             },
-            true => Command.new(tmp_bin.as_str())
+            true => _native_test_binary(&tmp_bin)
           );
           test_t0 := Instant.now();
           run := try(io.await(_run_test_binary(&tcmd, test_timeout_s, io)));
@@ -10647,7 +10652,7 @@ run_test :: (
           // without leak detection.
           if(use_asan && combined.contains("detect_leaks is not supported"), {
             _sv_asan2 := proc_env.set_var("ASAN_OPTIONS", "detect_leaks=0");
-            tcmd2 := Command.new(tmp_bin.as_str());
+            tcmd2 := _native_test_binary(&tmp_bin);
             run2 := try(io.await(_run_test_binary(&tcmd2, test_timeout_s, io)));
             timed_out = run2.timed_out;
             outlived_exit = run2.exited;
