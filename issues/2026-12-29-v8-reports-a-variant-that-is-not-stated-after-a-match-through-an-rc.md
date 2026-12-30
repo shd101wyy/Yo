@@ -20,6 +20,7 @@ the same 55, file by file. These nine are false by the reading below. The other 
 
 A tenth came with the printer of the starts of futures: `src/codegen/yir/starts.yo:91` (`_cell_of`), a `match` over a tuple of two `Option`s.
 Its last arm is reached with a `.Some` that no arm took, in the same way.
+An eleventh is of the same shape: `src/evaluator/loans/ties.yo:195` (`_tie`).
 
 An eleventh came with the ties of an impl's bounds: `src/evaluator/loans/ties.yo:193` (`_tie`), a `match` over a tuple of two `Option(VariableSlot)`,
 the same shape. A program with its four arms over two `Option`s of a struct with a `String` gives the same report; called for every arm, it
