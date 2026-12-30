@@ -398,7 +398,7 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.96 |
+| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the darwin set, the SDK rule for frameworks, signing, the unused include | 4 to 6 days | v0.2.98 |
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
@@ -427,8 +427,8 @@ On it, in this order:
 6. `yo.c` built by the bundled toolchain, and that `yo` checks `./src`.
 7. The sizes and times, written to the job's summary.
 
-G-T runs on every `toolchain.lock` change and on every release. A host's default flips after ten develop batteries
-with G-T green there.
+G-T runs on every `toolchain.lock` change and on every release. A host's default flips when one
+complete run of G-T is green there on the commit that flips it; no count of days or batteries (maintainer, 2026-12-30).
 
 **What runs today (S1).** `scripts/toolchain/gate.sh`, started by hand through `toolchain.yml` with `gate=true`, on both
 architectures, in `debian:stable-slim` and Alpine, in six parts: `smoke` (steps 1, 2, 4 and 5), `self` (step 6, with the

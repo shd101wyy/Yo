@@ -2,8 +2,6 @@
 
 **Severity:** S1
 
-**Status:** fixed in v0.2.98.
-
 `where(S <: Mk(U := Option(T)))` says that a `Self.U` is an `Option(T)`. The loan-facts pass reads a member that takes
 `Self.U` without that, so a value that holds a `T` goes into `s` and nothing relates the two. The caller then keeps a
 borrow it was not told of: a use after free.
@@ -45,17 +43,7 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-## Root cause
+## Root cause and direction
 
-`src/evaluator/loans/relate.yo` read the associated types that a bound names only for what a member gives. A type variable `T` in
-`Item := T` got what the bounded value holds, and nothing went the other way.
-
-## Fix (v0.2.98)
-
-Where a member of the trait takes the associated type (`put(self : &mut Self, v : Self.Item)`, or a function that gives one), the
-bounded value takes what the variable holds (`taken_associated`; `bound_flows` for a signature, `_variable_edges` for the `where` of an
-impl). A trait whose members only give it, as `Iterator`, ties nothing more. Where the impl says from which of its positions the
-type comes, it is these alone.
-
-The same program with `Item := T` and `put(v)` was accepted by both checkers
-(`2026-12-29-safe-programs-that-both-borrow-checkers-accept.md`, section 1). Tests: `tests/origins/unsound/associated-type-of-a-bound-*`.
+`src/evaluator/loans/relate.yo` reads the associated types a bound names only for the member's result. It has to read
+them for the parameters as well.
