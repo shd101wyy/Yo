@@ -347,6 +347,9 @@ Writer :: struct(
   /// instruments no function of IR that does not: a use after free or a data
   /// race in it is then missed without a word.
   sanitizer : Sanitizer,
+  /// Each access through an address that was computed is preceded by a test
+  /// that it is not null and is a multiple of its alignment, and a trap.
+  self_check : bool,
   /// The debug information becomes CodeView, which Microsoft's debuggers read,
   /// and not DWARF.
   codeview : bool,
@@ -393,6 +396,7 @@ impl(
       current : NO_FN,
       unwind_tables : false,
       sanitizer : Sanitizer.None,
+      self_check : false,
       codeview : false,
       _aggregate_ids : HashMap(AggregateType, u32).new(),
       _sig_ids : HashMap(Signature, IrSig).new(),
@@ -1003,6 +1007,32 @@ impl(
     self.allocas.push(AllocaRow(address : address, size : size, align : align));
     address
   }),
+  /// The test of `self_check` for `address`, unless it is a slot of the frame or
+  /// an object. What follows is in another block.
+  _check_address : (fn(self : &mut Self, address : IrValue, align : usize, ensures(self._open.is_some() == old(self._open.is_some()))) -> unit)({
+    object := match(&self.values(usize(address.id)).def, .DataAddr(_) => true, _ => false);
+    if(!self.self_check || object || self.is_slot(address), {
+      return(());
+    });
+    null_ := self.const_null();
+    mut(bad) := self.emit_compare_int(IntCompare.Eq, address, null_);
+    if(align > usize(1), {
+      bits := self.emit_cast(CastOp.PtrToInt, address, I64);
+      low := self.const_int(I64, i64(align - usize(1)));
+      rest := self.emit_binary(BinaryOp.And, bits, low);
+      none := self.const_int(I64, i64(0));
+      off := self.emit_compare_int(IntCompare.Ne, rest, none);
+      bad = self.emit_binary(BinaryOp.Or, bad, off);
+    });
+    stop := self.new_block();
+    go := self.new_block();
+    self.emit_cond_br(bad, stop, go);
+    self.start_block(stop);
+    self.emit_trap();
+    self.start_block(go);
+  }),
+  /// Whether `len` is a number of bytes that is known and not 0.
+  _copies_bytes : (fn(self : &Self, len : IrValue) -> bool)(match(&self.values(usize(len.id)).def, .Int(digits) => (digits.* != "0"), _ => false)),
   /// The `ty` at `address`, which is a multiple of `align`. An `I1` is not
   /// loaded: load an `I8` and compare it with 0.
   emit_load : (fn(self : &mut Self, ty : IrType, address : IrValue, align : usize, ensures(self.values(usize(v.id)).ty == ty)) -> (v : IrValue))({
@@ -1011,16 +1041,18 @@ impl(
     self._expect(op, address, IrType.Ptr);
     self._expect_align(op, align);
     self._expect_memory(op, ty);
+    self._check_address(address, align);
     self._define(Inst.Load(address, align), ty)
   }),
   /// Write `value` at `address`, which is a multiple of `align`. An `I1` is
   /// not stored: widen it to an `I8`.
-  emit_store : (fn(self : &mut Self, value : IrValue, address : IrValue, align : usize, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
+  emit_store : (fn(self : &mut Self, value : IrValue, address : IrValue, align : usize, ensures(self.insts.len() > old(self.insts.len()))) -> unit)({
     op := "emit_store";
     self._expect_open(op);
     self._expect_memory(op, self._use(op, value));
     self._expect(op, address, IrType.Ptr);
     self._expect_align(op, align);
+    self._check_address(address, align);
     self._effect(Inst.Store(value, address, align));
   }),
   /// `base` plus `bytes` bytes, known now: a field, by the offset the layout
@@ -1052,7 +1084,7 @@ impl(
   /// Copy `len` bytes from `src` to `dest`. The two areas are the same or do
   /// not overlap.
   emit_memcpy : (
-    fn(self : &mut Self, dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit
+    fn(self : &mut Self, dest : IrValue, dest_align : usize, src : IrValue, src_align : usize, len : IrValue, ensures(self.insts.len() > old(self.insts.len()))) -> unit
   )({
     op := "emit_memcpy";
     self._expect_open(op);
@@ -1061,16 +1093,21 @@ impl(
     self._expect(op, src, IrType.Ptr);
     self._expect_align(op, src_align);
     self._expect_length(op, len);
+    if(self._copies_bytes(len), {
+      self._check_address(dest, dest_align);
+      self._check_address(src, src_align);
+    });
     self._effect(Inst.MemCpy(dest, dest_align, src, src_align, len));
   }),
   /// Set `len` bytes at `dest` to `byte`, an `I8`.
-  emit_memset : (fn(self : &mut Self, dest : IrValue, align : usize, byte : IrValue, len : IrValue, ensures(self.insts.len() == (old(self.insts.len()) + usize(1)))) -> unit)({
+  emit_memset : (fn(self : &mut Self, dest : IrValue, align : usize, byte : IrValue, len : IrValue, ensures(self.insts.len() > old(self.insts.len()))) -> unit)({
     op := "emit_memset";
     self._expect_open(op);
     self._expect(op, dest, IrType.Ptr);
     self._expect_align(op, align);
     self._expect(op, byte, I8);
     self._expect_length(op, len);
+    if(self._copies_bytes(len), self._check_address(dest, align));
     self._effect(Inst.MemSet(dest, align, byte, len));
   }),
   // -------------------------------------------------------------------------
