@@ -21,7 +21,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, ScalarKind, TypeShape } :: import("../../layout/shape.yo");
 { TypeLayout } :: import("../../layout/layout.yo");
-{ Body, BodyKind, LocalId, LocalKind } :: import("../../yir/body.yo");
+{ Body, BodyKind, LocalId, LocalKind, RegionKind } :: import("../../yir/body.yo");
 { Encoding, IrFn, IrValue, MetaId, MetaMember, MetaRow, VariableRow } :: import("./writer.yo");
 { DebugState, PlaceInScope, Printer, as_stored, own_shape, shape_layout_at } :: import("./places.yo");
 // ---------------------------------------------------------------------------
@@ -62,15 +62,19 @@ _place_of :: (fn(p : &mut Printer, d : &mut DebugState, scope : MetaId, at : &To
   path := match(_written_in(at), .Some(found) => found, .None => return(_place(p, d, scope, u32(0), u32(0))));
   file := _file(p, d, &path);
   // What another module wrote, as the clause of a trait: text of its file.
-  within := if(file == d.file, scope, match(
-    d.elsewhere.get(&PlaceInScope(scope : scope, line : file.id, column : u32(0))).copied(),
-    .Some(known) => known,
-    .None => {
-      made := p.w.meta(MetaRow.Elsewhere(parent : scope, file : file));
-      d.elsewhere.insert(PlaceInScope(scope : scope, line : file.id, column : u32(0)), made);
-      made
-    }
-  ));
+  within := if(
+    file == d.file,
+    scope,
+    match(
+      d.elsewhere.get(&PlaceInScope(scope : scope, line : file.id, column : u32(0))).copied(),
+      .Some(known) => known,
+      .None => {
+        made := p.w.meta(MetaRow.Elsewhere(parent : scope, file : file));
+        d.elsewhere.insert(PlaceInScope(scope : scope, line : file.id, column : u32(0)), made);
+        made
+      }
+    )
+  );
   _place(p, d, within, at.*.*.row + u32(1), at.*.*.column + u32(1))
 });
 // ---------------------------------------------------------------------------
@@ -94,7 +98,8 @@ _scalar_row :: (fn(p : &mut Printer, d : &mut DebugState, name : &String, kind :
         .Some(Rc(.Pointer(to))) => Option(TypeValue).Some(Rc.clone(to)),
         _ => Option(TypeValue).None
       );
-      MetaRow.Pointer(to : target.map({ p, d }(to) => describe_type(p, d, &to)), size : size)
+      to := match(&target, .Some(t) => Option(MetaId).Some(describe_type(p, d, t)), .None => .None);
+      MetaRow.Pointer(to : to, size : size)
     }
   )
 });
@@ -105,7 +110,8 @@ _record_row :: (
   mut(list) := ArrayList(MetaMember).new();
   for(members.indices(), i => {
     member := members.index(i);
-    label := match(names.index(i), .Yo(text) => text.clone(), .Fixed(text) => text.clone());
+    named := names.index(i);
+    label := match(named, .Yo(text) => text.clone(), .Fixed(text) => text.clone());
     size := match(shape_layout_at(p, member), .Ok(l) => l.size, .Err(_) => usize(0));
     of := match(
       member,
@@ -152,13 +158,17 @@ describe_type :: (fn(p : &mut Printer, d : &mut DebugState, ty : &TypeValue, ens
 /// What a debugger calls the function of `body`. The body of a literal has no
 /// name of its own.
 _function_name :: (fn(body : &Body, ensures(name.len() > usize(0))) -> (name : String))(
-  if(!body.name.is_empty() && !body.name.contains(":"), body.name.clone(), match(
-    body.kind,
-    .Async => String.from("async block"),
-    .Generator => String.from("gen block"),
-    .Coroutine => String.from("coro block"),
-    _ => String.from("closure")
-  ))
+  if(
+    !body.name.is_empty() && !body.name.contains(":"),
+    body.name.clone(),
+    match(
+      body.kind,
+      .Async => String.from("async block"),
+      .Generator => String.from("gen block"),
+      .Coroutine => String.from("coro block"),
+      _ => String.from("closure")
+    )
+  )
 );
 /// Whether a debugger shows the local `l`: one that the source names, in the
 /// frame of the function or of a task.
@@ -177,7 +187,7 @@ begin_debug :: (fn(p : &mut Printer, body : &Body, f : IrFn, ensures(p.debug.is_
   d.file = file;
   unit_row := match(d.unit_, .Some(known) => known, .None => p.w.meta(MetaRow.Unit(file : file)));
   d.unit_ = .Some(unit_row);
-  line := (at.*.*.row + u32(1));
+  line := (at.*.row + u32(1));
   function := p.w.meta(MetaRow.Function(f : f, name : _function_name(body), file : file, line : line, unit : unit_row));
   nowhere := _place(p, &mut d, function, u32(0), u32(0));
   p.w.describe_fn(function, nowhere);
@@ -200,8 +210,8 @@ begin_debug :: (fn(p : &mut Printer, body : &Body, f : IrFn, ensures(p.debug.is_
     outer := match(region.parent, .Some(up) => d.scopes.get(usize(up)).copied().unwrap_or(function), .None => function);
     first := usize(region.first);
     scope := if(owns(r) && (region.kind != RegionKind.Body) && (first < body.provenance.len()), {
-      token := &body.provenance.index(first).token;
-      p.w.meta(MetaRow.Block(parent : outer, file : file, line : (token.*.*.row + u32(1)), column : (token.*.*.column + u32(1))))
+      at_first := body.provenance.index(first);
+      p.w.meta(MetaRow.Block(parent : outer, file : file, line : (at_first.token.*.row + u32(1)), column : (at_first.token.*.column + u32(1))))
     }, outer);
     d.scopes.push(scope);
     for(first .. usize(region.end).min(body.stmts.len()), s => {
@@ -247,11 +257,11 @@ end_debug :: (fn(p : &mut Printer, body : &Body, ensures(p.debug.is_some() == ol
     match(
       slot,
       .Some(at) => if(_is_shown(body, u32(l)), {
-        number := body.signature.params.iter().position(q => (q.* == u32(l))).map(i => u32(i) + u32(1)).unwrap_or(u32(0));
+        number := body.signature.params.iter().position(q => (q.* == u32(l))).map(i => (u32(i) + u32(1))).unwrap_or(u32(0));
         scope := d.scopes.get(usize(row.storage)).copied().unwrap_or(d.scopes(usize(0)));
         ty := describe_type(p, &mut d, &row.ty);
         file := d.file;
-        variable := p.w.meta(MetaRow.Variable(name : row.name.clone().unwrap(), argument : number, scope : scope, file : file, line : (row.decl.*.*.row + u32(1)), ty : ty));
+        variable := p.w.meta(MetaRow.Variable(name : row.name.clone().unwrap(), argument : number, scope : scope, file : file, line : (row.decl.*.row + u32(1)), ty : ty));
         place := _place_of(p, &mut d, scope, &row.decl);
         p.w.describe_variable(VariableRow(slot : at, variable : variable, through : held.is_some(), location : place));
       }),
