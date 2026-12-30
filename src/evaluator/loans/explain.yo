@@ -1730,6 +1730,16 @@ _lent :: (fn(body : &Body, entry : &Entry, requires(usize(entry.stmt) < body.stm
   d.repair(String.from("give it a function whose result does not borrow its parameter: spell the result's origin over what it really points into (`-> H(p)` with `generic(p : Origin)`), or return an owned value"));
   d
 });
+/// N5 of a bound: `Sink(&T)` takes a reference of any origin at each call, and the
+/// impl that meets it here keeps one of its own.
+_kept_for_any :: (fn(body : &Body, entry : &Entry, requires(usize(entry.stmt) < body.stmts.len()), ensures(d.help.is_some())) -> (d : _Draft))({
+  mut(d) := _Draft.new(
+    &_at(body, entry.stmt),
+    String.from("A member of the bound here may be given a reference of any origin (a `Dyn` does not say of which), and the impl of this type may keep it as its own type argument, which has one origin: a reference that ends would be read through the value later.")
+  );
+  d.repair(String.from("write the function over the type of the value and of what it is given (`generic(S : Type, T : Type), s : &S, v : T, where(S <: Sink(T))`), or let the value own what it keeps"));
+  d
+});
 // ---------------------------------------------------------------------------
 // The entry point
 // ---------------------------------------------------------------------------
@@ -1766,7 +1776,7 @@ explain :: (
           .Origin(_) => _mismatch(body, facts, &at, what.*, by.*)
         ),
         .Joined(a, b) => _joined(body, facts, &at, a.*, b.*),
-        .Lent(_) => _lent(body, &at),
+        .Lent(_, by_bound) => if(by_bound.*, _kept_for_any(body, &at), _lent(body, &at)),
         .Carried(_, holders) => _carried(body, graph, &at, holders)
       )
     },

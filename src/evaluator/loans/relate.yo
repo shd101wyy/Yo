@@ -3502,10 +3502,27 @@ _pairs :: (fn(w : &mut TypeWalk, a : &Rc(_Node), b : &Rc(_Node), busy : &mut Arr
       _hidden_by(a),
       .Type(.Some(found)) => {
         // The one position stands for all of the found type's, and that type
-        // is what the place wants.
+        // is what the place wants. What it says is `static` is not among what the
+        // one position holds: `K(&(str, static))` behind an `Impl(Give(&(str, static)))`
+        // gives its text as the `static` one it is.
         behind := try(_node(&found, &a.*.*.within));
-        _same_shape := try(_pairs(w, &behind, b, busy));
-        _every_pair(w, a, b)
+        shape := try(_pairs(w, &behind, b, busy));
+        known := try(_slots(w, &behind, &_no_frame()));
+        all := try(_every_pair(w, a, b));
+        mut(out) := ArrayList(_Pair).new();
+        for(&all, p => {
+          (said : bool) = false;
+          (is_static : bool) = true;
+          for(
+            &shape,
+            q => if(q.b == p.b, {
+              said = true;
+              is_static = (is_static && is_static_origin(&known(q.a).own.origin));
+            })
+          );
+          if(!said || !is_static, out.push(p.*));
+        });
+        .Ok(out)
       },
       _ => .Err(_differ(a, b))
     ),

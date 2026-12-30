@@ -44,7 +44,7 @@ Branch `v0296/borrowed-dyn` gives the hidden type under a reference an elided or
 something else wrongly:
 
 - `&Dyn(Give(Option(&(str, static))))` was accepted over a `K` whose impl gives what `k` holds: a use after free
-  (`issues/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`). A trait that writes an
+  (`issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`). A trait that writes an
   origin had to keep the `static` rule.
 - `&mut self.b.*` of a `b : Box(Dyn(Speak))` as a result `&mut Dyn(Speak)` was E0923
   (`tests/spliced-call-runs-once.test.yo`, `view_mut`): below a `&mut` the hidden origin is invariant.
@@ -64,4 +64,4 @@ keeps its argument. That loan needs a place of its own, which is the trait's arg
 `A`, invariant, beside the hidden one, and relate them at `dyn(&mut k)` to what `k`'s impl of `Tr` writes there. The same
 positions let the pass see the stores of section 1 of
 `issues/2026-12-29-safe-programs-that-both-borrow-checkers-accept.md` through a `Dyn`, and compare a trait's argument that
-says `static` (`issues/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`).
+says `static` (`issues/fixed/2026-12-29-a-static-in-the-trait-argument-of-a-bound-is-not-compared-with-the-impl.md`).
