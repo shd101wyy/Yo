@@ -484,7 +484,8 @@ once, by `relate`. There is no table of "what a payload holds".
   the signature has to allow it. All equalities of a body are known before a pair is decided, so the order of its statements does not matter.
   What a literal's slot takes follows the same rule, but for a capture that only it can reach.
   A call makes its opaque result one with each opaque argument that the result holds (`_same_cells`), since the body told it by a flow alone. Not with an argument
-  whose hidden type is known at the call and has no place for a borrow (`hides_no_borrow`). Rows: `opaque-moved-then-its-cell-filled*`,
+  whose hidden type is known at the call and holds the same borrows for good (`hides_what_stays`): it has no place for a borrow, or is a closure whose captures have no cell and
+  no `&mut` that leads to one, and whose type names no origin. What a call gives such a closure cannot stay in it, since its literal is refused then (E0923). Rows: `opaque-moved-then-its-cell-filled*`,
   `opaque-given-back-by-a-call`, `opaque-kept-by-a-closure-of-a-call`, `opaque-one-of-two-of-a-call`, `opaque-through-two-calls`, `opaque-given-on-*`,
   `opaque-behind-a-mut-given-on-pos`, `opaque-of-a-function-lent-to-a-closure-pos`; the flow back is a test of `loans-derive.test.yo`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's

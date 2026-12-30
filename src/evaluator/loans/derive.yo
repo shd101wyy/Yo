@@ -23,7 +23,7 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, hides_no_borrow, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, hides_what_stays, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
 { impl_bounds, ImplsFn, named_stores, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -917,20 +917,20 @@ _names_of :: (fn(c : &_Call, p : &Position, is_result : bool, ensures(names.is_s
   });
   spelled
 });
-/// What the parameter `param` is given at its position `at` is known to have no place for a
-/// borrow (`hides_no_borrow`). The positions of the two are the same ones where they are as many.
-_given_no_borrow :: (fn(d : &mut _Derive, c : &_Call, param : usize, at : usize, requires(param < c.tables.len()), ensures(match(&r, .Ok(yes) => (!yes.* || (param < c.given.len())), .Err(_) => true))) -> (r : Result(bool, DeriveError)))({
+/// What the parameter `param` is given at its position `at` is known to hold the same borrows
+/// for good (`hides_what_stays`). The positions of the two are the same ones where they are as many.
+_given_stays :: (fn(d : &mut _Derive, c : &_Call, param : usize, at : usize, requires(param < c.tables.len()), ensures(match(&r, .Ok(yes) => (!yes.* || (param < c.given.len())), .Err(_) => true))) -> (r : Result(bool, DeriveError)))({
   v := match(c.given.get(param).cloned(), .Some(.Some(found)) => found, _ => return(.Ok(false)));
   table := match(positions(&mut d.walk, &v.view), .Ok(t) => t, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
   if((table.positions.len() != c.tables(param).positions.len()) || (at >= table.positions.len()), {
     return(.Ok(false));
   });
-  match(hides_no_borrow(&mut d.walk, &table.positions(at), &v.view.bindings), .Ok(yes) => .Ok(yes), .Err(e) => .Err(_fault(c.stmt, .Shape(e))))
+  match(hides_what_stays(&mut d.walk, &table.positions(at), &v.view.bindings), .Ok(yes) => .Ok(yes), .Err(e) => .Err(_fault(c.stmt, .Shape(e))))
 });
 /// An opaque result may hide the cells of an opaque argument that it holds, so what comes
 /// to be in one later is in the other: `vars`, the variables of the result's position `p`, are
-/// one with the argument's (`_share`). Not where what is given is known to have no place for
-/// a borrow.
+/// one with the argument's (`_share`). Not where what is given is known to hold the same
+/// borrows for good.
 _same_cells :: (fn(d : &mut _Derive, c : &_Call, p : &Position, vars : &_Vars, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
   if((p.kind != PositionKind.Opaque) || p.per_call || p.variable.is_some() || is_static_origin(&p.origin), {
     return(.Ok(()));
@@ -948,7 +948,7 @@ _same_cells :: (fn(d : &mut _Derive, c : &_Call, p : &Position, vars : &_Vars, e
           ns.*.*.items.iter().any(n => (_label_at(&c.labels, n) == Option(usize).Some(i))) || match(t_origin_spelled_names(&q.origin), .Some(own) => own.*.items.iter().any(o => ns.*.*.items.contains(o)), .None => false)
         )
       );
-      if(held && !q.per_call && match(may_hide_a_cell(&mut d.walk, &q, &c.bindings), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e))))) && !try(_given_no_borrow(d, c, i, k)), {
+      if(held && !q.per_call && match(may_hide_a_cell(&mut d.walk, &q, &c.bindings), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e))))) && !try(_given_stays(d, c, i, k)), {
         theirs := c.params(i)(k).clone();
         for(&theirs, v => _share(d, v.*, vars, c.stmt));
       });
