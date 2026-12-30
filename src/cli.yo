@@ -70,7 +70,11 @@
   profile_module_eval_ns_at,
   profile_fn_total,
   profile_fn_at_collect,
-  profile_fn_std
+  profile_fn_std,
+  line_of_row,
+  parses_have_rows,
+  give_every_parse_its_rows,
+  debug_knob
 } :: import("./utils.yo");
 { Command, ExitStatus, Output, Stdio } :: import("std/process/command");
 { kill } :: import("std/sys/process");
@@ -209,7 +213,8 @@
   rendered_user_warnings,
   emit_rendered_text,
   emit_chatter,
-  register_std_export
+  register_std_export,
+  flush_stdout
 } :: import("./diagnostics.yo");
 { eval_context_new, set_retain_walk_contexts, print_rprobe_stats_if_requested } :: import("./evaluator/context.yo");
 { set_generic_bounds_check, gbc_is_duck_binder } :: import("./evaluator/utils.yo");
@@ -1635,7 +1640,7 @@ _run_fix_unsafe_wraps :: (
           if(st.remove, {
             if(!unwraps.contains(&s0) && ((s0 + usize(1)) < toks.len()) && (toks(s0 + usize(1)).close != _GB_NONE), {
               unwraps.push(s0);
-              println(`fix: unsafe-wraps: ${f}:${(st.row + u32(1)).to_string()}:${(st.col + u32(1)).to_string()}: unwrap an unsafe(...) that wraps no raw operation`);
+              println(`fix: unsafe-wraps: ${f}:${line_of_row(usize(st.row)).to_string()}:${(st.col + u32(1)).to_string()}: unwrap an unsafe(...) that wraps no raw operation`);
             });
           }, {
             e0 := _uw_token_before(&toks, usize(st.hi));
@@ -1655,7 +1660,7 @@ _run_fix_unsafe_wraps :: (
             });
             if(!seen, {
               wraps.push((s2, e2));
-              println(`fix: unsafe-wraps: ${f}:${(st.row + u32(1)).to_string()}:${(st.col + u32(1)).to_string()}: wrap ${st.what}`);
+              println(`fix: unsafe-wraps: ${f}:${line_of_row(usize(st.row)).to_string()}:${(st.col + u32(1)).to_string()}: wrap ${st.what}`);
             });
           });
         });
@@ -1896,13 +1901,13 @@ _run_fix_sink :: (fn(files : &ArrayList(String), dry_run : bool, io : Io) -> Res
               )
             );
           },
-          true => println(`fix: ${file}:${(usize(head.*.row) + usize(1)).to_string()}:${(usize(head.*.column) + usize(1)).to_string()}: \`sink(...)\` spans lines; rewrite it by hand`)
+          true => println(`fix: ${file}:${line_of_row(usize(head.*.row)).to_string()}:${(usize(head.*.column) + usize(1)).to_string()}: \`sink(...)\` spans lines; rewrite it by hand`)
         );
       });
     });
     if(pending.len() > usize(0), {
       for(&pending, p => {
-        println(`fix: ${file}:${(p.row + usize(1)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`);
+        println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`);
       });
       total = (total + pending.len());
       if(!dry_run, {
@@ -2060,7 +2065,7 @@ _lc_loop_edits :: (
   });
   loop_word := toks(open - usize(1)).text.clone();
   lead_tok := toks(first).clone();
-  lead_where := `${site.*}:${(lead_tok.row + u32(1)).to_string()}:${(lead_tok.col + u32(1)).to_string()}`;
+  lead_where := `${site.*}:${line_of_row(usize(lead_tok.row)).to_string()}:${(lead_tok.col + u32(1)).to_string()}`;
   if(head_has_clause, {
     cond(
       inv_leads => left.push(`fix: ${lead_where}: this \`${loop_word}\` has a clause in its head and \`invariant(...)\` leading its body; merge them by hand`),
@@ -2079,7 +2084,7 @@ _lc_loop_edits :: (
   if(dec_leads, {
     dec_close := toks(dec_open).close;
     dec_tok := toks(dec_at).clone();
-    dec_where := `${site.*}:${(dec_tok.row + u32(1)).to_string()}:${(dec_tok.col + u32(1)).to_string()}`;
+    dec_where := `${site.*}:${line_of_row(usize(dec_tok.row)).to_string()}:${(dec_tok.col + u32(1)).to_string()}`;
     cond(
       is_for => left.push(`fix: ${dec_where}: \`decreases(...)\` in a \`for\` body: a \`for\` owes no measure and takes \`invariant(...)\` only; delete it by hand`),
       true => {
@@ -2265,7 +2270,7 @@ _oc_split_clause :: (
     return(());
   });
   carries_message := (head.text == "requires");
-  where_ := `${site.*}:${(head.row + u32(1)).to_string()}:${(head.col + u32(1)).to_string()}`;
+  where_ := `${site.*}:${line_of_row(usize(head.row)).to_string()}:${(head.col + u32(1)).to_string()}`;
   // The arguments a clause of their own starts at.
   heads := ArrayList(usize).new();
   (has_message : bool) = false;
@@ -2490,7 +2495,7 @@ _rp_edits :: (
       by_start.get(&name.start),
       .Some(s) => if((s.name == name.text) && (toks(i - usize(1)).kind == TokenKind.Dot) && (toks(open).kind == TokenKind.LParen) && _rp_only_wildcards(toks, open), {
         dot := toks(i - usize(1)).clone();
-        where_ := `${file.*}:${(dot.row + u32(1)).to_string()}:${(dot.col + u32(1)).to_string()}`;
+        where_ := `${file.*}:${line_of_row(usize(dot.row)).to_string()}:${(dot.col + u32(1)).to_string()}`;
         from := (toks(open).start + usize(1));
         to := toks(toks(open).close).start;
         written := String.from("_");
@@ -3175,7 +3180,7 @@ _run_module_names :: (
               );
             });
             if(cands.len() > usize(1), {
-              println(`fix: ${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${cands.join(", ")}); left as written`);
+              println(`fix: ${_mn_display(&file)}:${line_of_row(usize(lit.row)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${cands.join(", ")}); left as written`);
             });
           });
           if(!reach.is_empty(), {
@@ -3190,7 +3195,7 @@ _run_module_names :: (
               verify_file.push(file.clone());
               verify_spec.push(new_spec);
               verify_target.push(_mn_new_path(&_resolve_for_match(&module_fs_path(&reach)), &ren));
-              verify_at.push(`${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}`);
+              verify_at.push(`${_mn_display(&file)}:${line_of_row(usize(lit.row)).to_string()}:${(lit.col + usize(1)).to_string()}`);
             });
           });
         });
@@ -3650,7 +3655,7 @@ run_fix :: (
       while(pi < announced.len(), {
         match(
           announced.get(pi).cloned(),
-          .Some(p) => println(`fix: ${file}:${(p.row + usize(1)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
+          .Some(p) => println(`fix: ${file}:${line_of_row(usize(p.row)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
         pi = (pi + usize(1));
@@ -3729,6 +3734,16 @@ _token_is_code :: (fn(kind : TokenKind) -> bool)(
     _ => true
   )
 );
+/// Starts this process anew in its place, with the arguments it was given.
+_restart :: (fn() -> unit)({
+  mut(cstrs) := ArrayList(ArrayList(u8)).new();
+  given := args();
+  cstrs.push(match(current_exe(), .Ok(exe) => exe.to_string(), .Err(_) => given(usize(0)).clone()).to_cstr());
+  (mut(i) : usize) = usize(1);
+  while(i < given.len(), i = (i + usize(1)), cstrs.push(given(i).to_cstr()));
+  flush_stdout();
+  _exec_argv(&cstrs);
+});
 run_check :: (
   fn(
     argv : &ArrayList(String),
@@ -3857,6 +3872,10 @@ run_check :: (
   // ANY module (a spec-transparent callee can live anywhere), so the arms
   // table is on.
   set_retain_walk_contexts(watch || watch_once);
+  // `YO_DEBUG_PARSES_BEFORE=<n>` numbers every file's parses from `n`: what is printed has to be
+  // the same, and near the last number a watch starts anew.
+  parses_before := debug_knob(`YO_DEBUG_PARSES_BEFORE`).map(text => text.parse(usize).unwrap_or(usize(0)));
+  if(watch || watch_once || parses_before.is_some(), give_every_parse_its_rows(parses_before.unwrap_or(usize(0))));
   set_owner_logs_enabled(watch || watch_once);
   if(report, _keep_bodies_to_prove());
   // The YIR builder reads what codegen reads (a destructuring's lends, an
@@ -3926,7 +3945,9 @@ run_check :: (
     try(run_watch_once(&files, std_path.clone(), io));
   });
   if(watch, {
-    try(run_check_watch(&files, std_path.clone(), poll_ms, io));
+    try(run_check_watch(&files, std_path.clone(), poll_ms, _current_rss_mb, io));
+    println("watch: starting anew");
+    _restart();
   });
   if(failed > usize(0), {
     return(.Err(dyn(Box.new(`check: ${failed.to_string()} file(s) failed evaluator coverage`))));
@@ -7253,6 +7274,8 @@ run_compile :: (
     // every compile of one process (the identity counters below are a
     // different namespace and stay cold-only).
     emission_occurrence_reset();
+    // They are made from positions, and a clean build has the rows of the text.
+    assert(!parses_have_rows(), "rows of a watch in a compile");
     fresh_local_counts_reset();
     ref_spill_counter_reset();
     closure_capture_counter_reset();

@@ -34,4 +34,4 @@ The comparison is older than v0.2.96, but v0.2.95 looked an entry file up under 
 
 A round also compares the tokens, statement by statement, without white space and comments. When more statements differ in their tokens than definitions differ in their trees, it checks the whole file and its importers. An edit of comments or layout still checks nothing.
 
-A binding without `mut` at the very position where one with `mut` stood is [another fault](../2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md), still open.
+A binding without `mut` at the very position where one with `mut` stood is [another fault](2026-12-29-a-watch-takes-new-code-for-the-code-that-stood-in-its-place.md).

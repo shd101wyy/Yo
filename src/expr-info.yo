@@ -52,7 +52,7 @@
 { Environment, Variable, expr_info_env_snapshot, snapshot_env, snapshot_ring_stats, get_variables_from_env, get_variables_from_env_after, env_common_prefix_len, get_variables_from_env_before, copy_env_frames, make_environment } :: import("./env.yo");
 { Token, tokens_of_one_source } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
-{ codegen_tables_enabled, debug_knob, canonical_module_path, names_no_directory, module_text } :: import("./utils.yo");
+{ codegen_tables_enabled, debug_knob, canonical_module_path, names_no_directory, module_text, line_of_row } :: import("./utils.yo");
 { Diagnostic } :: import("./diagnostics.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -1978,7 +1978,7 @@ _drop_tree :: (fn(table : &ExprInfoTable, root : &AstExpr) -> unit)({
   id := ast_expr_id(root);
   if(g_note_dropped_records && table.data.*.with({ &id }(m) => m.get(id)).is_some(), {
     tok := ast_expr_token(root);
-    at := `${module_text(&tok.*.module_path.*)}:${tok.*.row + u32(1)}:${tok.*.column + u32(1)}`;
+    at := `${module_text(&tok.*.module_path.*)}:${line_of_row(usize(tok.*.row))}:${tok.*.column + u32(1)}`;
     _o := g_dropped_records.with_mut({ id, at }(m) => m.insert(id, at));
   });
   table.data.*.with_mut(m => m.remove(&id));
@@ -3968,7 +3968,7 @@ record_node_eval :: (fn(id : usize, tok : &Token) -> unit)({
   });
   n := match(g_node_eval_counts.with(m => m.get(&id).copied()), .Some(v) => v, .None => usize(0));
   if(n == usize(0), {
-    pl_label := `${tok.*.*.value.*}@${module_text(&tok.*.*.module_path.*)}:${(usize(tok.*.*.row) + usize(1)).to_string()}:${(usize(tok.*.*.column) + usize(1)).to_string()}`;
+    pl_label := `${tok.*.*.value.*}@${module_text(&tok.*.*.module_path.*)}:${line_of_row(usize(tok.*.*.row)).to_string()}:${(usize(tok.*.*.column) + usize(1)).to_string()}`;
     _pl := g_node_eval_labels.with_mut({ id, pl_label }(m) => m.insert(id, pl_label));
   });
   _pc := g_node_eval_counts.with_mut(m => m.insert(id, n + usize(1)));
