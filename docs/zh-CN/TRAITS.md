@@ -382,6 +382,30 @@ get_any :: (fn(use_bool : bool) -> Box(Dyn(RetI32)))({
 不需要结构体，也不需要 `Iterator` 的 impl（[GENERATORS.md](./GENERATORS.md)）；std 的
 `HashMap.keys()`、`HashMap.values()`、`Regex.find_iter` 和 `error_chain` 都是这样写的。
 
+`Impl(...)` 是整个结果，而不是结果的一部分：只有这样，调用者才知道它的类型。
+`-> Option(Impl(Tr))`、`-> Result(Impl(Iterator(Item := T)), E)` 和
+`-> Tuple(Impl(Fn() -> i32), i32)` 是错误 E0644。在另一个类型内部，请写出有名字的类型：
+
+```yo
+{ println } :: import("std/fmt");
+// 错误 E0644：-> Option(Impl(Fn() -> i64))
+adder :: (fn(a : i64, b : i64) -> Option(Box(Dyn(Fn() -> i64))))(.Some(dyn(Box.new({ a, b }() => (a + b)))));
+// 不捕获任何东西的函数就是函数指针。
+seven :: (fn() -> Option(fn() -> i64))(.Some(() -> i64(7)));
+// 类型变量可以是这样的类型：调用给出了它。
+wrap :: (fn(generic(T : Type), v : T) -> Option(T))(.Some(v));
+main :: (fn() -> unit)({
+  match(adder(i64(1), i64(2)), .Some(f) => println(&f()), .None => ()); // 3
+  match(seven(), .Some(f) => println(&f()), .None => ()); // 7
+  (five : Impl(Fn() -> i64)) = (() => i64(5));
+  match(wrap(five), .Some(f) => println(&f()), .None => ()); // 5
+});
+export(main);
+```
+
+迭代器写作 `Box(Dyn(Iterator(Item := T)))`，future 写作 `BoxFuture(T)`。参数遵循同一规则：
+`q : Option(Impl(Tr))` 是 E0644，而 `generic(T : Type), q : Option(T), where(T <: Tr)` 接收同样的值。
+
 ### Impl 与多个 Trait
 
 ```yo

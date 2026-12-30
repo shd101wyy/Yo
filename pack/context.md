@@ -145,6 +145,7 @@ export(main);
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
+  `-> Option(Impl(Tr))` is E0644.
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`). Use `T` only via its bounds
   (E0634); a `T` literal: `T.from_int_literal(0)`.
 - A generic type is a compile-time function (`Pair(i32)`):
