@@ -10,7 +10,7 @@
 { type_shape, foreign_is_signed, register_foreign_shape } :: import("../../src/layout/shape.yo");
 { shape_layout } :: import("../../src/layout/layout.yo");
 { type_key } :: import("../../src/types/type-key.yo");
-{ ForeignType, foreign_shape, _facts, _answer_lines, _refused_in, _unit_text } :: import("../../src/codegen/llvm/probe.yo");
+{ ForeignType, HeaderCall, foreign_shape, _Asked, _facts, _answer_lines, _refused_in, _unit_text } :: import("../../src/codegen/llvm/probe.yo");
 _target :: (fn(triple : &str) -> TargetInfo)(
   match(parse_target(&String.from(triple)), .Ok(t) => t, .Err(why) => panic(why.as_str()))
 );
@@ -62,8 +62,16 @@ test("llvm probe: the lines of a refused type are found and left out", {
   assert((refused(usize(0)) == usize(1)) && (refused(usize(2)) == usize(3)), "the numbers of the types");
   types := ArrayList(ForeignType).from([_type("FILE"), _type("DIR")]);
   left_out := refused.into_iter().collect(HashSet(usize));
-  text := _unit_text(&`#include <stdio.h>`, &types, &left_out);
+  calls := ArrayList(HeaderCall).from([HeaderCall(name : `getc`, text : `(FILE* a0) { int r = getc(a0); (void)r; }`), HeaderCall(name : `odd`, text : `(void) { odd(); }`)]);
+  text := _unit_text(&`#include <stdio.h>`, &_Asked(types : types, calls : calls), &left_out);
   assert(text.starts_with("#include <stdio.h>") && text.contains("sizeof(FILE)") && !text.contains("DIR"), &text);
+  // The calls are numbered after the types: the fourth line was refused.
+  assert(text.contains("#line 3 \"yo-probe\"\nvoid __yo_probe_c0(FILE* a0) { int r = getc(a0); (void)r; }") && !text.contains("odd()"), &text);
+});
+// Read off clang 18 and 21, for `mark(p)`, a macro over `setjmp(*(jmp_buf*)(p))`.
+test("llvm probe: a call that returns twice is told by its attribute", {
+  ir := `define dso_local void @__yo_probe_c0(ptr noundef %0) #0 {\n  %5 = call i32 @_setjmp(ptr noundef %4) #3\n  ret void\n}\ndeclare i32 @_setjmp(ptr noundef) #1\ndefine internal i32 @hidden(ptr noundef %0) #0 {\n  %5 = call i32 @_setjmp(ptr noundef %4) #3\n  ret i32 %5\n}\ndefine dso_local void @__yo_probe_c1(i32 noundef %0) #0 {\n  %3 = call i32 @toupper(i32 noundef %2) #31\n  ret void\n}\nattributes #1 = { nounwind returns_twice "frame-pointer"="all" }\nattributes #3 = { nounwind returns_twice }\nattributes #31 = { nounwind }\n`;
+  _is(_answer_lines(&ir), "@__yo_probe_c0 = twice\n@__yo_probe_c1 = once\n");
 });
 test("llvm probe: a recorded type has a shape and a sign", {
   int_like := _type("sig_atomic_probe");

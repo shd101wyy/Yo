@@ -560,7 +560,7 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
    [a C function that returns twice](../../issues/2026-12-30-a-c-function-that-returns-twice-returns-once-in-llvm-ir.md).
 8. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
    the compiler's own build through each backend, and the run time of the compiler built through each.
-8. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
+9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
 
 The flip is one commit per platform (a row of the default table), so it is reverted as one.
 
