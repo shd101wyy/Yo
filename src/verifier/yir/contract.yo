@@ -11,6 +11,7 @@
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { has_drop_glue, place_type } :: import("../../yir/place-type.yo");
 { type_holds_unsafe_cell } :: import("../../types/utils.yo");
+{ leads_elsewhere, lends_of } :: import("./lends.yo");
 { type_to_string } :: import("../../types/string.yo");
 /// The statements `from` up to the check at `check`, which are there for that
 /// check alone (rule V13).
@@ -263,23 +264,25 @@ _same_range :: (fn(body : &Body, at_x : &_Exit, x : &ClauseRange, at_y : &_Exit,
 _unchanged :: (fn(body : &Body, made : &mut ArrayList(Option(usize)), ensures((same.len() == body.locals.len()) && (made.len() == body.locals.len()))) -> (same : ArrayList(bool)))({
   mut(same) := ArrayList(bool).with_capacity(body.locals.len());
   made.clear();
-  for(&body.locals, l => {
-    // A cell is written through a `&` too.
-    same.push(!type_holds_unsafe_cell(&l.ty, false));
+  lends := lends_of(body);
+  for(body.locals.indices(), l => {
+    // Through its address it is written by any code. A cell is written through
+    // a `&` too.
+    same.push(!lends.by_mut(l) && !type_holds_unsafe_cell(&body.locals(l).ty, false));
     made.push(.None);
   });
   for(
     body.stmts.indices(),
     s => match(
       &body.stmts(s),
-      .Assign(dest, rv) => {
+      .Assign(dest, _) => {
         match(
           dest,
           .Some(d) => {
             l := usize(body.places(usize(d.*)).local);
             param := (body.locals(l).kind == LocalKind.Param);
             cond(
-              _leads_elsewhere(body, d.*) => (),
+              leads_elsewhere(body, d.*) => (),
               (!param && made(l).is_none() && _whole_local(body, d.*).is_some()) => {
                 made(l) = .Some(s);
               },
@@ -290,33 +293,11 @@ _unchanged :: (fn(body : &Body, made : &mut ArrayList(Option(usize)), ensures((s
           },
           .None => ()
         );
-        match(
-          rv,
-          (.Ref(true, place, _) | .AddrOf(place)) => if(!_leads_elsewhere(body, place.*), {
-            same(usize(body.places(usize(place.*)).local)) = false;
-          }),
-          _ => ()
-        );
-      },
-      .Suspend(..) => {
-        for(same.indices(), l => {
-          same(l) = false;
-        });
       },
       _ => ()
     )
   );
   same
-});
-/// Whether `place` lies outside its local, behind a reference or a raw
-/// pointer. A `Box` is the local's own.
-_leads_elsewhere :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!leads || (body.places(usize(place)).step_count > u32(0)))) -> (leads : bool))({
-  pl := body.places(usize(place));
-  mut(leads) := false;
-  for(usize(0) .. usize(pl.step_count), i => {
-    leads = (leads || match(body.steps(usize(pl.first_step) + i), .DerefRef(_) => true, .DerefRaw => true, _ => false));
-  });
-  leads
 });
 /// Whether control runs through the statements before `end` once, from the
 /// first of them, and leaves them at `end` alone.

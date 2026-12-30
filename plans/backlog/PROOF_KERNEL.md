@@ -802,12 +802,12 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > the value moves. It names no local that owns no memory and whose address never left the body (the table below): nobody was given
 > that address. A reference that the function is handed names no local of the function: the local was not there yet.
 >
-> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`_note_lends`), and there is no arm for
+> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`src/verifier/yir/lends.yo`, which the walk of a body and a contract at a call both ask), and there is no arm for
 > "the rest": a new kind does not compile until it is decided there. What cannot be told counts as lent.
 >
 > | What the body does | Whose address leaves |
 > | --- | --- |
-> | `ref`, `addr_of` | the place's |
+> | `ref`, `addr_of` | the place's. Of one behind a reference or a raw pointer in a local, not the local's: who gets the address of `p.*` has no way to `p` (`tests/prove-yir/reborrows.yo`) |
 > | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
 > | a call of a closure or through a `Dyn` | the receiver's |
 > | a call of the run time that is handed a frame, a future or a variable list | its operands' |
