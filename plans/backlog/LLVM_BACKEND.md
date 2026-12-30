@@ -317,10 +317,12 @@ frame is laid out after optimization and is smaller, and the two backends would 
   Rung 2: named locals with
   scalar and pointer types. Rung 3: aggregate types from `type_shape`. The flip needs rungs 1 and 2. The C path's
   `#line` shows C-level variables under mangled names today, so rung 2 is not a loss.
-- **ASan and TSan**: the attribute on every function when `--sanitize` asks (M: without it the overrun and the race
-  are missed with rc 0; with it both are caught). Under ASan the printer also writes `llvm.lifetime.end` at each
-  `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it does not). So
-  use-after-scope tests the lowering's storage ends on every run, which no test does today.
+- **ASan and TSan**: the attribute on every function when `--sanitize` asks (`src/sanitizer.yo`; M: without it the
+  overrun and the race are missed with rc 0; with it both are caught). Under ASan the printer also writes
+  `llvm.lifetime.end` at each `storage_dead` (M: ASan then reports `stack-use-after-scope`, and without the marker it
+  does not). So use-after-scope tests the lowering's storage ends on every run, which no test does today. *Not written
+  yet: a local of a loop's body is assigned again after its end, so its storage needs a `llvm.lifetime.start` too, and
+  YIR states no point for one.*
 - **UBSan**: none over IR. The overflow, shift, bounds and division checks are YIR's own and are always on. For the
   rest the printer has a **self-check mode** (`YO_IR_CHECK`): before a `load` or `store` through a computed pointer it
   tests null and alignment and traps. It runs over the suite in CI. `ubsan.yml` stays on the C backend, where it
@@ -491,7 +493,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame. **Written** for v0.2.97: `gen` and `coro`, that is the step, `next` or `resume`, `drop`, and the literal that makes a frame. The tasks of `io.async` too: the literal, a body that never waits, the step of one that does, the starts and the blocking waits. A wait, a start and the address of a field of a task's frame are functions of the C unit, which are inlined at the link; the run time's protocol is written once, by the C printer | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
 | `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
-| `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
+| `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. A `sym` of a header's function names a function of the C unit that calls it (v0.2.98). Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
 | `ll-ci` | the legs, the twin compilers, the fixpoint through LLVM, the compiler matrix, `scripts/backend-bisect.sh`, `backend-c.yml` | `.github/workflows/`, `scripts/` | each of the above as it lands | scripts |
 | `ll-surface` | the flags, the build builtin, the error, both manuals, the pack, `INSTALL`, `AGENTS.md`, the install scripts | `src/cli.yo` (flags), `docs/`, `pack/` | v0.2.98 | 800 to 1,500 and the docs |
 
@@ -618,7 +620,7 @@ type of a header too. The third column counts the step of a generator and of a c
 one the step of a task too. A type variable was open, and a closure's record no result, only in the signature the
 printers were handed: an instance's result is the type of its body.
 
-What is left to C: a body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)),
+What is left to C: a body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/fixed/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)),
 and 35 of the 44 are trials of a generic definition. The two with an open type variable are trials too,
 `MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
 through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
@@ -699,9 +701,22 @@ count of G-L starts again and the missing oracle is added first; a second one ho
   - *Stack probes*: LLVM calls `__chkstk` where a frame needs it, with nothing in the IR.
   - *Thread-local storage*: a function of the C unit gives the address, so the IR has none.
 
-  *The language suite and std* ran on 2026-12-29 with `YO_BACKEND=auto` at `-O0` and no sanitizer, with the printer of
-  `ll-async`. On x64 (all of it), 110,187 of 110,236 functions came from IR and 8,468 tests passed. On arm64 (one shard of
-  four, and std), 29,663 of 29,679, and 1,896 tests passed, with the same file not compiling. The 49 that x64 left to C: 41 with no lowered body (31 of them
+  *The language suite and std* ran with `YO_BACKEND=auto` at `-O0` and no sanitizer, on x64 on 2026-12-29 and on arm64 on
+  2026-12-30, there on Linux too (the first run of the suite through LLVM on that target):
+
+  | Target | Functions from IR | Tests passed | Tests failed |
+  | --- | --- | --- | --- |
+  | Windows x64 | 110,187 of 110,236 | 8,468 | 49 |
+  | Windows arm64 | 110,550 of 110,616 | 8,495 | 54 |
+  | Linux arm64 | 114,259 of 114,301 | 8,535 | 54 |
+
+  The 54 are one file, `tests/async/sm-ownership.test.yo`, which the front end refuses (E0644) with every backend; no other
+  test failed on arm64. Of the
+  66 that Windows arm64 left to C, 24 take or return a struct of a zero-length array by value: Microsoft's C gives it four
+  bytes, which x64 passes and arm64 does not. They are printed since. 41 of the other 42 are left on Linux as well: trials of
+  a generic definition, mostly.
+
+  The 49 that x64 left to C: 41 with no lowered body (31 of them
   abstract trials), 4 calls of `BCryptGenRandom` (printed since), 2 with an open type variable, 1 call of a variadic C
   function value, and 1 enum whose tag Microsoft's `int` cannot hold, which C keeps by design. 49 tests did not pass on
   x64, 48 of them in one file that did not compile. Both causes are in the printer for every platform and reproduce on Linux.

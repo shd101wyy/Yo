@@ -180,7 +180,9 @@ Checker :: struct(
   _unit : Memo,
   /// The values of constants and the right sides of rules, at given levels.
   _values : Memo,
-  _rules : Memo
+  _rules : Memo,
+  /// By a recursor's constant and its levels: 1 when its major premise is a proof, else 0.
+  _proof_major : Memo
 );
 impl(
   Checker,
@@ -210,7 +212,8 @@ impl(
       _unequal : Memo.new(),
       _unit : Memo.new(),
       _values : Memo.new(),
-      _rules : Memo.new()
+      _rules : Memo.new(),
+      _proof_major : Memo.new()
     )
   }),
   /// Starts a declaration with the universe parameters `params`: nothing that
@@ -230,6 +233,7 @@ impl(
     self._unit.clear();
     self._values.clear();
     self._rules.clear();
+    self._proof_major.clear();
   }),
   /// How many judgements the declaration has taken so far.
   steps : (fn(self : &Self, ensures(r == self._steps)) -> (r : u64))(self._steps),
@@ -843,8 +847,17 @@ impl(
     if(rec.k, {
       major = try(self._k_constructor(major, rec, ind));
     });
-    mt := try(self.infer(major));
-    if(!try(self.is_prop(mt)), {
+    // The major premise has the type `I params indices` at levels that the recursor's
+    // give, so its universe is the same for every use of the recursor at these levels.
+    // The answer only decides whether the major premise is evaluated before its
+    // constructor is looked for: no answer makes a step that is not a rule's.
+    (mut(proof) : u32) = self._proof_major.get(n.a, n.b);
+    if(proof == NONE, {
+      mt := try(self.infer(major));
+      proof = if(try(self.is_prop(mt)), u32(1), u32(0));
+      self._proof_major.put(n.a, n.b, proof);
+    });
+    if(proof == u32(0), {
       major = try(self.whnf(major));
     });
     if(self.st.is_nat(major), {

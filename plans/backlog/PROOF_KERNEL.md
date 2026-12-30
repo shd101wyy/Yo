@@ -583,7 +583,7 @@ lake exe cache get
 # 3. The export of the module `Mathlib` and everything it depends on, Lean core included.
 lake env lean4export Mathlib > mathlib.ndjson
 # 4. The check. The three axioms are the ones Mathlib uses; any other is refused.
-#    (Today that also refuses `sorryAx`, which Init declares and nothing uses: KERNEL_LEAN_CORE_TRIAL.md, section 6.)
+#    `sorryAx`, which Init declares and nothing uses, is reported apart and not refused.
 yo kernel check mathlib.ndjson --axioms propext,Quot.sound,Classical.choice
 ```
 

@@ -23,7 +23,7 @@
 { getenv } :: import("std/libc/stdlib");
 { current_exe, current_dir : process_current_dir } :: import("std/env");
 env_mod :: import("std/env");
-{ record_input_file, input_hashing_enabled, module_load_begin, module_load_end, module_cache_hit } :: import("./input-record.yo");
+{ record_input_file, input_hashing_enabled, module_load_begin, module_load_end, module_cache_hit, module_cycle_hit } :: import("./input-record.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { Instant } :: import("std/time/instant");
 { profile_record_module, module_text, ROWS_PER_PARSE, parse_of_row, rows_of_next_parse } :: import("./utils.yo");
@@ -40,7 +40,7 @@ env_mod :: import("std/env");
   BK_COLON,
   BK_IMPORT
 } :: import("./expr.yo");
-{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
+{ fnv1a64, printed_code_hash, canonical_module_path, canonical_module_file, names_no_directory, module_fs_path, module_key_of_path, is_std_module_key, name_entry_module, forget_entry_spelling, module_shown_path, set_std_module_root, set_project_module_root, has_project_module_root, project_module_root, PRELUDE_MODULE_KEY } :: import("./utils.yo");
 { ExprInfoTable, purge_expr_side_tables, set_name_path_sharing, scope_release_set_table, global_allocator_begin_entry } :: import("./expr-info.yo");
 { parse_from_row } :: import("./parser.yo");
 { test_part_program } :: import("./test-harness.yo");
@@ -2317,6 +2317,21 @@ _dependency_root_files :: (fn(manifest_path : &Option(String), ensures(r.is_empt
   );
   out
 });
+/// The root directory of the project of `target`, a file or directory, and its manifest.
+_project_of :: (fn(target : &String, ensures(!r.0.is_empty())) -> (r : Tuple(String, Option(String))))({
+  file := canonical_module_file(target);
+  own_dir := if(file.ends_with(".yo"), Path.new(file.as_str()).parent().map(d => d.to_string()).unwrap_or(file.clone()), file.clone());
+  manifest := find_manifest(&own_dir);
+  project_file := match(&manifest, .Some(m) => Option(String).Some(m.clone()), .None => find_upwards(&own_dir, "build.yo"));
+  root := match(&project_file, .Some(m) => Path.new(m.as_str()).parent().map(d => d.to_string()).unwrap_or(own_dir.clone()), .None => own_dir.clone());
+  (root, manifest)
+});
+/// Whether `target` is of the project that this process names its modules from
+/// (`mm_set_project_root`).
+mm_is_of_this_project :: (fn(target : &String, ensures(!r || has_project_module_root())) -> (r : bool))({
+  (root, _manifest) := _project_of(target);
+  has_project_module_root() && (canonical_module_file(&root) == canonical_module_file(project_module_root()))
+});
 /// Name the project this process works on after its first target, the file or
 /// directory `target` as typed, before any of its modules is loaded: modules
 /// are keyed by their path from the project's root
@@ -2332,11 +2347,7 @@ mm_set_project_root :: (fn(target : &String) -> unit)({
   });
   // std's name comes before the project's, so it is known first.
   set_std_module_root(&resolve_std_path());
-  file := canonical_module_file(target);
-  own_dir := if(file.ends_with(".yo"), Path.new(file.as_str()).parent().map(d => d.to_string()).unwrap_or(file.clone()), file.clone());
-  manifest := find_manifest(&own_dir);
-  project_file := match(&manifest, .Some(m) => Option(String).Some(m.clone()), .None => find_upwards(&own_dir, "build.yo"));
-  root := match(&project_file, .Some(m) => Path.new(m.as_str()).parent().map(d => d.to_string()).unwrap_or(own_dir.clone()), .None => own_dir.clone());
+  (root, manifest) := _project_of(target);
   mut(beside) := ArrayList(String).new();
   cwd := match(process_current_dir(), .Ok(c) => c.normalize().to_string(), .Err(_) => String.new());
   if(root.starts_with(`${cwd}/`), beside.push(cwd));
@@ -2780,11 +2791,15 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
     .None => ()
   );
   if(module_cache_has(path.clone()), {
+    // The compile may have found the module evaluated (`build-copies.yo`), and its input record
+    // needs what that load read.
+    module_cache_hit(path);
     return(load_module_from_cache(path));
   });
   match(
     loading_env(path.clone()),
     .Some(env) => {
+      module_cycle_hit(path);
       note_partial_load();
       return(
         LoadModuleResult(
@@ -2820,6 +2835,15 @@ demand_load_module :: (fn(path : &String) -> LoadModuleResult)({
     .None => ()
   );
   load_module_from_cache(path)
+});
+/// Evaluate std's module `key` with no file that imports it: whether that ended without an error.
+/// The error is dropped, for the compile that needs the module reports it.
+mm_evaluate_std_module :: (fn(key : &String, std_path : &String, ensures(!ok || module_cache_has(key))) -> (ok : bool))({
+  mm_set_loader_context(std_path);
+  register_evaluate_expression();
+  result := demand_load_module(key);
+  _said := _take_load_error();
+  result.module_error.is_none() && module_cache_has(key)
 });
 // ---------------------------------------------------------------------------
 // Loading a file
@@ -3356,6 +3380,7 @@ mm_load_file :: (
     if(verbose, {
       emit_chatter(`check: ${shown_path} — evaluator OK`);
     });
+    module_load_end(&String.from(PRELUDE_MODULE_KEY), entry_touch_mark);
     // The FIRST load of the prelude answers with the same namespace the cache
     // hit above does — `yo doc <one file>` reaches the prelude by this path,
     // not by that one.
@@ -3440,7 +3465,7 @@ mm_preload_prelude :: (
     // Build the O(1) prelude variable cache here rather than inside
     // `mm_load_file`, to avoid interference with the compile path.
     match(g_cached_prelude_env.clone(), .Some(pe) => build_prelude_var_cache(&pe), .None => ());
-  });
+  }, module_cache_hit(&String.from(PRELUDE_MODULE_KEY)));
   .Ok(ok)
 });
 /// The front door for a subcommand that just needs a `.yo` file evaluated for
@@ -3485,6 +3510,8 @@ export(
   mm_resolve_import_abs,
   mm_register_manifest_import_roots,
   mm_set_project_root,
+  mm_is_of_this_project,
+  mm_evaluate_std_module,
   mm_invalidate_document,
   mm_set_open_document,
   mm_forget_open_document,

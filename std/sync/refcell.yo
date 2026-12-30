@@ -28,15 +28,13 @@
 //! support that releases a mark at the end of the enclosing expression and
 //! rejects binding the projection (plans/archive/VALUES_BY_DEFAULT.md §6 "Decision
 //! 46"). The marks and the value are an `UnsafeCell` (the prelude's
-//! interior-mutability primitive) in a `Box` of their own (one allocation),
-//! until the cell is stored inline.
+//! interior-mutability primitive) in the cell itself: a cell allocates nothing.
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 
-/// The marks and the value, in the `UnsafeCell` behind the `RefCell`'s
-/// `Box`: a `self : &Self` receiver of a `RefCell` is a copy of the handle
-/// (its `UnsafeCell` is not inline), so the marks it writes must live where
-/// every copy points.
+/// The marks and the value. They lie in the `RefCell` itself: a `&` of a type
+/// that holds an `UnsafeCell` in its own storage is passed as an address, so a
+/// method writes the marks of the caller's cell.
 _RefCellSlot :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
     /// `0` = free, `n > 0` = `n` running `with` bodies, `-1` = a running
@@ -65,11 +63,11 @@ _RefCellSlot :: (fn(comptime(T) : Type) -> comptime(Type))(
 /// across threads, share an `Arc(Mutex(T))` or `Arc(RwLock(T))`.
 RefCell :: (fn(comptime(T) : Type) -> comptime(Type))(
   struct(
-    _slot : Box(UnsafeCell(_RefCellSlot(T)))
+    _slot : UnsafeCell(_RefCellSlot(T))
   )
 );
 // The marks are plain integers: two threads reading one cell would race on
-// them. `Send` derives from `T` (the `Box` owns the slot).
+// them. `Send` derives from `T` (the cell owns the slot).
 impl(generic(T : Type), RefCell(T), !Sync());
 
 /// Restores a cell's mark when an access ends, by a normal or an early return.
@@ -101,10 +99,10 @@ impl(
   RefCell(T),
   /// A new cell holding `value`, with no access running.
   new : (fn(value : T) -> Self)(
-    Self(_slot : Box.new(UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : value))))
+    Self(_slot : UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : value)))
   ),
   /// The slot's place, inside the cell's `UnsafeCell`.
-  _slot_ptr : (fn(self : &Self, ensures(r == unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*))))) -> (r : *_RefCellSlot(T)))(unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot.*)))),
+  _slot_ptr : (fn(self : &Self, ensures(r == unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot))))) -> (r : *_RefCellSlot(T)))(unsafe(UnsafeCell(_RefCellSlot(T)).raw_get(addr_of(self._slot)))),
   /// Run `body` with the value lent read-only, and return its result —
   /// Rust's `borrow()` with the guard's scope. Panics if a `with_mut` body
   /// of this cell is running.
@@ -192,11 +190,9 @@ impl(
   /// `Rc(RefCell(T))` reaches this only through `Rc.try_unwrap`, which needs
   /// the only handle.
   ///
-  /// The value moves out of the cell's `Box` (`Box.into_inner`), so a
-  /// move-only `T` works
-  /// (issues/fixed/2026-10-23-a-move-only-payload-cannot-move-out-of-a-box.md).
+  /// The value moves out, so a move-only `T` works.
   into_inner : (fn(self : Self) -> T)(
-    match(self, { _slot : slot } => match(slot.into_inner().into_inner(), { _borrow : _, _value : value } => value))
+    match(self, { _slot : slot } => match(slot.into_inner(), { _borrow : _, _value : value } => value))
   ),
   /// Move the slot's value out and `value` in, leaving `mark` as the slot's
   /// mark; the caller has checked the old mark.
@@ -249,9 +245,7 @@ impl(
       unsafe(consume(slot.*._borrow = (slot.*._borrow + isize(1))));
       _release := _RefCellRelease(_mark : unsafe(addr_of(slot.*._borrow)), _taken : isize(1));
       Self(
-        _slot : Box.new(
-          UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : unsafe(slot.*._value.clone())))
-        )
+        _slot : UnsafeCell(_RefCellSlot(T)).new(_RefCellSlot(T)(_borrow : isize(0), _value : unsafe(slot.*._value.clone())))
       )
     })
   )

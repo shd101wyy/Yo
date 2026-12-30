@@ -45,17 +45,18 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ EvalValue, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
+{ EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
-{ type_carries_origin, is_future_value_type, kept_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
+{ subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
+{ type_carries_origin, is_future_value_type, kept_some_types, kept_free_some_types, none_is_open, resolution_chain_end, is_opaque_impl_type, type_has_no_open_some } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalContext, current_forcing_def, in_ghost_context, in_def_time_trial } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
@@ -76,7 +77,7 @@
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
-{ lower_bind } :: import("./bindings.yo");
+{ lower_bind, lower_definition } :: import("./bindings.yo");
 { lower_control, lower_beside } :: import("./control.yo");
 { lower_match } :: import("./match.yo");
 { lower_call, extern_ref } :: import("./calls.yo");
@@ -518,6 +519,9 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
   match(
     kind,
     .NoStep(_) => {
+      if(ast_expr_is_fn_call_of(node, BK_CONST, Option(usize).Some(usize(2))), {
+        return(lower_definition(lx, node, want));
+      });
       note_citation(lx, node);
       if(ast_expr_is_fn_call_of(node, BF_GLOBAL_ASM, Option(usize).None), {
         try(note_file_asm(lx, node));
@@ -848,8 +852,8 @@ _bind_instance :: (fn(lx : &mut Lower, root : &AstExpr, ensures(lx.b.body.stmts.
 /// `io.async` instance (an opaque type the await graph names) nor an
 /// `Impl(...)` whose hidden type is not known yet. What `_open_reason`
 /// counts as a trial, asked of one type.
-_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))({
-  somes := kept_some_types(t);
+_names_type_variable :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))({
+  somes := kept_free_some_types(t);
   (mut(i) : usize) = usize(0);
   while(i < somes.len(), i = (i + usize(1)), {
     chain_end := resolution_chain_end(&somes(i));
@@ -900,7 +904,8 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
           // definition-time evaluation of a body that is evaluated again
           // at each call. No local of such a body need name the variable
           // (`(fn(comptime(U) : Type) -> Impl(Fn() -> usize))(() => size_of(U))`).
-          unbound := match(v.*.value().get(usize(0)), .Some(value) => (is_unknown_val(&value) || match(&value, Rc(.TypeVal(t)) => _names_type_variable(t), _ => false)), .None => false);
+          // A C function's value is an unknown one whose type names it.
+          unbound := match(v.*.value().get(usize(0)), .Some(value) => ((is_unknown_val(&value) && c_function_known_as(&value).is_none()) || match(&value, Rc(.TypeVal(t)) => _names_type_variable(t), _ => false)), .None => false);
           if(unbound, {
             return(.Ok(false));
           });
@@ -932,24 +937,56 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
+/// The closed type that the type variable `variable` is bound to where the body
+/// rooted at `root` stands. `.None` in the trial of a generic body.
+_bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(bound.is_none() || is_some_type(variable))) -> (bound : Option(TypeValue)))({
+  name := match(variable, Rc(.SomeT({ name })) => name.clone(), _ => return(.None));
+  info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
+  match(
+    scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
+    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)), .Some(Rc.clone(ty)), .None),
+    _ => .None
+  )
+});
+/// Whether `ty` is an `Impl(...)`, and no type variable that a call binds.
+_is_impl :: (fn(ty : &TypeValue, ensures(!impl_type || is_some_type(ty))) -> (impl_type : bool))(match(ty, Rc(.SomeT({ name : name })) => (name.* == "Impl"), _ => false));
 /// The type `slot` of a function's result; when it is an opaque `Impl(...)`
 /// whose hidden type is not known yet, the same type carrying it: the type of
 /// the function's body `root`, or what that one hides, or that type itself
 /// when it is an `io.async` instance. The evaluator gives the function's own
 /// type the resolution by the first two after the body is evaluated
 /// (calls/function-type.yo), which is after the hook.
-_opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(is_some_type(&opened) == is_some_type(slot))) -> (opened : TypeValue))({
-  if(!is_some_type(slot), {
-    return(Rc.clone(slot));
+///
+/// A result written as a name is a binder's slot (`t_binder_slot`), also where
+/// the name is a `::` of an `Impl(...)`.
+_opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(!is_some_type(&opened) || match(declared, Rc(.ValueSlot(_)) => true, _ => is_some_type(declared)))) -> (opened : TypeValue))({
+  slot := match(declared, Rc(.ValueSlot(held)) => if(_is_impl(held), Rc.clone(held), Rc.clone(declared.*)), _ => Rc.clone(declared.*));
+  if(!is_some_type(&slot) && none_is_open(kept_some_types(&slot)), {
+    return(slot);
   });
-  given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(Rc.clone(slot)));
+  given := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i.ty(), .None => return(slot));
+  // An instance whose argument is a closure keeps the declared `Box(V)`
+  // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
+  // Its scope knows `V`.
+  if(!is_some_type(&slot), {
+    mut(bound) := subst_new();
+    for(kept_some_types(&slot), variable => {
+      match(
+        _bound_in_scope(&variable, root, infos),
+        .Some(ty) => match(&variable, Rc(.SomeT({ name : name, frame_level : level })) => subst_add(&mut bound, name, level.*, &ty), _ => ()),
+        .None => ()
+      );
+    });
+    return(substitute(&mut bound, &slot));
+  });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
   // usize)` hides one capture record for each `U`). A root that ends in
   // `return(value)` is typed `unit` or `never` and says nothing; the slot
   // keeps what it has then.
+  // An instance at `T = unit` ends in a `unit` too, and its scope knows `T`.
   if(is_unit_type(&given) || is_never_type(&given), {
-    return(Rc.clone(slot));
+    return(_bound_in_scope(&slot, root, infos).unwrap_or(slot));
   });
   // An `io.async(...)` value's type is the instance itself: an opaque type
   // with no resolution that the await graph names. The evaluator leaves
@@ -962,7 +999,7 @@ _opened :: (fn(slot : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensur
     await_graph_instance_of(&given).is_some() => Option(TypeValue).Some(given),
     true => Option(TypeValue).None
   );
-  match(hidden, .Some(h) => t_with_resolution(slot, &h), .None => Rc.clone(slot))
+  match(hidden, .Some(h) => t_with_resolution(&slot, &h), .None => _bound_in_scope(&slot, root, infos).unwrap_or(slot))
 });
 /// Lower one body: the result local, the parameters, the root assigned to
 /// the result, the body's own drops (its by-value parameters' among them),
@@ -1207,7 +1244,7 @@ _holds_opaque :: (fn(body : &Body, ensures(!holds || (body.stmts.len() > usize(0
 /// an `io.async` instance: a type variable bound to nothing, or an `Impl(...)`
 /// with no hidden type. A hidden type is read for the variables it names in
 /// turn (a closure that captured the parameter).
-_open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t).len() > usize(0)))) -> (ends : ArrayList(TypeValue)))({
+_open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_free_some_types(t).len() > usize(0)))) -> (ends : ArrayList(TypeValue)))({
   mut(ends) := ArrayList(TypeValue).new();
   mut(work) := ArrayList(TypeValue).new();
   work.push(Rc.clone(t.*));
@@ -1217,7 +1254,7 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
     match(
       work.pop(),
       .Some(part) => {
-        somes := kept_some_types(&part);
+        somes := kept_free_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           chain_end := resolution_chain_end(&somes(i));
@@ -1245,7 +1282,7 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_some_types(t)
 /// and wrong for a closure (issues/fixed/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md).
 _hides_unknown :: (fn(t : &TypeValue, ensures(!unknown || !_open_ends(t).is_empty())) -> (unknown : bool))(_open_ends(t).iter().any(end => !is_future_value_type(end)));
 /// Whether `t` names such a variable.
-_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
+_names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
 /// Whether all that keeps `body` open is the futures that function values give
 /// (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`), or a call of a function
 /// whose own future is not known yet. Nothing says here which future it is.
@@ -1356,7 +1393,7 @@ _open_reason :: (fn(body : &Body, ensures(reason.len() > usize(0))) -> (reason :
       work.pop(),
       .Some(part) => {
         at := match(from.pop(), .Some(l) => l, .None => usize(0));
-        somes := kept_some_types(&part);
+        somes := kept_free_some_types(&part);
         (mut(i) : usize) = usize(0);
         while(i < somes.len(), i = (i + usize(1)), {
           hidden := resolution_chain_end(&somes(i));
@@ -1846,9 +1883,11 @@ _is_abstract :: (fn(ctx : &EvalContext, ensures(!abstract || (ctx.currently_spec
 ///   of a function whose declared result is `comptime(…)`);
 /// - "skipped: expected error" (a body inside the argument of a
 ///   `comptime_expect_error`, whose error may come after the body ended).
-///   Neither of the two holds for an instance when codegen prints from the
-///   lowered bodies (`g_emits`): the program can call the instance that a
-///   compile-time call or such an argument was the first to ask for;
+///   Neither of the two holds when codegen prints from the lowered bodies
+///   (`g_emits`), for an instance (the program can call the one that a
+///   compile-time call or such an argument was the first to ask for) and for
+///   a method that a type constructor's call defines
+///   (`FuncOrAsyncBlockCtx.executed`);
 /// - "skipped: mistyped body" (a body whose type is not its declared
 ///   result's, which the evaluator refuses after the body ended:
 ///   `_mistyped`);
@@ -1908,7 +1947,9 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
     .Some(sf) => match(&own_id, .Some(id) => if((sf.original_func_id == id.*) || (sf.specialized_func_id == id.*), Option(FuncId).Some(sf.specialized_func_id.clone()), Option(FuncId).None), .None => Option(FuncId).None),
     .None => Option(FuncId).None
   );
-  if((ctx.ctfe_depth > usize(0)) && specialized.is_none(), {
+  // The method of `impl(S, …)` in a type constructor is defined by the call of
+  // the constructor, and runs in the program.
+  if(fb.executed && specialized.is_none(), {
     _count(String.from("skipped: compile-time execution"));
     return(());
   });

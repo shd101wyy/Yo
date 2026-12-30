@@ -13,6 +13,7 @@
 // listed at the bottom so the ratchet stays one place to read.
 { String } :: import("std/string");
 { assert, panic } :: import("std/assert");
+{ RefCell } :: import("std/sync/refcell");
 // ---------------------------------------------------------------------------
 // issues/fixed/comptime-str-passed-where-string-is-declared-emits-invalid-c.md
 // (landed in #856): a comptime literal argument is checked against a concrete
@@ -998,10 +999,16 @@ test("soundness: a value struct cannot reach itself by value", {
     _bad_option :: struct(n : i64, memo : Option(Self));
     ()
   }, "recursive value struct");
+  // A `RefCell` holds its value in its own storage, so it cuts no path.
+  comptime_expect_error({
+    _bad_cell :: struct(n : i64, next : RefCell(Option(Self)));
+    ()
+  }, "recursive value struct");
   // Indirection keeps the working shapes working: a Box or an Rc cuts the
   // path (both are pointer-sized).
   _ok_box :: struct(n : i64, memo : Option(Box(Self)));
   _ok_rc :: struct(n : i64, next : Option(Rc(Self)));
+  _ok_cell :: struct(n : i64, next : RefCell(Option(Rc(Self))));
   comptime_assert(true, "the indirect forms still check");
 });
 // issues/fixed/option-self-field-on-environment-splits-into-two-c-types.md:
