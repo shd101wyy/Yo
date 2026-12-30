@@ -1,6 +1,6 @@
-# `install.sh --from-source` does not link OpenSSL, and the published C needs it
+# `install.sh --from-source` asks for a file that no release has, and does not link OpenSSL
 
-**Severity:** S2 — the install from the published C fails at its link step on Linux.
+**Severity:** S2 — the install from the published C fails on every platform: at its download, and behind it at its link.
 
 Found 2026-12-31 while compiling the packed portable C of v0.2.96 (`yo-v0.2.96-x86_64-unknown-linux-gnu.c.gz`) with clang 21.
 
@@ -28,7 +28,21 @@ The compiler's C holds the TLS runtime of `std`, which includes `<openssl/ssl.h>
 declared weak; the other references are strong. Neither the script nor the build line at the top of the merged `yo.c`
 (`scripts/make-portable-c.sh`) names the two libraries.
 
+## The download
+
+Found the same day, by running the script against v0.2.97:
+
+```text
+curl: (22) The requested URL returned error: 404
+Unable to download https://github.com/shd101wyy/Yo/releases/download/v0.2.97/yo-v0.2.97.c.gz
+```
+
+The releases name their C by target triple (`yo-v0.2.97-x86_64-unknown-linux-gnu.c.gz`) and the script asked for
+`yo-v0.2.97-linux-x64.c.gz`, then for the merged file, which is no longer published.
+
 ## Fixed
+
+The script asks for the triple's file first (`portable_c_triple`), then for the two older names.
 
 `scripts/install.sh` finds OpenSSL as the compiler does for a program (`openssl_flags`: `pkg-config`, Homebrew's keg), adds
 it when the `yo.c` it compiles includes OpenSSL's headers (`link_flags`), and counts its development files among a source

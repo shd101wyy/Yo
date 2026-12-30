@@ -787,17 +787,31 @@ have_openssl_dev() {
   has_cmd pkg-config && pkg-config --exists openssl 2>/dev/null
 }
 
+# The C for this host: one file per platform, named by its triple. On Linux it is the glibc one, which compiles under
+# musl too (scripts/release_asset_triple.sh).
+portable_c_triple() {
+  case "$OSNAME-$arch" in
+    linux-x64)   echo "x86_64-unknown-linux-gnu";;
+    linux-arm64) echo "aarch64-unknown-linux-gnu";;
+    *) host_triple;;
+  esac
+}
+
 install_from_source() {
-  # Per-target split (2026-08-21): releases publish one ~6 MiB
-  # yo-<v>-<target>.c.gz per platform instead of the ~30 MiB merged file.
-  # Older releases only have the merged yo-<v>.c.gz — probe, then fall back.
-  cfile="yo-$VERSION-$OSARCH.c.gz"
-  curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
-  if ! download_probe "$curl_url"; then
-    info "$VERSION predates the per-target yo.c split — using the merged file."
+  # Releases publish one yo-<v>-<triple>.c.gz per platform; some older ones name it yo-<v>-<os>-<arch>.c.gz, and the
+  # oldest publish only the merged yo-<v>.c.gz. Probe in that order.
+  cfile=""
+  for name in "$(portable_c_triple)" "$OSARCH"; do
+    if [ -n "$name" ] && download_probe "$YO_DIST_BASE_URL/$VERSION/yo-$VERSION-$name.c.gz"; then
+      cfile="yo-$VERSION-$name.c.gz"
+      break
+    fi
+  done
+  if [ -z "$cfile" ]; then
+    info "$VERSION has no yo.c of its own for $OSARCH: using the merged file."
     cfile="yo-$VERSION.c.gz"
-    curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
   fi
+  curl_url="$YO_DIST_BASE_URL/$VERSION/$cfile"
   src_url="https://github.com/$YO_REPO/archive/refs/tags/$VERSION.tar.gz"
   target="$PREFIX/lib/yo/$VERSION"
   bindir="$PREFIX/bin"
