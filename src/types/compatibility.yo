@@ -16,6 +16,7 @@
 { type_to_string } :: import("./string.yo");
 { type_contains_some_type, get_all_some_types, resolve_cell_chain, is_bound_closure_identity, is_opaque_value_type, is_type_variable } :: import("./utils.yo");
 { TypeTag } :: import("./tags.yo");
+{ fnv1a64 } :: import("../utils.yo");
 { RefCell } :: import("std/sync/refcell");
 {
   is_comptime_int_type,
@@ -1770,6 +1771,124 @@ are_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)
 are_types_compatible_exact :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Identity, ArrayList(String).new())
 );
+// ---------------------------------------------------------------------------
+// Marks: what two identical types agree on, in one word each
+// ---------------------------------------------------------------------------
+/// What every type identical to this one has too, so that a cache rejects most
+/// of its entries without a walk (`type_marks_differ`). `u64(0)` is "not known":
+/// it differs from nothing. A type variable, and a self-shell whose final is not
+/// registered yet, are not known; a type that is known stays as it is.
+TypeMark :: struct(
+  /// The kind, with a struct's field labels, an enum's variant names, and the
+  /// head of a pointee.
+  head : u64,
+  /// The heads of a struct's `n` type arguments: identity compares them
+  /// wherever both sides record as many.
+  args : u64,
+  n : usize,
+  /// The heads of an enum's payloads, in order. Its recorded type arguments
+  /// say less: one that mentions a type variable is not compared.
+  payloads : u64
+);
+derive(TypeMark, Copy, Clone);
+_mark_mix :: (fn(h : u64, x : u64, ensures(r != u64(0))) -> (r : u64))((h ^ x).wrapping_mul(u64(1099511628211)) | u64(1));
+/// A label by its length and its first and last bytes.
+_mark_label :: (fn(h : u64, label : &String, ensures(r != u64(0))) -> (r : u64))({
+  bytes := label.as_bytes();
+  n := bytes.len();
+  if(n == usize(0), _mark_mix(h, u64(1)), _mark_mix(h, (u64(n) << u64(16)) | (u64(bytes(usize(0))) << u64(8)) | u64(bytes(n - usize(1)))))
+});
+_mark_labels :: (fn(from : u64, labels : &ArrayList(String), requires(from != u64(0)), ensures(r != u64(0))) -> (r : u64))({
+  (h : u64) = from;
+  for(labels, label => {
+    h = _mark_label(h, label);
+  });
+  h
+});
+_mark_of_known :: (fn(kind : u64, inner : u64, ensures(r == u64(0) == (inner == u64(0)))) -> (r : u64))(
+  if(inner == u64(0), u64(0), _mark_mix(kind, inner))
+);
+_type_mark_head :: (fn(t : &TypeValue, ensures((r == u64(0)) || !match(t, Rc(.SomeT(..)) => true, _ => false))) -> (r : u64))(
+  match(
+    t,
+    Rc(.RefineT(inner, _)) => recur(&inner.*),
+    Rc(.Unit) => _mark_mix(u64(1), u64(1)),
+    Rc(.BoolT) => _mark_mix(u64(2), u64(1)),
+    Rc(.Usize) => _mark_mix(u64(3), u64(1)),
+    Rc(.Isize) => _mark_mix(u64(4), u64(1)),
+    Rc(.Str) => _mark_mix(u64(5), u64(1)),
+    Rc(.Int(bits, signed)) => _mark_mix(if(signed.*, u64(6), u64(7)), u64(bits.*)),
+    Rc(.Float(bits)) => _mark_mix(u64(8), u64(bits.*)),
+    Rc(.Pointer(inner)) => _mark_of_known(u64(9), recur(&inner.*)),
+    Rc(.Reference(pointee, is_mut, _)) => _mark_of_known(if(is_mut.*, u64(10), u64(11)), recur(&pointee.*)),
+    Rc(.SliceT(elem)) => _mark_of_known(u64(12), recur(&elem.*)),
+    Rc(.Array(elem, _, _)) => _mark_of_known(u64(13), recur(&elem.*)),
+    Rc(.Tuple(_, elems)) => _mark_mix(u64(14), u64(elems.len())),
+    Rc(.Func({ param_types : ps })) => _mark_mix(u64(15), u64(ps.len())),
+    Rc(.DynT(..)) => _mark_mix(u64(16), u64(1)),
+    Rc(.Struct(..)) => {
+      full := resolve_struct_shell(t);
+      match(
+        &full,
+        Rc(.Struct({ field_labels : labels, field_types : tys })) => if(tys.len() == usize(0), u64(0), _mark_labels(u64(17), &labels.*.*.items)),
+        _ => u64(0)
+      )
+    },
+    Rc(.EnumT(..)) => {
+      full := resolve_enum_shell(t);
+      match(
+        &full,
+        Rc(.EnumT(_, _, names, _, _, _, _, _, _, _)) => if(names.len() == usize(0), u64(0), _mark_labels(u64(18), &names.*.*.items)),
+        _ => u64(0)
+      )
+    },
+    _ => u64(0)
+  )
+);
+/// The heads of `tys` in one word; not known when one of them is not.
+_mark_heads :: (fn(from : u64, tys : &ArrayList(TypeValue), ensures((from != u64(0)) || (r == u64(0)))) -> (r : u64))({
+  (h : u64) = from;
+  (i : usize) = usize(0);
+  while((i < tys.len()) && (h != u64(0)), i = (i + usize(1)), {
+    head := match(tys.get(i), .Some(t) => _type_mark_head(t), .None => u64(0));
+    h = _mark_of_known(h, head);
+  });
+  h
+});
+type_mark :: (fn(t : &TypeValue, ensures((r.args == u64(0)) || (r.payloads == u64(0)))) -> (r : TypeMark))({
+  full := resolve_enum_shell(&resolve_struct_shell(&t_refine_inner(t)));
+  head := _type_mark_head(&full);
+  match(
+    &full,
+    Rc(.Struct({ type_arguments : args })) => if(args.len() == usize(0), TypeMark(head : head, args : u64(0), n : usize(0), payloads : u64(0)), TypeMark(head : head, args : _mark_heads(u64(19), &args.*.*.items), n : args.len(), payloads : u64(0))),
+    Rc(.EnumT(_, _, names, fields, _, _, _, _, _, _)) => {
+      (h : u64) = if(names.len() == usize(0), u64(0), u64(20));
+      (i : usize) = usize(0);
+      while((i < fields.len()) && (h != u64(0)), i = (i + usize(1)), {
+        h = match(fields.get(i), .Some(tys) => _mark_heads(_mark_mix(h, u64(i)), &tys.*.items), .None => u64(0));
+      });
+      TypeMark(head : head, args : u64(0), n : usize(0), payloads : h)
+    },
+    _ => TypeMark(head : head, args : u64(0), n : usize(0), payloads : u64(0))
+  )
+});
+_marks_disagree :: (fn(a : u64, b : u64, ensures(!r || ((a != b) && (a != u64(0)) && (b != u64(0))))) -> (r : bool))(
+  (a != b) && (a != u64(0)) && (b != u64(0))
+);
+/// Do the marks say that no era of the one type is an era of the other? What
+/// the memo of compile-time calls asks: it takes two renditions of one enum
+/// declaration for one by their type arguments, whatever their payloads.
+type_heads_differ :: (fn(a : &TypeMark, b : &TypeMark, ensures(!r || (a.head != b.head) || (a.args != b.args))) -> (r : bool))(
+  _marks_disagree(a.head, b.head) || ((a.n == b.n) && _marks_disagree(a.args, b.args))
+);
+/// Do the marks say that the two types are not identical? `false` says nothing.
+type_marks_differ :: (fn(a : &TypeMark, b : &TypeMark, ensures(!r || (a.head != b.head) || (a.args != b.args) || (a.payloads != b.payloads))) -> (r : bool))(
+  type_heads_differ(a, b) || _marks_disagree(a.payloads, b.payloads)
+);
+/// The mark of a compile-time argument that is no type: its text, for a literal
+/// that is compared by its text (`text`), and nothing for any other.
+text_mark :: (fn(text : &String, ensures(r.head != u64(0))) -> (r : TypeMark))(TypeMark(head : (fnv1a64(text) | u64(1)), args : u64(0), n : usize(0), payloads : u64(0)));
+no_mark :: (fn(ensures((r.head == u64(0)) && (r.args == u64(0)) && (r.payloads == u64(0)))) -> (r : TypeMark))(TypeMark(head : u64(0), args : u64(0), n : usize(0), payloads : u64(0)));
 /// `are_types_compatible_exact`, and the same refinements on both: `refine(T, p)`
 /// is identical to itself alone. For the caches that decide what a call builds:
 /// with `F(T)` for `F(refine(T, p))` the predicate was gone.
@@ -1785,4 +1904,4 @@ are_types_compatible_invariant :: (fn(actual : &TypeValue, expected : &TypeValue
 are_function_types_compatible :: (fn(actual : &TypeValue, expected : &TypeValue) -> bool)(
   _compat_impl(t_refine_inner(actual), t_refine_inner(expected), _CompatMode.Flow, ArrayList(String).new())
 );
-export(are_types_compatible, are_types_compatible_exact, are_types_identical, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
+export(are_types_compatible, are_types_compatible_exact, are_types_identical, TypeMark, type_mark, text_mark, no_mark, type_heads_differ, type_marks_differ, are_types_compatible_invariant, are_function_types_compatible, set_compat_type_implements_trait_fn, impl_dispatch_hint);
