@@ -1,0 +1,162 @@
+//! What `--backend llvm` needs, and the errors of a command that does not give
+//! it (plans/backlog/LLVM_BACKEND.md §3.9 to §3.11): a C compiler that reads
+//! Yo's LLVM IR, a target the backend has, and options that have a meaning for
+//! it. No case falls back to C: what is installed never changes which backend
+//! a program gets.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ AnyError } :: import("std/error");
+{ Command } :: import("std/process/command");
+{ Backend, BUILD_THROUGH_C, backend_option_of, backend_asked, backend_for, backend_is_an_option, llvm_has_target } :: import("./backend.yo");
+{ CLANG_FLOOR } :: import("./codegen/llvm/text.yo");
+{ E_BACKEND_COMPILER, E_BACKEND_TARGET, E_BACKEND_OPTION } :: import("./diagnostics.yo");
+{ format_coded_error_with_help } :: import("./error.yo");
+{ gcc_version_of } :: import("./gcc-fault.yo");
+{ TargetInfo } :: import("./target.yo");
+{ BUNDLED_CC, cc_subcommand, find_toolchain, toolchain_pin } :: import("./toolchain.yo");
+/// Apple's numbers are its own: Apple clang 17 is made from LLVM 19, and 16
+/// from LLVM 17, which is below `CLANG_FLOOR`.
+APPLE_CLANG_FLOOR :: u32(17);
+_refuse :: (fn(code : &(str, static), message : &String, help : &String) -> Result(unit, AnyError))(.Err(dyn(Box.new(format_coded_error_with_help(code, message, help)))));
+/// The value of `--backend`, for the command `command`.
+parse_backend :: (fn(command : &str, value : &String, ensures(match(&r, .Ok(chosen) => (backend_option_of(value) == .Some(chosen.*)), .Err(_) => backend_option_of(value).is_none()))) -> (r : Result(Backend, AnyError)))(
+  match(
+    backend_option_of(value),
+    .Some(chosen) => .Ok(chosen),
+    .None => .Err(dyn(Box.new(`${command}: invalid --backend "${value}". Choices: c, llvm`)))
+  )
+);
+/// The version of the clang whose `--version` output this is, `zig cc`'s
+/// included; `.None` for another compiler.
+clang_version_of :: (fn(output : &String, ensures(match(&r, .Some(v) => (!v.is_empty() && output.contains(v)), .None => true))) -> (r : Option(String)))({
+  mark := String.from("clang version ");
+  from := match(output.find(&mark), .Some(at) => (at + mark.len()), .None => return(.None));
+  (mut(end) : usize) = from;
+  while((end < output.len()) && (((output.byte_at(end) >= u8(48)) && (output.byte_at(end) <= u8(57))) || (output.byte_at(end) == u8(46))), {
+    end = (end + usize(1));
+  });
+  if(end == from, .None, .Some(output.substring(from, end)))
+});
+/// What a C compiler says of itself, in the words of an error, and whether it
+/// reads the IR that Yo writes.
+CompilerSays :: struct(name : String, reads_ir : bool);
+derive(CompilerSays, Clone);
+/// `.None` for a program that is no C compiler this knows.
+compiler_says :: (fn(output : &String, ensures(match(&r, .Some(says) => (!says.reads_ir || clang_version_of(output).is_some()), .None => true))) -> (r : Option(CompilerSays)))({
+  match(
+    clang_version_of(output),
+    .Some(version) => {
+      apple := output.contains("Apple clang");
+      major := version.split(".").next().and_then(part => part.parse(u32).ok()).unwrap_or(u32(0));
+      return(.Some(CompilerSays(name : if(apple, `Apple clang ${version}`, `clang ${version}`), reads_ir : (major >= if(apple, APPLE_CLANG_FLOOR, CLANG_FLOOR)))));
+    },
+    .None => ()
+  );
+  gcc_version_of(output).map(version => CompilerSays(name : `gcc ${version}`, reads_ir : false))
+});
+_ask :: (fn(cc : &String, io : Io) -> Option(CompilerSays))({
+  mut(probe) := Command.new(cc.as_str());
+  match(
+    cc_subcommand(cc),
+    .Some(tool) => {
+      probe = probe.arg(tool.as_str());
+    },
+    .None => ()
+  );
+  probe = probe.arg("--version");
+  match(io.await(probe.output(io)), .Ok(out) => if(out.status.success(), compiler_says(&String.from_bytes(out.stdout.clone())), .None), .Err(_) => .None)
+});
+_no_ir_compiler :: (fn(found : &String) -> Result(String, AnyError))({
+  bundled := if(toolchain_pin().is_some(), " or run `yo toolchain install` and pass `--cc bundled`,", "");
+  .Err(
+    dyn(
+      Box.new(
+        format_coded_error_with_help(
+          E_BACKEND_COMPILER,
+          &`the LLVM backend needs clang ${CLANG_FLOOR} or newer (Apple clang ${APPLE_CLANG_FLOOR}), or zig; ${found}`,
+          &`install clang,${bundled} or ${BUILD_THROUGH_C}`
+        )
+      )
+    )
+  )
+});
+/// The C compiler of a build that has LLVM IR: `given`, the user's `--cc`, or
+/// the first on `PATH` that reads the IR when it is empty. `gcc` never is, not
+/// even on macOS, where it is Apple clang under another name: the flags of a
+/// build follow the name.
+ir_compiler :: (fn(given : &String, io : Io, ensures(match(&r, .Ok(cc) => (!cc.is_empty() && (given.is_empty() || (cc.* == given.*))), .Err(_) => true))) -> (r : Result(String, AnyError)))({
+  if(given.* == BUNDLED_CC, {
+    return(.Ok(given.clone()));
+  });
+  if(!given.is_empty(), {
+    says := _ask(given, io);
+    if((given.* != "gcc") && match(&says, .Some(s) => s.reads_ir, .None => false), {
+      return(.Ok(given.clone()));
+    });
+    return(_no_ir_compiler(&match(says, .Some(s) => `\`--cc ${given}\` is ${s.name}${if(s.reads_ir, " here, so pass \`--cc clang\`", "")}`, .None => `\`--cc ${given}\` is neither, or is not on PATH`)));
+  });
+  mut(found) := ArrayList(String).new();
+  for(ArrayList(String).from([`clang`, `cc`, `zig`, `gcc`]), name => {
+    match(
+      _ask(&name, io),
+      .Some(says) => {
+        if(says.reads_ir && (name != "gcc"), {
+          return(.Ok(name));
+        });
+        if(!found.contains(&says.name), found.push(says.name.clone()));
+      },
+      .None => ()
+    );
+  });
+  if(find_toolchain().is_some() || (found.is_empty() && toolchain_pin().is_some()), {
+    return(.Ok(String.from(BUNDLED_CC)));
+  });
+  _no_ir_compiler(&if(found.is_empty(), String.from("no C compiler was found"), `found only ${found.join(", ")}`))
+});
+/// Refuse a target that `--backend llvm` does not build.
+check_backend_target :: (fn(target : &TargetInfo) -> Result(unit, AnyError))(
+  if(
+    backend_is_an_option() && (backend_asked() == Backend.Llvm) && !llvm_has_target(target),
+    _refuse(E_BACKEND_TARGET, &`the LLVM backend does not build ${target.triple}`, &String.from(BUILD_THROUGH_C)),
+    .Ok(())
+  )
+);
+/// Whether a build through the LLVM backend would leave the functions in IR out
+/// of what `--sanitize <kind>` checks. The leak check reads the heap at the end
+/// of the program and is in no function.
+sanitizer_not_in_ir :: (fn(kind : &String, ensures(left_out == !(kind.is_empty() || (kind.* == "leak")))) -> (left_out : bool))(!kind.is_empty() && (kind.* != "leak"));
+/// The options of one compile that only one of the backends has a meaning for.
+BackendOptions :: struct(
+  /// `--emit-llvm <path>`, empty when absent.
+  emit_llvm_to : String,
+  emit_c : bool,
+  /// `--emit-c-to <path>`, empty when absent.
+  emit_c_to : String,
+  line_directives : bool,
+  static_library : bool,
+  /// `--sanitize <kind>`, empty when absent.
+  sanitize : String
+);
+/// Refuse an option that the backend of `target` has no place for. What
+/// `YO_BACKEND` chose is refused only what cannot be made: the compiler's own
+/// tests look at the C half too.
+check_backend_options :: (fn(o : &BackendOptions, target : &TargetInfo) -> Result(unit, AnyError))({
+  through_c := String.from(BUILD_THROUGH_C);
+  if(backend_for(target) == Backend.C, {
+    return(if(o.emit_llvm_to.is_empty(), .Ok(()), _refuse(E_BACKEND_OPTION, &String.from("`--emit-llvm` writes the LLVM IR of a program, and this build goes through C"), &String.from("add --backend llvm"))));
+  });
+  if(!o.emit_c_to.is_empty() || (o.emit_c && backend_is_an_option()), {
+    return(_refuse(E_BACKEND_OPTION, &`\`${if(o.emit_c, "--emit-c", "--emit-c-to")}\` writes the C of a program, and this build makes LLVM IR of its functions`, &`write the IR with --emit-llvm <path>, or ${through_c}`));
+  });
+  if(o.static_library, {
+    return(_refuse(E_BACKEND_OPTION, &String.from("a static library is not built through the LLVM backend yet"), &through_c));
+  });
+  if(o.line_directives && backend_is_an_option(), {
+    return(_refuse(E_BACKEND_OPTION, &String.from("`--line-directives` maps C back to Yo, and this build makes LLVM IR of its functions"), &through_c));
+  });
+  if(sanitizer_not_in_ir(&o.sanitize) && backend_is_an_option(), {
+    return(_refuse(E_BACKEND_OPTION, &`\`--sanitize ${o.sanitize}\` would not check the functions that are LLVM IR`, &through_c));
+  });
+  .Ok(())
+});
+export(APPLE_CLANG_FLOOR, BackendOptions, CompilerSays, check_backend_options, check_backend_target, clang_version_of, compiler_says, ir_compiler, parse_backend, sanitizer_not_in_ir);

@@ -49,6 +49,7 @@
 { eprint, eprintln } :: import("std/fmt");
 { AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
+{ Backend, backend_asked } :: import("../../backend.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
@@ -113,11 +114,11 @@ _level_at_start :: (fn(ensures(level <= u8(2))) -> (level : u8))(
     )
   )
 );
-/// Whether codegen prints functions from their lowered bodies:
-/// `YO_EMIT_VIA` is set, and to something other than `tree`, or `YO_BACKEND`
-/// is, and to something other than `c`: a printer of lowered bodies is asked.
-_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || debug_knob(`YO_BACKEND`).is_some())) -> (on : bool))(
-  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || match(debug_knob(`YO_BACKEND`), .Some(v) => (v != "c"), .None => false)
+/// Whether codegen prints functions from their lowered bodies: `YO_EMIT_VIA`
+/// is set, and to something other than `tree`, or the backend that was asked
+/// for is not C: a printer of lowered bodies is asked.
+_emit_via_yir :: (fn(ensures(!on || debug_knob(`YO_EMIT_VIA`).is_some() || (backend_asked() != Backend.C))) -> (on : bool))(
+  match(debug_knob(`YO_EMIT_VIA`), .Some(v) => (v != "tree"), .None => false) || (backend_asked() != Backend.C)
 );
 /// What `YO_YIR=dump` and `YO_YIR=dump:<name>` print: `.None` for nothing,
 /// `.Some("")` for every lowered body, `.Some(name)` for the bodies whose
@@ -162,7 +163,7 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
 /// Whether codegen prints functions from what is kept.
-(g_emits : bool) = _emit_via_yir();
+(mut(g_emits) : bool) = _emit_via_yir();
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -207,6 +208,13 @@ yir_set_mode :: (fn(mode : YirMode, ensures(g_level <= u8(2))) -> unit)({
 /// Set the mode the process began with (`_level_at_start`).
 yir_reset_mode :: (fn(ensures(g_level <= u8(2))) -> unit)({
   g_level = _level_at_start();
+});
+/// Take the backend that `--backend` chose (`set_backend_option`): the options
+/// of a compile are read after the variables above began.
+yir_follow_backend :: (fn(ensures(g_keep == g_emits)) -> unit)({
+  g_level = _level_at_start();
+  g_emits = _emit_via_yir();
+  g_keep = g_emits;
 });
 /// The mode in force.
 yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : YirMode))(
@@ -1939,5 +1947,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, &Option(String).Some(enclosing_instance(ctx)));
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_follow_backend, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement);

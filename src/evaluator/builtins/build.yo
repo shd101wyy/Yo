@@ -51,6 +51,7 @@
   BF_YO_BUILD_MODULE,
   BF_YO_BUILD_MODULE_LINK,
   BF_YO_BUILD_ADD_CFLAGS,
+  BF_YO_BUILD_BACKEND,
   BF_YO_BUILD_DOC,
   BF_YO_BUILD_MANIFEST_FIELD
 } :: import("../../expr.yo");
@@ -61,6 +62,7 @@
 { t_unit, t_bool, t_comptime_string } :: import("../../types/creators.yo");
 { host_target, parse_target } :: import("../../target.yo");
 { format_error_message } :: import("../../error.yo");
+{ backend_option_of } :: import("../../backend.yo");
 { comptime_int_display } :: import("../../utils.yo");
 // ---------------------------------------------------------------------------
 // Data types
@@ -84,6 +86,9 @@ BuildArtifact :: struct(
   /// plans/reference/CHUNKED_C_EMISSION.md. Same "must be passed explicitly" caveat
   /// as `emit_c_to` above: a `?=` default needs a compile-time-known value.
   emit_chunks : usize,
+  /// `yo compile --backend` of the artifact (`__yo_build_backend`), empty when
+  /// the build file names none.
+  backend : String,
   link_libraries : ArrayList(String),
   include_paths : ArrayList(String),
   library_paths : ArrayList(String),
@@ -114,6 +119,8 @@ BuildTestSuite :: struct(
   /// `yo test --timeout` for the suite, in seconds; `.None` leaves the
   /// runner's default.
   timeout : Option(usize),
+  /// `yo test --backend` for the suite, empty when the build file names none.
+  backend : String,
   /// Project-relative paths (files or directories) excluded from the walk.
   exclude : ArrayList(String)
 );
@@ -233,6 +240,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        backend : artifact.backend.clone(),
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -262,6 +270,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        backend : artifact.backend.clone(),
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -291,6 +300,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        backend : artifact.backend.clone(),
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -311,6 +321,24 @@ impl(
     match(Self._check_name_taken(self, suite.name.clone(), "a test suite"), .Some(m) => return(Option(String).Some(m)), .None => ());
     self.test_suites.push(suite);
     Option(String).None
+  }),
+  /// Give the artifact or the test suite `name` its backend. False when there
+  /// is none of that name.
+  set_backend : (fn(self : &mut Self, name : &String, backend : &String, ensures(self.artifacts.len() == old(self.artifacts.len()))) -> (found : bool))({
+    (mut(found) : bool) = false;
+    for(&mut self.artifacts, artifact => {
+      if(artifact.name == name.*, {
+        artifact.backend = backend.clone();
+        found = true;
+      });
+    });
+    for(&mut self.test_suites, suite => {
+      if(suite.name == name.*, {
+        suite.backend = backend.clone();
+        found = true;
+      });
+    });
+    found
   }),
   register_run : (fn(self : &mut Self, artifact_name : &String, args : &ArrayList(String)) -> unit)({
     synth_name := `run:${artifact_name}`;
@@ -939,6 +967,7 @@ _build_new_artifact :: (
     sanitize : sanitize.clone(),
     emit_c_to : emit_c_to.clone(),
     emit_chunks : emit_chunks,
+    backend : String.new(),
     link_libraries : ArrayList(String).new(),
     include_paths : ArrayList(String).new(),
     library_paths : ArrayList(String).new(),
@@ -1271,6 +1300,7 @@ evaluate_yo_build_functions :: (
       bail : _build_extract_bool(&args, usize(5), ctx),
       parallel : i32(try(_build_extract_usize_or(&args, usize(6), "parallel", usize(1), expr, ctx))),
       timeout : suite_timeout,
+      backend : String.new(),
       exclude : exclude_list
     );
     reg_err := g_build_registry.with_mut({ new_entry }(reg) => reg.register_test(new_entry));
@@ -1363,6 +1393,21 @@ evaluate_yo_build_functions :: (
     ml_module := try(_build_extract_string(&args, usize(0), "module_name", expr, ctx));
     ml_library := try(_build_extract_string(&args, usize(1), "system_library_name", expr, ctx));
     g_build_registry.with_mut({ ml_module, ml_library }(reg) => reg.register_module_link(&ml_module, &ml_library));
+    return(.Ok(_build_unit_result(expr, env, ctx)));
+  });
+  // Not in std/build.yo yet: the seed's evaluator does not know the builtin
+  // (plans/backlog/SEED_VERSION_AUTOMATION.md).
+  if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_BACKEND, Option(usize).None), {
+    try(_build_require_args(&args, usize(2), String.from("__yo_build_backend expects 2 arguments (step_name, backend)"), expr));
+    of_step := try(_build_extract_string(&args, usize(0), "step_name", expr, ctx));
+    backend := try(_build_extract_string(&args, usize(1), "backend", expr, ctx));
+    if(backend_option_of(&backend).is_none(), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `invalid backend "${backend}" for "${of_step}". Choices: c, llvm`)))));
+    });
+    taken := g_build_registry.with_mut({ of_step : of_step.clone(), backend }(reg) => reg.set_backend(&of_step, &backend));
+    if(!taken, {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `no artifact and no test suite is named "${of_step}", so it has no backend`)))));
+    });
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_ADD_CFLAGS, Option(usize).None), {
