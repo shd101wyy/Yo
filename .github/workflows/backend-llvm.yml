@@ -14,7 +14,8 @@ name: LLVM backend
 #   - internal: tests/internal, each file a program with the compiler in it;
 #   - tsan: the thread corpus under ThreadSanitizer;
 #   - twins: the compiler built through LLVM against the one built through C,
-#     and the fixpoint through LLVM (scripts/backend-twins.sh);
+#     and the fixpoint through LLVM (scripts/backend-twins.sh), on Linux and on
+#     each Windows of `platforms`;
 #   - clangs: std and a quarter of the suite with each clang from the oldest
 #     that is supported, and with zig;
 #   - repeat: the tests with threads, tasks, processes and sockets, many times
@@ -24,7 +25,8 @@ name: LLVM backend
 #   - programs: generated programs, through C and through LLVM, print the same
 #     (scripts/backend-programs.py);
 #   - debug: what gdb, lldb and AddressSanitizer say of a program built with -g
-#     (scripts/check-debug-info.sh);
+#     (scripts/check-debug-info.sh); `programs` and `debug` run on each Windows
+#     of `platforms` too, where the debugger reads CodeView;
 #   - ledger: what was left to C on each platform, with its reason. A function
 #     that was left makes the run red.
 # With `auto` a function that the backend cannot print is made through C and
@@ -43,7 +45,7 @@ on:
         type: string
         default: "suite internal tsan twins clangs repeat checks programs debug"
       platforms:
-        description: "The platforms of the suite, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
+        description: "The platforms of the suite, and of twins, programs and debug on Windows, of: linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
         type: string
         default: "linux-x64 linux-arm64 linux-x64-musl macos-arm64 macos-x64 windows-x64 windows-arm64"
       times:
@@ -73,16 +75,20 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       linux: ${{ steps.plan.outputs.linux }}
       musl: ${{ steps.plan.outputs.musl }}
+      windows: ${{ steps.plan.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
         env:
           PLATFORMS: ${{ inputs.platforms }}
-          SUITE: ${{ contains(inputs.parts, 'suite') }}
+          PARTS: ${{ inputs.parts }}
         run: |
           python3 -I - >> "$GITHUB_OUTPUT" <<'P'
           import json, os, re
-          asked = os.environ['PLATFORMS'].replace(',', ' ').split() if os.environ['SUITE'] == 'true' else []
+          platforms, parts = (os.environ[n].replace(',', ' ').split() for n in ('PLATFORMS', 'PARTS'))
+          asked = platforms if 'suite' in parts else []
+          # Windows runs these parts too, in jobs of its own: they need its C.
+          windows = [p for p in platforms if p.startswith('windows') and {'programs', 'debug', 'twins'} & set(parts)]
           TARGETS = {
               'linux-x64-musl': 'x86_64-unknown-linux-musl',
               'macos-arm64': 'aarch64-apple-darwin',
@@ -98,13 +104,14 @@ jobs:
               'windows-arm64': ('windows-11-arm', 4),
           }
           LINUX = {'linux-x64': 'ubuntu-latest', 'linux-arm64': 'ubuntu-24.04-arm'}
-          unknown = [p for p in asked if p not in {**TARGETS, **LINUX}]
+          unknown = [p for p in platforms if p not in {**TARGETS, **LINUX}]
           if unknown:
               raise SystemExit(f'::error::unknown platforms: {unknown}')
           rows = lambda xs: json.dumps({'include': xs or [{'none': True}]})
-          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in asked if p in TARGETS]))
+          print('cross=' + rows([{'platform': p, 'target': TARGETS[p]} for p in TARGETS if p in asked + windows]))
           print('native=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p], 'shard': i, 'shards': NATIVE[p][1]} for p in asked if p in NATIVE for i in range(NATIVE[p][1])]))
           print('linux=' + rows([{'platform': p, 'os': LINUX[p], 'shard': i} for p in asked if p in LINUX for i in range(4)]))
+          print('windows=' + rows([{'platform': p, 'os': NATIVE[p][0], 'target': TARGETS[p]} for p in windows if p in NATIVE]))
           print('musl=' + rows([{'shard': i} for p in asked if p == 'linux-x64-musl' for i in range(4)]))
           # test.yml's pin: this workflow has none of its own for a release to raise.
           print('seed=' + re.search(r'^ +SEED_VERSION: (v\S+)', open('.github/workflows/test.yml').read(), re.M)[1])
@@ -650,9 +657,104 @@ jobs:
           chmod +x yo-stage1
           bash scripts/check-debug-info.sh ./yo-stage1
 
+  windows:
+    name: generated programs and lldb (${{ matrix.platform }})
+    needs: [plan, cross-emit]
+    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && (contains(inputs.parts, 'programs') || contains(inputs.parts, 'debug')) }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none }}
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+      # lldb.exe of LLVM's installer loads this Python.
+      - uses: actions/setup-python@v5
+        if: ${{ !matrix.none }}
+        with:
+          python-version: "3.11"
+      - name: Install LLVM, compile the compiler natively
+        if: ${{ !matrix.none }}
+        run: |
+          choco install llvm -y > /dev/null
+          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          export PATH="/c/Program Files/LLVM/bin:$PATH"; clang --version | head -1
+          # AddressSanitizer's DLL, for a program that `yo test` does not start.
+          cygpath -w "$(clang --print-resource-dir)/lib/windows" >> "$GITHUB_PATH"
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+      - name: Generated programs
+        if: ${{ !cancelled() && !matrix.none && contains(inputs.parts, 'programs') }}
+        run: |
+          python -I scripts/backend-programs.py ./yo-suite.exe --seed 1000 --count 60 --jobs 3 --keep kept \
+            ${{ matrix.platform == 'windows-arm64' && '--no-sanitize' || '' }}
+      # Both chips have lldb; AddressSanitizer is on x64 alone.
+      - name: lldb and AddressSanitizer
+        if: ${{ !cancelled() && !matrix.none && contains(inputs.parts, 'debug') }}
+        run: DEBUGGER=lldb SANITIZE=${{ matrix.platform == 'windows-arm64' && 'no' || 'yes' }} bash scripts/check-debug-info.sh ./yo-suite.exe
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && !matrix.none }}
+        with:
+          name: programs-${{ matrix.platform }}
+          path: kept
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-twins:
+    name: twin compilers and the fixpoint (${{ matrix.platform }})
+    needs: [plan, cross-emit]
+    if: ${{ !cancelled() && needs.cross-emit.result == 'success' && contains(inputs.parts, 'twins') }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ !matrix.none }}
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v8
+        if: ${{ !matrix.none }}
+        with:
+          name: suite-c-${{ matrix.platform }}
+          path: cross
+      - name: Four emissions, compared
+        if: ${{ !matrix.none }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          YO_BACKEND_ASKED: ${{ inputs.backend }}
+        run: |
+          choco install llvm -y > /dev/null
+          export PATH="/c/Program Files/LLVM/bin:$PATH"; clang --version | head -1
+          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+          ./yo-suite.exe install --locked
+          bash scripts/backend-twins.sh ./yo-suite.exe logs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !matrix.none }}
+        with:
+          name: logs-twins-${{ matrix.platform }}
+          path: logs/*.log
+          retention-days: 7
+
   ledger:
     name: What stays in C
-    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, clangs]
+    needs: [suite-linux, suite-musl, suite-native, internal, tsan, twins, windows-twins, clangs]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
