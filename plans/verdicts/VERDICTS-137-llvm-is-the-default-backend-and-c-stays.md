@@ -28,7 +28,8 @@ the tree or a named source, *Judgment* an assessment. Nothing was built.
 
 1. **The default follows gates, per target.** v0.2.100 makes LLVM the default on Linux and macOS when the gate G-L
    holds there. Windows flips when G-L holds on Windows, which may be after v0.3.0. The two wasm targets stay on C.
-   v0.3.0 is cut on a compiler whose default has been LLVM for at least 4 days and 15 batteries.
+   v0.3.0 is cut on a compiler whose default is LLVM. (*Until 2026-12-30: "for at least 4 days and 15 batteries"; the
+   maintainer dropped every waiting time.*)
 2. **`yo` writes IR text and a clang process compiles it.** LLVM is never linked into `yo`. A bitcode writer is the
    fallback behind the same writer interface.
 3. **The two backends are link-compatible function by function.** The same symbol, the same signature after the C

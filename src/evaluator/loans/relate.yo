@@ -119,8 +119,9 @@ derive(Occurrence, Copy, Clone);
 TypePositions :: struct(positions : ArrayList(Position), order : ArrayList(Occurrence));
 derive(TypePositions, Clone);
 /// Position `a` of the first type goes to position `b` of the second: a flow,
-/// or an equality when `invariant`.
-PositionPair :: struct(a : usize, b : usize, invariant : bool, (by_cell : bool) ?= false);
+/// or an equality when `invariant`. `hidden`: both are opaque and the types alone ask for
+/// a flow, so an equality is there for a cell that both may hide (`may_hide_a_cell`).
+PositionPair :: struct(a : usize, b : usize, invariant : bool, (hidden : bool) ?= false);
 derive(PositionPair, Copy, Clone, Eq(PositionPair));
 /// A step from a value to a part of it.
 TypeStep :: enum(
@@ -3839,18 +3840,20 @@ relate :: (
     oa := a_table.order(ps(i).a);
     ob := b_table.order(ps(i).b);
     forced := (equal || oa.invariant || ob.invariant);
-    by_cell := (!forced && (b_table.positions(ob.position).kind == PositionKind.Opaque) && try(may_hide_a_cell(w, &a_table.positions(oa.position), &a.bindings)));
+    from := a_table.positions(oa.position).clone();
+    hidden := (!forced && (b_table.positions(ob.position).kind == PositionKind.Opaque) && (from.kind == PositionKind.Opaque) && !is_static_origin(&from.origin));
+    one := (forced || (hidden && try(may_hide_a_cell(w, &from, &a.bindings))));
     (known : bool) = false;
     (k : usize) = usize(0);
     while(k < out.len(), k = (k + usize(1)), {
       if((out(k).a == oa.position) && (out(k).b == ob.position), {
         known = true;
-        out(k).by_cell = ((by_cell && !out(k).invariant) || (out(k).by_cell && !forced));
-        out(k).invariant = (out(k).invariant || forced || by_cell);
+        out(k).hidden = (out(k).hidden && hidden);
+        out(k).invariant = (out(k).invariant || one);
       });
     });
     if(!known, {
-      out.push(PositionPair(a : oa.position, b : ob.position, invariant : (forced || by_cell), by_cell : by_cell));
+      out.push(PositionPair(a : oa.position, b : ob.position, invariant : one, hidden : hidden));
     });
   });
   .Ok(out)
