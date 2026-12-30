@@ -160,18 +160,18 @@ Needed before the nightly job can pass:
 
 | | Change | Gain |
 | --- | --- | --- |
-| 1 | Read the export as a stream ([issue](../../issues/2026-12-30-yo-kernel-check-holds-the-whole-export-in-memory.md)) | *Estimate:* 6.7 GB less memory. It also saves 5% of the instructions (M, `Init`) |
-| 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refuses every export of core today |
+| 1 | Read the export as a stream ([issue](../../issues/fixed/2026-12-30-yo-kernel-check-holds-the-whole-export-in-memory.md)) | *Estimate:* 6.7 GB less memory. **Done in v0.2.98** (M): `Lean` 2.15 GB → 1.21 GB, `Init` 0.83 GB → 0.43 GB, and 4 to 5% fewer instructions |
+| 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/fixed/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refused every export of core. **Done in v0.2.98** |
 
 After that, by gain. Each measured row is an experiment on a copy of the kernel, with every declaration still
-accepted. None of them is in the tree, and none was run on the arena's suite, so whether each
-still refuses what it must is not tested.
+accepted. Rows 4 and 5 are in the tree since v0.2.98, after the arena's suite, the mutants and the three exports. The other rows
+were not run on the suite, so whether each still refuses what it must is not tested.
 
 | | Change | Instructions, `Init` prefix | Instructions, proofs |
 | --- | --- | --- | --- |
 | 3 | No contract clause at run time: what erasing proved checks (KE) can reach at most | −22.5% | −22.7% |
-| 4 | A substitution uses its memo only after 64 visits (about ten lines) | −9.8% | −15.2% |
-| 5 | Whether a recursor's argument is a proof is asked once for each recursor and levels, not at each step | −1.0% | −5.4% |
+| 4 | A substitution uses its memo only after 64 visits (about ten lines). **Done in v0.2.98** | −9.8% | −15.2% |
+| 5 | Whether a recursor's argument is a proof is asked once for each recursor and levels, not at each step. **Done in v0.2.98** | −1.0% | −5.4% |
 | 6 | The terms of the running declaration in a small table of their own | +2.2% | +4.1% |
 | | Rows 3 to 6 together | −29.8% | −36.8% |
 

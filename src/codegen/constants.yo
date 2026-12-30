@@ -265,7 +265,8 @@ codegen_user_error :: (fn(tok : &Token, message : &String) -> unit)({
 codegen_report_error :: (fn(err : AnyError) -> unit)({
   _record_codegen_error(err);
 });
-/// Every C file starts with it: gcc's points-to analysis is switched off. It
+/// Every C file starts with it: the points-to analysis of a gcc with a known
+/// fault in it (`gcc_is_affected`, src/gcc-fault.yo) is switched off. It
 /// has two faults that make wrong code of valid C: gcc 11 to 15 lose the
 /// pointer field of a struct that is copied out of a larger one, so the
 /// increment of a cloned `Option(Id)`'s count was deleted as a dead store, and
@@ -273,5 +274,5 @@ codegen_report_error :: (fn(err : AnyError) -> unit)({
 /// it reaches whoever compiles the C themselves; clang is asked for nothing.
 /// `warn_of_gcc_fault` (src/gcc-fault.yo) tells the user.
 /// issues/fixed/2026-12-30-gcc-deletes-the-increment-of-a-cloned-count.md
-NO_POINTS_TO_ANALYSIS_IN_GCC :: "#if defined(__GNUC__) && !defined(__clang__)\n#pragma GCC optimize (\"no-tree-pta\")\n#endif";
+NO_POINTS_TO_ANALYSIS_IN_GCC :: "#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 14 || (__GNUC__ == 14 && __GNUC_MINOR__ < 4) || __GNUC__ == 15 || __GNUC__ == 16)\n#pragma GCC optimize (\"no-tree-pta\")\n#endif";
 export(NO_POINTS_TO_ANALYSIS_IN_GCC, is_builtin_yo_inline_function, clear_codegen_error, raise_codegen_error, codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error);

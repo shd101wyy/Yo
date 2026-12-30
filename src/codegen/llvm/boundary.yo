@@ -111,6 +111,15 @@ _c_literal :: (fn(n : &mut Dyn(CNames), body : &Body, id : ConstId, requires(usi
   });
   match(constant(n, body, id), .Ok(.Code(code)) => .Some(code), _ => .None)
 });
+/// The body of a function of the C unit whose result is the one of `call`.
+_returning :: (fn(c_result : &String, call : &String, ensures(statement.contains(call.as_str()))) -> (statement : String))(
+  cond(
+    (c_result.* == "void") => `${call};`,
+    // The header's result may be a `const T*`.
+    c_result.ends_with("*") => `return (${c_result})${call};`,
+    true => `return ${call};`
+  )
+);
 /// The function of the C unit that returns `code(<the arguments>)`, a value of
 /// `result`. `types` and `carries` are the arguments' and `operands` their
 /// values.
@@ -154,14 +163,7 @@ _bridge :: (
     )
   );
   c_result := n.type_c_name(result);
-  call := code(&texts);
-  statement := cond(
-    (c_result == "void") => `${call};`,
-    // The header's result may be a `const T*`.
-    c_result.ends_with("*") => `return (${c_result})${call};`,
-    true => `return ${call};`
-  );
-  name := p.c_function(&c_result, &c_types, &statement);
+  name := p.c_function(&c_result, &c_types, &_returning(&c_result, &code(&texts)));
   target := p.target.clone();
   .Ok(Bridge(name : name, proto : prototype_of(passed, passed_types, Rc.clone(result), &target), args : args))
 });
@@ -201,6 +203,24 @@ _passed :: (fn(p : &Printer, body : &Body, sig : &TypeValue, of_slot : bool, fir
 _returned :: (fn(p : &Printer, sig : &TypeValue) -> Result(TypeValue, Unprinted))(
   match(c_prototype(sig, false, &p.target), .Some(proto) => .Ok(Rc.clone(proto.result)), .None => .Err(unprinted(Why.Form, String.from("a call of what is no function"))))
 );
+/// The function of the C unit that stands for `spelling`, a header's function
+/// of the Yo type `sig`, where a symbol is needed: the header may spell it with
+/// a macro, or keep it `static`.
+stand_in :: (fn(p : &mut Printer, n : &mut Dyn(CNames), spelling : &String, sig : &TypeValue, ensures(match(&r, .Ok(b) => b.args.is_empty(), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  proto := match(c_prototype(sig, false, &p.target), .Some(found) => found, .None => return(.Err(unprinted(Why.Form, String.from("the symbol of what is no function")))));
+  if(!p.mixed || sig_is_variadic(sig) || proto.carries.iter().any(c => (c.carries == Carries.Function)), {
+    return(.Err(_extern(`the symbol ${spelling} of a header`)));
+  });
+  mut(c_types) := ArrayList(String).new();
+  mut(args) := ArrayList(String).new();
+  for(proto.types.indices(), i => {
+    args.push(`a${i}`);
+    c_types.push(n.type_c_name(&proto.types(i)));
+  });
+  c_result := n.type_c_name(&proto.result);
+  name := p.c_function(&c_result, &c_types, &_returning(&c_result, &_listed(spelling, &args)));
+  .Ok(Bridge(name : name, proto : proto, args : ArrayList(Operand).new()))
+});
 /// The call of `spelling`, a C function of the Yo type `sig`, with `operands`.
 c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &String, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
   mut(passed) := try(_passed(p, body, sig, false, usize(0), operands));
@@ -523,4 +543,4 @@ panic_parts :: (fn(body : &Body, operands : &ArrayList(Operand), ensures(match(&
   });
   .Ok(parts)
 });
-export(Bridge, name_objects, outlined_call, future_of, c_call, variadic_call, dyn_call, dyn_clone, runtime_call, spelled_cast, vtable_type_id, PanicParts, panic_parts);
+export(Bridge, name_objects, outlined_call, future_of, c_call, stand_in, variadic_call, dyn_call, dyn_clone, runtime_call, spelled_cast, vtable_type_id, PanicParts, panic_parts);
