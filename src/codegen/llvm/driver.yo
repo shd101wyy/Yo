@@ -24,6 +24,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { RefCell } :: import("std/sync/refcell");
 { panic } :: import("std/assert");
+{ replace } :: import("std/mem");
 { Emitter } :: import("../../emitter.yo");
 { debug_knob, module_fs_path } :: import("../../utils.yo");
 { debug_info_asked } :: import("../../debug-info.yo");
@@ -35,6 +36,7 @@
 { DebugState, Printer } :: import("./places.yo");
 { print_body, print_step, print_task_step } :: import("./control.yo");
 { FrameType, print_next, print_drop, task_step_name } :: import("./suspend.yo");
+{ Writer } :: import("./writer.yo");
 { IrUnits, unit_count, split_module, unit_text } :: import("./units.yo");
 { CHECK_FAILED, PANICKED } :: import("./ops.yo");
 /// The three answers of `YO_BACKEND`.
@@ -171,7 +173,7 @@ name_symbols_as_written :: (fn(emitter : &mut Emitter, ensures(emitter.code.len(
 /// them, or when that is 0, what its length needs and at most `most`. `.None`
 /// when nothing was printed. `unit_text` writes one.
 take_ir_units :: (fn(asked : usize, most : usize, by_module : bool) -> Option(IrUnits))({
-  p := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => return(.None));
+  mut(p) := match(g_module.with_mut(m => m.take()), .Some(found) => found, .None => return(.None));
   mut(ids) := HashMap(u32, String).new();
   for(
     &p.objects,
@@ -184,7 +186,7 @@ take_ir_units :: (fn(asked : usize, most : usize, by_module : bool) -> Option(Ir
     )
   );
   n := unit_count(&p.w, asked, most);
-  .Some(split_module(p.w, &ids, n, by_module))
+  .Some(split_module(replace(&mut p.w, Writer.new()), &ids, n, by_module))
 });
 export(FrameType, FrameFn, print_frame_fn, print_task_fn);
 export(Backend, backend_of, backend_for, print_as_ir, c_half, ir_module_symbols, name_symbols_as_written, take_ir_units, unit_text);

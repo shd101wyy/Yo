@@ -811,11 +811,6 @@ _empty_variant :: (fn(base : &TypeValue, ensures(v <= usize(1))) -> (v : usize))
     _ => usize(0)
   )
 );
-/// Whether `d` can be the tag of a value whose tag is a `bits` wide C `enum`.
-/// One that cannot (MSVC keeps an `enum` at 32 bits) is not guessed at.
-_fits_tag :: (fn(d : i64, bits : u32, ensures(fits || (bits < u32(64)))) -> (fits : bool))(
-  (bits >= u32(64)) || ((d >= i64(-2147483648)) && (d <= i64(4294967295)))
-);
 /// The byte the tag of the enum `base` is at and its IR type; `.None` for an
 /// enum that is kept as a nullable pointer and has no tag.
 _tag_of :: (fn(p : &Printer, base : &TypeValue, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(Option(Tuple(usize, IrType)), Unprinted)))({
@@ -847,11 +842,9 @@ derive(TagBytes, Copy, Clone);
 _discriminant :: (fn(base : &TypeValue, v : usize, ty : IrType, ensures(match(&r, .Ok(_) => true, .Err(u) => ((u.why == Why.Layout) || (u.why == Why.Form))))) -> (r : Result(i64, Unprinted)))({
   all := try(_discriminants(base));
   d := match(all.get(v).copied(), .Some(d) => d, .None => return(.Err(unprinted(Why.Form, `${type_to_string_for_message(base)} has no variant ${v}`))));
-  bits := match(ty, .Int(n) => n, _ => u32(0));
-  if(!_fits_tag(d, bits), {
-    return(.Err(unprinted(Why.Layout, `the discriminant ${d} does not fit the tag of ${type_to_string_for_message(base)}`)));
-  });
-  .Ok(d)
+  // Microsoft's ABI keeps the tag of every enum an `int`, and C then stores the
+  // low bytes of a wider value.
+  .Ok(match(ty, .Int(bits) => if((bits > u32(0)) && (bits < u32(64)), (d << (u32(64) - bits)) >> (u32(64) - bits), d), _ => d))
 });
 /// The tag variant `v` of the enum `base` has, `.None` for an enum kept as a
 /// nullable pointer.
@@ -907,7 +900,10 @@ variant_index :: (fn(p : &mut Printer, spot : &Spot, ensures(p.w.current == old(
   align := try(shape_layout_at(p, &TypeShape.Scalar(kind : ScalarKind.Int(bytes : match(tag.1, .Int(bits) => u8(bits / u32(8)), _ => u8(1)))))).align;
   beside := offset_from(p, spot.at, tag.0);
   held := p.w.emit_load(tag.1, beside, align);
-  all := try(_discriminants(&base));
+  mut(all) := try(_discriminants(&base));
+  for(all.indices(), i => {
+    all(i) = try(_discriminant(&base, i, tag.1));
+  });
   (mut(same) : bool) = true;
   for(all.indices(), i => {
     if(all(i) != i64(i), {
