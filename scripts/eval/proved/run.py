@@ -274,12 +274,14 @@ def cmd_selftest():
         g = grade(code, task)
         got = (g["lenient"], g["proved"])
         return got == want, f"{'ok  ' if got == want else 'FAIL'} {name}: lenient={got[0]} proved={got[1]} rows={g['rows']} codes={g['codes']}" + ("" if got == want else "\n" + feedback(g, "proved"))
+    only = sys.argv[2:]
     ref = lambda t: (HERE / "tasks" / t / "ref.yo").read_text()
     items = [(t, t, ref(t), (True, True)) for t in KINDS]
     items += [("window-sum, no invariant", "window-sum", re.sub(r"invariant\(.*?\)\)\),|invariant\(i <= count\),", "", ref("window-sum")), (True, False)),
               ("at-or, wrong at the end", "at-or", ref("at-or").replace("k < n", "k <= n"), (False, False)),
               ("rotated, a clause taken away", "rotated", ref("rotated").replace("requires(start < xs.len()),", ""), (False, False)),
               ("divide, does not compile", "divide", ref("divide").replace(".Ok(a / b)", ".Ok(a / c)"), (False, False))]
+    items = [i for i in items if not only or i[1] in only]
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         results = []
         for ok, line in ex.map(one, items):
