@@ -164,14 +164,14 @@ Needed before the nightly job can pass:
 | 2 | `--axioms` accepts an axiom that is declared and used by nothing ([issue](../../issues/2026-12-30-an-axiom-list-refuses-every-export-of-lean-core-over-an-axiom-that-nothing-uses.md)) | the verdict: `Init` declares `sorryAx`, so §10's command refuses every export of core today |
 
 After that, by gain. Each measured row is an experiment on a copy of the kernel, with every declaration still
-accepted. None of them is in the tree, and none was run on the arena's suite, so whether each
-still refuses what it must is not tested.
+accepted. Rows 4 and 5 are in the tree since v0.2.98, after the arena's suite, the mutants and the three exports. The other rows
+were not run on the suite, so whether each still refuses what it must is not tested.
 
 | | Change | Instructions, `Init` prefix | Instructions, proofs |
 | --- | --- | --- | --- |
 | 3 | No contract clause at run time: what erasing proved checks (KE) can reach at most | −22.5% | −22.7% |
-| 4 | A substitution uses its memo only after 64 visits (about ten lines) | −9.8% | −15.2% |
-| 5 | Whether a recursor's argument is a proof is asked once for each recursor and levels, not at each step | −1.0% | −5.4% |
+| 4 | A substitution uses its memo only after 64 visits (about ten lines). **Done in v0.2.98** | −9.8% | −15.2% |
+| 5 | Whether a recursor's argument is a proof is asked once for each recursor and levels, not at each step. **Done in v0.2.98** | −1.0% | −5.4% |
 | 6 | The terms of the running declaration in a small table of their own | +2.2% | +4.1% |
 | | Rows 3 to 6 together | −29.8% | −36.8% |
 
