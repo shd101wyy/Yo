@@ -245,6 +245,8 @@
 { closure_capture_counter_reset } :: import("./codegen/exprs/closures.yo");
 { panic, assert } :: import("std/assert");
 { RefCell, cell_map_len } :: import("std/sync/refcell");
+{ Cell } :: import("std/sync/cell");
+{ join_all } :: import("std/async");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
 /// through the slot and its specializations COLLAPSE across element types
@@ -4385,25 +4387,6 @@ _cc_command :: (fn(program : &String, argv : &ArrayList(String)) -> Command)({
 _print_cc_argv :: (fn(program : &String, argv : &ArrayList(String)) -> unit)(
   println(`Compiling with: ${program} ${argv.join(" ")}`)
 );
-/// Single-quote `s` for POSIX `sh`, escaping embedded single quotes as
-/// `'\''`. Flag values can carry user text (`-D`, `-I`, `--cflags`), so the
-/// generated compile script must never let them reach the shell unquoted.
-_sh_quote :: (fn(s : &String) -> String)({
-  out := String.from("'");
-  b := s.clone();
-  (i : usize) = usize(0);
-  while(i < b.len(), {
-    ch := match(b.get_byte(i), .Some(x) => x, .None => u8(0));
-    if(ch == u8(39), {
-      out.push_str("'\\''");
-    }, {
-      out.push_byte(ch);
-    });
-    i = (i + usize(1));
-  });
-  out.push_str("'");
-  out
-});
 /// A chunk's object file when nothing is shared: `<chunk>.c` → `<chunk>.o`, and
 /// `<ir>.ll` → `<ir>.o`.
 /// The link line names it; `_run_cc_plan` puts the shared object in its place.
@@ -4546,9 +4529,94 @@ _cc_probe_lto_family :: (
   g_cc_lto_family = Option(u8).Some(family);
   family
 });
+/// What links the units of an optimized build with ThinLTO.
+ThinLinker :: enum(
+  /// LLVM's, which the C compiler finds. The only one on Windows.
+  Lld,
+  /// The C compiler's own choice: macOS's `ld`, or GNU's with LLVM's plugin.
+  Own,
+  /// None, and why.
+  Missing(why : String)
+);
+/// The options that give a ThinLTO link its linker, its number of threads and
+/// the directory of what it made before. That is the directory of the shared
+/// objects: an entry is named `llvmcache-<hash>` by the bitcode it was made
+/// from and the options, so every checkout finds it, and `prune_shared_cache`
+/// removes it with the rest. Each option is a word of its own after `-Xlinker`:
+/// a directory's name can hold a comma. Nothing for `jobs` on macOS, whose `ld`
+/// has no option for it.
+_thin_link_args :: (fn(linker : &ThinLinker, jobs : usize, cache_dir : &String, target : &TargetInfo, ensures(match(linker, .Missing(_) => r.is_empty(), _ => true))) -> (r : ArrayList(String)))({
+  mut(out) := ArrayList(String).new();
+  mut(words) := ArrayList(String).new();
+  match(
+    linker,
+    .Lld => {
+      out.push(String.from("-fuse-ld=lld"));
+      cond(
+        target.triple.ends_with("-msvc") => {
+          words.push(`/opt:lldltojobs=${jobs}`);
+          if(!cache_dir.is_empty(), words.push(`/lldltocache:${cache_dir.*}`));
+        },
+        // The names of `lld` for MinGW are not tried.
+        is_target_windows(target) => (),
+        true => {
+          words.push(`--thinlto-jobs=${jobs}`);
+          if(!cache_dir.is_empty(), words.push(`--thinlto-cache-dir=${cache_dir.*}`));
+        }
+      );
+    },
+    .Own => if(is_target_macos(target), {
+      if(!cache_dir.is_empty(), {
+        words.push(String.from("-cache_path_lto"));
+        words.push(cache_dir.clone());
+      });
+    }, {
+      words.push(`-plugin-opt=jobs=${jobs}`);
+      if(!cache_dir.is_empty(), words.push(`-plugin-opt=cache-dir=${cache_dir.*}`));
+    }),
+    .Missing(_) => ()
+  );
+  for(words, word => {
+    out.push(String.from("-Xlinker"));
+    out.push(word.clone());
+  });
+  out
+});
+/// Does `cc` link a program of one line with ThinLTO and `extra`? What a C
+/// compiler prints about its linker does not say whether the linker reads
+/// bitcode, so it is tried.
+_links_thin :: (fn(base : &String, cc : &String, extra : &ArrayList(String), io : Io, ensures(!links || !cc.is_empty())) -> (links : bool))({
+  source := `${base}.thin_probe.c`;
+  program := `${base}.thin_probe`;
+  if(io.await(write_string(Path.new(source.as_str()), "int main(void) { return 0; }\n", io)).is_err(), {
+    return(false);
+  });
+  mut(probe) := Command.new(cc.as_str());
+  probe = probe.arg("-O2").arg("-flto=thin").arg(source.as_str()).arg("-o").arg(program.as_str());
+  for(extra, a => {
+    probe = probe.arg(a.as_str());
+  });
+  linked := match(io.await(probe.output(io)), .Ok(done) => done.status.success(), .Err(_) => false);
+  _gone := io.await(remove_file(Path.new(source.as_str()), io));
+  _gone2 := io.await(remove_file(Path.new(program.as_str()), io));
+  linked
+});
+/// The linker of units for this machine's own programs. `base` names the files
+/// of the trial, `family` is what `cc` is.
+_find_thin_linker :: (fn(base : &String, cc : &String, family : u8, target : &TargetInfo, io : Io, ensures(match(&r, .Missing(why) => !why.is_empty(), .Lld => ((family == _CC_LTO_FAMILY_CLANG) && (is_target_linux(target) || is_target_windows(target))), .Own => (family == _CC_LTO_FAMILY_CLANG)))) -> (r : ThinLinker))({
+  if(family != _CC_LTO_FAMILY_CLANG, {
+    return(.Missing(`${cc.*} has no ThinLTO`));
+  });
+  if(is_target_windows(target) || (is_target_linux(target) && ask_compiler(cc, &Option(String).None, "-print-prog-name=ld.lld", io).contains("/")), {
+    if(_links_thin(base, cc, &_thin_link_args(&ThinLinker.Lld, usize(1), &String.new(), target), io), {
+      return(.Lld);
+    });
+  });
+  if(_links_thin(base, cc, &_thin_link_args(&ThinLinker.Own, usize(1), &String.new(), target), io), .Own, .Missing(`no linker of ${cc.*} reads LLVM bitcode`))
+});
 // Exported for tests/internal/chunk-lto-arg.test.yo, which pins the pure
 // argument and version-output tables.
-export(_chunk_lto_arg, _chunk_lto_link_arg, _chunk_lto_linker_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
+export(ThinLinker, _thin_link_args, _chunk_lto_arg, _chunk_lto_link_arg, _chunk_lto_linker_arg, _cc_version_lto_family, _CC_LTO_FAMILY_NONE, _CC_LTO_FAMILY_GCC, _CC_LTO_FAMILY_CLANG);
 /// `YO_BUILD_NO_CACHE=1`: no object file is taken from a cache.
 _object_cache_off :: (fn() -> bool)(
   match(proc_env.var("YO_BUILD_NO_CACHE"), .Ok(v) => (v == "1"), .Err(_) => false)
@@ -4671,16 +4739,76 @@ _mimalloc_object :: (
   });
   .Ok(.Some(obj))
 });
+/// One unit to compile: the C compiler's command, the unit and its size.
+_UnitCompile :: struct(
+  cmd : Command,
+  source : String,
+  size : i64
+);
+/// What the workers of `_compile_units` share.
+_UnitQueue :: struct(
+  work : ArrayList(_UnitCompile),
+  next : Cell(usize),
+  failed : Cell(bool),
+  said : RefCell(ArrayList(_UnitSaid))
+);
+/// What the C compiler gave for the unit `source`.
+_UnitSaid :: struct(source : String, out : Result(Output, IoError));
+/// Compile units of `queue` one after another until none is left or one failed.
+_compile_units_worker :: (fn(queue : Rc(_UnitQueue), io : Io) -> Impl(Future(unit)))(
+  io.async({ queue }(e : Io) => {
+    while(!queue.*.failed.get(), {
+      at := queue.*.next.get();
+      if(at >= queue.*.work.len(), break);
+      queue.*.next.set(at + usize(1));
+      source := queue.*.work(at).source.clone();
+      out := e.await(queue.*.work(at).cmd.output(e));
+      ok := match(&out, .Ok(o) => (o.status.raw == i32(0)), .Err(_) => false);
+      if(!ok, queue.*.failed.set(true));
+      queue.*.said.with_mut({ source, out }(said) => said.push(_UnitSaid(source : source, out : out)));
+    });
+  })
+);
+/// Run the C compiler on each unit of `work`, `jobs` at a time, the largest
+/// first. What it printed is shown when all are done. After a failure no
+/// other unit starts. The number of units compiled.
+_compile_units :: (
+  fn(work : ArrayList(_UnitCompile), jobs : usize, ffi_checks : &ArrayList(Diagnostic), io : Io, ensures(match(&made, .Ok(n) => (n.* == old(work.len())), .Err(_) => true))) -> (made : Result(usize, AnyError))
+)({
+  mut(sorted) := work;
+  sorted.sort_by(&mut ((a, b) => b.size.cmp(&a.size)));
+  workers := jobs.max(usize(1)).min(sorted.len());
+  queue := Rc.new(_UnitQueue(work : sorted, next : Cell(usize).new(usize(0)), failed : Cell(bool).new(false), said : RefCell(ArrayList(_UnitSaid)).new(ArrayList(_UnitSaid).new())));
+  mut(handles) := ArrayList(JoinHandle(unit)).new();
+  (mut(w) : usize) = usize(0);
+  while(w < workers, w = (w + usize(1)), {
+    handles.push(io.spawn(_compile_units_worker(Rc.clone(&queue), io)));
+  });
+  _done := io.await(join_all(handles, io));
+  mut(said) := queue.*.said.replace(ArrayList(_UnitSaid).new());
+  said.sort_by(&mut ((a, b) => a.source.cmp(&b.source)));
+  made_units := said.len();
+  for(
+    &said,
+    one => match(
+      &one.out,
+      .Ok(out) => {
+        try(_report_c_compiler(out, ffi_checks, false, false));
+        if(out.status.raw != i32(0), {
+          return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${out.status.code().unwrap_or(i32(-1)).to_string()}) on ${one.source}`))));
+        });
+      },
+      .Err(e) => return(.Err(dyn(Box.new(e.clone()))))
+    )
+  );
+  .Ok(made_units)
+});
 /// Compile the chunk `.c` files to `.o` in PARALLEL and return the object
 /// paths, honouring a content-addressed cache.
 ///
-/// Parallelism is done by generating a POSIX `sh` script rather than by
-/// spawning children from Yo: `io.spawn` in a loop currently hangs
-/// (issues/fixed/io-spawn-in-loop-or-recursion-hangs.md), and one `sh` child running
-/// `cc ... & ... ; wait` needs no async machinery at all. Failures are
-/// detected per job (`wait $pid`), since bare `wait` always reports success.
-/// On a WINDOWS host there is no `sh`, so the compiles run sequentially — the
-/// cache still applies.
+/// `jobs` C compilers run at a time (`_compile_units`), the largest unit first:
+/// with 512 units of very different sizes a wave of `jobs` that waits for its
+/// slowest would take four times as long.
 ///
 /// The objects are the ones every checkout shares (`shared-cache.yo`), named
 /// by the hash of what they are made from: the unit's text, what the C headers
@@ -4696,7 +4824,6 @@ _compile_chunks_parallel :: (
     chunk_c_files : &ArrayList(String),
     chunk_text_hashes : &ArrayList(String),
     headers_probe : &String,
-    out_base : &String,
     jobs : usize,
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
@@ -4711,11 +4838,11 @@ _compile_chunks_parallel :: (
   flags_key := flags.join(" ");
   cc_key := _cc_identity(cc, io);
   cwd := match(current_dir(), .Ok(d) => d.to_string(), .Err(_) => String.new());
-  // Per-chunk decision: reuse the shared object, or add a compile line.
-  lines := ArrayList(String).new();
+  // Per-chunk decision: reuse the shared object, or compile.
   missing := ArrayList(usize).new();
   // Where the unit `k` is compiled to.
   written := ArrayList(String).new();
+  mut(work) := ArrayList(_UnitCompile).new();
   (i : usize) = usize(0);
   while(i < chunk_c_files.len(), i = (i + usize(1)), {
     cf := chunk_c_files(i).clone();
@@ -4729,81 +4856,27 @@ _compile_chunks_parallel :: (
       touch_shared(&obj);
     }, {
       out := if(shared_dir.is_some(), partial_name(&obj), obj);
-      cmdline := String.new();
-      cmdline.push_str(_sh_quote(cc.clone()).as_str());
-      (fi : usize) = usize(0);
-      while(fi < flags.len(), {
-        cmdline.push_str(" ");
-        cmdline.push_str(_sh_quote(match(flags.get(fi).cloned(), .Some(f) => f, .None => String.new())).as_str());
-        fi = (fi + usize(1));
-      });
-      cmdline.push_str(" -c ");
-      cmdline.push_str(_sh_quote(cf.clone()).as_str());
-      cmdline.push_str(" -o ");
-      cmdline.push_str(_sh_quote(out.clone()).as_str());
-      // [`-v/--verbose`] Print the UNQUOTED form (the other invocation sites'
-      // shape), not the `sh`-quoted `cmdline` below it.
       if(verbose, {
         println(`Compiling with: ${cc} ${flags_key} -c ${cf} -o ${out}`);
       });
-      lines.push(cmdline);
+      mut(cmd) := _cc_command(cc.clone(), flags);
+      cmd = cmd.arg("-c");
+      cmd = cmd.arg(cf.as_str());
+      cmd = cmd.arg("-o");
+      cmd = cmd.arg(out.as_str());
+      size := match(io.await(metadata(Path.new(cf.as_str()), io)), .Ok(m) => m.len(), .Err(_) => i64(0));
+      work.push(_UnitCompile(cmd : cmd, source : cf, size : size));
       missing.push(i);
       written.push(out);
     });
   });
-  hits := (chunk_c_files.len() - lines.len());
+  hits := (chunk_c_files.len() - missing.len());
   hits_out.push(hits);
-  println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${lines.len().to_string()} to compile (jobs=${jobs.to_string()})`);
-  if(lines.len() == usize(0), {
+  println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${missing.len().to_string()} to compile (jobs=${jobs.to_string()})`);
+  if(missing.len() == usize(0), {
     return(.Ok(objs));
   });
-  windows_host := is_target_windows(host_target());
-  cond(
-    windows_host => {
-      // No `sh`: compile sequentially, one Command per unit that is missing.
-      (li : usize) = usize(0);
-      while(li < missing.len(), {
-        cf := chunk_c_files(missing(li)).clone();
-        obj := written(li).clone();
-        mut(seq) := _cc_command(cc.clone(), flags);
-        seq = seq.arg("-c");
-        seq = seq.arg(cf.as_str());
-        seq = seq.arg("-o");
-        seq = seq.arg(obj.as_str());
-        sst := try(_run_c_compiler(&seq, ffi_checks, false, io));
-        if(sst.raw != i32(0), {
-          return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`))))
-        });
-        li = (li + usize(1));
-      });
-    },
-    true => {
-      // One `sh` child; `cc` jobs run in background waves of `jobs`, and each
-      // job's status is collected individually.
-      script := String.from("pids=\"\"\nrc=0\n");
-      (li : usize) = usize(0);
-      (in_wave : usize) = usize(0);
-      while(li < lines.len(), {
-        script.push_str(match(lines.get(li).cloned(), .Some(l) => l, .None => String.new()).as_str());
-        script.push_str(" & pids=\"$pids $!\"\n");
-        in_wave = (in_wave + usize(1));
-        if(in_wave >= jobs, {
-          script.push_str("for p in $pids; do wait $p || rc=1; done\npids=\"\"\n");
-          in_wave = usize(0);
-        });
-        li = (li + usize(1));
-      });
-      script.push_str("for p in $pids; do wait $p || rc=1; done\nexit $rc\n");
-      script_path := `${out_base}_chunks_compile.sh`;
-      try(io.await(write_string(Path.new(script_path.as_str()), script.as_str(), io)));
-      mut(shcmd) := Command.new("sh");
-      shcmd = shcmd.arg(script_path.as_str());
-      shst := try(_run_c_compiler(&shcmd, ffi_checks, false, io));
-      if(shst.raw != i32(0), {
-        return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`))))
-      });
-    }
-  );
+  _made := try(_compile_units(work, jobs, ffi_checks, io));
   // Every unit is whole now. A failed build leaves only partial names behind,
   // which nothing reads and `prune_shared_cache` removes.
   // A header written meanwhile gives them no name to be found under.
@@ -5578,27 +5651,53 @@ _physical_memory_mb_windows :: (fn() -> usize)({
     .None => usize(0)
   )
 });
-/// How many chunk compiles may run at once without the machine running out:
-/// half of physical memory (the rest is the OS, the user's other programs
-/// and the link that follows) over a per-job estimate for the LARGEST unit.
+/// Linux: the memory that a new program can take without swapping, in MB
+/// (`MemAvailable`). 0 where it is not known, and beside `YO_ASSUME_MEMORY_MB`,
+/// which stands for the whole machine.
+_available_memory_mb :: (fn(ensures((r == usize(0)) || (platform == Platform.Linux))) -> (r : usize))({
+  if((platform != Platform.Linux) || proc_env.var("YO_ASSUME_MEMORY_MB").is_ok(), {
+    return(usize(0));
+  });
+  text := match(read_file_sync(String.from("/proc/meminfo")), .Ok(b) => String.from_bytes(b), .Err(_) => return(usize(0)));
+  for(text.split("\n").map(l => l.to_string()).collect(ArrayList(String)), line => {
+    match(
+      line.strip_prefix("MemAvailable:"),
+      .Some(rest) => return(usize(rest.trim().to_string().split(" ").map(w => w.to_string()).collect(ArrayList(String)).get(usize(0)).cloned().unwrap_or(String.new()).parse(u64).unwrap_or(u64(0)) / u64(1024))),
+      .None => ()
+    );
+  });
+  usize(0)
+});
+/// At most `jobs`, at least 1, and no more than fit at `per_job_mb` each in
+/// half of physical memory (the rest is the OS and the user's other programs)
+/// and in what is free now. Unknown memory keeps `jobs`.
+_jobs_in_memory :: (fn(jobs : usize, per_job_mb : usize, requires(per_job_mb > usize(0)), ensures((r <= jobs) || (r == usize(1)))) -> (r : usize))({
+  physical := (_physical_memory_mb() / usize(2));
+  unused := _available_memory_mb();
+  budget := if((unused > usize(0)) && ((physical == usize(0)) || (unused < physical)), unused, physical);
+  if(budget == usize(0), {
+    return(jobs);
+  });
+  fit := (budget / per_job_mb);
+  cond((fit < usize(1)) => usize(1), (fit < jobs) => fit, true => jobs)
+});
+/// The threads of a ThinLTO link: one for each core that memory allows. On
+/// `src/main.yo` in 32 units (161 MB of C, the largest 16 MB) the link took 1.6 GB
+/// with 8 threads; 64 MB and 16 bytes for each byte of the largest unit's C is
+/// 310 MB a thread.
+_link_jobs :: (fn(max_unit_bytes : usize) -> usize)(_jobs_in_memory(available_parallelism(), usize(64) + ((max_unit_bytes * usize(16)) / usize(1048576))));
+/// How many chunk compiles may run at once without the machine running out
+/// (`_jobs_in_memory`), by a per-job estimate for the LARGEST unit.
 /// The estimate, 64 MB + 24 bytes per byte of C, sits above both measured
 /// clang -O2 peaks on `src/main.yo` (plans/archive/BUILD_ON_8GB_MACHINES.md Phase 3):
 /// 345 MB for a 25 MB unit (estimate 664), 3.26 GB for the whole 145 MB file
 /// (estimate 3.5 GB); clang's peak grows faster than its input, so the
-/// per-byte figure comes from the large end. Never below 1, never above
-/// `jobs`; unknown memory keeps `jobs`.
+/// per-byte figure comes from the large end.
 _chunk_jobs_for_memory :: (fn(jobs : usize, max_unit_bytes : usize) -> usize)({
-  mem_mb := _physical_memory_mb();
-  if((mem_mb == usize(0)) || (max_unit_bytes == usize(0)), {
+  if(max_unit_bytes == usize(0), {
     return(jobs);
   });
-  per_job_mb := (usize(64) + ((max_unit_bytes * usize(24)) / usize(1048576)));
-  fit := (mem_mb / usize(2) / per_job_mb);
-  cond(
-    (fit < usize(1)) => usize(1),
-    (fit < jobs) => fit,
-    true => jobs
-  )
+  _jobs_in_memory(jobs, usize(64) + ((max_unit_bytes * usize(24)) / usize(1048576)))
 });
 /// [`--line-directives`] One gcc/clang diagnostic line
 /// (`<path>:<row>:<col>: <severity>: <message>`) as a structured Diagnostic
@@ -5814,6 +5913,27 @@ _ffi_check_failures :: (
   });
   errors
 });
+/// Show what a C compiler printed; the error is a header check that it refused.
+_report_c_compiler :: (
+  fn(out : &Output, ffi_checks : &ArrayList(Diagnostic), mapped : bool, asked : bool, ensures(match(&shown, .Ok(_) => true, .Err(_) => (out.status.raw != i32(0))))) -> (shown : Result(unit, AnyError))
+)({
+  failed := (out.status.raw != i32(0));
+  if(failed, {
+    errors := _ffi_check_failures(&String.from_bytes(out.stderr.clone()), ffi_checks);
+    if(!errors.is_empty(), {
+      return(.Err(dyn(Box.new(yo_error_from_diagnostics(&errors)))));
+    });
+  });
+  if(!asked && (out.stdout.len() > usize(0)), {
+    print(String.from_bytes(out.stdout.clone()));
+  });
+  cond(
+    (failed && mapped) => _report_captured_cc_stderr(&out.stderr),
+    (out.stderr.len() > usize(0)) => eprint(String.from_bytes(out.stderr.clone())),
+    true => ()
+  );
+  .Ok(())
+});
 /// Run a C-compiler command and give its status. Its stderr is captured: when
 /// it refuses a header checker, the error is that declaration's E0638 and no
 /// generated C is shown; otherwise the output is printed as it was written,
@@ -5837,21 +5957,7 @@ _run_c_compiler_for_output :: (
   fn(cmd : &Command, ffi_checks : &ArrayList(Diagnostic), mapped : bool, asked : bool, io : Io, ensures(match(&run, .Ok(out) => (out.status.success() || (out.status.raw != i32(0))), .Err(_) => true))) -> (run : Result(Output, AnyError))
 )({
   out := try(io.await(cmd.output(io)));
-  failed := (out.status.raw != i32(0));
-  if(failed, {
-    errors := _ffi_check_failures(&String.from_bytes(out.stderr.clone()), ffi_checks);
-    if(!errors.is_empty(), {
-      return(.Err(dyn(Box.new(yo_error_from_diagnostics(&errors)))));
-    });
-  });
-  if(!asked && (out.stdout.len() > usize(0)), {
-    print(String.from_bytes(out.stdout.clone()));
-  });
-  cond(
-    (failed && mapped) => _report_captured_cc_stderr(&out.stderr),
-    (out.stderr.len() > usize(0)) => eprint(String.from_bytes(out.stderr.clone())),
-    true => ()
-  );
+  try(_report_c_compiler(&out, ffi_checks, mapped, asked));
   .Ok(out)
 });
 /// The link line `argv` with the object of each unit of `units` in the place of
@@ -6024,7 +6130,6 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
         &plan.chunk_files,
         &plan.chunk_hashes,
         &plan.chunk_probe,
-        plan.output.clone(),
         chunk_jobs,
         false,
         &mut chunk_hits,
@@ -6069,7 +6174,6 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
           &plan.chunk_files,
           &plan.chunk_hashes,
           &plan.chunk_probe,
-          plan.output.clone(),
           chunk_jobs,
           true,
           &mut retry_hits,
@@ -6137,7 +6241,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
 /// evaluation and that the artifact depends on. `.None` when it cannot be
 /// shared.
 _share_key :: (
-  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
+  fn(argv : &ArrayList(String), input : &String, artifact : &String, cc : &String, thin_linker : &ThinLinker, debug_symbols : bool, cflags : &String, chunk_cap : usize, library_paths : &ArrayList(String), libraries : &ArrayList(String), io : Io, ensures(match(&r, .Some(key) => (key.len() == usize(64)), .None => true))) -> (r : Option(String))
 )({
   flags := cflags.split(" ").map(piece => piece.to_string()).collect(ArrayList(String));
   if(_object_cache_off() || !((cc.* == "cc") || (cc.* == "gcc") || (cc.* == "clang") || cc.ends_with("/yo-cc")) || !flags.iter().all(f => is_shareable_cflag(f)), {
@@ -6172,6 +6276,14 @@ _share_key :: (
   text.push(_cc_identity(cc, io));
   linker := flags.iter().find(f => f.starts_with("-fuse-ld=")).map(f => `ld.${f.substring(usize(9), f.len())}`).unwrap_or(ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld", io));
   text.push(tool_identity(&linker, io));
+  text.push(
+    match(
+      thin_linker,
+      .Lld => tool_identity(&ask_compiler(cc, &cc_subcommand(cc), "-print-prog-name=ld.lld", io), io),
+      .Own => String.new(),
+      .Missing(why) => why.clone()
+    )
+  );
   text.push(tool_identity(&String.from("ar"), io));
   text.push(libraries_seen(&library_directories(cc, &cc_subcommand(cc), &dirs, io), &names));
   text.push(g_openssl_includes.with(xs => xs.join("\n")));
@@ -6327,6 +6439,8 @@ run_compile :: (
   // `--chunk-by module|name` (default name): the translation-unit grouping rule.
   (chunk_by_module : bool) = false;
   (chunk_no_lto : bool) = false;
+  // `--chunk-fallback`: one C file where units cannot be linked with ThinLTO.
+  (chunk_fallback : bool) = false;
   // --jobs J: parallel per-chunk `cc -c` jobs (chunked emission only).
   // 0 = not given: defaults to 8, or to the auto cap when --emit-chunks auto
   // resolves N from the core count (no point minting more chunks than the
@@ -6697,6 +6811,10 @@ run_compile :: (
         line_directives = true;
         ai = (ai + usize(1));
       },
+      (a == "--chunk-fallback") => {
+        chunk_fallback = true;
+        ai = (ai + usize(1));
+      },
       (a == "--no-chunk-lto") => {
         chunk_no_lto = true;
         ai = (ai + usize(1));
@@ -6998,11 +7116,47 @@ run_compile :: (
   artifact := if(static_library && !output.ends_with(".a"), `${output}.a`, output.clone());
   (share_key : String) = String.new();
   program := match(&bundled, .Some(b) => b.program.clone(), .None => cc.clone());
+  // Units of an optimized build are linked with ThinLTO, and the linker for it
+  // is looked for here: the emission writes units or one file by the answer.
+  // The bundled toolchain's linker is lld. For another target nothing is tried.
+  optimized_units := (((emit_chunks >= usize(1)) || emit_chunks_auto) && !skip_cc && !chunk_no_lto && (optimize != "") && (optimize != "0") && !is_target_wasm(&target));
+  thin_linker := cond(
+    !optimized_units => ThinLinker.Own,
+    bundled.is_some() => ThinLinker.Lld,
+    ((target_triple != "") && (target_triple != host_target().triple)) => ThinLinker.Missing(`nothing is known of the linker for ${target_triple}`),
+    true => {
+      // The directory of the artifact may not be there yet.
+      match(
+        Path.new(output.as_str()).parent(),
+        .Some(dir) => {
+          _made := io.await(create_dir_all(&dir, io));
+        },
+        .None => ()
+      );
+      family := cond(
+        (cc == "clang") => _CC_LTO_FAMILY_CLANG,
+        (cc == "cc") => _cc_probe_lto_family(&cc, io),
+        true => _CC_LTO_FAMILY_NONE
+      );
+      _find_thin_linker(&output, &cc, family, &target, io)
+    }
+  );
+  if(chunk_fallback && !with_ir, {
+    match(
+      &thin_linker,
+      .Missing(why) => {
+        println(`One C file and no units: ${why.*}`);
+        emit_chunks = usize(0);
+        emit_chunks_auto = false;
+      },
+      _ => ()
+    );
+  });
   if(!warm_reuse && !warm_first && !watch_mode && !verbose && (is_target_linux(&target) || is_target_macos(&target)), {
     set_std_module_root(&std_path);
     mm_set_project_root(&input_path);
     match(
-      _share_key(argv, &input_path, &artifact, &program, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, io),
+      _share_key(argv, &input_path, &artifact, &program, &thin_linker, debug_symbols, &cflags, chunk_auto_cap, &library_paths, &libraries, io),
       .Some(key) => {
         found := find_shared_build(&key, &program, io);
         match(
@@ -7664,7 +7818,7 @@ run_compile :: (
   // `cc --version` probe for `--cc cc` runs only inside this branch — an
   // unoptimized or unchunked build never pays for it).
   chunk_lto_wanted := ((optimize != "") && (optimize != "0"));
-  chunk_lto_link := String.new();
+  mut(chunk_lto_link) := ArrayList(String).new();
   if((emit_chunks >= usize(1)) && chunk_lto_wanted && (!chunk_no_lto && !is_target_wasm(&target)), {
     probed_family := cond(
       (cc == "cc") => _cc_probe_lto_family(&cc, io),
@@ -7678,7 +7832,12 @@ run_compile :: (
         cmd.arg(linker_arg.as_str());
         ()
       });
-      chunk_lto_link = _chunk_lto_link_arg(&lto_arg, &target);
+      threshold := _chunk_lto_link_arg(&lto_arg, &target);
+      if(!threshold.is_empty(), chunk_lto_link.push(threshold));
+      if(lto_arg == "-flto=thin", {
+        cache_dir := if(_object_cache_off(), Option(String).None, shared_objects_dir(io)).unwrap_or(String.new());
+        chunk_lto_link.extend(_thin_link_args(&thin_linker, if(jobs_defaulted, _link_jobs(chunk_max_bytes), jobs), &cache_dir, &target));
+      });
     });
   });
   if(debug_symbols, {
@@ -7949,10 +8108,7 @@ run_compile :: (
         cci = (cci + usize(1));
       });
       // After the snapshot of the compile flags: only the link reads it.
-      if(!chunk_lto_link.is_empty(), {
-        cmd.arg(chunk_lto_link.as_str());
-        ()
-      });
+      for(chunk_lto_link, word => cmd.arg(word.as_str()));
     },
     true => {
       _arg_c := cmd.arg(c_path.as_str());
@@ -13583,6 +13739,8 @@ Options:
   --chunk-by <name|module>  Group chunked units by C name (default) or by defining module
                             (an edit then dirties only the edited module's units)
   --no-chunk-lto            Opt out of LTO for chunked builds
+  --chunk-fallback          With --optimize: one C file where units cannot be linked
+                            with ThinLTO (gcc, or no linker that reads bitcode)
   --jobs <n>                Parallel C compiles for chunked builds
   --no-cache                Take nothing from the cache that checkouts share, and add nothing
   --line-directives         Emit #line directives mapping the C back to .yo
@@ -13644,6 +13802,8 @@ Examples:
   --chunk-by <name|module>  分块按 C 名字（默认）或按定义模块分组
                             （按模块时一次编辑只使被改模块所在的单元失效）
   --no-chunk-lto            分块构建时退出 LTO
+  --chunk-fallback          与 --optimize 一起使用：单元不能用 ThinLTO 链接时
+                            （gcc，或没有能读取 bitcode 的链接器）改用一个 C 文件
   --jobs <n>                分块构建的并行 C 编译数
   --no-cache                不使用各检出共享的缓存，也不向其中写入
   --line-directives         生成 #line 指令，把 C 映射回 .yo 源码 ——
