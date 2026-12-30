@@ -42,6 +42,7 @@
 { BigNat } :: import("std/big-nat");
 { panic } :: import("std/assert");
 import("std/math");
+{ Sanitizer } :: import("../../sanitizer.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -114,8 +115,9 @@ derive(Slot, Copy, Clone, Eq(Slot), Hash);
 Signature :: struct(params : ArrayList(Slot), result : Slot, variadic : bool);
 derive(Signature, Clone, Eq(Signature), Hash);
 /// What a printer states of a function. `nounwind` is on every function and is
-/// not listed. The sanitizer attributes are the next variants (lane
-/// `ll-checks`); a serializer matches this without a `_` arm.
+/// not listed. The unwind tables and the sanitizer are the module's
+/// (`Writer.unwind_tables`, `Writer.sanitizer`). A serializer matches this
+/// without a `_` arm.
 FnAttr :: enum(NoReturn, Cold, AlwaysInline);
 derive(FnAttr, Copy, Clone, Eq(FnAttr));
 // ---------------------------------------------------------------------------
@@ -304,6 +306,10 @@ Writer :: struct(
   /// of a frame through it: a function with none is taken for one that has no
   /// frame, and a debugger or a crash report stops there.
   unwind_tables : bool,
+  /// Each definition asks for this sanitizer. The flag of the C compiler
+  /// instruments no function of IR that does not: a use after free or a data
+  /// race in it is then missed without a word.
+  sanitizer : Sanitizer,
   _aggregate_ids : HashMap(AggregateType, u32),
   _sig_ids : HashMap(Signature, IrSig),
   _open : Option(IrBlock),
@@ -340,6 +346,7 @@ impl(
       order : ArrayList(IrBlock).new(),
       current : NO_FN,
       unwind_tables : false,
+      sanitizer : Sanitizer.None,
       _aggregate_ids : HashMap(AggregateType, u32).new(),
       _sig_ids : HashMap(Signature, IrSig).new(),
       _open : .None,

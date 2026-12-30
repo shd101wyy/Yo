@@ -168,7 +168,12 @@ needs every reader of an instance's evaluated tree to read YIR instead.
    count again.
 2. **`check` stops evaluating the instances that a generic definition's own evaluation asks for** with a `T` still open:
    1,466 of them in `check ./src`, 6% of the instances' time. Their errors are dropped or kept today, not reported, and
-   the generic function they are made of has its own evaluation. The smallest slice, and it needs none of §2.
+   the generic function they are made of has its own evaluation. **Tried for v0.2.98 and dropped** (branch
+   `v0298/open-instances`): `check ./src` −0.5%, `check ./std` −7.5%, a program of one line −5.6%, the emission −0.6%. The
+   verdicts on the 1,995 programs of `tests/origins/unsound` stayed, and the C of `src/main.yo` was the same but for names.
+   But `tests/async/channel.test.yo` and `tests/async/join-handle.test.yo` did not compile any more: the C held a closure
+   made at the open `T` (over `_ChannelState(T)`) whose types are declared nowhere. So the evaluation of a callee's body
+   at an open type does more than find errors: it keeps such a closure out of the C. Whoever takes it up again starts there.
 3. **`check` stops evaluating instances** of the bodies whose open body is complete and whose two verdicts agree.
 4. **Compare.** A debug mode substitutes into the open body and compares the result with the evaluated instance, over
    `./src`, `./std` and the example programs.
