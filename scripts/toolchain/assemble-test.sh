@@ -21,6 +21,7 @@ check() {
 }
 check ok NOTICES/a.txt x
 check ok sysroot/x86_64-unknown-linux-gnu/include/stdio.h x
+check ok sysroot/windows-gnullvm/include/windows.h x
 check 'a .tbd file' sysroot/x86_64-unknown-linux-gnu/lib/libSystem.tbd x
 check 'a path of an Apple SDK' sysroot/MacOSX.sdk/usr/include/a.h x
 check 'a path of an Apple SDK' lib/clang/22/System/Library/Frameworks/a.h x

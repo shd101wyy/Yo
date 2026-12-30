@@ -39,6 +39,10 @@ NOTICES = {
     "wasi-libc-apache-llvm.txt": "wasi-libc/LICENSE-APACHE-LLVM",
     "wasi-libc-mit.txt": "wasi-libc/LICENSE-MIT",
     "wasi-libc-musl.txt": "wasi-libc/libc-top-half/musl/COPYRIGHT",
+    "mingw-w64.txt": "mingw-w64/COPYING",
+    "mingw-w64-runtime.txt": "mingw-w64/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt",
+    "mingw-w64-disclaimer.txt": "mingw-w64/DISCLAIMER",
+    "mingw-w64-public-domain.txt": "mingw-w64/DISCLAIMER.PD",
 }
 MACOS_NOTICES = {
     "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
@@ -108,6 +112,10 @@ def origin(path, macos):
         return "glibc", "LGPL-2.1-or-later with the linking exception of its start files"
     if parts[1] == "wasm32-wasip1":
         return "wasi-libc", f"{LLVM}, MIT, BSD"
+    if parts[1] == "windows-gnullvm":
+        if parts[2] == "include":
+            return "mingw-w64, some of them by way of Wine", "ZPL-2.1, public domain, LGPL-2.1-or-later, MIT, BSD (each names its own)"
+        return "mingw-w64", "ZPL-2.1, public domain, MIT, BSD (NOTICES/mingw-w64-runtime.txt)"
     raise SystemExit(f"no origin for {path}")
 
 

@@ -196,6 +196,8 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 | `CompilationTarget.X86_64_Apple_Darwin`         | `x86_64-apple-darwin`         | macOS Intel                |
 | `CompilationTarget.X86_64_Pc_Windows_Msvc`  | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `CompilationTarget.Aarch64_Pc_Windows_Msvc` | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `CompilationTarget.X86_64_Pc_Windows_Gnullvm` | `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `CompilationTarget.Aarch64_Pc_Windows_Gnullvm` | `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `CompilationTarget.Wasm32_Unknown_Emscripten`    | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `CompilationTarget.Wasm32_Wasip1`          | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 
@@ -593,6 +595,8 @@ yo build --target wasm32-unknown-emscripten
 | `x86_64-apple-darwin`         | macOS Intel                |
 | `x86_64-pc-windows-msvc`  | Windows x86-64             |
 | `aarch64-pc-windows-msvc` | Windows ARM64              |
+| `x86_64-pc-windows-gnullvm` | Windows x86-64 (mingw-w64) |
+| `aarch64-pc-windows-gnullvm` | Windows ARM64 (mingw-w64) |
 | `wasm32-unknown-emscripten`    | WebAssembly（Emscripten）  |
 | `wasm32-wasip1`          | WebAssembly（独立 WASI）   |
 

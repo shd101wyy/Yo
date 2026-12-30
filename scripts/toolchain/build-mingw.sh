@@ -35,12 +35,16 @@ for arch in x86_64 aarch64; do
   )
   mkdir -p "$OUT/$target"
   cp -R "$root/$target/lib" "$OUT/$target/"
+  # What `-pg` links, for gprof. It is Cygwin's, whose exception from the GPL is for open-source programs alone.
+  rm "$OUT/$target/lib/libgmon.a" "$OUT/$target"/lib/gcrt[0-2].o
 done
 
 diff -r "$BUILD/root-x86_64/x86_64-w64-mingw32/include" "$BUILD/root-aarch64/aarch64-w64-mingw32/include"
 cp -R "$BUILD/root-x86_64/x86_64-w64-mingw32/include" "$OUT/"
 # clang has its own, which it finds first. This one is GCC's, and its exception from the GPL is for programs that GCC compiles.
 rm "$OUT/include/stdarg.h"
+# Its licence is a file that mingw-w64 does not carry.
+rm "$OUT/include/dxcapi.h"
 if grep -rl 'GNU General Public License' "$OUT/include"; then
   echo "build-mingw.sh: the headers above are under the GPL" >&2
   exit 1
