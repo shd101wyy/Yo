@@ -31,13 +31,14 @@
 { fixup_dyn_impl_keys, register_dyn_upcast_targets } :: import("./utils/fixup.yo");
 { generate_function_declarations, should_skip_function_codegen } :: import("./functions/declarations.yo");
 { judge_drops } :: import("./utils/record-check.yo");
-{ emit_ffi_header_checkers } :: import("./functions/ffi-checkers.yo");
+{ emit_ffi_header_checkers, header_calls } :: import("./functions/ffi-checkers.yo");
 { generate_all_functions, generate_main_wrapper, emit_module_level_variable_declarations, emit_thread_local_accessors, io_native_needs_reactor, emit_io_native_declarations } :: import("./functions/generation.yo");
 { emit_layout_assertions } :: import("./types/layout-check.yo");
 { dump_prototypes } :: import("./functions/abi-check.yo");
 { types_in_bodies } :: import("./yir/switch.yo");
-{ backend_for, c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
-{ CProbe, is_foreign, learn_foreign_types } :: import("./llvm/probe.yo");
+{ backend_for } :: import("../backend.yo");
+{ c_half, ir_module_symbols, name_symbols_as_written } :: import("./llvm/driver.yo");
+{ CProbe, HeaderCall, is_foreign, learn_from_headers } :: import("./llvm/probe.yo");
 { generate_dyn_box_functions, generate_dyn_slot_functions, generate_dyn_wrapper_functions, generate_dyn_vtables, generate_dyn_drop } :: import("./functions/dyn.yo");
 { register_generate_expr } :: import("./exprs/generation.yo");
 { set_panic_std_root } :: import("./exprs/panic.yo");
@@ -386,14 +387,16 @@ _entry_functions :: (fn(context : &CodeGenContext, ensures(entries.len() >= cont
   });
   entries
 });
-/// Learn the program's types that only C lays out (`learn_foreign_types`);
-/// `YO_EMIT_REPORT=1` prints those it cannot say anything of.
-_ask_c_for_types :: (fn(base : &CodeGenContext, probe : &CProbe) -> unit)({
+/// Learn the program's types that only C lays out, and which functions of its
+/// headers return twice (`learn_from_headers`); `YO_EMIT_REPORT=1` prints those
+/// it cannot say anything of.
+_ask_c :: (fn(base : &mut CodeGenContext, probe : &CProbe, ensures(base.types.len() >= old(base.types.len()))) -> unit)({
   mut(types) := base.types.values().map(e => Rc.clone(e.ty)).collect(ArrayList(TypeValue));
   // One that is in no declaration: a `memory_order`, the result of `div`.
   types.extend(types_in_bodies(is_foreign));
-  why := learn_foreign_types(probe, &`${base.emitter.headers}\n${base.emitter.declarations}`, &types, &base.target_info);
-  if(debug_knob(`YO_EMIT_REPORT`).is_some(), for(&why, line => eprintln(`[emit] llvm: a type of C: ${line}`)));
+  calls := header_calls(base).into_iter().map(call => match(call, (name, text) => HeaderCall(name : name, text : text))).collect(ArrayList(HeaderCall));
+  why := learn_from_headers(probe, &`${base.emitter.headers}\n${base.emitter.declarations}`, &types, calls, &base.target_info);
+  if(debug_knob(`YO_EMIT_REPORT`).is_some(), for(&why, line => eprintln(`[emit] llvm: asked of C: ${line}`)));
 });
 compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, debug_allocator : bool, max_frame_size : usize, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, probe : &Option(CProbe), code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
   // Emitters record their errors (codegen_fatal, codegen_user_error); each
@@ -593,7 +596,7 @@ typedef enum {
   // Second pass: type declarations (runtime preamble + topo-sorted types).
   emit_type_runtime_preamble(&mut ctx.base);
   // The C so far declares every type that a header or the run time lays out.
-  match(probe, .Some(p) => _ask_c_for_types(&ctx.base, p), .None => ());
+  match(probe, .Some(p) => _ask_c(&mut ctx.base, p), .None => ());
   generate_type_declarations(&mut ctx.base);
   try(raise_codegen_error());
   profile_memory_mark("emit: type declarations");
