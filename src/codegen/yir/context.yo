@@ -4,19 +4,21 @@
 //! function by function (plans/backlog/LOWERED_IR.md §8.2).
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ EvalValue } :: import("../../value.yo");
 { replace } :: import("std/mem");
 { Emitter } :: import("../../emitter.yo");
 { Token } :: import("../../token.yo");
 { TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { t_ptr, t_with_func_result, t_with_resolution } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
-{ CaptureMode, capture_mode, resolution_chain_end, type_is_sized } :: import("../../types/utils.yo");
-{ is_function_type, is_never_type, is_some_type } :: import("../../types/guards.yo");
+{ CaptureMode, capture_mode, may_be_a_bit_field, resolution_chain_end, type_is_sized } :: import("../../types/utils.yo");
+{ get_adopted_extern_c_type, is_function_type, is_never_type, is_some_type, is_struct_type } :: import("../../types/guards.yo");
 { AstExpr } :: import("../../expr.yo");
 { MemberName } :: import("../../layout/shape.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { is_module_level_global, module_global_c_suffix, is_thread_local } :: import("../../expr-info.yo");
-{ get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
+{ FfiCheck, FfiCheckForm, get_type_string, mark_needs_intel_asm_syntax, c_symbol_name, c_field_name, sanitize_for_c_identifier, get_enum_variant_c_name, dyn_impl_key_suffix, dyn_concrete_c_name, erased_future_result_type_string, guard_path_text } :: import("../utils/index.yo");
 { FunctionGenerationContext, note_step_call } :: import("../functions/context.yo");
 { should_skip_function_codegen, emitted_return_type_string, emitted_future_type, fn_value_c_name, c_function_value_code, generate_function_prototype } :: import("../functions/declarations.yo");
 { generate_drop_code_for_value, define_drop_fn } :: import("../exprs/drop-dup.yo");
@@ -232,6 +234,18 @@ _unsigned_difference :: (fn(context : &mut FunctionGenerationContext, ensures(na
   });
   key
 });
+/// Ask the C compiler whether the field has an address (`CNames.takes_address`).
+_takes_address :: (fn(context : &mut FunctionGenerationContext, at : &Token, owner : &TypeValue, name : &MemberName, ty : &TypeValue, ensures(!asked || is_struct_type(owner))) -> (asked : bool))({
+  if(!may_be_a_bit_field(owner, ty), {
+    return(false);
+  });
+  adopted := match(get_adopted_extern_c_type(owner), .Some(found) => found, .None => return(false));
+  label := match(name, .Yo(written) => written.*.clone(), .Fixed(_) => return(false));
+  context.base.add_ffi_check(
+    FfiCheck(form : FfiCheckForm.Address(owner : Rc.clone(owner)), c_name : c_field_name(owner, &label), ty : Rc.clone(ty), token : at.clone(), header : adopted.c_header.clone(), const_args : ArrayList(Option(EvalValue)).new())
+  );
+  true
+});
 /// The codegen context as the printer sees it. `CNames` may import nothing of
 /// codegen, and the context's module nothing of what answers here, so the impl
 /// stands with a type of this module (E0643).
@@ -258,6 +272,7 @@ impl(
     drop_glue : ((self : &mut Self, ty : &TypeValue) -> _drop_glue(self._context(), ty)),
     site_path : ((self : &Self, at : &Token, written : bool) -> if(written, panic_path_text(at), guard_path_text(&at.*.*.module_path.*))),
     member : ((self : &Self, owner : &TypeValue, name : &MemberName) -> match(name, .Yo(label) => c_field_name(owner, label), .Fixed(fixed) => fixed.clone())),
+    takes_address : ((self : &mut Self, at : &Token, owner : &TypeValue, name : &MemberName, ty : &TypeValue) -> _takes_address(self._context(), at, owner, name, ty)),
     holds_lent_value : (
       (self : &Self, owner : &TypeValue, name : &MemberName) -> match(
         owner,

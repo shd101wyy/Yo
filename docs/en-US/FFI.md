@@ -166,6 +166,12 @@ are the same:
   pointer must match in full, and a C callback that takes a `const` pointer
   (`qsort`'s) has no Yo spelling: bind a wrapper from a header of your own,
   whose callback takes `void *`.
+- A bit-field of an adopted struct is read (`f.high`), written (`f.high = v`),
+  and lent with `&f.high` to a call that keeps no reference, which gets a copy.
+  It has no address, so `&mut f.high` and a `&f.high` that is kept are error
+  E0968: change a variable of your own and write it back. gcc refuses to compile
+  a struct with a bit-field that is narrower than its Yo type (E0638); clang
+  accepts it.
 - A parameter that the header needs as a constant, such as the immediate operand
   of an intrinsic, is written `comptime(name) : T`:
 
