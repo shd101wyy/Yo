@@ -51,6 +51,7 @@
 { record_global_asm } :: import("../../expr-info.yo");
 { Body, BodyKind, Callee, PlaceId, StmtId, linkage_is_extern, token_position } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
+{ unpack } :: import("../../yir/pack.yo");
 { clone_some_fresh } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { Kept, kept_key, same_body, yir_emits, yir_take_kept } :: import("../../evaluator/yir-build/build.yo");
@@ -402,8 +403,14 @@ types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_
         entry => match(
           entry,
           .Lowered(body, _) => {
-            for(&body.*.*.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
-            for(&body.*.*.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+            match(
+              &body.*.*.packed,
+              .Some(p) => for(usize(0) .. p.*.*.named, i => if(wanted(&p.*.*.types(i)), found.push(Rc.clone(p.*.*.types(i))))),
+              .None => {
+                for(&body.*.*.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
+                for(&body.*.*.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+              }
+            );
           },
           .Not(..) => ()
         )
@@ -463,7 +470,14 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
   });
   match(
     mine,
-    .Lowered(body, leaks) => if(leaks, .Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))), .Ok(body.into_inner())),
+    .Lowered(boxed, leaks) => {
+      if(leaks, {
+        return(.Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))));
+      });
+      mut(body) := boxed.into_inner();
+      unpack(&mut body);
+      .Ok(body)
+    },
     .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine), Why.Suspend, Why.Unlowered), why))
   )
 });

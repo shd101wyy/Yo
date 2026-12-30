@@ -1052,6 +1052,10 @@ derive(FrameState, Clone);
 /// a loop that suspends. The frame has them too.
 Frame :: struct(locals : ArrayList(LocalId), states : ArrayList(FrameState), param_ends : bool, kept : ArrayList(PlaceId));
 derive(Frame, Clone);
+/// The large tables of a body that waits for the printer, as `pack.yo` writes
+/// them. The first `named` of `types` are those of the locals and the constants.
+Packed :: struct(bytes : ArrayList(u8), named : usize, types : ArrayList(TypeValue), tokens : ArrayList(Token), texts : ArrayList(String), stmts : ArrayList(Stmt), consts : ArrayList(Const));
+derive(Packed, Clone);
 /// One lowered body (LOWERED_IR §5.1). `provenance` is parallel to `stmts`.
 /// `closed`: no local's type names an open type variable. `complete`: no
 /// `opaque` rvalue is left. `future_instances` holds the ids of the type
@@ -1122,7 +1126,10 @@ Body :: struct(
   (frame : Option(Frame)) ?= .None,
   /// The position of each statement, in a body that is kept for a printer
   /// alone (`for_printing`): it has no `provenance`.
-  tokens : ArrayList(Token)
+  tokens : ArrayList(Token),
+  /// Where the large tables are while the body waits for the printer
+  /// (`pack.yo`): they are empty then.
+  packed : Option(Box(Packed))
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -1563,6 +1570,7 @@ impl(
         rejections : ArrayList(Rejection).new(),
         future_instances : ArrayList(String).new(),
         tokens : ArrayList(Token).new(),
+        packed : .None,
         loops : ArrayList(LoopRow).new(),
         headers : ArrayList(String).new(),
         c_objects : ArrayList(CObject).new(),
@@ -2385,7 +2393,7 @@ export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, Asm
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(FrameState, Frame);
-export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
+export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Packed, Body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);

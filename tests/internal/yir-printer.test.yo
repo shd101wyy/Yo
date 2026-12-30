@@ -19,7 +19,9 @@ fs_file :: import("std/fs/file");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, t_reference, t_value_slot } :: import("../../src/types/definitions.yo");
 { t_unit, t_bool, t_i32, t_i64, t_u8, t_u16, t_usize, t_isize, t_f32, t_f64, t_str, t_array, t_ptr } :: import("../../src/types/creators.yo");
 { MemberName } :: import("../../src/layout/shape.yo");
-{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, AggregateKind, CheckKind, CheckFail, CheckShown, DataKind, Callee, RuntimeFn, Linkage, TypeArg, Provenance, prov } :: import("../../src/yir/body.yo");
+{ Body, BodyBuilder, BodyKey, BodyKind, LocalKind, LocalId, PlaceId, Label, Step, Operand, Rvalue, PrimOp, CastKind, DropWhy, Stmt, RegionKind, AggregateKind, CheckKind, CheckFail, CheckShown, DataKind, Callee, RuntimeFn, Linkage, TypeArg, Provenance, prov, for_printing, stmt_token } :: import("../../src/yir/body.yo");
+{ pack, unpack } :: import("../../src/yir/pack.yo");
+{ dump_body } :: import("../../src/yir/dump.yo");
 { type_is_sized } :: import("../../src/types/utils.yo");
 { step_base } :: import("../../src/yir/place-type.yo");
 { validate } :: import("../../src/yir/validate.yo");
@@ -595,10 +597,24 @@ _print :: (fn(body : &Body) -> Result(ArrayList(CLine), ArrayList(Unprinted)))({
   mut(names) := _Names(symbols : _symbols());
   print_body(dyn(&mut names), body, &_frame(body))
 });
+/// `body` is the same after a stay in the form it waits for the printer in, its
+/// positions too (`src/yir/pack.yo`).
+_waits_whole :: (fn(body : &Body) -> unit)({
+  mut(kept) := body.clone();
+  for_printing(&mut kept);
+  pack(&mut kept);
+  assert(kept.stmts.is_empty() && kept.locals.is_empty(), "the tables are in the short form");
+  unpack(&mut kept);
+  assert(kept.tokens.len() == body.stmts.len(), "each statement has its position again");
+  for(body.stmts.indices(), i => assert(Rc.ptr_eq(&stmt_token(&kept, u32(i)), &body.provenance(i).token), "a position is another one"));
+  kept.provenance = body.provenance.clone();
+  assert(dump_body(&kept) == dump_body(body), `${body.name} comes back changed`);
+});
 /// The definition of `body`, each line with the row of its statement.
 _definition :: (fn(body : &Body) -> String)({
   broken := validate(body, Phase.Built);
   assert(broken.len() == usize(0), `the body of ${body.name} is not valid: ${if(broken.len() > usize(0), broken(usize(0)).message.clone(), String.new())}`);
+  _waits_whole(body);
   frame := _frame(body);
   params := c_params(&frame.sig, false);
   mut(text) := `${frame.result} ${body.name}(`;
