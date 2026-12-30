@@ -2,7 +2,7 @@
 
 **Severity:** S2: a wrong result without a word, only with `YO_BACKEND=auto` or `llvm`. The default C backend is right.
 
-**Condition of the default:** `YO_BACKEND` does not become the LLVM printer on any platform while this is open ([LLVM_BACKEND](../plans/backlog/LLVM_BACKEND.md) §7.2).
+**Fixed in v0.2.98.** A condition of the LLVM printer as the default ([LLVM_BACKEND](../../plans/backlog/LLVM_BACKEND.md) §7.2, item 7) until then.
 
 ## Reproducer
 
@@ -41,13 +41,20 @@ Linux x86-64, on 2026-12-30, the published v0.2.96 and the compiler of 3e61ef67e
 
 IR calls a function of a header through a function of the C unit (`c_call`, `src/codegen/llvm/boundary.yo`), because the name may be a macro. `setjmp` keeps the frame that called it, which is that function's. It has returned when `longjmp` comes back to it, and other calls have written over its frame.
 
-A direct call of an `extern("c")` function from IR would need the attribute `returns_twice` on the call. The printer does not write it. That form was not run.
+A direct call of an `extern("c")` function from IR would need the attribute `returns_twice` on the call. The printer does not write it. One run of that
+form, with `_setjmp` at `-O0`, gave the right answer, which nothing promises.
 
 ## Repair
 
-The caller stays in C with `auto`, and `llvm` refuses it with a message.
+The caller stays in C with `auto`, and `llvm` refuses it with a message (`_returning_twice`, `src/codegen/llvm/calls.yo`).
 
-1. By name, as a first step: the functions that clang knows to return twice (`setjmp`, `sigsetjmp`, `vfork`, `getcontext` and their variants).
-2. By what clang says, because a macro can have any name, as `mark` above. In the IR that clang makes of a C function whose body is `return mark(a0);`, the call is one of a function with the attribute `returns_twice`. Clang 18 and 21 say so, at `-O0` and at `-O2`. The facts probe (`src/codegen/llvm/probe.yo`) already compiles the program's headers to IR before the first body is printed, and can ask this for each function of a header that a body names.
+1. **By what clang says**, because a macro can have any name, as `mark` above. In the IR that clang makes of a C function whose body
+   is `return mark(a0);`, the call is one of a function with the attribute `returns_twice`. Clang 18, 21 and 22 say so. The facts
+   probe (`src/codegen/llvm/probe.yo`), which already compiles the program's headers to IR before the first body is printed, asks
+   it for each function of a header that a body names. One that clang gives no answer for keeps its caller in C too.
+2. **By name** for a function that the program declares itself (`extern("c")`), of which clang knows nothing else: `setjmp`,
+   `sigsetjmp`, `vfork`, `getcontext` and their variants. One that returns twice under another name is not found, and C has the same
+   gap: nothing tells clang.
 
-The name list alone does not close this issue.
+Tests: the CLI case `backend-auto-keeps-a-second-return-in-c`; `tests/internal/llvm-probe.test.yo`, "a call that returns twice is
+told by its attribute".
