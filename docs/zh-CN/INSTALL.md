@@ -54,6 +54,13 @@ $ sudo pacman -S clang pkgconf
 
 你也可以通过传递 `--cc gcc` 或 `--cc zig` 使用 `gcc` 或 `zig` 代替 `clang`。
 
+使用 14.4 之前的 `gcc`，以及 15 和 16 时，`yo` 会打印一条警告。这些版本的一项优化（指向分析）可能为
+正确的程序生成错误的代码（[#2977](https://github.com/shd101wyy/Yo/issues/2977)）。Yo 生成的 C 在开头几行
+关闭了它，因此你的程序是正确的，只是可能运行得更慢。我们测得的最坏情况是向 `ArrayList` 反复 push 的
+循环：耗费三倍的周期。你自己的 C 源文件（`add_c_source`）按你给的标志编译。
+不带 `--cc` 时，只要安装了 `clang`，`yo` 就会使用它，所以只有在没有 `clang` 的机器上才会看到这条警告：
+请安装 `clang`，或使用 [Yo 自己的工具链](#yo-自己的-c-工具链linux)。
+
 #### Yo 自己的 C 工具链（Linux）
 
 发行版本可以带有自己的 C 工具链：一个程序里的 clang 和 lld，加上各 Linux 目标的 C 库。

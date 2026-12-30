@@ -1,0 +1,270 @@
+// The bounds of a counter that nobody wrote: a claim is guessed from the terms
+// of one turn, and it is a fact only when it is proved where the loop is
+// entered and after each turn. The marks are those of straight.yo.
+{ ArrayList } :: import("std/collections/array-list");
+// The counter passes the bound by nothing.
+stays_below :: (fn(n : usize, ensures(r <= n)) -> (r : usize))({
+  mut(i) := usize(0);
+  while(i < n, {
+    if(i == usize(3), {
+      break;
+    });
+    i = (i + usize(1));
+  });
+  i
+});
+// It began above it.
+began_above_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(5);
+  while(i < n, {
+    i = (i + usize(1));
+  });
+  i
+});
+// The entry is a condition of its own.
+began_below :: (fn(from : usize, n : usize, requires(from <= n), ensures((from <= r) && (r <= n))) -> (r : usize))({
+  mut(i) := from;
+  while(i < n, i = (i + usize(1)), {
+    if(i == usize(3), {
+      break;
+    });
+  });
+  i
+});
+began_anywhere_wrong :: (
+  fn(
+    from : usize,
+    n : usize,
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := from;
+  while(i < n, i = (i + usize(1)), {});
+  i
+});
+// Two steps go over it.
+two_steps_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(1000)),
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n, i = (i + usize(2)), {});
+  i
+});
+// The bound moves too.
+moving_bound_wrong :: (
+  fn(
+    ensures(r <= usize(10)) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  mut(n) := usize(10);
+  while(i < n, i = (i + usize(1)), {
+    if(i == usize(5), {
+      n = usize(20);
+    });
+  });
+  i
+});
+// The bound is lowered below the counter.
+lowered_bound_wrong :: (
+  fn(
+    from : usize,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(i) := usize(0);
+  mut(n) := from;
+  while(i < n, i = (i + usize(1)), {
+    if(i == usize(5), {
+      n = usize(2);
+    });
+  });
+  i <= n
+});
+// A step that wraps goes below the start.
+wraps_wrong :: (
+  fn(
+    from : u8,
+    n : u8,
+    ensures(r >= from) // wrong
+  ) -> (r : u8)
+)({
+  mut(i) := from;
+  mut(k) := u8(0);
+  while(k < n, k = (k + u8(1)), {
+    i = i.wrapping_add(u8(1));
+  });
+  i
+});
+does_not_wrap :: (fn(from : u8, n : u8, ensures(r >= from)) -> (r : u8))({
+  mut(i) := from;
+  mut(k) := u8(0);
+  while(k < n, k = (k + u8(1)), {
+    i = (i + u8(1)); // wrong
+  });
+  i
+});
+// Signed: the step before the end of the type.
+signed_from_one :: (fn(m : i32) -> i32)({
+  mut(sum) := i32(0);
+  mut(i) := i32(1);
+  while(i < m, i = (i + i32(1)), {
+    sum = sum.wrapping_add(i - i32(1));
+  });
+  sum
+});
+signed_wraps_wrong :: (
+  fn(
+    n : i8,
+    ensures(r >= i8(1)) // wrong
+  ) -> (r : i8)
+)({
+  mut(i) := i8(1);
+  while(i != n, {
+    i = i.wrapping_add(i8(1));
+  });
+  i
+});
+// Down.
+down :: (fn(xs : &ArrayList(u32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(i) := xs.len();
+  while(i > usize(0), {
+    if(xs(i - usize(1)) == u32(7), {
+      return(i);
+    });
+    i = (i - usize(1));
+  });
+  i
+});
+// Two counters, one of them behind the other.
+counted :: (fn(xs : &ArrayList(u32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(n) := usize(0);
+  mut(i) := usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    if(xs(i) == u32(7), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+counted_twice_wrong :: (
+  fn(
+    xs : &ArrayList(u32),
+    ensures(r <= xs.len()) // wrong
+  ) -> (r : usize)
+)({
+  mut(n) := usize(0);
+  mut(i) := usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    if(xs(i) == u32(7), {
+      n = n.wrapping_add(usize(2));
+    });
+  });
+  n
+});
+// Set back, on one way round and not on the other.
+set_back_wrong :: (
+  fn(
+    n : usize,
+    ensures(r >= usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(1);
+  mut(k) := usize(0);
+  while(k < n, k = (k + usize(1)), {
+    if(k == usize(3), {
+      i = usize(0);
+      continue;
+    });
+    i = i.wrapping_add(usize(1));
+  });
+  i
+});
+// What it is compared with is an element, another one in each turn.
+other_element_wrong :: (
+  fn(
+    xs : Array(u32, usize(4)),
+    ensures(r <= xs(usize(0))) // wrong
+  ) -> (r : u32)
+)({
+  mut(best) := u32(0);
+  mut(i) := usize(0);
+  while(i < usize(4), i = (i + usize(1)), {
+    if(best < xs(i), {
+      best = xs(i);
+    });
+  });
+  best
+});
+// The bound is behind a reference that the turn writes through.
+bound_is_written_wrong :: (
+  fn(
+    n : &mut usize,
+    ensures(r <= n.*) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n.*, i = (i + usize(1)), {
+    if(i == usize(2), {
+      n.* = usize(0);
+    });
+  });
+  i
+});
+// The inner loop goes on from where it is, up to the bound of the outer one.
+in_a_loop :: (fn(xs : &ArrayList(u32), ensures(r <= xs.len())) -> (r : usize))({
+  mut(i) := usize(0);
+  while(i < xs.len(), {
+    while((i < xs.len()) && (xs(i) == u32(7)), {
+      i = (i + usize(1));
+    });
+    if(i < xs.len(), {
+      i = (i + usize(1));
+    });
+  });
+  i
+});
+in_a_loop_wrong :: (
+  fn(
+    xs : &ArrayList(u32),
+    ensures(r <= xs.len()) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < xs.len(), {
+    while((i < xs.len()) && (xs(i) == u32(7)), {
+      i = (i + usize(1));
+    });
+    i = i.wrapping_add(usize(1));
+  });
+  i
+});
+// Two guesses that would prove each other and are both false.
+each_other_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= usize(10)) // wrong
+  ) -> (r : usize)
+)({
+  mut(a) := usize(0);
+  mut(b) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = (i + usize(1)), {
+    if((a <= usize(10)) || (b <= usize(10)), {
+      a = b;
+      b = usize(11);
+    });
+  });
+  a
+});
+main :: (fn() -> unit)({});
+export(main);

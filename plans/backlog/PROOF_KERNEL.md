@@ -783,7 +783,7 @@ value and a list of facts. It writes no YIR.
 | `assign(place, rvalue)` | the place's value becomes the rvalue's term. `prim` by one table of operators (§11.6, N6); `aggregate`, `discriminant`, `len` and `cast` by structure; `ref` and a write through a reference by the place they name |
 | `check(kind, operand, clause)` | emit the obligation *facts imply operand*; then add *operand* to the facts, whether it was proved or not, because a false one ends the process |
 | `branch` | each target takes the condition, or its negation, as a fact; values join where paths meet |
-| a `loop` region | every place the region assigns, or lends as `&mut`, becomes unknown at its head. An `invariant` that runs is a `check` at the head, so the row above serves it: an obligation at the entry and after a turn, and a fact from there on, proved or not. One that cannot run is a fact there only if KY proved it at the entry and around the back edge |
+| a `loop` region | a turn is walked from the head to every jump back to it, and what it ends with otherwise than it began becomes unknown at the head, field by field (the note "Loops" below). Bounds of its counters are guessed, and one that is proved by induction is a fact at the head. An `invariant` that runs is a `check` at the head, so the row above serves it: an obligation at the entry and after a turn, and a fact from there on, proved or not. One that cannot run is a fact there only if KY proved it at the entry and around the back edge |
 | `call` | the result is unknown, and so is everything reachable through a `&mut` argument, every `global-mut`, and every place whose type holds an `UnsafeCell` and that an argument reaches (D18's frame, with the cells). A callee that may write through a raw pointer writes more: the note "Raw pointers" below. Then the callee's running `ensures` are facts: its clause range (§11.4, Y2) is evaluated with the arguments and the result, its `old` snapshots in the state before the call. A small callee with no loop, no write and no check that can fail may be read as a definition instead |
 | `dyn`, `closure` and `indirect` calls | as a call with no contract, except a `dyn` member, which has its trait's contract |
 | a write through a raw pointer, `asm`, a call of an `extern` function | every place whose address was taken becomes unknown; in the first version the checks after it in that body are `not attempted: raw-write` |
@@ -820,6 +820,39 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > So a proof trusts `unsafe(...)` for nothing about which names are one place. `tests/prove-yir/aliases.yo` and
 > `two-names.yo` hold programs against each rule; they fail at run time, and none of their marked checks may be proved. On std these rules cost 105 of
 > develop's 2,617 proved checks, and one more is proved: 2,513 of the 4,462 for which a proof is looked for. A contract that runs at the call wins part of them back (§11.4, Y2).
+
+**Loops: why each rule is sound** (v0.2.97). At the head of a loop the state has to describe the run before *every* turn.
+
+1. *What a loop leaves alone.* The generator walks one turn from a state H that keeps some of what is known where the loop is
+   entered and has a new symbol for the rest. If each way back to the head ends with every kept value unchanged, H describes the
+   run before every turn, by induction on the turns: it says less than the state at the entry; and when it describes the run before a
+   turn, the walk describes it after that turn, so the kept values are still what the run has, and the new symbols are given the values
+   the run has there now. A kept value was made before the loop, so it names no new symbol, and the facts from before the loop
+   stay true. Where a value does change it gets a new symbol and the turn is walked again, until nothing more changes. So a write that reaches a
+   place in the third turn only is found. The rule believes nothing about statements that the walk of straight code does not believe already:
+   aliasing, cells, raw pointers and callees are handled where they are met. `break`, `return` and `try` leave the loop with what they wrote; they
+   are no way back, and `continue` is one. A place is also kept when the types of the loop's statements say that no turn can write it (the
+   rule before this one): both describe the same run, so a place that either keeps is unchanged. After 6 rounds, or 20,000
+   statements in the turns of one body, that older rule is taken alone. `through` gets every contracted callee of the turn, on every way.
+2. *Bounds of a counter.* A claim `a <= b` over integers that a turn changes and terms that no turn changes is **guessed** from the terms
+   of the turn (`src/verifier/yir/guess.yo`; only `claim_term` in that file is trusted, which writes the claim and decides one between literals). It is a fact at the head only if
+   the kernel accepts a proof that it holds at the entry and, for each way back, that it holds again. The proof of a way back may
+   use what holds before that turn, the claim itself included, and other guesses. `held_guesses` begins with all guesses of the body
+   and takes out each one that is not proved from those that are left, until none is. Those left are all true: take the earliest moment of a run at which
+   one is false at its head; its question for the way the run came there was proved from facts of the path and from guesses about
+   earlier moments, which are true. Trusted here, besides this argument: that a term said to stay the same does. The generator
+   checks it itself (`_older`): a symbol is as young as the value it is a part of, the referent of a reference as young as the last
+   write that may have reached it, and an element at an index that is no literal as young as its first reading.
+   A wrap makes no claim true: a step that wraps by name has no fact that it fits, and then the way back is not proved.
+
+**What a question leaves out.** (v0.2.97) A question does not have all the facts of its path.
+`src/verifier/yir/needed.yo` keeps those that bear on the goal: the facts that speak of what the goal speaks of, through
+any chain of facts, and what the names in them stand for. The name of a path (`g1`) makes no such chain, or everything
+in one function would hang together; but when a kept fact depends on a path, a test that tells which path the run took
+is kept as well, with what it speaks of. This file is not trusted: a goal that follows from some of the facts follows from
+all, so a fact that is left out can lose a proof and never makes one. What it does lose: a check on a path that
+cannot be reached for reasons that neither share a name with the goal nor tell between paths that a kept fact depends on.
+A goal without names keeps every fact.
 
 **What stays source.** A clause that cannot run (a quantifier, `==>`, a `logic` call, a ghost collection), a
 `lemma`, a `law`, a `decreases` and ghost code have no statement, and KY does not read them at KR or KE. They are

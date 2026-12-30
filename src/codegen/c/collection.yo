@@ -11,6 +11,7 @@
 { is_target_windows, is_target_macos } :: import("../../target.yo");
 { emit_debug_allocator_defines, emit_debug_allocator_impl } :: import("./allocator-debug.yo");
 { global_allocator_decl } :: import("../../expr-info.yo");
+{ NO_POINTS_TO_ANALYSIS_IN_GCC } :: import("../constants.yo");
 /// Collect C include headers from the collected types and extern functions.
 collect_c_includes :: (fn(context : &mut CodeGenContext) -> unit)({
   // Collect C includes from all collected types, then from all extern
@@ -139,6 +140,9 @@ static inline void __yo_ga_free(void* ptr, size_t align);`
 emit_c_includes :: (fn(context : &mut CodeGenContext) -> unit)({
   is_windows := is_target_windows(&context.target_info);
   is_macos := is_target_macos(&context.target_info);
+  // First, so that it holds for every function of the file.
+  context.emitter.emit_header_line("// gcc 11 to 16 can lose what a pointer points to, and then delete stores through it");
+  context.emitter.emit_header_line(NO_POINTS_TO_ANALYSIS_IN_GCC);
   // Emit platform-specific feature macros.
   if(is_windows, {
     context.emitter.emit_header_line("#ifndef WIN32_LEAN_AND_MEAN");

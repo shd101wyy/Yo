@@ -1,0 +1,398 @@
+// Written against the loop rule: each function here is false in some run, in
+// a way that a head which keeps too much, or a guess that is a fact too
+// early, would miss. `main` runs one, by its number, and each stops at the
+// check that is marked. The marks are those of straight.yo.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+Pair :: struct(a : usize, b : usize);
+Keeper :: struct(_p : *usize);
+store :: (fn(k : &Keeper) -> unit)({
+  unsafe(consume(k._p.* = usize(9)));
+});
+lend :: (fn(k : &mut Keeper) -> &mut usize)(unsafe(&mut k._p.*));
+bump :: (fn(x : &mut usize) -> unit)({
+  x.* = x.*.wrapping_add(usize(1));
+});
+side :: (fn(p : &mut Pair, first : bool) -> &mut usize)(if(first, &mut p.a, &mut p.b));
+odd :: (fn(i : usize) -> Result(usize, usize))(if(i == usize(2), Result(usize, usize).Err(i), Result(usize, usize).Ok(i)));
+// The inner loop writes what the outer head knew.
+inner_writes_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < i, k = k.wrapping_add(usize(1)), {
+      x = usize(1);
+    });
+  });
+  x
+});
+// The outer turn sets what the inner loop needs to write.
+armed_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(armed) := false;
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < usize(2), k = k.wrapping_add(usize(1)), {
+      if(armed, bump(&mut x));
+      if((k == usize(1)) && (i == usize(1)), {
+        armed = true;
+      });
+    });
+  });
+  x
+});
+// What the turn wrote before it left by `return`.
+returned_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(p.a == old(p.a)) // wrong
+  ) -> unit
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(i == usize(3), {
+      p.a = p.a.wrapping_add(usize(1));
+      return(());
+    });
+    p.b = i;
+  });
+});
+// By `try`, and what the failure holds.
+tried_wrong :: (
+  fn(
+    p : &mut Pair,
+    n : usize,
+    ensures(match(&r, .Err(_) => (p.a == old(p.a)), .Ok(_) => true)) // wrong
+  ) -> (r : Result(usize, usize))
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    p.a = p.a.wrapping_add(usize(1));
+    p.b = try(odd(i));
+  });
+  .Ok(i)
+});
+tried_value_wrong :: (
+  fn(
+    n : usize,
+    ensures(match(&r, .Err(e) => (e.* == usize(0)), .Ok(_) => true)) // wrong
+  ) -> (r : Result(usize, usize))
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    _v := try(odd(i));
+  });
+  .Ok(i)
+});
+// `break` out of the inner loop only: the outer one goes on.
+broken_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    while(true, {
+      x = x.wrapping_add(usize(1));
+      break;
+    });
+  });
+  x
+});
+// Two references that change places in each turn.
+swapped_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(p) := Pair(a : usize(0), b : usize(0));
+  mut(i) := usize(0);
+  mut(first) := false;
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    q := side(&mut p, first);
+    q.* = usize(1);
+    first = !first;
+  });
+  p.a
+});
+// Written by its other name, a turn after it was read.
+two_names_wrong :: (
+  fn(
+    k : &Keeper,
+    y : &mut usize,
+    n : usize,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  y.* = usize(1);
+  mut(same) := true;
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    same = (y.* == usize(1));
+    store(k);
+  });
+  same
+});
+handed_out_wrong :: (
+  fn(
+    k : &mut Keeper,
+    y : &mut usize,
+    n : usize,
+    ensures(r == usize(1)) // wrong
+  ) -> (r : usize)
+)({
+  y.* = usize(1);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    q := lend(&mut k.*);
+    q.* = usize(5);
+  });
+  y.*
+});
+// The variant, and what it holds.
+variant_wrong :: (
+  fn(
+    n : usize,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(o) := Option(usize).None;
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    if(i == usize(1), {
+      o = .Some(i);
+    });
+  });
+  o.is_none()
+});
+boxed_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(b) := Box(usize).new(usize(0));
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    bump(&mut b.*);
+  });
+  b.*
+});
+grown_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(xs) := ArrayList(usize).new();
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    xs.push(i);
+  });
+  xs.len()
+});
+// The condition writes.
+taken :: (fn(left : &mut usize) -> bool)({
+  if(left.* == usize(0), {
+    return(false);
+  });
+  left.* = (left.* - usize(1));
+  true
+});
+condition_wrong :: (
+  fn(
+    n : usize,
+    ensures(r == n) // wrong
+  ) -> (r : usize)
+)({
+  mut(left) := n;
+  while(taken(&mut left), {});
+  left
+});
+// Counters. The bound goes down in the inner loop.
+bound_goes_down_wrong :: (
+  fn(
+    n : usize,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(top) := n;
+  mut(i) := usize(0);
+  mut(ok) := true;
+  while(i < top, i = i.wrapping_add(usize(1)), {
+    mut(k) := usize(0);
+    while(k < i, k = k.wrapping_add(usize(1)), {
+      top = (top / usize(2));
+    });
+    ok = (i <= top);
+    if(!ok, break);
+  });
+  ok
+});
+// The bound is written by its other name.
+bound_has_two_names_wrong :: (
+  fn(
+    k : &Keeper,
+    top : &mut usize,
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  mut(i) := usize(0);
+  while(i < top.*, i = i.wrapping_add(usize(1)), {
+    if(i == usize(20), store(k));
+  });
+  i <= top.*
+});
+// The counter is lent to a callee, which takes it over the bound.
+skips_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(1000)),
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), bump(&mut i));
+  i
+});
+// The step is another one from the second turn on.
+step_grows_wrong :: (
+  fn(
+    n : usize,
+    requires(n < usize(1000)),
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  mut(step) := usize(1);
+  while(i < n, i = i.wrapping_add(step), {
+    if(i == usize(0), {
+      step = usize(3);
+    });
+  });
+  i
+});
+// The inner counter goes on where it was, and the outer turn resets its bound.
+goes_on_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= usize(3)) // wrong
+  ) -> (r : usize)
+)({
+  mut(k) := usize(0);
+  mut(i) := usize(0);
+  mut(top) := usize(3);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    while(k < top, k = k.wrapping_add(usize(1)), {});
+    top = usize(5);
+  });
+  k
+});
+// One goes up in every turn and the other twice.
+overtakes_wrong :: (
+  fn(
+    n : usize,
+    ensures(slow >= usize(1)) // wrong
+  ) -> (slow : usize)
+)({
+  mut(count) := usize(0);
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {
+    count = count.wrapping_add(usize(2));
+  });
+  if(count <= i, usize(1), usize(0))
+});
+// It is below the bound as `i32`, and not as `u32`.
+other_sign_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)({
+  (mut(i) : i32) = i32(-2);
+  while(i < i32(2), i = i.wrapping_add(i32(1)), {
+    if(u32(i) > u32(2), {
+      return(false);
+    });
+  });
+  true
+});
+// Two loops: what the first one says of its counter is not said of the second.
+second_loop_wrong :: (
+  fn(
+    n : usize,
+    ensures(r <= n) // wrong
+  ) -> (r : usize)
+)({
+  mut(i) := usize(0);
+  while(i < n, i = i.wrapping_add(usize(1)), {});
+  while(i < usize(10), i = i.wrapping_add(usize(1)), {});
+  i
+});
+// The loop is in a callee, which is walked at the call.
+to_ten :: (fn(x : &mut usize, y : &mut usize) -> unit)({
+  while(x.* < usize(10), {
+    bump(&mut x.*);
+    if(x.* == usize(4), bump(&mut y.*));
+  });
+});
+in_a_callee_wrong :: (
+  fn(
+    ensures(r == usize(0)) // wrong
+  ) -> (r : usize)
+)({
+  mut(x) := usize(0);
+  mut(y) := usize(0);
+  to_ten(&mut x, &mut y);
+  y
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("0"));
+  mut(p) := Pair(a : usize(0), b : usize(0));
+  mut(z) := usize(50);
+  mut(k) := unsafe(Keeper(_p : addr_of(z)));
+  n := usize(9);
+  // These two owe a `requires`, and the walk follows only so many calls of a function.
+  cond(
+    (which == "16") => println(`${skips_wrong(n)}`),
+    (which == "17") => println(`${step_grows_wrong(usize(8))}`),
+    (which == "1") => println(`${inner_writes_wrong(n)}`),
+    (which == "2") => println(`${armed_wrong(n)}`),
+    (which == "3") => returned_wrong(&mut p, n),
+    (which == "4") => println(`${tried_wrong(&mut p, n).is_ok()}`),
+    (which == "5") => println(`${tried_value_wrong(n).is_ok()}`),
+    (which == "6") => println(`${broken_wrong(n)}`),
+    (which == "7") => println(`${swapped_wrong(n)}`),
+    (which == "8") => println(`${two_names_wrong(&k, &mut z, n)}`),
+    (which == "9") => println(`${handed_out_wrong(&mut k, &mut z, n)}`),
+    (which == "10") => println(`${variant_wrong(n)}`),
+    (which == "11") => println(`${boxed_wrong(n)}`),
+    (which == "12") => println(`${grown_wrong(n)}`),
+    (which == "13") => println(`${condition_wrong(n)}`),
+    (which == "14") => println(`${bound_goes_down_wrong(n)}`),
+    (which == "15") => println(`${bound_has_two_names_wrong(&k, &mut z)}`),
+    (which == "18") => println(`${goes_on_wrong(n)}`),
+    (which == "19") => println(`${overtakes_wrong(n)}`),
+    (which == "20") => println(`${other_sign_wrong()}`),
+    (which == "21") => println(`${second_loop_wrong(usize(1))}`),
+    true => println(`${in_a_callee_wrong()}`)
+  );
+});
+export(main);
