@@ -682,6 +682,8 @@ lld 21, 8 jobs; Ryzen with 32 threads at a load of 20 to 45, one run each; the l
   string in `src/cli.yo` 1.4 s and 10 s. The compiler from units runs 3.4% more instructions (`check src/token.yo`: 32.5 G and
   31.5 G). The build never held more than 4.0 GB, in the emission; with one file 5.1 GB.
 - A real `yo build -Dunits=512` on Linux at a load of 25: 1,628 s, of them about 90 s for the compiles and 185 s for the link.
+- The default build of 512 units on Linux, in a cgroup of 8 GB without swap (`yo build --cc clang`, clang and lld 21, 8 jobs,
+  2026-12-30): it finishes without an OOM kill, and the cgroup's peak, page cache included, was 7.7 GB.
 - **An edit makes the link work again** for each unit that takes a function from the edited one: LLVM keys the result of a unit by the
   whole content of every unit it takes from. Nearly all of 32 units take from each other. So more units help, although the
   declarations that each carries grow the C from 161 to 184 MB (another emission of nearly the same source; the seconds are compile +
