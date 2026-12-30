@@ -26,15 +26,15 @@ want() { # want <what> <file> <text …>
 }
 YO_BACKEND=${YO_BACKEND_ASKED:-llvm} "$YO" compile shown.yo --std-path "$STD" --cc "$CC" -g -o shown > c.log 2>&1 || { cat c.log; exit 1; }
 if command -v gdb > /dev/null; then
-  gdb -q -batch -ex "break shown.yo:9" -ex "break shown.yo:16" -ex "break shown.yo:25" -ex "break shown.yo:37" -ex run \
+  gdb -q -batch -ex "break shown.yo:9" -ex "break shown.yo:16" -ex "break shown.yo:25" -ex "break shown.yo:38" -ex run \
     -ex bt -ex "p *at" -ex "info locals" -ex up -ex "p at.y" \
     -ex c -ex "p more" -ex "p inside" -ex "bt 3" -ex c -ex "p i" -ex c -ex "p before" -ex "bt 2" ./shown > d.log 2>&1
   want gdb d.log "scaled (at=0x" "by=5) at" "shown.yo:9" "= {x = 3, y = 4}" "sum = 7" "main (" "shown.yo:32" "= 4" \
-    "shown.yo:16" "= 8" "= 16" "in twice (base=8)" "shown.yo:25" "= 0" "shown.yo:37" "= 41"
+    "shown.yo:16" "= 8" "= 16" "in twice (base=8)" "shown.yo:25" "= 0" "shown.yo:38" "= 41"
 else
-  lldb -b -o "b shown.yo:9" -o "b shown.yo:16" -o "b shown.yo:25" -o "b shown.yo:37" -o run -o bt -o "frame variable by sum" \
+  lldb -b -o "b shown.yo:9" -o "b shown.yo:16" -o "b shown.yo:25" -o "b shown.yo:38" -o run -o bt -o "frame variable by sum" \
     -o c -o "frame variable more inside" -o c -o "frame variable i" -o c -o "frame variable before" ./shown > d.log 2>&1
-  want lldb d.log "shown.yo:9" "by = 5" "sum = 7" "shown.yo:32" "shown.yo:16" "more = 8" "inside = 16" "shown.yo:25" "i = 0" "shown.yo:37" "before = 41"
+  want lldb d.log "shown.yo:9" "by = 5" "sum = 7" "shown.yo:32" "shown.yo:16" "more = 8" "inside = 16" "shown.yo:25" "i = 0" "shown.yo:38" "before = 41"
 fi
 [ $red = 0 ] || cat d.log
 if [ "$CC" != zig ]; then
