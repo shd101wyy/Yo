@@ -118,9 +118,9 @@
   ExpectedTypeCtx,
   enclosing_instance
 } :: import("../context.yo");
-{ stable_func_id, debug_knob, module_text, site_text, line_of_row, row_in_text } :: import("../../utils.yo");
+{ stable_func_id, debug_knob, module_text, site_text, line_of_row, row_in_text, in_unminted_order } :: import("../../utils.yo");
 { format_error_message, format_error_message_with_help, primary_diagnostic_code, with_code_carried, yo_error_from_diagnostics, YoError } :: import("../../error.yo");
-{ Diagnostic } :: import("../../diagnostics.yo");
+{ Diagnostic, with_std_directory } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 {
   register_closure_body_type,
@@ -587,7 +587,7 @@ _trial_eval_anon_body :: (
     .Ok(v) => v,
     .Err(_err) => {
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-        eprintln(`[anon-swallow] ${_err.*.to_string()}`);
+        eprintln(&with_std_directory(&`[anon-swallow] ${_err.*.to_string()}`));
       });
       _flag_anon_swallow(_err.*.to_string(), primary_diagnostic_code(&_err));
       _flag_anon_swallow_diags(&_err);
@@ -726,7 +726,7 @@ _check_anon_fn_captures :: (
 )({
   if(!is_closure, {
     (names : String) = String.new();
-    key_iter := caps.keys().cloned().collect(ArrayList(String)).into_iter();
+    key_iter := in_unminted_order(caps.keys().cloned().collect(ArrayList(String))).into_iter();
     (more : bool) = true;
     while(more, {
       match(
@@ -775,7 +775,7 @@ Use a closure (=> syntax) instead, or refactor the function to not reference out
     });
     return(.Ok(()));
   });
-  key_iter2 := caps.keys().cloned().collect(ArrayList(String)).into_iter();
+  key_iter2 := in_unminted_order(caps.keys().cloned().collect(ArrayList(String))).into_iter();
   (more2 : bool) = true;
   while(more2, {
     match(
@@ -3197,7 +3197,7 @@ evaluate_anonymous_function_implementation :: (
         // The list is exhaustive (decision 35): a read of any local outside
         // it is an error. Module-level items are never tracked as captures.
         .Some(ex_caps) => {
-          ex_it := ex_caps.keys().cloned().collect(ArrayList(String)).into_iter();
+          ex_it := in_unminted_order(ex_caps.keys().cloned().collect(ArrayList(String))).into_iter();
           (ex_more : bool) = true;
           while(ex_more, {
             match(
