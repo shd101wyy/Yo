@@ -60,11 +60,12 @@
 { Environment, Variable, pop_env_frame, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut, variable_value_type, CompileTimeWritesMark, compile_time_writes_mark, compile_time_writes_begin, compile_time_writes_undo } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_desugar_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx, in_untaken_match_arm, set_in_untaken_match_arm, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, enter_run_time_region, in_untaken_match_arm, set_in_untaken_match_arm, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   create_unknown_val,
+  value_waits_for_compile_time,
   is_runtime_only_unknown_val,
   is_enum_val,
   is_unknown_val,
@@ -1247,6 +1248,19 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
 _is_compile_time_code :: (fn(ctx : &EvalContext, ensures(r || ctx.is_evaluating_function_body_or_async_block.is_some())) -> (r : bool))(
   ctx.is_evaluating_function_body_or_async_block.is_none() || (ctx.force_compile_time_bindings || (ctx.is_analyzing_ctfe_capability || ((ctx.ctfe_depth > usize(0)) || (fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx)))))
 );
+/// Whether every value has the pattern `p`.
+_matches_anything :: (fn(p : &Pattern, ensures(!r || match(p, .Const(..) => false, .Range(..) => false, .Variant(..) => false, _ => true))) -> (r : bool))(
+  match(
+    p,
+    .Wildcard => true,
+    .Bind(..) => true,
+    .At(_, _, _, Box(sub)) => _matches_anything(sub),
+    .ThroughBox(_, _, Box(sub)) => _matches_anything(sub),
+    .Tuple(subs, _) => subs.iter().all(s => _matches_anything(s)),
+    .Struct(_, _, subs, _) => subs.iter().all(s => _matches_anything(s)),
+    _ => false
+  )
+);
 /// A payload of type `ty` with a known value stays a compile-time binding:
 /// the `match` is itself compile-time code (`_is_compile_time_code`), or
 /// the type has no run-time form. An immutable binding (`is_mut` is false) of
@@ -1547,6 +1561,10 @@ _evaluate_match_impl :: (
     ),
     .None => false
   );
+  // The program picks the arm when it runs. (A compile-time value that is not
+  // known yet, a `comptime` parameter while the function is defined, picks it
+  // at the call.)
+  picked_at_run_time := (!ct_known && match(&scrutinee_val_opt, .Some(sv) => (!is_unknown_val(sv) || is_runtime_only_unknown_val(sv)), .None => true));
   // How the match takes its scrutinee (plans/reference/VALUES_AND_OWNERSHIP.md decision
   // 26): a consuming match moves it here, before any arm reads it.
   match_mode := try(_decide_match_mode(&scrutinee_expr, &evaluated_scrutinee, &scr_info, borrowed_match_scrutinee_kind(ast_expr_token(expr)), &env, ctx));
@@ -2099,12 +2117,20 @@ _evaluate_match_impl :: (
       .None => true
     );
     // Compile-time arm selection.
+    if(picked_at_run_time && !((arm_i == usize(2)) && _matches_anything(&arm.pattern)), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
     mv := cond(ct_known => match_value(&arm.pattern, &scrutinee_val_opt, ctx), true => Option(bool).None);
     // An arm the known scrutinee does not take, because its pattern misses or
     // an earlier arm is the one, is evaluated for its types alone: what it
     // writes at compile time is undone at its end
     // (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
     types_only := (ct_known && (matched_body_idx.is_some() || match(mv, .Some(b) => !b, .None => false)));
+    // A test of a known value that the compiler has no answer to: the program
+    // picks from this arm on.
+    if(ct_known && !types_only && mv.is_none() && match(&scrutinee_val_opt, .Some(sv) => !value_waits_for_compile_time(sv), .None => false), {
+      enter_run_time_region(ctx, &ast_expr_token(&scrutinee_expr));
+    });
     untaken_writes := if(types_only, Option(CompileTimeWritesMark).Some(compile_time_writes_begin()), Option(CompileTimeWritesMark).None);
     loop_ways_before := _loop_ways(ctx);
     untaken_before := in_untaken_match_arm(ctx);
@@ -2198,6 +2224,11 @@ _evaluate_match_impl :: (
       },
       .None => ()
     );
+    // Behind a guard that the program answers, this arm's body and the later
+    // arms run or not.
+    if(guard_is_runtime && !types_only, {
+      match(&guard_ast, .Some(g) => enter_run_time_region(ctx, &ast_expr_token(g)), .None => ());
+    });
     // An arm that can never run is not evaluated: a GADT-unreachable variant,
     // a variant arm a KNOWN enum scrutinee does not carry (the pre-IR
     // evaluator skipped exactly these — platform-specific bodies rely on it),
