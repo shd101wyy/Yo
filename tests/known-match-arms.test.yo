@@ -21,6 +21,37 @@ _after_the_taken_arm :: (fn(comptime(k) : i32) -> comptime(i32))({
   );
   c
 });
+_Row :: struct(n : i32, xs : Array(i32, 2));
+_element_of_each_arm :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(xs) :: Array(i32, 2)(i32(0), i32(0));
+  match(
+    k,
+    i32(5) => {
+      xs(usize(0)) = i32(1);
+    },
+    i32(6) => {
+      xs(usize(0)) = i32(3);
+    },
+    _ => {
+      xs(usize(0)) = i32(2);
+    }
+  );
+  xs(usize(0))
+});
+_element_of_a_field :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(row) :: _Row(n : i32(0), xs : Array(i32, 2)(i32(1), i32(2)));
+  match(
+    k,
+    i32(3) => {
+      row.n = i32(10);
+    },
+    _ => {
+      row.xs(usize(1)) = i32(9);
+      row.n = i32(20);
+    }
+  );
+  row.n + row.xs(usize(1))
+});
 _field_and_element :: (fn(comptime(k) : i32) -> comptime(i32))({
   mut(p) :: _Pair(a : i32(1), b : i32(2));
   mut(xs) :: Array(i32, 2)(i32(10), i32(20));
@@ -129,6 +160,11 @@ test("only the arm that is taken writes", {
   comptime_assert(_after_the_taken_arm(i32(9)) == i32(5), "the last");
   comptime_assert(_field_and_element(i32(0)) == i32(45), "3 + 2 + 10 + 30");
   comptime_assert(_field_and_element(i32(1)) == i32(98), "1 + 7 + 70 + 20");
+  comptime_assert(_element_of_each_arm(i32(5)) == i32(1), "an element, by the first arm");
+  comptime_assert(_element_of_each_arm(i32(6)) == i32(3), "by the second");
+  comptime_assert(_element_of_each_arm(i32(7)) == i32(2), "by the last");
+  comptime_assert(_element_of_a_field(i32(3)) == i32(12), "an element of a field keeps its value");
+  comptime_assert(_element_of_a_field(i32(4)) == i32(29), "and is written by its own arm");
   comptime_assert(_payloads(_Kind.Num(x : i32(1))) == i32(100), "a payload that matches");
   comptime_assert(_payloads(_Kind.Num(x : i32(8))) == i32(8), "a payload that is bound");
   comptime_assert(_payloads(_Kind.Empty) == i32(-1), "another variant");
