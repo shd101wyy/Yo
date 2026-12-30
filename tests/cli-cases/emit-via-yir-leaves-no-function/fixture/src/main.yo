@@ -3,6 +3,7 @@
 { String } :: import("std/string");
 { Thread } :: import("std/thread");
 { args } :: import("std/env");
+{ size_would_overflow } :: import("std/allocator");
 { M_PI } :: import("std/libc/math");
 Rank :: struct(n : i32);
 derive(Rank, Clone);
@@ -37,6 +38,11 @@ bits :: (fn(k : i32) -> Result(u32, String))(match(&try(term(k)), Rc(.Bits(n)) =
 // that widens it.
 Wide :: c_include("<ctype.h>", toupper : (fn(c : i32) -> i64));
 through :: (fn(f : (fn(c : i32) -> i64), c : i32) -> i64)(f(c));
+/// Only the C compiler knows the size: the `::` is a local.
+fits :: (fn(comptime(T) : Type, bytes : usize) -> bool)({
+  size :: size_of(T);
+  size <= bytes
+});
 /// The slot of a closure trait's `call` takes the `&Rank` as a closure does; a
 /// method's slot takes a pointer.
 ask :: (fn(f : &Dyn(Fn(r : &Rank) -> i32), r : &Rank) -> i32)(f(r));
@@ -65,5 +71,7 @@ main :: (fn() -> unit)({
   // A macro that is a value has no address: `to_string` is lent a copy.
   println(`header ${M_PI.to_string()}`);
   println(`wide ${through(unsafe(Wide.toupper), b.n - i32(3))}`);
+  room :: size_of(int);
+  println(`sized ${fits(int, room)} ${fits(int, room - usize(1))} ${size_would_overflow(int, usize(4))}`);
 });
 export(main);

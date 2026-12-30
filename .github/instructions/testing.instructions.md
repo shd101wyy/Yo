@@ -414,10 +414,14 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   catches a cache that codegen reads (`issues/fixed/build-watch-reuses-a-stale-imported-module.md`).
 - RSS grows across a long session; restart it when the machine gets tight.
 
-**`yo build --watch`** starts a `yo build` of its own for each round (`_run_watch_round`, `src/cli.yo`), so nothing of an
-earlier round is left in one. `--profile` prints `profile: watch round N <ms>`. Rounds inside the watch's process
-were taken out in v0.2.96: a repaired error stayed, the stamp named half
-of the inputs, and the C differed from a clean build's. They come back behind a comparison with clean builds.
+**`yo build --watch`** runs each round in a process of its own (`_run_watch_round`, `src/cli.yo`), so nothing of an
+earlier round is left in one. The process is a copy (fork) of the watch, which has evaluated what the last round used of
+std (`_hold_std`) and nothing else; the round evaluates `build.yo` and gives each compile to a copy of itself
+(`src/build-copies.yo`). `YO_DEBUG_WATCH_PROCESSES=1` makes each round a new `yo build`, as on Windows. `--profile` prints
+`profile: watch round N <ms>`.
+A round must give the C, the messages and the input lists of a clean build: `scripts/bootstrap/rebuild_gate.py <yo>`
+compares them over the cases of `tests/rebuild/`, and with `--commits a..b` over commits of this repository. Run it when a
+change adds state to the evaluator that an evaluated module of std leaves behind for the next module.
 `tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
 after each.
 

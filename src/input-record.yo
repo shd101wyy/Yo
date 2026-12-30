@@ -163,6 +163,17 @@ module_load_end :: (fn(key : &String, mark : usize) -> unit)({
   mt_key := key.clone();
   mt_val := out.clone();
   g_module_touches.with_mut({ mt_key, mt_val }(m) => m.insert(mt_key, mt_val));
+  // This compile has it all in its record already.
+  g_replayed_modules.with_mut({ mt_key : key.clone() }(s) => s.insert(mt_key));
+});
+/// Module `key` was asked for while its own load is still running (an import
+/// cycle): the load that asked depends on it, so its slice of the log names it.
+/// The running load records the inputs itself.
+module_cycle_hit :: (fn(key : &String) -> unit)({
+  if(!g_input_hashing, {
+    return(());
+  });
+  g_touches.with_mut({ entry : `@${key.*}` }(xs) => xs.push(entry));
 });
 /// Module `key` was found in the module cache: note it in the touch log (so an
 /// enclosing load's slice names it) and replay its inputs into this compile's
@@ -290,6 +301,7 @@ export(
   module_load_begin,
   module_load_end,
   module_cache_hit,
+  module_cycle_hit,
   input_files,
   input_file_entries,
   input_file_records,
