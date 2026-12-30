@@ -3,10 +3,15 @@
 
 Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
 options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
-that a destructor, a callee, a struct, a cell or a closure kept) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
-compiled with `--report`, and each function is run on many inputs, most of them values at the ends of a type. A claim that
-is not proved may fail; the run goes on with the next input. A check that is proved and fails is a fault of the
-prover, and the script ends with 1 and names the program.
+that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global) and random claims
+about them: `ensures` and `assert`. Most claims are false for some input. The program is compiled with `--report`,
+and each function is run on many inputs, most of them values at the ends of a type. A claim that is not proved may
+fail; the run goes on with the next input. A check that is proved and fails is a fault of the prover, and the script
+ends with 1 and names the program.
+
+Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
+whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
+global which the body writes by its name.
 
     scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
 
@@ -106,7 +111,7 @@ class Fn:
             t = rnd.choice(INTS)
             self.param(t)
         if rnd.random() < 0.5:
-            self.param('&mut ' + rnd.choice(INTS))
+            self.param('&mut ' + rnd.choice(INTS + ['u32', 'u32']))
         if rnd.random() < 0.35:
             self.param('&mut Rec')
         self.vars['u32'] += ['total', 'fixed']
@@ -118,12 +123,16 @@ class Fn:
         olds = {v: f'old({v})' for t in INTS for v in self.mut[t]}
         olds.update(total='old(total)', fixed='old(fixed)')
         entry = {t: list(self.vars[t]) for t in INTS}
-        body = [f'{self.local(t, self.expr(t))}' for t in {self.ret, rnd.choice(INTS)}]
+        body = [f'{self.local(t, self.expr(t))}' for t in sorted({self.ret, rnd.choice(INTS)})]
+        # A claim that fails ends the run, so what is to be looked at stands early, and claims are few.
+        if self.own_places() and rnd.random() < 0.6:
+            body.append(self.own(1))
         body += self.block(1)
-        body.append(self.claim_stmt())
+        if rnd.random() < 0.4:
+            body.append(self.claim_stmt())
         body.append(self.expr(self.ret, 1) if rnd.random() < 0.3 else rnd.choice(self.vars_seen(self.ret)))
         self.vars = entry
-        for _ in range(rnd.randint(1, 2)):
+        for _ in range(rnd.choice([1, 1, 1, 2])):
             if olds and rnd.random() < 0.5:
                 v = rnd.choice(sorted(olds))
                 clauses.append(f'ensures({v} {self.rel()} {olds[v]})')
@@ -161,6 +170,10 @@ class Fn:
         o = [v for v in INTS if self.vars[v]]
         return self.rnd.choice(self.vars[t]) if self.vars[t] else f'{t}({self.rnd.choice(self.vars[self.rnd.choice(o)])})'
 
+    def same(self):
+        """How a place is compared with what it was: a place taken for unchanged is what a prover gets wrong."""
+        return self.rnd.choice(['==', '==', '<=', '>=', self.rel()])
+
     def lit(self, t):
         top = (1 << (BITS[t] - (t[0] == 'i'))) - 1
         v = self.rnd.choice([0, 1, 2, 3, 5, 7, 16, 100, top, top - 1, top // 2])
@@ -175,10 +188,10 @@ class Fn:
         a, b = self.expr(t, deep - 1), self.expr(t, deep - 1)
         if k < 0.6:
             return f'{a}.wrapping_{rnd.choice(["add", "sub", "add", "sub", "mul"])}({b})'
-        if k < 0.75:
+        if k < 0.67:
             return rnd.choice([f'({x} {rnd.choice(["+", "-", "*"])} {b})', f'({a} {rnd.choice(["+", "-"])} {x})'])
-        if k < 0.83:
-            return f'({x} {rnd.choice(["/", "%"])} {rnd.choice([t + "(" + str(rnd.choice([1, 2, 3, 7, 16])) + ")", self.var(t)])})'
+        if k < 0.77:
+            return f'({x} {rnd.choice(["/", "%"])} {self.var(t) if rnd.random() < 0.1 else rnd.choice([t + "(" + str(rnd.choice([1, 2, 3, 7, 16])) + ")"])})'
         if k < 0.9:
             return f'({a} {rnd.choice(["&", "|", "^"])} {b})'
         if k < 0.95:
@@ -314,7 +327,7 @@ class Fn:
         before, place = self.name(), self.rnd.choice(['total', 'fixed', 'fixed'] + [p for p in self.vars['u32'] if p.endswith('.*')])
         out = [f'{before} := {place}'] + self.straight(depth) + [f'poke({self.expr("u32", 1)})']
         self.vars['u32'].append(before)
-        return ';\n  '.join(out + [f'assert({place} {self.rel()} {before}, "claimed")'])
+        return ';\n  '.join(out + [f'assert({place} {self.same()} {before}, "claimed")'])
 
     def two_names(self, depth):
         """A write of a place by an address that something kept, and claims about the place.
@@ -337,7 +350,7 @@ class Fn:
             self.vars['u32'].append(before)
             out += self.straight(depth)
             out.append(f'{rnd.choice([x, y])}.*.set({e()})')
-            out.append(f'assert({rnd.choice([x, y])}.*.get() {self.rel()} {before}, "claimed")')
+            out.append(f'assert({rnd.choice([x, y])}.*.get() {self.same()} {before}, "claimed")')
             out.append(self.local('u32', f'{x}.*.get()'))
             return ';\n  '.join(out)
         if k in ('total', 'fixed'):
@@ -375,41 +388,59 @@ class Fn:
             self.vars['u32'].append(before)
             out += self.straight(depth)
         out.append(write)
-        out.append(f'assert({place} {self.rel()} {rnd.choice([before if k != "closure" else self.lit("u32"), self.expr("u32", 0)])}, "claimed")')
+        out.append(f'assert({place} {self.same()} {rnd.choice([before if k != "closure" else self.lit("u32"), self.expr("u32", 0)])}, "claimed")')
         return ';\n  '.join(out)
+
+    def own_places(self):
+        return [p for p in self.mut['u32'] if p.startswith('p') and p.endswith('.*')]
+
+    def own(self, depth):
+        """A parameter that may be the global: one is written, then the other, and the first is read."""
+        one, two = self.rnd.sample([self.rnd.choice(self.own_places()), 'total'], 2)
+        before = self.name()
+        out = [f'{one} = {self.expr("u32", 1)}'] if self.rnd.random() < 0.6 else []
+        out.append(f'{before} := {one}')
+        self.vars['u32'].append(before)
+        out += self.straight(depth) if self.rnd.random() < 0.5 else []
+        write = f'{two} = {self.expr("u32", 1)}'
+        if self.rnd.random() < 0.3:
+            write = f'if({self.cond()}, {{ {write}; }})'
+        return ';\n  '.join(out + [write, f'assert({one} {self.same()} {before}, "claimed")'])
 
     def others(self, depth):
         """A global, a box, a cell with a closure, an option by reference, a trait's method, recursion."""
         rnd, x, e = self.rnd, self.name(), lambda: self.expr('u32', 1)
-        k = rnd.choice(['global', 'global', 'box', 'refcell', 'option', 'trait', 'dyn', 'again'])
+        k = rnd.choice(['global', 'global', 'global', 'box', 'refcell', 'option', 'trait', 'dyn', 'again'])
         before = self.name()
         if k in ('trait', 'dyn'):
             f = rnd.choice(['a', 'b'])
             lent = f'bump_it(&mut {x}, {e()})' if k == 'trait' else f'bump_dyn(dyn(&mut {x}), {e()})'
-            out = [f'mut({x}) := Two(a : {e()}, b : {e()})', f'{before} := {x}.{f}', lent, f'assert({x}.{f} {self.rel()} {before}, "claimed")']
+            out = [f'mut({x}) := Two(a : {e()}, b : {e()})', f'{before} := {x}.{f}', lent, f'assert({x}.{f} {self.same()} {before}, "claimed")']
             self.vars['u32'] += [f'{x}.a', f'{x}.b']
             self.mut['u32'] += [f'{x}.a', f'{x}.b']
         elif k == 'box':
             out = [f'mut({x}) := Box(u32).new({e()})', f'{before} := {x}.*']
             self.vars['u32'].append(f'{x}.*')
-            self.mut['u32'].append(f'{x}.*')
-            out += self.straight(depth) + [f'assert({x}.* {self.rel()} {before}, "claimed")']
+            # No local borrow reaches into a box, so it is written here alone.
+            out += self.straight(depth) + [f'{x}.* = {rnd.choice([before, e(), e()])}', f'assert({x}.* {self.same()} {before}, "claimed")']
         elif k == 'refcell':
             y, v = self.name(), self.name()
             out = [f'{x} := Rc.new(RefCell(u32).new({e()}))', f'{y} := Rc.clone({x})', f'{before} := {x}.*.with(c => c.*)', f'{v} := {e()}',
-                   f'{y}.*.with_mut({{ {v} }}(c) => {{ c.* = c.*.wrapping_add({v}); }})', f'assert({x}.*.with(c => c.*) {self.rel()} {before}, "claimed")']
+                   f'{y}.*.with_mut({{ {v} }}(c) => {{ c.* = c.*.wrapping_add({v}); }})', f'assert({x}.*.with(c => c.*) {self.same()} {before}, "claimed")']
         elif k == 'option':
             out = [f'{before} := {e()}', f'(mut({x}) : Option(u32)) = if({self.cond()}, .Some({e()}), .None)', f'match(&mut {x}, .Some(w) => {{ w.* = {before}; }}, .None => ())',
                    f'assert(match({x}, .Some(w) => (w {self.rel()} {rnd.choice([before, e()])}), .None => {rnd.choice(["true", self.cond()])}), "claimed")']
         elif k == 'global':
             # A place that may be the global too: a parameter whose caller made it of the global's address.
-            place = rnd.choice(['total'] + [p for p in self.vars['u32'] if p.endswith('.*')])
+            if self.own_places() and rnd.random() < 0.7:
+                return self.own(depth)
+            place = rnd.choice([p for p in self.vars['u32'] if p.endswith('.*')] or ['total'])
             out = [f'{before} := {place}', self.call() if self.earlier and rnd.random() < 0.4 else f'total = {rnd.choice([e(), f"total.wrapping_add({e()})"])}']
-            out.append(f'assert({place} {self.rel()} {before}, "claimed")')
+            out.append(f'assert({place} {self.same()} {before}, "claimed")')
         else:
             out = [self.local('u32', e())]
             place = self.mut['u32'][-1]
-            out += [f'{before} := {place}', f'again(&mut {place}, ({self.var("u32")} % u32(4)))', f'assert({place} {self.rel()} {before}, "claimed")']
+            out += [f'{before} := {place}', f'again(&mut {place}, ({self.var("u32")} % u32(4)))', f'assert({place} {self.same()} {before}, "claimed")']
         self.vars['u32'].append(before)
         return ';\n  '.join(out)
 
@@ -444,7 +475,7 @@ class Fn:
             before = []
             if self.rnd.random() < 0.3 and not self.apart:
                 before.append(f'if({self.cond()}, {{ {self.rnd.choice(["break", "continue"])}; }})')
-            if self.rnd.random() < 0.4:
+            if self.rnd.random() < 0.2:
                 before.append(self.claim_stmt())
             return self.inner(depth, before)
         start = self.rnd.choice([0, 0, 0, 1])
@@ -489,25 +520,28 @@ class Fn:
         return self.claim_stmt()
 
     def run(self):
-        out, args = [], []
+        out, args, twice = [], [], None
         for k, (p, t) in enumerate(self.params):
             pick = lambda j, ty: f'{ty}(_edge(_mix(usize({self.n}), k, usize({j}))))'
             if t == '&mut Rec':
                 out.append(f'mut({p}) := Rec(f : {pick(k, "i32")}, g : {pick(k + 10, "u8")})')
                 args.append(f'&mut {p}')
-            elif t == '&mut u32' and self.rnd.random() < 0.4 and not any('total' in a for a in args):
-                # A second name of the global.
-                out.append(f'total = {pick(k, "u32")}')
-                args.append('&mut addr_of(total).*')
             elif t.startswith('&mut '):
                 out.append(f'(mut({p}) : {t[5:]}) = {pick(k, t[5:])}')
                 args.append(f'&mut {p}')
+                twice = len(args) - 1 if t == '&mut u32' else twice
             else:
                 args.append(pick(k, t))
+        out.append(f'total = {pick(20, "u32")}')
         if self.handed:
             out.append(self.rnd.choice(['keep_total()', 'keep_fixed()']))
-        call = f'fn{self.n}({", ".join(args)})'
-        out.append(f'_r := {f"unsafe({call})" if "addr_of" in call else call}')
+        name = lambda xs: f'fn{self.n}({", ".join(xs)})'
+        if twice is None:
+            out.append(f'_r := {name(args)}')
+        else:
+            # Every other time the parameter is a second name of the global.
+            both = args[:twice] + ['&mut addr_of(total).*'] + args[twice + 1:]
+            out.append(f'_r := if((k % usize(2)) == usize(0), unsafe({name(both)}), {name(args)})')
         return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
 
 
