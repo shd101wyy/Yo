@@ -10,7 +10,7 @@
 { assert, panic } :: import("std/assert");
 { FuncId } :: import("../../src/func-id.yo");
 { TypeValue, TypeValueNode, FuncMeta, SharedList, shared_list, no_types, no_labels, some_t_bounds, trait_t_body, t_reference, t_reference_with_origin, t_origin_named, t_slice, t_binder_slot } :: import("../../src/types/definitions.yo");
-{ t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
+{ t_unit, t_bool, t_i32, t_i64, t_usize, t_type, t_ptr, t_array, t_some_t, t_with_resolution, t_dyn_simple, t_trait_simple, t_fn_trait_simple, t_future_trait_simple } :: import("../../src/types/creators.yo");
 { register_type_decl_module } :: import("../../src/types/guards.yo");
 { CaptureBorrow, register_capture_borrows } :: import("../../src/types/utils.yo");
 { Token, placeholder_token } :: import("../../src/token.yo");
@@ -18,7 +18,7 @@
 { OriginParamsFn, PositionPair, StoresAsked, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
 { Given, derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
-{ stores_asked } :: import("../../src/evaluator/loans/report.yo");
+{ stores_asked, judge, pass_half, switches_without } :: import("../../src/evaluator/loans/report.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -783,10 +783,83 @@ test("§5.4 N5 a function in a slot `Fn(x : &T) -> T`: its elided result takes t
   _same(_applied(true, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.2 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\ns0 _2.0 = s0?2\ns0 _2.1 = s0?2\nlent s0 s0?3\n", "apply(&h, lend)");
 });
 test("§5.4 N5 a closure bound to a name first is read by its own type, as a function is", {
-  _same(_applied(false, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\nlent s0 s0?3\n", "g := x => …; apply(&h, g)");
+  _same(_applied(false, false), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 s0?4 -> s0?6\ns0 s0?5 -> s0?6\ns0 s0?6 -> s0?1\ns0 _2.0 = s0?2\nlent s0 s0?3\n", "g := x => …; apply(&h, g)");
 });
 test("§5.4 a literal written as the argument gives what the slot says, and not the place that the call lends", {
-  _same(_applied(false, true), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 _2.0 -> s0?2\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\nlent s0 s0?3\n", "apply(&h, x => …)");
+  _same(_applied(false, true), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 _2.0 = s0?2\nlent s0 s0?3\n", "apply(&h, x => …)");
+});
+/// `h := over(x)` with `over : (fn(f : &mut Impl(FnMut() -> unit)) -> Impl(FnMut() -> unit))`,
+/// and `x = y` before it or after it, where `y` is a parameter when `is_param`.
+_given_back :: (fn(is_param : bool, before : bool) -> String)({
+  held := _impl(&_fn_trait("FnMut", "", _none(), &t_unit()));
+  over := _func("", "f", "", _one(&_mut_ty(&held)), &held);
+  mut(b) := _new(&t_unit());
+  y := _local(&mut b, &_mut_ty(&held));
+  if(is_param, {
+    p := b.add_origin(String.from("p"), OriginKind.Param);
+    b.add_position_origin(y, u32(1), p);
+  });
+  x := _local(&mut b, &_mut_ty(&held));
+  h := _local(&mut b, &held);
+  f := _direct(&mut b, &over, _none());
+  if(before, _use(&mut b, x, y));
+  _call(&mut b, h, f, &_l1(x));
+  if(!before, _use(&mut b, x, y));
+  _facts_of(b)
+});
+test("§4.6 a call gives back an opaque value: one with a local's hidden cells", {
+  _same(_given_back(false, true), "s0 _1.0 -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?1 -> s1?0\ns1 s1?0 -> s1?2\ns1 s1?1 -> s1?2\ns0 _1.1 = _2.1\ns1 _2.1 = s1?1\ns1 s1?1 = s1?2\ns1 s1?2 = _3.0\n", "x = y before");
+  _same(_given_back(false, false), "s0 _2.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns1 _1.0 -> _2.0\ns0 _2.1 = s0?1\ns0 s0?1 = s0?2\ns0 s0?2 = _3.0\ns1 _1.1 = _2.1\n", "x = y after");
+});
+test("§4.6 a call gives back an opaque value: a flow out of what is one with an origin of the body, wherever that is said", {
+  _same(_given_back(true, true), "s0 _1.0 -> _2.0\ns1 _2.0 -> s1?0\ns1 s1?1 -> s1?0\ns1 s1?0 -> s1?2\ns1 s1?1 -> s1?2\ns1 s1?1 -> s1?2\ns0 'p = _2.1\ns1 _2.1 = s1?1\ns1 s1?2 = _3.0\n", "x = y before");
+  _same(_given_back(true, false), "s0 _2.0 -> s0?0\ns0 s0?1 -> s0?0\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?2\ns0 s0?1 -> s0?2\ns1 _1.0 -> _2.0\ns0 _2.1 = s0?1\ns0 s0?2 = _3.0\ns1 'p = _2.1\n", "x = y after");
+});
+/// `h := over(x)` and then `feed(&mut h, y)`, where the hidden value of the parameter `x` is a
+/// `Sink(&(i32, q))` and `y : &(i32, q)`: `feed` may put `y` into what `x` leads to, by way of `h`.
+/// When `known` the hidden type is one without a cell, and `h` moves to another local before.
+_fed_through_a_result :: (fn(known : bool) -> Body)({
+  held := _impl(&_sink(&_ref_in(&t_i32(), "q")));
+  over := _func("", "f", "q", _one(&_mut_ty(&held)), &held);
+  feed := _func("", "s r", "q", _two(&_mut_ty(&held), &_ref_in(&t_i32(), "q")), &t_unit());
+  own := if(known, t_with_resolution(&held, &_ref_ty(&t_i32())), Rc.clone(held));
+  mut(b) := _new(&t_unit());
+  q := b.add_origin(String.from("q"), OriginKind.Declared);
+  p := b.add_origin(String.from("p"), OriginKind.Param);
+  x := _local(&mut b, &_mut_ty(&own));
+  b.add_position_origin(x, u32(1), p);
+  y := _local(&mut b, &_ref_in(&t_i32(), "q"));
+  b.add_position_origin(y, u32(0), q);
+  (mut(h) : LocalId) = _local(&mut b, &own);
+  m := _local(&mut b, &_mut_ty(&own));
+  r := _local(&mut b, &t_unit());
+  over_ := _direct(&mut b, &over, _none());
+  _call(&mut b, h, over_, &_l1(x));
+  if(known, {
+    moved := _local(&mut b, &own);
+    _use(&mut b, moved, h);
+    h = moved;
+  });
+  mp := b.place_of(m);
+  hp := b.place_of(h);
+  _s := b.assign(mp, Rvalue.Ref(is_mut : true, place : hp, activation : .None), _why());
+  feed_ := _direct(&mut b, &feed, _none());
+  _call(&mut b, r, feed_, &_l2(m, y));
+  b.finish()
+});
+_refused_by_the_pass :: (fn(body : &Body) -> bool)({
+  switches := switches_without(&String.new()).unwrap();
+  pass_half(&judge(body, &_given(ArrayList(LiteralStores).new()), switches, false)).rejects
+});
+test("§4.6 what a call writes into an opaque result goes back into the parameter that it shares a cell with", {
+  body := _fed_through_a_result(false);
+  match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => _same(facts_text(&body, &f), "L0 s1 &mut _3 -> _4.0\ns0 _1.0 -> s0?1\ns0 s0?2 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?3\ns0 s0?2 -> s0?3\ns0 s0?2 -> s0?3\ns2 _4.0 -> s2?1\ns2 s2?2 -> s2?1\ns2 'q -> s2?0\ns2 s2?0 -> s2?2\ns2 s2?0 -> s0?2\ns0 'p = s0?2\ns0 s0?3 = _3.0\ns1 _3.0 = _4.1\ns2 _4.1 = s2?2\n", "feed(&mut over(x), y)"), .Err(e) => panic(derive_error_text(&e)));
+  assert(_refused_by_the_pass(&body), "nothing says that `q` is in what `x` holds");
+});
+test("§4.6 what a call writes into a hidden value without a cell goes back into what it was made from, through each move", {
+  body := _fed_through_a_result(true);
+  match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => _same(facts_text(&body, &f), "L0 s2 &mut _6 -> _4.0\ns0 _1.0 -> s0?1\ns0 s0?2 -> s0?1\ns0 s0?0 -> s0?2\ns0 s0?1 -> s0?3\ns0 s0?2 -> s0?3\ns1 _3.0 -> _6.0\ns3 _4.0 -> s3?1\ns3 s3?2 -> s3?1\ns3 'q -> s3?0\ns3 s3?0 -> s3?2\ns3 s3?0 -> _3.0\ns3 s3?0 -> s0?2\ns0 'p = s0?2\ns0 s0?3 = _3.0\ns2 _6.0 = _4.1\ns3 _4.1 = s3?2\n", "h := over(x); h2 := h; feed(&mut h2, y)"), .Err(e) => panic(derive_error_text(&e)));
+  assert(_refused_by_the_pass(&body), "nothing says that `q` is in what `x` holds");
 });
 test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
   // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
