@@ -31,8 +31,10 @@ phase() {
   phase_start=$now
 }
 
-# shellcheck disable=SC2046 # one word for each package
-apk add --no-cache $(awk '$1 == "apk" { print $2 "=" $3 }' toolchain.lock)
+# Tools, and what LLVM's generators are built with, which run here alone: no file of a package goes into the output, so Alpine's
+# current ones do. What they were is in the log.
+apk add --no-cache -q clang22 lld22 llvm22 cmake ninja-build python3 musl-dev linux-headers libstdc++-dev gcc make patch
+apk info -v | LC_ALL=C sort
 export PATH="/usr/lib/ninja-build/bin:/usr/lib/llvm22/bin:$PATH"
 if [ ! -e "$BUILD/tc" ]; then cp -a "$TOOLS" "$BUILD/tc"; fi
 for name in clang clang++ llvm-ar llvm-ranlib llvm-dlltool; do ln -sf "$BUILD/tc/bin/yo-cc" "$BUILD/bin/$name"; done
