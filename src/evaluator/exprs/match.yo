@@ -2492,6 +2492,13 @@ _evaluate_match_impl :: (
       // Track the compile-time selected arm: the first arm whose pattern
       // matches the known value and whose guard does not fail.
       if(matched_body_idx.is_none() && !ct_undecidable, {
+        // No later arm is picked over one whose pattern test has no value yet:
+        // the arm is picked when the program runs
+        // (issues/fixed/2026-12-31-a-match-on-a-known-string-takes-a-later-arm.md).
+        if(ct_known && mv.is_none() && match(guard_val, .Some(gb) => gb, .None => true), {
+          ct_undecidable = true;
+          undecidable_at_runtime = !ctx.is_analyzing_ctfe_capability;
+        });
         if(ct_known && match(mv, .Some(b) => b, .None => false), {
           match(
             guard_ast,
