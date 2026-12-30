@@ -1,28 +1,27 @@
 $ yo test sums.test.yo --cc clang --backend llvm --test-name-pattern a sum
-Running without AddressSanitizer: it does not check functions that the LLVM backend compiled
   ✓ a sum
 1 passed
 rc=0
-$ yo test sums.test.yo --cc clang --backend llvm --test-name-pattern a sum --disable-sanitize
-  ✓ a sum
-1 passed
-rc=0
-$ ! bash yo.sh test sums.test.yo --cc clang --backend llvm --json
-{"event":"test","file":"sums.test.yo","name":"a sum","status":"passed","duration_ms":25}
-{"event":"test","file":"sums.test.yo","name":"a wrong sum","status":"failed","duration_ms":49,"message":"Test failed with exit code 6","output":"one and one (at sums.test.yo:7:21)\u0a"}
+$ ! bash yo.sh test sums.test.yo --cc clang --backend llvm --json | sed 's|"duration_ms":[0-9]*|"duration_ms":N|'
+{"event":"test","file":"sums.test.yo","name":"a sum","status":"passed","duration_ms":N}
+{"event":"test","file":"sums.test.yo","name":"a wrong sum","status":"failed","duration_ms":N,"message":"Test failed with exit code 6","output":"one and one (at sums.test.yo:7:21)\u0a"}
 {"event":"summary","passed":1,"failed":1,"total":2}
 exit 1
 rc=0
-$ ! YO_TEST_SANITIZE=address bash yo.sh test sums.test.yo --cc clang --backend llvm
-error[E1509]: `--sanitize address` would not check the functions that are LLVM IR
+$ ! YO_TEST_SANITIZE=undefined bash yo.sh test sums.test.yo --cc clang --backend llvm
+error[E1509]: `--sanitize undefined` checks C, and this build makes LLVM IR of its functions
   ✗ a sum
   ✗ a wrong sum
 exit 1
 rc=0
 $ ! YO_TEST_IN_PROCESS=1 bash yo.sh test sums.test.yo --cc clang --backend=llvm --test-batch-size 1
-Running without AddressSanitizer: it does not check functions that the LLVM backend compiled
   ✓ a sum
   ✗ a wrong sum
 1 passed
+exit 1
+rc=0
+$ ! bash yo.sh test freed.test.yo --cc clang --backend llvm -v | grep -oE '✗ .*|ERROR: AddressSanitizer: heap-use-after-free|^exit [0-9]+'
+✗ a read of a freed block
+ERROR: AddressSanitizer: heap-use-after-free
 exit 1
 rc=0
