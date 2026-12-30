@@ -3,11 +3,11 @@
 
 Each program has functions with random bodies (integers of five types, references, fields, arrays, lists,
 options, boxes, cells, globals, traits, loops, calls of the earlier ones, places written by an address
-that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global) and random claims
-about them: `ensures` and `assert`. Most claims are false for some input. The program is compiled with `--report`,
-and each function is run on many inputs, most of them values at the ends of a type. A claim that is not proved may
-fail; the run goes on with the next input. A check that is proved and fails is a fault of the prover, and the script
-ends with 1 and names the program.
+that a destructor, a callee, a struct, a cell or a closure kept, parameters that name a global, calls of which
+only the `ensures` are known) and random claims about them: `ensures` and `assert`. Most claims are false for some
+input. The program is compiled with `--report`, and each function is run on many inputs, most of them values at the
+ends of a type. A claim that is not proved may fail; the run goes on with the next input. A check that is proved and
+fails is a fault of the prover, and the script ends with 1 and names the program.
 
 Three faults of v0.2.97's prover are shown to be found by it, 20 times in six programs (`--seed 7700`): a place
 whose address a destructor kept; a global written by an address that something kept; and a parameter that is the
@@ -79,6 +79,49 @@ keep :: (fn(p : &mut u32) -> unit)({
 poke :: (fn(v : u32) -> unit)(match(kept_at, .Some(p) => unsafe({ p.* = v; }), .None => ()));
 call_it :: (fn(f : &mut Impl(FnMut(w : u32) -> unit), v : u32) -> unit)(f(v));
 poke_kept :: (fn(k : &Keeper, v : u32) -> unit)(unsafe({ k._p.* = v; }));
+// Functions that a proof does not walk into, since each takes an address: what is known of a call is their `ensures`.
+_far :: (fn(v : u32) -> unit)({
+  mut(x) := v;
+  consume(unsafe(addr_of(x)));
+});
+// A drop runs after the `ensures` were checked, and writes what they speak of.
+Late :: struct(_at : *u32);
+impl(
+  Late,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(unsafe({ self._at.* = self._at.*.wrapping_add(u32(1)); }))
+  )
+);
+grow :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by)), ensures(r == old(p.*))) -> (r : u32))({
+  _far(by);
+  was := p.*;
+  p.* = was.wrapping_add(by);
+  was
+});
+grow_late :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by))) -> unit)({
+  _late := Late(_at : unsafe(addr_of(p.*)));
+  p.* = p.*.wrapping_add(by);
+});
+set_total :: (fn(v : u32, ensures(total == v)) -> unit)({
+  _far(v);
+  total = v;
+});
+set_total_late :: (fn(v : u32, ensures(total == v)) -> unit)({
+  _late := Late(_at : unsafe(addr_of(total)));
+  total = v;
+});
+// Several returns: what holds at one of them is not said by the others.
+low :: (fn(p : &mut u32, v : u32, requires(v < u32(100)), ensures(r <= v), ensures((p.* == v) || (r == u32(0)))) -> (r : u32))({
+  _far(v);
+  if((v & u32(1)) == u32(1), {
+    return(u32(0));
+  });
+  p.* = v;
+  if(v > u32(9), {
+    return(u32(9));
+  });
+  v
+});
 _edge :: (fn(h : u64) -> u64)({
   k := (h % u64(16));
   v := (h / u64(16));
@@ -127,6 +170,8 @@ class Fn:
         # A claim that fails ends the run, so what is to be looked at stands early, and claims are few.
         if self.own_places() and rnd.random() < 0.6:
             body.append(self.own(1))
+        if rnd.random() < 0.3:
+            body.append(self.promise(1))
         body += self.block(1)
         if rnd.random() < 0.4:
             body.append(self.claim_stmt())
@@ -407,6 +452,40 @@ class Fn:
             write = f'if({self.cond()}, {{ {write}; }})'
         return ';\n  '.join(out + [write, f'assert({one} {self.same()} {before}, "claimed")'])
 
+    def promise(self, depth):
+        """A call of which its `ensures` are known, and claims that follow from them or not quite."""
+        rnd, x, before, by, r = self.rnd, self.name(), self.name(), self.name(), self.name()
+        k = rnd.choice(['grow', 'grow_late', 'set_total', 'set_total_late', 'low'])
+        place = 'total' if k.startswith('set') else x
+        out = [f'{by} := {self.expr("u32", 1)}'] + ([] if place == 'total' else [f'(mut({x}) : u32) = {self.expr("u32", 1)}'])
+        out.append(f'{before} := {place}')
+        if place != 'total':
+            self.vars['u32'].append(x)
+            self.mut['u32'].append(x)
+        # The global may be the parameter, too.
+        self.vars['u32'] += [before, by]
+        lent = '&mut addr_of(total).*' if place != 'total' and rnd.random() < 0.3 else f'&mut {x}'
+        seen = 'total' if 'total' in lent else place
+        call = lambda c: f'unsafe({c})' if 'total' in lent else c
+        if seen != place:
+            out.append(f'total = {before}')
+        after = f'{before}.wrapping_add({by})'
+        if k == 'grow':
+            out.append(f'{r} := ' + call(f'grow({lent}, {by})'))
+            claims = [f'{seen} == {after}', f'{r} == {before}', f'{seen} {self.same()} {before}', f'{seen} >= {r}', f'{seen}.wrapping_sub({by}) == {r}']
+        elif k == 'grow_late':
+            out.append(call(f'grow_late({lent}, {by})'))
+            claims = [f'{seen} == {after}', f'{seen} == {after}.wrapping_add(u32(1))', f'{seen} {self.same()} {before}']
+        elif k == 'low':
+            out.append(f'{r} := ' + call(f'low({lent}, ({by} % u32({rnd.choice([100, 100, 101, 8])})))'))
+            claims = [f'{r} <= u32(99)', f'{r} <= u32(9)', f'({seen} == ({by} % u32(100))) || ({r} == u32(0))', f'{seen} == ({by} % u32(100))', f'{seen} {self.same()} {before}', f'{r} == {seen}']
+        else:
+            out.append(f'{k}({by})')
+            claims = [f'total == {by}', f'total == {by}.wrapping_add(u32(1))', f'total {self.same()} {before}']
+        if rnd.random() < 0.3:
+            out += self.straight(depth)
+        return ';\n  '.join(out + [f'assert({c}, "claimed")' for c in rnd.sample(claims, rnd.choice([1, 2]))])
+
     def others(self, depth):
         """A global, a box, a cell with a closure, an option by reference, a trait's method, recursion."""
         rnd, x, e = self.rnd, self.name(), lambda: self.expr('u32', 1)
@@ -514,7 +593,7 @@ class Fn:
         if k < 0.87:
             return self.lending()
         if k < 0.93:
-            return self.others(depth)
+            return self.promise(depth) if self.rnd.random() < 0.3 else self.others(depth)
         if k < 0.97:
             return self.holder(depth)
         return self.claim_stmt()
