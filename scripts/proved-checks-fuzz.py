@@ -97,7 +97,9 @@ class Fn:
         self.vars = {t: [] for t in INTS}  # places to read
         self.mut = {t: [] for t in INTS}  # places to write
         self.keeps = False  # whether it, or one it calls, leaves an address in the global
-        self.apart = 0  # inside, no way out of the block and no other address in the global
+        # Whether its caller has kept the address of a global, which it writes without a word of that.
+        self.handed = rnd.random() < 0.25
+        self.apart = int(self.handed)  # inside, no way out of the block and no other address in the global
         self.held = []  # (name, 'array' of 3, 'list' or 'option', type of what it holds)
         self.budget = rnd.randint(2, 9)
         for _ in range(rnd.randint(1, 3)):
@@ -225,7 +227,7 @@ class Fn:
         return '{ ' + '; '.join(list(before) + self.scoped(lambda: self.block(depth + 1))) + '; }'
 
     def call(self):
-        able = [f for f in self.earlier if not (self.apart and f.keeps)]
+        able = [f for f in self.earlier if not f.handed and not (self.apart and f.keeps)]
         if not able:
             return self.claim_stmt()
         f = self.rnd.choice(able)
@@ -306,6 +308,13 @@ class Fn:
         out = [self.stmt(3) for _ in range(self.rnd.randint(0, 2))]
         self.apart -= 1
         return out
+
+    def poked(self, depth):
+        """A write by the address that the caller kept, and a claim about a global or a parameter that may be it."""
+        before, place = self.name(), self.rnd.choice(['total', 'fixed', 'fixed'] + [p for p in self.vars['u32'] if p.endswith('.*')])
+        out = [f'{before} := {place}'] + self.straight(depth) + [f'poke({self.expr("u32", 1)})']
+        self.vars['u32'].append(before)
+        return ';\n  '.join(out + [f'assert({place} {self.rel()} {before}, "claimed")'])
 
     def two_names(self, depth):
         """A write of a place by an address that something kept, and claims about the place.
@@ -447,33 +456,33 @@ class Fn:
 
     def stmt(self, depth):
         k = self.rnd.random()
-        if k < 0.12:
+        if k < 0.10:
             t = self.rnd.choice(INTS)
             return self.local(t, self.expr(t))
-        if k < 0.42:
+        if k < 0.30:
             t, p = self.write()
             return f'{p} = {self.expr(t)}'
-        if k < 0.5:
+        if k < 0.36:
             t, p = self.write()
             q = self.name()
             e = self.name()
             return f'{e} := {self.expr(t)};\n  {q} := &mut {p};\n  {q}.* = {q}.*.wrapping_add({e})'
-        if k < 0.64 and depth < 4:
+        if k < 0.49 and depth < 4:
             c = self.cond()
             if self.rnd.random() < 0.5:
                 return f'if({c}, {self.inner(depth)})'
             return f'if({c}, {self.inner(depth)}, {self.inner(depth)})'
-        if k < 0.68 and not self.apart:
+        if k < 0.52 and not self.apart:
             return f'if({self.cond()}, {{ return({self.expr(self.ret, 1)}); }})'
-        if k < 0.8 and depth < 3:
+        if k < 0.63 and depth < 3:
             return self.loop(depth)
-        if k < 0.84 and self.earlier:
+        if k < 0.70 and self.earlier:
             return self.call()
-        if k < 0.88:
-            return self.two_names(depth)
-        if k < 0.91:
+        if k < 0.83:
+            return self.poked(depth) if self.handed and self.rnd.random() < 0.7 else self.two_names(depth)
+        if k < 0.87:
             return self.lending()
-        if k < 0.95:
+        if k < 0.93:
             return self.others(depth)
         if k < 0.97:
             return self.holder(depth)
@@ -495,6 +504,8 @@ class Fn:
                 args.append(f'&mut {p}')
             else:
                 args.append(pick(k, t))
+        if self.handed:
+            out.append(self.rnd.choice(['keep_total()', 'keep_fixed()']))
         call = f'fn{self.n}({", ".join(args)})'
         out.append(f'_r := {f"unsafe({call})" if "addr_of" in call else call}')
         return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
