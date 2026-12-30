@@ -1,6 +1,6 @@
 # The loan-facts pass: its facts, the lowering, the solver and the two ledgers
 
-**Status: the pass decides alone (v0.2.98; §8.5), and the tree checker's rejections, joins, accesses, live ranges and
+**Status: the pass decides alone (v0.2.99; §8.5), and the tree checker's rejections, joins, accesses, live ranges and
 loop replay are deleted. A body without a verdict is an internal compiler error. Open: `origin_of` and the places of a
 local borrow, which the stamp of a future's origin, the mode rule of a `&mut` projection and the step pin still read
 (§8.5, items 3 and 6).** The text below is the design of 2026-12-23, step B0 of
@@ -1020,6 +1020,8 @@ parameter is the per-body ids. Rows 13 to 15 and 19 are the measure of what the 
 
 ### 8.1 `tests/origins/facts/DISAGREEMENTS.tsv`
 
+*The file and its gate went with the tree checker (§8.5, item 7); this is what it held until v0.2.98.*
+
 One row per program (in a corpus) or body (in `./src`, `./std`, the tests, the generator's programs) where the
 pass's verdict differs from the checker's. A verdict is ACCEPT or the first code.
 
@@ -1255,9 +1257,9 @@ The switch and the deletion are separate commits, so the switch can be reverted 
      evaluation ends is an error, so an expectation is never met in silence.
    - With `YO_BORROW_FACTS` set the pass refuses nothing and prints a line for each body it would refuse (`loans/report.yo`).
 
-   **2a. Both must accept (v0.2.95 to v0.2.97).** After a first switch programs were found that the tree checker refused, the
+   **2a. Both must accept (v0.2.95 to v0.2.98).** After a first switch programs were found that the tree checker refused, the
    pass accepted, and the address sanitizer reported. So the checker's first rejection of a body stood beside the pass
-   for three releases, until every program that only the tree checker refused was read: the holes of the pass were closed
+   for four releases, until every program that only the tree checker refused was read: the holes of the pass were closed
    (their programs are in `tests/origins/unsound/`), and the right programs are accepted now.
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests. Open: the future's origin.
 4. **The raises and what only they use** (done): the checks of `check_call_loans`, `check_literal_element_loans`,
