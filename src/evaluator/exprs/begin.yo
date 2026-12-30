@@ -2068,6 +2068,11 @@ evaluate_begin_expression :: (
   // body env right after, and the executed clone is purged anyway). The depth
   // is restored, not decremented, so a throw past this frame cannot pin it.
   try(_reject_brace_block_for_struct(expr, Option(TypeValue).None, ctx));
+  // A binding of a reference asks whether a later statement of its block
+  // re-points it (`local_borrow_is_repointed`): the block is on the stack while
+  // they evaluate, and leaves it on every path out, an error included.
+  lb_mark := local_borrows_mark();
+  local_borrow_block_begin(expr);
   // The checker's rejections are recorded for this body under the knob
   // (evaluator/loans/rejections.yo).
   lf_body := (is_evaluating_function_body_begin_block && borrow_facts_on());
@@ -2081,6 +2086,7 @@ evaluate_begin_expression :: (
     scope_release_set_depth(sr_saved_depth + usize(1));
     // The body's end is popped on every path out of it, an error included.
     sr_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+    local_borrow_block_end(lb_mark);
     if(lf_body, {
       loan_body_end(&sr_res);
     });
@@ -2104,9 +2110,11 @@ evaluate_begin_expression :: (
     sr_r := try(sr_res);
     try(raise_pass_errors(ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
+    local_borrows_truncate(lb_mark);
     return(.Ok(sr_r));
   });
   body_res := _evaluate_begin_expression_impl(expr, env_in, ctx, variables_to_add, is_evaluating_function_body_begin_block);
+  local_borrow_block_end(lb_mark);
   if(lf_body, {
     loan_body_end(&body_res);
   });
@@ -2121,6 +2129,7 @@ evaluate_begin_expression :: (
     try(raise_pass_errors(ctx));
   });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
+  local_borrows_truncate(lb_mark);
   .Ok(body_r)
 });
 _evaluate_begin_expression_impl :: (

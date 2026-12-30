@@ -27,7 +27,7 @@
   module_global_recording_mark,
   rollback_module_level_globals_to
 } :: import("../../expr-info.yo");
-{ local_borrows_mark, local_borrows_truncate, local_borrow_flow_restore } :: import("../utils.yo");
+{ local_borrows_mark, local_borrows_truncate, local_borrow_block_end } :: import("../utils.yo");
 { loan_argument_begin, loan_argument_end } :: import("../loans/rejections.yo");
 { ArgumentFn, argument_fns_mark, argument_fns_take, mark_fn_rejected, is_fn_rejected } :: import("../../function-value.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -267,6 +267,7 @@ evaluate_comptime_expect_error :: (
   // The expected throw can strand cond.yo's branch-group entries (push
   // without pop) — truncate back to this depth after the arg eval.
   saved_branch_groups := branch_group_stack_len();
+  saved_local_borrows := local_borrows_mark();
   // Module-level globals registered by the (expected-to-fail) arg eval must
   // not survive it — see expr-info.yo's rollback comment.
   saved_mg_mark := module_global_recording_mark();
@@ -418,6 +419,8 @@ evaluate_comptime_expect_error :: (
     });
   };
   truncate_branch_group_stack(saved_branch_groups);
+  local_borrow_block_end(saved_local_borrows);
+  local_borrows_truncate(saved_local_borrows);
   rollback_module_level_globals_to(saved_mg_mark);
   if(arg_threw, {
     // The optional second argument is the text the error must contain: an
