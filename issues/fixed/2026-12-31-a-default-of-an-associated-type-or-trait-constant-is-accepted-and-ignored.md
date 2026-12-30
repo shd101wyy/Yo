@@ -2,7 +2,7 @@
 
 **Severity:** S3 — A wrong diagnostic on a form the trait accepts; nothing wrong is compiled.
 
-**Status:** OPEN. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
+**Status:** FIXED in v0.2.99. Found 2026-12-30 with the released v0.2.97, in an audit of every use of `::` and `:=`; the code at the sites named is the same at `253790f0e2`.
 
 **Program:**
 
@@ -35,3 +35,12 @@ with `register_trait_default`, but only a default of function type is pushed to 
 check and the member lookup use (`if(field_result.has_default && is_function_type(&field_result.ty), …)`).
 
 **Planned repair:** use the default, or refuse it where it is written. Using it is what `?=` says; refusing it is the smaller change.
+
+## Repair
+
+A constant's default is used, by a concrete and by a generic impl. The default of an associated type is refused where
+it is written (E0646): the types of the members beside it are written over it, so each impl gives its own. So is a
+default without a type (`Item ?= i32`), as in a struct, and a constant's default that names `Self`, which would be
+evaluated once for every type.
+
+Test: `tests/trait-member-forms.test.yo`.

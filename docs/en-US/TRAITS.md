@@ -64,6 +64,26 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 });
 ```
 
+A trait declares its members, `name : Type`, and each `impl` gives them. A function or a constant may have a default, `(name : Type) ?= value`; an `impl` that does not write the member takes it:
+
+```yo
+Limited :: trait(
+  Item : Type,
+  (LIMIT : usize) ?= usize(8),
+  (has_room : (fn(self : &Self, used : usize) -> bool)) ?= ((self, used) -> (used < Self.LIMIT))
+);
+Pool :: struct(id : i32);
+Page :: struct(id : i32);
+impl(Pool, Limited(Item : i32)); // Pool.LIMIT is 8
+impl(Page, Limited(Item : u8, LIMIT : usize(4096)));
+```
+
+- An associated type has no default: each `impl` gives its own.
+- A constant's default is one value for every type, so it does not name `Self`. A function's may.
+- A constant that no `impl` may change is no member. Define it with `::` beside the trait.
+
+A member that is written another way, `LIMIT := usize(8)` or `Item ?= i32`, is error E0646.
+
 An `impl` takes, after its receiver:
 
 - a member of the type itself, `name : value`;
