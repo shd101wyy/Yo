@@ -9,7 +9,7 @@
 { TypeValue, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type, is_dyn_type, is_source_location_type, unique_box_payload_type, can_optimize_as_nullable_pointer } :: import("../../types/guards.yo");
 { integer_layout, type_is_sized, dyn_type_lists_clone, closure_fn_trait_of } :: import("../../types/utils.yo");
-{ clone_some_fresh, t_with_func_result } :: import("../../types/creators.yo");
+{ clone_some_fresh } :: import("../../types/creators.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
 { MemberName, some_t_requires_future } :: import("../../layout/shape.yo");
 { Body, FnRef, Callee, Operand, OperandList, DynMember, Linkage, RuntimeFn } :: import("../../yir/body.yo");
@@ -24,13 +24,15 @@
 { starts_or_waits, start_or_wait, future_start, alloc_scope } :: import("./starts.yo");
 _other :: (fn(detail : String, ensures(u.why == Why.Call)) -> (u : Unprinted))(unprinted(Why.Call, detail));
 _form :: (fn(detail : String, ensures(u.why == Why.Form)) -> (u : Unprinted))(unprinted(Why.Form, detail));
-/// Whether two prototypes pass the same.
+/// Whether two prototypes have the same parameters, functions at the same
+/// places. Which of the others are addresses the definition's says alone
+/// (`_argument`).
 _same_params :: (fn(a : &ArrayList(CParam), b : &ArrayList(CParam), ensures(!same || (a.len() == b.len()))) -> (same : bool))({
   if(a.len() != b.len(), {
     return(false);
   });
   for(a.indices(), i => {
-    if((a(i).by_ref != b(i).by_ref) || ((a(i).carries == Carries.Function) != (b(i).carries == Carries.Function)), {
+    if((a(i).carries == Carries.Function) != (b(i).carries == Carries.Function), {
       return(false);
     });
   });
@@ -153,13 +155,11 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
   if(symbol.takes_captures, {
     return(.Err(unprinted(Why.Closure, `the closure ${f.name}`)));
   });
-  // The definition's prologue read its own type: the two must pass alike.
-  // What a result may point into decides how the parameters pass, and the call
-  // may know more of it than the definition, whose result is a `T` that stands
-  // for a future: the definition's is the one that counts.
+  // The arguments pass as the definition's prologue reads them. The call may
+  // know more: what a result may point into decides how the parameters pass, and
+  // a `T` of the definition stands for a future the call has the type of.
   params := c_params(&symbol.sig, false);
-  seen := match(sig_result(&symbol.sig), .Some(slot) => if(t_slot_is_borrow(&slot), Rc.clone(f.sig), t_with_func_result(&f.sig, &t_slot_pointee(&slot))), .None => Rc.clone(f.sig));
-  if(!_same_params(&params, &c_params(&seen, false)), {
+  if(!_same_params(&params, &c_params(&f.sig, false)), {
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently: ${type_to_string_for_message(&f.sig)} and ${type_to_string_for_message(&symbol.sig)}`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
