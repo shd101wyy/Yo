@@ -69,7 +69,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 - 标记 trait 的否定 impl `!(Send)`；
 - 在 `generic(...)` 之后，子句 `where(...)` 和 `duck(...)`。
 
-其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602。
+其他任何参数都是错误 E0640，重复给出同一个成员也是。特别是，成员用 `:` 书写；`name :: value` 是在代码块或模块中定义名字，不会给 `impl` 带来任何内容。trait 没有声明的成员是 E0602；trait 条目缺少没有默认实现的成员（包括关联类型）时同样是 E0602，泛型 `impl` 也不例外。
 
 写成字面量的成员（例如 `self -> ...`）从 trait 取得参数类型。成员也可以是一个带有自己签名的函数，其签名必须与 trait 的一致。只有接收者可以不同，并且只限于通过 trait 的每次调用仍然成立的情形：
 
@@ -208,6 +208,8 @@ impl(String, Default(...));         // E0643：String 和 Default 都由 std 声
 ```
 
 询问某个类型是否实现某个 trait 的模块会写出这两者的名字，因此它导入了声明它们的模块。写在那里的 impl 对每个能提出这个问题的模块都可见，与导入的顺序无关，两个库也不可能把同一个 impl 带进同一个程序。不由任何模块声明的类型（`i32`、元组、单独的 `T`）不计入，`derive(P, ...)` 遵循同样的规则。要为别处的类型实现别处的 trait，请声明一个持有该值的你自己的类型（`Title :: newtype(text : String)`），并为它写 impl。不带 trait 的方法（`impl(P, m : ...)`）可以写在任意模块中。否定 impl 和 `Drop` 的 impl 只能写在类型所在的模块中（E0641）。
+
+方法只属于 impl 的 `where(...)` 所允许的实例：对于 `impl(generic(T : Type), where(T <: Copy), G(T), show : ...)`，在 `G(String)` 上调用 `g.show()` 是 E0610，错误信息会指出该 impl 和约束。
 
 Yo 没有特化，更具体的 impl 不会覆盖更一般的 impl。泛型 trait 的两个实例是不同的 trait（`Eq(String)` 与 `Eq(str)`），trait 或类型的值实参取两个不同的值时也是如此（`Grid(T, usize(3))` 与 `Grid(T, usize(4))`）。
 
