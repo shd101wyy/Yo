@@ -56,9 +56,9 @@ answer to that question of VERDICTS-128.
   prover's version with its limits. A hit is charged the work it saved, so a warm build proves what a cold one does
   (PROOF_KERNEL §11.7).
 - **What the later passes rest on is measured first**, before any of them is built (PROOF_KERNEL §11.8): how much Lean's own
-  automation closes of what is open, and how fast Yo's kernel evaluates a bit-vector certificate. A pilot of PD6, whether a
-  model can write what the prover accepts, belongs here too and
-  [waits for the money](../../issues/questions/2026-12-29-may-a-pilot-measure-whether-a-model-can-satisfy-the-prover.md).
+  automation closes of what is open, and how fast Yo's kernel evaluates a bit-vector certificate. The pilot of PD6, whether a
+  model can write what the prover accepts, ran on 2026-12-31 ([`PROVED_ARM_PILOT`](../archive/PROVED_ARM_PILOT.md)): it can, where the prover
+  reaches the code. So the reach is what counts.
 - **A wrong contract is named**: the report says `contradictory` and `trivial`, and an `assert` is a check that can go
   (PROOF_KERNEL §11.2).
 - **KE** (`--proved-checks erase`) if it missed v0.2.99, and **KE2**: a direct call whose `requires` are proved skips
