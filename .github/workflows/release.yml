@@ -21,6 +21,11 @@ on:
           - fast
           - legacy-arm64
           - legacy
+      profile:
+        description: "Compile the shipped compilers with a profile made in this run (scripts/release-profile.sh). Rollback only: false = plain -O2, and needed with a legacy musl_recipe."
+        required: true
+        default: true
+        type: boolean
 
 # One release at a time: a second dispatch computes the same version and dies
 # at `git push` (or worse, half-publishes). A running release is never
@@ -797,12 +802,16 @@ jobs:
             echo "::error::pkg-config could not resolve brew openssl@3 — cannot weak-link the bundle"
             exit 1
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
-            "cross/yo-${{ matrix.target }}.c" \
-            $SSL_FLAGS \
-            -Wl,-weak_library,"$SSL_LIBDIR/libssl.3.dylib" \
-            -Wl,-weak_library,"$SSL_LIBDIR/libcrypto.3.dylib" \
-            -o yo-seed
+          CC=(clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -O2
+            "cross/yo-${{ matrix.target }}.c"
+            $SSL_FLAGS
+            -Wl,-weak_library,"$SSL_LIBDIR/libssl.3.dylib"
+            -Wl,-weak_library,"$SSL_LIBDIR/libcrypto.3.dylib")
+          if [ "${{ inputs.profile }}" = true ]; then
+            LLVM_PROFDATA="xcrun llvm-profdata" sh scripts/release-profile.sh yo-seed "${CC[@]}"
+          else
+            "${CC[@]}" -w -o yo-seed
+          fi
           ./yo-seed --version
 
       # Windows: mimalloc flavor, so the vendored allocator IS in the link
@@ -836,11 +845,17 @@ jobs:
           else
             ALLOC_ARGS=()
           fi
-          clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
-            --target=${{ matrix.clang_target }} \
-            "cross/yo-${{ matrix.target }}.c" "${ALLOC_ARGS[@]}" \
-            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 \
-            -o yo-seed.exe
+          CC=(clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -O2
+            --target=${{ matrix.clang_target }}
+            "cross/yo-${{ matrix.target }}.c" "${ALLOC_ARGS[@]}"
+            -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32)
+          # windows-arm64 is compiled without a profile: LLVM's installer has no counting runtime for arm64, and the
+          # counts of windows-x64 do not fit about 1,700 of its functions.
+          if [ "${{ inputs.profile && matrix.target != 'windows-arm64' }}" = true ]; then
+            sh scripts/release-profile.sh yo-seed.exe "${CC[@]}"
+          else
+            "${CC[@]}" -w -o yo-seed.exe
+          fi
           ./yo-seed.exe --version
 
       # Assert the binary got the allocator it ASKED for. Until 2026-10-24 the
@@ -1114,9 +1129,10 @@ jobs:
       - name: "C -> static SHIPPED binary, inside Alpine (musl)"
         env:
           MUSL_RECIPE: ${{ inputs.musl_recipe }}
+          PROFILE: ${{ inputs.profile && 'profile' || '' }}
         run: |
-          docker run --rm -v "$PWD:/w" -w /w -e MUSL_RECIPE alpine:3.20 \
-            sh -euc 'sh scripts/musl-compile.sh yo-musl.c yo-musl "$MUSL_RECIPE"'
+          docker run --rm -v "$PWD:/w" -w /w -e MUSL_RECIPE -e PROFILE alpine:3.20 \
+            sh -euc 'sh scripts/musl-compile.sh yo-musl.c yo-musl "$MUSL_RECIPE" "$PROFILE"'
           file yo-musl | tee file.txt
           grep -q "statically linked" file.txt || {
             echo "::error::musl bundle is not statically linked"; exit 1; }

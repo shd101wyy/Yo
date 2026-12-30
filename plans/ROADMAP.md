@@ -41,7 +41,7 @@ v0.2.100; "G-L" is its gate for one platform
 
 | Release | What it delivers | What it waits for |
 | --- | --- | --- |
-| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. | Gate G-b (§14.5) |
+| v0.2.98 | **The C is printed from YIR by default**; the old emitter stays as a fallback for one release. **The loan-facts pass is the only borrow checker** and the tree checker is deleted ([`LOAN_FACTS_PASS`](backlog/LOAN_FACTS_PASS.md) §8.5, 2a). The LLVM printer builds the test suite and std on Linux with no function left to C. `--backend llvm` and `--emit-llvm` exist on every platform but wasm; the default stays C. An edit compiles only the C units it changes ([`COMPILE_TIME`](backlog/COMPILE_TIME.md) §5.6). The shipped compilers are compiled with a profile made in the release (§7.4). | Gate G-b (§14.5) |
 | v0.2.99 | **The old emitter is deleted**, then every definition, import and field of the compiler that nothing uses. `--proved-checks erase` removes the proved checks (step KE). The LLVM gate is counted on Linux and macOS, and the test suite runs through LLVM on Windows with the bodies that are left to C counted. | Gate G-c (§14.5). KE has its own gate, else v0.3.1 |
 | v0.2.100 | **LLVM is the default backend on Linux and macOS**; `--backend c` builds through C. Windows too if its gate holds. The same release changes what the README, `INSTALL.md` (both languages) and the language pack say about C. `yo` itself is still built through C. | G-L on each platform: no function left to C, a compiler built each way that prints the same output, the sanitizers, all green on one commit |
 | v0.2.101 | **LLVM is the default backend on Windows**, x64 and arm64, unless v0.2.100 did it. The release's own binaries are built through LLVM if that is ready, else in v0.3.1. | G-L on Windows. **v0.3.0 waits for it** (maintainer, 2026-12-29) |
@@ -70,7 +70,8 @@ release.
 **Yo compiles faster than Rust and uses less disk, at the least** (maintainer,
 2026-12-27; [`COMPILE_TIME`](backlog/COMPILE_TIME.md)). First the time of a small
 program: std is evaluated once per toolchain and stored (Linux in v0.2.98, then
-macOS and Windows). Beside it the compiler's own build. None holds a release.
+macOS and Windows). `yo build --watch` keeps std evaluated between its rounds in v0.2.98
+(§5.7, not on Windows). Beside it the compiler's own build. None holds a release.
 
 Beside the rows, and holding nothing: the proof steps. What separates `--report` from erasing (KE) is listed in PROOF_KERNEL §11.2.
 
