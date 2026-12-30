@@ -7,7 +7,7 @@
 #   sh scripts/toolchain/build-sysroots.sh <yo-cc tree> <sources dir> <glibc dir> <build dir> <output dir>
 #
 # <yo-cc tree>    tree/ of scripts/toolchain/build-yo-cc.sh
-# <sources dir>   llvm/, musl/ and wasi-libc/: the unpacked archives that toolchain.lock pins
+# <sources dir>   llvm/, musl/, wasi-libc/ and mingw-w64/: the unpacked archives that toolchain.lock pins
 # <glibc dir>     the output of scripts/toolchain/build-glibc.sh
 #
 # Writes into <output dir>, laid out as in the toolchain:
@@ -37,7 +37,7 @@ done
 # The names a build system asks for. Every one is yo-cc.
 mkdir -p "$BUILD/bin" "$OUT/common"
 cp -a "$TREE" "$BUILD/tree"
-for name in clang clang++ llvm-ar llvm-ranlib; do ln -sf "$BUILD/tree/bin/yo-cc" "$BUILD/bin/$name"; done
+for name in clang clang++ llvm-ar llvm-ranlib llvm-dlltool; do ln -sf "$BUILD/tree/bin/yo-cc" "$BUILD/bin/$name"; done
 # compiler-rt lists the names its shared sanitizers export with `nm`. Alpine's reads them; it makes no file.
 ln -sf /usr/lib/llvm22/bin/llvm-nm "$BUILD/bin/nm"
 export PATH="/usr/lib/ninja-build/bin:$BUILD/bin:$PATH"
@@ -122,17 +122,30 @@ cmake -G Ninja -S "$BUILD/wasi-src" -B "$BUILD/wasi" --log-level=WARNING -DCMAKE
   -DCMAKE_INSTALL_PREFIX="$SYSROOT/$target"
 ninja -C "$BUILD/wasi" -j "$JOBS" install >"$BUILD/wasi.log" || { tail -50 "$BUILD/wasi.log"; exit 1; }
 
+# Windows. The two targets share one directory, whose name is Yo's.
+MAP="$MAP" JOBS=$JOBS sh scripts/toolchain/build-mingw.sh "$SRC/mingw-w64" "$BUILD/mingw" "$SYSROOT/windows-gnullvm"
+for arch in x86_64 aarch64; do
+  SYSTEM=Windows runtimes "$SRC/llvm/compiler-rt/lib/builtins" "$BUILD/builtins-$arch-mingw" $arch-w64-mingw32 \
+    "$SYSROOT/windows-gnullvm" "$RESOURCES" -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+done
+
 mkdir -p "$OUT/common/lib/clang/$MAJOR"
 cp -R "$RESOURCES/lib" "$OUT/common/lib/clang/$MAJOR/"
 
 # mimalloc, with the flags `yo compile --optimize 2` gives it (src/cli.yo), and a bitcode twin for ThinLTO. `yo` takes
 # the object only when its own copy of mimalloc has the hash in source.sha256.
 mkdir -p "$OUT/common/runtime/mimalloc"
-for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+  x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
   dir=$OUT/common/runtime/$target
   mkdir -p "$dir"
+  case $target in
+    *-gnullvm) at="--target=${target%%-*}-w64-mingw32 --sysroot=$SYSROOT/windows-gnullvm" ;;
+    *) at="--target=$target --sysroot=$SYSROOT/$target" ;;
+  esac
   for lto in "" thin; do
-    clang --target=$target --sysroot="$SYSROOT/$target" -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
+    # shellcheck disable=SC2086 # lists of options
+    clang $at -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 \
       ${lto:+-flto=$lto} $MAP -I"$MIMALLOC/include" -DMI_BUILD_RELEASE -c "$MIMALLOC/src/static.c" \
       -o "$dir/mimalloc${lto:+-lto}.o"
   done

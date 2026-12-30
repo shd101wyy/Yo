@@ -5,6 +5,7 @@
 //! ```text
 //! <dir>/bin/yo-cc                    every tool, chosen by the first argument (`yo-cc clang …`)
 //! <dir>/sysroot/<triple>/            the C library of a Linux target
+//! <dir>/sysroot/windows-gnullvm/     mingw-w64, for both Windows targets
 //! <dir>/runtime/<triple>/mimalloc.o  mimalloc, compiled
 //! ```
 //!
@@ -29,6 +30,7 @@
 { download_file } :: import("./version-cache.yo");
 { xz_decompress } :: import("./xz.yo");
 {
+  Abi,
   Os,
   TargetInfo,
   arch_triple_str,
@@ -36,6 +38,7 @@
   host_target,
   is_target_linux,
   is_target_macos,
+  is_target_mingw,
   is_target_musl,
   is_target_wasm,
   _find_available_compiler
@@ -288,6 +291,17 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
       },
       .None => ()
     );
+  });
+  if(is_target_mingw(target) && (target.abi != Option(Abi).Some(Abi.GnuLlvm)), {
+    return(.Err(`${target.triple} is Windows with gcc's runtime, which the bundled C toolchain does not have. Use --target ${arch_triple_str(target.arch)}-pc-windows-gnullvm, or --cc gcc.`));
+  });
+  // The two Windows targets have one set of headers, and clang finds a target's libraries in it by the target's name.
+  if(is_target_mingw(target), {
+    windows := `${dir}/sysroot/windows-gnullvm`;
+    if(file_exists_sync(&`${windows}/${clang_triple(target)}/lib`), {
+      flags.push(`--sysroot=${windows}`);
+      return(.Ok(BundledCc(dir : dir.clone(), program : toolchain_program(&dir), flags : flags, link_flags : link_flags)));
+    });
   });
   own := `${dir}/sysroot/${target.triple}`;
   if(!file_exists_sync(&own), {

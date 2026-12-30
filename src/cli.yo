@@ -243,7 +243,7 @@
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
-{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
+{ host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_mingw, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, macos_sdk, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
@@ -7905,6 +7905,8 @@ run_compile :: (
   });
   if(debug_symbols, {
     cmd.arg("-g");
+    // What Visual Studio and WinDbg read, as in a build for `-msvc`; the link writes it to a `.pdb` beside the program.
+    if(bundled.is_some() && is_target_mingw(&target), cmd.arg("-gcodeview"));
     if(line_directives, {
       for(module_key_directories(), named => cmd.arg(`-fdebug-prefix-map=${named.0}=${named.1}`.as_str()));
     });
@@ -8241,6 +8243,7 @@ run_compile :: (
     cmd.arg("-lcrypt32");
   });
   match(&bundled, .Some(b) => for(&b.link_flags, flag => cmd.arg(flag.as_str())), .None => ());
+  if(debug_symbols && bundled.is_some() && is_target_mingw(&target), cmd.arg("-Wl,--pdb="));
   // The runtime names this function weakly, for a C library that has none, and
   // a linker takes no member out of a static library for a weak name: without
   // this, a child process with a directory of its own is ENOSYS in every static
