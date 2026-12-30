@@ -109,8 +109,8 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code, primary_diagnostic_code, YoError } :: import("../../error.yo");
-{ E_VARIABLE_NOT_FOUND, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM } :: import("../../diagnostics.yo");
-{ display_module_path, canonical_module_path, debug_knob, canonical_module_file, row_in_text } :: import("../../utils.yo");
+{ E_VARIABLE_NOT_FOUND, E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_TRAIT_MEMBER_WITHOUT_CONTRACT, E_OBSERVER_FORM, with_std_directory } :: import("../../diagnostics.yo");
+{ display_module_path, canonical_module_path, debug_knob, canonical_module_file, row_in_text, is_std_module_key, PRELUDE_MODULE_KEY } :: import("../../utils.yo");
 { find_manifest, MANIFEST_FILENAME } :: import("../../manifest.yo");
 { Path } :: import("std/path");
 { AnyError } :: import("std/error");
@@ -305,6 +305,10 @@ _is_verify_target :: (fn(module_path : &String) -> bool)({
   g_verify_target_memo.with_mut({ memo_key, found }(m) => m.insert(memo_key, found));
   found
 });
+/// Does the current recording prove a module of std?
+verifies_a_std_module :: (fn(ensures(!proves || g_verify_package.with(pk => pk.is_some()) || (g_verify_target_paths.with(_c_len_2) > usize(0)))) -> (proves : bool))(
+  g_verify_target_paths.with(xs => xs.iter().any(p => is_std_module_key(canonical_module_path(p)))) || _is_verify_target(&String.from(PRELUDE_MODULE_KEY))
+);
 /// Is the module at `module_path` (any spelling) one of package `p`'s own:
 /// under its root, under no excluded root, and with no nearer `yo.toml` (a
 /// path dependency inside the root is its own package)?
@@ -4779,7 +4783,7 @@ _stash_bound_member_contracts :: (
     .Ok(ev) => register_callsite_contracts(ast_expr_id(e).to_string(), &ev.reqs, &ev.enss),
     .Err(_err) => {
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-        eprintln(`[bound-member requires dropped] ${_err.*.to_string()}`);
+        eprintln(&with_std_directory(&`[bound-member requires dropped] ${_err.*.to_string()}`));
       });
     }
   );
@@ -5081,7 +5085,7 @@ _callsite_ensures_or_drop :: (
         return(.Err(err));
       });
       if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-        eprintln(`[callsite-ensures dropped] ${err.*.to_string()}`);
+        eprintln(&with_std_directory(&`[callsite-ensures dropped] ${err.*.to_string()}`));
       });
       .Ok(())
     }
@@ -6965,6 +6969,7 @@ export(
   verify_proves_bodies_in,
   set_verify_target_paths,
   _is_verify_target,
+  verifies_a_std_module,
   resolve_verify_mode,
   register_verify_task,
   evaluated_for_verify,

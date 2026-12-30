@@ -41,6 +41,12 @@ on:
   # lands a red tip, that is the mechanism; the protections are the
   # pre-release battery-head diff (AGENTS.md) and fixing develop directly.
   merge_group:
+  # The full battery on a branch without a pull request, for a batch of changes
+  # before it lands or a lane whose tests do not fit on the local machine:
+  #   gh workflow run test.yml --ref <branch>
+  # The branch has to hold this trigger too. It classifies as code and runs
+  # everything, the jobs that a pull request leaves out among them.
+  workflow_dispatch:
 
 # A superseded PR run is wasted CI and is cancelled. A `develop` run is NOT:
 # it is the only battery that scores what actually LANDED (a PR is scored on a
@@ -128,7 +134,7 @@ env:
   # firing was rejected by GH013 — RELEASE_PAT lacked the fine-grained
   # "Workflows: read and write" permission, which any push touching
   # .github/workflows/ requires (issues/fixed/release-seed-bump-needs-workflow-scope-pat.md).
-  SEED_VERSION: v0.2.96
+  SEED_VERSION: v0.2.97
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -388,6 +394,12 @@ jobs:
           bash scripts/check-issue-refs-test.sh
           bash scripts/check-issue-refs.sh
 
+      # The notices of the work by others that the downloads contain: every
+      # text is there, and the versions named are the ones in use. The release
+      # checks each archive with the same script (scripts/assemble-bundle.sh).
+      - name: Third-party notices (check-notices)
+        run: bash scripts/check-notices.sh
+
       # The decision registry (plans/backlog/AGENT_ONLY_POSITION.md §3.2,
       # DC-1 and DC-3): plans/DECISIONS.tsv is well formed, every check it
       # names exists, the count of rows with no check matches its baseline,
@@ -408,7 +420,7 @@ jobs:
           python3 -I scripts/check-verification-coverage.py
 
       # Every module variable of src/ and std/ has a class in
-      # scripts/module-variables.tsv: evaluated state, or a fact of the process
+      # src/module-variables.tsv: evaluated state, or a fact of the process
       # that an image of evaluated std must not hold (COMPILE_TIME.md §5.2).
       - name: Module variables (check-module-variables)
         run: |
@@ -2044,6 +2056,11 @@ jobs:
         with:
           yo: /tmp/stage2/yo-stage2-bin
 
+      # The image of std needs a compiler that wrote its own table of module
+      # variables, so a stage 2 (src/std-image.yo, plans/backlog/COMPILE_TIME.md §5).
+      - name: "std's image: the same C and the same diagnostics as without it"
+        run: bash scripts/check-std-image.sh /tmp/stage2/yo-stage2-bin
+
       # Same zswap + THP-off + cgroup-cap + sampler treatment as the
       # stage-2 emit — see that step's comment. Extra context: the
       # SELF-BUILT binary's emit touches ~39 GB (vs stage-1's ~28 GB), which
@@ -2782,6 +2799,33 @@ jobs:
             cat run.err
           '
           echo "static binary confirmed (io_uring or the epoll fallback, whichever the container allows)."
+
+      # The release stores std evaluated once beside the shipped binary
+      # (src/std-image.yo), and only warns when that fails, since its tag is out
+      # by then. So the failure has to show here: this libc copies the padding of
+      # a value with what lay on the stack, which a writer must not store. The
+      # binary of this job is emitted by the seed; while the seed does not emit
+      # the tables that a writer needs, the step says so and passes
+      # (plans/backlog/SEED_VERSION_AUTOMATION.md, "a static binary's image").
+      - name: Assert the static binary writes an image of std and uses it
+        run: |
+          docker run --rm -e YO_MAIN_STACK_MB=4096 \
+            -v "$PWD:/w" -w /w alpine:3.20 sh -euc '
+              mkdir -p /tmp/image && cd /tmp/image
+              printf "main :: (fn() -> unit)(());\nexport(main);\n" > main.yo
+              if ! /w/yo-musl __std-image std.img check main.yo --std-path /w/std > write.log 2>&1; then
+                cat write.log
+                if grep -q "an older one built it" write.log; then
+                  echo "::notice::the seed emits no tables for an image of std yet: nothing was checked"
+                  exit 0
+                fi
+                echo "::error::the static binary writes no image of std: the release would ship without one"
+                exit 1
+              fi
+              YO_IMAGE=std.img YO_IMAGE_VERBOSE=1 /w/yo-musl check main.yo --std-path /w/std > use.log 2>&1 || { cat use.log; exit 1; }
+              grep -qx "image: used" use.log || { cat use.log; echo "::error::the static binary does not use its image of std"; exit 1; }
+              ls -l std.img
+            '
 
       # The one gate the musl-only migration waited on, now wired in per PR.
       # scripts/bootstrap/probe-stack-sizing.sh proves BOTH directions (a 1 MB

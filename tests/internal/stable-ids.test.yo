@@ -14,7 +14,10 @@
   stable_func_id,
   stable_occurrence_reset,
   emission_occurrence_reset,
-  generate_new_temp_variable_name
+  generate_new_temp_variable_name,
+  without_made_before_counts,
+  without_minted_digits,
+  in_unminted_order
 } :: import("../../src/utils.yo");
 { assert } :: import("std/assert");
 /// The anchors of a module whose first statement `P` starts at `p_row` and
@@ -72,4 +75,24 @@ test("stable ids: a temp name anchors on its token's module, not the env's", {
   register_top_level_anchors(m.clone(), _anchors_at(usize(25)));
   t1 := generate_new_temp_variable_name(caller.clone(), usize(26), usize(4), .None, .Some(m.clone()));
   assert(t0 == t1, `temp moved: ${t0} vs ${t1}`);
+  // Another module that asks first: only the path in front differs, and the
+  // emitter leaves that out.
+  emission_occurrence_reset();
+  t2 := generate_new_temp_variable_name(String.from("std:/fmt/index.yo"), usize(26), usize(4), .None, .Some(m));
+  digits := (fn(t : &String) -> String)(t.split("_temp_").last().unwrap_or("").to_string());
+  assert((t2 != t1) && (digits(&t2) == digits(&t1)), `the asking module is in the number: ${t1} vs ${t2}`);
+});
+test("a key without what counts the compiler's earlier work", {
+  assert(without_made_before_counts(`struct_a_Map_r7c2_n282|0tv13839{x}`) == "struct_a_Map_r7c2|0tv{x}", "the number of an instance and of a type variable go");
+  assert(without_made_before_counts(`r1c2_n3r4c5_n66`) == "r1c2r4c5", "each one goes");
+  assert(without_made_before_counts(`fn_yo_id_77000003_i32|yo_id_12000001`) == "fn_yo_id_77_i32|yo_id_12", "how often a function was evaluated goes");
+  same := String.from("r7c2 r7c_n1 r7c2_n x_n5");
+  assert(without_made_before_counts(&same) == same, "nothing else goes");
+});
+test("names without the numbers of those that the compiler made", {
+  assert(without_minted_digits(`__yo_tpl_419(a1, __yo_contract_ret_7, __sf_12_width)`) == "__yo_tpl_(a1, __yo_contract_ret_, __sf__width)", "the number of a made name goes");
+  same := String.from("a1 __x2 v__yo x_1");
+  assert(without_minted_digits(&same) == same, "nothing else goes");
+  sorted := in_unminted_order(ArrayList(String).from([`raw`, `__yo_contract_ret_10`, `b2`, `__yo_contract_ret_9`, `b10`]));
+  assert(sorted == ArrayList(String).from([`__yo_contract_ret_9`, `__yo_contract_ret_10`, `b10`, `b2`, `raw`]), "a made name stands where it would with any number");
 });

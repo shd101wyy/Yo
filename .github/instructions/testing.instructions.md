@@ -418,7 +418,7 @@ std (`_hold_std`) and nothing else; the round evaluates `build.yo` and gives eac
 (`src/build-copies.yo`). `YO_DEBUG_WATCH_PROCESSES=1` makes each round a new `yo build`, as on Windows. `--profile` prints
 `profile: watch round N <ms>`.
 A round must give the C, the messages and the input lists of a clean build: `scripts/bootstrap/rebuild_gate.py <yo>`
-compares them over the cases of `tests/rebuild/`, and with `--commits a..b` over commits of this repository. Run it when a
+compares them over the cases of `tests/rebuild/`, with `--commits a..b` over commits of this repository, and with `--image <file>` for a watch that takes std from an image. Run it when a
 change adds state to the evaluator that an evaluated module of std leaves behind for the next module.
 `tests/cli-cases/build-watch-rebuilds-after-an-edit` and `build-watch-recovers-from-an-error` run rounds and the program
 after each.
@@ -698,6 +698,10 @@ export is about.
 
 An invalid proof that is accepted is an S1. Each rule's negative tests are in `tests/internal/kernel-*.test.yo`.
 
+The checker keeps what it knows from one declaration to the next (`Checker.keep`, `PROOF_KERNEL.kept-tables`). A table, or a
+new way to read or fill one, needs a claim in `_CLAIMS` (`kernel-inductive.test.yo`), where each claim is judged after each other
+one. Then plant the mistake by hand (a table that is not emptied, two variables with one name): a test must fail.
+
 ## CLI cases (`tests/cli-cases/`)
 
 `scripts/cli-diff-test.sh` runs each case in a sandbox and compares rc, stdout and trees; `--record`
@@ -782,6 +786,22 @@ S1=/tmp/yo-s1 P=local bash scripts/bootstrap/fixpoint_only.sh
   structural differences.
 - `fixpoint_only.sh` and `chunked_gate.sh` score stage-2 with `scripts/count-transpile-failures.sh` and
   the fixpoint GATES on it (see "Counting untranspiled bodies" below).
+
+## The image of std (`YO_IMAGE`)
+
+`src/std-image.yo` stores the evaluated std as a file that a later run maps instead of evaluating (`plans/backlog/COMPILE_TIME.md` §5), on Linux, macOS and Windows. A run uses `<std>.img` when it exists, which is so in an installed toolchain (the release job writes it) and not in a checkout; `YO_IMAGE=<file>` names another one and `YO_IMAGE=off` uses none.
+
+```bash
+yo __std-image println.img compile println.yo --skip-c-compiler --emit-c-to /dev/null   # good for `compile` with these options
+YO_IMAGE=println.img YO_IMAGE_VERBOSE=1 yo compile println.yo -o println                # stderr: `image: used`, or why not
+bash scripts/check-std-image.sh <stage 2>
+```
+
+- The compiler must be a **stage 2**: codegen writes the two tables that the image is made from (the module variables, the padding of their types), so a compiler that an older one built has none and says so.
+- A variable at the top level of a module of `src/` or `std/` needs a line in `src/module-variables.tsv`. Without one `scripts/check-module-variables.py` fails (CI `tree-hygiene`), and `yo __std-image` names the variable.
+- A `YO_*` variable of the environment that `src/` reads for the first time goes into `_READ_BY_EVALUATION` (`src/std-image.yo`) when evaluation can read it, else into `OUTSIDE_EVALUATION` of the same script, which fails until it is on one of the two.
+- `yo __std-image` writes two images by two processes and refuses a word that differs: `byte 8 of a value of T` is a field of `T` that holds something of the process (a time, an id, an address of the stack); `no typed value owns it` is a block that only a raw pointer, a closure or a `Dyn` leads to, which `src/image-padding.yo` does not follow.
+- `the C differs` in `check-std-image.sh` means that something of a module the program does not import has an effect, or that a variable's class is wrong. The CLI case `an-unused-module-leaves-the-c-unchanged` finds the first kind without an image.
 
 ## What CI runs where
 

@@ -15,8 +15,9 @@ its order.
   python3 -I scripts/bootstrap/rebuild_gate.py <yo> --counts [case ...]
       The sizes of the compiler's registries, for a <yo> made with registry_counts.py: one watch goes from tree 0 to
       each other tree and back. At tree 0 every variable of class `state` has as many entries as the time before,
-      unless scripts/module-variables.tsv says why they stay. No clean build runs.
+      unless src/module-variables.tsv says why they stay. No clean build runs.
 
+--image <file> gives the watch an image of std (`yo __std-image <file> compile ...`), and the clean builds none.
 --keep leaves the working directory. --only-c leaves the messages out, to look at the C alone.
 
 The cases run in the order of their names; the first is the one whose C once did not compile.
@@ -28,7 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUILD = 'build :: import("std/build");\nexe :: build.executable(.{ name : "app", root : "./%s", emit_c_to : "out.c" });\n' \
         'install :: build.step("install", "Build all artifacts");\ninstall.depend_on(exe);\n'
 # What a clean build has no counterpart of, and what differs by nature.
-NOISE = re.compile(r'^(profile: |build: watching |build: \d+ file\(s\) changed|warning: _FORTIFY_SOURCE)')
+NOISE = re.compile(r'^(profile: |image: |build: watching |build: \d+ file\(s\) changed|warning: _FORTIFY_SOURCE)')
 # How a command and a round of the watch begin the line that says the build failed.
 FAILED = re.compile(r'^(yo: error: |build: FAILED — )')
 TIMES = re.compile(r'\b\d+(\.\d+)? ?(ms|s)\b')
@@ -152,7 +153,9 @@ def run(yo, name, trees, opts, fails=None):
     stand_in.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith('YO_') or k in ('YO_MAIN_STACK_MB', 'YO_CACHE_DIR')}
     env.update(PATH=f'{tools}:{env["PATH"]}', YO_BUILD_NO_CACHE='1', NO_COLOR='1', YO_NO_UPDATE_CHECK='1')
-    failed, watch, before = [], None, {}
+    ours = dict(env, YO_IMAGE=opts.image, YO_IMAGE_VERBOSE='1') if opts.image else env
+    env['YO_IMAGE'] = 'off'
+    failed, watch, before, used = [], None, {}, False
     try:
         for i, (step, tree) in enumerate(trees):
             std = ['--std-path', './std' if 'std/prelude.yo' in tree else str(ROOT / 'std')]
@@ -172,9 +175,10 @@ def run(yo, name, trees, opts, fails=None):
                     rounds += 1
             else:
                 forget(warm)
-                watch, rounds = Build([yo, 'build', '--watch', '--poll-ms', '100', '--profile', '--cc', 'clang', *std], warm, env), 1
+                watch, rounds = Build([yo, 'build', '--watch', '--poll-ms', '100', '--profile', '--cc', 'clang', *std], warm, ours), 1
             trouble = watch.round(rounds, opts.limit)
             took, lines = time.time() - started, watch.take()
+            used |= any(l == 'image: used' for l in lines[1])
             shutil.rmtree(clean / 'yo-out', ignore_errors=True)
             forget(clean)
             started = time.time()
@@ -183,6 +187,9 @@ def run(yo, name, trees, opts, fails=None):
             cold = time.time() - started
             a, b = read(warm), read(clean)
             wrong = [trouble] if trouble else []
+            # A compile for another target takes no image of this one.
+            if b'target :' not in tree.get('build.yo', b''):
+                wrong += [l for l in lines[1] if l.startswith('image: ') and l != 'image: used' and not l.startswith('image: module ')]
             if fails is not None and (c.p.returncode != 0) != (step in fails):
                 wrong.append('the case is wrong: its clean build ' + ('succeeds and is named in `fails`' if step in fails else 'fails and is not named in `fails`'))
             if (a is None) != (b is None):
@@ -211,6 +218,9 @@ def run(yo, name, trees, opts, fails=None):
             before = tree
             if trouble:
                 break
+        if opts.image and not used:
+            print(f'FAIL {name}: no round used the image')
+            failed.append(name)
     finally:
         if watch:
             watch.stop()
@@ -224,7 +234,7 @@ def run(yo, name, trees, opts, fails=None):
 def counted(yo, name, trees, opts):
     """Tree 0, each other tree, and tree 0 again after each: what the registries hold at tree 0 does not grow."""
     stays = {}
-    for line in (ROOT / 'scripts/module-variables.tsv').read_text().splitlines():
+    for line in (ROOT / 'src/module-variables.tsv').read_text().splitlines():
         cells = line.split('\t')
         if not line.startswith('#') and cells[2] == 'state':
             stays[cells[1]] = stays.get(cells[1], False) or len(cells) > 4
@@ -279,7 +289,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('yo'); ap.add_argument('case', nargs='*')
     ap.add_argument('--commits'); ap.add_argument('--root', default='src/main.yo'); ap.add_argument('--part', default='1/1')
-    ap.add_argument('--counts', action='store_true'); ap.add_argument('--keep', action='store_true'); ap.add_argument('--only-c', action='store_true'); ap.add_argument('--limit', type=int, default=7200, help='seconds that a round may take')
+    ap.add_argument('--counts', action='store_true'); ap.add_argument('--keep', action='store_true'); ap.add_argument('--only-c', action='store_true'); ap.add_argument('--image', type=lambda p: str(pathlib.Path(p).resolve())); ap.add_argument('--limit', type=int, default=7200, help='seconds that a round may take')
     o = ap.parse_args()
     # A gate that is ended from outside stops its watch too: the watch leads a session of its own.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

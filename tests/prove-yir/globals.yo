@@ -1,0 +1,189 @@
+// What a function reads of a global or of a capture record after somebody
+// wrote it through its address (PROOF_KERNEL section 11.3, "Raw pointers"):
+// any function can take the address of a global, and a closure's captures lie
+// where the closure was made. The marks are those of straight.yo; `main` runs
+// one program, by its number, and each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+{ assert } :: import("std/assert");
+Big :: struct(v : u32, more : Array(u64, usize(8)));
+(mut(kept_at) : ?*u32) = .None;
+(fixed : u32) = u32(5);
+(fixed_big : Big) = Big(v : u32(5), more : Array(u64, usize(8)).fill(u64(0)));
+(mut(counter) : Big) = Big(v : u32(5), more : Array(u64, usize(8)).fill(u64(0)));
+keep :: (fn(p : *u32) -> unit)({
+  kept_at = .Some(p);
+});
+poke :: (fn() -> unit)(
+  match(
+    kept_at,
+    .Some(p) => unsafe({
+      p.* = u32(99);
+    }),
+    .None => ()
+  )
+);
+set_counter :: (fn(n : u32) -> unit)({
+  counter.v = n;
+});
+// Too deep to be walked.
+set_later :: (fn(n : u32, k : u32, decreases(k)) -> unit)(
+  if(k == u32(0), {
+    counter.v = n;
+  }, recur(n, k - u32(1)))
+);
+global_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := fixed;
+  poke();
+  fixed == before
+});
+field_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := fixed_big.v;
+  poke();
+  fixed_big.v == before
+});
+known_wrong :: (
+  fn(
+    ensures(r == u32(5)) // wrong
+  ) -> (r : u32)
+)(
+  if(fixed == u32(5), {
+    poke();
+    fixed
+  }, u32(5))
+);
+turns_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := fixed;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), poke());
+  fixed == before
+});
+// A parameter names the global that the body writes.
+own_write_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := p.*.v;
+  counter.v = u32(9);
+  p.*.v == before
+});
+own_write_in_a_loop_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := p.*.v;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    counter.v = u32(9);
+  });
+  p.*.v == before
+});
+by_callee_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := p.*.v;
+  set_counter(u32(9));
+  p.*.v == before
+});
+by_far_callee_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := p.*.v;
+  set_later(u32(9), u32(3));
+  p.*.v == before
+});
+by_far_callee_in_a_loop_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  before := p.*.v;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), set_later(u32(9), u32(3)));
+  p.*.v == before
+});
+written_wrong :: (
+  fn(
+    p : &mut Big,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  p.*.v = u32(4);
+  counter.v = u32(9);
+  p.*.v == u32(4)
+});
+captured_wrong :: (
+  fn(
+    n : u32,
+    ensures(r || !r)
+  ) -> (r : bool)
+)({
+  mut(first) := true;
+  (mut(f) : Impl(FnMut() -> bool)) = ({ n, first }() => {
+    if(first, {
+      first = false;
+      unsafe(keep(addr_of(n)));
+    });
+    before := n;
+    poke();
+    assert(n == before, "captured"); // wrong
+    n == before
+  });
+  _a := f();
+  f()
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
+  at := unsafe(addr_of(counter));
+  cond(
+    (which == "0") => {
+      unsafe(keep(addr_of(fixed)));
+      println(`${global_wrong()}`);
+    },
+    (which == "1") => {
+      unsafe(keep(addr_of(fixed_big.v)));
+      println(`${field_wrong()}`);
+    },
+    (which == "2") => {
+      unsafe(keep(addr_of(fixed)));
+      println(`${known_wrong()}`);
+    },
+    (which == "3") => {
+      unsafe(keep(addr_of(fixed)));
+      println(`${turns_wrong()}`);
+    },
+    (which == "4") => println(`${unsafe(own_write_wrong(&mut at.*))}`),
+    (which == "5") => println(`${unsafe(own_write_in_a_loop_wrong(&mut at.*))}`),
+    (which == "6") => println(`${unsafe(by_callee_wrong(&mut at.*))}`),
+    (which == "7") => println(`${unsafe(by_far_callee_wrong(&mut at.*))}`),
+    (which == "8") => println(`${unsafe(by_far_callee_in_a_loop_wrong(&mut at.*))}`),
+    (which == "9") => println(`${unsafe(written_wrong(&mut at.*))}`),
+    (which == "10") => println(`${captured_wrong(u32(3))}`),
+    true => ()
+  );
+});
+export(main);

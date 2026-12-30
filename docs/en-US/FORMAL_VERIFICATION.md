@@ -847,8 +847,9 @@ fails the run (`the body did not load`), contracted or not.
 `--report` makes `yo check`, `yo compile` and `yo build` try to prove every check
 that a function of the package runs: its `ensures`, the `requires` of each call it
 makes, the `invariant`s of its loops, its `assert`s, and the guards the compiler adds (an index in bounds, an
-operation that does not overflow, a divisor that is not zero, a shift count and a
-narrowing cast in range).
+operation that does not overflow, a divisor that is not zero, a shift count in range).
+A conversion to a narrower integer has no check and no line: `u8(n)` keeps the low bits.
+State the range in a clause where it matters.
 
 **The program is the same with and without `--report`.** A proved check still runs.
 
@@ -897,9 +898,28 @@ may use it. The invariant itself has one line. It is `proved` when it is proved 
 and again after a turn, by every way back to the head; otherwise the line says which of
 these has no proof. No verdict is an error, and none changes the exit code.
 
+So write the plain program first, and add a clause where a line says `runs`. The prover needs
+no help with these:
+
+- `+`, `-` and comparisons of integers of every width, conversions between the widths, and a
+  product with a constant (`n * i32(60)`);
+- `/` and `%` by a constant: `((t / u32(60)) * u32(60)) + (t % u32(60))` is `t`, and `x % i32(7)` of a
+  signed `x` is between -6 and 6. By a variable, it knows that `i % n` is below `n` and that `a / n` is at most `a`, for
+  unsigned numbers;
+- the condition of each `if`, `cond`, `match` and `while` on the way to a check, with its `&&`
+  and `||`, and what an early `return` leaves out;
+- the length of a list that nothing writes to, an index from `for(xs.indices(), i => …)`, and a
+  counter that goes up by 1 while it is below a bound: it never passes the bound.
+
+A value that a loop builds up, such as a sum or the best element so far, needs an `invariant`
+that says how large it can be after each turn: `invariant(sum <= (u32(i) * u32(255)))`.
+
 These are the common things the prover does not follow, and a row names the ones it met:
 what a loop changes and no `invariant` says, a raw pointer, a call through a function value, a recursive or a
-long callee, memory that was written through a reference, and a product of two values.
+long callee, memory that was written through a reference, and a product of two variables.
+
+An extra branch that returns some value where "this cannot happen" does get the check behind
+it proved, and it turns a mistake into a wrong answer. Write the clause that says why it cannot happen, or a `panic`.
 
 A function's own `requires` is always `runs`: any caller can break it. The same
 clause is a check of its own at each call, named `requires of <callee>`, and there it

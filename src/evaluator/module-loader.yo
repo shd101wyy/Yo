@@ -253,6 +253,18 @@ record_import_edge :: (fn(importer : &String, imported : &String) -> unit)({
   _index_edge(&from, &to);
   _forget_closures_short_of(&from, &to);
 });
+/// The modules that `importer` imports, in the order in which it reached them.
+imports_of_module :: (fn(importer : &String, ensures(imports.len() <= g_import_edge_imports.with(_c_len_1))) -> (imports : ArrayList(String)))({
+  mut(imports) := ArrayList(String).new();
+  n := g_import_edge_importers.with(_c_len_1);
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    if(g_import_edge_importers.with({ i, importer : &importer.* }(xs) => (xs(i) == importer.*)), {
+      imports.push(g_import_edge_imports.with({ i }(xs) => xs(i).clone()));
+    });
+  });
+  imports
+});
 /// Drop every outgoing edge of `importer`. Called when a module is
 /// invalidated: its re-evaluation re-records its (possibly changed) edges. The
 /// index is built again from the edges that stay, which another spelling of
@@ -602,6 +614,7 @@ export(
   current_loading_module,
   record_import_edge,
   import_closure_of,
+  imports_of_module,
   loading_key_for_module,
   mark_owner_always_visible,
   remove_module,
