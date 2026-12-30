@@ -150,7 +150,7 @@ To tell which emitter a miscompile belongs to, compile under both. In the C, a p
 
 ### Leaving proved checks out: `YO_ERASE_PROVED_CHECKS`
 
-`--proved-checks erase` (PROOF_KERNEL step KE) is refused, whatever prints the C, until its gate is met: a wrong proof would take a check out of a program. `YO_ERASE_PROVED_CHECKS=1` lets the compiler's own tests and the runs of that gate use it. The CLI case `compile-refuses-to-erase-proved-checks` holds the refusal. Opening the setting is its own decision; the default printer has no say in it.
+`--proved-checks erase` (PROOF_KERNEL step KE) is refused, whatever prints the C, until its gate is met: a wrong proof would take a check out of a program. `YO_ERASE_PROVED_CHECKS=1` lets the compiler's own tests and the runs of that gate use it. **A program built with it may lack a check that would have failed**, so nothing else is built that way. The variable goes away when the setting becomes public. The CLI case `compile-refuses-to-erase-proved-checks` holds the refusal. Opening the setting is its own decision; the default printer has no say in it.
 
 ### The LLVM backend: `YO_BACKEND`
 

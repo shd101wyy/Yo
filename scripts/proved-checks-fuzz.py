@@ -8,18 +8,27 @@ compiled with `--report`, and each function is run on many inputs, most of them 
 is not proved may fail; the run goes on with the next input. A check that is proved and fails is a fault of the
 prover, and the script ends with 1 and names the program.
 
-    scripts/proved-checks-fuzz.py --yo <yo> [--std-path ./std] [--seed 1] [--programs 8] [--functions 24] [--inputs 200] [--jobs 8]
+    scripts/proved-checks-fuzz.py --yo <yo> --seconds 60 --seed <n>
+
+runs for about a minute: no program is begun after that time. Each program has a seed of its own, counted from `--seed`,
+and `--seed <n> --programs 1 --keep <dir>` writes and runs one of them again (with the same --functions).
 """
-import argparse, os, random, re, subprocess, sys, tempfile
+import argparse, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 INTS = ['u8', 'i8', 'u32', 'i32', 'usize']
 BITS = {'u8': 8, 'i8': 8, 'u32': 32, 'i32': 32, 'usize': 64}
-HEAD = '''{ args } :: import("std/env");
+HEAD = '''{ getenv, atoi } :: import("std/libc/stdlib");
 { eprintln } :: import("std/fmt");
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { Cell } :: import("std/sync/cell");
+{ swap, replace } :: import("std/mem");
+// Not std/env, which costs a fifth of the time of a compile.
+_given :: (fn(name : &str) -> usize)({
+  text := name.to_owned().to_cstr_checked().unwrap();
+  match(unsafe(getenv((*char)(text.ptr().unwrap()))), .Some(v) => usize(unsafe(atoi(v))), .None => usize(0))
+});
 Rec :: struct(f : i32, g : u8);
 derive(Rec, Copy, Clone);
 (mut(kept_at) : ?*u32) = .None;
@@ -33,6 +42,8 @@ impl(
   )
 );
 Holder :: struct(d : Leaver, m : u32);
+Two :: struct(a : u32, b : u32);
+pick :: (fn(p : &mut Two, first : bool) -> &mut u32)(if(first, &mut p.a, &mut p.b));
 Keeper :: struct(_p : *u32);
 eat :: (fn(d : Leaver) -> unit)(());
 eat_holder :: (fn(h : Holder) -> unit)(());
@@ -95,7 +106,7 @@ class Fn:
                 side = rnd.choice(self.vars[self.ret] or [self.lit(self.ret)])
                 clauses.append(f'ensures(r {self.rel()} {rnd.choice([side, self.lit(self.ret), self.expr(self.ret, 1)])})')
         ps = ', '.join([f'{p} : {t}' for p, t in self.params] + clauses)
-        self.text = f'f{n} :: (fn({ps}) -> (r : {self.ret}))({{\n  ' + ';\n  '.join(body) + '\n});\n'
+        self.text = f'fn{n} :: (fn({ps}) -> (r : {self.ret}))({{\n  ' + ';\n  '.join(body) + '\n});\n'
 
     def vars_seen(self, t):
         return self.vars[t] or [self.lit(t)]
@@ -217,7 +228,7 @@ class Fn:
                 out.append(f'{v} := {self.expr(t, 1)}')
                 args.append(v)
         v = self.name()
-        out.append(f'(mut({v}) : {f.ret}) = f{f.n}({", ".join(args)})')
+        out.append(f'(mut({v}) : {f.ret}) = fn{f.n}({", ".join(args)})')
         self.vars[f.ret].append(v)
         self.mut[f.ret].append(v)
         return ';\n  '.join(out)
@@ -239,6 +250,9 @@ class Fn:
             if k < 0.3:
                 return f'{v} = {rnd.choice([f".Some({self.expr(t, 1)})", ".None"])}'
             if k < 0.6:
+                if rnd.random() < 0.4:
+                    taken = self.local(t, f'{v}.take().unwrap_or({self.expr(t, 0)})')
+                    return f'{taken};\n  assert({v}.is_none() == {rnd.choice(["true", self.cond()])}, "claimed")'
                 return self.local(t, f'match({v}, .Some(x) => x, .None => {self.expr(t, 1)})')
             w = self.name()
             def some():
@@ -253,7 +267,11 @@ class Fn:
             return f'{e} := {self.expr(t, 1)};\n  {v}({at}) = {e}'
         if kind == 'array':
             return f'assert({v}({at}) {self.rel()} {self.expr(t, 0)}, "claimed")'
-        if k < 0.8:
+        if k < 0.75:
+            s = self.local(t, self.expr(t, 0))
+            place = self.mut[t][-1]
+            return f'{s};\n  for({v}.iter(), w => {{ {place} = {place}.wrapping_add(w.*); }})'
+        if k < 0.82:
             return f'{v}.push({self.expr(t, 1)})'
         if k < 0.9:
             return self.local(t, f'{v}.pop().unwrap_or({self.expr(t, 0)})')
@@ -325,6 +343,28 @@ class Fn:
         out.append(f'assert({place} {self.rel()} {rnd.choice([before if k != "closure" else self.lit("u32"), self.expr("u32", 0)])}, "claimed")')
         return ';\n  '.join(out)
 
+    def lending(self):
+        """Two places that std exchanges, or a `&mut` that a callee gives back."""
+        rnd, x = self.rnd, self.name()
+        t = rnd.choice(INTS)
+        roots = sorted({p.split('.')[0] for p in self.mut[t]})
+        if len(roots) < 2 or rnd.random() < 0.4:
+            q = self.name()
+            out = [f'mut({x}) := Two(a : {self.expr("u32", 1)}, b : {self.expr("u32", 1)})', f'{q} := pick(&mut {x}, {self.cond()})', f'{q}.* = {q}.*.wrapping_add(u32({rnd.randint(1, 3)}))']
+            for p in ('a', 'b'):
+                self.vars['u32'].append(f'{x}.{p}')
+                self.mut['u32'].append(f'{x}.{p}')
+            return ';\n  '.join(out + [f'assert({x}.{rnd.choice("ab")} {self.rel()} {self.expr("u32", 1)}, "claimed")'])
+        a, b = (rnd.choice([p for p in self.mut[t] if p.split('.')[0] == r]) for r in rnd.sample(roots, 2))
+        was = self.name()
+        out = [f'{was} := {a}']
+        self.vars[t].append(was)
+        if rnd.random() < 0.5:
+            out.append(f'swap(&mut {a}, &mut {b})')
+        else:
+            out += [f'{x} := {self.expr(t, 1)}', f'{b} = replace(&mut {a}, {x})']
+        return ';\n  '.join(out + [f'assert({rnd.choice([a, b])} {self.rel()} {rnd.choice([was, self.expr(t, 0)])}, "claimed")'])
+
     def loop(self, depth):
         i, t = self.name(), self.rnd.choice(['u8', 'usize', 'u32', 'i32'])
         end = self.rnd.choice([f'({self.var(t)} % {t}(9))', f'{t}({self.rnd.randint(0, 9)})'])
@@ -368,8 +408,10 @@ class Fn:
             return self.loop(depth)
         if k < 0.85 and self.earlier:
             return self.call()
-        if k < 0.92:
+        if k < 0.9:
             return self.two_names(depth)
+        if k < 0.93:
+            return self.lending()
         if k < 0.97:
             return self.holder(depth)
         return self.claim_stmt()
@@ -386,7 +428,7 @@ class Fn:
                 args.append(f'&mut {p}')
             else:
                 args.append(pick(k, t))
-        out.append(f'_r := f{self.n}({", ".join(args)})')
+        out.append(f'_r := fn{self.n}({", ".join(args)})')
         return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
 
 
@@ -396,9 +438,8 @@ def program(seed, functions, inputs):
     for n in range(functions):
         fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
     main = '''main :: (fn() -> unit)({
-  argv := args();
-  which := argv(usize(1)).parse(usize).unwrap_or(usize(0));
-  (mut(k) : usize) = argv(usize(2)).parse(usize).unwrap_or(usize(0));
+  which := _given("FUZZ_FUNCTION");
+  (mut(k) : usize) = _given("FUZZ_INPUT");
   while(k < usize(%d), k = (k + usize(1)), {
     eprintln(`@${k}`);
 %s  });
@@ -413,7 +454,9 @@ AT = re.compile(r'\(at \S*?([^/\s:]+\.yo:\d+:\d+)\)')
 
 
 def judge(opts, seed, where):
-    """(rows, proved, places that failed, calls that ended well, faults) of one program."""
+    """What came of one program, `None` when the time is up."""
+    if opts.until and time.time() > opts.until:
+        return None
     name = f'g{seed}'
     path = os.path.join(where, f'{name}.yo')
     with open(path, 'w') as f:
@@ -435,7 +478,7 @@ def judge(opts, seed, where):
     for fn in range(opts.functions):
         k = 0
         while k < opts.inputs:
-            r = subprocess.run([exe, str(fn), str(k)], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=dict(os.environ, FUZZ_FUNCTION=str(fn), FUZZ_INPUT=str(k)))
             at = [int(l[1:]) for l in r.stderr.split('\n') if re.fullmatch(r'@\d+', l)]
             last = at[-1] if at else k
             ended += last - k + (r.returncode == 0)
@@ -443,14 +486,14 @@ def judge(opts, seed, where):
                 break
             m = AT.search(r.stderr + r.stdout)
             if not m:
-                faults.append(f'{name}: f{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
+                faults.append(f'{name}: fn{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
                 break
             failed.add(m.group(1))
             if m.group(1).startswith(name + '.yo:') and m.group(1) not in proved | open_:
                 faults.append(f'{name}: the check at {m.group(1)} failed and is not in the report: {path}')
                 break
             if m.group(1) in watched:
-                faults.append(f'{name}: f{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
+                faults.append(f'{name}: fn{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
                 break
             k = last + 1
     return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
@@ -461,19 +504,23 @@ def main():
     p.add_argument('--yo', required=True)
     p.add_argument('--std-path', default='./std')
     p.add_argument('--seed', type=int, default=1)
-    p.add_argument('--programs', type=int, default=8)
-    p.add_argument('--functions', type=int, default=24)
-    p.add_argument('--inputs', type=int, default=200)
-    p.add_argument('--jobs', type=int, default=8)
+    p.add_argument('--programs', type=int, default=8, help='how many (ignored with --seconds)')
+    p.add_argument('--seconds', type=int, help='begin no program after this time')
+    p.add_argument('--functions', type=int, default=50)
+    p.add_argument('--inputs', type=int, default=40)
+    p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--keep', help='write the programs to this directory and leave them there')
     p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
     opts = p.parse_args()
     opts.yo = os.path.abspath(opts.yo)
+    opts.until = time.time() + opts.seconds if opts.seconds else None
+    count = 100000 if opts.seconds else opts.programs
     with tempfile.TemporaryDirectory() as tmp:
         where = os.path.abspath(opts.keep or tmp)
         os.makedirs(where, exist_ok=True)
         with ThreadPoolExecutor(opts.jobs) as pool:
-            got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + opts.programs)))
+            got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + count)))
+    got = [g for g in got if g]
     broken = [g for g in got if g['broken']]
     good = [g for g in got if not g['broken']]
     for g in broken:
@@ -482,7 +529,7 @@ def main():
     for f in faults:
         print(f)
     total = lambda k: sum(g[k] for g in good)
-    print(f'{len(good)} program(s): {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
+    print(f'{len(good)} program(s) from seed {opts.seed}: {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
     sys.exit(1 if faults or broken else 0)
 
 
