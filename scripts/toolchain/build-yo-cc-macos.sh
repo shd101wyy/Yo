@@ -66,14 +66,27 @@ if [ ! -e "$CXX/lib/libc++.a" ]; then
     -DCMAKE_INSTALL_PREFIX="$CXX"
   ninja -C "$BUILD/libcxx-build" -j "$JOBS" install-cxx install-cxxabi >"$BUILD/libcxx.log" || { tail -50 "$BUILD/libcxx.log"; exit 1; }
 fi
-phase "zlib, zstd and libc++"
+# compiler-rt's builtins from the same source, before the ones that Apple's clang adds to every link: the first library
+# that has a name gives it.
+RT=$BUILD/rt/lib/darwin/libclang_rt.osx.a
+if [ ! -e "$RT" ]; then
+  # shellcheck disable=SC2086 # a list of options
+  cmake -G Ninja -S "$SRC/llvm/compiler-rt/lib/builtins" -B "$BUILD/rt-build" $HOST --log-level=WARNING \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
+    -DLLVM_CMAKE_DIR="$SRC/llvm/llvm/cmake/modules" -DCOMPILER_RT_INSTALL_PATH="$BUILD/rt" \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY "-DDARWIN_osx_BUILTIN_ARCHS=$ARCH" \
+    -DCOMPILER_RT_ENABLE_IOS=OFF -DCOMPILER_RT_ENABLE_WATCHOS=OFF -DCOMPILER_RT_ENABLE_TVOS=OFF \
+    -DCOMPILER_RT_ENABLE_XROS=OFF -DCOMPILER_RT_ENABLE_MACCATALYST=OFF
+  ninja -C "$BUILD/rt-build" -j "$JOBS" install >"$BUILD/rt.log" || { tail -50 "$BUILD/rt.log"; exit 1; }
+fi
+phase "zlib, zstd, libc++ and compiler-rt's builtins"
 
 . scripts/toolchain/yo-cc-options.sh
 # shellcheck disable=SC2086 # lists of options
 cmake -G Ninja -S "$SRC/llvm/llvm" -B "$BUILD/llvm" $OPTIONS $HOST \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_CXX_FLAGS="-nostdinc++ -isystem $CXX/include/c++/v1" \
-  -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ $CXX/lib/libc++.a $CXX/lib/libc++abi.a" \
+  -DCMAKE_EXE_LINKER_FLAGS="-nostdlib++ $CXX/lib/libc++.a $CXX/lib/libc++abi.a $RT -Wl,-map,$BUILD/link.map" \
   -DLLVM_DEFAULT_TARGET_TRIPLE="$ARCH-apple-darwin" -DLLVM_HOST_TRIPLE="$ARCH-apple-darwin" \
   -DLLVM_ENABLE_EXPORTED_SYMBOLS_IN_EXECUTABLES=OFF \
   -DZLIB_LIBRARY="$LIBS/libz.a" -DZLIB_INCLUDE_DIR="$LIBS/include" \
@@ -95,6 +108,13 @@ codesign --force --sign - --identifier yo-cc "$TREE/bin/yo-cc"
 # clang looks for its linker and for dsymutil by file name, and a sanitizer for llvm-symbolizer.
 for name in ld.lld ld64.lld lld-link wasm-ld llvm-symbolizer dsymutil; do ln -s yo-cc "$TREE/bin/$name"; done
 cp -R "$BUILD/llvm/lib/clang/$MAJOR/include" "$TREE/lib/clang/$MAJOR/"
+
+# Every library that was linked in, by the linker's own map. One that is not from this build is Apple's, and no part of ours.
+sed -n 's/^\[ *[0-9]*\] \(.*\.a\)[(\[].*/\1/p' "$BUILD/link.map" | sort | uniq -c | sort -rn >"$OUT/linked.txt"
+if grep -v " $BUILD/" "$OUT/linked.txt" | grep -v ' lib/'; then
+  echo "build-yo-cc-macos.sh: the libraries above are linked into yo-cc and are not from the pinned sources" >&2
+  exit 1
+fi
 
 # Only what every macOS has may be loaded.
 otool -L "$TREE/bin/yo-cc"

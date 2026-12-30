@@ -25,7 +25,7 @@ Licence statements are what the texts say, not legal advice.
 | BT-D1 | **Yo brings its own C toolchain, and it is the default driver on every host**, whether or not a system compiler is installed. `--cc clang\|gcc\|zig\|emcc\|cc` names a system compiler, and then the system's own headers and libraries are used, as today. `--cc bundled` names the default. `yo` itself links no LLVM (LB-D2 stands) |
 | BT-D2 | **One multicall executable, built by us from LLVM's source release**, with clang, lld and the archive tools over one copy of LLVM, for the targets X86, AArch64 and WebAssembly. A workflow on GitHub's free runners builds it for the six hosts. Its version is pinned in the compiler and is apart from Yo's: a Yo patch release does not change it |
 | BT-D3 | **A separate download per host**, fetched by the installer, or by `yo` on first use against a pinned SHA-256. Offline: `yo toolchain install <file>`. A missing toolchain is an error that names the remedies, never a silent switch to a system compiler |
-| BT-D4 | **The C library of every bundled target is in the download, already built**: musl; glibc as headers, start files and symbol stubs of one baseline version; mingw-w64 over UCRT; `libSystem.tbd` and the open darwin headers; wasi-libc; compiler-rt's builtins for each. MSVC's libraries and Apple's frameworks are never shipped: they come from the machine |
+| BT-D4 | **The C library of every bundled target is in the download, already built**: musl; glibc as headers, start files and symbol stubs of one baseline version; mingw-w64 over UCRT; wasi-libc; compiler-rt's builtins for each. MSVC's libraries and Apple's SDK are never shipped: they come from the machine |
 | BT-D5 | **Windows: two new triples, `x86_64-pc-windows-gnullvm` and `aarch64-pc-windows-gnullvm`, which the bundle serves in full, become the default target of a Windows host** at stage S3. The `-msvc` triples stay, on request, with the machine's Visual Studio libraries |
 | BT-D6 | **Sanitizer runtimes ship for a host's own targets**: ASan, UBSan, TSan, MSan and LSan on Linux glibc; ASan, UBSan and TSan on macOS; ASan and UBSan on Windows x64. None on musl, Windows arm64 or wasm, where asking for one is an error that says so |
 | BT-D7 | **Emscripten is a second component, fetched on first use of a target that needs it**, from Emscripten's own servers at a pinned hash. It is not in the host download. `wasm32-wasip1` leaves it when the runtime is ported to wasi-libc (DIRECT_WASM_BACKEND W0) |
@@ -105,7 +105,7 @@ candidate. It loses on five counts:
 **The pin.** The newest LLVM release line on which the LLVM backend's oracles have run when S0 starts. Today that is
 22.1.8 (R: LLVM_BACKEND §3.9's table: the ABI oracle on 22, mixing, sanitizers and LTO on 21.1.8). The pin is one
 file, `toolchain.lock`: the LLVM version, the SHA-256 of each source archive (LLVM, musl, glibc, the Linux headers,
-mingw-w64, wasi-libc, the darwin set) and of each built host archive.
+mingw-w64, wasi-libc) and of each built host archive.
 
 **A bump** is one PR that changes `toolchain.lock` and nothing else, at most once for an LLVM major, never for a Yo
 patch release. Its gate is G-T on every host (§10) and the LLVM backend's oracles. Old toolchain releases are never
@@ -217,25 +217,31 @@ and the system DLLs, which Windows 10 and later have, and no redistributable.
 
 ### 5.5 macOS
 
-Zig ships `libSystem.tbd` (0.35 MB: the names `libSystem` exports, no code) and 553 darwin headers (6.6 MB, M). It
-has no framework and no other library of the SDK. With those two it links a C program for macOS from any host.
+**The maintainer, 2026-12-30: the toolchain ships without `libSystem.tbd` and without the darwin headers; "lets make sure
+it's legal".** Apple's SDK agreement forbids redistributing the SDK (R: LLVM_BACKEND §3.9, section 2.7), and nothing that
+Yo publishes may rest on a reading of it. Zig ships both files; Yo does not.
 
-- **Measured:** the C that Yo emits for macOS, compiled on Linux against exactly that set, runs on macOS 26.6.2 and
-  loads only `/usr/lib/libSystem.B.dylib`; the linker signed it ad hoc (M: `probe/`, §11). One header was missing,
-  `<sys/syscall.h>`, which the macOS runtime includes and does not use: S2 removes the include.
-- **We ship the same two things**, taken from Zig's tree at a pinned tag, with Zig's MIT licence and each file's own
-  notice. Of the 553 headers, 457 carry Apple's open-source licence header, 150 a BSD one, and 36 neither (M).
-- **The licence question is the maintainer's** (§12). Apple's SDK agreement forbids redistributing the SDK (R:
-  LLVM_BACKEND §3.9, section 2.7). The `.tbd` is a list of names; most headers are under the Apple Public Source
-  License, which allows redistribution with its notices. Zig has shipped both in every download since 2020, and no
-  statement about them by Zig or Apple was found.
-- **Frameworks and the rest of the SDK are the machine's.** A program that links a framework, or includes a header
-  outside the set, needs Xcode's Command Line Tools: the driver then passes the installed SDK (`xcrun`, or
-  `SDKROOT`) as the sysroot, and without it the error names `xcode-select --install`. A program that needs only
-  `libSystem` builds the same way on every Mac, from the bundle's set, whether the SDK is installed or not.
+- **What a Mac gets**: `yo-cc`, clang's own headers, compiler-rt's builtins and sanitizers, mimalloc's object, and the
+  libraries of the four Linux targets and of wasm. A program for Linux is built with nothing of Apple's installed.
+- **A macOS program takes the SDK of the machine**, of either architecture: `SDKROOT`, else the directory that
+  `DEVELOPER_DIR` or `xcode-select` names, else Xcode, else the Command Line Tools (`macos_sdk`, `src/toolchain.yo`).
+  `xcrun` is not asked: on a Mac without either it opens a window. Without an SDK the error names
+  `xcode-select --install`, before anything is downloaded.
+- `yo` passes it as `-isysroot`, not as `--sysroot`: clang takes the oldest macOS that a program runs on from the SDK's
+  version, and reads that from this option alone (R: `Darwin.cpp`, LLVM 22.1.8).
+- An update of the SDK changes the key of Yo's object caches (`_cc_identity`): the bundled clang stays the same.
+- **The SDK stays on Apple's machines.** Every step that reads it runs on a Mac or on a macOS runner; what leaves is what
+  was compiled there.
+- **A check holds it**: `assemble.py` refuses an archive with a `.tbd` file, a path of an Apple SDK, a sysroot of a macOS
+  target, a header under Apple's licence, or a file whose origin and licence are not written down
+  (`scripts/toolchain/assemble-test.sh`).
 - The linker is lld's Mach-O port, inside `yo-cc`.
+- **`yo-cc` itself** is made of LLVM's sources with its libc++ and builtins, zlib and zstd, all pinned; the build stops
+  when the linker's map names another library. It loads `libSystem` and CoreFoundation (for `dsymutil`), which every
+  macOS has.
 - Our own macOS executables are signed ad hoc. Notarization needs a paid account, so there is none: a download by
-  the install script runs, a download by a browser is stopped by Gatekeeper, as `yo` itself is today.
+  the install script runs, a download by a browser is stopped by Gatekeeper, as `yo` itself is today. An archive that a
+  browser fetched is fine for `yo toolchain install <file>`: the files that `yo` writes do not carry the browser's mark.
 
 ### 5.6 WebAssembly
 
@@ -268,7 +274,9 @@ glibc's is a later addition with its own row.
 | glibc | LGPL-2.1-or-later; start files with the linking exception | headers, start files, `libc_nonshared.a`; stubs hold no code |
 | Linux user headers | GPL-2.0 with the syscall note | headers |
 | mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
-| darwin set | APSL-2.0 and BSD on the headers; Zig's arrangement MIT | `libSystem.tbd`, headers |
+| Apple's SDK, and Zig's darwin set made from it | Apple's agreement forbids giving it away | **nothing** (maintainer, 2026-12-30) |
+| libc++, libc++abi | Apache-2.0 with the LLVM exception | inside the macOS executable |
+| Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Microsoft's setup header, Ryu | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, Unicode, public domain, MIT, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives, and are missing in the Linux archives of 22.1.8-1 |
 | wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
 | mimalloc | MIT | objects |
 | Emscripten | MIT and NCSA | not in the download; fetched from its own servers |
@@ -399,7 +407,7 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
 | S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.96 |
-| S2 | **macOS hosts**, both architectures: the darwin set, the SDK rule for frameworks, signing, the unused include | 4 to 6 days | v0.2.98 |
+| S2 | **macOS hosts**, both architectures: the SDK of the machine (§5.5), signing, the gate | 4 to 6 days | v0.2.98 |
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
 
@@ -535,9 +543,8 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 
 ## 12. What the maintainer may want to overturn
 
-1. **Shipping `libSystem.tbd` and the darwin headers** (§5.5). It is what Zig does, and it is the one place where
-   the bundle rests on a licence reading and not on a licence's plain words. If the answer is no, macOS keeps
-   needing the Command Line Tools, and the bundle there supplies clang and lld only.
+1. **Decided on 2026-12-30: `libSystem.tbd` and the darwin headers are not shipped** (§5.5). macOS keeps needing the
+   Command Line Tools, and the bundle there supplies clang, lld and the Linux libraries.
 2. **The default target of a Windows host becomes `-gnullvm`** (BT-D5). The other honest choice is to keep `-msvc`
    as the default and accept that a clean Windows machine must pass `--target` or install the Build Tools.
 3. **glibc 2.31 as the one baseline** (§5.2), and not Zig's any-version stubs.

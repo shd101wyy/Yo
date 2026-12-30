@@ -182,14 +182,11 @@ _download_and_install :: (
 /// Bring the toolchain here for a build of `target` when `yo` was not told to stay off the network and an archive is
 /// published for this machine. The compile that follows says what is missing when it is still not there.
 fetch_missing_toolchain :: (fn(target : &TargetInfo, sysroot : &String, io : Io) -> Result(unit, AnyError))({
-  // The download would not help.
-  if(_lacks_sdk(target, sysroot, io), {
-    return(.Ok(()));
-  });
   offline := match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false);
   match(
     toolchain_pin(),
-    .Some(pin) => if(!offline && find_toolchain().is_none(), {
+    // Without Apple's SDK the download would not help.
+    .Some(pin) => if(!offline && find_toolchain().is_none() && !_lacks_sdk(target, sysroot, io), {
       try(fetch_toolchain(&pin, &toolchain_cache_dir(), io));
     }),
     .None => ()
