@@ -188,10 +188,12 @@ _LeftBody :: struct(
 (g_named : RefCell(HashSet(FuncId))) = RefCell(HashSet(FuncId)).new(HashSet(FuncId).new());
 /// Whether `why` says that the lowering saw no closed body of the function:
 /// the trial of a generic body, an `Impl(...)` nothing resolved, or a literal
-/// that no walk reached. Then the program calls it only if it is a root
-/// (`print_emit_report`) or a body that the program calls names it.
-_never_closed :: (fn(why : &Unprinted, ensures(!unseen || (why.why == Why.Unlowered))) -> (unseen : bool))(
-  (why.why == Why.Unlowered) && ((why.detail == "not judged") || (why.detail == "skipped: abstract trial") || (why.detail == "skipped: unresolved Impl"))
+/// that no walk reached. So does a type variable that is open where the LLVM
+/// printer asks for a layout (`size_of(T)`, which is in no local's type). Then
+/// the program calls it only if it is a root (`print_emit_report`) or a body
+/// that the program calls names it.
+_never_closed :: (fn(why : &Unprinted, ensures(!unseen || (why.why == Why.Unlowered) || (why.why == Why.Layout))) -> (unseen : bool))(
+  ((why.why == Why.Unlowered) && ((why.detail == "not judged") || (why.detail == "skipped: abstract trial") || (why.detail == "skipped: unresolved Impl"))) || ((why.why == Why.Layout) && why.detail.starts_with("the type variable ") && why.detail.ends_with(" is open"))
 );
 /// Add the functions `body` names to `g_named`.
 _note_named :: (fn(body : &Body, ensures(body.fns.len() == old(body.fns.len()))) -> unit)(

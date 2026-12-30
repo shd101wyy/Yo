@@ -1,0 +1,63 @@
+//! Functions that `YO_BACKEND=auto` left to C: each is called here, or is one
+//! that no function of the program calls.
+{ println } :: import("std/fmt");
+/// `_size` and `_align` have an instance of the definition's own trial too,
+/// where `T` is open. Nothing calls it.
+Slots :: (fn(comptime(T) : Type) -> comptime(Type))(struct(bytes : usize, first : ?*T));
+impl(
+  generic(T : Type),
+  Slots(T),
+  _align : (fn() -> usize)(cond((align_of(T) > usize(8)) => align_of(T), true => usize(8))),
+  _size : (fn() -> usize)({
+    a := Self._align();
+    a + size_of(T)
+  }),
+  new : (fn() -> Self)(Self(bytes : Self._size(), first : .None))
+);
+/// A struct with a compile-time field, which its C struct does not have.
+Tagged :: struct(a : i32, header :: 1, b : i32);
+tagged :: (fn(a : i32) -> i32)({
+  value := Tagged(a : i32(3), b : a);
+  value.a + value.b
+});
+/// An async function as the argument of a type variable, and one that is lent.
+doubling :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (x * i32(2))));
+same :: (fn(generic(T : Type), x : T) -> T)(x);
+lent :: (fn(f : &Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> i32)({
+  task := f(i32(4), io);
+  io.await(task)
+});
+/// A lent closure with a result that is a future only in the instance.
+answered :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
+/// A result that names an associated type, which hides one.
+Num :: trait(get : (fn(self : &Self) -> i32));
+impl(i32, Num(get : (self -> self.*)));
+num :: (fn(k : i32) -> Impl(Num))(k);
+first :: (fn(generic(I : Type), it : I, where(I <: Iterator)) -> Option(I.Item))({
+  mut(i) := it;
+  i.next()
+});
+/// A field that holds a function with a compile-time type parameter.
+Typed :: struct(f : (fn(comptime(T) : Type, x : T) -> T));
+typed :: (fn(comptime(T) : Type, x : T) -> T)(x);
+main :: (fn(io : Io) -> unit)({
+  n := runtime(i32(5));
+  println(`size ${Slots(i64).new().bytes} ${Slots(u8).new().bytes}`);
+  println(`tagged ${tagged(n)}`);
+  double := same(doubling);
+  println(`same ${io.await(double(n, io))}`);
+  println(`lent ${lent(doubling, io)}`);
+  println(`answered ${io.await(answered({ io, n }() => io.async({ n }(io : Io) => (n + i32(1)))))}`);
+  match(
+    first(
+      gen({ n }() => {
+        yield(num(n));
+      })
+    ),
+    .Some(x) => println(`item ${x.get()}`),
+    .None => ()
+  );
+  by_field :: Typed(f : typed);
+  println(`field ${by_field.f(i32, n)}`);
+});
+export(main);
