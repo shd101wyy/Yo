@@ -897,6 +897,14 @@ with the literal's own names for the parameters (`slot_by_names`): the evaluator
 its body as the result, which spells none of them. Tests: `closure-result-*` and `closure-slot-spelled-result*` in
 `tests/origins/facts/review/`, and "a literal's result holds what the slot's parameters hold" (`loans-relate`).
 
+**What a called closure keeps** (2026-12-31; `_closure_keeps`, `derive.yo`): the next call may read an argument that the closure
+put in its state, so at a call each argument position with an origin that the closure's type names flows into what the
+closure holds. An elided origin is each call's own, and a literal that would keep one is refused in its body. What the type
+says is `static` takes nothing, since the literal was refused if its body puts anything there. A body that hands such an
+argument to a captured closure, or that has an `F <: FnMut(a : A)` or an `Impl(FnMut(a : A))` parameter, asks for the same of its
+own caller or literal (`OriginAsked`; `bound_flows`, `is_called`; `impl_stores`). Rows: `closure-state-behind-*`,
+`closure-keeps-*`, `closure-given-*`.
+
 A by-value capture is storage of the closure. In the literal's body it is a field of the `captures` local and
 is a local of the body, not a place behind the receiver, so N2 applies to it: a reference into it that reaches
 the result is E0912, as today (review probes `f1` to `f4`). For a `gen` or `coro` it is storage of the frame, which G6
