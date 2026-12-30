@@ -574,8 +574,7 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
 6. **20 consecutive develop batteries over at least 4 days** with 1 to 5 green, as G-b has it; a fix that changes the
    IR of a function already printed, for correctness, starts the count again.
-7. No open issue about a wrong result that only this backend gives. Open on 2026-12-30:
-   [a C function that returns twice](../../issues/2026-12-30-a-c-function-that-returns-twice-returns-once-in-llvm-ir.md).
+7. No open issue about a wrong result that only this backend gives. None is known on 2026-12-30.
 8. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
    the compiler's own build through each backend, and the run time of the compiler built through each.
 9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
