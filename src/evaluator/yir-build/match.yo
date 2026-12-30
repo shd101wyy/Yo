@@ -53,6 +53,7 @@
 //! hidden `usize`: its bindings are made with the arm's others, after every
 //! test, so that no part is moved out before the arm is known to match.
 { String } :: import("std/string");
+{ replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 {
@@ -431,7 +432,8 @@ _sub_tests :: (
 /// The tests of an or-pattern: a block that tries each alternative and is
 /// left past its end by the first that matches, and for the next arm of the
 /// match when none does. An or-pattern that binds notes the alternative in
-/// its selector, which starts at 0, the first.
+/// its selector, which starts at 0, the first. While an alternative is tested,
+/// `t.fail` is the next one: an or-pattern inside it that fails goes on there.
 _or_tests :: (
   fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, alts : &ArrayList(Pattern), place : PlaceId, tested : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
@@ -451,7 +453,12 @@ _or_tests :: (
   while(i < alts.len(), i = (i + usize(1)), {
     opened := t.opens.len();
     is_final := (!tested && ((i + usize(1)) == alts.len()));
+    following := lx.forward_target();
+    outer_fail := replace(&mut t.fail, following);
+    outer_depth := replace(&mut t.depth, lx.depth());
     try(_tests(lx, t, &alts(i), place, !is_final));
+    t.fail = outer_fail;
+    t.depth = outer_depth;
     if(binds && (i > usize(0)), {
       chosen := lx.b.place_of(t.selectors(mine));
       number := lx.b.add_const(ast_expr_id(&at_node), &t_usize(), i.to_string());
@@ -463,6 +470,7 @@ _or_tests :: (
     to_matched := lx.node_prov(&at_node);
     _j := lx.jump(matched, to_matched);
     _unwind(lx, t, opened);
+    lx.patch(following);
   });
   lx.leave_scopes(t.depth);
   to_next := lx.node_prov(&at_node);

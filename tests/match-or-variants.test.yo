@@ -2,6 +2,8 @@
 //! (plans/reference/MATCH_PATTERN_MATCHING.md P2): `(.A | .B)`, alternatives that bind
 //! the same name, and or-patterns inside a payload.
 { assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
 import("std/fmt");
 Color :: enum(Red, Green, Blue, Black);
 derive(Color, Copy, Clone);
@@ -80,4 +82,115 @@ test("or-of-literals on an integer payload", {
   assert(small(Shape.Square(2)));
   assert(!small(Shape.Square(7)));
   assert(!small(Shape.Circle(1)));
+});
+// An or-pattern inside an alternative of another one: when it fails, the outer
+// one goes on with its next alternative, not with the next arm
+// (issues/fixed/2026-12-31-an-or-pattern-inside-an-alternative-ends-the-outer-one.md).
+_OrRec :: struct(p : i32, q : Option(u8));
+_OrIn :: enum(Pair(a : u8, b : bool), Rec(r : _OrRec, n : i32), Deep(v : Option(i32), w : Option(i32)), Empty);
+_or_in_tuple :: (fn(e : Tuple(u8, bool)) -> i32)(match(e, ((u8(1) | u8(3), false) | (_, true)) => i32(1), _ => i32(0)));
+_or_in_variant :: (fn(e : _OrIn) -> i32)(match(e, (.Pair(u8(1) | (u8(250) .. u8(255)), false) | .Pair(_, true)) => i32(1), .Pair(_, _) => i32(2), _ => i32(0)));
+_or_in_struct :: (fn(e : _OrIn) -> i32)(
+  match(
+    e,
+    .Rec(_OrRec(p : (i32(1) | (i32(10) ..= i32(12))), q : (.Some(u8(1) | u8(2)) | .None)) | _OrRec(p : i32(7), q : _), i32(0) | i32(1)) => i32(1),
+    .Rec(_, _) => i32(2),
+    _ => i32(0)
+  )
+);
+_or_three_deep :: (fn(e : Tuple(i32, Tuple(i32, i32))) -> i32)(
+  match(
+    e,
+    ((i32(1) | i32(2), (i32(1) | i32(2), i32(1) | i32(2)) | (i32(5), _)) | (_, (_, i32(8) | i32(9)))) => i32(1),
+    (_, (i32(5) | i32(6), _)) => i32(2),
+    _ => i32(0)
+  )
+);
+_or_binds_beside :: (fn(e : Tuple(Tuple(i32, u8), i32)) -> i32)(match(e, (((x, u8(1) | u8(2)), i32(0)) | ((_, _), x)) => x));
+_or_binds_inside :: (fn(e : _OrIn) -> i32)(
+  match(e, (.Deep(.Some(n) | .Some(n), .None) | .Deep(.None, .Some(n)) | .Rec(_, n)) => n, _ => i32(-1))
+);
+_or_in_the_last_arm :: (fn(e : Tuple(i32, Tuple(u8, bool))) -> i32)(match(e, (i32(9), _) => i32(9), ((_, (u8(1) | u8(3), false)) | (_, (_, true)) | (_, (_, false))) => i32(1)));
+_or_binds_in_the_last_arm :: (fn(e : Tuple(i32, Tuple(u8, bool))) -> i32)(
+  match(e, (i32(9), _) => i32(9), ((n, (u8(1) | u8(3), false)) | (n, (u8(5) | u8(7), true)) | (n, _)) => n)
+);
+_or_guarded :: (fn(e : Tuple(i32, i32), limit : i32) -> i32)(
+  match(e, (((i32(1) | i32(2), n) | (n, i32(1) | i32(2))) && (n > limit)) => n, ((i32(3) | i32(4), i32(1)) | (_, i32(2))) => i32(-2), _ => i32(-1))
+);
+test("an or-pattern inside an alternative goes on with the next alternative", {
+  assert(_or_in_tuple((u8(1), false)) == i32(1), "the first of the first");
+  assert(_or_in_tuple((u8(3), false)) == i32(1), "the second of the first");
+  assert(_or_in_tuple((u8(2), true)) == i32(1), "the second alternative");
+  assert(_or_in_tuple((u8(1), true)) == i32(1), "the first fails after its or-pattern");
+  assert(_or_in_tuple((u8(2), false)) == i32(0), "none");
+  assert(_or_in_variant(.Pair(u8(252), false)) == i32(1), "a range in a variant");
+  assert(_or_in_variant(.Pair(u8(2), true)) == i32(1), "the second variant alternative");
+  assert(_or_in_variant(.Pair(u8(2), false)) == i32(2), "the next arm");
+  assert(_or_in_variant(.Empty) == i32(0), "another variant");
+});
+test("an or-pattern inside a struct in an alternative", {
+  rec :: (fn(p : i32, q : Option(u8), n : i32) -> i32)(_or_in_struct(.Rec(_OrRec(p : p, q : q), n)));
+  assert(rec(i32(11), .Some(u8(2)), i32(1)) == i32(1), "a range and a payload");
+  assert(rec(i32(1), .None, i32(0)) == i32(1), "a variant alternative");
+  assert(rec(i32(7), .Some(u8(9)), i32(0)) == i32(1), "the second struct alternative");
+  assert(rec(i32(7), .Some(u8(1)), i32(5)) == i32(2), "the field after it fails");
+  assert(rec(i32(11), .Some(u8(3)), i32(0)) == i32(2), "the last alternative fails");
+});
+test("or-patterns three deep", {
+  assert(_or_three_deep((i32(2), (i32(1), i32(2)))) == i32(1), "all inside");
+  assert(_or_three_deep((i32(1), (i32(5), i32(4)))) == i32(1), "the middle one's second");
+  assert(_or_three_deep((i32(1), (i32(7), i32(9)))) == i32(1), "the outer one's second, from the middle");
+  assert(_or_three_deep((i32(4), (i32(1), i32(8)))) == i32(1), "the outer one's second, from the first");
+  assert(_or_three_deep((i32(4), (i32(6), i32(4)))) == i32(2), "the next arm");
+  assert(_or_three_deep((i32(1), (i32(1), i32(4)))) == i32(0), "none");
+});
+test("names bound beside and inside an or-pattern in an alternative", {
+  assert(_or_binds_beside(((i32(7), u8(2)), i32(0))) == i32(7), "the first alternative's name");
+  assert(_or_binds_beside(((i32(7), u8(3)), i32(0))) == i32(0), "the second alternative's name");
+  assert(_or_binds_beside(((i32(7), u8(1)), i32(5))) == i32(5), "the second, after the inner one held");
+  assert(_or_binds_inside(.Deep(.Some(i32(4)), .None)) == i32(4), "in the inner one");
+  assert(_or_binds_inside(.Deep(.None, .Some(i32(5)))) == i32(5), "in the second alternative");
+  assert(_or_binds_inside(.Rec(_OrRec(p : i32(1), q : .None), i32(6))) == i32(6), "in another variant");
+  assert(_or_binds_inside(.Deep(.Some(i32(4)), .Some(i32(5)))) == i32(-1), "none");
+  assert(_or_guarded((i32(1), i32(9)), i32(3)) == i32(9), "a guard after the first");
+  assert(_or_guarded((i32(9), i32(2)), i32(3)) == i32(9), "a guard after the second");
+  assert(_or_guarded((i32(3), i32(1)), i32(3)) == i32(-2), "the guard fails, the next arm's first");
+  assert(_or_guarded((i32(0), i32(2)), i32(3)) == i32(-2), "the guard fails, the next arm's second");
+  assert(_or_guarded((i32(3), i32(3)), i32(3)) == i32(-1), "none");
+});
+// A scrutinee that owns a value: the arm of an or-pattern that failed inside
+// moves and drops it once.
+_OrTok :: struct(n : i32);
+(g_or_drops : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+impl(
+  _OrTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      n := self.n;
+      g_or_drops.with_mut(xs => xs.push(n));
+    })
+  )
+);
+_OrOwn :: enum(One(t : _OrTok, k : u8, b : bool), Two(t : _OrTok));
+_or_owned :: (fn(e : _OrOwn) -> i32)(
+  match(e, (.One(t, u8(1) | u8(3), false) | .One(t, _, true) | .Two(t)) => t.n, .One(_, _, _) => i32(-1))
+);
+test("an or-pattern inside an alternative of the last arm", {
+  assert(_or_in_the_last_arm((i32(0), (u8(3), false))) == i32(1), "the first");
+  assert(_or_in_the_last_arm((i32(0), (u8(2), true))) == i32(1), "the second");
+  assert(_or_in_the_last_arm((i32(0), (u8(2), false))) == i32(1), "the third");
+  assert(_or_binds_in_the_last_arm((i32(4), (u8(3), false))) == i32(4), "a name in the first");
+  assert(_or_binds_in_the_last_arm((i32(4), (u8(2), false))) == i32(4), "a name in the third, the first failed inside");
+  assert(_or_binds_in_the_last_arm((i32(4), (u8(2), true))) == i32(4), "a name in the third, the second failed inside");
+});
+test("a scrutinee with a drop is dropped once whichever alternative takes it", {
+  drops :: (fn() -> usize)(g_or_drops.with(xs => xs.len()));
+  assert(_or_owned(.One(_OrTok(n : i32(1)), u8(3), false)) == i32(1), "the first");
+  assert(drops() == usize(1), "dropped after the first");
+  assert(_or_owned(.One(_OrTok(n : i32(2)), u8(2), true)) == i32(2), "the second");
+  assert(drops() == usize(2), "dropped after the second");
+  assert(_or_owned(.Two(_OrTok(n : i32(3)))) == i32(3), "the third");
+  assert(drops() == usize(3), "dropped after the third");
+  assert(_or_owned(.One(_OrTok(n : i32(4)), u8(2), false)) == i32(-1), "none");
+  assert(drops() == usize(4), "dropped after none");
 });
