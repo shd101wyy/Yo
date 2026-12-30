@@ -15,7 +15,7 @@ fs_file :: import("std/fs/file");
 { CheckKind, token_position } :: import("../../src/yir/body.yo");
 { dump_body } :: import("../../src/yir/dump.yo");
 { YirMode, yir_set_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults } :: import("../../src/evaluator/yir-build/build.yo");
-{ Bodies, CheckAnswer, body_obligations } :: import("../../src/verifier/yir/gen.yo");
+{ Bodies, CheckAnswer, body_obligations, held_guesses } :: import("../../src/verifier/yir/gen.yo");
 { set_verify_target_paths } :: import("../../src/evaluator/builtins/contracts.yo");
 { default_encode_options, encode_content, encode_script } :: import("../../src/verifier/encode.yo");
 { slice_file } :: import("../../src/verifier/lean/slice.yo");
@@ -75,12 +75,17 @@ kind_name :: (fn(kind : CheckKind, ensures(name.len() > usize(0))) -> (name : St
     .Narrow => `narrow`
   )
 );
+/// The answer of a question about a guess before Z3 is asked.
+GUESSED :: "guessed";
 /// Whether the kernel accepts a proof of `q`.
 kernel_proves :: (fn(p : &mut Prover, q : &VcQuery) -> bool)(match(p.prove(q, default_limits()), .Proved(..) => true, .NotProved(..) => false));
 /// The obligations of the bodies `which`, each with Z3's answer when `solve`
 /// is true. One that the kernel proves and Z3 calls `sat` is a solver error,
 /// `wrongly proved`, which no mark and no list allows. The `requires` at a
-/// function's own entry is its callers' to keep and is left out.
+/// function's own entry is its callers' to keep and is left out. What was
+/// guessed of a loop and proved by the kernel is a fact here as in the product,
+/// and each question it was proved by is asked of Z3 too: a `sat` is a row of
+/// its own, `wrongly guessed`.
 judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool, prover : &mut Prover) -> ArrayList(Judged))({
   mut(by_kernel) := ArrayList(bool).new();
   opts := default_encode_options();
@@ -91,6 +96,28 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool, p
   (mut(b) : usize) = usize(0);
   while(b < which.len(), b = (b + usize(1)), {
     found := body_obligations(bodies, which(b));
+    held := if(
+      solve,
+      held_guesses(
+        &found,
+        &mut ({ prover : &mut prover.* }(of, q, so_far) => kernel_proves(prover, &of.pose_with(q, so_far).query))
+      ),
+      ArrayList(bool).new()
+    );
+    for(held.indices(), g => {
+      guess := found.guesses.index(g);
+      if(
+        held(g),
+        for(&guess.asks, q => {
+          posed := found.pose_with(q, &held);
+          losts.push(String.new());
+          asked.push(out.len());
+          by_kernel.push(true);
+          scripts.push(encode_script(&posed.query, opts.clone()));
+          out.push(Judged(body : which(b), at : bodies.all(which(b)).name.clone(), stmt : u32(0), kind : CheckKind.Invariant, callee : .None, answer : String.from(GUESSED), through : String.new(), query : encode_content(&posed.query)));
+        })
+      );
+    });
     (mut(c) : usize) = usize(0);
     while(c < found.checks.len(), c = (c + usize(1)), {
       check := found.checks(c).clone();
@@ -102,7 +129,7 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool, p
           .Asked(q) => {
             through = q.through.join(", ");
             if(solve, {
-              posed := found.pose(q);
+              posed := found.pose_with(q, &held);
               losts.push(posed.lost.join(", "));
               asked.push(out.len());
               by_kernel.push(kernel_proves(prover, &posed.query));
@@ -133,6 +160,8 @@ judge_bodies :: (fn(bodies : &Bodies, which : &ArrayList(usize), solve : bool, p
         said := match(z3_error_before_verdict(&forms), .Some(_) => String.new(), .None => z3_check_sat_of(&forms).unwrap_or(String.new()));
         cond(
           (said == "unsat") => String.from("proved"),
+          ((out(asked(i)).answer == GUESSED) && (said == "sat")) => String.from("solver error: wrongly guessed, and proved by the kernel"),
+          (out(asked(i)).answer == GUESSED) => String.from("proved"),
           // A solver that ran out of time refutes nothing.
           ((said == "sat") && by_kernel(i)) => String.from("solver error: wrongly proved by the kernel"),
           ((said == "sat") && losts(i).is_empty()) => String.from("refuted"),

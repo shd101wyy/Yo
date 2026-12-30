@@ -1,0 +1,356 @@
+//! What a loop may keep true of its counters: claims, read off the terms of
+//! one turn (plans/backlog/PROOF_KERNEL.md §11.3).
+//!
+//! Which claim is made is not trusted. Any guess may be made: the generator
+//! (`gen.yo`) asks for a proof that it holds where the loop is entered and one
+//! that each turn keeps it, and only then is it a fact. A bad guess costs the
+//! time of a question, a missing one a proof.
+//!
+//! TRUSTED is `claim_term`, the statement of a claim. It is given the values
+//! of one moment and used three times, for the two questions and for the fact.
+//! If it said different things there, a fact would have no proof.
+//!
+//! Three kinds are made, for an integer that a turn changes:
+//!
+//! - it never goes below (or above) what it was where the loop was entered,
+//!   when each turn adds to it (or takes from it);
+//! - it stays on its side of what the loop compares it with: `while(i < n)`
+//!   with `i = (i + 1)` keeps `i <= n`;
+//! - of two that only go up, the one that began lower stays lower: `count <= i`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ VcOp, VcTerm, VcTermNode } :: import("../terms.yo");
+{ Scalar, app2, bits_of, bool_term, bv_term } :: import("./ops.yo");
+{ same_term } :: import("./value.yo");
+/// An integer that a turn changes: a variable at the head of the loop, its
+/// term where the loop is entered, and its terms where a turn comes back.
+Moving :: struct(width : usize, signed : bool, head : VcTerm, entry : VcTerm, backs : ArrayList(VcTerm));
+/// One side of a claim: the `Moving` at that index, whatever it is at the
+/// moment, or a term that no turn changes.
+Side :: enum(At(k : usize), Is(t : VcTerm));
+derive(Side, Clone);
+/// `small <= large`, at the head of the loop.
+Claim :: struct(small : Side, large : Side, signed : bool);
+derive(Claim, Clone);
+_MAX_CLAIMS :: usize(12);
+_MAX_DEPTH :: u32(12);
+_MAX_NODES :: usize(12);
+_same_side :: (fn(a : &Side, b : &Side, ensures(!same || match(a, .At(_) => match(b, .At(_) => true, _ => false), .Is(_) => match(b, .Is(_) => true, _ => false)))) -> (same : bool))(
+  match(a, .At(i) => match(b, .At(k) => (i.* == k.*), .Is(_) => false), .Is(x) => match(b, .Is(y) => _alike(x, y), .At(_) => false))
+);
+/// Whether two terms are written alike.
+_alike :: (fn(a : &VcTerm, b : &VcTerm, ensures(alike || !same_term(a, b))) -> (alike : bool))(
+  match(
+    a,
+    Rc(.App(op, xs)) => match(
+      b,
+      Rc(.App(o, ys)) => {
+        mut(all) := ((op.* == o.*) && (xs.len() == ys.len()));
+        (mut(i) : usize) = usize(0);
+        while(all && (i < xs.len()), i = (i + usize(1)), {
+          all = recur(&xs(i), &ys(i));
+        });
+        all
+      },
+      _ => false
+    ),
+    _ => same_term(a, b)
+  )
+);
+/// The term of the claim, a literal when it is decided.
+claim_term :: (fn(small : &VcTerm, large : &VcTerm, signed : bool, ensures(match(&t, Rc(.BoolLit(_)) => true, Rc(.App(op, _)) => ((op.* == VcOp.BvUle) || (op.* == VcOp.BvSle)), _ => false))) -> (t : VcTerm))({
+  if(_alike(small, large) || (!signed && (bits_of(small) == Option(u64).Some(u64(0)))), {
+    return(bool_term(true));
+  });
+  if(
+    !signed,
+    match(
+      bits_of(small),
+      .Some(x) => match(
+        bits_of(large),
+        .Some(y) => {
+          return(bool_term(x <= y));
+        },
+        .None => ()
+      ),
+      .None => ()
+    )
+  );
+  app2(if(signed, VcOp.BvSle, VcOp.BvUle), small, large)
+});
+/// What the facts of a turn say of its variables: the term one is defined
+/// as, and for one that stands where paths meet, its term on each of them.
+_Known :: struct(defs : HashMap(String, VcTerm), choices : HashMap(String, ArrayList(VcTerm)));
+impl(
+  _Known,
+  of : (fn(facts : &ArrayList(VcTerm), ensures(k.defs.len() <= facts.len())) -> (k : Self))({
+    mut(k) := Self(defs : HashMap(String, VcTerm).new(), choices : HashMap(String, ArrayList(VcTerm)).new());
+    for(facts, f => {
+      mut(guarded) := false;
+      mut(t) := Rc.clone(f);
+      while(true, {
+        inner := match(&t, Rc(.App(op, args)) => if((op.* == VcOp.ImpOp) && (args.len() == usize(2)), Option(VcTerm).Some(Rc.clone(args(usize(1)))), Option(VcTerm).None), _ => Option(VcTerm).None);
+        match(
+          inner,
+          .Some(i) => {
+            t = i;
+            guarded = true;
+          },
+          .None => break
+        );
+      });
+      match(
+        &t,
+        Rc(.App(op, args)) => if((op.* == VcOp.EqOp) && (args.len() == usize(2)), {
+          match(
+            &args(usize(0)),
+            Rc(.Var(name, _)) => {
+              value := Rc.clone(args(usize(1)));
+              if(guarded, {
+                mut(all) := k.choices.remove(name).unwrap_or(ArrayList(VcTerm).new());
+                all.push(value);
+                _new := k.choices.insert(name.clone(), all);
+              }, {
+                if(!k.defs.contains_key(name), {
+                  _new := k.defs.insert(name.clone(), value);
+                });
+              });
+            },
+            _ => ()
+          );
+        }),
+        _ => ()
+      );
+    });
+    k
+  })
+);
+/// Where a turn moves an integer.
+_Way :: enum(Still, Up, Down, Any);
+derive(_Way, Copy, Clone, Eq(_Way));
+_both_ways :: (fn(a : _Way, b : _Way, ensures((a != b) || (r == a))) -> (r : _Way))(
+  cond(
+    ((a == b) || (b == _Way.Still)) => a,
+    (a == _Way.Still) => b,
+    true => _Way.Any
+  )
+);
+/// From `head` to `t`.
+_way_to :: (fn(t : &VcTerm, head : &VcTerm, known : &_Known, depth : u32, ensures(!same_term(t, head) || (way == _Way.Still) || (depth > _MAX_DEPTH))) -> (way : _Way))({
+  if(depth > _MAX_DEPTH, {
+    return(_Way.Any);
+  });
+  if(same_term(t, head), {
+    return(_Way.Still);
+  });
+  match(
+    t,
+    Rc(.Var(name, _)) => {
+      match(
+        known.defs.get(name),
+        .Some(d) => {
+          return(recur(d, head, known, depth + u32(1)));
+        },
+        .None => ()
+      );
+      match(
+        known.choices.get(name),
+        .Some(all) => {
+          mut(way) := _Way.Still;
+          for(all, one => {
+            way = _both_ways(way, recur(one, head, known, depth + u32(1)));
+          });
+          way
+        },
+        .None => _Way.Any
+      )
+    },
+    Rc(.App(op, args)) => {
+      if((args.len() != usize(2)) || ((op.* != VcOp.BvAdd) && (op.* != VcOp.BvSub)), {
+        return(_Way.Any);
+      });
+      first := recur(&args(usize(0)), head, known, depth + u32(1));
+      if(op.* == VcOp.BvSub, {
+        return(_both_ways(first, _Way.Down));
+      });
+      if(first != _Way.Any, {
+        return(_both_ways(first, _Way.Up));
+      });
+      second := recur(&args(usize(1)), head, known, depth + u32(1));
+      _both_ways(second, _Way.Up)
+    },
+    _ => _Way.Any
+  )
+});
+/// `t` over the variables of `fixed` alone, `.None` when it has another.
+_settled :: (fn(t : &VcTerm, fixed : &HashSet(String), known : &_Known, left : &mut usize, ensures(left.* <= old(left.*))) -> (r : Option(VcTerm)))({
+  if(left.* == usize(0), {
+    return(.None);
+  });
+  left.* = (left.* - usize(1));
+  match(
+    t,
+    Rc(.BvLit(..)) => .Some(Rc.clone(t)),
+    Rc(.Var(name, _)) => {
+      if(fixed.contains(name), {
+        return(.Some(Rc.clone(t)));
+      });
+      match(known.defs.get(name), .Some(d) => recur(d, fixed, known, &mut left.*), .None => .None)
+    },
+    Rc(.App(op, args)) => {
+      mut(new_args) := ArrayList(VcTerm).with_capacity(args.len());
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        new_args.push(try(recur(&args(i), fixed, known, &mut left.*)));
+      });
+      .Some(Rc.new(VcTermNode.App(op.*, new_args)))
+    },
+    _ => .None
+  )
+});
+/// `x < y` or `x <= y` somewhere in a turn, or `x == y`, which has no sign.
+_Compared :: struct(x : VcTerm, y : VcTerm, signed : bool);
+derive(_Compared, Clone);
+_comparisons :: (fn(t : &VcTerm, out : &mut ArrayList(_Compared), ensures(out.len() >= old(out.len()))) -> unit)(
+  match(
+    t,
+    Rc(.App(op, args)) => {
+      if((args.len() == usize(2)) && _is_integer(&args(usize(0))) && _is_integer(&args(usize(1))), {
+        // `small <= large`, whichever way it is written.
+        (mut(turned) : Option(bool)) = .None;
+        mut(signed) := false;
+        match(
+          op.*,
+          (.BvUlt | .BvUle) => {
+            turned = .Some(false);
+          },
+          (.BvUgt | .BvUge) => {
+            turned = .Some(true);
+          },
+          (.BvSlt | .BvSle) => {
+            turned = .Some(false);
+            signed = true;
+          },
+          (.BvSgt | .BvSge) => {
+            turned = .Some(true);
+            signed = true;
+          },
+          (.EqOp | .DistinctOp) => {
+            out.push(_Compared(x : Rc.clone(args(usize(0))), y : Rc.clone(args(usize(1))), signed : false));
+          },
+          _ => ()
+        );
+        match(
+          turned,
+          .Some(t) => {
+            (a, b) := if(t, (usize(1), usize(0)), (usize(0), usize(1)));
+            out.push(_Compared(x : Rc.clone(args(a)), y : Rc.clone(args(b)), signed : signed));
+          },
+          .None => ()
+        );
+        return(());
+      });
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), recur(&args(i), &mut out.*));
+    },
+    _ => ()
+  )
+);
+_is_integer :: (fn(t : &VcTerm, ensures(!is || match(t, Rc(.BoolLit(_)) => false, _ => true))) -> (is : bool))(
+  match(t, Rc(.BvLit(..)) => true, Rc(.Var(_, sort)) => match(sort, Rc(.BvS(_)) => true, _ => false), _ => false)
+);
+_add :: (fn(claims : &mut ArrayList(Claim), small : Side, large : Side, signed : bool, ensures(claims.len() >= old(claims.len()))) -> unit)({
+  if(_same_side(&small, &large) || (claims.len() >= _MAX_CLAIMS), {
+    return(());
+  });
+  // Nothing is below zero, and nothing is learned from that.
+  if(!signed && match(&small, .Is(t) => (bits_of(t) == Option(u64).Some(u64(0))), .At(_) => false), {
+    return(());
+  });
+  if(!claims.iter().any({ &small, &large }(c) => (_same_side(&c.small, small) && _same_side(&c.large, large))), claims.push(Claim(small : small, large : large, signed : signed)));
+});
+/// What a term of a turn is in a claim: the integer that `at` names, or a term
+/// that no turn changes.
+_side_of :: (fn(t : &VcTerm, at : &HashMap(String, usize), fixed : &HashSet(String), known : &_Known, ensures(match(&side, .Some(.At(_)) => match(t, Rc(.Var(..)) => true, _ => false), _ => true))) -> (side : Option(Side)))({
+  match(
+    match(t, Rc(.Var(name, _)) => at.get(name).copied(), _ => Option(usize).None),
+    .Some(k) => {
+      return(.Some(Side.At(k : k)));
+    },
+    .None => ()
+  );
+  mut(left) := _MAX_NODES;
+  .Some(Side.Is(t : try(_settled(t, fixed, known, &mut left))))
+});
+/// The claims for the integers `moving` of a loop, from `facts`, what one turn
+/// adds to what is known at its head. `fixed` has the variables that no turn
+/// changes.
+claims_of :: (fn(moving : &ArrayList(Moving), facts : &ArrayList(VcTerm), fixed : &HashSet(String), ensures(claims.len() <= _MAX_CLAIMS)) -> (claims : ArrayList(Claim)))({
+  mut(claims) := ArrayList(Claim).new();
+  known := _Known.of(facts);
+  mut(ways) := ArrayList(_Way).with_capacity(moving.len());
+  mut(at) := HashMap(String, usize).new();
+  for(moving.indices(), k => {
+    m := moving.index(k);
+    mut(way) := _Way.Still;
+    for(&m.backs, b => {
+      way = _both_ways(way, _way_to(b, &m.head, &known, u32(0)));
+      match(
+        b,
+        Rc(.Var(name, _)) => {
+          _new := at.insert(name.clone(), k);
+        },
+        _ => ()
+      );
+    });
+    ways.push(way);
+  });
+  for(
+    moving.indices(),
+    k => match(
+      &moving(k).head,
+      Rc(.Var(name, _)) => {
+        _new := at.insert(name.clone(), k);
+      },
+      _ => ()
+    )
+  );
+  // What the loop compares them with.
+  mut(compared) := ArrayList(_Compared).new();
+  for(facts, f => _comparisons(f, &mut compared));
+  for(&compared, c => {
+    x := match(_side_of(&c.x, &at, fixed, &known), .Some(s) => s, .None => continue);
+    y := match(_side_of(&c.y, &at, fixed, &known), .Some(s) => s, .None => continue);
+    (a, b) := (match(&x, .At(k) => Option(usize).Some(k.*), .Is(_) => Option(usize).None), match(&y, .At(k) => Option(usize).Some(k.*), .Is(_) => Option(usize).None));
+    way := match(a, .Some(k) => ways(k), .None => match(b, .Some(k) => match(ways(k), .Up => _Way.Down, .Down => _Way.Up, w => w), .None => continue));
+    signed := match(a, .Some(k) => moving(k).signed, .None => match(b, .Some(k) => moving(k).signed, .None => c.signed));
+    // One that goes up stays below what it is compared with. Where the way
+    // is not known, both sides are tried: the test may be the way out.
+    if((way == _Way.Up) || (way == _Way.Any), _add(&mut claims, x.clone(), y.clone(), signed));
+    if((way == _Way.Down) || (way == _Way.Any), _add(&mut claims, y.clone(), x.clone(), signed));
+  });
+  // Where they began.
+  for(moving.indices(), k => {
+    m := moving.index(k);
+    cond(
+      (ways(k) == _Way.Up) => _add(&mut claims, Side.Is(t : Rc.clone(m.entry)), Side.At(k : k), m.signed),
+      (ways(k) == _Way.Down) => _add(&mut claims, Side.At(k : k), Side.Is(t : Rc.clone(m.entry)), m.signed),
+      true => ()
+    );
+  });
+  // Two that go up together.
+  for(
+    moving.indices(),
+    i => for(moving.indices(), k => {
+      p := moving.index(i);
+      q := moving.index(k);
+      if((i != k) && (ways(i) == _Way.Up) && (ways(k) == _Way.Up) && (p.width == q.width) && (p.signed == q.signed), {
+        if(match(claim_term(&p.entry, &q.entry, p.signed), Rc(.BoolLit(b)) => b, _ => false), _add(&mut claims, Side.At(k : i), Side.At(k : k), p.signed));
+      });
+    })
+  );
+  claims
+});
+export(Moving, Side, Claim, claim_term, claims_of);
