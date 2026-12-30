@@ -1,0 +1,142 @@
+//! The value of every node of a graph for given values of its variables.
+//!
+//! The search asks it whether the numbers it has found refute the obligation: when
+//! every premise is true and the goal is false, no proof exists and nothing is
+//! left to search. So a fault here can lose a proof and never makes one.
+//!
+//! The operators are those of `Yo.Lia.nd` (`scripts/lean-slice/Yo/Lia.lean`),
+//! with the answers of Lean's `BitVec`: a division by 0 is what SMT-LIB says.
+{ ArrayList } :: import("std/collections/array-list");
+{ Nat } :: import("./nat.yo");
+{
+  Graph,
+  Node,
+  N_BVAR,
+  N_BLIT,
+  N_NOT,
+  N_AND,
+  N_OR,
+  N_BEQ,
+  N_BITE,
+  N_SLT,
+  N_SLE,
+  N_ULT,
+  N_ULE,
+  N_EQ,
+  N_VAR,
+  N_LIT,
+  N_ITE,
+  N_ADD,
+  N_SUB,
+  N_MUL,
+  N_NEG,
+  N_BNOT,
+  N_BAND,
+  N_BOR,
+  N_BXOR,
+  N_UDIV,
+  N_UMOD,
+  N_SDIV,
+  N_SREM,
+  N_SHL,
+  N_LSHR,
+  N_ASHR,
+  N_ZEXT,
+  N_SEXT,
+  N_EXT
+} :: import("./graph.yo");
+/// `2^w - 1`.
+_ones :: (fn(w : u32, ensures(r.bits() == usize(w))) -> (r : Nat))(Nat.one().shl(w).sub(&Nat.one()));
+/// `-a` in `w` bits.
+_minus :: (fn(a : &Nat, w : u32, requires(a.bits() <= usize(w)), ensures(r.is_zero() == a.is_zero())) -> (r : Nat))(
+  if(a.is_zero(), Nat.zero(), Nat.one().shl(w).sub(a))
+);
+/// Whether `a` is below 0 when it is read with a sign.
+_below :: (fn(a : &Nat, w : u32, requires(a.bits() <= usize(w)), ensures(!r || !a.is_zero())) -> (r : bool))((w > u32(0)) && (a.bits() == usize(w)));
+/// The size of `a` read with its sign.
+_abs :: (fn(a : &Nat, w : u32, requires(a.bits() <= usize(w)), ensures(r.bits() <= usize(w))) -> (r : Nat))(if(_below(a, w), _minus(a, w), a.clone()));
+/// Whether `a < b`, or `a <= b` with `equal`, both read with a sign.
+_signed_less :: (fn(a : &Nat, b : &Nat, w : u32, equal : bool, requires((a.bits() <= usize(w)) && (b.bits() <= usize(w))), ensures(!((a.* == b.*) && (r != equal)))) -> (r : bool))({
+  x := _below(a, w);
+  y := _below(b, w);
+  cond((x != y) => x, equal => (a.* <= b.*), true => (a.* < b.*))
+});
+/// The number of places of a shift, at most `w`.
+_places :: (fn(by : &Nat, w : u32, ensures(r <= w)) -> (r : u32))({
+  (mut(n) : u32) = u32(0);
+  while((n < w) && (Nat.of(u64(n)) < by.*), n = (n + u32(1)), ());
+  n
+});
+/// `a op b` in `w` bits.
+_binary_value :: (fn(op : u8, a : &Nat, b : &Nat, w : u32, requires((a.bits() <= usize(w)) && (b.bits() <= usize(w))), ensures(r.bits() <= usize(w))) -> (r : Nat))(
+  cond(
+    (op == N_ADD) => a.add(b).low(w),
+    (op == N_SUB) => a.add(&_minus(b, w)).low(w),
+    (op == N_MUL) => a.mul(b).low(w),
+    (op == N_BAND) => a.and(b),
+    (op == N_BOR) => a.or(b),
+    (op == N_BXOR) => a.xor(b),
+    (op == N_UDIV) => if(b.is_zero(), _ones(w), a.div(b)),
+    (op == N_UMOD) => if(b.is_zero(), a.clone(), _rest(a, b)),
+    (op == N_SDIV) => {
+      q := if(b.is_zero(), _ones(w), _abs(a, w).div(&_abs(b, w)));
+      if(b.is_zero(), if(_below(a, w), Nat.one(), q), if(_below(a, w) != _below(b, w), _minus(&q.low(w), w), q.low(w)))
+    },
+    (op == N_SREM) => if(b.is_zero(), a.clone(), {
+      m := _rest(&_abs(a, w), &_abs(b, w));
+      if(_below(a, w), _minus(&m, w), m)
+    }),
+    (op == N_SHL) => a.shl(_places(b, w)).low(w),
+    (op == N_LSHR) => a.shr(_places(b, w)),
+    // N_ASHR
+    true => {
+      n := _places(b, w);
+      moved := a.shr(n);
+      if(_below(a, w), moved.or(&_ones(n).shl(w - n)), moved)
+    }
+  )
+);
+_rest :: (fn(a : &Nat, b : &Nat, requires(!b.is_zero()), ensures(r < b.*)) -> (r : Nat))({
+  (_q, m) := a.div_rem(b);
+  m
+});
+_yes :: (fn(b : bool, ensures(r.is_zero() == !b)) -> (r : Nat))(if(b, Nat.one(), Nat.zero()));
+/// The value of node `n` from those of the nodes before it. A truth value is 0 or
+/// 1.
+node_value :: (fn(n : Node, vs : &ArrayList(Nat), requires((n.op != N_VAR) && (n.op != N_BVAR)), ensures((n.w == u32(0)) || (r.bits() <= usize(n.w)))) -> (r : Nat))({
+  cond(
+    (n.op == N_BLIT) => _yes(n.a == u32(1)),
+    (n.op == N_LIT) => Nat.of(n.lit).low(n.w),
+    true => {
+      x := vs.index(usize(n.a));
+      cond(
+        (n.op == N_NOT) => _yes(x.is_zero()),
+        ((n.op == N_BITE) || (n.op == N_ITE)) => vs(usize(if(x.is_zero(), n.c, n.b))).clone(),
+        (n.op == N_NEG) => _minus(x, n.w),
+        (n.op == N_BNOT) => _ones(n.w).sub(x),
+        (n.op == N_ZEXT) => x.low(n.w),
+        (n.op == N_SEXT) => if(_below(x, n.v) && (n.w > n.v), x.or(&_ones(n.w - n.v).shl(n.v)), x.low(n.w)),
+        (n.op == N_EXT) => x.shr(n.b).low(n.w),
+        true => {
+          y := vs.index(usize(n.b));
+          cond(
+            (n.op == N_AND) => _yes(!x.is_zero() && !y.is_zero()),
+            (n.op == N_OR) => _yes(!x.is_zero() || !y.is_zero()),
+            ((n.op == N_BEQ) || (n.op == N_EQ)) => _yes(x.* == y.*),
+            (n.op == N_SLT) => _yes(_signed_less(x, y, n.v, false)),
+            (n.op == N_SLE) => _yes(_signed_less(x, y, n.v, true)),
+            (n.op == N_ULT) => _yes(x.* < y.*),
+            (n.op == N_ULE) => _yes(x.* <= y.*),
+            true => _binary_value(n.op, x, y, n.w)
+          )
+        }
+      )
+    }
+  )
+});
+/// Whether `vs`, a value for each node, makes every premise true and the goal
+/// false.
+refutes :: (fn(g : &Graph, vs : &ArrayList(Nat), requires(vs.len() == g.nodes.len()), ensures(!r || vs(usize(g.goal)).is_zero())) -> (r : bool))(
+  vs(usize(g.goal)).is_zero() && g.premises.iter().all({ vs }(p) => !vs(usize(p.*)).is_zero())
+);
+export(node_value, refutes);
