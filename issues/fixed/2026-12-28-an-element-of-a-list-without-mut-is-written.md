@@ -40,3 +40,7 @@ handle to storage the binding only points to. That was true of the `ref` collect
 
 Follow a step that `index_mut` serves to its receiver, as `lend_place_reference_type` does. This refuses programs that compile
 today, so it needs a sweep of `src/`, `std/` and `tests/`, and a line under `### Breaking changes`.
+
+## Fixed (v0.2.98)
+
+`place_root_binding` follows a step that `index_mut` serves to its receiver, so an element write, a `&mut` lend of an element and a `&mut self` call on one are judged at the binding (E0917), nested lists, a list in a struct or a `Box` and a by-value parameter included. A step on a reference, a raw pointer or a cell handle still ends the walk: that storage is not the binding's. `yo fix` wraps the name in `mut(...)`. Tests: `tests/mut-bindings.test.yo`.
