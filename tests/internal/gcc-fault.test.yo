@@ -1,0 +1,25 @@
+//! Which C compiler gets the warning about gcc's points-to analysis
+//! (`src/gcc-fault.yo`): read from what the compiler says of itself.
+{ String } :: import("std/string");
+{ assert } :: import("std/assert");
+{ gcc_version_of, gcc_is_affected } :: import("../../src/gcc-fault.yo");
+_FSF :: "\nCopyright (C) 2024 Free Software Foundation, Inc.\n";
+_version :: (fn(first_line : &str) -> String)(gcc_version_of(&`${first_line}${_FSF}`).unwrap_or(String.from("none")));
+test("the version is read from each packager's first line", {
+  assert(_version("gcc (GCC) 14.3.0") == "14.3.0", "plain");
+  assert(_version("cc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0") == "13.3.0", "Ubuntu's cc");
+  assert(_version("cc (Debian 12.2.0-14) 12.2.0") == "12.2.0", "Debian");
+  assert(_version("gcc (GCC) 11.5.0 20240719 (Red Hat 11.5.0-2)") == "11.5.0", "Red Hat");
+  assert(_version("gcc-15 (Homebrew GCC 15.1.0) 15.1.0") == "15.1.0", "Homebrew");
+  assert(_version("gcc.exe (x86_64-posix-seh-rev0, Built by MinGW-W64 project) 8.1.0") == "8.1.0", "MinGW");
+});
+test("a clang is not a gcc, whatever its name", {
+  assert(gcc_version_of(&String.from("Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin24.4.0\n")).is_none(), "macOS's gcc");
+  assert(gcc_version_of(&String.from("clang version 21.1.7\nTarget: x86_64-unknown-linux-gnu\n")).is_none(), "clang");
+  assert(gcc_version_of(&String.new()).is_none(), "nothing");
+});
+test("a gcc is affected before 14.4, and in 15 and 16", {
+  for("9.3.0 13.5.0 14.3.0 15.1.0 15.3.0 16.2.0".split(" "), v => assert(gcc_is_affected(&v.to_string()), v));
+  for("14.4.0 14.10.0 17.1.0".split(" "), v => assert(!gcc_is_affected(&v.to_string()), v));
+  assert(!gcc_is_affected(&String.new()), "no version");
+});

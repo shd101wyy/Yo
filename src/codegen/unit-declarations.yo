@@ -21,6 +21,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { PriorityQueue } :: import("std/collections/priority-queue");
+{ NO_POINTS_TO_ANALYSIS_IN_GCC } :: import("./constants.yo");
 /// Which units carry a declaration.
 _Place :: enum(Mentioned, Every, First);
 derive(_Place, Copy, Clone, Eq(_Place));
@@ -615,7 +616,9 @@ split_declarations :: (fn(text : String, ensures(r.items.len() == r.reaches.len(
         name := _directive_name(b, i);
         group := if(name.starts_with("if"), _conditional_group(b, i), _ConditionalGroup(end : directive_end(b, i), whole : (name != "line")));
         words := text.substring(i, group.end);
-        keeps_order = (keeps_order || words.contains("pragma") || words.contains("undef"));
+        // The first lines of the C hold for the whole of it, in any order.
+        rules := ((words.trim_end() != NO_POINTS_TO_ANALYSIS_IN_GCC) && (words.contains("pragma") || words.contains("undef")));
+        keeps_order = (keeps_order || rules);
         if(group.whole && start.is_none(), {
           items.push(_whole_text(from, group.end));
         }, {
