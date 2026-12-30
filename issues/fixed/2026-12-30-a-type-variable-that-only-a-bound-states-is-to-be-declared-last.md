@@ -52,9 +52,11 @@ With an `A` that an argument states (`a : A`), `generic(A, S)` runs.
 
 ## Root cause
 
-Not established. The table reads as if the arguments that the call infers were kept in the order in which they were found, with `A` last, and given
-to the variables by position. The error itself is raised in `src/evaluator/calls/function.yo`, which only notices it.
+A call collects its type arguments in the order in which it finds them (`fa_bound_names`, `src/evaluator/calls/function.yo`): first
+those that an argument states, then those that only a bound states. `create_specialization_at_call` reads them by the place of
+the binder in `generic(...)`. The two orders are one only when the bound's variable is declared last.
 
-## What to write instead
+## Fix
 
-Declare the variable that only a bound states last: `generic(I : Type, S : Type, A : Type)`.
+`_in_declared_order` puts the found binders in the order of the declaration before the specialization is made (v0.2.99). Test:
+`tests/where-clause-fn-inference.test.yo`, "a type variable that only a bound states is declared at any place", all six orders.
