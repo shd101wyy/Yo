@@ -133,7 +133,9 @@ the exact version of each Alpine package are pinned, and the content of every pa
 that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
 moved on purpose.
 
-**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
+**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host). Alpine gives this job tools
+alone, none of whose files are in the output, so their versions are not pinned: they are in the log. Before an archive is
+published, its `manifest.tsv` is compared with that of the last one, and every file whose hash changed needs a reason:
 
 - `scripts/toolchain/build-glibc.sh`, in a Debian 11 image with the packages of one day of Debian's archive: glibc with
   gcc, for both architectures, and the kernel's user headers. gcc makes the start files and `libc_nonshared.a` alone.
