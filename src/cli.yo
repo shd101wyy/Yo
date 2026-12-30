@@ -1016,7 +1016,9 @@ _apply_fixes_to_file :: (
       fixes.get(fi).cloned(),
       .Some(f) => if(f.row < lines.len(), {
         old_line := match(lines.get(f.row).cloned(), .Some(l) => l, .None => String.new());
-        lines(f.row) = _splice_runes(&old_line, f.col, f.len, f.replacement.clone());
+        // A diagnostic counts the columns of the first line without a byte order mark.
+        bom := cond(((f.row == usize(0)) && old_line.chars().next().is_some_and(c => (c.char == u32(0xFEFF)))) => usize(1), true => usize(0));
+        lines(f.row) = _splice_runes(&old_line, f.col + bom, f.len, f.replacement.clone());
         applied = (applied + usize(1));
       }),
       .None => ()
