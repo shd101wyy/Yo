@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Generated programs whose proved checks run (PROOF_KERNEL section 11.6, net N4).
+
+Each program has functions with random bodies (integers of five types, references, fields, loops, calls of the
+earlier ones) and random claims about them: `ensures` and `assert`. Most claims are false for some input. The program is
+compiled with `--report`, and each function is run on many inputs, most of them values at the ends of a type. A claim that
+is not proved may fail; the run goes on with the next input. A check that is proved and fails is a fault of the
+prover, and the script ends with 1 and names the program.
+
+    scripts/proved-checks-fuzz.py --yo <yo> [--std-path ./std] [--seed 1] [--programs 8] [--functions 24] [--inputs 200] [--jobs 8]
+"""
+import argparse, os, random, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+INTS = ['u8', 'i8', 'u32', 'i32', 'usize']
+BITS = {'u8': 8, 'i8': 8, 'u32': 32, 'i32': 32, 'usize': 64}
+HEAD = '''{ args } :: import("std/env");
+{ eprintln } :: import("std/fmt");
+{ assert } :: import("std/assert");
+Rec :: struct(f : i32, g : u8);
+derive(Rec, Copy, Clone);
+_edge :: (fn(h : u64) -> u64)({
+  k := (h % u64(16));
+  v := (h / u64(16));
+  cond((k < u64(6)) => (v % u64(4)), (k < u64(9)) => u64(0).wrapping_sub(v % u64(3)), (k < u64(12)) => (u64(1) << (v % u64(64))), (k < u64(14)) => (u64(1) << (v % u64(64))).wrapping_sub(u64(1)), true => v)
+});
+_mix :: (fn(a : usize, b : usize, c : usize) -> u64)({
+  mut(h) := ((u64(a).wrapping_mul(u64(11400714819323198485)) ^ u64(b).wrapping_mul(u64(13787848793156543929))) ^ u64(c).wrapping_mul(u64(10723151780598845931)));
+  h = (h ^ (h >> u64(31))).wrapping_mul(u64(2246822519));
+  h = (h ^ (h >> u64(29))).wrapping_mul(u64(3266489917));
+  h ^ (h >> u64(32))
+});
+'''
+
+
+class Fn:
+    """One function: its parameters, and its text."""
+
+    def __init__(self, rnd, n, earlier):
+        self.rnd, self.n, self.earlier, self.names = rnd, n, earlier, 0
+        self.params = []  # (name, type), a type of INTS, '&mut <int>' or '&mut Rec'
+        self.vars = {t: [] for t in INTS}  # places to read
+        self.mut = {t: [] for t in INTS}  # places to write
+        self.budget = rnd.randint(2, 9)
+        for _ in range(rnd.randint(1, 3)):
+            t = rnd.choice(INTS)
+            self.param(t)
+        if rnd.random() < 0.5:
+            self.param('&mut ' + rnd.choice(INTS))
+        if rnd.random() < 0.35:
+            self.param('&mut Rec')
+        self.ret = rnd.choice(INTS)
+        clauses = []
+        if rnd.random() < 0.6:
+            t, v = rnd.choice([(t, v) for t in INTS for v in self.vars[t]])
+            clauses.append(f'requires({v} {rnd.choice(["<", "<=", "!=", ">"])} {self.lit(t)})')
+        olds = {v: f'old({v})' for t in INTS for v in self.mut[t]}
+        entry = {t: list(self.vars[t]) for t in INTS}
+        body = [f'{self.local(t, self.expr(t))}' for t in {self.ret, rnd.choice(INTS)}]
+        body += self.block(1)
+        body.append(self.claim_stmt())
+        body.append(self.expr(self.ret, 1) if rnd.random() < 0.3 else rnd.choice(self.vars_seen(self.ret)))
+        self.vars = entry
+        for _ in range(rnd.randint(1, 2)):
+            if olds and rnd.random() < 0.5:
+                v = rnd.choice(sorted(olds))
+                clauses.append(f'ensures({v} {self.rel()} {olds[v]})')
+            else:
+                side = rnd.choice(self.vars[self.ret] or [self.lit(self.ret)])
+                clauses.append(f'ensures(r {self.rel()} {rnd.choice([side, self.lit(self.ret), self.expr(self.ret, 1)])})')
+        ps = ', '.join([f'{p} : {t}' for p, t in self.params] + clauses)
+        self.text = f'f{n} :: (fn({ps}) -> (r : {self.ret}))({{\n  ' + ';\n  '.join(body) + '\n});\n'
+
+    def vars_seen(self, t):
+        return self.vars[t] or [self.lit(t)]
+
+    def name(self):
+        self.names += 1
+        return f'v{self.names}'
+
+    def param(self, t):
+        p = f'p{len(self.params)}'
+        self.params.append((p, t))
+        if t == '&mut Rec':
+            for ty, place in (('i32', f'{p}.f'), ('u8', f'{p}.g')):
+                self.vars[ty].append(place)
+                self.mut[ty].append(place)
+        elif t.startswith('&mut '):
+            self.vars[t[5:]].append(f'{p}.*')
+            self.mut[t[5:]].append(f'{p}.*')
+        else:
+            self.vars[t].append(p)
+
+    def rel(self):
+        return self.rnd.choice(['==', '<=', '>=', '<=', '>=', '!=', '<', '>'])
+
+    def var(self, t):
+        """A place of type `t`, so that nothing is computed at compile time."""
+        o = [v for v in INTS if self.vars[v]]
+        return self.rnd.choice(self.vars[t]) if self.vars[t] else f'{t}({self.rnd.choice(self.vars[self.rnd.choice(o)])})'
+
+    def lit(self, t):
+        top = (1 << (BITS[t] - (t[0] == 'i'))) - 1
+        v = self.rnd.choice([0, 1, 2, 3, 5, 7, 16, 100, top, top - 1, top // 2])
+        return f'{t}({v})'
+
+    def expr(self, t, deep=2):
+        rnd = self.rnd
+        k = rnd.random()
+        x = self.var(t)
+        if deep == 0 or k < 0.35:
+            return rnd.choice(self.vars_seen(t)) if rnd.random() < 0.7 else self.lit(t)
+        a, b = self.expr(t, deep - 1), self.expr(t, deep - 1)
+        if k < 0.6:
+            return f'{a}.wrapping_{rnd.choice(["add", "sub", "add", "sub", "mul"])}({b})'
+        if k < 0.75:
+            return rnd.choice([f'({x} {rnd.choice(["+", "-", "*"])} {b})', f'({a} {rnd.choice(["+", "-"])} {x})'])
+        if k < 0.83:
+            return f'({x} {rnd.choice(["/", "%"])} {rnd.choice([t + "(" + str(rnd.choice([1, 2, 3, 7, 16])) + ")", self.var(t)])})'
+        if k < 0.9:
+            return f'({a} {rnd.choice(["&", "|", "^"])} {b})'
+        if k < 0.95:
+            return f'({self.var(t)} {rnd.choice(["<<", ">>"])} ({x} % {t}({BITS[t] if t != "i8" else 7})))'
+        o = rnd.choice(INTS)
+        return f'{t}({self.var(o)})' if o != t else a
+
+    def cond(self):
+        t = self.rnd.choice(INTS)
+        c = f'({self.expr(t, 1)} {self.rel()} {self.expr(t, 1)})'
+        if self.rnd.random() < 0.25:
+            c = f'({c} {self.rnd.choice(["&&", "||"])} {self.cond()})'
+        return c
+
+    def local(self, t, e):
+        v = self.name()
+        self.vars[t].append(v)
+        self.mut[t].append(v)
+        return f'(mut({v}) : {t}) = {e}'
+
+    def write(self):
+        t = self.rnd.choice([t for t in INTS if self.mut[t]])
+        return t, self.rnd.choice(self.mut[t])
+
+    def claim_stmt(self):
+        t = self.rnd.choice([t for t in INTS if self.vars[t]])
+        a = self.rnd.choice(self.vars[t])
+        return f'assert({a} {self.rel()} {self.expr(t, self.rnd.randint(0, 1))}, "claimed")'
+
+    def scoped(self, make):
+        keep = {t: list(v) for t, v in self.vars.items()}, {t: list(v) for t, v in self.mut.items()}
+        out = make()
+        self.vars, self.mut = keep
+        return out
+
+    def block(self, depth):
+        out = []
+        for _ in range(self.rnd.randint(1, 4)):
+            if self.budget <= 0:
+                break
+            self.budget -= 1
+            out.append(self.stmt(depth))
+        return out or [self.claim_stmt()]
+
+    def inner(self, depth, before=()):
+        return '{ ' + '; '.join(list(before) + self.scoped(lambda: self.block(depth + 1))) + '; }'
+
+    def call(self):
+        f = self.rnd.choice(self.earlier)
+        out, args, taken = [], [], set()
+        for _, t in f.params:
+            if t == '&mut Rec':
+                v = self.name()
+                out.append(f'mut({v}) := Rec(f : {self.expr("i32", 0)}, g : {self.expr("u8", 0)})')
+                args.append(f'&mut {v}')
+            elif t.startswith('&mut '):
+                free = [p for p in self.mut[t[5:]] if p.split('.')[0] not in taken]
+                if free:
+                    p = self.rnd.choice(free)
+                    taken.add(p.split('.')[0])
+                    args.append(f'&mut {p}')
+                else:
+                    v = self.name()
+                    out.append(f'(mut({v}) : {t[5:]}) = {self.expr(t[5:], 0)}')
+                    args.append(f'&mut {v}')
+            else:
+                v = self.name()
+                out.append(f'{v} := {self.expr(t, 1)}')
+                args.append(v)
+        v = self.name()
+        out.append(f'(mut({v}) : {f.ret}) = f{f.n}({", ".join(args)})')
+        self.vars[f.ret].append(v)
+        self.mut[f.ret].append(v)
+        return ';\n  '.join(out)
+
+    def loop(self, depth):
+        i, t = self.name(), self.rnd.choice(['u8', 'usize', 'u32', 'i32'])
+        end = self.rnd.choice([f'({self.var(t)} % {t}(9))', f'{t}({self.rnd.randint(0, 9)})'])
+        n = self.name()
+        def make():
+            self.vars[t] += [i, n]
+            before = []
+            if self.rnd.random() < 0.3:
+                before.append(f'if({self.cond()}, {{ {self.rnd.choice(["break", "continue"])}; }})')
+            if self.rnd.random() < 0.4:
+                before.append(self.claim_stmt())
+            return self.inner(depth, before)
+        start = self.rnd.choice([0, 0, 0, 1])
+        body = self.scoped(make)
+        step = self.rnd.choice([f'({i} + {t}(1))', f'{i}.wrapping_add({t}(1))'])
+        out = f'{n} := {end};\n  (mut({i}) : {t}) = {t}({start});\n  while({i} < {n}, {i} = {step}, {body})'
+        self.vars[t] += [i, n]
+        return out
+
+    def stmt(self, depth):
+        k = self.rnd.random()
+        if k < 0.12:
+            t = self.rnd.choice(INTS)
+            return self.local(t, self.expr(t))
+        if k < 0.42:
+            t, p = self.write()
+            return f'{p} = {self.expr(t)}'
+        if k < 0.5:
+            t, p = self.write()
+            q = self.name()
+            e = self.name()
+            return f'{e} := {self.expr(t)};\n  {q} := &mut {p};\n  {q}.* = {q}.*.wrapping_add({e})'
+        if k < 0.64 and depth < 4:
+            c = self.cond()
+            if self.rnd.random() < 0.5:
+                return f'if({c}, {self.inner(depth)})'
+            return f'if({c}, {self.inner(depth)}, {self.inner(depth)})'
+        if k < 0.68:
+            return f'if({self.cond()}, {{ return({self.expr(self.ret, 1)}); }})'
+        if k < 0.8 and depth < 3:
+            return self.loop(depth)
+        if k < 0.88 and self.earlier:
+            return self.call()
+        return self.claim_stmt()
+
+    def run(self):
+        out, args = [], []
+        for k, (p, t) in enumerate(self.params):
+            pick = lambda j, ty: f'{ty}(_edge(_mix(usize({self.n}), k, usize({j}))))'
+            if t == '&mut Rec':
+                out.append(f'mut({p}) := Rec(f : {pick(k, "i32")}, g : {pick(k + 10, "u8")})')
+                args.append(f'&mut {p}')
+            elif t.startswith('&mut '):
+                out.append(f'(mut({p}) : {t[5:]}) = {pick(k, t[5:])}')
+                args.append(f'&mut {p}')
+            else:
+                args.append(pick(k, t))
+        out.append(f'_r := f{self.n}({", ".join(args)})')
+        return f'    if(which == usize({self.n}), {{ ' + '; '.join(out) + '; });\n'
+
+
+def program(seed, functions, inputs):
+    rnd = random.Random(seed)
+    fns = []
+    for n in range(functions):
+        fns.append(Fn(rnd, n, [f for f in fns if len(f.text) < 700]))
+    main = '''main :: (fn() -> unit)({
+  argv := args();
+  which := argv(usize(1)).parse(usize).unwrap_or(usize(0));
+  (mut(k) : usize) = argv(usize(2)).parse(usize).unwrap_or(usize(0));
+  while(k < usize(%d), k = (k + usize(1)), {
+    eprintln(`@${k}`);
+%s  });
+});
+export(main);
+''' % (inputs, ''.join(f.run() for f in fns))
+    return HEAD + ''.join(f.text for f in fns) + main
+
+
+ROW = re.compile(r'^\S*?([^/\s:]+\.yo:\d+:\d+): (?:\S+: )?(.*?): (proved|runs|cannot run|nothing to prove)')
+AT = re.compile(r'\(at \S*?([^/\s:]+\.yo:\d+:\d+)\)')
+
+
+def judge(opts, seed, where):
+    """(rows, proved, places that failed, calls that ended well, faults) of one program."""
+    name = f'g{seed}'
+    path = os.path.join(where, f'{name}.yo')
+    with open(path, 'w') as f:
+        f.write(program(seed, opts.functions, opts.inputs))
+    exe = os.path.join(where, name)
+    c = subprocess.run([opts.yo, 'compile', path, '--std-path', os.path.abspath(opts.std_path), '--report', '--optimize', '1', '-o', exe] + opts.compile, capture_output=True, text=True, cwd=where)
+    if c.returncode != 0 or not os.path.exists(exe):
+        lines = [l for l in (c.stdout + c.stderr).split('\n') if l]
+        at = next((i for i, l in enumerate(lines) if l.startswith('error')), max(0, len(lines) - 12))
+        return dict(seed=seed, broken='\n'.join(lines[at:at + 12]))
+    open_, proved, rows = set(), set(), 0
+    for line in c.stdout.split('\n'):
+        m = ROW.match(line)
+        if m:
+            rows += 1
+            (proved if m.group(3) == 'proved' and ' of ' not in m.group(2) else open_).add(m.group(1))
+    watched = proved - open_
+    failed, ended, faults = set(), 0, []
+    for fn in range(opts.functions):
+        k = 0
+        while k < opts.inputs:
+            r = subprocess.run([exe, str(fn), str(k)], capture_output=True, text=True, timeout=120)
+            at = [int(l[1:]) for l in r.stderr.split('\n') if re.fullmatch(r'@\d+', l)]
+            last = at[-1] if at else k
+            ended += last - k + (r.returncode == 0)
+            if r.returncode == 0:
+                break
+            m = AT.search(r.stderr + r.stdout)
+            if not m:
+                faults.append(f'{name}: f{fn} on input {last} ended with {r.returncode} and named no place: {(r.stderr + r.stdout)[-200:]!r}')
+                break
+            failed.add(m.group(1))
+            if m.group(1) in watched:
+                faults.append(f'{name}: f{fn} on input {last}: a proved check failed at {m.group(1)}: {path}')
+                break
+            k = last + 1
+    return dict(seed=seed, broken=None, rows=rows, proved=len(watched), failed=len(failed), ended=ended, faults=faults)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--yo', required=True)
+    p.add_argument('--std-path', default='./std')
+    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--programs', type=int, default=8)
+    p.add_argument('--functions', type=int, default=24)
+    p.add_argument('--inputs', type=int, default=200)
+    p.add_argument('--jobs', type=int, default=8)
+    p.add_argument('--keep', help='write the programs to this directory and leave them there')
+    p.add_argument('--compile', action='append', default=[], help='an option more for `yo compile`')
+    opts = p.parse_args()
+    opts.yo = os.path.abspath(opts.yo)
+    with tempfile.TemporaryDirectory() as tmp:
+        where = os.path.abspath(opts.keep or tmp)
+        os.makedirs(where, exist_ok=True)
+        with ThreadPoolExecutor(opts.jobs) as pool:
+            got = list(pool.map(lambda s: judge(opts, s, where), range(opts.seed, opts.seed + opts.programs)))
+    broken = [g for g in got if g['broken']]
+    good = [g for g in got if not g['broken']]
+    for g in broken:
+        print(f'g{g["seed"]} did not compile:\n{g["broken"]}')
+    faults = [f for g in good for f in g['faults']]
+    for f in faults:
+        print(f)
+    total = lambda k: sum(g[k] for g in good)
+    print(f'{len(good)} program(s): {total("rows")} checks, {total("proved")} proved places watched, {total("failed")} other places failed, {total("ended")} calls returned; {len(faults)} fault(s), {len(broken)} did not compile')
+    sys.exit(1 if faults or broken else 0)
+
+
+if __name__ == '__main__':
+    main()

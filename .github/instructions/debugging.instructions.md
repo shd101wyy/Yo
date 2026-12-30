@@ -148,6 +148,10 @@ A name `inner=false` in `[cap-fb]` that survives `[cap-track]`, appears in `[cap
 
 To tell which emitter a miscompile belongs to, compile under both. In the C, a printed body names its locals `__yo_l<N>` and its labels `__yo_s<N>`, after the locals and statements of `YO_YIR=dump:<name>`.
 
+### Leaving proved checks out: `YO_ERASE_PROVED_CHECKS`
+
+`--proved-checks erase` (PROOF_KERNEL step KE) is refused, whatever prints the C, until its gate is met: a wrong proof would take a check out of a program. `YO_ERASE_PROVED_CHECKS=1` lets the compiler's own tests and the runs of that gate use it. The CLI case `compile-refuses-to-erase-proved-checks` holds the refusal. Opening the setting is its own decision; the default printer has no say in it.
+
 ### The LLVM backend: `YO_BACKEND`
 
 `YO_BACKEND=auto` writes a function as LLVM IR where the LLVM printer (`src/codegen/llvm/`) has all of its lowered body, and leaves every other one to C; `llvm` makes a function it leaves an error; `c` is the default. The program is then the chunked C and one IR unit, `<output>_ir.ll`, compiled by the same clang. `--cc` must be clang, and a wasm target stays on C. `YO_EMIT_REPORT=1` prints which functions came from IR and why each other one did not (`[emit] llvm: …`), and what the C compiler did not say of a header (`[emit] llvm: asked of C: …`): the layout of a type, and whether a function returns twice, which keeps its caller in C. The answers come from the C compiler (`src/codegen/llvm/probe.yo`), so under `--skip-c-compiler` a clang must still be what `--cc` names. A wrong answer that `YO_BACKEND=c` does not give is in one of the printed functions.

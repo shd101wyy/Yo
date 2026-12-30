@@ -84,6 +84,9 @@ BuildArtifact :: struct(
   /// plans/reference/CHUNKED_C_EMISSION.md. Same "must be passed explicitly" caveat
   /// as `emit_c_to` above: a `?=` default needs a compile-time-known value.
   emit_chunks : usize,
+  /// The artifact is built without the proved checks that may go
+  /// (`proved_checks`, PROOF_KERNEL §11.2, step KE).
+  erase_proved_checks : bool,
   link_libraries : ArrayList(String),
   include_paths : ArrayList(String),
   library_paths : ArrayList(String),
@@ -232,6 +235,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        erase_proved_checks : artifact.erase_proved_checks,
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -261,6 +265,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        erase_proved_checks : artifact.erase_proved_checks,
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -290,6 +295,7 @@ impl(
         sanitize : artifact.sanitize.clone(),
         emit_c_to : artifact.emit_c_to.clone(),
         emit_chunks : artifact.emit_chunks,
+        erase_proved_checks : artifact.erase_proved_checks,
         link_libraries : artifact.link_libraries.clone(),
         include_paths : artifact.include_paths.clone(),
         library_paths : artifact.library_paths.clone(),
@@ -926,7 +932,8 @@ _build_new_artifact :: (
     optimize : &String,
     sanitize : &String,
     emit_c_to : &String,
-    emit_chunks : usize
+    emit_chunks : usize,
+    erase_proved_checks : bool
   ) -> BuildArtifact
 )(
   BuildArtifact(
@@ -938,6 +945,7 @@ _build_new_artifact :: (
     sanitize : sanitize.clone(),
     emit_c_to : emit_c_to.clone(),
     emit_chunks : emit_chunks,
+    erase_proved_checks : erase_proved_checks,
     link_libraries : ArrayList(String).new(),
     include_paths : ArrayList(String).new(),
     library_paths : ArrayList(String).new(),
@@ -952,6 +960,16 @@ _build_new_artifact :: (
     package_name : String.new()
   )
 );
+/// The argument `proved_checks` of an artifact builtin: `"keep"`, which is also what
+/// no argument means, or `"erase"`. std/build.yo passes none until its configs have
+/// the field (plans/backlog/SEED_VERSION_AUTOMATION.md).
+_build_erases_proved_checks :: (fn(args : &ArrayList(AstExpr), idx : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(bool, AnyError))({
+  v := try(_build_extract_string_or(args, idx, "proved_checks", String.from("keep"), expr, ctx));
+  if((v != "keep") && (v != "erase"), {
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Build function: argument ${(idx + usize(1)).to_string()} (proved_checks) takes "keep" or "erase", got "${v}"`)))));
+  });
+  .Ok(v == "erase")
+});
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
 /// (system-library branch) and `__yo_build_link_system_library`.
@@ -1152,8 +1170,8 @@ evaluate_yo_build_functions :: (
     // The heap is the root module's `global_allocator`, not a build setting
     // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1), so there is no allocator
     // argument.
-    if(args.len() > usize(7), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 7 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks), got ${args.len()}`)))));
+    if(args.len() > usize(8), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 8 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks, proved_checks), got ${args.len()}`)))));
     });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
@@ -1162,7 +1180,8 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(4), "sanitize", String.from("none"), expr, ctx)),
       try(_build_extract_string_or(&args, usize(5), "emit_c_to", String.new(), expr, ctx)),
-      try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx))
+      try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx)),
+      try(_build_erases_proved_checks(&args, usize(7), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1180,7 +1199,8 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       String.from("none"),
       String.new(),
-      usize(0)
+      usize(0),
+      try(_build_erases_proved_checks(&args, usize(4), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_static_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
@@ -1198,7 +1218,8 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(3), "optimize", String.from("debug"), expr, ctx)),
       String.from("none"),
       String.new(),
-      usize(0)
+      usize(0),
+      try(_build_erases_proved_checks(&args, usize(4), expr, ctx))
     );
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_shared_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());

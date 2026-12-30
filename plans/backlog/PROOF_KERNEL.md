@@ -723,8 +723,15 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >    evaluation and then go on to the printer, without the checks that may go. Each such body is validated again.
 > 6. **The setting: `yo compile` has it, behind the printer's knob.** `YO_EMIT_VIA=yir yo compile a.yo --proved-checks erase` leaves the checks out, and
 >    its line ends with `erased 3 proved checks (set acaea18c), every other check still runs`. It is refused without the knob, and
->    `--help` does not name it before v0.2.98. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
->    with every check. Still to write: `proved_checks` in `build.yo` with `yo build`'s line, and the report's reason why a proved check stays.
+>    `--help` does not name it before v0.2.98. `yo build` has it too: the three artifact builtins read `proved_checks`
+>    (`"keep"` or `"erase"`), `yo build --proved-checks keep|erase` takes the place of what the build file says, and the build prints the
+>    same line, in which a check counts as erased when one of its programs left it out. Such a program is not taken from the shared cache
+>    and does not start from a copy of the watch. With `--report` a proved check says `erased`, or why it stays. Five programs of `tests/cli-cases` print the same with 250 to 360 checks of std erased as
+>    with every check. Still to write: the field in `std/build.yo`'s configs, which comes with the manual when the setting is public
+>    ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)); and `assert`, a call of a std function and no `check` statement, whose
+>    proved ones all stay so far.
+>    **It is refused with a message of its own until the coordinator opens it**, under every printer; `YO_ERASE_PROVED_CHECKS=1` is for the
+>    tests and for the runs of the gate (the CLI case `compile-refuses-to-erase-proved-checks`).
 > 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
 >    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a
@@ -996,8 +1003,8 @@ Why the rule is sound is an induction on a run (VERDICTS-136, Q3).
 > would not do: it allows an operation with a guard, which can end a run, and refuses an assignment to a local, which harms nothing.
 >
 > *As built (2026-12-29, `src/verifier/erasable.yo`):* 1, 2 and 3 hold; what a closure captured counts as a global in 2, because
-> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report does
-> not say yet why a proved check would stay.
+> its next call finds it again (`changes_outside`, `src/yir/erase.yo`). 4 is not built: every copy stays. The report of
+> a build that erases says why a proved check stays (`leave_out`, `src/verifier/prove.yo`).
 
 > **Note, 2026-12-25 (KY; ruled by the coordinator).** The generator walks the body of any small callee it knows,
 > with a contract or without one, because the form cannot yet tell a callee's `ensures` from the rest of its body
@@ -1036,8 +1043,8 @@ Nothing here checks that a clause says what was meant. That stays with VERDICTS-
 **When Z3 leaves at K6** (K-D12), N2 and N3 end, and the two faults they look for need a judge that is not our own search:
 
 - *The kernel and the encoder* have one: Lean's own kernel is given the same theorems every night (N5). K3 adds a
-  larger corpus and is not a condition. But N5 has to run: both nights so far (2026-12-28 and 29) ended red before Lean saw a
-  proof, over fixtures that `yo check` refuses. **KE waits for its first green night, and K6 for ten in a row.**
+  larger corpus and is not a condition. But N5 has to run: the nights of 2026-12-28 and 29 ended red before Lean saw a
+  proof, over fixtures that `yo check` refuses. 2026-12-30 was the first green one, which KE waited for. **K6 waits for ten in a row.**
 - *The generator* has none that reads its rules. So Z3 leaves on two conditions. Every rule of the generator has, in
   `tests/prove-yir`, programs whose marked checks fail in a run, and Z3 has judged that none of these is provable. And from
   then on a new rule comes with such programs, which Yo's own search, at parity by then, must not prove, and with
