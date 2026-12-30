@@ -174,7 +174,9 @@ test("Async test", {
   `tests/cli-cases/compile-comptime-assert-in-fn-body`.
 - `comptime_expect_error(expr, "text")`: expects a compile-time error whose message or help contains
   `text`. Always pass `text`: the one-argument form goes green on any unrelated error. It handles
-  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body.
+  evaluator-level rejections, including an `impl(...)` inside a `test(...)` body. A borrow error of the argument is found by the
+  loan-facts pass, which judges the body around the call with the argument in its place (`src/evaluator/loans/expected.yo`): the
+  answer comes when that body ends, and a call that no judged body holds (a generic function that nothing calls) is an error.
 - A diverging panic in a VALUE-position `match`/`cond` arm uses `__yo_panic("...")`: `std/assert`'s
   `panic` returns `unit` and cannot adopt the sibling arm's type.
 - Prefer `opt.is_none()` over `opt == Option(T).None`: the latter needs `Eq` specialized on the payload.

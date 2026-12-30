@@ -71,6 +71,18 @@ loan_errors_take :: (fn(ensures(first.is_none() || pass_decides(), g_loan_errors
   g_loan_errors.with_mut(xs => xs.clear());
   first_error
 });
+/// How many errors are kept.
+loan_errors_kept :: (fn(ensures(n == g_loan_errors.with(xs => xs.len()))) -> (n : usize))(g_loan_errors.with(xs => xs.len()));
+/// The errors kept past the first `kept`, which alone stay.
+loan_errors_past :: (fn(kept : usize, ensures(g_loan_errors.with(xs => xs.len()) <= kept)) -> (errors : ArrayList(YoError)))(
+  g_loan_errors.with_mut({ kept }(xs) => {
+    mut(past) := ArrayList(YoError).new();
+    while(xs.len() > kept, {
+      past.push(xs.remove(kept));
+    });
+    past
+  })
+);
 /// Whether a rejection with `code` is the loan-facts pass's to judge
 /// (LOAN_FACTS_PASS.md §6.6).
 _pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
@@ -479,4 +491,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);

@@ -93,7 +93,7 @@
 { EvalValue, create_unknown_val, EvalValueNode, is_type_value, value_contains_unknown } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_ptr } :: import("../../types/creators.yo");
-{ is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type } :: import("../../types/guards.yo");
+{ is_some_type, is_struct_type, is_void_type, is_type_hierarchy_type, is_unit_type, is_never_type } :: import("../../types/guards.yo");
 { is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
@@ -2109,6 +2109,7 @@ evaluate_begin_expression :: (
     });
     sr_r := try(sr_res);
     try(raise_pass_errors(ctx));
+    try(_end_has_the_returned_type(&sr_r, env_in, ctx));
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&sr_r)), .Some(sr_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(sr_info.ty()), ctx)), .None => ());
     local_borrows_truncate(lb_mark);
     return(.Ok(sr_r));
@@ -2127,10 +2128,79 @@ evaluate_begin_expression :: (
   body_r := try(body_res);
   if(is_evaluating_function_body_begin_block, {
     try(raise_pass_errors(ctx));
+    try(_end_has_the_returned_type(&lb_r, env_in, ctx));
   });
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body_r)), .Some(lb_info) => try(_reject_brace_block_for_struct(expr, Option(TypeValue).Some(lb_info.ty()), ctx)), .None => ());
   local_borrows_truncate(lb_mark);
   .Ok(body_r)
+});
+/// Validate Impl return types across multiple return statements: a fn whose
+/// declared return is an `Impl(...)` SomeType uses STATIC dispatch, so every
+/// `return(...)`, and the value at the end of the body, must have the same
+/// concrete type. The first one's concrete type is recorded in
+/// `ctx.function_return_impl_concrete_type` (seeded FRESH per
+/// body/specialization eval by create_function_body_evaluation_context
+/// and the helper.yo / comptime-fn.yo save-restore sites); each later
+/// one, `value` of the type `ty`, must be compatible with it.
+_one_type_behind_impl :: (
+  fn(
+    value : &AstExpr,
+    ty : &TypeValue,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    ensures(match(&r, .Ok(_) => true, .Err(_) => ctx.function_return_impl_concrete_type.is_some()))
+  ) -> (r : Result(unit, AnyError))
+)({
+  // The declared result, for the static-dispatch hint below.
+  declared := match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(fb.kind, .FunctionBody => match(&fb.func_type, .Some(Rc(.Func({ result }))) => t_slot_pointee(result), _ => return(.Ok(()))), _ => return(.Ok(()))),
+    .None => return(.Ok(()))
+  );
+  if(!is_some_type(&declared), {
+    return(.Ok(()));
+  });
+  seen := match(ctx.function_return_impl_concrete_type.clone(), .Some(list) => list, .None => return(.Ok(())));
+  match(
+    seen.get(usize(0)),
+    .Some(first) => {
+      // Two `return`s of one function give it two
+      // different futures (rejection 2 of
+      // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630).
+      if(futures_differ(&first.concrete_type, ty), {
+        try(raise_two_futures_in_one_slot(ast_expr_token(value), ty));
+      });
+      if(!are_types_compatible(&first.concrete_type, ty), {
+        mut(entries) := ArrayList(TokenAndError).new();
+        entries.push(
+          TokenAndError(
+            token : ast_expr_token(value),
+            error_message : `All return statements must return the same concrete type for Impl(...).\nImpl(...) uses static dispatch and requires the same concrete type across all returns.\n${impl_dispatch_hint(&declared, &String.from("Consider using Dyn(...) for dynamic dispatch if different concrete types are needed."))}`
+          )
+        );
+        entries.push(TokenAndError(token : Rc.clone(first.token), error_message : `First return has concrete type: ${type_to_string(&first.concrete_type)}`));
+        entries.push(TokenAndError(token : ast_expr_token(value), error_message : `Conflicting return has concrete type: ${type_to_string(ty)}`));
+        return(.Err(dyn(Box.new(format_error_messages(&entries)))));
+      });
+    },
+    .None => {
+      mut(one) := ArrayList(ImplConcreteTypeInfo).new();
+      one.push(ImplConcreteTypeInfo(concrete_type : Rc.clone(ty.*), env : Rc.clone(env.*), token : ast_expr_token(value)));
+      ctx.function_return_impl_concrete_type = Option(ArrayList(ImplConcreteTypeInfo)).Some(one);
+    }
+  );
+  .Ok(())
+});
+/// `_one_type_behind_impl` for the value at the end of `body`, when a `return`
+/// before it gave one: a body that always leaves by its `return`s has none.
+_end_has_the_returned_type :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, ensures(match(&r, .Ok(_) => true, .Err(_) => ctx.function_return_impl_concrete_type.is_some()))) -> (r : Result(unit, AnyError)))({
+  returned := match(&ctx.function_return_impl_concrete_type, .Some(list) => !list.is_empty(), .None => false);
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)), .Some(i) => i, .None => return(.Ok(())));
+  if(!returned || has_any_control_flow(info.control_flow()) || is_unit_type(&info.ty()) || is_never_type(&info.ty()), {
+    return(.Ok(()));
+  });
+  tail := match(body, Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(body, BK_BEGIN, Option(usize).None) && !args.is_empty(), Rc.clone(&args(args.len() - usize(1))), Rc.clone(body.*)), Rc(.Atom(..)) => Rc.clone(body.*));
+  _one_type_behind_impl(&tail, &info.ty(), env, ctx)
 });
 _evaluate_begin_expression_impl :: (
   fn(
@@ -2403,90 +2473,7 @@ _evaluate_begin_expression_impl :: (
             .Some(ri) => env_adopt(&env, &ri.env()),
             .None => ()
           );
-          // Validate Impl return types across multiple return statements
-          // a fn whose declared return is an `Impl(...)`
-          // SomeType uses STATIC dispatch, so every `return(...)` must produce
-          // the same concrete type. The first return's concrete type is
-          // recorded in `ctx.function_return_impl_concrete_type` (seeded FRESH per
-          // body/specialization eval by create_function_body_evaluation_context
-          // and the helper.yo / comptime-fn.yo save-restore sites); each later
-          // return must be compatible with it.
-          // The declared result, for the static-dispatch hint below.
-          (ir_declared_ty : TypeValue) = match(
-            &ctx.is_evaluating_function_body_or_async_block,
-            .Some(ir_fb) => match(&ir_fb.func_type, .Some(Rc(.Func({ result : ir_ret }))) => t_slot_pointee(&ir_ret.*), _ => Rc.new(TypeValueNode.Unit)),
-            .None => Rc.new(TypeValueNode.Unit)
-          );
-          (ir_declared_impl : bool) = match(
-            &ctx.is_evaluating_function_body_or_async_block,
-            .Some(ir_fb) => match(
-              ir_fb.kind,
-              .FunctionBody => match(
-                &ir_fb.func_type,
-                .Some(Rc(.Func({ result : ir_ret }))) => is_some_type(&t_slot_pointee(&ir_ret.*)),
-                .Some(_) => false,
-                .None => false
-              ),
-              _ => false
-            ),
-            .None => false
-          );
-          if(ir_declared_impl, {
-            match(
-              ctx.function_return_impl_concrete_type.clone(),
-              .Some(ir_list) => {
-                if(ir_list.len() > usize(0), {
-                  match(
-                    ir_list.get(usize(0)).cloned(),
-                    .Some(ir_first) => {
-                      // Two `return`s of one function give it two
-                      // different futures (rejection 2 of
-                      // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630).
-                      if(futures_differ(&ir_first.concrete_type, &ret_info.ty()), {
-                        try(raise_two_futures_in_one_slot(ast_expr_token(&expr_to_eval), &ret_info.ty()));
-                      });
-                      if(!are_types_compatible(&ir_first.concrete_type, &ret_info.ty()), {
-                        ir_entries := ArrayList(TokenAndError).new();
-                        ir_entries.push(
-                          TokenAndError(
-                            token : ast_expr_token(&expr_to_eval),
-                            error_message : `All return statements must return the same concrete type for Impl(...).\nImpl(...) uses static dispatch and requires the same concrete type across all returns.\n${impl_dispatch_hint(&ir_declared_ty, &String.from("Consider using Dyn(...) for dynamic dispatch if different concrete types are needed."))}`
-                          )
-                        );
-                        ir_entries.push(
-                          TokenAndError(
-                            token : Rc.clone(ir_first.token),
-                            error_message : `First return has concrete type: ${type_to_string(&ir_first.concrete_type)}`
-                          )
-                        );
-                        ir_entries.push(
-                          TokenAndError(
-                            token : ast_expr_token(&expr_to_eval),
-                            error_message : `Conflicting return has concrete type: ${type_to_string(&ret_info.ty())}`
-                          )
-                        );
-                        return(.Err(dyn(Box.new(format_error_messages(&ir_entries)))));
-                      });
-                    },
-                    .None => ()
-                  );
-                }, {
-                  // Stored back through the context: the binding is a copy
-                  // once collections are values.
-                  grown := ir_list.clone();
-                  grown.push(
-                    ImplConcreteTypeInfo(
-                      concrete_type : Rc.clone(ret_info.ty()),
-                      env : Rc.clone(env),
-                      token : ast_expr_token(&expr_to_eval)
-                    )
-                  );
-                  ctx.function_return_impl_concrete_type = Option(ArrayList(ImplConcreteTypeInfo)).Some(grown);
-                });
-              },
-              .None => ()
-            );
-          });
+          try(_one_type_behind_impl(&expr_to_eval, &ret_info.ty(), &env, ctx));
           out := new_expr_info(&env, &ret_info.ty());
           out.set_value(ret_info.value());
           out.set_control_flow(Option(ControlFlowFlags).Some(control_flow_of(.Return)));
