@@ -22,9 +22,10 @@ if [ $# -gt 0 ]; then
   for file in lean-slice-license.md lean-slice-notice.md; do
     [ -s "$1/std/spec/$file" ] || bad "$1/std/spec/$file is missing"
   done
-  # The section of mimalloc is the text of the vendored version.
-  python3 -I -c 'import sys; sys.exit(open(sys.argv[1], encoding="utf-8").read().strip() not in open(sys.argv[2], encoding="utf-8").read())' \
-    vendor/mimalloc/LICENSE "$notices" || bad "$notices does not have the text of vendor/mimalloc/LICENSE"
+  # The section of mimalloc is the text of the vendored version. No Python here: Windows runners have it under another name.
+  while IFS= read -r line; do
+    [ -z "$line" ] || grep -qxF -- "$line" <(tr -d '\r' < "$notices") || bad "$notices does not have this line of vendor/mimalloc/LICENSE: $line"
+  done < <(tr -d '\r' < vendor/mimalloc/LICENSE)
   [ "$failed" = 0 ] && echo "$1 has the notices"
   exit "$failed"
 fi
@@ -46,6 +47,7 @@ has "Copyright Mathias Bynens"
 has "University of Illinois/NCSA"
 has "END OF TERMS AND CONDITIONS"
 has "Mozilla Public License Version 2.0"
+has "Copyright 2020 Jens Axboe"
 
 # The versions it names are the ones in use.
 value() { # <what> <file> <sed script that prints it>
