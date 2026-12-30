@@ -27,6 +27,7 @@ of the region they opened.
 
 ## Repair
 
-While an alternative is tested, `t.fail` and `t.depth` are the ones of a label after it, bound where the next alternative starts.
+Such an alternative stands in a region of its own. While it is tested, `t.fail` and `t.depth` are the ones of the label after that region, where the
+next alternative starts.
 
 Tests: `tests/match-or-variants.test.yo`.
