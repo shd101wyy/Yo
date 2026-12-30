@@ -1,0 +1,69 @@
+//! The scan behind the `unused import` warning (src/unused-imports.yo).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ scan_imports, is_unused_import, import_list_rewrite } :: import("../../src/unused-imports.yo");
+/// The unused names of `text`, joined by a space.
+unused_in :: (fn(text : &(str, static)) -> String)({
+  src := String.from(text);
+  path := String.from("t.yo");
+  out := ArrayList(String).new();
+  lists := scan_imports(&src, &path).unwrap();
+  for(&lists, l => {
+    for(&l.names, n => {
+      if(is_unused_import(n), {
+        out.push(n.name.clone());
+      });
+    });
+  });
+  out.join(" ")
+});
+/// `text` with its import lists rewritten.
+rewritten :: (fn(text : &(str, static)) -> String)({
+  src := String.from(text);
+  path := String.from("t.yo");
+  lists := scan_imports(&src, &path).unwrap();
+  out := String.new();
+  (cur : usize) = usize(0);
+  for(&lists, l => {
+    (end : usize) = usize(0);
+    match(
+      import_list_rewrite(&src, l, &mut end),
+      .Some(r) => {
+        out.push_str(src.substring(cur, l.open).as_str());
+        out.push_str(r.as_str());
+        cur = end;
+      },
+      .None => ()
+    );
+  });
+  out.push_str(src.substring(cur, src.len()).as_str());
+  out
+});
+test("a name nobody writes again is unused", {
+  assert(unused_in("{ a, b } :: import(\"m\");\nx := a;\n") == "b", "b is unused");
+  assert(unused_in("{ a } :: import(\"m\");\n{ b } :: import(\"n\");\n") == "a b", "two statements");
+});
+test("a rename binds the second name", {
+  assert(unused_in("{ a : b } :: import(\"m\");\nx := a;\n") == "b", "the source name is not the bound one");
+  assert(unused_in("{ a : b } :: import(\"m\");\nx := b;\n") == "", "used under the new name");
+});
+test("what counts as a use", {
+  assert(unused_in("{ f } :: import(\"m\");\nx := `is ${f(1)}`;\n") == "", "a template interpolation");
+  assert(unused_in("{ f } :: import(\"m\");\nx := `is ${`${f}`}`;\n") == "", "a nested template");
+  assert(unused_in("{ T } :: import(\"m\");\nderive(P, T);\n") == "", "a derived trait");
+  assert(unused_in("{ a } :: import(\"m\");\nexport(a);\n") == "", "a re-export");
+});
+test("what does not count", {
+  assert(unused_in("{ a } :: import(\"m\");\n// a\nx := \"a\";\n") == "a", "a comment and a string");
+  assert(unused_in("{ a } :: import(\"m\");\nx := y.a;\nz := .a;\n") == "a", "a member and a variant");
+});
+test("a `_` name, a bare import and a spread are not reported", {
+  assert(unused_in("{ a : _a, _b } :: import(\"m\");\n") == "", "silent names");
+  assert(unused_in("import(\"m\");\n{ ...(x) } :: import(\"m\");\n") == "", "bare and spread");
+});
+test("the rewrite", {
+  assert(rewritten("{ a, b, c : d } :: import(\"m\");\nx := a;\n") == "{ a } :: import(\"m\");\nx := a;\n", "one name stays");
+  assert(rewritten("{ a } :: import(\"m\");\n") == "import(\"m\");\n", "an empty list is a bare import");
+  assert(rewritten("{\n  // why\n  a\n} :: import(\"m\");\n") == "{\n  // why\n  a\n} :: import(\"m\");\n", "a commented list is left");
+});

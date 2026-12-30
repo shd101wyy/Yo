@@ -248,6 +248,7 @@
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
+{ scan_imports, is_unused_import, import_list_rewrite } :: import("./unused-imports.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { set_debug_info } :: import("./debug-info.yo");
@@ -2459,6 +2460,130 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
     });
   });
 });
+/// Warn for every imported name that its file does not use
+/// (plans/backlog/UNUSED_CODE_WARNINGS.md; src/unused-imports.yo). `targets`
+/// are the files of the command, `reached` the modules it evaluated: of those,
+/// the ones of the targets' project are warned about, as for module names.
+warn_unused_imports :: (fn(targets : &ArrayList(String), reached : &ArrayList(String)) -> unit)({
+  if(!warnings_enabled() || targets.is_empty(), {
+    return;
+  });
+  anchor_abs := _resolve_for_match(&module_fs_path(&targets(usize(0))));
+  root := match(
+    find_manifest(&_mn_parent(&anchor_abs)),
+    .Some(m) => Option(String).Some(_mn_parent(&_resolve_for_match(&m))),
+    .None => Option(String).None
+  );
+  cache_root := _resolve_for_match(get_global_cache_dir());
+  seen := HashSet(String).new();
+  paths := targets.clone();
+  match(
+    &root,
+    .Some(dir) => {
+      (ri : usize) = usize(0);
+      while(ri < reached.len(), ri = (ri + usize(1)), {
+        if(_resolve_for_match(&module_fs_path(&reached(ri))).starts_with(`${dir}/`), {
+          paths.push(reached(ri).clone());
+        });
+      });
+    },
+    .None => ()
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < paths.len(), i = (i + usize(1)), {
+    abs := _resolve_for_match(&module_fs_path(&paths(i)));
+    if(!abs.ends_with(".yo") || abs.starts_with(`${cache_root}/`) || _module_name_exempt(&abs) || !seen.insert(abs.clone()), {
+      continue;
+    });
+    src := match(read_file_sync(abs.clone()), .Ok(bytes) => source_text(bytes), .Err(_e) => continue);
+    lists := match(scan_imports(&src, &abs), .Some(ls) => ls, .None => continue);
+    lines := src.split("\n").map(piece => piece.to_string()).collect(ArrayList(String));
+    shown := _mn_display(&abs);
+    for(&lists, l => {
+      for(&l.names, n => {
+        if(is_unused_import(n), {
+          emit_scoped_warning(
+            Diagnostic(
+              code : Option(String).None,
+              severity : Severity.Warning,
+              message : tr(`unused import \`${n.name}\``, `未使用的导入 \`${n.name}\``),
+              span : Span(path : shown.clone(), row : usize(n.row), col : usize(n.col), len : n.name.chars().count()),
+              source_line : match(lines.get(usize(n.row)).cloned(), .Some(text) => text, .None => String.new()),
+              help : Option(String).Some(
+                tr(
+                  `\`yo fix ${shown} --unused-imports\` removes it, or rename it \`${n.name} : _${n.name}\` to keep it`,
+                  `\`yo fix ${shown} --unused-imports\` 会删除它；若要保留，改名为 \`${n.name} : _${n.name}\``
+                )
+              )
+            )
+          );
+        });
+      });
+    });
+  });
+});
+/// `yo fix <path>... --unused-imports`: remove the imported names that their
+/// file does not use (src/unused-imports.yo). It reads tokens and evaluates
+/// nothing. A list left empty stays as `import("...");`, a list with a comment
+/// inside is named and left. Every rewritten file is formatted.
+_run_fix_unused_imports :: (fn(files : &ArrayList(String), dry_run : bool, io : Io, ensures(r.is_ok() || !files.is_empty())) -> (r : Result(usize, AnyError)))({
+  (total : usize) = usize(0);
+  (n_files : usize) = usize(0);
+  for(files, file_ref => {
+    file := file_ref.*.clone();
+    src := source_text(try(io.await(read(Path.new(file.as_str()), io))));
+    lists := match(
+      scan_imports(&src, &file),
+      .Some(ls) => ls,
+      .None => {
+        println(`fix: ${file} does not lex; left as it is`);
+        continue;
+      }
+    );
+    edits := ArrayList(_LcEdit).new();
+    (here : usize) = usize(0);
+    for(&lists, l => {
+      (end : usize) = usize(0);
+      replacement := import_list_rewrite(&src, l, &mut end);
+      for(&l.names, n => {
+        if(is_unused_import(n), {
+          line := (n.row + u32(1));
+          if(l.commented, {
+            println(`fix: ${file}:${line.to_string()}: unused import \`${n.name}\` is in a list with a comment; left as it is`);
+          }, {
+            here = (here + usize(1));
+            println(`fix: ${file}:${line.to_string()}: unused import \`${n.name}\``);
+          });
+        });
+      });
+      match(
+        replacement,
+        .Some(text) => edits.push(_LcEdit(start : l.open, end : end, text : text)),
+        .None => ()
+      );
+    });
+    if(here > usize(0), {
+      total = (total + here);
+      n_files = (n_files + usize(1));
+      if(!dry_run, {
+        try(io.await(rewrite_file(file.as_str(), _lc_apply(&src, &mut edits).as_str(), io)));
+        fmt_argv := ArrayList(String).new();
+        fmt_argv.push(String.from("yo"));
+        fmt_argv.push(String.from("fmt"));
+        fmt_argv.push(file.clone());
+        try(run_fmt(&fmt_argv, io));
+      });
+    });
+  });
+  if(total > usize(0), {
+    if(dry_run, {
+      println(`fix: dry run — would remove ${total.to_string()} unused import(s) in ${n_files.to_string()} file(s)`);
+    }, {
+      println(`fix: removed ${total.to_string()} unused import(s) in ${n_files.to_string()} file(s)`);
+    });
+  });
+  .Ok(total)
+});
 /// One string literal the module-names fix may rewrite: its position (the
 /// token's 0-based row and rune column) and its text, quotes included.
 _MnLit :: struct(row : usize, col : usize, raw : String);
@@ -3118,7 +3243,7 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns] [--unused-imports]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
@@ -3130,6 +3255,7 @@ run_fix :: (
   (one_clause : bool) = false;
   (spec_baseline : bool) = false;
   (rest_patterns : bool) = false;
+  (unused_imports : bool) = false;
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -3176,6 +3302,10 @@ run_fix :: (
         spec_baseline = true;
         ai = (ai + usize(1));
       },
+      (a == "--unused-imports") => {
+        unused_imports = true;
+        ai = (ai + usize(1));
+      },
       (a == "--rest-patterns") => {
         rest_patterns = true;
         ai = (ai + usize(1));
@@ -3190,7 +3320,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--generic-bounds] [--unsafe-wraps] [--sink] [--loop-clauses] [--one-clause] [--spec-baseline] [--rest-patterns] [--unused-imports]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -3288,6 +3418,14 @@ run_fix :: (
     try(_run_fix_rest_patterns(&files, dry_run, io));
     return(.Ok(()));
   });
+  // `--unused-imports` removes the imported names that a file does not use, by
+  // its tokens.
+  if(unused_imports, {
+    if(try(_run_fix_unused_imports(&files, dry_run, io)) == usize(0), {
+      println(`fix: no repairs applied`);
+    });
+    return(.Ok(()));
+  });
   // `--generic-bounds` writes the bounds E0634 asks for
   // (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-2; src/fix-generic-bounds.yo).
   if(generic_bounds, {
@@ -3332,10 +3470,13 @@ run_fix :: (
   // not a success, and an rc=0 there is the hollow shape this plan exists to
   // remove (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §0).
   (still_failing : usize) = usize(0);
+  // The files that did not evaluate in the last pass.
+  failing := HashSet(String).new();
   while(progress && (pass < usize(10)), {
     progress = false;
     pass = (pass + usize(1));
     still_failing = usize(0);
+    failing.clear();
     // NO cache clear here. Clearing the whole module cache between passes
     // is what made `fix` lie about its own success, and the story is worth
     // keeping because two sessions agreed on the WRONG fix for it first.
@@ -3377,6 +3518,7 @@ run_fix :: (
         continue;
       });
       still_failing = (still_failing + usize(1));
+      failing.insert(file.clone());
       _drop := _take_load_error();
       // The TYPED load stash is the only sound source here. The swallowed-cause
       // stash (§3) was tried and REJECTED: a normal evaluation swallows many
@@ -3505,8 +3647,18 @@ run_fix :: (
     });
   });
   set_mut_repairs_collect(false);
+  // Unused imports go last, and only from a file that evaluates: in one that
+  // does not, a name may look unused because its use is what is wrong.
+  clean := ArrayList(String).new();
+  for(&files, f => {
+    if(!failing.contains(f), {
+      clean.push(f.clone());
+    });
+  });
+  removed_imports := try(_run_fix_unused_imports(&clean, dry_run, io));
   cond(
     dry_run => println(`fix: dry run — nothing written`),
+    ((total_applied == usize(0)) && (removed_imports > usize(0))) => (),
     (total_applied == usize(0)) => println(`fix: no repairs applied`),
     true => println(`fix: applied ${total_applied.to_string()} repair(s) in ${pass.to_string()} pass(es)`)
   );
@@ -3742,6 +3894,7 @@ run_check :: (
   mut(name_scope) := module_cache_keys();
   name_scope.extend(files.clone());
   warn_module_names(&name_scope, &files(usize(0)));
+  warn_unused_imports(&files, &name_scope);
   // Watch modes survive a failing initial pass — that is their whole point.
   // (Phase C, plans/reference/INCREMENTAL_COMPILATION.md; src/check-watch.yo.)
   if(watch_once, {
@@ -7473,6 +7626,9 @@ run_compile :: (
     mut(name_scope) := module_cache_keys();
     name_scope.push(entry_abs.clone());
     warn_module_names(&name_scope, &entry_abs);
+    entry_list := ArrayList(String).new();
+    entry_list.push(entry_abs.clone());
+    warn_unused_imports(&entry_list, &name_scope);
     // §4.9: the evaluation is what opens files, so the record is complete now.
     // Written before codegen so `--skip-codegen` and `--skip-c-compiler`
     // callers get a depfile too.
@@ -14389,6 +14545,9 @@ Options:
                             every function that has no written spec. A file:
                             remove the lines that name no such function; a
                             line is never added
+  --unused-imports          Remove the imported names their file does not
+                            use; only this repair, from the tokens alone
+                            (yo fix also does it for a file that checks)
   --rest-patterns           Write .V(..) for a variant pattern whose
                             sub-patterns are all _, two or more, so a new
                             field of V leaves it compiling. .V(_), a
@@ -14454,6 +14613,9 @@ Examples:
                             规约检查（E0953）的文件。尚无该文件：列出每个
                             没有书面规约的函数。已有该文件：删除不指向这类
                             函数的行；从不添加行
+  --unused-imports          删除文件中未使用的导入名称；只做这一项修复，
+                            仅依据记号（不带选项的 yo fix 对能通过检查的
+                            文件也会做）
   --rest-patterns           子模式全是 _ 且不少于两个的变体模式写成
                             .V(..)，这样 V 增加字段后仍能编译。.V(_)、
                             指名或绑定了字段的模式，以及内部带注释的模式
