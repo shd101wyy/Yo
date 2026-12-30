@@ -1,0 +1,667 @@
+//! std evaluated once: the compiler's memory after std's modules, stored as a
+//! file and mapped by a later run (plans/backlog/COMPILE_TIME.md §5).
+//!
+//! - **Write.** `YO_IMAGE_WRITE=<file>` makes `mm_preload_prelude` evaluate
+//!   std's base modules (`STD_IMAGE_MODULES`) and store what the process holds,
+//!   then the process ends. Its blocks are in one region at a fixed address
+//!   (`src/image-heap.yo`). `yo __std-image` runs it twice. It clears what is no
+//!   data in the two results (`src/image-padding.yo`), so that they differ only
+//!   in the words that point into the executable, which are recorded; if a word
+//!   differs in any other way no image is written.
+//! - **Use.** `mm_preload_prelude` maps the file `<std>.img`, beside the std of
+//!   an installed toolchain, or the one `YO_IMAGE=<file>` names (`off`: none),
+//!   privately at the region's address, corrects the recorded words and copies the module
+//!   variables that hold evaluated state. The image must have been made by this
+//!   executable, for this target, these options and this std (`_key_of`); if one
+//!   of them differs, or the address is taken, std is evaluated as without an
+//!   image, and `YO_IMAGE_VERBOSE=1` says why.
+//! - **Which variables** is `src/module-variables.tsv`: `state` and `key` are
+//!   in the image.
+{ fnv1a64, module_fs_path, is_std_module_key } :: import("./utils.yo");
+{ get_current_target } :: import("./target.yo");
+{ read_file_sync, file_exists_sync } :: import("./manifest.yo");
+{ IMAGE_BASE, IMAGE_SPAN, _address, _at, _word : _region_word } :: import("./image-region.yo");
+{ PaddingRows, PaddingWalk, clear_bytes } :: import("./image-padding.yo");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ String } :: import("std/string");
+{ eprintln } :: import("std/fmt");
+{ memcpy, memcmp, strlen } :: import("std/libc/string");
+{ open_sync, close_sync, write_sync, file_size } :: import("std/sys/file");
+{ O_WRONLY, O_RDONLY, O_RDWR, O_CREAT, O_TRUNC, O_CLOEXEC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
+{ env, current_exe } :: import("std/env");
+{ platform, Platform } :: import("std/process");
+sys_mmap :: import("std/sys/mmap");
+/// A module variable of this program: its address, its size in bytes and
+/// `<directory>/<file>:<name>`. The table ends in a row without an address.
+ModuleVariable :: struct(address : ?*u8, size : usize, name : ?*u8);
+derive(ModuleVariable, Copy, Clone);
+/// Set by codegen before `main` (`MODULE_VARIABLE_TABLE`,
+/// `src/codegen/functions/generation.yo`); `.None` in a compiler that an older
+/// one built, which makes and uses no image.
+(mut(g_module_variable_table) : ?*ModuleVariable) = .None;
+/// Set by codegen with it: where the padding lies in the types of those variables
+/// (`MODULE_PADDING_TABLE`). The row of each variable is in `roots`.
+(mut(g_module_padding_table) : ?*PaddingRows) = .None;
+/// The classes of the module variables.
+_CENSUS :: comptime_read_file("./module-variables.tsv");
+/// What std's image holds besides the prelude: what a program most often
+/// imports. A module outside the list is evaluated on top.
+STD_IMAGE_MODULES :: "string/index.yo string/string.yo string/rune.yo string/string-builder.yo string/unicode.yo fmt/index.yo fmt/display.yo fmt/spec.yo error.yo assert.yo env.yo path.yo collections/index.yo collections/array-list.yo collections/hash-map.yo collections/hash-set.yo collections/btree-map.yo collections/btree-set.yo collections/deque.yo collections/ordered-map.yo collections/priority-queue.yo io/index.yo io/bufio.yo io/stdio.yo fs/index.yo fs/file.yo fs/dir.yo fs/metadata.yo fs/temp.yo fs/types.yo fs/walker.yo process/index.yo process/command.yo time/index.yo time/datetime.yo time/duration.yo time/instant.yo time/sleep.yo cli/arg-parser.yo build.yo";
+_MAGIC :: u64(0x31474d495f4f59);
+/// What an address and a place in a file have to be a multiple of to be mapped:
+/// the largest page of the targets that have images (macOS on arm64), and what
+/// Windows asks for.
+_PAGE :: cond((platform == Platform.Windows) => usize(65536), true => usize(16384));
+// The header: words of eight bytes, then the key, one byte per variable (1 when
+// the image holds it), the variables' bytes. The heap starts at a page.
+_H_MAGIC :: usize(0);
+_H_KEY :: usize(1);
+_H_ROWS :: usize(2);
+_H_VARS :: usize(3);
+_H_HEAP_AT :: usize(4);
+_H_HEAP :: usize(5);
+_H_ANCHOR :: usize(6);
+_H_FIXES :: usize(7);
+// Where the heap is mapped: the start of the region. An image that lies on top
+// of another one starts elsewhere.
+_H_BASE :: usize(8);
+_HEADER_BYTES :: usize(72);
+_word :: (fn(address : usize) -> u64)(u64(_region_word(address)));
+_set_word :: (fn(address : usize, w : u64) -> unit)({
+  unsafe((*u64)(_at(address)).* = w);
+});
+_round_up :: (fn(n : usize, to : usize) -> usize)(((n + (to - usize(1))) / to) * to);
+/// Say why there is no image, when asked (`YO_IMAGE_VERBOSE`).
+_say :: (fn(why : &String) -> unit)(
+  if(env.var("YO_IMAGE_VERBOSE").is_ok(), {
+    eprintln(`image: ${why.replace("\n", "\nimage: ")}`);
+  })
+);
+/// The rows of the table, `.None` without one.
+_rows :: (fn(ensures(match(g_module_variable_table, .Some(_) => r.is_some(), .None => r.is_none()))) -> (r : Option(ArrayList(ModuleVariable))))(
+  match(
+    g_module_variable_table,
+    .None => .None,
+    .Some(first) => {
+      mut(rows) := ArrayList(ModuleVariable).new();
+      (mut(i) : usize) = usize(0);
+      while(true, i = (i + usize(1)), {
+        row := unsafe((first.add(i)).*);
+        if(row.address.is_none(), {
+          break;
+        });
+        rows.push(row);
+      });
+      .Some(rows)
+    }
+  )
+);
+_row_name :: (fn(row : &ModuleVariable, ensures(name.is_empty() || name.contains(":"))) -> (name : String))(match(row.name, .Some(p) => unsafe(String.from_cstr(p)).unwrap_or(String.new()), .None => String.new()));
+/// The options of more than a word that `_key_of` or an option of one word says
+/// already (the target, a `YO_*` variable, which walks and records are kept).
+/// `_agrees` compares words, so any other one stops the writer.
+_SAID_BY_THE_KEY :: " target.yo:g_current_target while.yo:_g_max_comptime_loop_iterations report.yo:g_off report.yo:g_show context.yo:g_retained_walk_paths expr-info.yo:g_scope_table module-manager.yo:g_shared_expr_info_table ";
+/// What the image does with each variable of `rows`: 0 leaves it out, 1 holds it
+/// (`state`), 2 holds it and asks that the process agrees with it (`key`), 3 is
+/// one of the options in which `check` and `compile` differ (`mode`, `_emits`).
+/// `.Err` names one that the census does not have.
+_kept_rows :: (fn(rows : &ArrayList(ModuleVariable), ensures(match(&r, .Ok(k) => (k.len() == rows.len()), .Err(_) => true))) -> (r : Result(ArrayList(u8), String)))({
+  mut(kept_of) := HashMap(String, u8).new();
+  census := String.from(_CENSUS);
+  for(census.split("\n"), line => {
+    parts := line.split("\t").map(p => p.to_string()).collect(ArrayList(String));
+    if((parts.len() >= usize(3)) && !line.starts_with("#"), {
+      module := parts(usize(0)).clone();
+      components := module.split("/").map(p => p.to_string()).collect(ArrayList(String));
+      n := components.len();
+      short := if(n > usize(1), `${components(n - usize(2))}/${components(n - usize(1))}`, module.clone());
+      kept := cond((parts(usize(2)) == "state") => u8(1), (parts(usize(2)) == "key") => u8(2), (parts(usize(2)) == "mode") => u8(3), true => u8(0));
+      key := `${short}:${parts(usize(1))}`;
+      // Two modules of one directory name and file name: keep them apart by
+      // refusing the pair when they disagree.
+      match(
+        kept_of.get(&key).copied(),
+        .Some(other) => if(other != kept, {
+          return(.Err(`${key} is two variables of different classes`));
+        }),
+        .None => ()
+      );
+      kept_of.insert(key, kept);
+    });
+  });
+  mut(out) := ArrayList(u8).new();
+  for(rows, row => {
+    name := unsafe(_row_name(row));
+    // A dependency's state is what the running command made of it; std is
+    // evaluated without any.
+    if(name.starts_with("dependency/"), {
+      out.push(u8(0));
+      continue;
+    });
+    // `std:/prelude.yo` is `std/prelude.yo` in the census.
+    asked := if(name.starts_with("std:/"), `std/${name.substring(usize(5), name.len())}`, name.clone());
+    match(
+      kept_of.get(&asked).copied(),
+      .Some(kept) => {
+        if((kept >= u8(2)) && (row.size > usize(8)) && !_SAID_BY_THE_KEY.contains(` ${name.split("/").last().unwrap_or(name.as_str())} `.as_str()), {
+          return(.Err(`${name} is an option of ${row.size} bytes: _key_of has to say it`));
+        });
+        out.push(kept);
+      },
+      .None => return(.Err(`${name} is not in the census`))
+    );
+  });
+  .Ok(out)
+});
+/// The hash of the file `path`, 0 when it cannot be read.
+_hash_of_file :: (fn(path : &String) -> u64)(match(read_file_sync(path), .Ok(bytes) => fnv1a64(&String.from_bytes(bytes)), .Err(_) => u64(0)));
+/// A hash of the content of this executable, `""` when it cannot be read. Its
+/// name, its time and its size do not say what it is: a copy has another time,
+/// and a compiler built again can have the same size.
+_executable :: (fn(ensures((r.len() == usize(0)) || (r.len() == usize(16)))) -> (r : String))({
+  fd := match(current_exe(), .Ok(e) => _open_read(&e.to_string()), .Err(_) => .None);
+  if(fd.is_none(), {
+    return(String.new());
+  });
+  size := usize(file_size(fd.unwrap()));
+  at := _map(fd.unwrap(), usize(0), size, usize(0));
+  close_sync(fd.unwrap());
+  if(at.is_none(), {
+    return(String.new());
+  });
+  start := at.unwrap();
+  // A word at a time: a byte at a time would take as long as a small check.
+  (mut(h) : u64) = u64(0xcbf29ce484222325);
+  (mut(i) : usize) = usize(0);
+  while((i + usize(8)) <= size, i = (i + usize(8)), {
+    h = (h ^ _word(start + i)).wrapping_mul(u64(0x9e3779b97f4a7c15));
+    h = (h ^ (h >> u64(32)));
+  });
+  while(i < size, i = (i + usize(1)), {
+    h = (h ^ u64(unsafe(_at(start + i).*))).wrapping_mul(u64(0x9e3779b97f4a7c15));
+  });
+  _r := unsafe(sys_mmap.munmap(_at(start), size));
+  `${h:016x}`
+});
+/// The `YO_*` variables of the environment that evaluation reads, or may read:
+/// an image is good for one value of each. A name that is not here cannot refuse
+/// one. `scripts/check-module-variables.py` fails when src/ names a variable that
+/// is neither here nor on its list of those outside evaluation.
+_READ_BY_EVALUATION :: "YO_ABI_CHECK YO_ASYNC_FUSION YO_AUDIT_COPY_TRAIT YO_AUDIT_ELIDED_ROOTS YO_AUDIT_GLOBAL_LEND YO_AUDIT_INOUT_BORROW YO_AUDIT_MUT_BINDINGS YO_AUDIT_ORIGIN_TOTALITY YO_AUDIT_RC_WRITE YO_AUDIT_REFERENCE_READ YO_AUDIT_VARIABLE_TY YO_BACKEND YO_BORROW_FACTS YO_BORROW_FACTS_ABLATE YO_BORROW_FACTS_OFF YO_BORROW_FACTS_SHOW YO_CHECK_RECORDS YO_CODEGEN_KEEP YO_CODEGEN_READS YO_DEBUG_ARRAY_LEN YO_DEBUG_ASYNC_LAYOUT YO_DEBUG_AWAIT_GRAPH YO_DEBUG_BIND YO_DEBUG_BODY_SUMMARY YO_DEBUG_BORROW_MASK YO_DEBUG_CAPTURE YO_DEBUG_CLFID YO_DEBUG_CTFE YO_DEBUG_CTFE2 YO_DEBUG_CTFE_ANALYZE YO_DEBUG_CTFE_MEMO_CHECK YO_DEBUG_DERIVE_IMPL YO_DEBUG_DIAGSTASH YO_DEBUG_DISPATCH YO_DEBUG_FFI_CHECK YO_DEBUG_FN_ORIGIN YO_DEBUG_FRESHEN YO_DEBUG_FROZEN YO_DEBUG_FUSION YO_DEBUG_FWCARRIER YO_DEBUG_GBC_TRACE YO_DEBUG_GEN YO_DEBUG_GENERIC_BOUNDS YO_DEBUG_IMPL_ORIGINS YO_DEBUG_INV_NAMES_MEMO_CHECK YO_DEBUG_LAZY YO_DEBUG_LENT_TEMP YO_DEBUG_MG YO_DEBUG_N2B YO_DEBUG_OBSWALK YO_DEBUG_OPERATOR_LOWERING YO_DEBUG_ORIGIN YO_DEBUG_P3DIFF YO_DEBUG_PARAMCHECK YO_DEBUG_PARSES_BEFORE YO_DEBUG_PHANTOM YO_DEBUG_RECURSION_CLIQUES YO_DEBUG_RET YO_DEBUG_RPROBE YO_DEBUG_RPROBE_AUDIT YO_DEBUG_RPROBE_STATS YO_DEBUG_RRE YO_DEBUG_SCOPE_DROPS YO_DEBUG_SC_SKIP_DROPS YO_DEBUG_SELF_PATTERN_CHECK YO_DEBUG_SPECDEPTH YO_DEBUG_SWALLOW YO_DEBUG_TMINT YO_DEBUG_TYPE_KEY_MEMO_CHECK YO_DEBUG_WARM YO_DROPPED_RECORDS YO_DROP_TRACE YO_EMIT_REPORT YO_EMIT_VIA YO_ENV_NO_RING YO_FLIP_REPORT YO_LAYOUT_CHECK YO_MAX_COMPTIME_LOOP_ITERATIONS YO_SCOPE_RELEASE YO_SPEC_REPORT YO_TYPE_INTERN_PROBE YO_VISIBILITY_REPORT YO_YIR";
+/// What an image is good for besides std's content: this executable, the
+/// target, and the `YO_*` variables that evaluation reads. `""` when the
+/// executable cannot be told. Not where std is: evaluated std names its modules,
+/// no directory.
+_key_of :: (fn(ensures((r.len() == usize(0)) || r.contains("target "))) -> (r : String))({
+  exe := _executable();
+  if(exe.len() == usize(0), {
+    return(String.new());
+  });
+  mut(knobs) := ArrayList(String).new();
+  for(_READ_BY_EVALUATION.split(" "), name => {
+    match(env.var(name), .Ok(value) => knobs.push(`${name}=${value}`), .Err(_) => ());
+  });
+  `executable ${exe}\ntarget ${get_current_target().triple}\n${knobs.join("\n")}\n`
+});
+/// Write `len` bytes at `from` to `fd` at `offset`.
+_write_all :: (fn(fd : i32, from : usize, len : usize, offset : usize, ensures(ok || (len > usize(0)))) -> (ok : bool))({
+  (mut(done) : usize) = usize(0);
+  while(done < len, {
+    left := (len - done);
+    n := unsafe(write_sync(fd, _at(from + done), u32(if(left > usize(1073741824), usize(1073741824), left)), u64(offset + done)));
+    if(n <= i32(0), {
+      return(false);
+    });
+    done = (done + usize(n));
+  });
+  true
+});
+_page_is_zero :: (fn(address : usize, ensures(!zero || (_word(address) == u64(0)))) -> (zero : bool))({
+  (mut(at) : usize) = address;
+  while(at < (address + _PAGE), at = (at + usize(8)), {
+    if(_word(at) != u64(0), {
+      return(false);
+    });
+  });
+  true
+});
+_push_word :: (fn(to : &mut ArrayList(u8), w : u64, ensures(to.len() == (old(to.len()) + usize(8)))) -> unit)({
+  (mut(i) : u64) = u64(0);
+  while(i < u64(64), i = (i + u64(8)), {
+    to.push(u8((w >> i) & u64(255)));
+  });
+});
+_pad_to :: (fn(to : &mut ArrayList(u8), step : usize, ensures((to.len() % step) == usize(0))) -> unit)({
+  while((to.len() % step) != usize(0), {
+    to.push(u8(0));
+  });
+});
+/// How many bytes of the region are in use. Its free tail starts where a block
+/// that only the tail can hold is.
+_region_used :: (fn(ensures((n % _PAGE) == usize(0))) -> (n : usize))({
+  tail := ArrayList(u8).with_capacity(usize(2147483648));
+  _round_up(unsafe(_address((*void)(tail.ptr().unwrap()))).wrapping_sub(IMAGE_BASE), _PAGE)
+});
+/// The modules to evaluate for an image, and how large each makes it
+/// (`YO_IMAGE_VERBOSE`). `YO_IMAGE_MODULES` is another list, to measure one.
+std_image_modules :: (fn(ensures(!names.is_empty())) -> (names : String))(env.var("YO_IMAGE_MODULES").unwrap_or(String.from(STD_IMAGE_MODULES)));
+note_image_size :: (fn(after : &str) -> unit)(_say(&`${_region_used() / usize(1000000)} MB after ${after.*}`));
+/// Store what the process holds in the file `path`, for `join_std_images`.
+/// `modules` are the keys of the modules evaluated. `.Err` says why not.
+write_std_image :: (fn(path : &String, modules : &ArrayList(String), ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(unit, String)))({
+  rows := match(_rows(), .Some(xs) => xs, .None => return(.Err(String.from("this compiler has no table of its module variables: an older one built it"))));
+  kept := try(_kept_rows(&rows));
+  mut(key) := _key_of();
+  if(key.is_empty(), {
+    return(.Err(String.from("the executable cannot be read")));
+  });
+  for(modules, m => {
+    key.push_str(`module ${m.*} ${_hash_of_file(&module_fs_path(m)).to_string()}\n`.as_str());
+  });
+  (mut(var_bytes) : usize) = usize(0);
+  for(&rows, row => {
+    var_bytes = (var_bytes + _round_up(row.size, usize(8)));
+  });
+  mut(head) := ArrayList(u8).with_capacity(_HEADER_BYTES + key.len() + rows.len() + var_bytes + (_PAGE * usize(2)));
+  c := path.to_cstr();
+  fd := unsafe(open_sync(c.ptr().unwrap(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, i32(DEFAULT_FILE_MODE)));
+  if(fd < i32(0), {
+    return(.Err(`${path.*} cannot be written`));
+  });
+  _push_word(&mut head, _MAGIC);
+  _push_word(&mut head, u64(key.len()));
+  _push_word(&mut head, u64(rows.len()));
+  vars_at := (_round_up(_HEADER_BYTES + key.len(), usize(8)) + _round_up(rows.len(), usize(8)));
+  _push_word(&mut head, u64(vars_at));
+  heap_at := _round_up(vars_at + var_bytes, _PAGE);
+  _push_word(&mut head, u64(heap_at));
+  heap_word := head.len();
+  _push_word(&mut head, u64(0));
+  _push_word(&mut head, u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))));
+  _push_word(&mut head, u64(0));
+  _push_word(&mut head, u64(IMAGE_BASE));
+  head.extend(key.clone().into_bytes());
+  _pad_to(&mut head, usize(8));
+  head.extend(kept);
+  _pad_to(&mut head, usize(8));
+  while(head.len() < heap_at, {
+    head.push(u8(0));
+  });
+  heap := _region_used();
+  if(heap >= IMAGE_SPAN, {
+    return(.Err(String.from("this process does not take its blocks from the region")));
+  });
+  head_at := unsafe(_address((*void)(head.ptr().unwrap())));
+  _set_word(head_at + heap_word, u64(heap));
+  // No block is made from here on: the variables and the region are read as
+  // they are.
+  // The variables that the image leaves out are there too: `_clear_padding` finds
+  // what they own, then clears them.
+  (mut(at) : usize) = (head_at + vars_at);
+  (mut(i) : usize) = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    unsafe(memcpy((*void)(_at(at)), (*void)(rows(i).address.unwrap()), rows(i).size));
+    at = (at + _round_up(rows(i).size, usize(8)));
+  });
+  (mut(ok) : bool) = _write_all(fd, head_at, heap_at, usize(0));
+  // `head` is a block of the heap that is stored next.
+  clear_bytes(head_at, heap_at);
+  (mut(page) : usize) = usize(0);
+  while(ok && (page < heap), page = (page + _PAGE), {
+    if(!_page_is_zero(IMAGE_BASE + page) || ((page + _PAGE) == heap), {
+      ok = _write_all(fd, IMAGE_BASE + page, _PAGE, heap_at + page);
+    });
+  });
+  close_sync(fd);
+  if(ok, .Ok(()), .Err(`writing ${path.*} failed`))
+});
+/// `len` bytes of `fd` from `offset`, mapped writable at `address`, or anywhere
+/// when it is 0. What is written there reaches the file when `shared`.
+_map_as :: (fn(fd : i32, offset : usize, len : usize, address : usize, shared : bool, ensures(r.is_none() || (address == usize(0)) || (r == .Some(address)))) -> (r : Option(usize)))({
+  wanted := if(address == usize(0), Option(*u8).None, Option(*u8).Some(_at(address)));
+  got := unsafe(sys_mmap.mmap(wanted, len, sys_mmap.PROT_READ | sys_mmap.PROT_WRITE, if(shared, sys_mmap.MAP_SHARED, sys_mmap.MAP_PRIVATE), fd, i64(offset)));
+  if(unsafe(sys_mmap.is_error(got)), {
+    return(.None);
+  });
+  at := unsafe(_address((*void)(got.unwrap())));
+  if((address != usize(0)) && (at != address), {
+    _r := unsafe(sys_mmap.munmap(got.unwrap(), len));
+    return(.None);
+  });
+  .Some(at)
+});
+_map :: (fn(fd : i32, offset : usize, len : usize, address : usize, ensures(r.is_none() || (address == usize(0)) || (r == .Some(address)))) -> (r : Option(usize)))(_map_as(fd, offset, len, address, false));
+_open_read :: (fn(path : &String, ensures(r.is_none() || !path.is_empty())) -> (r : Option(i32)))({
+  c := path.to_cstr();
+  fd := unsafe(open_sync(c.ptr().unwrap(), O_RDONLY | O_CLOEXEC, i32(0)));
+  if((fd < i32(0)) || path.is_empty(), .None, .Some(fd))
+});
+_header :: (fn(at : usize, field : usize) -> usize)(usize(_word(at + (field * usize(8)))));
+/// Clear what is no data in the file `path`, a writing of an image whose
+/// variables have the sizes `sizes`. Its heap stays mapped at `IMAGE_BASE` for
+/// the questions that the walk answers; `_done_with` ends that.
+_clear_padding :: (fn(path : &String, sizes : &ArrayList(usize), rows : PaddingRows, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(walk) => walk.fault.is_empty()))) -> (r : Result(PaddingWalk, String)))({
+  c := path.to_cstr();
+  fd := unsafe(open_sync(c.ptr().unwrap(), O_RDWR | O_CLOEXEC, i32(0)));
+  if(fd < i32(0), {
+    return(.Err(`${path.*} was not written`));
+  });
+  size := usize(file_size(fd));
+  (head : Option(usize)) = if(size >= _PAGE, _map_as(fd, usize(0), size, usize(0), true), .None);
+  (heap_at, heap) := match(head, .Some(h) => (_header(h, _H_HEAP_AT), _header(h, _H_HEAP)), .None => (usize(0), usize(0)));
+  whole := ((heap_at >= _PAGE) && (heap > usize(0)) && (heap <= IMAGE_SPAN) && (size == heap_at.wrapping_add(heap)));
+  (mapped : Option(usize)) = if(whole, _map_as(fd, heap_at, heap, IMAGE_BASE, true), .None);
+  close_sync(fd);
+  if(mapped.is_none(), {
+    return(.Err(`${path.*} is no image, or its address is taken`));
+  });
+  start := head.unwrap();
+  flags := (start + _round_up(_HEADER_BYTES + _header(start, _H_KEY), usize(8)));
+  if(_header(start, _H_ROWS) != sizes.len(), {
+    return(.Err(`${path.*} has ${_header(start, _H_ROWS)} variables, not ${sizes.len()}`));
+  });
+  mut(walk) := unsafe(PaddingWalk.new(rows, heap));
+  for(usize(0) .. usize(2), round => {
+    walk.left_out = (round == usize(1));
+    (mut(at) : usize) = (start + _header(start, _H_VARS));
+    for(sizes.indices(), i => {
+      if(unsafe(_at(flags + i).*) == u8(0) == walk.left_out, {
+        row := usize(walk.roots(i));
+        known := walk.size_of_row(row);
+        if((known != usize(0)) && (known != sizes(i)) && walk.fault.is_empty(), {
+          walk.fault = `a variable of ${sizes(i)} bytes has the type ${walk.name(row)} of ${known}`;
+        });
+        walk.value(at, row);
+        // A variable of the process holds a time, or an address: none of it stays.
+        if(walk.left_out, clear_bytes(at, sizes(i)));
+      });
+      at = (at + _round_up(sizes(i), usize(8)));
+    });
+    walk.finish();
+  });
+  _r := unsafe(sys_mmap.munmap(_at(start), size));
+  if(walk.fault.is_empty(), .Ok(walk), {
+    _done_with(&walk);
+    .Err(walk.fault.clone())
+  })
+});
+_done_with :: (fn(walk : &PaddingWalk) -> unit)({
+  _r := unsafe(sys_mmap.munmap(_at(IMAGE_BASE), walk.heap));
+});
+/// Make the image `out` of two that two processes wrote (`write_std_image`).
+/// Without what is no data (`_clear_padding`) they hold the same words, except
+/// those that point into the executable, which the system puts at another address
+/// each time: each of these is recorded. A word that differs in any other way is
+/// an error, which says what the word is a part of: it is data (a time, a process
+/// id, an address of the stack), or it lies where no typed value leads.
+join_std_images :: (fn(a : &String, b : &String, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(usize, String)))(
+  match(
+    (_rows(), g_module_padding_table),
+    (.Some(rows), .Some(padding)) => unsafe(join_images(a, b, &rows.iter().map(row => row.size).collect(ArrayList(usize)), padding.*)),
+    _ => .Err(String.from("this compiler has no table of the padding in its state: an older one built it"))
+  )
+);
+/// `join_std_images` for images of variables that have the sizes `sizes` and the
+/// types `rows` says.
+join_images :: (fn(a : &String, b : &String, sizes : &ArrayList(usize), rows : PaddingRows, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(usize, String)))({
+  _done_with(&try(unsafe(_clear_padding(a, sizes, rows))));
+  walk := try(unsafe(_clear_padding(b, sizes, rows)));
+  r := _join_cleared(a, b, &walk);
+  if(r.is_ok() && env.var("YO_IMAGE_VERBOSE").is_ok(), {
+    shares := walk.shares();
+    for(shares.iter().take(usize(60)), share => {
+      _say(&`${share.*.0 / usize(1000)} KB in ${share.*.1} blocks of ${share.*.2}`);
+    });
+  });
+  _done_with(&walk);
+  r
+});
+_join_cleared :: (fn(a : &String, b : &String, walk : &PaddingWalk, ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(usize, String)))({
+  fa := match(_open_read(a), .Some(fd) => fd, .None => return(.Err(`${a.*} was not written`)));
+  fb := match(_open_read(b), .Some(fd) => fd, .None => return(.Err(`${b.*} was not written`)));
+  size := usize(file_size(fa));
+  if(usize(file_size(fb)) != size, {
+    return(.Err(`the two images have different sizes: ${size} and ${file_size(fb)} bytes`));
+  });
+  pa := match(_map(fa, usize(0), size, usize(0)), .Some(p) => p, .None => return(.Err(String.from("an image cannot be mapped"))));
+  pb := match(_map(fb, usize(0), size, usize(0)), .Some(p) => p, .None => return(.Err(String.from("an image cannot be mapped"))));
+  close_sync(fa);
+  close_sync(fb);
+  moved := _word(pa + (_H_ANCHOR * usize(8))).wrapping_sub(_word(pb + (_H_ANCHOR * usize(8))));
+  heap_at := _header(pa, _H_HEAP_AT);
+  mut(fixes) := ArrayList(u8).new();
+  // A word in a block that only a left-out variable leads to is not read: a
+  // lock of the process, for one, which holds an address of its thread.
+  mut(unread) := ArrayList(usize).new();
+  mut(strange) := ArrayList(String).new();
+  (mut(n_strange) : usize) = usize(0);
+  (mut(at) : usize) = _HEADER_BYTES;
+  while((at + usize(8)) <= size, at = (at + usize(8)), {
+    wa := _word(pa + at);
+    wb := _word(pb + at);
+    if(wa != wb, {
+      cond(
+        ((moved != u64(0)) && (wa.wrapping_sub(wb) == moved)) => _push_word(&mut fixes, u64(at)),
+        ((at >= heap_at) && walk.is_left_out(at - heap_at)) => unread.push(at),
+        true => {
+          n_strange = (n_strange + usize(1));
+          if(n_strange <= usize(20), {
+            where_ := if(at >= heap_at, `heap+${at - heap_at}`, `head+${at}`);
+            what := if(at >= heap_at, walk.what_is_at(at - heap_at), String.from("a module variable"));
+            strange.push(`${where_}: ${wa:x} and ${wb:x}, ${what}`);
+          });
+        }
+      );
+    });
+  });
+  _r := unsafe(sys_mmap.munmap(_at(pa), size));
+  _r2 := unsafe(sys_mmap.munmap(_at(pb), size));
+  if(n_strange > usize(0), {
+    return(.Err(`${n_strange} words differ that do not point into the executable:\n  ${strange.join("\n  ")}`));
+  });
+  n := (fixes.len() / usize(8));
+  c := a.to_cstr();
+  fd := unsafe(open_sync(c.ptr().unwrap(), O_WRONLY | O_CLOEXEC, i32(0)));
+  mut(count) := ArrayList(u8).new();
+  _push_word(&mut count, u64(n));
+  mut(zero) := ArrayList(u8).new();
+  _push_word(&mut zero, u64(0));
+  // The count of the fixes last: an image without it is not one that has none.
+  ok := ((fd >= i32(0)) && unread.iter().all(at => _write_all(fd, unsafe(_address((*void)(zero.ptr().unwrap()))), usize(8), at.*)) && ((n == usize(0)) || _write_all(fd, unsafe(_address((*void)(fixes.ptr().unwrap()))), fixes.len(), size)) && _write_all(fd, unsafe(_address((*void)(count.ptr().unwrap()))), usize(8), _H_FIXES * usize(8)));
+  if(fd >= i32(0), {
+    close_sync(fd);
+  });
+  if(ok, .Ok(n), .Err(`${a.*} cannot be written`))
+});
+/// Whether the process agrees with the option variable `row`, whose value in
+/// the image is at `held`. Two values that are both addresses agree: each is
+/// the process's own table of the same kind.
+_agrees :: (fn(row : &ModuleVariable, held : usize, ensures(agrees || (row.size <= usize(8)))) -> (agrees : bool))({
+  here := unsafe(_address((*void)(row.address.unwrap())));
+  cond(
+    (row.size > usize(8)) => true,
+    (row.size == usize(8)) => {
+      a := _word(here);
+      b := _word(held);
+      (a == b) || ((a > u64(65536)) && (usize(b).wrapping_sub(IMAGE_BASE) < IMAGE_SPAN))
+    },
+    true => (unsafe(memcmp((*void)(_at(here)), (*void)(_at(held)), row.size)) == int(0))
+  )
+});
+/// Whether the run that made the image emits code, and whether this one does:
+/// `g_share_name_paths`, which a compile's one table for the run turns on, in the
+/// variables at `vars` and here.
+_emits :: (fn(rows : &ArrayList(ModuleVariable), vars : usize, ensures(!r.0 || !rows.is_empty())) -> (r : Tuple(bool, bool)))({
+  (mut(at) : usize) = vars;
+  for(rows, row => {
+    if(unsafe(_row_name(row)).ends_with(":g_share_name_paths"), {
+      return((unsafe(_at(at).*) != u8(0), unsafe(row.address.unwrap().*) != u8(0)));
+    });
+    at = (at + _round_up(row.size, usize(8)));
+  });
+  (false, true)
+});
+/// The key of the image whose head is mapped at `head`.
+_key_in :: (fn(head : usize, ensures(key.len() == _header(head, _H_KEY))) -> (key : String))({
+  key_len := _header(head, _H_KEY);
+  mut(bytes) := ArrayList(u8).with_capacity(key_len);
+  (mut(k) : usize) = usize(0);
+  while(k < key_len, k = (k + usize(1)), {
+    bytes.push(unsafe(_at(head + _HEADER_BYTES + k).*));
+  });
+  String.from_bytes(bytes)
+});
+/// The files of the modules in the image `path`, none when it is no image.
+std_image_files :: (fn(path : &String, ensures(files.is_empty() || !path.is_empty())) -> (files : ArrayList(String)))({
+  mut(files) := ArrayList(String).new();
+  fd := match(_open_read(path), .Some(f) => f, .None => return(files));
+  size := usize(file_size(fd));
+  (head : Option(usize)) = if(size >= _PAGE, _map(fd, usize(0), size, usize(0)), .None);
+  close_sync(fd);
+  match(
+    head,
+    .Some(at) => {
+      if((_word(at) == _MAGIC) && (_header(at, _H_KEY) <= (size - _HEADER_BYTES)), {
+        key := _key_in(at);
+        for(key.split("\n"), line => {
+          parts := line.split(" ").map(p => p.to_string()).collect(ArrayList(String));
+          if((parts.len() == usize(3)) && (parts(usize(0)) == "module"), files.push(module_fs_path(&parts(usize(1)))));
+        });
+      });
+      _r := unsafe(sys_mmap.munmap(_at(at), size));
+    },
+    .None => ()
+  );
+  files
+});
+/// Take std's evaluated state from the image `path`. False, with nothing
+/// changed, when it does not fit this process.
+use_std_image :: (fn(path : &String, ensures(!used || !path.is_empty())) -> (used : bool))({
+  rows := match(
+    _rows(),
+    .Some(xs) => xs,
+    .None => {
+      _say(`this compiler has no table of its module variables`);
+      return(false);
+    }
+  );
+  fd := match(
+    _open_read(path),
+    .Some(f) => f,
+    .None => {
+      _say(`${path.*} cannot be opened`);
+      return(false);
+    }
+  );
+  why := match(_use(fd, &rows), .Ok(_) => String.new(), .Err(w) => w);
+  close_sync(fd);
+  _say(&if(why.is_empty(), String.from("used"), why.clone()));
+  why.is_empty()
+});
+_use :: (fn(fd : i32, rows : &ArrayList(ModuleVariable), ensures(match(&r, .Err(why) => !why.is_empty(), .Ok(_) => true))) -> (r : Result(unit, String)))({
+  size := usize(file_size(fd));
+  if(size < _PAGE, {
+    return(.Err(String.from("the file is no image")));
+  });
+  first := match(_map(fd, usize(0), _PAGE, usize(0)), .Some(p) => p, .None => return(.Err(String.from("the file cannot be mapped"))));
+  heap_at := _header(first, _H_HEAP_AT);
+  heap := _header(first, _H_HEAP);
+  n_fixes := _header(first, _H_FIXES);
+  base := _header(first, _H_BASE);
+  if((_word(first) != _MAGIC) || (size != heap_at.wrapping_add(heap).wrapping_add(n_fixes.wrapping_mul(usize(8)))), {
+    return(.Err(String.from("the file is no whole image")));
+  });
+  // Bounds checked without a sum: a damaged header can hold any number.
+  if((base < IMAGE_BASE) || ((base % _PAGE) != usize(0)) || (heap > IMAGE_SPAN) || ((base - IMAGE_BASE) > (IMAGE_SPAN - heap)), {
+    return(.Err(String.from("its heap lies outside of the region")));
+  });
+  if((_header(first, _H_KEY) > heap_at) || (_header(first, _H_VARS) > heap_at), {
+    return(.Err(String.from("the file is no whole image")));
+  });
+  if(_header(first, _H_ROWS) != rows.len(), {
+    return(.Err(String.from("another compiler made it")));
+  });
+  head := match(_map(fd, usize(0), heap_at, usize(0)), .Some(p) => p, .None => return(.Err(String.from("the file cannot be mapped"))));
+  key_len := _header(head, _H_KEY);
+  key := _key_in(head);
+  mine := _key_of();
+  if(mine.is_empty() || !key.starts_with(&mine), {
+    return(.Err(`it was made for something else:\n${key}\nthis is:\n${mine}`));
+  });
+  modules := key.substring(mine.len(), key.len());
+  for(modules.split("\n"), line => {
+    parts := line.split(" ").map(p => p.to_string()).collect(ArrayList(String));
+    cond(
+      line.is_empty() => (),
+      (parts.len() != usize(3)) => return(.Err(`it was made for something else: ${line}`)),
+      (_hash_of_file(&module_fs_path(&parts(usize(1)))).to_string() != parts(usize(2))) => return(.Err(`${parts(usize(1))} has changed`)),
+      true => ()
+    );
+  });
+  flags := (head + _round_up(_HEADER_BYTES + key_len, usize(8)));
+  vars := (head + _header(head, _H_VARS));
+  // An image that a `compile` made has all that a `check` reads: the check
+  // keeps its own options. The other way round there is no code for std.
+  emits := _emits(rows, vars);
+  if(emits.1 && !emits.0, {
+    return(.Err(String.from("a check made it, and this run emits code")));
+  });
+  same_mode := (emits.0 == emits.1);
+  (mut(at) : usize) = vars;
+  (mut(i) : usize) = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    flag := unsafe(_at(flags + i).*);
+    if(((flag == u8(2)) || ((flag == u8(3)) && same_mode)) && !unsafe(_agrees(&rows(i), at)), {
+      return(.Err(`${unsafe(_row_name(&rows(i)))} has another value`));
+    });
+    at = (at + _round_up(rows(i).size, usize(8)));
+  });
+  // The two writers had the executable at one address, so no word is known to
+  // move with it: right for one that never moves, and by chance for another.
+  moved := u64(unsafe(_address((*void)(g_module_variable_table.unwrap())))).wrapping_sub(_word(head + (_H_ANCHOR * usize(8))));
+  if((moved != u64(0)) && (n_fixes == usize(0)), {
+    return(.Err(String.from("it is for the executable at another address, and says of no word that it moves")));
+  });
+  if(_map(fd, heap_at, heap, base).is_none(), {
+    return(.Err(String.from("its address is taken")));
+  });
+  // Nothing fails from here on.
+  if(moved != u64(0), {
+    end := (heap_at + heap);
+    fixes := match(
+      _map(fd, end, n_fixes * usize(8), usize(0)),
+      .Some(p) => p,
+      .None => {
+        _r := unsafe(sys_mmap.munmap(_at(base), heap));
+        return(.Err(String.from("the file cannot be mapped")));
+      }
+    );
+    (mut(f) : usize) = usize(0);
+    while(f < n_fixes, f = (f + usize(1)), {
+      offset := usize(_word(fixes + (f * usize(8))));
+      word := if(offset >= heap_at, base + (offset - heap_at), head + offset);
+      _set_word(word, _word(word).wrapping_add(moved));
+    });
+  });
+  at = vars;
+  i = usize(0);
+  while(i < rows.len(), i = (i + usize(1)), {
+    flag := unsafe(_at(flags + i).*);
+    if((flag != u8(0)) && ((flag != u8(3)) || same_mode), {
+      unsafe(memcpy((*void)(rows(i).address.unwrap()), (*void)(_at(at)), rows(i).size));
+    });
+    at = (at + _round_up(rows(i).size, usize(8)));
+  });
+  .Ok(())
+});
+/// The file to write an image to, when this process is to write one.
+std_image_to_write :: (fn() -> Option(String))(env.var("YO_IMAGE_WRITE").ok());
+/// The image to use: the file `YO_IMAGE` names (none when it is empty or `off`),
+/// else the one that lies beside the std directory of an installed toolchain. A
+/// run that writes an image uses none.
+std_image_to_use :: (fn(std_path : &String, ensures(match(&r, .Some(path) => !path.is_empty(), .None => true))) -> (r : Option(String)))({
+  path := env.var("YO_IMAGE").unwrap_or(`${std_path.*}.img`);
+  if(std_image_to_write().is_some() || path.is_empty() || (path == "off") || (env.var("YO_IMAGE").is_err() && !file_exists_sync(&path)), .None, .Some(path))
+});
+export(std_image_modules, note_image_size, write_std_image, join_std_images, join_images, use_std_image, std_image_to_write, std_image_to_use, std_image_files);
