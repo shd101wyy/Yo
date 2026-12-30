@@ -67,55 +67,70 @@ file_exists_sync :: (fn(path : &String) -> bool)({
   status == int(0)
 });
 { last_errno } :: import("std/libc/errno");
-/// Read a whole file synchronously, byte for byte. An error (a missing file, a permission
-/// failure) is the libc `IoError`, boxed.
-read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
+/// Reads the file `path`, or standard input when it is `.None`, byte for byte, in blocks
+/// of at most `block` bytes. Each is appended to `buf` and then shown to `more`, which may
+/// take bytes away from `buf` and ends the reading with `false`. The answer is how many
+/// bytes were read. An error (a missing file, a permission failure) is the libc `IoError`,
+/// boxed.
+read_blocks_sync :: (fn(path : Option(&String), block : u32, buf : &mut ArrayList(u8), more : &mut Impl(FnMut(buf : &mut ArrayList(u8)) -> bool), ensures(match(&r, .Ok(all) => (u64(buf.len()) <= (u64(old(buf.len())) + all.*)), .Err(_) => true))) -> (r : Result(u64, AnyError)))({
   // Module-qualified so the name says which `open` this is: libc's, not
   // `std/fs`'s `File.open`.
   fcntl :: import("std/libc/fcntl");
   unistd :: import("std/libc/unistd");
   { IoError } :: import("std/sys/errors");
-  { GlobalAllocator } :: import("std/allocator");
-  { malloc, free } :: GlobalAllocator;
-  path_c := path.to_cstr();
-  cstr := path_c.ptr().unwrap();
-  // The Windows CRT opens a file in text mode unless told otherwise: a read
-  // drops the CR of each CR LF and ends at the first 0x1A
+  // The Windows CRT opens a file, and standard input, in text mode unless told
+  // otherwise: a read drops the CR of each CR LF and ends at the first 0x1A
   // (issues/fixed/2026-12-23-windows-text-mode-alters-the-bytes-of-a-file-and-of-a-pipe.md).
   flags := cond(
     (platform == Platform.Windows) => {
       { _O_BINARY } :: c_include("<fcntl.h>", _O_BINARY : int);
+      { _setmode } :: c_include("<io.h>", _setmode : (fn(fd : int, mode : int) -> int));
+      if(path.is_none(), {
+        unsafe(_setmode(int(0), _O_BINARY));
+      });
       i32(fcntl.O_RDONLY) | i32(_O_BINARY)
     },
     true => i32(fcntl.O_RDONLY)
   );
-  fd := unsafe(fcntl.open((*char)(cstr), int(flags)));
+  fd := match(
+    path,
+    .None => int(0),
+    .Some(p) => {
+      path_c := p.to_cstr();
+      unsafe(fcntl.open((*char)(path_c.ptr().unwrap()), int(flags)))
+    }
+  );
   if(fd < int(0), {
     return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
   });
-  result := ArrayList(u8).new();
-  buf := (*u8)(unsafe(malloc(usize(4096))).unwrap());
-  while(true, {
-    n := i64(unsafe(unistd.read(fd, (*void)(buf), u32(4096))));
-    cond(
-      (n < i64(0)) => {
-        unsafe(free(.Some((*void)(buf))));
-        unsafe(unistd.close(fd));
-        return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
-      },
-      (n == i64(0)) => break,
-      true => {
-        (i : usize) = usize(0);
-        count := usize(n);
-        while(i < count, {
-          result.push(unsafe((buf.add(i)).*));
-          i = (i + usize(1));
-        });
-      }
-    );
+  (mut(n) : i64) = i64(1);
+  (mut(all) : u64) = u64(0);
+  while((n > i64(0)) && more(buf), {
+    if((buf.capacity() - buf.len()) < usize(block), {
+      // Twice what there is, so that a long rest is not copied for each block.
+      buf.reserve(buf.len() + usize(block));
+    });
+    // SAFETY: the list has at least `block` free bytes from `room` on, and `read` writes
+    // the first `n` of them.
+    unsafe({
+      room := buf.spare_capacity().unwrap();
+      n = i64(unistd.read(fd, (*void)(room), block));
+      if(n > i64(0), buf.assume_init(usize(n), room));
+    });
+    if(n > i64(0), {
+      all = (all + u64(n));
+    });
   });
-  unsafe(free(.Some((*void)(buf))));
-  unsafe(unistd.close(fd));
+  failed := last_errno();
+  if(path.is_some(), {
+    unsafe(unistd.close(fd));
+  });
+  if(n < i64(0), .Err(dyn(Box.new(IoError.from_errno(failed)))), .Ok(all))
+});
+/// Read a whole file synchronously, byte for byte.
+read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
+  mut(result) := ArrayList(u8).new();
+  try(read_blocks_sync(.Some(path), u32(4096), &mut result, &mut (_buf => true)));
   .Ok(result)
 });
 // ---------------------------------------------------------------------------
@@ -935,6 +950,7 @@ export(
   LOCK_FILENAME,
   file_exists_sync,
   read_file_sync,
+  read_blocks_sync,
   ManifestModule,
   GitRequirement,
   DependencySource,

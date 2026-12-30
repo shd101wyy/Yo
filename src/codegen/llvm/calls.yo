@@ -183,7 +183,22 @@ pass :: (fn(p : &mut Printer, v : Held, kept : &Kept, way : &Passing, args : &mu
 /// parameters, or the parts of a result.
 unpack :: (fn(p : &mut Printer, kept : &Kept, way : &Passing, got : &ArrayList(IrValue), ensures(p.w.current == old(p.w.current))) -> Result(Held, Unprinted))({
   short := unprinted(Why.Form, String.from("a value came without its parts"));
-  first := match(got.get(usize(0)).copied(), .Some(v) => v, .None => return(if(kept.hold == Hold.Nothing, .Ok(Held.Nothing), .Err(short))));
+  first := match(
+    got.get(usize(0)).copied(),
+    .Some(v) => v,
+    .None => return(
+      cond(
+        (kept.hold == Hold.Nothing) => .Ok(Held.Nothing),
+        // Microsoft's C gives a struct of a zero-length array four bytes, which
+        // arm64 does not pass. Nothing reads them.
+        match(way, .Nothing => true, _ => false) => {
+          at := _area(p, kept, usize(0), kept.align);
+          .Ok(load(p, kept, at))
+        },
+        true => .Err(short)
+      )
+    )
+  );
   match(
     way,
     .Nothing => .Ok(Held.Nothing),

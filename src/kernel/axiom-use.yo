@@ -1,0 +1,122 @@
+//! Which of an export's axioms its declarations use.
+//!
+//! An export of a whole module states every axiom in it, also one that nothing
+//! uses: Lean's `Init` states `sorryAx`. So a list of allowed axioms bounds what is
+//! used. A declaration that uses any other axiom is refused where it stands, so
+//! every declaration that passes is free of them, and the next one needs no look
+//! at more than the constants it names itself.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ NONE, Memo } :: import("./tables.yo");
+{ T_CONST, T_APP, T_LAM, T_PI, T_LET, T_PROJ, T_STR, T_BYTES } :: import("./store.yo");
+{ Decl } :: import("./env.yo");
+{ Checker } :: import("./check.yo");
+/// An axiom of the export. `text` is its name as a report shows it.
+Axiom :: struct(text : String, allowed : bool, used : bool);
+AxiomUse :: struct(
+  axioms : ArrayList(Axiom),
+  /// From an axiom's name to its entry.
+  _at : Memo,
+  /// A bit for each term of the file: whether it was walked. What a walked term
+  /// names was declared then, or the check ended there, so it needs no second look.
+  _seen : ArrayList(u64)
+);
+impl(
+  AxiomUse,
+  new : (fn(ensures(r.axioms.is_empty())) -> (r : Self))(
+    Self(axioms : ArrayList(Axiom).new(), _at : Memo.new(), _seen : ArrayList(u64).new())
+  ),
+  /// Adds the axiom `name`, which was declared just now.
+  add : (fn(self : &mut Self, name : u32, text : String, allowed : bool, ensures(self.axioms.len() > old(self.axioms.len()))) -> unit)({
+    self._at.put(name, u32(0), u32(self.axioms.len()));
+    self.axioms.push(Axiom(text : text, allowed : allowed, used : false));
+  }),
+  /// Marks the axioms that `d` uses in what it states and in its value. The answer is
+  /// the entry of one that is not allowed, or `NONE`.
+  of : (fn(self : &mut Self, ck : &Checker, d : &Decl, ensures((r == NONE) || !self.axioms(usize(r)).allowed)) -> (r : u32))({
+    if(self.axioms.is_empty(), {
+      return(NONE);
+    });
+    match(
+      d,
+      (.Axiom(h, _) | .Quot(h, _)) => self._walk(ck, h.ty),
+      (.Def(h, v, _, _) | .Theorem(h, v) | .Opaque(h, v, _)) => {
+        bad := self._walk(ck, h.ty);
+        if(bad != NONE, bad, self._walk(ck, v.*))
+      },
+      .Inductives(b) => {
+        (mut(bad) : u32) = NONE;
+        for(&b.types, t => {
+          if(bad == NONE, {
+            bad = self._walk(ck, t.head.ty);
+          });
+        });
+        for(&b.ctors, t => {
+          if(bad == NONE, {
+            bad = self._walk(ck, t.head.ty);
+          });
+        });
+        // The recursors and their rules follow from these.
+        bad
+      }
+    )
+  }),
+  /// `name` is used: `NONE`, or its entry when it is an axiom that is not allowed.
+  _name : (fn(self : &mut Self, name : u32, ensures((r == NONE) || !self.axioms(usize(r)).allowed)) -> (r : u32))({
+    i := self._at.get(name, u32(0));
+    if(i == NONE, {
+      return(NONE);
+    });
+    self.axioms(usize(i)).used = true;
+    if(self.axioms(usize(i)).allowed, NONE, i)
+  }),
+  _walk : (fn(self : &mut Self, ck : &Checker, t : u32, ensures((r == NONE) || !self.axioms(usize(r)).allowed)) -> (r : u32))({
+    n := ck.st.term(t);
+    cond(
+      (n.kind == T_CONST) => {
+        return(self._name(n.a));
+      },
+      ((n.kind == T_STR) || (n.kind == T_BYTES)) => {
+        return(self._literal(ck));
+      },
+      ((n.kind != T_APP) && (n.kind != T_LAM) && (n.kind != T_PI) && (n.kind != T_LET) && (n.kind != T_PROJ)) => {
+        return(NONE);
+      },
+      true => ()
+    );
+    at := usize(t >> u32(6));
+    bit := (u64(1) << (t & u32(63)));
+    if(at >= self._seen.len(), self._seen.resize(at + usize(1), &u64(0)));
+    if((self._seen(at) & bit) != u64(0), {
+      return(NONE);
+    });
+    self._seen(at) = (self._seen(at) | bit);
+    // The type a projection names is inductive, so it is no axiom.
+    if(n.kind == T_PROJ, {
+      return(self._walk(ck, n.c));
+    });
+    (mut(bad) : u32) = self._walk(ck, n.a);
+    if(bad == NONE, {
+      bad = self._walk(ck, n.b);
+    });
+    if((bad == NONE) && (n.kind == T_LET), {
+      bad = self._walk(ck, n.c);
+    });
+    bad
+  }),
+  /// A string or a byte array is made of constants that its term does not name. Of
+  /// some of them the kernel compares only the type (`Checker._grant_bytes`), so an
+  /// axiom can stand in their place.
+  _literal : (fn(self : &mut Self, ck : &Checker, ensures((r == NONE) || !self.axioms(usize(r)).allowed)) -> (r : u32))({
+    k := ck.known;
+    names := ArrayList(u32).from([k.string, k.string_of_list, k.char, k.char_of_nat, k.byte_array, k.uint8, k.uint8_of_nat, k.array_, k.array_mk, k.list, k.list_nil, k.list_cons]);
+    (mut(bad) : u32) = NONE;
+    for(&names, n => {
+      if(bad == NONE, {
+        bad = self._name(n.*);
+      });
+    });
+    bad
+  })
+);
+export(Axiom, AxiomUse);

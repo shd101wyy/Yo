@@ -212,3 +212,107 @@ test("a parameter", {
   (g : Impl(Fn() -> i64)) = ({ a }() => a);
   assert(_call_in(Option(type_of(g)).Some(g)) == i64(4), "a closure");
 });
+/// A value's own type may stand inside another type, under any name: what a
+/// function's `Impl(...)` result gives, a closure's type, a future's.
+_W :: type_of(_num(i64(0)));
+_WCell :: Cell(_W);
+_get_w :: (fn(x : Option(_W)) -> i64)(match(x, .Some(v) => v.get(), .None => i64(0)));
+_get_direct :: (fn(x : &Option(type_of(_num(i64(0))))) -> i64)(match(x, .Some(v) => v.get(), .None => i64(0)));
+_make_w :: (fn(k : i64) -> Option(_W))(.Some(_num(k)));
+_get_cell :: (fn(c : &_WCell) -> i64)(c.v.get());
+impl(_WCell, only_w : (fn(self : &Self, other : Self) -> Option(Self))(if(self.v.get() == other.v.get(), .Some(other), .None)));
+test("a value's type may be inside, under any name", {
+  assert(_get_w(.Some(_num(i64(3)))) == i64(3), "a name for the type, a parameter");
+  held := Option(_W).Some(_num(i64(4)));
+  assert(_get_direct(&held) == i64(4), "`type_of` in the signature");
+  assert(_get_w(_make_w(i64(5))) == i64(5), "a name for the type, a result");
+  c := _WCell(v : _num(i64(6)));
+  assert(_get_cell(&c) == i64(6), "a type that holds it");
+  assert(c.only_w(_WCell(v : _num(i64(6)))).is_some(), "`Self` of an impl for that type");
+  a := i64(7);
+  (f : Impl(Fn() -> i64)) = ({ a }() => a);
+  F :: type_of(f);
+  call :: (fn(q : Option(F)) -> i64)(match(q, .Some(g) => g(), .None => i64(0)));
+  assert(call(.Some(f)) == i64(7), "a closure's type");
+});
+_fut :: (fn(n : i64, io : Io) -> Impl(Future(i64)))(io.async({ n }(_io : Io) => n));
+_Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : Option(T), n : i64));
+impl(generic(T : Type), _Tagged(T), Eq(_Tagged(T))((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.n == rhs.n)));
+test("a future's type may be inside, under any name", {
+  f := io.async((_io : Io) => i64(5));
+  F :: type_of(f);
+  wrap :: (fn(q : F) -> Option(F))(.Some(q));
+  run :: (fn(q : Option(F), io : Io) -> i64)(match(q, .Some(g) => io.await(g), .None => i64(0)));
+  assert(run(wrap(f), io) == i64(5), "a name for the type");
+  g := _fut(i64(6), io);
+  run_direct :: (fn(q : Option(type_of(g)), io : Io) -> i64)(match(q, .Some(h) => io.await(h), .None => i64(0)));
+  assert(run_direct(.Some(g), io) == i64(6), "`type_of` in the signature");
+  h := io.async((_io : Io) => i64(7));
+  C :: Cell(type_of(h));
+  open :: (fn(c : C, io : Io) -> i64)({
+    { v } := c;
+    io.await(v)
+  });
+  assert(open(C(v : h), io) == i64(7), "a type that holds it");
+  k := _fut(i64(8), io);
+  T :: _Tagged(type_of(k));
+  a := T(v : .Some(k), n : i64(1));
+  b := T(v : .None, n : i64(1));
+  assert(a == b, "an operator of a type that holds it");
+});
+/// A type with methods and a `Drop` impl, which its drop glue calls through `Self`.
+_Guard :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T, n : i64));
+(mut(g_seen) : i64) = i64(0);
+impl(
+  generic(T : Type),
+  _Guard(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_seen = (g_seen + self.n);
+    })
+  )
+);
+impl(generic(T : Type), _Guard(T), see : (fn(self : &Self) -> i64)(self.n), itself : (fn(self : Self) -> Option(Self))(.Some(self)));
+test("`Self` is a type that holds a closure, an opaque value or a future", {
+  g_seen = i64(0);
+  {
+    a := i64(2);
+    (f : Impl(Fn() -> i64)) = ({ a }() => a);
+    g := _Guard(type_of(f))(v : f, n : i64(1));
+    assert(g.see() == i64(1), "a closure: a method through a borrow");
+    match(g.itself(), .Some(back) => assert((back.v)() == i64(2), "a closure: a method that gives `Self`"), .None => assert(false, "a value"));
+  };
+  assert(g_seen == i64(1), "a closure: `drop` runs");
+  {
+    g := _Guard(_W)(v : _num(i64(3)), n : i64(10));
+    assert(g.see() == i64(10), "an opaque value");
+  };
+  assert(g_seen == i64(11), "an opaque value: `drop` runs");
+  {
+    f := io.async((io : Io) => i64(5));
+    g := _Guard(type_of(f))(v : f, n : i64(100));
+    assert(g.see() == i64(100), "a future");
+  };
+  assert(g_seen == i64(111), "a future: `drop` runs");
+});
+/// A type argument that no field holds: the generated drop's `Self` still has it.
+_Mark :: (fn(comptime(T) : Type) -> comptime(Type))(struct(n : i64));
+impl(
+  generic(T : Type),
+  _Mark(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_seen = (g_seen + self.n);
+    })
+  )
+);
+_marked :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)({
+  _g := _Mark(T)(n : i64(1));
+  f()
+});
+test("a type argument that is a future, in a type with a `Drop` impl", {
+  g_seen = i64(0);
+  task := _marked(() => io.async((_io : Io) => i64(8)));
+  assert(io.await(task) == i64(8), "the future's value");
+  assert(g_seen == i64(1), "`drop` ran");
+});
