@@ -268,9 +268,11 @@ not is an ordinary definition, so a forged prelude is checked as it is written. 
 `Nat.xor` recurse on a well-founded measure: for them the check first shows that the recursion unrolls, and then that
 its body is the operation's. A byte-array literal has a type only
 when `List.nil`, `List.cons`, `Array.mk`, `UInt8.ofNat` and `ByteArray`'s constructor have the types they have in
-Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal also
-needs `String.ofList` of its characters to give its bytes. With `--axioms`, `propext`, `Classical.choice` and
-`Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
+Lean, compared exactly: none depends on a value, so the data of every literal has its type. A string literal means
+`String.ofList` of its characters. It has a type under the same condition, on `Char.ofNat` and `String.ofList`, and its
+text is not looked at for that. That its first field is its bytes depends on what `String.ofList` does, so the kernel
+shows it for a literal when a reduction asks for the field, and refuses the proof when it does not hold.
+With `--axioms`, `propext`, `Classical.choice` and `Quot.sound` are compared with what they state in Lean, and so are `Eq`, `Iff`, `Nonempty` and `Quot` under them.
 
 **No constant gets a meaning from its name (row `PROOF_KERNEL.K2-no-meaning-from-a-name`).** Where the kernel treats a
 name specially (`Nat` and its operations, the constants under a byte-array or string literal, `Eq` under the quotient,
