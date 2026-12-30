@@ -441,7 +441,7 @@ architectures' libraries are 9.5 MB packed, and 16.7 MB with two.
 
 | | Question | Recommendation |
 | --- | --- | --- |
-| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. Not tried; the Windows runner is the way back, and an executable that MSVC compiles needs the MIT text of LLVM's `MSVCSetupApi.h` in its notices |
+| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. **Done** (§11, stage S3): both executables are built and packed, and not run yet |
 | W2 | When the default target of a Windows host changes (BT-D5) | In the PR that changes the default compiler there, and not before: a system clang has no mingw-w64, so `-gnullvm` with it cannot link. Until then `--cc bundled` needs `--target <arch>-pc-windows-gnullvm`, and without one the error names it |
 | W3 | Links: the archive holds `ld.lld` and four others as symbolic links, which Windows makes for an administrator or in developer mode only | The Windows archive holds `yo-cc.exe` alone, and `yo` makes hard links after unpacking (NTFS). A disk without them gets copies of 100 MB each, so there `yo` stops with an error |
 | W4 | Header names that differ in case alone: 32 pairs, all in Linux's netfilter headers | Left out of both names, as in the macOS archive (`assemble.py` does it) |
@@ -535,6 +535,15 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   of an aborted `UnixListener.accept`, and a test that expected an aligned buffer. All are fixed.
 - `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
   refused and leaves nothing behind.
+
+**Stage S3** (LLVM 22.1.8; run 52805880234 built `yo-cc.exe`, run 52836843406 the archives, both on Linux x86_64 runners):
+
+- `yo-cc.exe` by our own Linux `yo-cc` (`scripts/toolchain/build-yo-cc-windows.sh`), with LLVM's libc++ linked in. x86_64: 56 min
+  to compile, 102.2 MB raw, 25.0 MB packed. arm64: 81 min, 90.3 MB raw, 21.8 MB packed. Each loads Windows' own DLLs alone.
+- The archives: 41.6 MB (x86_64) and 38.4 MB (arm64), 335 and 323 MB unpacked, 9,045 files. The libraries of all targets are
+  those of the Linux archive of 22.1.8-3.
+- The C that Yo emits, with mimalloc's object, links with ThinLTO and a PDB for both architectures.
+- **Nothing of this ran on Windows yet.**
 
 **Not measured, not verified:**
 

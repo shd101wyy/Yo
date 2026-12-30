@@ -40,6 +40,15 @@ on:
         description: "Also build this commit's yo and run the gate G-T with it"
         type: boolean
         default: false
+      windows_parts:
+        description: "With `hosts: windows` and the gate: its parts. `none` builds yo.exe alone, on Linux"
+        type: choice
+        options: [all, none, quick, suite]
+        default: all
+      windows_yo_run:
+        description: "With `hosts: windows` and the gate: take yo.exe from this earlier run (its id) of the same commit"
+        required: false
+        default: ""
 
 concurrency:
   group: toolchain-${{ github.ref }}
@@ -669,7 +678,7 @@ jobs:
   yo-windows:
     name: This commit's yo for Windows
     needs: archives-windows
-    if: ${{ !cancelled() && inputs.gate && inputs.hosts == 'windows' && (needs.archives-windows.result == 'success' || inputs.archives_run != '') }}
+    if: ${{ !cancelled() && inputs.gate && inputs.hosts == 'windows' && inputs.windows_yo_run == '' && (needs.archives-windows.result == 'success' || inputs.archives_run != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -721,7 +730,7 @@ jobs:
   gate-windows:
     name: G-T ${{ matrix.part }} (Windows, ${{ matrix.host.arch }})
     needs: [archives-windows, yo-windows]
-    if: ${{ !cancelled() && needs.yo-windows.result == 'success' }}
+    if: ${{ !cancelled() && inputs.gate && inputs.hosts == 'windows' && inputs.windows_parts != 'none' && (needs.yo-windows.result == 'success' || (inputs.windows_yo_run != '' && (needs.archives-windows.result == 'success' || inputs.archives_run != ''))) }}
     runs-on: ${{ matrix.host.os }}
     timeout-minutes: 180
     strategy:
@@ -730,7 +739,7 @@ jobs:
         host:
           - { os: windows-latest, arch: x86_64 }
           - { os: windows-11-arm, arch: aarch64 }
-        part: [quick, "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]
+        part: ${{ fromJSON(inputs.windows_parts == 'quick' && '["quick"]' || inputs.windows_parts == 'suite' && '["suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]' || '["quick", "suite 0/4", "suite 1/4", "suite 2/4", "suite 3/4"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -745,6 +754,8 @@ jobs:
         with:
           name: yo-windows
           path: c
+          run-id: ${{ inputs.windows_yo_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Take every C compiler away
         run: |
           for d in "/c/Program Files/Microsoft Visual Studio" "/c/Program Files (x86)/Microsoft Visual Studio" \
