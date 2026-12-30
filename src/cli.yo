@@ -244,7 +244,7 @@
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
-{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, fetch_missing_toolchain, find_toolchain, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
+{ BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, t_slot_pointee, t_slot_is_borrow } :: import("./types/definitions.yo");
@@ -12101,7 +12101,8 @@ _cache_gc :: (
   context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
   report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
-  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
+  toolchains := try(gc_toolchains(io));
+  println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es), ${report.objects_removed.to_string()} compiled object(s), ${toolchains.to_string()} C toolchain(s); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
   .Ok(())
 });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
@@ -13125,7 +13126,8 @@ run_version_cmd :: (
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        dir := try(io.await(ensure_cached_version(value.clone(), io)));
+        bring_toolchain_of(&cached_binary_path(&dir), io);
       });
     },
     (action == "list") => {
@@ -13452,6 +13454,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
     _dir := try(io.await(download_version_to(&latest.version, &dest, io)));
+    bring_toolchain_of(&new_exe, io);
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(

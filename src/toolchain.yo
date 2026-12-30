@@ -16,7 +16,7 @@
 { Path } :: import("std/path");
 { env } :: import("std/env");
 { read, write } :: import("std/fs/file");
-{ create_dir_all, read_link, rename } :: import("std/fs/dir");
+{ DirEntry, create_dir_all, read_dir, read_link, rename } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { walk, remove_dir_all } :: import("std/fs/walker");
 { Command } :: import("std/process/command");
@@ -24,9 +24,10 @@
 { sha256_hex } :: import("std/crypto/sha256");
 { platform, Platform } :: import("std/process");
 { file_exists_sync, read_file_sync } :: import("./manifest.yo");
-{ get_global_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
+{ get_global_cache_dir, get_global_versions_cache_dir, get_install_versions_dir, make_dir } :: import("./cache.yo");
 { yo_releases_download_url } :: import("./version.yo");
-{ download_file } :: import("./version-cache.yo");
+{ cached_binary_path, download_file } :: import("./version-cache.yo");
+{ acquire_lock_file, release_store_lock } :: import("./fetch.yo");
 { xz_decompress } :: import("./xz.yo");
 {
   Os,
@@ -161,6 +162,18 @@ fetch_toolchain :: (
   if(!tls_available(), {
     return(.Err(dyn(Box.new(`toolchain: this yo has no TLS, which a download needs. Bring the file and run 'yo toolchain install <file>':\n  ${toolchain_archive_url(pin)}`))));
   });
+  // The steps of a build run at the same time, each in a `yo` of its own: one fetches and the others wait for it.
+  cache := get_global_cache_dir();
+  try(io.await(make_dir(cache.clone(), io)));
+  lock := try(io.await(acquire_lock_file(&`${cache}/toolchain.lock`, io)));
+  done := if(file_exists_sync(&toolchain_program(dest)), Result(unit, AnyError).Ok(()), _fetch_alone(pin, dest, io));
+  try(io.await(release_store_lock(&lock, io)));
+  done
+});
+/// The rest of `fetch_toolchain`, for the one process that holds the lock.
+_fetch_alone :: (
+  fn(pin : &ToolchainPin, dest : &String, io : Io, ensures(done.is_err() || file_exists_sync(&toolchain_program(dest)))) -> (done : Result(unit, AnyError))
+)({
   // On stderr: `yo compile`'s stdout is the program's build and nothing else.
   eprintln(`Fetching the C toolchain ${TOOLCHAIN_ID} (${pin.bytes / usize(1000000)} MB), once for every project...`);
   tmp := try(io.await(TempDir.new(io)));
@@ -193,15 +206,78 @@ fetch_missing_toolchain :: (fn(target : &TargetInfo, sysroot : &String, io : Io)
   );
   .Ok(())
 });
-/// The C compiler of a command that was given no `--cc`: the first one on `PATH`, and the bundled toolchain when there
-/// is none (plans/backlog/BUNDLED_TOOLCHAIN.md §10: opt-in until its gate has held).
-default_cc :: (fn(io : Io) -> Option(String))(
+/// The output of `yo toolchain <action>` of another installed `yo`, its errors with it, and whether it succeeded; `.None`
+/// when the file `exe` does not start.
+_ask_installed :: (fn(exe : &String, action : &(str, static), io : Io, ensures(match(&r, .Some(_) => !exe.is_empty(), .None => true))) -> (r : Option(Tuple(bool, String))))({
+  // The version of the project in this directory is not asked, but `exe` itself.
+  asked := Command.new(exe.as_str()).arg("toolchain").arg(action).env("YO_VERSION_DISPATCHED", "1").env("YO_TOOLCHAIN_DIR", "");
+  match(
+    io.await(asked.output(io)),
+    .Ok(out) => .Some((out.status.success(), `${String.from_bytes(out.stdout.clone())}${String.from_bytes(out.stderr.clone())}`)),
+    .Err(_) => .None
+  )
+});
+/// Let the `yo` just installed as `exe` bring its own C toolchain, so that its first build needs no network. One that
+/// has none (before v0.2.96, or no archive for this machine) says nothing; a failure is a warning.
+bring_toolchain_of :: (fn(exe : &String, io : Io) -> unit)({
+  if(match(env.var("YO_OFFLINE"), .Ok(v) => (v == "1"), .Err(_) => false), return(()));
+  match(
+    _ask_installed(exe, "install", io),
+    .Some((ok, text)) => cond(
+      ok => println(text.trim()),
+      (text.contains("no toolchain is published") || text.contains("unknown subcommand")) => (),
+      true => eprintln(`warning: its C toolchain is not here yet, and its first build fetches it: ${text.trim()}`)
+    ),
+    .None => ()
+  );
+});
+/// Remove the toolchains that no installed `yo` works with, in the cache and beside the installed versions. How many
+/// went. Nothing goes when an installed version cannot be asked.
+gc_toolchains :: (fn(io : Io) -> Result(usize, AnyError))({
+  mut(roots) := ArrayList(String).from([get_global_versions_cache_dir(),]);
+  mut(stores) := ArrayList(String).from([`${get_global_cache_dir()}/toolchains`,]);
+  match(
+    get_install_versions_dir(),
+    .Some(root) => {
+      stores.push(`${root}/toolchains`);
+      roots.push(root);
+    },
+    .None => ()
+  );
+  // Each version prints its toolchain's directory, or an error that names the toolchain it misses.
+  mut(wanted) := String.from(TOOLCHAIN_ID);
+  for(&roots, root => {
+    for(io.await(read_dir(Path.new(root.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), version => {
+      exe := cached_binary_path(&`${root}/${version.file_name}`);
+      if(file_exists_sync(&exe), {
+        match(_ask_installed(&exe, "path", io), .Some(said) => wanted.push_str(said.1.as_str()), .None => return(.Ok(usize(0))));
+      });
+    });
+  });
+  (mut(removed) : usize) = usize(0);
+  for(&stores, store => {
+    for(io.await(read_dir(Path.new(store.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), kept => {
+      if(!wanted.contains(&kept.file_name), {
+        try(io.await(remove_dir_all(Path.new(`${store}/${kept.file_name}`.as_str()), io)));
+        removed = (removed + usize(1));
+      });
+    });
+  });
+  .Ok(removed)
+});
+/// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On the hosts whose gate it has
+/// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux.
+bundled_is_default :: (fn(ensures(!r || toolchain_pin().is_some())) -> (r : bool))((host_target().os == Os.Linux) && toolchain_pin().is_some());
+/// The C compiler of a command that was given no `--cc`: the bundled toolchain where it is the default, whether or not the
+/// machine has a compiler. Elsewhere the first one on `PATH`, and the bundled toolchain when there is none.
+default_cc :: (fn(io : Io, ensures(!bundled_is_default() || match(&r, .Some(cc) => (cc.* == BUNDLED_CC), .None => false))) -> (r : Option(String)))({
+  if(bundled_is_default(), return(.Some(String.from(BUNDLED_CC))));
   match(
     _find_available_compiler(io),
     .Some(cc) => .Some(cc),
     .None => if(find_toolchain().is_some() || toolchain_pin().is_some(), .Some(String.from(BUNDLED_CC)), .None)
   )
-);
+});
 /// The program's first argument, for a compiler that is one of several tools in its executable: `zig cc`,
 /// `yo-cc clang`.
 cc_subcommand :: (fn(program : &String) -> Option(String))(
@@ -356,7 +432,7 @@ bundled_cc :: (fn(target : &TargetInfo, sysroot : &String, static_link : bool, s
   });
   own := `${dir}/sysroot/${target.triple}`;
   if(!file_exists_sync(&own), {
-    return(.Err(`the bundled C toolchain has no C library for ${target.triple}. Name one with --sysroot, or a C compiler of the system with --cc.`));
+    return(.Err(`the bundled C toolchain has no C library for ${target.triple}. Name one with --sysroot, or a C compiler of the system that has it: --cc clang, or --cc zig, which brings its own for most targets.`));
   });
   flags.push(`--sysroot=${own}`);
   if(is_target_musl(target), {
@@ -492,6 +568,9 @@ export(
   fetch_missing_toolchain,
   find_toolchain,
   missing_toolchain_message,
+  bring_toolchain_of,
+  gc_toolchains,
+  bundled_is_default,
   default_cc,
   macos_sdk,
   elf_loader,
