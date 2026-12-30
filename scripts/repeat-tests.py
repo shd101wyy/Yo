@@ -4,9 +4,10 @@
   python3 -I scripts/repeat-tests.py <yo> [--times N] [--jobs J] [--out DIR] <file> … [-- <options of `yo test`>]
 
 `yo test --together` builds one binary of the files and runs it once. The binary is kept, and each of its tests is
-then run N times in a process of its own, J tests at once. More jobs than processors is on purpose: it moves the
-threads against each other. The runs of ONE test follow each other, because two of the same test may want the same
-port or file. The environment reaches the build, so `YO_BACKEND=auto` repeats what the LLVM backend made.
+then run N times in a process of its own, J files at once. More jobs than processors is on purpose: it moves the
+threads against each other. The tests of ONE file follow each other, N rounds in the order of the file: two of them may
+want the same port or path, and one may clean up after the one before. The environment reaches the build, so
+`YO_BACKEND=auto` repeats what the LLVM backend made.
 
 EXIT: 0 when every run ended with 0, 1 when one did not (its output is in DIR), 2 when nothing was built.
 """
@@ -54,32 +55,31 @@ def main():
         print(f"repeat-tests: yo test ended with {build.returncode} and left {len(binaries)} binaries")
         return 2
     binary = os.path.abspath(binaries[0])
-    # The tests are counted by asking for one after the other.
-    tests = []
-    for part in range(len(a.files)):
-        index = 0
-        while OVER not in run(binary, part, index, a.timeout)[1]:
-            tests.append((part, index))
-            index += 1
 
-    def repeat(test):
-        bad = []
+    def repeat(part):
+        # The tests are counted by asking for one after the other.
+        tests = 0
+        while OVER not in run(binary, part, tests, a.timeout)[1]:
+            tests += 1
+        bad = {}
         for n in range(a.times):
-            code, text = run(binary, *test, a.timeout)
-            if code != 0:
-                name = os.path.join(a.out, f"part{test[0]}-test{test[1]}-run{n}.log")
-                with open(name, "wb") as f:
-                    f.write(text)
-                bad.append((n, code, name))
-        return test, bad
+            for index in range(tests):
+                code, text = run(binary, part, index, a.timeout)
+                if code != 0:
+                    name = os.path.join(a.out, f"part{part}-test{index}-run{n}.log")
+                    with open(name, "wb") as f:
+                        f.write(text)
+                    bad.setdefault(index, []).append((code, name))
+        return part, tests, bad
 
-    red = 0
+    red = tests = 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        for (part, index), bad in pool.map(repeat, tests):
-            if bad:
+        for part, count, bad in pool.map(repeat, range(len(a.files))):
+            tests += count
+            for index, runs in bad.items():
                 red += 1
-                print(f"test {index} of part {part}: {len(bad)} of {a.times} runs failed, the first: rc {bad[0][1]}, {bad[0][2]}")
-    print(f"repeat-tests: {len(tests)} tests of {len(a.files)} files, {a.times} runs each, {red} tests failed")
+                print(f"test {index} of part {part}: {len(runs)} of {a.times} runs failed, the first: rc {runs[0][0]}, {runs[0][1]}")
+    print(f"repeat-tests: {tests} tests of {len(a.files)} files, {a.times} runs each, {red} tests failed")
     for x in made:
         os.remove(x)
     return 1 if red or build.returncode or not tests else 0

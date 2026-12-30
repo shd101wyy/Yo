@@ -183,6 +183,25 @@ A program that links a Yo library (`exe.link(lib)`) is on `System`: the
 library's blocks come from the C library's heap, so a root that declares another
 heap fails the build and names the library (E0966).
 
+### Licences of what a program contains
+
+A compiled program holds some of Yo's own code: its runtime and the parts of `std` that it uses. That code asks for
+nothing. The LLVM exceptions of Yo's licence (`LICENSE.md`) lift the notice duty for it.
+
+Work by others can be in a program too, and its licences ask you to pass on their notices with the program. All the texts
+are in `THIRD-PARTY-NOTICES.txt` beside `LICENSE.md` in the Yo download, ready to copy:
+
+| In the program | When | Licence |
+| --- | --- | --- |
+| mimalloc | the root declares `Mimalloc` | MIT |
+| musl | a static musl build: `--target *-unknown-linux-musl`, or a static link on a musl machine | MIT |
+| Unicode data | it calls `to_lowercase` or `to_uppercase` of a string, itself or through `std` | Unicode License v3 |
+| WHATWG's character names | it uses `std/encoding/html` | BSD-3-Clause |
+
+A library that you link, OpenSSL for `std/crypto/tls` among them, has its own licence; a static link puts its code into
+the program. A WebAssembly build holds parts of the C library of Emscripten or of the WASI SDK, whose licence texts are in
+those tools. This is our reading of the licences, not legal advice.
+
 ### Sanitizers
 
 | Value              | Description                              |

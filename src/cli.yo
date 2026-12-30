@@ -13,6 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 { rune, String } :: import("std/string");
 { AnyError, Error } :: import("std/error");
+{ replace } :: import("std/mem");
 { println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -149,7 +150,7 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -163,7 +164,7 @@
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
-{ BodyKind } :: import("./yir/body.yo");
+{ Body, BodyKind } :: import("./yir/body.yo");
 { Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
@@ -998,7 +999,7 @@ _print_yir_counts :: (fn(ensures(g_lowered_to_prove == old(g_lowered_to_prove)))
 /// explain is left out and does not end the command.
 _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
   g_lowered_to_prove = !yir_on();
-  yir_keep_bodies(true);
+  yir_keep_bodies_to_prove();
   yir_set_mode(YirMode.All);
 });
 /// A part of a report on stdout, not kept back until the run ends.
@@ -1014,8 +1015,9 @@ _print_part :: (fn(text : &String) -> unit)(
 /// test file declares are run, not proved. With `every` the checks of all
 /// bodies are proved, tests and std included (net N4), and with `record` the
 /// theorems are written down (net N5). `known` has the verdicts of earlier
-/// compiles of one `yo test --prove-checks`. The bodies are dropped, and a
-/// further one is lowered for the loans pass alone.
+/// compiles of one `yo test --prove-checks`. The bodies go on to codegen where it
+/// prints from them. Otherwise they are dropped, and a further one is lowered
+/// for the loans pass alone.
 ///
 /// A `logic` function and a `lemma` never run, so what their bodies hold is no
 /// check of the program: they have no row. They are kept, for the clause that
@@ -1025,11 +1027,25 @@ _print_part :: (fn(text : &String) -> unit)(
 /// unchecked clauses.
 _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
-  yir_keep_bodies(false);
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
+  // For each of `bodies` whether rule V8 found something in it, and the
+  // entries that have no body.
+  mut(leaks) := ArrayList(bool).new();
+  mut(back) := ArrayList(Kept).new();
   mut(which) := ArrayList(usize).new();
-  for(yir_take_bodies(), body => {
+  for(yir_take_kept(), entry => {
+    body := match(
+      entry,
+      .Lowered(b, l) => {
+        leaks.push(l);
+        b
+      },
+      .Not(key, name, kind, why) => {
+        back.push(Kept.Not(key : key, name : name, kind : kind, why : why));
+        continue;
+      }
+    );
     file := body.key.at.*.module_path.*.clone();
     own := ((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"));
     // A definition whose body a `comptime_expect_error` rejects is no part of
@@ -1049,6 +1065,12 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     io
   );
   if(print, _print_part(&rows_text(&parts.waiting)));
+  mut(n) := usize(0);
+  for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
+    back.push(Kept.Lowered(body : body, leaks : leaks(n)));
+    n = (n + usize(1));
+  });
+  yir_give_back(back);
   proofs
 });
 /// `_prove_kept_bodies`, which does not ask again what an earlier report over

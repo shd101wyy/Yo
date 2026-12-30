@@ -2,7 +2,7 @@
 # backend-twins.sh <yo> <directory>
 #
 # The compiler built through LLVM and <yo>, which was built through C from the same sources, are one program
-# (plans/backlog/LLVM_BACKEND.md §7.1, OL5 and OL6). Four emissions of src/main.yo, two at a time:
+# (plans/backlog/LLVM_BACKEND.md §7.1, OL5 and OL6). Four emissions of src/main.yo, one after the other:
 #   yo-ll   built by <yo> with YO_BACKEND=auto. The chunks and the IR of that build stay.
 #   OL6     yo-ll writes the same chunks and the same IR: stages 2 and 3 of the fixpoint through LLVM.
 #   OL5     <yo> and yo-ll write the same C, with the C backend.
@@ -34,20 +34,16 @@ same() { # same <what> <a> <b>
     red=1
   fi
 }
-emit "$OUT/c2.log" "$YO" c --emit-c-to "$OUT/c2/yo.c" --skip-c-compiler &
-c2=$!
+emit "$OUT/c2.log" "$YO" c --emit-c-to "$OUT/c2/yo.c" --skip-c-compiler || red=1
 emit "$OUT/ll2.log" "$YO" "$B" --cc "$CC" -o "$OUT/ll2/yo" || red=1
-wait $c2 || red=1
 L=$OUT/ll2/yo
 [ -x "$L" ] || L=$L.exe
 "$L" --version || { grep -m5 -A5 '^error' "$OUT/ll2.log"; echo "::error::the compiler built through LLVM does not run"; exit 1; }
-emit "$OUT/c3.log" "$L" c --emit-c-to "$OUT/c3/yo.c" --skip-c-compiler &
-c3=$!
+emit "$OUT/c3.log" "$L" c --emit-c-to "$OUT/c3/yo.c" --skip-c-compiler || red=1
 emit "$OUT/ll3.log" "$L" "$B" --cc "$CC" --skip-c-compiler -o "$OUT/ll3/yo" || red=1
-wait $c3 || red=1
 same "C of the compiler, by the two twins (OL5)" "$OUT/c2/yo.c" "$OUT/c3/yo.c"
 n=0
-for f in "$OUT"/ll2/*_ir*.ll "$OUT"/ll2/*_chunk[0-9]*.c "$OUT"/ll2/*_shared.h; do
+for f in "$OUT"/ll2/*_ir*.ll "$OUT"/ll2/*_chunk[0-9]*.c "$OUT"/ll2/*_chunk_headers.c; do
   [ -e "$f" ] || continue
   n=$((n + 1))
   same "$(basename "$f") of stages 2 and 3 (OL6)" "$f" "$OUT/ll3/$(basename "$f")"

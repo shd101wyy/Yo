@@ -2,6 +2,12 @@
 
 **Kind:** design question — the maintainer's, because it spends money.
 
+**Status:** ANSWERED 2026-12-31. The maintainer approved it on 2026-12-30 with a limit of 50 USD and cheap models; it ran the next night, for 2.32 USD at list price. The results are
+[`PROVED_ARM_PILOT`](../../plans/archive/PROVED_ARM_PILOT.md). **In short:** on 18 small tasks whose obligations the prover can reach, two cheap models wrote code with every
+check proved in 180 of 180 samples (170 at the first answer), as often as code that only has to work (180, 176 at the first answer). So what a model can write is not the limit for
+code of this kind, and the reach of the prover is: the passes keep the order that the ceiling measurement gives. Nothing here asks for `assert_by` or `calc` before v0.3.3. What the
+pilot did not measure is in the results.
+
 Touches: DEFAULT_ON_VERIFICATION.D15, SERIES_0_3.k6-s6d-s7
 
 ## The question
