@@ -1,0 +1,86 @@
+//! The arguments of `comptime_expect_error` whose error the loan-facts pass
+//! has to find (plans/backlog/LOAN_FACTS_PASS.md §8.5).
+//!
+//! The pass judges a body when the whole of it is evaluated, and the argument
+//! is a part of one that never runs. So an argument that evaluated without an
+//! error is kept here, under the call it is written in. The body is judged
+//! without it, as it runs; then once more for each such argument, with the
+//! argument lowered where its call stands, on a path beside the body's own
+//! (`_judge_arguments`, evaluator/yir-build/build.yo). What the pass refuses
+//! then is the argument's: a borrow of the body that lives on after the call is
+//! seen by it, and the argument's own is seen by the statements after it.
+//!
+//! This directory imports nothing of the evaluator.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
+{ AstExpr, ExprId } :: import("../../expr.yo");
+{ Token } :: import("../../token.yo");
+{ YoError, format_error_message } :: import("../../error.yo");
+/// An argument that evaluated without an error, as the evaluator left it: the
+/// place of its call, the text that the error must hold, and what is said when
+/// nothing refuses it.
+ExpectedError :: struct(arg : AstExpr, at : Token, text : Option(String), otherwise : YoError);
+derive(ExpectedError, Clone);
+// The arguments that wait, by the call. An instance's evaluation writes over the
+// definition's, and is judged before the next one's.
+(g_waiting : RefCell(HashMap(ExprId, ExpectedError))) = RefCell(HashMap(ExprId, ExpectedError)).new(HashMap(ExprId, ExpectedError).new());
+// The calls whose argument the lowering of a body takes in.
+(g_opened : RefCell(ArrayList(ExprId))) = RefCell(ArrayList(ExprId)).new(ArrayList(ExprId).new());
+// The other calls that it met.
+(g_met : RefCell(ArrayList(ExprId))) = RefCell(ArrayList(ExprId)).new(ArrayList(ExprId).new());
+/// The argument of the call `call` waits for the body around it.
+expect_error_at :: (fn(call : ExprId, expected : ExpectedError) -> unit)({
+  _before := g_waiting.with_mut({ call, expected }(m) => m.insert(call, expected));
+});
+/// The argument that waits at the call `call`.
+expected_error_at :: (fn(call : ExprId) -> Option(ExpectedError))(g_waiting.with({ call }(m) => m.get(&call).cloned()));
+/// The lowering met the call `call`: its argument when it is to be taken in,
+/// and otherwise the call is noted for `met_arguments`.
+argument_to_lower :: (fn(call : ExprId, ensures(arg.is_none() || expected_error_at(call).is_some())) -> (arg : Option(AstExpr)))({
+  waiting := expected_error_at(call);
+  if(waiting.is_none(), {
+    return(.None);
+  });
+  if(g_opened.with({ call }(xs) => xs.contains(&call)), {
+    return(match(waiting, .Some(w) => .Some(w.arg.clone()), .None => .None));
+  });
+  g_met.with_mut({ call }(xs) => if(!xs.contains(&call), xs.push(call)));
+  .None
+});
+/// From here on a lowering takes in the arguments of `calls`.
+open_arguments :: (fn(calls : &ArrayList(ExprId), ensures(g_opened.with(xs => xs.len()) == calls.len())) -> unit)(
+  g_opened.with_mut({ calls }(xs) => {
+    _before := replace(xs, calls.*.clone());
+  })
+);
+/// The calls with a waiting argument that the lowering met and did not take in,
+/// since the last call of this.
+met_arguments :: (fn(ensures((calls.len() == old(g_met.with(xs => xs.len()))) && g_met.with(xs => xs.is_empty()))) -> (calls : ArrayList(ExprId)))(
+  g_met.with_mut(xs => replace(xs, ArrayList(ExprId).new()))
+);
+/// The errors `raised` in an argument that must hold `text` do not: the first
+/// of them is shown.
+wrong_error :: (fn(at : &Token, text : &String, raised : &ArrayList(String), ensures(err.diagnostics.len() == usize(1))) -> (err : YoError))({
+  got := match(raised.get(usize(0)).cloned(), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
+  format_error_message(at, &`comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${text}\n- Raised: ${got}`)
+});
+/// One of the errors `raised` holds `text`.
+holds_text :: (fn(raised : &ArrayList(String), text : &String, ensures(!found || text.is_empty() || !raised.is_empty())) -> (found : bool))(
+  text.is_empty() || raised.iter().any({ text }(m) => m.contains(text.clone()))
+);
+/// What is wrong with the call of the argument `expected`, whose errors are
+/// `raised`: `.None` when they are what it expects.
+unexpected :: (fn(expected : &ExpectedError, raised : &ArrayList(String), ensures(err.is_some() || !raised.is_empty())) -> (err : Option(YoError)))({
+  if(raised.is_empty(), {
+    return(.Some(expected.otherwise.clone()));
+  });
+  match(
+    &expected.text,
+    .Some(text) => if(holds_text(raised, text), .None, .Some(wrong_error(&expected.at, text, raised))),
+    .None => .None
+  )
+});
+export(ExpectedError, expect_error_at, expected_error_at, argument_to_lower, open_arguments, met_arguments, wrong_error, holds_text, unexpected);
