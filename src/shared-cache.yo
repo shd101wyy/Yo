@@ -86,6 +86,7 @@ _is_no_input_of_a_build :: (fn(name : &String, ensures(!r || name.starts_with("Y
   || (name.* == "YO_ERROR_FORMAT")
   || (name.* == "YO_ASSUME_MEMORY_MB")
   || (name.* == "YO_CC_IN_PROCESS")
+  || (name.* == "YO_CC_CHECKED")
   // The same build with the image of std as without one.
   || (name.* == "YO_IMAGE")
   || (name.* == "YO_IMAGE_VERBOSE")
@@ -606,6 +607,10 @@ derive(BuildShare, Clone);
 /// A build that was made before from what is there now: its record, and the
 /// shared file.
 SharedBuild :: struct(inputs : ArrayList(BuildInput), artifact : String);
+/// Is there a shared build whose key begins with `first_half`?
+shared_build_begins :: (fn(first_half : &String, io : Io) -> bool)(
+  io.await(read_dir(Path.new(get_objects_dir(&get_global_cache_dir()).as_str()), io)).unwrap_or(ArrayList(DirEntry).new()).iter().any(e => (e.file_name.starts_with(first_half.as_str()) && e.file_name.ends_with(".inputs")))
+);
 /// The build under `key` whose inputs all are what they were, if there is one.
 find_shared_build :: (fn(key : &String, cc : &String, io : Io, ensures(match(&r, .Some(build) => build.artifact.contains(key.as_str()), .None => true))) -> (r : Option(SharedBuild)))({
   dir := get_objects_dir(&get_global_cache_dir());
@@ -716,6 +721,6 @@ export(c_environment, yo_environment, directive_lines, headers_hash, object_key,
 export(kept_text, keep_text);
 export(shared_objects_dir, partial_name, finish_shared, touch_shared, prune_shared_cache, nanoseconds_now, written_after);
 export(without_shell_output, is_link_only_flag, is_shareable_cflag, shareable_options);
-export(BuildInput, BuildShare, SharedBuild, build_input, record_line, parse_record_line, named_path, header_files, linked_files, beside_the_list, find_shared_build, use_shared_build, share_build);
+export(BuildInput, BuildShare, SharedBuild, build_input, record_line, parse_record_line, named_path, header_files, linked_files, beside_the_list, shared_build_begins, find_shared_build, use_shared_build, share_build);
 // Exported for tests/internal/shared-cache.test.yo.
 export(_record_text, _parse_record, rule_files, _is_no_input_of_a_build, _reads_as_c_option);

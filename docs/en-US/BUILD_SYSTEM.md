@@ -768,7 +768,9 @@ that changed (with `--emit-chunks`).
 Not shared are cross builds for Windows and wasm, builds with `zig` or `emcc`,
 and builds with debug information on macOS. A shared build prints its warnings
 again. With debug information a build is shared only with the same directory, because the
-debugger's information names it.
+debugger's information names it. A small program (less than 512 KB of C) is not shared
+when the compiler starts from its evaluated standard library (`std.img`, see
+[INSTALL.md](./INSTALL.md)): to compile it takes less time than to find it again.
 
 The cache is kept under 1 GB: at most once an hour, a build removes what was
 used longest ago. `YO_CACHE_MAX=<megabytes>` sets another limit. `yo cache
