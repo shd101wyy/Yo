@@ -479,9 +479,10 @@ once, by `relate`. There is no table of "what a payload holds".
   Body and call read the one answer, and in the `where` of an impl it ties the origin parameter with the parts of the type. Rows: `origin-of-a-bound-*`.
 - **Two opaque types (added 2026-12-29)**: an `Impl(...)`, a future, a generator's frame or a `Dyn` that is moved shares its cells with
   what it was moved from, so the pair of the two is an equality. Not where the hidden type is known and has no cell (`may_hide_a_cell`), and not where the source is an
-  origin of the body's signature or `static` (`_pair_of`, `loans/derive.yo`): nothing new comes to be in one of those, so a flow is enough.
+  origin of the body's signature or `static`, or one with it by the equalities of the types, as behind a `&mut` (`_settle_shared`, `loans/derive.yo`): nothing new comes to be in one of
+  those, so a flow is enough.
   A call makes its opaque result one with each opaque argument that the result holds (`_same_cells`), since the body told it by a flow alone. Rows: `opaque-moved-then-its-cell-filled*`,
-  `opaque-given-back-by-a-call`, `opaque-kept-by-a-closure-of-a-call`, `opaque-one-of-two-of-a-call`, `opaque-through-two-calls`.
+  `opaque-given-back-by-a-call`, `opaque-kept-by-a-closure-of-a-call`, `opaque-one-of-two-of-a-call`, `opaque-through-two-calls`, `opaque-behind-a-mut-given-on-pos`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the

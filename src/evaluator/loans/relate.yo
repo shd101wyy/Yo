@@ -2349,6 +2349,25 @@ _has_no_cell :: (
   });
   .Ok(true)
 });
+/// Whether an opaque type at `p` hides a type that is known and has no place for a borrow.
+hides_no_borrow :: (fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), ensures(match(&r, .Ok(yes) => (!yes.* || (p.kind == PositionKind.Opaque)), .Err(_) => true))) -> (r : Result(bool, ShapeError)))(
+  if(p.kind == PositionKind.Opaque, _hides_no_borrow(w, p, bindings, usize(0)), .Ok(false))
+);
+_hides_no_borrow :: (fn(w : &mut TypeWalk, p : &Position, bindings : &ArrayList(TypeBinding), depth : usize, ensures(match(&r, .Ok(yes) => (!yes.* || (depth <= usize(8))), .Err(_) => true))) -> (r : Result(bool, ShapeError)))({
+  hidden := match(&p.of, Rc(.SomeT({ resolution : .Some(t) })) => Rc.clone(t), _ => return(.Ok(false)));
+  if(depth > usize(8), {
+    return(.Ok(false));
+  });
+  inner := try(positions(w, &TypeView(ty : hidden, bindings : bindings.clone())));
+  (i : usize) = usize(0);
+  while(i < inner.positions.len(), i = (i + usize(1)), {
+    q := inner.positions(i).clone();
+    if(!q.per_call && ((q.kind != PositionKind.Opaque) || !try(recur(w, &q, bindings, depth + usize(1)))), {
+      return(.Ok(false));
+    });
+  });
+  .Ok(true)
+});
 _a_parameter_has :: (fn(params : &ArrayList(TypePositions), v : &VariableSlot, ensures(!r || !params.is_empty())) -> (r : bool))({
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
@@ -4003,4 +4022,4 @@ part :: (fn(w : &mut TypeWalk, view : &TypeView, step : &TypeStep, ensures(match
 });
 export(PositionKind, VariableSlot, Position, Occurrence, TypePositions, PositionPair, StoresAsked, LiteralStores, ParamPosition, ResultUnion, TypeStep, ShapeError, TypeBinding, BoundFlow, BoundCall, VariableFlow, TypeView, TypePart, OriginParamsFn, TypeWalk);
 export(variables_of_signature, variables_in, written_by, function_of, one_with);
-export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
+export(OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, associated_origins, said_of, taken_associated, bindings_by_instance, type_walk_new, type_walk_take, type_walk_give, type_view, open_variables, type_binding, bind_by_name, bind_from_instance, bound_flows, bound_calls, bound_stores, is_elided_reference, positions, may_hide_a_cell, hides_no_borrow, inside_pairs, static_positions, holds_only_static, slot_lends, result_unions, capture_stores, literal_stores, is_exclusive_capture, relate, part, points_at_values, shape_error_text);
