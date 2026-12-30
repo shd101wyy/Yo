@@ -558,9 +558,10 @@ On one platform (Linux x86-64 and arm64 with gnu and musl; macOS on both chips; 
 5. The compiler matrix of that platform: the floor and the newest clang, Apple clang on macOS, `zig cc`.
 6. All of 1 to 5 green on **one commit**, in one complete run, with the parts that can be flaky (threads, async, timing)
    run many times side by side. There is no count of days or batteries (maintainer, 2026-12-30; `AGENTS.no-soak-time`).
-7. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
+7. No open issue about a wrong result that only this backend gives. None is known on 2026-12-30.
+8. Published and not gating, by the standing rule that no performance gate delays a release: the time and the peak of
    the compiler's own build through each backend, and the run time of the compiler built through each.
-8. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
+9. The error of §3.9 and `--backend c` are in both manuals and in a CLI case.
 
 The flip is one commit per platform (a row of the default table), so it is reverted as one.
 

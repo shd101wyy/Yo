@@ -1,0 +1,20 @@
+Account :: struct(balance : u32, refused : u32);
+WithdrawError :: enum(TooMuch(missing : u32));
+withdraw :: (
+  fn(
+    account : &mut Account,
+    amount : u32,
+    ensures(account.balance <= old(account.balance)),
+    ensures(match(&r, .Ok(left) => (left.* == account.balance), .Err(_) => (account.balance == old(account.balance))))
+  ) -> (r : Result(u32, WithdrawError))
+)({
+  if(amount > account.balance, {
+    if(account.refused < u32.MAX, {
+      account.refused = (account.refused + u32(1));
+    });
+    return(.Err(.TooMuch(missing : (amount - account.balance))));
+  });
+  account.balance = (account.balance - amount);
+  .Ok(account.balance)
+});
+export(Account, WithdrawError, withdraw);

@@ -21,15 +21,16 @@
 //! - Through a reference: the place it names, and what every other reference
 //!   points at, and what each local owns in memory of its own. Two of these may
 //!   be one place when `unsafe` code made a reference of a raw pointer.
-//!   `_forget_others`. So does a write into memory that a local owns.
+//!   `_forget_others`. So does a write into memory that a local owns, and one
+//!   to a `mut` global by its name.
 //! - To a local that was lent: also what a reference that a callee returned
 //!   points at. `_forget_made`.
-//! - Through a raw pointer: all of these and every local a reference or an
-//!   address was ever made of (`lent`). `forget_raw`.
+//! - Through a raw pointer: all of these and every local whose address left the
+//!   body, or that others could always reach (`lent`). `forget_raw`.
 //! - Through a `&mut` that a callee returned, or one joined from two paths:
 //!   the same, because a callee may have made it of a raw pointer.
-//! - Never a local that owns no memory and of which no reference and no
-//!   address was made: nobody was given its address.
+//! - Never a local that owns no memory and whose address no statement let out
+//!   (`_note_lends`).
 //! - What an `UnsafeCell`, a union, a raw pointer or a `mut` global holds is
 //!   not kept at all: each read is a new symbol.
 //!
@@ -73,6 +74,7 @@
   LocalKind,
   NO_STMT,
   Operand,
+  OperandList,
   OwnKind,
   Place,
   PlaceId,
@@ -374,7 +376,7 @@ Bodies :: struct(all : ArrayList(Body), by_function : HashMap(FuncId, usize), am
 _MAX_FRAMES :: usize(6);
 _MAX_CALLEE :: usize(150);
 _MAX_FOLLOWED :: usize(6000);
-/// A walk of one body. `types`, `lent_mut` and `lent` have an entry for each
+/// A walk of one body. `types`, `lent_mut`, `lent` and `outside` have an entry for each
 /// local of each open frame, and the locals of the frame walked now start at
 /// `base`; `frames` names the callees open, `call` the call of the outermost
 /// one.
@@ -383,6 +385,7 @@ Walk :: struct(
   types : ArrayList(TypeValue),
   lent_mut : ArrayList(bool),
   lent : ArrayList(bool),
+  outside : ArrayList(bool),
   raw : bool,
   base : usize,
   frames : ArrayList(FuncId),
@@ -470,6 +473,7 @@ impl(
       types : ArrayList(TypeValue).new(),
       lent_mut : ArrayList(bool).new(),
       lent : ArrayList(bool).new(),
+      outside : ArrayList(bool).new(),
       raw : false,
       base : usize(0),
       frames : ArrayList(FuncId).new(),
@@ -919,7 +923,8 @@ impl(
       at.loc.root,
       .Ref(sym) => self._forget_others(st, .Some(sym)),
       .Local(i) => cond(
-        goes_through_owned(&at.loc) => self._forget_others(st, .None),
+        // A parameter may name a global, or what a capture record holds.
+        (goes_through_owned(&at.loc) || self.outside(i)) => self._forget_others(st, .None),
         (self.lent(i) && !_is_unset(&st.vals(i))) => self._forget_made(st),
         true => ()
       )
@@ -1359,36 +1364,132 @@ impl(
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
-/// Which locals of a frame a `&mut` or an address, and which any reference
-/// or address, is ever made of.
+/// Nothing but drops comes between the drop at statement `s` of a value in
+/// `local` and the end of the local's storage, so nothing is read there again.
+_is_last_drop :: (fn(body : &Body, s : usize, local : LocalId, requires(s < body.stmts.len()), ensures(!last || (body.stmts.len() > usize(0)))) -> (last : bool))({
+  for(
+    (s + usize(1)) .. body.stmts.len(),
+    next => match(
+      &body.stmts(next),
+      .StorageDead(l) => if(l.* == local, {
+        return(true);
+      }),
+      .Return => {
+        return(true);
+      },
+      .Drop(place, _, _) => if(body.places(usize(place.*)).local == local, {
+        return(false);
+      }),
+      _ => {
+        return(false);
+      }
+    )
+  );
+  false
+});
+/// The local of `place` is where somebody else may have the address of: by a
+/// `&mut` or a raw pointer (`is_mut`), or by a `&`.
+_lend_local :: (fn(w : &mut Walk, first : usize, body : &Body, place : PlaceId, is_mut : bool, requires(usize(place) < body.places.len()), ensures(w.lent(first + usize(body.places(usize(place)).local)))) -> unit)({
+  l := (first + usize(body.places(usize(place)).local));
+  w.lent(l) = true;
+  if(is_mut, {
+    w.lent_mut(l) = true;
+  });
+});
+/// `_lend_local` for the place that `operand` reads.
+_lend_operand :: (fn(w : &mut Walk, first : usize, body : &Body, operand : Operand, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
+  match(
+    operand,
+    .Copy(place) => _lend_local(w, first, body, place, true),
+    .Move(place) => _lend_local(w, first, body, place, true),
+    .Const(_) => (),
+    .Func(_) => (),
+    .Static(_) => ()
+  )
+);
+/// `_lend_operand` for each of `operands`.
+_lend_operands :: (fn(w : &mut Walk, first : usize, body : &Body, operands : OperandList, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
+  for(usize(0) .. usize(operands.count), i => _lend_operand(w, first, body, body.operands(usize(operands.first) + i)))
+);
+/// A run-time function gets the values of its arguments and no address of
+/// where they lie. One that is handed a frame or a variable list does not count.
+_runtime_takes_values :: (fn(f : RuntimeFn, ensures(!takes || (f != RuntimeFn.VaStart))) -> (takes : bool))(
+  match(
+    f,
+    (.RcIncr | .RcDecr | .RcIncrAtomic | .RcDecrAtomic | .RcForgetPayload | .CellNew | .AtomicCellNew | .Panic | .MsSleep | .Errno | .GetRandom | .Arc4RandomBuf | .BcryptGenRandom | .GetEntropy) => true,
+    (.GenNext | .GenDrop | .CoroResume | .FutureStart | .VaStart) => false
+  )
+);
+/// What `rv` lets out of the places it reads. A value that is copied or moved
+/// takes no address along. A raw pointer is made by `AddrOf`, or of a
+/// reference that a `Ref` made.
+_lend_by_rvalue :: (fn(w : &mut Walk, first : usize, body : &Body, rv : &Rvalue, ensures(w.lent.len() == old(w.lent.len()))) -> unit)(
+  match(
+    rv,
+    .Ref(is_mut, place, _) => _lend_local(w, first, body, place.*, is_mut.*),
+    .AddrOf(place) => _lend_local(w, first, body, place.*, true),
+    .Call(callee, args) => match(
+      callee,
+      // The arguments are values, and so is a function that is called.
+      .Direct(_) => (),
+      .Indirect(_, _) => (),
+      // A receiver is a reference, or the closure itself, whose code then has
+      // the captures where the caller put them.
+      .Dyn(_, recv) => _lend_operand(w, first, body, recv.*),
+      .Closure(_, recv, _, _) => _lend_operand(w, first, body, recv.*),
+      .Runtime(f, _) => if(!_runtime_takes_values(f.*), _lend_operands(w, first, body, args.*))
+    ),
+    .Use(_) => (),
+    .Aggregate(_, _, _) => (),
+    .Discriminant(_) => (),
+    .Len(_) => (),
+    .Prim(_, _, _) => (),
+    .Cast(_, _, _) => (),
+    // What it does with its operands stays in the tree.
+    .Opaque(_, _, operands) => _lend_operands(w, first, body, operands.*)
+  )
+);
+/// Which locals of a frame somebody else may have the address of (`lent`), and
+/// which not only by a `&` (`lent_mut`). No statement has a rule of its own
+/// elsewhere, and there is no arm for "the rest": a new kind of statement does
+/// not compile until it is decided here.
 _note_lends :: (fn(w : &mut Walk, body : &Body, ensures(w.lent.len() == (old(w.lent.len()) + body.locals.len()))) -> unit)({
   first := w.lent.len();
-  (mut(l) : usize) = usize(0);
-  while(l < body.locals.len(), l = (l + usize(1)), {
-    w.lent.push(false);
-    w.lent_mut.push(false);
+  for(body.locals.indices(), l => {
+    // Any function can take the address of a global, and a capture record lies
+    // where the closure was made.
+    outside := match(
+      body.locals(l).kind,
+      (.Param | .Named | .Temp | .Hidden | .Old | .Result) => false,
+      (.Captures | .Global | .GlobalMut | .Frame) => true
+    );
+    w.lent.push(outside);
+    w.outside.push(outside);
+    w.lent_mut.push(outside);
   });
-  (mut(s) : usize) = usize(0);
-  while(s < body.stmts.len(), s = (s + usize(1)), {
+  for(body.stmts.indices(), s => {
     match(
       &body.stmts(s),
-      .Assign(_, rv) => match(
-        rv,
-        .Ref(is_mut, place, _) => {
-          l = (first + usize(body.places(usize(place.*)).local));
-          w.lent(l) = true;
-          if(is_mut.*, {
-            w.lent_mut(l) = true;
-          });
-        },
-        .AddrOf(place) => {
-          l = (first + usize(body.places(usize(place.*)).local));
-          w.lent(l) = true;
-          w.lent_mut(l) = true;
-        },
-        _ => ()
-      ),
-      _ => ()
+      .Assign(_, rv) => _lend_by_rvalue(w, first, body, rv),
+      .Read(_) => (),
+      // The destructor is handed a `&mut` that no statement makes.
+      .Drop(place, _, _) => if(_is_call_or_glue(body, s) && !_is_last_drop(body, s, body.places(usize(place.*)).local), _lend_local(w, first, body, place.*, true)),
+      .StorageDead(_) => (),
+      .Check(_, _, _) => (),
+      // The locals lie in a frame that others hold.
+      .Suspend(..) => for(first .. w.lent.len(), l => {
+        w.lent(l) = true;
+        w.lent_mut(l) = true;
+      }),
+      // An operand may be in memory, and then the code has its address.
+      .Asm(_, ins, outs, _) => {
+        _lend_operands(w, first, body, ins.*);
+        for(usize(0) .. usize(outs.count), i => _lend_local(w, first, body, body.place_lists(usize(outs.first) + i), true));
+      },
+      .Branch(_, _) => (),
+      .Jump(_) => (),
+      .Return => (),
+      .Diverge => ()
     );
   });
 });
@@ -1469,6 +1570,11 @@ _through_raw :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.
   });
   through
 });
+/// `place` is a `mut` global or lies in one. A reference that `unsafe` code
+/// made may name it, so a write to it is one through a raw pointer.
+_is_mut_global :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!is || (body.locals.len() > usize(0)))) -> (is : bool))(
+  body.locals(usize(body.places(usize(place)).local)).kind == LocalKind.GlobalMut
+);
 /// The path of `place` goes through a reference.
 _through_reference :: (fn(body : &Body, place : PlaceId, requires(usize(place) < body.places.len()), ensures(!through || (body.places(usize(place)).step_count > u32(0)))) -> (through : bool))({
   pl := body.places(usize(place));
@@ -1876,7 +1982,7 @@ impl(
         });
         may
       },
-      .Assign(.Some(dest), _) => (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*)),
+      .Assign(.Some(dest), _) => (_is_mut_global(body, dest.*) || (_through_reference(body, dest.*) && !self._through_parameter(body, st, r, dest.*))),
       .Drop(..) => _is_call_or_glue(body, s),
       _ => false
     )
@@ -1960,7 +2066,7 @@ impl(
           may = match(
             &one.stmts(s),
             .Assign(dest, rv) => (
-              match(dest, .Some(d) => _through_raw(one, d.*), .None => false) ||
+              match(dest, .Some(d) => (_through_raw(one, d.*) || _is_mut_global(one, d.*)), .None => false) ||
                 match(
                   rv,
                   .Ref(is_mut, place, _) => (is_mut.* && _through_raw(one, place.*)),
@@ -2085,6 +2191,7 @@ impl(
     });
     self.types.truncate(locals);
     self.lent.truncate(locals);
+    self.outside.truncate(locals);
     self.lent_mut.truncate(locals);
     self.base = caller_base;
     _done := self.frames.pop();
@@ -2199,7 +2306,7 @@ impl(
               st.vals(l) = self.unknown(&ty, "loop");
             });
             writes = (writes || self.lent(l));
-            owned = (owned || _through_owned(body, d.*));
+            owned = (owned || self.outside(l) || _through_owned(body, d.*));
           },
           .None => ()
         ),

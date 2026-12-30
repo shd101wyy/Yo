@@ -802,18 +802,43 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > names what a `&mut` names. For code with `unsafe(...)` nothing enforces either, so nothing here assumes them. A raw pointer,
 > and so a reference made of one, may name any place whose address was ever available: a place that some reference or address
 > was made of, what a reference points at, and memory that a value owns (a `Box`, a counted handle), whose address stays when
-> the value moves. It names no local that owns no memory and of which no reference and no address was made: nobody was given
+> the value moves. It names no local that owns no memory and whose address never left the body (the table below): nobody was given
 > that address. A reference that the function is handed names no local of the function: the local was not there yet.
+>
+> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`_note_lends`), and there is no arm for
+> "the rest": a new kind does not compile until it is decided there. What cannot be told counts as lent.
+>
+> | What the body does | Whose address leaves |
+> | --- | --- |
+> | `ref`, `addr_of` | the place's |
+> | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
+> | a call of a closure or through a `Dyn` | the receiver's |
+> | a call of the run time that is handed a frame, a future or a variable list | its operands' |
+> | `suspend` | every local's |
+> | `asm` | its operands': one may be in memory |
+> | `opaque` | its operands' |
+> | a copy or a move of a value, a call's arguments, an operator, a conversion | nobody's: the value has a new place |
+>
+> A **global** and a **capture record** count as lent from the start: any function can take a global's address, and the record lies where the
+> closure was made. For the same reason a parameter may name them, so a write to a `mut` global by its name changes what any reference
+> points at, as rule 1 says, and a callee that writes one is a writer in rule 4. (`addr_of` of a `mut` global is the one way to such a
+> reference; safe code cannot lend one, E0916.)
+>
+> A write through an address whose local has ended is a write to dead memory, and no rule here speaks of it: a new turn of a loop or a
+> new call has a new local, although C may put it in the same place. Nor does one speak of the caller's old place of a value that
+> was moved into a call: the parameter is a place of the callee's.
+> [The S1](../../issues/fixed/2026-12-30-a-check-is-proved-over-a-destructor-that-keeps-the-address-of-a-local.md),
+> [the globals'](../../issues/fixed/2026-12-30-a-check-is-proved-over-a-global-that-is-written-through-its-address.md),
+> `tests/prove-yir/destructors.yo`, `escapes.yo` (81 programs) and `globals.yo`.
 >
 > 1. **A write through a reference** changes the place it names, and it may change what any other reference points at and what
 >    a local owns: these may be one place. All but the first become unknown (`_forget_others`). A write into memory that a
 >    local owns is the same, and so is a call that is given such memory by value, because safe code may write it.
 > 2. **A write to a local that was lent** may change what a reference that a callee returned points at (`_forget_made`). A
 >    reference that the function was handed cannot name the local.
-> 3. **A write through a raw pointer** may change all of these and every local that a reference or an address was made of
->    (`forget_raw`).
+> 3. **A write through a raw pointer** may change all of these and every local whose address left (`forget_raw`).
 > 4. **A call that is not followed is a write as in 3 when it may make one.** It may, unless every body it can enter is at
->    hand and none of them writes through a raw pointer, makes a `&mut` of what one points at, drops a value with glue,
+>    hand and none of them writes through a raw pointer or to a `mut` global, makes a `&mut` of what one points at, drops a value with glue,
 >    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends
 >    (`_may_write_raw`). A `drop` with glue may too. Which value holds the pointer does not matter: it may lie in a private
 >    field, in a `mut` global or in a capture.

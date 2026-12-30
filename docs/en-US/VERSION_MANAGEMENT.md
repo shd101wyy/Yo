@@ -267,12 +267,14 @@ Downloaded versions are stored in the global Yo cache directory, each one a plai
 │   ├── bin/yo
 │   ├── std/
 │   ├── vendor/
-│   └── LICENSE.md
+│   ├── LICENSE.md
+│   └── THIRD-PARTY-NOTICES.txt
 └── 0.2.9/
     ├── bin/yo
     ├── std/
     ├── vendor/
-    └── LICENSE.md
+    ├── LICENSE.md
+    └── THIRD-PARTY-NOTICES.txt
 ```
 
 `vendor/` must stay a sibling of `std/` — the binary locates its standard library by walking up from the executable, and mimalloc as `<std>/../vendor`. Without it, a root that declares `Mimalloc` fails to build with an error that names the missing path.
