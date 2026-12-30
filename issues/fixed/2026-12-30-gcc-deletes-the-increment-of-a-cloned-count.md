@@ -110,10 +110,10 @@ gcc 15 and 16 have another fault in the same analysis (PR 128198).
 
 ## Fix
 
-The first lines of every C file that Yo writes switch the analysis off, for gcc alone:
+The first lines of every C file that Yo writes switch the analysis off, for a gcc with a known fault (v0.2.97 did so for every gcc):
 
 ```c
-#if defined(__GNUC__) && !defined(__clang__)
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 14 || (__GNUC__ == 14 && __GNUC_MINOR__ < 4) || __GNUC__ == 15 || __GNUC__ == 16)
 #pragma GCC optimize ("no-tree-pta")
 #endif
 ```
