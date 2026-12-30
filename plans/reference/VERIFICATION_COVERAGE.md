@@ -9,7 +9,7 @@ CI runs over the same fixtures, so this page has a column for each. A clause tha
 `unchecked`, and no build proves it. From step KE the builds remove a proved check when asked to. That is a
 target, not a promise.
 
-**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 27 proved.
+**90 rows: 42 can, 32 not yet, 16 cannot.** In a build today: 28 proved.
 
 ## What "proved" means
 
@@ -127,7 +127,7 @@ means that no file in the tree shows it; [the last table](#not-tested) lists eac
 
 | Id | Answer | What | Example clause | Today | In a build | In CI, by Z3 | Planned | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| COL-1 | can | An `ArrayList`'s length after `push`, `insert`, `remove`, `swap` | `ensures(xs.len() == (old(xs.len()) + usize(1)))` | runs: not tested | runs: `valid/dml-list-mutators.yo#ins`, `valid/dml-list-mutators.yo#round_trip` | proved: `valid/dml-list-mutators.yo#ins`, `valid/dml-list-mutators.yo#round_trip` | KR | Rests on the contracts of std's list, which are `assumed()` and run |
+| COL-1 | can | An `ArrayList`'s length after `push`, `insert`, `remove`, `swap` | `ensures(xs.len() == (old(xs.len()) + usize(1)))` | runs: not tested | proved: `valid/dml-list-mutators.yo#ins` | proved: `valid/dml-list-mutators.yo#ins`, `valid/dml-list-mutators.yo#round_trip` | KR | Rests on the contracts of std's list, which are `assumed()` and run |
 | COL-2 | can | Every element of a list | `ensures(seq_of(r) == seq_append(seq_of(a.*), seq_of(b.*)))` | unchecked: `cli/build-counts-unchecked-clauses-once` | none | proved: `valid/dml-append-seq.yo#append` | K6 | A clause with `forall` cannot run |
 | COL-3 | can | Sorted, and the same elements as before | `forall(x : i64, ms_count(ms_of(s.*), x) == ms_count(ms_of(old(s.*)), x))` | unchecked: `cli/build-counts-unchecked-clauses-once` | none | proved: `valid/spec-insertion-sort.yo#insertion_sort`, `valid/dml-sorted-insert.yo#sorted_insert` | K6 | The loops need long invariants |
 | COL-4 | not yet | Writing a list's element | `ensures(xs(usize(0)) == i32(7))` | runs: not tested | none | not tested | KR | |
