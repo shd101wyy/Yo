@@ -62,6 +62,7 @@
   type_implements_future
 } :: import("../../evaluator/trait-checking.yo");
 { generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
+{ _flush_stmt_temp_drops } :: import("./begin.yo");
 { Emitter } :: import("../../emitter.yo");
 { _generate_sm_atom } :: import("./atom.yo");
 { _call_generate_expr, _place_evaluation_runs_a_call, call_projection_mode } :: import("./dispatch.yo");
@@ -2707,6 +2708,19 @@ _fused_statements :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
   })
 );
 derive(FusedLocalField, Clone);
+/// The temporaries of the fused statement `st` end with it. The pending list is
+/// the fused block's or the wrapper's own, so each of its drops is this
+/// block's.
+_flush_fused_statement :: (fn(st : &AstExpr, next : &Option(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+  match(
+    context.base.get_expr_info(st),
+    .Some(ei) => {
+      own := context.pending_deferred_drops.clone();
+      _flush_stmt_temp_drops(st, next, &own, &ei, indent, context);
+    },
+    .None => ()
+  );
+});
 /// Emit the statements of a body at `indent`, returning the tail's value code.
 _emit_fused_statements :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
   // Nothing after a statement that always exits runs (`live_block_statements`).
@@ -2726,6 +2740,7 @@ _emit_fused_statements :: (fn(all_stmts : &ArrayList(AstExpr), indent : &String,
           if(!skip, {
             context.base.emitter.emit_string_line(`${indent}${code};`);
           });
+          _flush_fused_statement(&st, &stmts.get(i + usize(1)).cloned(), indent, context);
         });
       },
       .None => ()
@@ -3013,6 +3028,7 @@ _emit_fused_statements_no_tail :: (fn(all_stmts : &ArrayList(AstExpr), indent : 
         if(!skip, {
           context.base.emitter.emit_string_line(`${indent}${code};`);
         });
+        _flush_fused_statement(&st, &stmts.get(i + usize(1)).cloned(), indent, context);
       },
       .None => ()
     );

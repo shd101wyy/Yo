@@ -2148,35 +2148,30 @@ clear_skipped_operand_drops :: (fn(operand_id : ExprId) -> unit)({
 lookup_skipped_operand_drops :: (fn(operand_id : ExprId) -> Option(ArrayList(AstExpr)))(
   g_skipped_operand_drops.with(m => m.get(&operand_id).cloned())
 );
-/// The source tokens of expressions a statement creates only to LEND them —
-/// a temporary passed to a `&T`/`&mut T` parameter (`show(&make())`, the
-/// exempt `show(make())`, a `&self` receiver) or a borrowed `match` scrutinee
-/// (`note_lent_temporary`, keyed `module_path:row:column`). TOKEN-keyed,
-/// like `g_borrowed_match_sites`: a call argument is evaluated several times
-/// (candidate trials, the final pass) and every evaluation mints its own
-/// temp name, so the token is the one fact every pass shares. The emitter
-/// correlates the tokens with the drops the block actually scheduled
-/// (`_flush_stmt_lent_temp_drops`, codegen/exprs/begin.yo): a borrowed
-/// temporary is dropped at the end of the STATEMENT that created it — Rust's
-/// temporary lifetime (plans/archive/VALUES_BY_DEFAULT.md, "`&temp` is allowed") —
-/// not at the enclosing block's end. There is no lifetime extension: a
-/// binding of a borrow of a temporary is rejected, so the borrow always ends
-/// with its statement.
-(g_lent_temp_tokens : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-lent_temp_token_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`);
-note_lent_temporary :: (fn(lent_in : &AstExpr) -> unit)({
-  // Mark the STRIPPED expression: the borrowed temp is minted at the inner
-  // expression's token (`&mk()`'s temp is `mk()`'s), so the token recorded
-  // here must be the one the temp's Variable carries.
-  lent := ast_expr_strip_borrow_marker(lent_in);
-  tok := ast_expr_token(&lent);
-  if(tok.*.module_path.*.starts_with(String.from("auto-generated://")), {
-    return(());
-  });
-  lt_key := lent_temp_token_key(&tok);
-  _i := g_lent_temp_tokens.with_mut({ lt_key }(s) => s.insert(lt_key));
-  ()
-});
+/// A token as a key: `module_path:row:column`.
+token_site_key :: (fn(tok : &Token) -> String)(`${tok.*.*.module_path.*}:${tok.*.*.row.to_string()}:${tok.*.*.column.to_string()}`);
+/// A temporary lives to the end of its statement, or as long as something
+/// borrows from it (`TEMPORARIES.statement-end`). Whether a temporary whose
+/// token is `at` is the statement's whose token is `stmt`: in the same module
+/// and at or after it, and before the token `next` of the block's next
+/// statement where that one stands in the statement's module. Both emitters and
+/// the loan pass ask this, so a temporary's drop and the end of its storage are
+/// at one place. A statement the evaluator made has the token of the form it
+/// came from, which stands after what the form holds
+/// (`{ s := e; __yo_try_match(s) }` for `try(e)`): a temporary of `e` is not
+/// that statement's and ends with the block. A statement with no written token
+/// has none.
+temporary_of_statement :: (
+  fn(stmt : &Token, next : &Option(Token), at : &Token, ensures(!inside || !stmt.*.*.module_path.*.starts_with("auto-generated://"))) -> (inside : bool)
+)(
+  !stmt.*.*.module_path.*.starts_with("auto-generated://") && (stmt.*.*.module_path.* == at.*.*.module_path.*) && (
+    (at.*.*.row > stmt.*.*.row) || ((at.*.*.row == stmt.*.*.row) && (at.*.*.column >= stmt.*.*.column))
+  ) && match(
+    next,
+    .Some(n) => !((n.*.*.module_path.* == stmt.*.*.module_path.*) && ((n.*.*.row < at.*.*.row) || ((n.*.*.row == at.*.*.row) && (n.*.*.column <= at.*.*.column)))),
+    .None => true
+  )
+);
 /// The `:=` bindings R-TAIL bound as references (VERDICTS-41 Q1; the
 /// evaluator's `_bind_projection_result` chain path) and the run-time
 /// `ensures` check's bindings of a projection's result
@@ -2188,7 +2183,7 @@ note_lent_temporary :: (fn(lent_in : &AstExpr) -> unit)({
 (g_chain_ref_bindings : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 (g_chain_ref_binding_leaves : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 note_chain_ref_binding :: (fn(name_tok : &Token, leaves : &ArrayList(AstExpr)) -> unit)({
-  name_key := lent_temp_token_key(name_tok);
+  name_key := token_site_key(name_tok);
   _b := g_chain_ref_bindings.with_mut({ name_key }(s) => s.insert(name_key));
   note_chain_ref_leaves(leaves);
 });
@@ -2199,15 +2194,15 @@ note_chain_ref_binding :: (fn(name_tok : &Token, leaves : &ArrayList(AstExpr)) -
 note_chain_ref_leaves :: (fn(leaves : &ArrayList(AstExpr)) -> unit)({
   (i : usize) = usize(0);
   while(i < leaves.len(), i = (i + usize(1)), {
-    leaf_key := lent_temp_token_key(&ast_expr_token(&leaves(i)));
+    leaf_key := token_site_key(&ast_expr_token(&leaves(i)));
     _l := g_chain_ref_binding_leaves.with_mut({ leaf_key }(s) => s.insert(leaf_key));
   });
 });
 is_chain_ref_binding :: (fn(name_tok : &Token) -> bool)(
-  g_chain_ref_bindings.with({ name_tok : &name_tok.* }(s) => s.contains(&lent_temp_token_key(name_tok)))
+  g_chain_ref_bindings.with({ name_tok : &name_tok.* }(s) => s.contains(&token_site_key(name_tok)))
 );
 is_chain_ref_binding_leaf :: (fn(tok : &Token) -> bool)(
-  g_chain_ref_binding_leaves.with({ tok : &tok.* }(s) => s.contains(&lent_temp_token_key(tok)))
+  g_chain_ref_binding_leaves.with({ tok : &tok.* }(s) => s.contains(&token_site_key(tok)))
 );
 /// The re-points by move (`a = m`, VERDICTS-76 row 10) whose source `m`
 /// holds a reference VALUE (`t := ident(&y)`, R-ASSIGN P1b-1b), by the
@@ -2231,11 +2226,6 @@ note_reference_read_init :: (fn(id : usize) -> unit)({
 });
 is_reference_read_init :: (fn(id : usize) -> bool)(
   g_reference_read_inits.with({ id }(s) => s.contains(&id))
-);
-/// True iff `note_lent_temporary` marked the token (a statement lends what it
-/// built there).
-is_lent_temp_token :: (fn(tok : &Token) -> bool)(
-  g_lent_temp_tokens.with({ tok : &tok.* }(s) => s.contains(&lent_temp_token_key(tok)))
 );
 /// `consume(e)` call node ids whose argument's owned value the consume
 /// releases on the spot: `e` names an owned local (or is an owning result
@@ -3547,7 +3537,7 @@ note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> 
     return(());
   });
   head := match(_head_token(guard), .Some(t) => t, .None => return(()));
-  key := lent_temp_token_key(&head);
+  key := token_site_key(&head);
   rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => ArrayList(_ClauseCheckRow).new());
   rows.push(_ClauseCheckRow(head : head, check : ClauseCheck(label : label.clone(), clause : clause)));
   _old := g_clause_checks.with_mut({ key, rows }(m) => m.insert(key, rows));
@@ -3556,7 +3546,7 @@ note_clause_check :: (fn(guard : &AstExpr, label : &String, clause : ExprId) -> 
 /// of one (`note_clause_check`).
 lookup_clause_check :: (fn(e : &AstExpr, ensures(check.is_none() || match(e, Rc(.FnCall(..)) => true, Rc(.Atom(..)) => false))) -> (check : Option(ClauseCheck)))({
   head := match(_head_token(e), .Some(t) => t, .None => return(.None));
-  key := lent_temp_token_key(&head);
+  key := token_site_key(&head);
   rows := match(g_clause_checks.with({ key : &key }(m) => m.get(key).cloned()), .Some(found) => found, .None => return(.None));
   (i : usize) = usize(0);
   while(i < rows.len(), i = (i + usize(1)), {
@@ -3766,7 +3756,7 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, ExprInfoPages, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys, forget_trial_records, dropped_record_at);
 export(record_method_callee_type, lookup_method_callee_type, record_type_qualified_call, is_type_qualified_call, record_c_function_value_site, is_c_function_value_site, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
+export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, token_site_key, temporary_of_statement, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, note_repoint_value_source, is_repoint_value_source, note_reference_read_init, is_reference_read_init, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
 export(register_module_level_global, is_module_level_global, module_global_c_suffix);
