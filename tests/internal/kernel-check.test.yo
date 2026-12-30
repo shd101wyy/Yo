@@ -11,7 +11,7 @@
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
 { Const, C_AXIOM, C_DEF, C_THEOREM, C_OPAQUE, HINT_OPAQUE } :: import("../../src/kernel/env.yo");
 { Checker } :: import("../../src/kernel/check.yo");
-{ Session, check_export } :: import("../../src/kernel/driver.yo");
+{ Report, Session, Stream, check_export } :: import("../../src/kernel/driver.yo");
 ck :: (fn(generic(M : Type), ok : bool, what : M, where(M <: Display)) -> unit)(assert(ok, &what));
 /// A checker with a few constants, all without universe parameters:
 /// `A : Type`, `a b : A`, `P Q : Prop`, `p q : P`, `f : A → A`,
@@ -392,6 +392,52 @@ test("an axiom is allowed by its name, not by the text of its name", {
 test("an empty file is no accepted export", {
   r := check_export(&ArrayList(u8).new(), &(.None));
   ck(r.verdict() == Verdict.Refused, "empty");
+});
+/// The report on `src` when it arrives in blocks of `size` bytes.
+_in_blocks :: (fn(src : &ArrayList(u8), size : usize) -> Report)({
+  mut(stream) := Stream.new(&(.None));
+  mut(buf) := ArrayList(u8).new();
+  (mut(at) : usize) = usize(0);
+  while(stream.feed(&mut buf) && (at < src.len()), {
+    (mut(n) : usize) = usize(0);
+    while((n < size) && (at < src.len()), n = (n + usize(1)), {
+      buf.push(src(at));
+      at = (at + usize(1));
+    });
+  });
+  stream.end(&buf)
+});
+_said :: (fn(r : &Report) -> String)(
+  `${r.line} ${r.decl} ${match(&r.error, .Some(e) => e.message(), .None => `accepted`)} ${r.axioms.join(",")} ${r.format}`
+);
+test("an export says the same in blocks of any size", {
+  // The name `é` is two bytes: a block may end between them.
+  body := "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"é\"}}\r\n{\"axiom\":{\"name\":4,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n{\"ie\":6,\"const\":{\"name\":4,\"us\":[]}}\n{\"def\":{\"name\":2,\"levelParams\":[],\"type\":1,\"value\":6,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[2]}}";
+  mut(src) := ArrayList(u8).new();
+  src.extend_from_slice(`${_HEADER}${_BASE}${body}`.as_str().as_bytes());
+  beyond := (src.len() + usize(1));
+  whole := _said(&check_export(&src, &(.None)));
+  ck(whole.contains("accepted é"), whole.clone());
+  (mut(size) : usize) = usize(1);
+  while(size <= beyond, size = (size + usize(1)), {
+    r := _in_blocks(&src, size);
+    ck(_said(&r) == whole, `${size}: ${_said(&r)}`);
+  });
+});
+test("an export that is cut inside a line is refused", {
+  body := "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":3,\"value\":5,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}";
+  text := `${_HEADER}${_BASE}${body}`;
+  mut(src) := ArrayList(u8).new();
+  for(text.bytes(), c => {
+    // `src` ends inside a line unless a line break is its last byte or the next one.
+    inside := (!src.is_empty() && (src(src.len() - usize(1)) != u8(10)) && (c != u8(10)));
+    if(inside, {
+      r := _in_blocks(&src, usize(100));
+      ck((r.verdict() == Verdict.Refused) && (r.line > usize(0)), `cut at ${src.len()}: ${_said(&r)}`);
+    });
+    src.push(c);
+  });
+  ck(_in_blocks(&src, usize(100)).verdict() == Verdict.Accepted, "the whole export");
 });
 test("a term deeper than the check may recurse is not judged", {
   // The check nests one frame per application, so `MAX_DEPTH` (50,000) is met
