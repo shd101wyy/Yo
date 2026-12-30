@@ -132,10 +132,13 @@ same_val :: (fn(a : &Val, b : &Val, ensures(same || !match(a, Rc(.Sym(x)) => mat
 // Symbols
 // ---------------------------------------------------------------------------
 /// A symbol: its type, and whether the value came in with a parameter and no
-/// callee has written it since (`entry`). What an `entry`
-/// reference points at is no local of the body; any other one may be a loan a
-/// callee returned, of a local that the state also knows by its own name.
-Symbol :: struct(ty : TypeValue, entry : bool, why : String);
+/// callee has written it since (`entry`). What an `entry` reference points at
+/// is no local of the body; any other one may be a loan a callee returned, of a
+/// local that the state also knows by its own name. `born` is the number of
+/// symbols there were when its value was there first: a part is as old as the
+/// value it is a part of, and what a reference points at as old as the moment
+/// the state speaks of.
+Symbol :: struct(ty : TypeValue, entry : bool, why : String, born : usize);
 Symbols :: struct(
   all : ArrayList(Symbol),
   /// `<symbol>/<part>` to the symbol of that part.
@@ -149,21 +152,29 @@ impl(
   fresh : (fn(self : &mut Self, ty : &TypeValue, entry : bool, why : &str, ensures((id == old(self.all.len())) && (self.all.len() == (id + usize(1))))) -> (id : usize))({
     // What a refined type promises is no fact yet.
     refined := match(ty, Rc(.RefineT(..)) => true, _ => false);
-    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry, why : if(refined && why.is_empty(), String.from("refinement"), why.to_string())));
+    self.all.push(Symbol(ty : Rc.clone(ty), entry : entry, why : if(refined && why.is_empty(), String.from("refinement"), why.to_string()), born : self.all.len()));
     self.all.len() - usize(1)
   }),
   /// The part `key` of symbol `of`, of type `ty`: one symbol for one part.
-  part : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, entry : bool, why : &str, ensures(id < self.all.len())) -> (id : usize))({
+  part : (fn(self : &mut Self, of : usize, key : &String, ty : &TypeValue, entry : bool, why : &str, requires(of < self.all.len()), ensures(id < self.all.len())) -> (id : usize))({
     name := `${of}/${key}`;
     match(
       self.parts.get(&name).copied(),
       .Some(found) => found,
       .None => {
         id := self.fresh(ty, entry, why);
+        self.all(id).born = self.all(of).born;
         _new := self.parts.insert(name, id);
         id
       }
     )
+  }),
+  /// What the reference `of` points at from the moment on at which there were
+  /// `since` symbols; `key` names that moment.
+  referent : (fn(self : &mut Self, of : usize, key : &String, since : usize, ty : &TypeValue, entry : bool, why : &str, requires(of < self.all.len()), ensures(id < self.all.len())) -> (id : usize))({
+    id := self.part(of, key, ty, entry, why);
+    self.all(id).born = self.all(of).born.max(since);
+    id
   })
 );
 // ---------------------------------------------------------------------------
