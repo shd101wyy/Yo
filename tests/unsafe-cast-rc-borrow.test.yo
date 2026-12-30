@@ -6,6 +6,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ Cell } :: import("std/sync/cell");
 Ev :: struct(name : String, kind : i32);
 // The object is shared (the callbacks and a holder reach it), so it is an
 // `Rc(RefCell(...))` handle; the cast round-trips the handle.
@@ -47,6 +48,17 @@ test("a cast-derived handle stored and read later stays valid", {
   unsafe(bump_through_cast(unsafe.cast(&w, *u8)));
   assert(_hits(&holder(usize(0))) == i32(8), "the held handle sees the callback's write");
   assert(w.*.with(s => s.q.len()) == usize(1), "queue intact after the round trip");
+});
+// A `Cell` holds its value in its own storage, so a method on it needs the
+// address of the cell that the handle leads to. The C of `cast(p)->value` was
+// read as a value, and the method wrote to a copy
+// (issues/fixed/2026-12-30-a-method-on-a-cell-behind-a-cast-handle-writes-to-a-copy.md).
+_CellHandle :: Rc(Cell(i32));
+_set_through_cast :: (fn(ud : *u8, v : i32) -> unit)(unsafe(unsafe.cast(&ud, _CellHandle)).*.set(v));
+test("a method on a cell reached through a cast writes to the cell", {
+  w := Rc.new(Cell(i32).new(i32(1)));
+  unsafe(_set_through_cast(unsafe.cast(&w, *u8), i32(3)));
+  assert(w.*.get() == i32(3), "the caller sees the write");
 });
 // P-18 (plans/archive/PARALLELISM_SOUNDNESS.md Phase 6): a user `Index` impl
 // reached through an interior `inout` argument. The caller takes the

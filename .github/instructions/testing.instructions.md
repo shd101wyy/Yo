@@ -401,6 +401,11 @@ Plan: `plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md`.
   check). File it with the edit sequence and add the shape to `tests/internal/check-watch.test.yo`.
   `scripts/check-watch-rounds.py` makes random edits in a copy of any project and compares each round
   with a whole check.
+- **A row of a token is not always the row in the text.** Facts are kept under source positions, so in a watch
+  every parse of a file has rows of its own (`rows_of_next_parse`, `src/utils.yo`). Show a row with `line_of_row`
+  or `row_in_text`; keep the bare row in a key. `scripts/check-shown-rows.py` (CI) finds a bare one in a message, and
+  `YO_DEBUG_PARSES_BEFORE=5000 yo check …` has to print what `yo check …` prints.
+- The watch starts anew by itself before a file runs out of parses (16384) and when its memory has more than doubled.
 - `--watch-once` reads changed paths from stdin: one round, exit code = failures.
 - **An owner purge in `mm_invalidate_document` must cover every cache that can hand back what it drops.**
   `check`, `check --watch` and `yo lsp` never run codegen after an invalidation, so no test of theirs

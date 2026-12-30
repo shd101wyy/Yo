@@ -43,6 +43,10 @@ The evaluator does not know the closure's type at the call, for the reason that 
 
 The lowered body shows the gap: rule V1 reports the callee's constant (`constant 0 (.Some(<fn()>)) of type Option(Impl(Fn() -> i64)) has no data`), and the caller's body is counted `skipped: unresolved Impl`.
 
-## Fix
+## Fixed (2026-12-30, v0.2.97)
 
-Not fixed. The full repair is the list of five points in the 2026-12-15 document. Until then the smallest repair that closes the hole: codegen refuses to call, or to bind, a payload whose `Impl(...)` has no hidden type, as it does for an iterator (E1301), or the evaluator refuses such a result type with a coded error. Test: the reproducer prints `66`, or does not compile.
+The signature is refused: E0644, an `Impl(...)` inside the type of a result or a parameter. Of 40 programs with such a result
+that take the payload apart three ran, all with a closure that captures nothing: it is a function pointer and fits the `void *`. That case is refused
+too, since a caller cannot tell the two apart, and is written `Option(fn() -> i64)`. The other repairs are in `yo explain E0644`.
+Test: `tests/impl-inside-a-type.test.yo`. A hidden type inside another type stays a wish
+(`issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md`).

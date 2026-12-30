@@ -52,6 +52,7 @@
 {
   can_optimize_as_nullable_pointer,
   is_bool_type,
+  is_char_type,
   is_comptime_float_type,
   is_comptime_int_type,
   is_counted_cell_type,
@@ -59,23 +60,12 @@
   is_function_type,
   is_long_double_type,
   is_integer_type,
-  is_isize_type,
-  is_i8_type,
-  is_i16_type,
-  is_i32_type,
-  is_i64_type,
-  is_signed_int_type,
-  is_u8_type,
-  is_u16_type,
-  is_u32_type,
-  is_u64_type,
   is_unit_type,
   unique_box_payload_type
 } :: import("../../types/guards.yo");
 { are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ get_size_of_type, pointer_operand_pointee, type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
+{ get_size_of_type, integer_layout, pointer_operand_pointee, type_is_sized, type_reaches_user_drop, type_requires_explicit_copy } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Arch, get_current_target, is_target_linux, is_target_windows, pointer_size_for_arch } :: import("../../target.yo");
 {
   LocalId,
   PlaceId,
@@ -129,42 +119,6 @@ _pointer_view :: (fn(ty : &TypeValue, ensures(view.is_none() || !is_bool_type(ty
 _is_untyped_number :: (fn(ty : &TypeValue, ensures(!untyped || !is_bool_type(ty))) -> (untyped : bool))(
   is_comptime_int_type(ty) || is_comptime_float_type(ty)
 );
-/// The width in bits of an integer type and whether it is signed, on the
-/// target; `.None` for a type that is not an integer.
-_Int :: struct(bits : u32, signed : bool);
-derive(_Int, Copy, Clone);
-_int_of :: (fn(ty : &TypeValue, ensures(match(int, .Some(i) => (i.bits >= u32(8)), .None => true))) -> (int : Option(_Int)))({
-  base := step_base(ty);
-  target := get_current_target();
-  word := if(pointer_size_for_arch(target.arch) == u32(32), u32(32), u32(64));
-  long_ := if(is_target_windows(&target), u32(32), word);
-  cond(
-    is_i8_type(&base) => .Some(_Int(bits : u32(8), signed : true)),
-    is_u8_type(&base) => .Some(_Int(bits : u32(8), signed : false)),
-    is_i16_type(&base) => .Some(_Int(bits : u32(16), signed : true)),
-    is_u16_type(&base) => .Some(_Int(bits : u32(16), signed : false)),
-    is_i32_type(&base) => .Some(_Int(bits : u32(32), signed : true)),
-    is_u32_type(&base) => .Some(_Int(bits : u32(32), signed : false)),
-    is_i64_type(&base) => .Some(_Int(bits : u32(64), signed : true)),
-    is_u64_type(&base) => .Some(_Int(bits : u32(64), signed : false)),
-    is_isize_type(&base) => .Some(_Int(bits : word, signed : true)),
-    is_integer_type(&base) => .Some(_Int(bits : word, signed : is_signed_int_type(&base))),
-    true => match(
-      &base,
-      // C leaves the sign of `char` to the target: Linux on ARM has none.
-      Rc(.CChar) => .Some(_Int(bits : u32(8), signed : !(is_target_linux(&target) && ((target.arch == Arch.Aarch64) || (target.arch == Arch.Arm))))),
-      Rc(.CShort) => .Some(_Int(bits : u32(16), signed : true)),
-      Rc(.CUShort) => .Some(_Int(bits : u32(16), signed : false)),
-      Rc(.CInt) => .Some(_Int(bits : u32(32), signed : true)),
-      Rc(.CUInt) => .Some(_Int(bits : u32(32), signed : false)),
-      Rc(.CLong) => .Some(_Int(bits : long_, signed : true)),
-      Rc(.CULong) => .Some(_Int(bits : long_, signed : false)),
-      Rc(.CLongLong) => .Some(_Int(bits : u32(64), signed : true)),
-      Rc(.CULongLong) => .Some(_Int(bits : u32(64), signed : false)),
-      _ => .None
-    )
-  )
-});
 // ---------------------------------------------------------------------------
 // Statements this file makes for itself
 // ---------------------------------------------------------------------------
@@ -506,7 +460,7 @@ check_bounds :: (
 _guard :: (
   fn(lx : &mut Lower, node : &AstExpr, op : PrimOp, guard : TrapGuard, operands : &ArrayList(Operand), ty : &TypeValue, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
-  int := match(_int_of(ty), .Some(i) => i, .None => return(.Ok(())));
+  int := match(integer_layout(&step_base(ty)), .Some(i) => i, .None => return(.Ok(())));
   a := try(_nth(lx, node, operands, usize(0)));
   (mut(from) : usize) = lx.b.body.stmts.len();
   match(
@@ -514,8 +468,10 @@ _guard :: (
     .Never => (),
     .Overflow => {
       if(op == PrimOp.Neg, {
-        // `-x` of an unsigned type wraps and has no guard.
-        if(int.signed, {
+        // `-x` of an unsigned type wraps and has no guard. A `char` has one
+        // where it is unsigned too: the target decides its sign, not the
+        // program.
+        if(int.signed || is_char_type(&step_base(ty)), {
           zero := _number(lx, node, ty, String.from("0"));
           fits := _prim2(lx, node, PrimOp.SubFits, &t_bool(), zero, a);
           _check(lx, node, CheckKind.Overflow, fits, String.from("integer negation overflow"), .None, from);
@@ -548,7 +504,7 @@ _guard :: (
       n_ty := try(_operand_ty(lx, n, node));
       width := _number(lx, node, &n_ty, `${int.bits}`);
       below := _prim2(lx, node, PrimOp.Lt, &t_bool(), n, width);
-      holds := if(match(_int_of(&n_ty), .Some(count) => count.signed, .None => false), {
+      holds := if(match(integer_layout(&step_base(&n_ty)), .Some(count) => count.signed, .None => false), {
         zero := _number(lx, node, &n_ty, String.from("0"));
         from_zero := _prim2(lx, node, PrimOp.Ge, &t_bool(), n, zero);
         _prim2(lx, node, PrimOp.BitAnd, &t_bool(), from_zero, below)
@@ -749,8 +705,8 @@ _is_extern :: (fn(ty : &TypeValue, ensures(!extern_ || !is_bool_type(ty))) -> (e
 _cast_kind :: (fn(from : &TypeValue, to : &TypeValue, ensures(kind.is_none() || !is_unit_type(to))) -> (kind : Option(CastKind)))({
   a := step_base(from);
   b := step_base(to);
-  from_int := _int_of(&a).is_some();
-  to_int := _int_of(&b).is_some();
+  from_int := integer_layout(&step_base(&a)).is_some();
+  to_int := integer_layout(&step_base(&b)).is_some();
   from_ptr := _pointer_view(&a).is_some();
   to_ptr := _pointer_view(&b).is_some();
   scalar_a := (from_int || _is_float(&a) || is_bool_type(&a) || from_ptr);
@@ -896,7 +852,7 @@ _convert :: (
     list := lx.b.operand_list(&one);
     return(lx.deliver_rvalue(node, Rvalue.Prim(op : PrimOp.DataPtr, ty : Rc.clone(to), operands : list), want));
   });
-  if(is_bool_type(&step_base(to)) && _int_of(&from).is_some(), {
+  if(is_bool_type(&step_base(to)) && integer_layout(&step_base(&from)).is_some(), {
     mut(two) := ArrayList(Operand).with_capacity(usize(2));
     two.push(operand);
     two.push(_number(lx, node, &from, String.from("0")));

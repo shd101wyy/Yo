@@ -22,27 +22,26 @@ shutil.copytree(project, f"{root}/p", ignore=shutil.ignore_patterns(".git", "yo-
 os.chdir(f"{root}/p")
 top = checked if os.path.isdir(checked) else os.path.dirname(checked) or "."
 files = sorted(os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs if f.endswith(".yo"))
-# YO_DEBUG_P3DIFF: a round says how it checked the edited module.
-env = dict(os.environ, NO_COLOR="1", YO_DEBUG_P3DIFF="1", YO_MAIN_STACK_MB=os.environ.get("YO_MAIN_STACK_MB", "4096"))
-log = open(f"{root}/watch.log", "w+")
-watch = subprocess.Popen([yo, "check", checked, "--watch", "--std-path", std], stdout=log, stderr=subprocess.STDOUT, env=env)
+env = dict(os.environ, NO_COLOR="1", YO_MAIN_STACK_MB=os.environ.get("YO_MAIN_STACK_MB", "4096"))
+# Errors go to stderr. In one file with stdout they can start in the middle of a line.
+watch = subprocess.Popen([yo, "check", checked, "--watch", "--std-path", std], stdout=open(f"{root}/watch.log", "w"), stderr=open(f"{root}/watch.err", "w"), env=env)
 
 
-def text():
-    return open(f"{root}/watch.log", errors="replace").read()
+def text(name="watch.log"):
+    return open(f"{root}/{name}", errors="replace").read()
 
 
-def wait(start, pattern, limit=3600):
-    """What the watch printed from `start` on, once `pattern` is in it."""
+def wait(start, before, pattern, limit=3600):
+    """The errors from `before` on, once `pattern` is in what the watch printed from `start` on."""
     end = time.time() + limit
     while time.time() < end:
         if re.search(pattern, text()[start:]):
             time.sleep(0.3)
-            return text()[start:]
+            return errors(text("watch.err")[before:])
         if watch.poll() is not None:
             sys.exit(f"the watch ended with {watch.returncode}:\n{text()[start:][-2000:]}")
         time.sleep(0.2)
-    watch.kill()
+    watch.terminate()
     sys.exit(f"no round in {limit} s:\n{text()[start:][-2000:]}")
 
 
@@ -57,8 +56,9 @@ def errors(output):
 
 
 def whole_check():
-    done = subprocess.run([yo, "check", checked, "--std-path", std], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    return errors(done.stdout.decode(errors="replace"))
+    """Starts one, beside the round; gives what waits for its errors."""
+    run = subprocess.Popen([yo, "check", checked, "--std-path", std], stdout=subprocess.DEVNULL, stderr=open(f"{root}/whole.log", "w"), env=env)
+    return lambda: (run.wait(), errors(open(f"{root}/whole.log", errors="replace").read()))[1]
 
 
 def edit(source):
@@ -89,7 +89,7 @@ def edit(source):
     return note, "\n".join(lines)
 
 
-first = errors(wait(0, r"watch: watching"))
+first = wait(0, 0, r"watch: watching")
 print(f"{len(files)} files, {len(first)} errors before any edit; {root}", flush=True)
 wrong = done = 0
 while done < edits:
@@ -100,22 +100,23 @@ while done < edits:
         continue
     done += 1
     for step, content in (("edit", made[1]), ("back", source)):
-        start = len(text())
+        start, before = len(text()), len(text("watch.err"))
         time.sleep(1.1)  # the watch sees a change by its time stamp
-        with open(path, "w") as out:
+        with open(f"{root}/new", "w") as out:
             out.write(content)
-        output = wait(start, r"watch: revalidated")
-        got, want = errors(output), whole_check() if step == "edit" else first
+        os.replace(f"{root}/new", path)  # in one step: half a file is a change too
+        whole = whole_check() if step == "edit" else lambda: first
+        got, want = wait(start, before, r"watch: re\w+ .*ms"), whole()
         # A round goes on where a whole check stops at a file's first error.
-        same = got == want if step == "back" else bool(got) == bool(want) and got <= want
-        print("ok   " if same else "WRONG", done, step, path, made[0], f"({len(got)} errors, a whole check {len(want)})", flush=True)
-        if not same:
-            wrong += 1
+        same = got == want or bool(want) and want < got
+        print("ok   " if got == want else "more " if same else "WRONG", done, step, path, made[0], f"({len(got)} errors, a whole check {len(want)})", flush=True)
+        wrong += not same
+        if got != want:
             for e in sorted(got - want)[:4]:
                 print("    only the round:", *e)
             for e in sorted(want - got)[:4]:
                 print("    only the whole check:", *e)
-watch.kill()
+watch.terminate()
 print(f"seed {seed}: {done} edits, {wrong} rounds differ")
 if not wrong:
     shutil.rmtree(root)

@@ -299,6 +299,7 @@ export(main);
 - `cond` 或 `match` 的两个分支、被重新赋值的局部变量，或同一函数的两个 `return`，让一个位置接收了
   两个不同的 future（E0630）；
 - 类型为 `Impl(Future(T))` 的结构体字段（E0631）；
+- 在另一个类型内部持有它的结果，`-> Option(Impl(Future(T)))`（E0644，见 [TRAITS.md](./TRAITS.md)）；
 - 返回 `Impl(Future(T))` 的 `Dyn(Fn(...))` 或 `Dyn` 方法，以及为参数、返回值、绑定、字段或类型实参
   写出的函数指针类型 `fn(...) -> Impl(Future(T))`（E0632）。`Impl(Fn(...) -> Impl(Future(T)))`
   参数是在每次调用处特化的一个闭包或函数，可以接受；
