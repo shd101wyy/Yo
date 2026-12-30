@@ -152,7 +152,8 @@
   judge_function_argument_markers,
   type_contains_some_type_for_codegen_param,
   is_escapable_trait,
-  _is_prelude_marker_trait
+  _is_prelude_marker_trait,
+  is_callable_value_type
 } :: import("../trait-checking.yo");
 { is_io_async_call, is_io_await_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_join_handle_await_builtin, is_box_future_new_call, enter_io_async_body, leave_suspendable_body, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
@@ -1599,16 +1600,6 @@ _unlabeled_argument :: (fn(arg : &AstExpr) -> AstExpr)(
     true => Rc.clone(arg.*)
   )
 );
-/// A closure or function value: one with an `Fn` trait, a `fn` type, or a
-/// closure capture struct (what a forwarded closure is typed as). It always
-/// moves into a by-value parameter (see `consume_argument_for_parameter`).
-_is_callable_value_type :: (fn(ty : &TypeValue) -> bool)(
-  is_function_type(ty) || is_fn_trait_type(ty) || extract_fn_trait_from_type(ty).is_some() || match(
-    ty,
-    Rc(.Struct({ id : cs_id })) => cs_id.starts_with("capture_"),
-    _ => false
-  )
-);
 /// The type that decides who owns a closure-literal argument of a by-value
 /// `Impl(Fn(...))` parameter, when the argument's own type does not.
 ///
@@ -1803,7 +1794,7 @@ consume_argument_for_parameter :: (
             },
             // A closure or function value is taken by every by-value
             // parameter: sharing an `FnOnce` closure would let it run twice.
-            _is_callable_value_type(&arg_info.ty()) => cond(
+            is_callable_value_type(&arg_info.ty()) => cond(
               arg_var.*.is_owning_the_rc_value() => {
                 try(set_expr_as_consumed(evaled_arg, caller_env, true, ctx));
               },
