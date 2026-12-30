@@ -461,6 +461,16 @@ once, by `relate`. There is no table of "what a payload holds".
   that these need (`ties_of`, `loans/ties.yo`), and body and call read the one answer. As first written a call by the
   trait's signature saw one `&mut Self` and made nothing true: a use after free that both checkers accepted. Rows:
   `store-between-parts-of-self-*`, `result-of-a-function-an-impl-*`, `store-an-item-by-two-bounds*`.
+- **What a bound says is `static`, or of any origin (added 2026-12-29)**: `where(S <: Give(&(str, static)))` is met by a type
+  whose impl is `Give(&(str, a))` over its own `a`, since the impl's trait and the bound's are one type but for the origins. So
+  the call has to say that `a` is `static`: the slots of the bound's members are related to those of the impl's, and what
+  stands where the bound says `static` may hold nothing that ends (a `Tie` with no `into`). The other way about, a bound whose
+  member takes a reference of **any** origin (`Sink(&str)`, `put(self, x : &str)`) is met by a type that keeps one of its own;
+  what the member may store in it has to be `static` then, since each call of the member gives another origin (a `Tie` with
+  no `from`). The same is asked of a coercion to `Dyn(Tr(...))`, of an `Impl(Tr(...))` parameter, of an associated type that a
+  bound writes, and of the `where` of an impl. In a `Dyn` it goes for a named origin of the trait's arguments also, since a
+  `Dyn` does not say what its arguments hold: that is coarse, and refuses right programs until positions of `Dyn(Tr(A))` are
+  carried. Rows: `static-of-a-bound-*`, `any-of-a-bound-*`, `static-trait-argument-*`.
 - **At a call.** The signature read is the **definition's** (`original_func_value`), never a specialization's
   slots (class S). Each declared origin parameter, each elided position and each position of a type argument gets
   one fresh variable for the call; every operand's type is related to its instantiated parameter type and the
