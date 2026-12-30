@@ -74,7 +74,8 @@ An `impl` takes, after its receiver:
 
 Any other argument is error E0640, and so is a member given twice. In particular a member is
 written with `:`; `name :: value` defines a name in a block or a module and gives an `impl` nothing. A
-member the trait does not declare is E0602.
+member the trait does not declare is E0602, and so is a trait entry that leaves out a member without a
+default, an associated type included, in a generic `impl` as in any other.
 
 A member written as a literal, such as `self -> ...`, takes its parameter types from the trait. A member may also be a function with its own signature, and that signature must be the trait's. Only the receiver may differ, and only where every call through the trait still works:
 
