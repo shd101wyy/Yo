@@ -15,8 +15,9 @@ unnecessary for a program linked with the C++ library; it is added because it co
 
 - The archives cannot change: every `yo` that pins them checks their SHA-256. The texts go beside them, as assets of the
   same release.
-- The next archives: `scripts/toolchain/notices/gpl-3.0` is in the tree, and `assemble.py` copies every file of that
-  directory into `NOTICES/`. **Open:** the texts of the pieces above go into that directory too.
+- The next archives: both texts go into `scripts/toolchain/notices/` in one commit with a rule in `assemble.py` that uses them
+  from the next toolchain id on, because it copies every file of that directory and a new file would change the published
+  hash (branch `v0298/toolchain-macos`).
 - A Windows host built with MSVC also needs the MIT notice of `llvm/include/llvm/WindowsDriver/MSVCSetupApi.h`; the Linux
   builds do not compile it.
 
