@@ -53,7 +53,7 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
@@ -75,7 +75,7 @@
 { ctor_origin_param_names, ctor_over_variables } :: import("../utils.yo");
 { associated_type_written, impls_written } :: import("../values/impl.yo");
 { YirKind, StmtForm, ConstForm, PlaceForm, yir_kind_of_head, runs_when_known } :: import("./kinds.yo");
-{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
+{ Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token, ref_depth } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
 { lower_bind, lower_definition } :: import("./bindings.yo");
@@ -305,10 +305,10 @@ _keep_lowered :: (fn(body : Body, leaks : bool, ensures(g_kept_n >= old(g_kept_n
   _keep(Kept.Lowered(body : kept, leaks : leaks));
 });
 /// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
-/// asks of it only whether two are one, so a hash stands for it there. A test
-/// that takes the bodies prints it.
-_kept_instance :: (fn(instance : String, ensures(g_emits || (kept.len() == old(instance.len())))) -> (kept : String))(
-  if(g_emits && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
+/// asks of it only whether two are one, so a hash stands for it there. A reader
+/// that asked for the bodies prints it.
+_kept_instance :: (fn(instance : String, ensures((g_emits && !g_whole) || (kept.len() == old(instance.len())))) -> (kept : String))(
+  if(g_emits && !g_whole && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
 );
 /// Keep that the body `spec` describes has no lowered form, and why.
 _keep_none :: (fn(spec : &BodySpec, why : String, ensures(g_kept_n >= old(g_kept_n))) -> unit)(
@@ -970,7 +970,9 @@ _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfo
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
   match(
     scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
-    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)), .Some(Rc.clone(ty)), .None),
+    // A function bound to it may have the future of an `async` body as its
+    // result: codegen knows that one (`_closed_over_futures`).
+    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)) || (g_emits && is_function_type(&ty) && _open_ends(&ty).iter().all(end => is_future_value_type(end))), .Some(Rc.clone(ty)), .None),
     _ => .None
   )
 });
@@ -1003,7 +1005,11 @@ _opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, e
         .None => ()
       );
     });
-    return(substitute(&mut bound, &slot));
+    made := substitute(&mut bound, &slot);
+    // An associated type of the instance's argument (`Option(I.Item)`) is no
+    // name of the scope: the body's own type says it.
+    is_said := (!is_unit_type(&given) && !is_never_type(&given) && none_is_open(kept_some_types(&given)) && (ref_depth(&given) == ref_depth(&made)));
+    return(if(none_is_open(kept_some_types(&made)) || !is_said, made, given));
   });
   // The body's own type is asked first: the slot of an instance can carry
   // what the DEFINITION's body gave (`size_c(comptime(U)) -> Impl(Fn() ->
@@ -1314,6 +1320,12 @@ _open_ends :: (fn(t : &TypeValue, ensures(ends.is_empty() || (kept_free_some_typ
 _hides_unknown :: (fn(t : &TypeValue, ensures(!unknown || !_open_ends(t).is_empty())) -> (unknown : bool))(_open_ends(t).iter().any(end => !is_future_value_type(end)));
 /// Whether `t` names such a variable.
 _names_type_variable_or_impl :: (fn(t : &TypeValue, ensures(!open || (kept_free_some_types(t).len() > usize(0)))) -> (open : bool))(!_open_ends(t).is_empty());
+/// Whether a value of `ty` is a function, a reference to one, or an `Impl(Fn(...))`
+/// that stands for one in this instance.
+_is_function_or_lent_one :: (fn(ty : &TypeValue, ensures(!is_function_type(ty) || yes)) -> (yes : bool))({
+  held := step_base(&t_slot_pointee(&step_base(ty)));
+  is_function_type(&held) || is_function_type(&resolution_chain_end(&held))
+});
 /// Whether all that keeps `body` open is the futures that function values give
 /// (`g := f`, `f : fn(io : Io) -> Impl(Future(T))`), or a call of a function
 /// whose own future is not known yet. Nothing says here which future it is.
@@ -1328,7 +1340,7 @@ _open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> 
   while(l < body.locals.len(), l = (l + usize(1)), {
     ty := Rc.clone(body.locals(l).ty);
     ends := _open_ends(&ty);
-    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !is_function_type(&step_base(&ty)), {
+    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !_is_function_or_lent_one(&ty), {
       return(false);
     });
     for(&ends, end => {
