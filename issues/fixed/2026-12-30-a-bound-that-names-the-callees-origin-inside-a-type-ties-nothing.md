@@ -2,6 +2,8 @@
 
 **Severity:** S1
 
+**Status:** fixed in v0.2.98.
+
 `where(S <: Sink(Option(&(str, q))))` lets `go` store a reference of its origin `q` in the `S` that it is lent. A call of `go` does
 not know it: the caller's value keeps a reference that ends. Both borrow checkers accept the program, and AddressSanitizer reports a
 heap-use-after-free (v0.2.96; v0.2.95 accepts it as well).
@@ -56,7 +58,12 @@ go :: (fn(generic(S : Type, T : Type), s : &mut S, v : T, where(S <: Sink(T))) -
 signature. An origin parameter that stands in the trait's arguments is not one of them. So nothing says at the call that what has the
 origin `q` may be in `S` afterwards.
 
-## Direction
+## Fix (v0.2.98)
 
-An origin parameter of the callee is read as a type variable is: a flow from it into the bounded value where a member takes it. The body
-knows the same, which takes back the refusal of the right programs.
+`named_stores` (`src/evaluator/loans/ties.yo`) reads the origins that a bound names in what a member is given: in the trait's arguments, in what the bound
+says an associated type is, and in the parameters of a function trait. For each one that the signature declares there is a flow into the positions of the
+bounded value that can be written through, and into those of an `Impl(...)` parameter. A call makes it true (`_named_stores`, `loans/derive.yo`), and the
+body knows it (`_enter_named_stores`, `yir-build/walk.yo`). In the `where` of an impl an origin parameter ties the parts of the type as a type variable does
+(`_variable_edges`).
+
+Tests: `tests/origins/unsound/origin-of-a-bound-*`; a `-pos` is right. `origin-of-a-bound-written-as-a-type*` are the form with a type variable.
