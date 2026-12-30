@@ -2458,7 +2458,19 @@ _call_closure :: (
     moved => {
       taken := try(lower_operand_before(lx, callee, args, usize(0)));
       written := match(&taken, .Copy(place) => _definition_closure_sig(lx, place.*, &sig.ty), .Move(place) => _definition_closure_sig(lx, place.*, &sig.ty), _ => Rc.clone(sig.ty));
-      (ClosureTrait.FnOnce, match(taken, .Copy(place) => Operand.Move(place : place), other => other), written)
+      // Out of a field or an element a copy is taken: the holder keeps the value.
+      recv := match(
+        taken,
+        .Copy(place) => if(lx.b.body.places(usize(place)).step_count == u32(0), Operand.Move(place : place), {
+          t := lx.temp(&step_base(&try(lx.type_of(callee))), &ast_expr_token(callee));
+          at := lx.b.place_of(t);
+          prov := lx.node_prov(callee);
+          _s := lx.assign(at, Rvalue.Use(operand : taken), prov);
+          Operand.Move(place : at)
+        }),
+        other => other
+      );
+      (ClosureTrait.FnOnce, recv, written)
     },
     true => {
       is_mut := (name != "Fn");
