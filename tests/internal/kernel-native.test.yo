@@ -933,7 +933,7 @@ test("a string literal is `String.ofList` of its characters", {
   fba := w.k.st.app(fb, a);
   ck(!_equal(&mut w.k, l, fba), "ba");
 });
-test("the type of a string literal does not depend on its length", {
+test("the type of a literal takes no longer when the literal is long", {
   mut(w) := _strings(_ASCII);
   mut(long) := String.new();
   for(usize(0) .. usize(60000), _ => long.push_str("a"));
@@ -941,6 +941,9 @@ test("the type of a string literal does not depend on its length", {
   w.k.start(EMPTY);
   ck(w.k.check(l).is_ok(), "60000 characters");
   ck(w.k.steps() < u64(20), `${w.k.steps()} judgements`);
+  b := _lit(&mut w.k, long.as_str(), false);
+  w.k.start(EMPTY);
+  ck(w.k.check(b).is_ok() && (w.k.steps() < u64(20)), `60000 bytes: ${w.k.steps()} judgements`);
 });
 test("a string literal over a forged `String.ofList` has no first field", {
   mut(w) := _strings("(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))");
@@ -966,6 +969,46 @@ test("a string literal over constants of other types has no type", {
   _no_string(&mut e.k, "a");
   mut(g) := _strings_over("Char.ofNat : (-> Nat Char)", "(-> (List{0} Char) Nat)", "(fun l (List{0} Char) Nat.zero)");
   _no_string(&mut g.k, "a");
+});
+/// A world with the constants of a string literal as axioms: `Nat` and `List` have the constructors given,
+/// `String` is a definition when `alias`, and `Char.ofNat` and `String.ofList` have the universe parameters given.
+_loose :: (fn(nat : &str, list : &str, alias : bool, char_us : &str, string_us : &str) -> _World)({
+  mut(k) := Checker.new(Store.new());
+  native := Native.new(&mut k);
+  _type(&mut k, &native, "Nat", "Type", nat);
+  _type_at(&mut k, &native, "u", usize(1), "List", "(-> Type{u} Type{u})", list, false);
+  _type(&mut k, &native, "Char", "Type", "Char.a : Char");
+  _def_at(&mut k, &native, char_us, "Char.ofNat", "(-> Nat Char)", "");
+  if(alias, _def(&mut k, &native, "String", "Type", "Char"), _type(&mut k, &native, "String", "Type", "String.a : String"));
+  _def_at(&mut k, &native, string_us, "String.ofList", "(-> (List{0} Char) String)", "");
+  _World(k : k, nat : native)
+});
+test("each constant under a string literal is compared, and only its type", {
+  nat := "Nat.zero : Nat; Nat.succ : (-> Nat Nat)";
+  mut(w) := _loose(nat, _LIST, false, "", "");
+  l := _lit(&mut w.k, "é", true);
+  w.k.start(EMPTY);
+  ck(w.k.check(l).is_ok(), "axioms of the right types");
+  no := (fn(w0 : _World) -> unit)({
+    (mut(x) : _World) = w0;
+    _no_string(&mut x.k, "a");
+  });
+  no(_loose("Nat.zero : Nat; Nat.one : Nat", _LIST, false, "", ""));
+  no(_loose(nat, "List.nil : (all a Type{u} (-> a (List{u} a))); List.cons : (all a Type{u} (-> a (-> (List{u} a) (List{u} a))))", false, "", ""));
+  no(_loose(nat, "List.nil : (all a Type{u} (List{u} a)); List.cons : (all a Type{u} (-> (List{u} a) (-> a (List{u} a))))", false, "", ""));
+  no(_loose(nat, _LIST, true, "", ""));
+  no(_loose(nat, _LIST, false, "u", ""));
+  no(_loose(nat, _LIST, false, "", "u"));
+});
+test("what is known of a string literal goes with the other tables", {
+  mut(w) := _strings(_ASCII);
+  m := w.k.st.mark();
+  first := _first_of(&mut w.k, "ab");
+  w.k.start(EMPTY);
+  ck(w.k.whnf(first).is_ok(), "ab");
+  w.k.forget(m);
+  // Another text gets the number that the first one had.
+  _no_first(&mut w.k, "é");
 });
 /// `String.ofList` of the right type, whatever a `Char` is made of.
 _ASCII_OF_ANY :: "(fun l (List{0} Char) (String.mk (ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))))";
