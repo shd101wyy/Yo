@@ -466,8 +466,14 @@ _numerals :: (fn(text : &str) -> String)({
   });
   out
 });
-test("a match goes to the branch that is taken, as its definition does", {
+/// Compares the two sides of each line of `_MATCHES`, where every definition is unfolded as `hint` says.
+_matches :: (fn(hint : u32) -> unit)({
   mut(k) := _matching();
+  for(usize(0) .. k.env.consts.len(), i => {
+    if(k.env.consts(i).kind == C_DEF, {
+      k.env.consts(i).hint = hint;
+    });
+  });
   k.both = true;
   text := _numerals(_MATCHES);
   for(
@@ -477,7 +483,8 @@ test("a match goes to the branch that is taken, as its definition does", {
       .Some(p) => {
         had := k.compared;
         ck(_same(&mut k, p.0, p.1), String.from(line));
-        ck(k.compared > had, `no match was taken in ${line}`);
+        // A comparison goes straight through abbreviations only.
+        ck((k.compared > had) || (hint != HINT_ABBREV), `no match was taken in ${line}`);
         k.start(EMPTY);
       },
       .None => ck(false, String.from(line))
@@ -489,6 +496,10 @@ test("a match goes to the branch that is taken, as its definition does", {
   ck(!_same(&mut k, "(fun x Nat (pred x))", "(fun x Nat Nat.zero)"), "not the first branch");
   ck(!_same(&mut k, "(fun x Nat (fun y Nat (Eq.along x x (Eq.refl{1} Nat x) y)))", "(fun x Nat (fun y Nat x))"), "the branch, not the number");
   ck(!_same(&mut k, "(both Nat.zero (Nat.succ Nat.zero))", "(Prod.mk Nat Nat Nat.zero Nat.zero)"), "the first branch has the second number");
+});
+test("a match goes to the branch that is taken, as its definition does", {
+  _matches(HINT_ABBREV);
+  _matches(u32(1));
 });
 test("the mode that takes both ways sees a difference", {
   mut(k) := _matching();
