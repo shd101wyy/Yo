@@ -14,22 +14,10 @@
 { RefCell } :: import("std/sync/refcell");
 
 test("Test yield_now runs every turn it is asked for", {
-  // CORRECTNESS only, deliberately. `yield_now`'s reason to exist is that its
-  // turn costs no millisecond, and that IS measured — but not from here.
-  //
-  // Measured with `--optimize 2` AND with `-O0`, 400 turns in a standalone
-  // program: `yield_now` 0 ms, a no-op `io.async` 0 ms, `Park` + `wake` +
-  // `wait` 0 ms, and the 1 ms-timer `yield` 603 ms. The floor is real and its
-  // removal is real.
-  //
-  // Inside THIS harness the same loop measures ~604 ms, which is the timer's
-  // cost and not `yield_now`'s — a batch-binary effect that reproduces with
-  // neither `--optimize 2` nor `--sanitize address` on the standalone form, so
-  // it is a property of the test binary rather than of the primitive
-  // (issues/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md).
-  // Asserting a time bound here would therefore pin the harness, not the
-  // feature, and would flake on a slower runner. The loose bound below only
-  // catches a catastrophic regression — a mechanism that blocks or deadlocks.
+  // Every turn runs, and a turn costs no millisecond: 400 turns of the 1 ms
+  // timer `yield` take about 600 ms, 400 turns of `yield_now` take 0 ms
+  // (issues/fixed/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md).
+  // The limit is wide so that a slow or loaded runner stays under it.
   n := Rc(i32).new(i32(400));
   started := Instant.now();
   h := io.spawn(
@@ -45,8 +33,8 @@ test("Test yield_now runs every turn it is asked for", {
   elapsed_ms := started.elapsed().as_millis();
   assert(match(r, .Some(v) => (v == i32(400)), .None => false), "all 400 turns ran");
   assert(
-    elapsed_ms < i64(20000),
-    `400 yield_now turns took ${elapsed_ms} ms — that is a blocked or deadlocked hand-off, not slowness`
+    elapsed_ms < i64(100),
+    `400 yield_now turns took ${elapsed_ms} ms — a turn of yield_now waits on a timer or on a blocked loop`
   );
 });
 // ---------------------------------------------------------------------------
