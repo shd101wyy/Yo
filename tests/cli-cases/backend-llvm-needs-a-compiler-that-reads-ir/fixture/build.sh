@@ -1,5 +1,5 @@
-# build.sh <what is on PATH> <options>: ask for a build through LLVM on a machine whose C compilers are these. The
-# scripts say no more than their version, so a compiler that is taken ends the build at its first question.
+# build.sh <what is on PATH> <options>: ask for a build through LLVM on a machine whose C compilers are these. They say
+# their version and no more. One that is asked anything else was taken: then its name is all that is printed.
 gcc=$'gcc (GCC) 14.3.0\nCopyright (C) 2024 Free Software Foundation, Inc.'
 case $1 in
   gcc) set -- "$@" -- gcc "$gcc" cc "${gcc/gcc (/cc (}" ;;
@@ -14,13 +14,14 @@ shift
 options=()
 while [ "$1" != -- ]; do options+=("$1"); shift; done
 shift
-rm -rf bin && mkdir bin
+rm -rf bin taken && mkdir bin
 while [ $# -gt 0 ]; do
-  printf '#!/bin/sh\ncase "$*" in *--version*) cat <<X\n%s\nX\n;; *) echo "%s was taken"; exit 1 ;; esac\n' "$2" "$1" > bin/$1
+  printf '#!/bin/sh\ncase "$*" in *--version*) cat <<X\n%s\nX\n;; *) echo %s > taken; exit 1 ;; esac\n' "$2" "$1" > bin/$1
   chmod +x bin/$1
   shift 2
 done
 for tool in cat sh; do ln -s "$(command -v $tool)" bin/$tool; done
 command=(compile main.yo --backend llvm -o app)
 if [ "${options[0]}" = --as-a-build ]; then command=(build --backend llvm); options=(); fi
-YO_STD="$REPO_ROOT/std" YO_TOOLCHAIN_DIR="$PWD/nowhere" PATH="$PWD/bin" "$YO_SELF_BIN" "${command[@]}" "${options[@]}" 2>&1 | head -20
+YO_STD="$REPO_ROOT/std" YO_OFFLINE=1 YO_TOOLCHAIN_DIR="$PWD/nowhere" PATH="$PWD/bin" "$YO_SELF_BIN" "${command[@]}" "${options[@]}" > log.txt 2>&1
+if [ -e taken ]; then echo "taken: $(cat taken)"; else cat log.txt; fi

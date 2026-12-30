@@ -93,7 +93,7 @@ ir_compiler :: (fn(given : &String, io : Io, ensures(match(&r, .Ok(cc) => (!cc.i
     if((given.* != "gcc") && match(&says, .Some(s) => s.reads_ir, .None => false), {
       return(.Ok(given.clone()));
     });
-    return(_no_ir_compiler(&match(says, .Some(s) => `\`--cc ${given}\` is ${s.name}${if(s.reads_ir, " here, so pass \`--cc clang\`", "")}`, .None => `\`--cc ${given}\` is neither, or is not on PATH`)));
+    return(_no_ir_compiler(&match(says, .Some(s) => `\`--cc ${given}\` is ${s.name}${if(s.reads_ir, " here, so pass `--cc clang`", "")}`, .None => `\`--cc ${given}\` is neither, or is not on PATH`)));
   });
   mut(found) := ArrayList(String).new();
   for(ArrayList(String).from([`clang`, `cc`, `zig`, `gcc`]), name => {
@@ -142,6 +142,9 @@ BackendOptions :: struct(
 /// tests look at the C half too.
 check_backend_options :: (fn(o : &BackendOptions, target : &TargetInfo) -> Result(unit, AnyError))({
   through_c := String.from(BUILD_THROUGH_C);
+  if(!o.emit_llvm_to.is_empty() && !llvm_has_target(target), {
+    return(_refuse(E_BACKEND_TARGET, &`the LLVM backend does not build ${target.triple}, so there is no IR to write`, &String.from("leave --emit-llvm out")));
+  });
   if(backend_for(target) == Backend.C, {
     return(if(o.emit_llvm_to.is_empty(), .Ok(()), _refuse(E_BACKEND_OPTION, &String.from("`--emit-llvm` writes the LLVM IR of a program, and this build goes through C"), &String.from("add --backend llvm"))));
   });
