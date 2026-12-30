@@ -28,12 +28,16 @@ The compiler's C holds the TLS runtime of `std`, which includes `<openssl/ssl.h>
 declared weak; the other references are strong. Neither the script nor the build line at the top of the merged `yo.c`
 (`scripts/make-portable-c.sh`) names the two libraries.
 
-## Not tried
+## Fixed
 
-macOS and arm64. A link that drops unused functions may pass without the flags there.
+`scripts/install.sh` finds OpenSSL as the compiler does for a program (`openssl_flags`: `pkg-config`, Homebrew's keg), adds
+it when the `yo.c` it compiles includes OpenSSL's headers (`link_flags`), and counts its development files among a source
+build's dependencies. The build line at the top of the merged `yo.c` names the libraries.
 
-## Fix
+Two runs would have caught it:
 
-Link `-lssl -lcrypto` in the script (found as the release finds them, with `pkg-config`), name the need for OpenSSL's
-development files in `docs/*/INSTALL.md`, and run the from-source install in CI, which nothing does. Until then:
-`install.sh --from-source --c-flags "-lssl -lcrypto"`.
+- `.github/workflows/release.yml` links the assembled `yo.c` with `install.sh --print-link-flags` before it publishes;
+- `.github/workflows/install-scripts.yml` runs `install.sh --from-source` on Linux x64 and macOS arm64.
+
+On the Mac, a small program that calls OpenSSL links and runs with the script's flags, with and without `pkg-config`; without
+them it does not compile.
