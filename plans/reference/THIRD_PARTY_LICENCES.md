@@ -16,7 +16,7 @@ readings of licence texts, not legal advice.
 
 | Piece | Where | Origin | Licence | It asks for | How we meet it | State |
 | --- | --- | --- | --- | --- | --- | --- |
-| musl 1.2.5 | `bin/yo` of the Linux archives, static | Alpine 3.20 | MIT, parts BSD | the notice in all copies | notices §1 | met from v0.2.98; up to v0.2.96 not in the archives, [question](../../issues/questions/2026-12-30-do-the-published-releases-get-the-notices-too.md) |
+| musl 1.2.5 | `bin/yo` of the Linux archives, static | Alpine 3.20 | MIT, parts BSD | the notice in all copies | notices §1 | met from v0.2.98; older releases get the notices as an added file after v0.2.98 ([verdict](../../issues/questions/2026-12-30-do-the-published-releases-get-the-notices-too.md)) |
 | OpenSSL 3.3 | `bin/yo` of the Linux archives, static (`scripts/musl-compile.sh`) | Alpine 3.20 | Apache-2.0 | a copy of the licence; it has no NOTICE file | notices §2, §8 | met |
 | OpenSSL on macOS | not in the download: linked weakly, taken from the user's machine | Homebrew | Apache-2.0 | nothing of us | - | met |
 | mimalloc 3.5.1 | `bin/yo` of the Linux archives; `vendor/mimalloc` in every archive | git submodule | MIT | the notice in all copies | notices §3, `vendor/mimalloc/LICENSE` | met |
@@ -29,8 +29,8 @@ readings of licence texts, not legal advice.
 | Rules of the proof kernel | `src/kernel/`, so `bin/yo` | follows Lean's `type_checker.cpp` and `inductive.cpp`; the code is Yo | Apache-2.0, if it counts as derived | the same | notices §6 names both files and their copyright | met |
 | markdown-yo 0.0.40 | `bin/yo` (`src/doc/render-html.yo`) | the same author | MIT | the notice | notices §7 | met |
 | linkify-it, markdown-it and its plugins, mime-db, uc.micro, crossnote | in markdown-yo: ports and generated tables | npm | MIT; crossnote NCSA | the notice in all copies | notices §7 | met |
-| markdown-it-html5-embed 1.0.0 | in markdown-yo: `src/inline/html5-embed.yo` is written after it | npm | MPL-2.0 | the source of the file under the MPL, and where to get it | notices §7 says where it is, §9 has the text | unclear, [question](../../issues/questions/2026-12-30-is-the-html5-embed-of-markdown-yo-under-the-mpl.md) |
-| io_uring layer | the C runtime of a Linux program (`src/codegen/async/runtime-io-linux.yo`), so `bin/yo` and users' programs | our code; the names and the order of steps follow liburing, the structures are the kernel's | liburing: MIT or LGPL-2.1 | the MIT notice, if it counts as derived | notices §10 for our downloads; the manual does not name it for users' programs | unclear, [question](../../issues/questions/2026-12-30-does-the-io-uring-layer-owe-liburing-a-notice.md) |
+| markdown-it-html5-embed 1.0.0 | in markdown-yo: `src/inline/html5-embed.yo` is written after it | npm | MPL-2.0 | the source of the file under the MPL, and where to get it | that file is MPL-2.0, with the header; notices §7 says where it is, §9 has the text | met, [verdict](../../issues/questions/2026-12-30-is-the-html5-embed-of-markdown-yo-under-the-mpl.md): the header comes with markdown-yo's next release |
+| io_uring layer | the C runtime of a Linux program (`src/codegen/async/runtime-io-linux.yo`), so `bin/yo` and users' programs | our code; the names and the order of steps follow liburing, the structures are the kernel's | liburing: MIT or LGPL-2.1 | the MIT notice, if it counts as derived | notices §10 for our downloads; the manual does not name it for users' programs | unclear; the layer is written anew in v0.2.99 ([verdict](../../issues/questions/2026-12-30-does-the-io-uring-layer-owe-liburing-a-notice.md)) |
 | Portable C (`.c.gz`) | the C of `bin/yo` | - | Yo's, and §4 to §7 of the notices | as above | the comment on top | met from v0.2.98 |
 | VS Code extension | `yolang-*.vsix` | our grammar and client; vscode-languageclient and 7 more npm packages | MIT, ISC | the notice | each package has its licence file in the `.vsix` | met |
 

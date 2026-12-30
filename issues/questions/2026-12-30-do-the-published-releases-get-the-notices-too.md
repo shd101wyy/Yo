@@ -21,3 +21,9 @@ notices, and v0.2.97 has them as a file beside the archives.
 Option 1, for every release that has archives, with one sentence on top: "This file lists the work by others in the downloads
 of Yo up to v0.2.97; an older release may contain only some of it." It repairs what can be repaired without breaking anyone. A
 script can do it, after the maintainer's yes, because it changes published releases.
+
+## Verdict
+
+Maintainer, 2026-12-30: do what is recommended. Option 1. When v0.2.98 is published, its `THIRD-PARTY-NOTICES.txt`, with the sentence above and the GPL-2.0 text for
+mimalloc's generated pages, is added to every release that has archives or portable C, and replaces v0.2.97's file. No
+archive is touched; the notes get one line that names the file.

@@ -29,3 +29,8 @@ kernel's interface and not by editing liburing's files; and the comments then sa
 confirmed, write the ring layer anew from the kernel's documentation (about 400 lines), so that users' programs stay free of a
 notice. Until the answer, `THIRD-PARTY-NOTICES.txt` has liburing's text, which serves both readings for Yo's own downloads, and
 the manual does not ask users for it.
+
+## Verdict
+
+Maintainer, 2026-12-30: do what is recommended. The layer is written anew from the kernel's header and man pages in v0.2.99, by somebody who does not look at liburing.
+Until then `THIRD-PARTY-NOTICES.txt` keeps liburing's section. Close this when the new layer has landed.

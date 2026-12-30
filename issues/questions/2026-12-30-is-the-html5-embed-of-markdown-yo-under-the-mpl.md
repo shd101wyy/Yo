@@ -21,3 +21,8 @@ the text of the MPL. The file itself is still marked as MIT, by markdown-yo's `L
 Mark that one file in markdown-yo as MPL-2.0, with a header that names the plugin and its author. It costs one comment and
 takes nothing from users. The other way is to rewrite the rule after the plugin's MIT version 0.5.0, if that has what
 crossnote needs.
+
+## Verdict
+
+Maintainer, 2026-12-30: do what is recommended. That file is marked MPL-2.0 in markdown-yo, with a header that names the plugin and its author. Close this when a release of
+markdown-yo has the header.
