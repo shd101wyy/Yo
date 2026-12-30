@@ -11,7 +11,7 @@
 # control is compiled and run under ASan too and must exit 0.
 #
 # Every program is checked twice: with the loan-facts pass alone
-# (YO_BORROW_FACTS=pass), which is what the header speaks of, and as a user has it,
+# (YO_BORROW_FACTS=alone), which is what the header speaks of, and as a user has it,
 # where the tree checker must accept too (plans/backlog/LOAN_FACTS_PASS.md §8.5). A
 # negative program must fail both; the tree checker may refuse another body of it
 # first, with another code. A program that the tree checker
@@ -69,7 +69,7 @@ trap 'rm -rf "$OUT"' EXIT
 asan_run() { # <program> <log>
   local prog=$1 log=$2 bin
   bin="$OUT/$(basename "$prog" .yo)"
-  if ! YO_BORROW_FACTS=pass "$YO" compile "$prog" --std-path "$ROOT/std" --optimize 1 \
+  if ! YO_BORROW_FACTS=alone "$YO" compile "$prog" --std-path "$ROOT/std" --optimize 1 \
       --sanitize address --cc "${YO_CC:-clang}" -o "$bin" >"$log" 2>&1; then
     echo "COMPILE-FAIL"
     return
@@ -115,7 +115,7 @@ as_expected() { # <expect> <listed> <verdict of the pass> <verdict for a user>
 
 # One check in its own process, with `rc=<exit code>` as the last line of the log.
 check_as() { # pass|user <program> <log>
-  if [ "$1" = pass ]; then YO_BORROW_FACTS=pass "$YO" check "$2" --std-path "$ROOT/std" > "$3" 2>&1
+  if [ "$1" = pass ]; then YO_BORROW_FACTS=alone "$YO" check "$2" --std-path "$ROOT/std" > "$3" 2>&1
   else env -u YO_BORROW_FACTS "$YO" check "$2" --std-path "$ROOT/std" > "$3" 2>&1; fi
   echo "rc=$?" >> "$3"
 }
@@ -199,7 +199,7 @@ if [ "$GROUP" -gt 1 ]; then
   for as in pass user; do
     while IFS= read -r prog; do printf '%s\t%s\n' "$prog" "$OUT/$(basename "$prog" .yo).shared.$as.log"; done < "$OUT/all" > "$OUT/runs.$as.tsv"
   done
-  JOBS=$JOBS YO_BORROW_FACTS=pass bash scripts/check-programs.sh "$OUT/runs.pass.tsv"
+  JOBS=$JOBS YO_BORROW_FACTS=alone bash scripts/check-programs.sh "$OUT/runs.pass.tsv"
   env -u YO_BORROW_FACTS JOBS="$JOBS" bash scripts/check-programs.sh "$OUT/runs.user.tsv"
   : > "$OUT/controls"
   while IFS=$'\t' read -r prog log; do
