@@ -1,7 +1,7 @@
 # An array parameter of a generic method keeps its length variable
 
-**Severity:** S2. With a local that holds the parameter (`b := a`), or with the
-array inside an `Option`, v0.2.96 emits C that does not compile. A body that only
+**Severity:** S2. With a local that holds the parameter (`b := a`) v0.2.96 emits C
+that does not compile. A body that only
 names the parameter compiles through the tree emitter; under `YO_EMIT_VIA=yir` it
 is an error.
 
@@ -43,9 +43,6 @@ With `b := a; self.v + usize(b(usize(0)))` as the body, v0.2.96 says:
 h.c:10147:55: error: use of undeclared identifier '__yo_v_b'; did you mean '__yo_v_a'?
 ```
 
-An `a : Option([i32 ; N])` parameter gives `field designator '__yo_v_value' does not
-refer to any field in type 'struct (unnamed struct …)'` at the call.
-
 ## Root cause
 
 A call checks an argument against the parameter's type as `_resolve_some_types_deep`
@@ -56,7 +53,8 @@ held `N = 3`, and the instance's body was evaluated with it.
 
 ## Fixed
 
-The walk collects the array lengths a type leaves open as well (in the pointee, the
-element, the fields of a tuple, the arguments of a struct or an enum) and replaces
-those the environment binds to a number. `tests/array.test.yo`, "an array parameter
-of a generic method has its bound length".
+The walk collects the array lengths a type leaves open as well and replaces those the
+environment binds to a number, behind a reference, by value and in a tuple.
+`tests/array.test.yo`, "an array parameter of a generic method has its bound length".
+An array inside a struct or an enum, `Option([i32 ; N])`, is not repaired:
+`issues/2026-12-31-an-array-length-in-an-option-parameter-of-a-generic-function-stays-open.md`.
