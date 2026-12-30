@@ -597,9 +597,18 @@ comptime_expect_error(
   }),
   "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
-// That a re-point of `cur` leaves a borrow taken through the old target alone is
-// tests/origins/unsound/repoint-leaves-a-borrow-through-the-old-target-pos.yo: refused until the loan-facts
-// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+// `d` borrows `l1.head`, which the re-point of `cur` does not touch.
+repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := List(head : .None);
+  mut(l2) := List(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point leaves a borrow taken through the old target alone", {
+  repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 comptime_expect_error(
   the_old_target_stays_frozen_after_a_repoint :: (fn() -> unit)({
     mut(l1) := List(head : .None);
@@ -1058,9 +1067,17 @@ comptime_expect_error(
   }),
   "Cannot read `cur.*` here: `n` borrows `cur` with `&mut` and is still live"
 );
-// That a re-point of a box walk leaves a borrow taken through the old target alone is
-// tests/origins/unsound/repoint-leaves-a-borrow-through-the-old-target-pos.yo: refused until the loan-facts
-// pass decides alone (plans/backlog/LOAN_FACTS_PASS.md §8.5, item 2a).
+box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live :: (fn() -> unit)({
+  mut(l1) := BList(head : .None);
+  mut(l2) := BList(head : .None);
+  cur := &mut l1.head;
+  d := &cur.*;
+  cur = &mut l2.head;
+  _b := d.is_some();
+});
+test("a re-point of a box walk leaves a borrow taken through the old target alone", {
+  box_walk_repoint_while_a_derived_borrow_outside_an_arm_is_live();
+});
 // `cur = &mut n.next` reborrows `n` mutably for `cur`'s live range, so `n`
 // is frozen after it (Rust's verdict too).
 comptime_expect_error(
