@@ -2794,50 +2794,6 @@ type_holds_unsafe_cell :: (
   seen := ArrayList(String).new();
   _holds_unsafe_cell_inner(ty, inline_only, &mut seen, u32(0))
 });
-_unsafe_cell_payload_types_list :: (fn(ts : &SharedList(TypeValue), out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
-  (i : usize) = usize(0);
-  while(i < ts.len(), {
-    match(ts.get(i), .Some(t) => _unsafe_cell_payload_types_inner(&t, out, seen, depth + u32(1)), .None => ());
-    i = (i + usize(1));
-  });
-});
-_unsafe_cell_payload_types_inner :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(String), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
-  if(depth > TYPE_WALK_MAX_DEPTH, {
-    return(());
-  });
-  match(
-    ty,
-    Rc(.Struct({ id : up_sid, field_types : up_fields, is_reference_semantics : up_ref })) => cond(
-      is_unsafe_cell_type(ty) => match(unsafe_cell_payload_type(ty), .Some(p) => out.push(p), .None => ()),
-      up_ref.* => (),
-      ((up_sid.len() > usize(0)) && seen.contains(&up_sid.*)) => (),
-      true => {
-        if(up_sid.len() > usize(0), {
-          seen.push(up_sid.clone());
-        });
-        match(
-          unique_box_payload_type(ty),
-          .Some(payload) => _unsafe_cell_payload_types_inner(&payload, out, seen, depth + u32(1)),
-          .None => _unsafe_cell_payload_types_list(&up_fields.*, out, seen, depth)
-        )
-      }
-    ),
-    Rc(.EnumT({ id : up_eid, variant_fields : up_vfs, is_reference_semantics : up_ref })) => if(!up_ref.* && ((up_eid.len() == usize(0)) || !seen.contains(&up_eid.*)), {
-      if(up_eid.len() > usize(0), {
-        seen.push(up_eid.clone());
-      });
-      (vi : usize) = usize(0);
-      while(vi < up_vfs.len(), vi = (vi + usize(1)), {
-        match(up_vfs.get(vi), .Some(vf) => _unsafe_cell_payload_types_list(&vf, out, seen, depth), .None => ());
-      });
-    }),
-    Rc(.Tuple({ field_types : up_tfs })) => _unsafe_cell_payload_types_list(&up_tfs.*, out, seen, depth),
-    Rc(.Array(element : up_elem)) => _unsafe_cell_payload_types_inner(&up_elem.*, out, seen, depth + u32(1)),
-    Rc(.RefineT(up_inner, _)) => _unsafe_cell_payload_types_inner(&up_inner.*, out, seen, depth + u32(1)),
-    Rc(.SomeT({ resolution : up_res })) => match(up_res, .Some(r) => _unsafe_cell_payload_types_inner(&r.*, out, seen, depth + u32(1)), .None => ()),
-    _ => ()
-  )
-});
 _any_holds_unsafe_cell :: (
   fn(
     ts : &SharedList(TypeValue),
@@ -2908,15 +2864,6 @@ _holds_unsafe_cell_inner :: (
     ),
     _ => false
   )
-});
-/// The payload types of every `UnsafeCell` in `ty`'s own storage: the walk
-/// of `_holds_unsafe_cell_inner` (fields, variant payloads, tuple and array
-/// elements, a unique `Box`'s payload), pushing `unsafe_cell_payload_type(t)`
-/// and stopping at that cell (K1's flow write-back, S3: the payload of a
-/// non-generic user cell is a storable type).
-unsafe_cell_payload_types :: (fn(ty : &TypeValue, out : &mut ArrayList(TypeValue), depth : u32, ensures(out.len() >= old(out.len()))) -> unit)({
-  seen := ArrayList(String).new();
-  _unsafe_cell_payload_types_inner(ty, out, &mut seen, depth)
 });
 
 /// N2b's narrowed wall (decision 43 step 3), E0909 restated

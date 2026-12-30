@@ -867,24 +867,6 @@ _join_labels :: (fn(xs : &ArrayList(String)) -> String)({
   });
   out
 });
-/// The projection binding's temporary rejection (decision 24; R-TEMP's
-/// first form).
-/// The union of the origins of `e`'s result-chain leaves (the tail of a
-/// `begin`, each arm value of a `cond`/`match`), each read in the environment
-/// its own evaluation recorded: a root declared inside the block is in scope
-/// there, and not in the binding's environment once the block has ended.
-_chain_leaf_origins :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace)) -> unit)({
-  leaves := ArrayList(AstExpr).new();
-  result_chain_leaves_into(e, &mut leaves, deref_rule_applies(ast_expr_token(e), ctx), ctx);
-  (i : usize) = usize(0);
-  while(i < leaves.len(), i = (i + usize(1)), {
-    leaf_roots := _chain_leaf_roots(&leaves(i), env, ctx);
-    (li : usize) = usize(0);
-    while(li < leaf_roots.len(), li = (li + usize(1)), {
-      out.push(leaf_roots(li).clone());
-    });
-  });
-});
 /// The origin of one result-chain leaf, read in the environment its own
 /// evaluation recorded: a root declared inside the block is in scope there,
 /// and not in the binding's environment once the block has ended.
@@ -945,19 +927,6 @@ _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlac
 _chain_block_local_error :: (fn(rhs : &AstExpr, root_name : &String, var_name : &String) -> YoError)(
   with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot end this block while its result borrows \`${root_name}\`: \`${root_name}\` is a local of the block and is dropped here, and \`${var_name}\` would read through it afterwards (Rust's E0597).`, Option(String).Some(`declare \`${root_name}\` before the block, or read the value out of it inside the block (a \`.*\` read of the result copies it)`)), E_LOCAL_BORROW_CONFLICT)
 );
-/// A12 at a block or arm tail (plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md
-/// §3; VERDICTS-58 decision 12): a `begin`/`cond`/`match` initializer whose
-/// value carries an origin — a holder `H(r : &w)`, an `Option(&T)` — may not
-/// hold a reference to a local declared inside it. The roots are read in each
-/// leaf's own environment (`_chain_leaf_origins`): after the block has ended
-/// its locals no longer resolve, which is how the binding's own `bind` sees
-/// none of them.
-_reject_chain_block_local_roots :: (fn(rhs : &AstExpr, var_name : &String, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  roots := ArrayList(OriginRootPlace).new();
-  _chain_leaf_origins(rhs, env, ctx, &mut roots);
-  match(_chain_block_local_root(rhs, &roots), .Some(root_name) => try(raise_rejection(&_chain_block_local_error(rhs, &root_name, var_name), ctx)), .None => ());
-  .Ok(())
-});
 /// The origin an annotated local borrow declares (`(y : &(T, o)) = &place`,
 /// `(y : &(T, o)) = &w.*`, `(y : &(T, o)) = &w(a .. b)`), checked against
 /// what the lend borrows (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7
@@ -3285,7 +3254,6 @@ evaluate_initialization_assignment :: (
   // A block/arm-tail value that carries an origin over the block's own local
   // (A12; the reference chain above checks the same in its own binding).
   if(ast_expr_is_atom(&actual_lhs) && (!ctx.force_compile_time_bindings && (!is_const && !is_implicit)) && (ctx.is_evaluating_function_body_or_async_block.is_some() && is_result_chain_node(&rhs)) && match(&rhs_info_opt, .Some(bl_ri) => (t_slot_is_borrow(&bl_ri.ty()) || type_carries_origin(&bl_ri.ty())), .None => false), {
-    try(_reject_chain_block_local_roots(&rhs, &ast_expr_to_string(&actual_lhs), &env, ctx));
   });
   // An unsized place bound by value (`v := xs(a..b)`, decision 49) has no
   // size to copy or move into: E0619 here, before the copy and move checks

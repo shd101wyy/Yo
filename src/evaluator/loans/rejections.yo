@@ -164,33 +164,6 @@ loan_body_begin :: (fn(root : &AstExpr, instance : String, kind : LoanBodyKind) 
 _is_rooted_at :: (fn(body : &_LoanBody, node : ExprId, ensures(rooted || (ast_expr_id(&body.root) != node))) -> (rooted : bool))(
   (ast_expr_id(&body.root) == node) || (ast_expr_id(&ast_transparent_node(&body.root)) == node)
 );
-/// The ended body whose root is `node` is open again, for a check of its
-/// result that runs after its evaluation (`_closure_result_origin_check`,
-/// `_check_coro_body`). False when no such body ended, and with the knob
-/// unset; otherwise the caller ends it again.
-loan_body_reopen :: (fn(node : ExprId, ensures(!reopened || g_borrow_facts)) -> (reopened : bool))({
-  if(!g_borrow_facts, {
-    return(false);
-  });
-  taken := g_ended_bodies.with_mut({ node }(xs) => {
-    (i : usize) = xs.len();
-    while(i > usize(0), {
-      i = (i - usize(1));
-      if(_is_rooted_at(&xs(i), node), {
-        return(Option(_LoanBody).Some(xs.remove(i)));
-      });
-    });
-    Option(_LoanBody).None
-  });
-  match(
-    taken,
-    .Some(body) => {
-      g_open_bodies.with_mut({ body }(xs) => xs.push(body));
-      true
-    },
-    .None => false
-  )
-});
 /// The innermost open body ends with `result`. Its line is printed by
 /// `loan_bodies_report`, when the pass has judged it.
 loan_body_end :: (fn(generic(T : Type), result : &Result(T, AnyError)) -> unit)(
