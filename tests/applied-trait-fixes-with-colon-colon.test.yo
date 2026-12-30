@@ -1,0 +1,229 @@
+//! An associated type of an applied trait is fixed with `::`:
+//! `Iterator(Item :: i32)`, `Add(T)(Output :: T)`
+//! (VERDICTS-139). The positions are a `where`, an `Impl(...)`, a `Dyn(...)`,
+//! `Type.impls(...)` and an alias of the applied trait.
+{ assert } :: import("std/assert");
+_Count :: struct(i : i32, n : i32);
+impl(
+  _Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self.i < self.n) => {
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Some(v)
+        },
+        true => .None
+      )
+    )
+  )
+);
+_Flags :: struct(left : i32);
+impl(
+  _Flags,
+  Iterator(
+    Item : bool,
+    next : (fn(self : &mut Self) -> Option(bool))(
+      cond(
+        (self.left > i32(0)) => {
+          self.left = (self.left - i32(1));
+          .Some((self.left % i32(2)) == i32(0))
+        },
+        true => .None
+      )
+    )
+  )
+);
+_count :: (fn(n : i32) -> _Count)(_Count(i : i32(0), n : n));
+_sum :: (fn(generic(I : Type), it : &mut I, where(I <: Iterator(Item :: i32))) -> i32)({
+  mut(total) := i32(0);
+  while(true, {
+    match(
+      it.next(),
+      .Some(v) => {
+        total = (total + v);
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  total
+});
+_first :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item :: A))) -> Option(A))(it.next());
+_fold :: (
+  fn(generic(I : Type, A : Type, B : Type, F : Type), it : I, start : B, f : F, where(I <: Iterator(Item :: A)), where(F <: (Fn(acc : B, item : A) -> B))) -> B
+)({
+  mut(own) := it;
+  mut(acc) := start;
+  while(true, {
+    match(
+      own.next(),
+      .Some(v) => {
+        acc = f(acc, v);
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  acc
+});
+impl(
+  generic(I : Type),
+  where(I <: Iterator),
+  I,
+  _count_that : (
+    fn(generic(A : Type, F : Type), self : Self, f : F, where(Self <: Iterator(Item :: A)), where(F <: (Fn(item : A) -> bool))) -> i32
+  )({
+    mut(own) := self;
+    mut(found) := i32(0);
+    while(true, {
+      match(
+        own.next(),
+        .Some(v) => if(f(v), {
+          found = (found + i32(1));
+        }),
+        .None => {
+          break;
+        }
+      );
+    });
+    found
+  })
+);
+test("a `where` fixes an associated type", {
+  mut(c) := _count(i32(5));
+  assert(_sum(&mut c) == i32(10), "0+1+2+3+4");
+  mut(f) := _Flags(left : i32(1));
+  comptime_expect_error(_sum(&mut f), "Iterator");
+});
+test("a `where` solves a type variable from the impl", {
+  mut(c) := _count(i32(1));
+  assert(_first(&mut c).unwrap_or(i32(9)) == i32(0), "A is i32");
+  assert(_first(&mut c).is_none(), "one item");
+  mut(f) := _Flags(left : i32(1));
+  assert(_first(&mut f).unwrap_or(false), "A is bool");
+});
+test("a closure takes the type a `where` solves", {
+  assert(_fold(_count(i32(4)), i64(1), (acc, item) => (acc + i64(item))) == i64(7), "1+0+1+2+3");
+  assert(_fold(_Flags(left : i32(5)), i32(0), (acc, item) => if(item, acc + i32(1), acc)) == i32(3), "4, 2 and 0 are even");
+  assert(_count(i32(6))._count_that(item => (item > i32(2))) == i32(3), "3, 4 and 5");
+  assert(_Flags(left : i32(4))._count_that(item => !item) == i32(2), "3 and 1 are odd");
+});
+_evens :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(
+  gen({ n }() => {
+    mut(i) := i32(0);
+    while(i < n, i = (i + i32(2)), {
+      yield(i);
+    });
+  })
+);
+_from_struct :: (fn(n : i32) -> Impl(Iterator(Item :: i32)))(_count(n));
+_sum_impl :: (fn(it : &mut Impl(Iterator(Item :: i32))) -> i32)(_sum(it));
+test("an `Impl` fixes an associated type", {
+  mut(e) := _evens(i32(7));
+  assert(_sum(&mut e) == i32(12), "a generator: 0+2+4+6");
+  mut(s) := _from_struct(i32(4));
+  assert(_sum(&mut s) == i32(6), "a struct: 0+1+2+3");
+  mut(p) := _evens(i32(5));
+  assert(_sum_impl(&mut p) == i32(6), "as a parameter: 0+2+4");
+});
+_next_through :: (fn(it : &mut Dyn(Iterator(Item :: i32))) -> i32)(match(it.next(), .Some(v) => v, .None => i32(-1)));
+test("a `Dyn` fixes an associated type", {
+  (mut(nums) : Box(Dyn(Iterator(Item :: i32)))) = dyn(Box.new(_count(i32(2))));
+  assert(_next_through(&mut nums.*) == i32(0), "the first");
+  assert(match(nums.*.next(), .Some(v) => (v == i32(1)), .None => false), "the second");
+  assert(_next_through(&mut nums.*) == i32(-1), "the end");
+  (mut(flags) : Box(Dyn(Iterator(Item :: bool)))) = dyn(Box.new(_Flags(left : i32(1))));
+  assert(match(flags.*.next(), .Some(v) => v, .None => false), "another vtable");
+});
+_W :: struct(v : i32);
+impl(_W, Add(_W)(Output : _W, (+) : (fn(lhs : Self, rhs : _W) -> _W)(_W(v : (lhs.v + rhs.v)))));
+_twice :: (fn(generic(T : Type), a : T, b : T, where(T <: Add(T)(Output :: T))) -> T)(a + b);
+test("the trait's own argument comes first, in its own parentheses", {
+  assert(_twice(_W(v : i32(1)), _W(v : i32(2))).v == i32(3), "Add(T)(Output :: T)");
+  assert(_twice(i32(3), i32(4)) == i32(7), "a prelude impl");
+});
+_mean :: (fn() -> Impl(Coroutine(i64)(Yield :: i64, Return :: bool)))(
+  coro((first : i64) => {
+    mut(total) := first;
+    mut(n) := i64(1);
+    mut(x) := yield(total);
+    while(x >= i64(0), {
+      total = (total + x);
+      n = (n + i64(1));
+      x = yield(total / n);
+    });
+    true
+  })
+);
+_step :: (fn(s : CoroutineState(i64, bool)) -> i64)(match(s, .Yielded(m) => m, .Complete(b) => if(b, i64(1000), i64(2000))));
+_step_dyn :: (fn(c : &mut Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)), arg : i64) -> i64)(_step(c.resume(arg)));
+/// Both operators in one application fix the same two types.
+_step_mixed :: (fn(generic(C : Type), c : &mut C, arg : i64, where(C <: Coroutine(i64)(Yield :: i64, Return := bool))) -> i64)(_step(c.resume(arg)));
+test("two associated types are fixed in one application", {
+  mut(c) := _mean();
+  assert(_step(c.resume(i64(2))) == i64(2), "the first");
+  assert(_step(c.resume(i64(4))) == i64(3), "the mean of 2 and 4");
+  assert(_step_mixed(&mut c, i64(6)) == i64(4), "`::` beside `:=`");
+  assert(_step(c.resume(i64(-1))) == i64(1000), "the end");
+  (mut(d) : Box(Dyn(Coroutine(i64)(Yield :: i64, Return :: bool)))) = dyn(Box.new(_mean()));
+  assert(_step_dyn(&mut d.*, i64(8)) == i64(8), "through a Dyn");
+  assert(_step_dyn(&mut d.*, i64(4)) == i64(6), "the mean of 8 and 4");
+});
+_IntIter :: Iterator(Item :: i32);
+_sum_alias :: (fn(generic(I : Type), it : &mut I, where(I <: _IntIter)) -> i32)(_sum(it));
+test("an alias names the applied trait, and `Type.impls` reads it", {
+  mut(c) := _count(i32(4));
+  assert(_sum_alias(&mut c) == i32(6), "in a `where`");
+  (mut(d) : Box(Dyn(_IntIter))) = dyn(Box.new(_count(i32(1))));
+  assert(match(d.*.next(), .Some(v) => (v == i32(0)), .None => false), "in a `Dyn`");
+  mut(f) := _Flags(left : i32(1));
+  comptime_expect_error(_sum_alias(&mut f), "Iterator");
+  comptime_assert(Type.impls(_Count, Iterator(Item :: i32)), "i32 items");
+  comptime_assert(!Type.impls(_Count, Iterator(Item :: bool)), "no bool items");
+  comptime_assert(Type.impls(_Flags, Iterator(Item :: bool)), "bool items");
+  comptime_assert(Type.impls(_Count, _IntIter), "through the alias");
+  comptime_assert(!Type.impls(_Flags, _IntIter), "and not");
+});
+/// `Item ::` inside a type defines no name of the body around it.
+_two_locals :: (fn() -> i32)({
+  Item :: i32(100);
+  (mut(a) : Box(Dyn(Iterator(Item :: i32)))) = dyn(Box.new(_count(i32(3))));
+  (mut(b) : Box(Dyn(Iterator(Item :: bool)))) = dyn(Box.new(_Flags(left : i32(1))));
+  x := match(a.*.next(), .Some(v) => v, .None => i32(-1));
+  y := match(b.*.next(), .Some(v) => v, .None => false);
+  if(y, Item + x, x)
+});
+_run_time_item :: (fn(n : i32) -> i32)({
+  mut(Item) := n;
+  (mut(a) : Box(Dyn(Iterator(Item :: i32)))) = dyn(Box.new(_count(i32(3))));
+  Item = (Item + match(a.*.next(), .Some(v) => v, .None => i32(-1)));
+  Item = (Item + match(a.*.next(), .Some(v) => v, .None => i32(-1)));
+  Item
+});
+test("a label is no definition of the body", {
+  assert(_two_locals() == i32(100), "`Item` is the body's own constant");
+  assert(_run_time_item(i32(40)) == i32(41), "and its own variable");
+});
+_Holder :: struct(v : i32);
+_HolderOf :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+test("only an associated type is fixed, after the trait's own arguments", {
+  comptime_expect_error(Type.impls(_Count, Iterator(next :: i32)), "is not an associated type");
+  comptime_expect_error(Type.impls(_Count, Iterator(Itme :: i32)), "not found in trait");
+  comptime_expect_error(Type.impls(_Count, Iterator(Item :: i32(3))), "Expected type for associated type constraint");
+  comptime_expect_error(Type.impls(i32, Add(i32, Output :: i32)), "expected 1, got 2");
+  comptime_expect_error(Type.impls(i32, Add(Output :: i32)), "Cannot unify incompatible types");
+});
+test("an `impl` gives an associated type with `:`", {
+  comptime_expect_error(impl(_Holder, Iterator(Item :: i32, next : (fn(self : &mut Self) -> Option(i32))(.None))), "gives the entry `Iterator` no member");
+  comptime_expect_error(impl(_Holder, Iterator(Item :: i32)), "gives the entry `Iterator` no member");
+  // The trait of an entry is not narrowed first.
+  comptime_expect_error(impl(_Holder, Iterator(Item :: i32)(next : (fn(self : &mut Self) -> Option(i32))(.None))), "gives the entry `Iterator` no member");
+  comptime_expect_error(impl(_Holder, Iterator(Item :: i32)(Item : i32, next : (fn(self : &mut Self) -> Option(i32))(.None))), "gives the entry `Iterator` no member");
+  comptime_expect_error(impl(_Holder, Add(_Holder)(Output :: _Holder)((+) : (fn(lhs : Self, rhs : _Holder) -> _Holder)(lhs))), "gives the entry `Add(_Holder)` no member");
+  comptime_expect_error(impl(generic(T : Type), _HolderOf(T), Iterator(Item :: T)(next : (fn(self : &mut Self) -> Option(T))(.None))), "gives the entry `Iterator` no member");
+});

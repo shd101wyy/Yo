@@ -183,6 +183,25 @@ A program that links a Yo library (`exe.link(lib)`) is on `System`: the
 library's blocks come from the C library's heap, so a root that declares another
 heap fails the build and names the library (E0966).
 
+### Licences of what a program contains
+
+A compiled program holds some of Yo's own code: its runtime and the parts of `std` that it uses. That code asks for
+nothing. The LLVM exceptions of Yo's licence (`LICENSE.md`) lift the notice duty for it.
+
+Work by others can be in a program too, and its licences ask you to pass on their notices with the program. All the texts
+are in `THIRD-PARTY-NOTICES.txt` beside `LICENSE.md` in the Yo download, ready to copy:
+
+| In the program | When | Licence |
+| --- | --- | --- |
+| mimalloc | the root declares `Mimalloc` | MIT |
+| musl | a static musl build: `--target *-unknown-linux-musl`, or a static link on a musl machine | MIT |
+| Unicode data | it calls `to_lowercase` or `to_uppercase` of a string, itself or through `std` | Unicode License v3 |
+| WHATWG's character names | it uses `std/encoding/html` | BSD-3-Clause |
+
+A library that you link, OpenSSL for `std/crypto/tls` among them, has its own licence; a static link puts its code into
+the program. A WebAssembly build holds parts of the C library of Emscripten or of the WASI SDK, whose licence texts are in
+those tools. This is our reading of the licences, not legal advice.
+
 ### Sanitizers
 
 | Value              | Description                              |
@@ -1425,7 +1444,6 @@ yo doc --format json        # Machine-readable JSON
 # Other options
 yo doc -o docs/api          # Custom output directory
 yo doc --title "My Library" # Site title
-yo doc --document-private   # Include non-exported items
 yo doc --version v1.0.0     # Set version (auto-detects from git if omitted)
 yo doc --allow-token-only   # Accept token-only docs for modules the
                             # evaluator cannot load
@@ -1499,8 +1517,6 @@ DocConfig :: struct(
   // Output directory
   (format : DocFormat) ?= DocFormat.Html,
   // Output format
-  (include_private : bool) ?= false,
-  // Document non-exported items
   (title : comptime_str) ?= "",
   // Custom site title
   (version : comptime_str) ?= "",
@@ -1548,7 +1564,6 @@ Options:
   --version <v>          Release version (auto-detects from git if omitted)
   --logo <path>          Image shown in the sidebar header
   --favicon <path>       Site icon
-  --document-private     Include non-exported declarations
   --allow-token-only     Document modules the evaluator cannot load from
                          their tokens only
   --std-path <dir>       Override the std library directory
