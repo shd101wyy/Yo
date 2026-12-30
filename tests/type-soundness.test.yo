@@ -481,6 +481,34 @@ test("soundness: a result-only type parameter with nothing to infer it from", {
   }, "Cannot infer the type parameter");
   assert(true, "rejected");
 });
+// issues/fixed/2026-12-30-a-type-parameter-that-only-an-impl-parameters-bound-names-is-not-solved.md:
+// the result is a closure over the parameter, whose type no argument gives.
+_Put :: (fn(comptime(A) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, a : A) -> unit)));
+_Heap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(last : Option(T)));
+impl(
+  generic(T : Type),
+  _Heap(T),
+  _Put(T)(
+    put : (fn(self : &mut Self, a : T) -> unit)({
+      self.last = .Some(a);
+    })
+  )
+);
+_putter :: (fn(generic(T : Type), s : &mut Impl(_Put(T))) -> Impl(FnMut(a : T) -> unit))({ s : &mut s.* }(a : T) => s.put(a));
+_putter_like :: (fn(generic(T : Type), s : &mut Impl(_Put(T)), like : T) -> Impl(FnMut(a : T) -> unit))({ s : &mut s.* }(a : T) => s.put(a));
+test("soundness: a type parameter that only a parameter's bound and the signature of the result name", {
+  comptime_expect_error({
+    mut(k) := _Heap(i32)(last : .None);
+    mut(h) := _putter(&mut k);
+    h(i32(3));
+  }, "Cannot infer the type parameter");
+  mut(k) := _Heap(i32)(last : .None);
+  {
+    mut(h) := _putter_like(&mut k, i32(0));
+    h(i32(3));
+  };
+  assert(k.last == Option(i32).Some(i32(3)), "an argument gives it");
+});
 test("soundness canary: the expected type infers a result-only type parameter", {
   (x : Option(i32)) = _mk_none();
   assert(match(x, .Some(v) => v, .None => i32(9)) == i32(9), "annotated binding");
