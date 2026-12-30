@@ -1140,14 +1140,26 @@ Decided with the cut:
   against 69) and goes in by that rule. The lowered one is cheaper by itself, so inlining it saves less than 30 %.
   `if` and `else` bring back the hand-written tree walks W5 (77.7 to 59.7 cycles; 56.5 for the tree emitter) and W8
   (76.4 to 50.8; 58.5), and W5 as a generator takes 63.3 against 100.9. Plain loops of `push` are still over: the
-  setups of W4 (84.6 against 59.2), W5 (68.7 against 27.0) and of the coroutines (14.8 against 7.5). With gcc's own
-  value of `-O3` for that parameter, 15, all of them are at or under the tree emitter's. A shorter call for a failed
-  check is not the way: it took a coroutine cell from 23 to 65 cycles. No `always_inline` is written for gcc's sake
-  and std is not changed for one inliner.
-- **Cells of a few cycles that stay over with gcc**: W1 (2.2 to 2.8, and 8.4 to 10.8 out of line), the generator W3
-  out of line (11.2 to 13.2) and the hand-written coroutines from 256 bytes on (1.7 to 3.3). W1 executes
-  fewer instructions than the tree emitter's, the other two at most one more. In W1 the answer of `__builtin_add_overflow` goes through a register
-  and the loop has two blocks; the step of W3 saves a register at each resume. The coroutines were not traced.
+  setups of W4 (84.6 against 59.2), W5 (68.7 against 27.0) and of the coroutines (14.8 against 7.5). A shorter call
+  for a failed check is not the way: it took a coroutine cell from 23 to 65 cycles. No `always_inline` is written for
+  gcc's sake and std is not changed for one inliner.
+- **gcc's value of `-O3` for that parameter, 15, is not passed** (decided 2026-12-30). It brings every setup to the
+  tree emitter's figure or below. But a compiler built with it crashed in `check ./src`: more inlining met a fault of
+  gcc 11 to 15, whose points-to analysis lets it delete the increment of a cloned count
+  (`issues/fixed/2026-12-30-gcc-deletes-the-increment-of-a-cloned-count.md`). The setups are a listed exception to
+  the bar.
+- **The bar with gcc's points-to analysis off** (v0.2.97, for a gcc with a known fault in it; gcc 14.3, both programs
+  with the pragma). Without the analysis the tree emitter's C loses more than the lowered one. Over are two setups,
+  W5 (38.3 to 68.5) and the coroutines' (8.6 to 14.2). All setups together take 30 % fewer cycles, and every other
+  column takes between 33 % and 0.6 % fewer. One cell is undecided: the hand-written coroutine of 256 bytes (2.1 to
+  2.9, pairs from -113 % to +296 %).
+- **Cells of a few cycles with a gcc that keeps the analysis** (14.4 and later; measured with gcc 14.3 without the
+  pragma). As built, over are W1 hand-written (2.2 to 2.8, out of line 8.4 to 10.8), the generator W3 out of line
+  (11.2 to 13.2) and the hand-written coroutines of 256 and 4096 bytes (1.7 to 3.3, 2.0 to 2.7). With loops aligned
+  and jumps off 32-byte boundaries in both programs, W1 inlined alone is over (2.5 to 3.6), and the coroutine columns
+  stand at +0.8 % and -18.2 %. Three coroutine cells are undecided there (2.4 to 2.9, 1.7 to 2.0 and 1.6 to 2.2; their
+  pairs run from -115 % to +134 %). In W1 the loop has two blocks and two taken jumps an item, and the answer of
+  `__builtin_add_overflow` goes through a register.
 - **Not copied from the tree emitter**: the fusion of a small wrapper into its caller, the late entry of a
   generator's local, one field for two locals. Each is an optimization; F7 measures what it is worth.
 
@@ -1182,7 +1194,42 @@ The loans pass has the same shape of gate (§14.6): a state for B2, a count of b
 | 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
 | 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
 | 8 | W6: a step keeps the captures that nothing changes. W5 and W8: `if` and `else` for arms side by side (§14.4) | |
-| 9 | the script; every cell measured | with gcc: loops of `push` (the setups), and the cells of a few cycles that §14.4 names |
+| 9 | clang: every column holds. gcc: the two tables below, with their exceptions (accepted 2026-12-30) | the exceptions go into the release notes |
+
+**Item 9 with gcc** (2026-12-30, gcc 14.3 at `-O2`, cycles an item, the median of 9 runs; the sum of a column's
+cells). Yo ships clang, so a gcc column does not hold up the flip: only a wrong result does, or a clang column over
+the bar. gcc is not measured again for G-b.
+
+With its points-to analysis off, as v0.2.97's C has it for every gcc with the fault:
+
+| Column | Tree emitter | YIR | |
+| --- | --- | --- | --- |
+| generators, setup | 255.8 | 171.0 | -33.2 % |
+| coroutines, setup | 8.6 | 14.2 | +65.5 %, exception |
+| generators inlined, hand-written | 257.7 | 180.3 | -30.0 % |
+| generators inlined, `gen` | 721.3 | 649.6 | -9.9 % |
+| generators out of line, hand-written | 286.4 | 235.7 | -17.7 % |
+| generators out of line, `gen` | 307.1 | 256.8 | -16.4 % |
+| coroutines, hand-written | 27.1 | 26.9 | -0.6 % |
+| coroutines, `coro` | 26.1 | 23.5 | -9.9 % |
+
+With the analysis on, loops aligned and jumps off 32-byte boundaries in both programs:
+
+| Column | Tree emitter | YIR | |
+| --- | --- | --- | --- |
+| generators, setup | 120.8 | 167.3 | +38.5 %, exception |
+| coroutines, setup | 6.9 | 15.0 | +117.0 %, exception |
+| generators inlined, hand-written | 281.3 | 242.8 | -13.7 % |
+| generators inlined, `gen` | 864.5 | 804.4 | -7.0 % |
+| generators out of line, hand-written | 330.7 | 281.3 | -14.9 % |
+| generators out of line, `gen` | 344.3 | 299.1 | -13.1 % |
+| coroutines, hand-written | 24.5 | 24.7 | +0.8 % |
+| coroutines, `coro` | 31.5 | 25.8 | -18.2 % |
+
+The exceptions, with their causes in §14.4: loops of `ArrayList.push`, which are the setups W4 (58.2 to 85.0), W5
+(26.8 to 68.7) and the coroutines' (6.9 to 15.0); and the hand-written W1 inlined (2.5 to 3.6). Coroutine cells whose
+pairs disagree count under their columns. As built, without the alignment, the two coroutine columns stand at +13.1 %
+and +9.9 %.
 
 What these gates do not see, and why that is accepted: a miscompile on a path no test, no generated program and
 no line of the compiler takes. The tree emitter has the same blind spot today, and after the flip the validator
