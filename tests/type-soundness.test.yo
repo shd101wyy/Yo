@@ -1507,3 +1507,34 @@ test("soundness: a generic impl must match its trait's members", {
   f := _GmFull(bool)(v : true);
   assert((f.area() == i32(7)) && (f.sides() == i32(4)), "a default may be left out");
 });
+// A field has one type, and `Impl(...)` names none
+// (issues/fixed/2026-12-30-a-struct-field-typed-with-an-impl-of-a-plain-trait-is-an-internal-compiler-error.md).
+_IfNum :: trait(get : (fn(self : &Self) -> i64));
+_IfN :: struct(k : i64);
+impl(_IfN, _IfNum(get : (self -> self.k)));
+_IfAlias :: Impl(_IfNum);
+_IfHolds :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+_if_make :: (fn(k : i64) -> Impl(_IfNum))(_IfN(k : k));
+test("soundness: a field typed with an Impl is E0631", {
+  comptime_expect_error({
+    _S :: struct(v : Impl(_IfNum));
+  }, "cannot be typed");
+  comptime_expect_error({
+    _S :: struct(v : Option(Impl(_IfNum)));
+  }, "cannot be typed");
+  comptime_expect_error({
+    _S :: struct(v : _IfAlias);
+  }, "cannot be typed");
+  comptime_expect_error({
+    _E :: enum(A(v : Impl(_IfNum)), B);
+  }, "cannot be typed");
+  comptime_expect_error({
+    _U :: union(v : Impl(_IfNum), n : i32);
+  }, "cannot be typed");
+  _B :: struct(v : Box(Dyn(_IfNum)));
+  b := _B(v : dyn(Box.new(_IfN(k : i64(3)))));
+  assert(b.v.*.get() == i64(3), "a boxed object is a field");
+  n := _if_make(i64(4));
+  h := _IfHolds(type_of(n))(v : n);
+  assert(h.v.get() == i64(4), "a type parameter set to the one type is a field");
+});
