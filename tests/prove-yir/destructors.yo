@@ -1,0 +1,121 @@
+// A destructor is handed a `&mut` of the value it drops, so it can keep the
+// address of a local that the body itself never lent (PROOF_KERNEL section
+// 11.3, "Raw pointers"). The marks are those of straight.yo; `main` runs one
+// program, by its number, and each stops at the check that is marked.
+{ String } :: import("std/string");
+{ args } :: import("std/env");
+{ println } :: import("std/fmt");
+(mut(kept_at) : ?*u32) = .None;
+D :: struct(n : u32);
+impl(
+  D,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      kept_at = .Some(unsafe(addr_of(self.n)));
+    })
+  )
+);
+Pair :: struct(d : D, m : u32);
+poke :: (fn() -> unit)(
+  match(
+    kept_at,
+    .Some(p) => unsafe({
+      p.* = u32(99);
+    }),
+    .None => ()
+  )
+);
+eat :: (fn(d : D) -> unit)(());
+eat_pair :: (fn(p : Pair) -> unit)(());
+// The local is dropped, and then it is given a value again.
+dropped_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(x) := D(n : u32(1));
+  consume(x);
+  x = D(n : u32(2));
+  poke();
+  x.n == u32(2)
+});
+// It is dropped on the way on which it was not moved.
+on_one_way_wrong :: (
+  fn(
+    k : bool,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(x) := D(n : u32(1));
+  if(k, eat(x));
+  x = D(n : u32(2));
+  poke();
+  x.n == u32(2)
+});
+// The value that keeps the address is a part of the one that is dropped.
+part_wrong :: (
+  fn(
+    k : bool,
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(p) := Pair(d : D(n : u32(1)), m : u32(5));
+  if(k, eat_pair(p));
+  p = Pair(d : D(n : u32(2)), m : u32(5));
+  poke();
+  p.d.n == u32(2)
+});
+// The local of a callee that is read.
+refilled :: (fn(d : D) -> u32)({
+  mut(x) := d;
+  consume(x);
+  x = D(n : u32(2));
+  poke();
+  x.n
+});
+callee_wrong :: (
+  fn(
+    ensures(r == u32(2)) // wrong
+  ) -> (r : u32)
+)(refilled(D(n : u32(1))));
+// In a loop.
+turns_wrong :: (
+  fn(
+    ensures(same) // wrong
+  ) -> (same : bool)
+)({
+  mut(x) := D(n : u32(0));
+  mut(same) := true;
+  (mut(i) : u32) = u32(0);
+  while(i < u32(2), i = (i + u32(1)), {
+    consume(x);
+    x = D(n : u32(7));
+    poke();
+    same = (same && (x.n == u32(7)));
+  });
+  same
+});
+// Where a new value is stored, the old one is moved out first and dropped
+// there. At the end of its scope a local is dropped and read no more.
+stored :: (
+  fn(
+    ensures(same) // proved
+  ) -> (same : bool)
+)({
+  mut(x) := D(n : u32(1));
+  x = D(n : u32(2));
+  poke();
+  x.n == u32(2)
+});
+main :: (fn() -> unit)({
+  which := args().get(usize(1)).cloned().unwrap_or(String.from("5"));
+  cond(
+    (which == "0") => println(`${dropped_wrong()}`),
+    (which == "1") => println(`${on_one_way_wrong(false)}`),
+    (which == "2") => println(`${part_wrong(false)}`),
+    (which == "3") => println(`${callee_wrong()}`),
+    (which == "4") => println(`${turns_wrong()}`),
+    true => println(`${stored()}`)
+  );
+});
+export(main);

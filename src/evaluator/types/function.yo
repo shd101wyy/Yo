@@ -53,7 +53,7 @@
 { Environment, make_environment, Variable, find_variable_in_env, get_variables_from_env, add_variable_to_env, add_where_clause_constraint_for_type_application, snapshot_env, copy_env_frames, env_adopt, variable_value_type, copy_clause_scope, drop_clause_scope, clause_scope_of, register_clause_scope } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, CallerSelf, force_pending_impls_for_type_name, type_head_of, call_function_value_marker, is_contract_signature } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
-{ t_binder_slot, t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names } :: import("../../types/definitions.yo");
+{ t_binder_slot, t_refine_inner, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, t_slot_is_mut_ref, type_spells_origin, t_value_slot, is_static_origin, t_origin_spelled_names, TYPE_WALK_MAX_DEPTH, origin_parts } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_0, is_type_kind, is_unit_type } :: import("../../types/guards.yo");
@@ -90,7 +90,7 @@
 }
 :: import("../../types/utils.yo");
 { reject_reserved_binder } :: import("../memory-safety.yo");
-{ subst_new, subst_add, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
+{ subst_new, subst_add, subst_add_len_var, subst_adopt_own_resolution, subst_lookup, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
   convert_comptime_type_to_runtime_type,
@@ -100,7 +100,7 @@
 { Span, E_IMPL_INSIDE_A_TYPE, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_MACRO_SIGNATURE, E_PROJECTION_BORROWS_NO_ARGUMENT, E_CONTRACT_ON_DECLARATION } :: import("../../diagnostics.yo");
 { type_to_string, bump_type_shape_epoch, type_fact_added } :: import("../../types/string.yo");
 { generic_bounds_check_on, gbc_note_duck_clause, first_param_default, param_default_in_type_expr, unusable_param_default_error, is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
-{ debug_knob } :: import("../../utils.yo");
+{ debug_knob, parse_raw_int } :: import("../../utils.yo");
 { extract_fn_trait_from_type, extract_future_trait_from_type, type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, _is_prelude_marker_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { AnyError } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
@@ -6578,6 +6578,33 @@ _resolve_wrapper_carriers_from_env :: (fn(wrapper : &TypeValue, env : &Environme
   });
   wrapper.clone()
 });
+/// The names of the array lengths `ty` leaves open (`N` of `&[T ; N]`), each once.
+_open_lengths_into :: (fn(ty : &TypeValue, names : &mut ArrayList(String), depth : u32, ensures(names.len() >= old(names.len()))) -> unit)({
+  if(depth > TYPE_WALK_MAX_DEPTH, {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Array(_, _, name)) => if(!name.is_empty() && !names.contains(name), names.push(name.clone())),
+    Rc(.Pointer(to)) => recur(to, names, depth + u32(1)),
+    Rc(.Reference(to, _, _)) => recur(to, names, depth + u32(1)),
+    _ => ()
+  );
+  parts := origin_parts(ty);
+  for(parts.*.items.indices(), i => recur(&parts.*.items(i), names, depth + u32(1)));
+});
+/// The number that `env` binds the value binder `name` to, if it is known.
+_bound_length :: (fn(env : &Environment, name : &String, ensures(length.is_none() || !name.is_empty())) -> (length : Option(usize)))({
+  if(name.is_empty(), {
+    return(.None);
+  });
+  bound := try(get_variables_from_env(env, name).pop());
+  match(
+    bound.*.value().get(usize(0)),
+    .Some(Rc(.IntLit(text))) => match(parse_raw_int(&text), .Some(n) => if(n >= i64(0), .Some(usize(n)), .None), .None => .None),
+    _ => .None
+  )
+});
 _resolve_some_types_deep :: (
   fn(ty : &TypeValue, env : &Environment) -> TypeValue
 )({
@@ -6673,11 +6700,24 @@ _resolve_some_types_deep :: (
     return(cond(nbound => _substitute_wrapper_carriers(&mut ns, &r), true => r));
   });
   some_types := get_all_some_types(ty);
-  if(some_types.len() == usize(0), {
+  // An array's length is a value: no type variable names it.
+  mut(lengths) := ArrayList(String).new();
+  _open_lengths_into(ty, &mut lengths, u32(0));
+  if((some_types.len() == usize(0)) && lengths.is_empty(), {
     return(Rc.clone(ty));
   });
   s := subst_new();
   (bound_any : bool) = false;
+  for(&lengths, name => {
+    match(
+      _bound_length(env, name),
+      .Some(length) => {
+        subst_add_len_var(&mut s, name, length);
+        bound_any = true;
+      },
+      .None => ()
+    );
+  });
   (sti : usize) = usize(0);
   while(sti < some_types.len(), {
     st := match(some_types.get(sti).cloned(), .Some(t) => t, .None => t_unit());

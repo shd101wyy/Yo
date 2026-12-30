@@ -1,0 +1,27 @@
+{ ArrayList } :: import("std/collections/array-list");
+TimeError :: enum(Length, BadByte(at : usize), OutOfRange);
+parse_time :: (
+  fn(
+    text : &ArrayList(u8),
+    ensures(match(&r, .Ok(minutes) => (minutes.* < u16(1440)), .Err(.BadByte(at)) => (at.* < text.len()), .Err(_) => true))
+  ) -> (r : Result(u16, TimeError))
+)({
+  if(text.len() != usize(5), return(.Err(.Length)));
+  mut(value) := u32(0);
+  mut(hours) := u32(0);
+  mut(i) := usize(0);
+  while(i < usize(5), i = (i + usize(1)), invariant(value <= u32(99)), invariant(hours <= u32(99)), {
+    c := text(i);
+    if(i == usize(2), {
+      if(c != u8(58), return(.Err(.BadByte(at : i))));
+      hours = value;
+      value = u32(0);
+    }, {
+      if((c < u8(48)) || (c > u8(57)), return(.Err(.BadByte(at : i))));
+      value = (((value % u32(10)) * u32(10)) + u32(c - u8(48)));
+    });
+  });
+  if((hours > u32(23)) || (value > u32(59)), return(.Err(.OutOfRange)));
+  .Ok(u16((hours * u32(60)) + value))
+});
+export(TimeError, parse_time);

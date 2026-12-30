@@ -163,6 +163,9 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 (mut(g_keep) : bool) = _emit_via_yir();
 /// Whether codegen prints functions from what is kept.
 (g_emits : bool) = _emit_via_yir();
+/// Whether an entry has the text of its instance, whatever codegen does
+/// (`_kept_instance`): a report of the proofs prints the type.
+(mut(g_instance_texts) : bool) = false;
 (mut(g_registered) : bool) = false;
 /// One count of the report: how many bodies, or events of a walk, fell
 /// under `reason`.
@@ -223,6 +226,19 @@ yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : Y
 yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == keep)) -> unit)({
   g_keep = keep;
 });
+/// `yir_keep_bodies` for the prover, which reads the bodies between the evaluation
+/// and codegen and gives them back (`yir_give_back`). It is asked before the
+/// first body is evaluated: every entry of a run is written in one way.
+yir_keep_bodies_to_prove :: (fn(ensures(g_keep && g_instance_texts)) -> unit)({
+  g_keep = true;
+  g_instance_texts = true;
+});
+/// The proofs are done: codegen gets `entries` where it prints from them, and
+/// otherwise nothing is kept any more.
+yir_give_back :: (fn(entries : ArrayList(Kept), ensures(g_keep == g_emits)) -> unit)({
+  g_keep = g_emits;
+  if(g_emits, for(entries, entry => _keep(entry)));
+});
 /// What became of each body since the last call, one entry for each body
 /// (`same_body`): the evaluation that came last is the one codegen reads. The list
 /// is moved out.
@@ -278,9 +294,9 @@ _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
 });
 /// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
 /// asks of it only whether two are one, so a hash stands for it there. A test
-/// that takes the bodies prints it.
+/// that takes the bodies prints it, and so does a report of the proofs.
 _kept_instance :: (fn(instance : String, ensures(g_emits || (kept.len() == old(instance.len())))) -> (kept : String))(
-  if(g_emits && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
+  if(g_emits && !g_instance_texts && (instance.len() > usize(0)), `${fnv1a64(&instance)}`, instance)
 );
 /// Keep that the body `spec` describes has no lowered form, and why.
 _keep_none :: (fn(spec : &BodySpec, why : String, ensures(g_kept_n >= old(g_kept_n))) -> unit)(
@@ -2011,5 +2027,5 @@ yir_body_evaluated :: (fn(root : &AstExpr, ctx : &EvalContext, ensures(g_counted
   });
   _asked := _lower_and_count(&spec, &ctx.expr_info_table, _is_abstract(ctx));
 });
-export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
+export(YirMode, CountRow, yir_on, yir_set_mode, yir_reset_mode, yir_mode, yir_keep_bodies, yir_keep_bodies_to_prove, yir_give_back, Kept, kept_key, same_body, yir_take_kept, yir_take_bodies, yir_take_faults, yir_counts, yir_report, yir_print_report);
 export(node_is_constant, lower_node, build_body, yir_body_evaluated, yir_module_statement, yir_expected_error);

@@ -277,6 +277,14 @@ _shift_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context :
   file_lit := _idx_c_string_literal(&tok.*.module_path.*);
   `((__yo_sh_chk((long long)(${b}), ${layout.c_bits}, ${file_lit}, ${(usize(tok.*.row) + usize(1)).to_string()}, ${(usize(tok.*.column) + usize(1)).to_string()})), ((${a}) ${op} (${b})))`
 });
+/// `a << b`, narrowed back to the operand's width as `_unop_narrowed` narrows
+/// `~a`: in C `(uint8_t)2 << 7` is the `int` 256.
+_left_shift_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, ensures(text.len() > usize(0))) -> (text : String))({
+  shifted := _shift_checked_expr(args, expr, context, "<<");
+  ty := ei_ty(expr, context);
+  is_narrow := match(integer_layout(&ty), .Some(l) => (l.min_bits < u32(32)), .None => false);
+  if(is_narrow && !shifted.starts_with("// Failed to transpile"), `((${get_type_string(&ty, &mut context.base)})${shifted})`, shifted)
+});
 /// Safe mode Phase 3c (§6, ruling D2): float→int casts SATURATE (out-of-range
 /// → the target's MIN/MAX, NaN → 0) instead of C UB. Returns `.None` for any
 /// non float→int cast, which keeps the existing `((T)(a))` emission.
@@ -515,7 +523,7 @@ generate_yo_inline_function_call :: (fn(function_name : &String, args : &ArrayLi
     (function_name.* == BF_YO_OP_BIT_OR) => _binop(args, "|"),
     (function_name.* == BF_YO_OP_BIT_XOR) => _binop(args, "^"),
     (function_name.* == BF_YO_OP_BIT_COMPLEMENT) => _unop_narrowed(args, "~", expr, context),
-    (function_name.* == BF_YO_OP_BIT_LEFT_SHIFT) => _shift_checked_expr(args, expr, context, "<<"),
+    (function_name.* == BF_YO_OP_BIT_LEFT_SHIFT) => _left_shift_expr(args, expr, context),
     (function_name.* == BF_YO_OP_BIT_RIGHT_SHIFT) => _shift_checked_expr(args, expr, context, ">>"),
     (function_name.* == BF_YO_NOOP) => String.from(""),
     (function_name.* == BF_YO_RETURN_SELF) => {
