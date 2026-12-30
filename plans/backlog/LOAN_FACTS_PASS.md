@@ -1241,7 +1241,12 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    leaves a constant without a value in any body (2026-12-29). Dropped is only what is refused where the evaluator swallows
    the error, as v0.2.95 did: in the trial of a generic definition, whose specializations are judged (§2), and in the
    second check of a trait's default. Those places say so (`loan_errors_swallowed`). The argument of a `comptime_expect_error` inside a body is checked while that
-   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`).
+   body is evaluated, before the pass runs, so there the checker's rejection is the answer (`loan_argument_begin`). When the
+   checker accepts it, the pass answers (2026-12-30, `loans/expected.yo`): the argument waits for the body around it, which is
+   judged as it runs and then once more for each waiting argument, lowered where its call stands on a path beside the body's
+   (`lower_beside`). What is refused then is the argument's. A call that no judgement has answered when the program's evaluation
+   ends is an error, so an expectation is never met in silence. This is what lets the checker go: in the language tests it was the
+   one question that only the checker answered.
    `YO_BORROW_FACTS=off` gives the checker alone, and the release in which the pass decides alone (planned: v0.2.98) removes it.
    So items 3 to 7 wait until every row there is 0; from then on such a body is an internal compiler error
    (`E_INTERNAL_COMPILER_ERROR`). With the switch: the rows of `corpus.tsv`, `DIVERGENCES.tsv` and
