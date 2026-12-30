@@ -10,15 +10,15 @@ were repaired by binding the element to a name.
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 twice :: (fn(xs : &ArrayList(u32), i : usize, left : u32, requires(i < xs.len()), ensures(r <= left)) -> (r : u32))(
-  if(xs(i) <= left, (left - xs(i)), left)
+  if(xs(i) <= left, left - xs(i), left)
 );
 once :: (fn(xs : &ArrayList(u32), i : usize, left : u32, requires(i < xs.len()), ensures(r <= left)) -> (r : u32))({
   c := xs(i);
-  if(c <= left, (left - c), left)
+  if(c <= left, left - c, left)
 });
 same :: (fn(xs : &ArrayList(u32), i : usize, requires(i < xs.len()), ensures(r)) -> (r : bool))(xs(i) == xs(i));
 arr :: (fn(xs : Array(u32, usize(4)), i : usize, left : u32, requires(i < usize(4))) -> u32)(
-  if(xs(i) <= left, (left - xs(i)), left)
+  if(xs(i) <= left, left - xs(i), left)
 );
 export(twice, once, same, arr);
 ```
