@@ -30,6 +30,33 @@ test("a ?Sized binder measures sized and unsized pointees", {
   assert(size_of_val(&x) == size_of(i64), "a sized pointee is size_of");
 });
 
+_UsNamed :: trait(name : (fn(self : &Self) -> u8));
+_UsWide :: struct(a : i64, b : i64, c : u8);
+impl(_UsWide, _UsNamed(name : ((self : &Self) -> self.c)));
+_us_named_size :: (fn(d : &Dyn(_UsNamed)) -> usize)(size_of_val(d));
+_us_named_align :: (fn(d : &Dyn(_UsNamed)) -> usize)(align_of_val(d));
+_us_named_bound :: (fn(d : &Dyn(_UsNamed)) -> usize)(_us_size(d) + _us_align(d));
+test("a &str is measured by its bytes", {
+  (s : &(str, static)) = "a text of more than sixteen bytes";
+  assert(size_of_val(s) == usize(33), "its bytes, not a pointer and a length");
+  assert(align_of_val(s) == usize(1), "a byte's alignment");
+  assert(_us_size(s) == usize(33), "`T = str` is measured at run time");
+  assert(_us_align(s) == usize(1), "and aligned as a byte");
+  (none : &(str, static)) = "";
+  assert(size_of_val(none) == usize(0), "an empty string");
+});
+
+test("a &[T] and a &Dyn are measured by their length and their vtable", {
+  a := Array(u16, 5)(1, 2, 3, 4, 5);
+  s := unsize(&a);
+  assert((size_of_val(s) == usize(10)) && (align_of_val(s) == usize(2)), "five u16s");
+  assert((_us_size(s) == usize(10)) && (_us_align(s) == usize(2)), "through a binder");
+  w := _UsWide(a : i64(1), b : i64(2), c : u8(3));
+  (d : &Dyn(_UsNamed)) = dyn(&w);
+  assert((_us_named_size(d) == usize(24)) && (_us_named_align(d) == usize(8)), "the value behind the Dyn");
+  assert(_us_named_bound(d) == usize(32), "through a binder");
+});
+
 test("unsize(&mut a) writes through the slice", {
   (mut(a) : Array(i32, 2)) = Array(i32, 2)(1, 2);
   s := unsize(&mut a);
