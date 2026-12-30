@@ -1,7 +1,7 @@
 # The proved-arm eval (PROVED_BY_DEFAULT PD6, the pilot)
 
 Can a model that has the language pack and the manual write code whose every check the prover of `yo check --report` proves, and what does it cost against code that only
-has to work? The question is [`the pilot`](../../../issues/questions/2026-12-29-may-a-pilot-measure-whether-a-model-can-satisfy-the-prover.md).
+has to work? The question is [`the pilot`](../../../issues/fixed/2026-12-29-may-a-pilot-measure-whether-a-model-can-satisfy-the-prover.md), and the results are [`PROVED_ARM_PILOT`](../../../plans/archive/PROVED_ARM_PILOT.md).
 This file, the first twelve tasks and the grader were fixed before the first measured sample.
 
 **Tasks.** Twelve, one function each; `tasks/<task>/` has the text, the given signature with its clauses (`start.txt`), the hidden test with its output, and a
@@ -42,3 +42,6 @@ python3 -I scripts/eval/proved/run.py summary
 ```
 
 `costs.tsv` in `OUT` has the tokens and the price of each turn, from the program's own numbers and the service's price list; a run stops at `BUDGET` US dollars.
+
+**Two faults of the harness, left as they were measured.** The pages of both judged arms name a narrowing cast among the checks that are proved; there is no such check. And a compile error goes back to
+the model with the report's empty JSON line before it.
