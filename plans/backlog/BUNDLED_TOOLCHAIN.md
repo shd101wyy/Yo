@@ -536,6 +536,15 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
 - `yo toolchain install` over the network, x86_64: 13 to 15 s, direct and through a proxy. A download that is cut off is
   refused and leaves nothing behind.
 
+**Stage S2** (LLVM 22.1.8; a Mac mini M4 with macOS 26.6.2):
+
+- `yo-cc` for arm64 (`scripts/toolchain/build-yo-cc-macos.sh`): 17 min to compile with six jobs, 84.8 MB raw.
+- The arm64 archive of 22.1.8-3: 38.1 MB, 9,060 files. `assemble.py --check` finds an origin and a licence for each, and none of Apple's.
+- `gate-macos.sh` with Apple's compiler and linker hidden from its process: `bare`, `cc` and `smoke` pass with that archive. The
+  language suite and std's tests pass with the archive of 22.1.8-2 (8,595 tests), which has the same macOS files.
+- `yo install` needs a `git` for a dependency from git. A Mac without the Command Line Tools has none, and the bundled toolchain
+  does not change that.
+
 **Not measured, not verified:**
 
 - `yo-cc` was built for the two Linux hosts only. Its build time and size on the four other hosts, and whether the
@@ -545,8 +554,7 @@ Files are in `~/Workspace/Yo-wt/coord-logs/v94/bundled-toolchain/`, outside the 
   read.
 - The sizes of the macOS and Windows sysroots are estimates from Zig's sources and Rust's packages.
 - The Windows programs were linked and not run. Nothing was tried on a Windows host.
-- lld's Mach-O port linked a file with no library but a two-symbol `.tbd` (S0). Its output was not run on a Mac.
-- The test suites ran on the Linux targets alone, each on its own architecture (S1).
+- The test suites ran on the Linux targets, each on its own architecture (S1), and on macOS arm64 (S2).
 - `yo toolchain install` over the network on arm64, and `install.sh` with a release that pins the archives.
 - The runners' core counts, the job limit and that hosted runners are free for a public repository are from
   GitHub's documentation, from memory. Windows containers on the arm64 runner are not checked.
