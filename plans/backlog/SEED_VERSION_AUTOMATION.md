@@ -108,29 +108,6 @@ and `_vtable` (their uses are in those two files; everyone else calls `raw_ctx()
 compiler deletes `_is_handle_word`, `private_field_blocked` (its callers go back to `private_member_blocked`), the
 by-name exemption and `handle_word_label`. No program changes.
 
-## Seed-gated follow-up (2026-12-22): `_clause_calls_in` states what it counts at a match
-
-**Generation A (branch `v0292/k0`):** `_clause_calls_in` (`src/verifier/driver.yo`) keeps one `ensures`. Its second
-clause, `!ast_expr_is_fn_call_of(e, name, Option(usize).None) || (r >= usize(1))`, is left out, because the v0.2.91
-seed refuses it twice over: it resolves a clause's imported names in the caller's scope, and it binds a
-`&(str, static)` parameter with its own origin
-(`issues/fixed/2026-12-22-a-static-str-parameter-is-bound-with-its-own-origin-in-the-proving-pass.md`).
-
-**Once `SEED_VERSION` carries `v0292/clause-scope` (v0.2.92 or later):** write the clause back.
-
-## Seed-gated follow-up (2026-12-22): contract clauses in `src/` name imported constants
-
-**Generation A (branch `v0292/clause-scope`):** a contract clause is evaluated in the scope that declares it
-(issues/fixed/2026-12-22-a-contract-clause-naming-an-imported-constant-is-resolved-in-the-callers-scope.md).
-The compiler's own source is checked and built by the seed. With Z3 in the solver cache, the v0.2.91 seed evaluates
-a callee's clause in the caller's scope: with `BK_CONTINUE` in `expr_contains_own_continue`'s `ensures`
-(`src/expr-traversal.yo`), both `yo check ./src` (21 files) and `yo build` stop with E0601 (`Expected: "str"`,
-`Given: "unit"`).
-The clause spells `"continue"` instead.
-
-**Once `SEED_VERSION` carries the fix (v0.2.92 or later):** name `BK_CONTINUE` there and drop the comment that cites
-this section.
-
 ## Seed-gated follow-up (2026-12-23): `match(&xs(i).f, …)` reads the element directly again
 
 The v0.2.92 seed takes `match(&xs(i).f, …)` in place only for a type with exactly one `index` method. `ArrayList` and
