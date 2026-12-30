@@ -168,7 +168,7 @@ _shared_borrow_error :: (fn(name : &String, ensures(!text.is_empty())) -> (text 
   `A \`&mut\` projection yields a place reached from a \`&mut\` parameter, and \`${name.*}\` is a shared borrow (\`&T\`).`
 );
 /// `_projection_mode_error` of the place the binding `name` names.
-_projection_name_mode_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(String))(
+_projection_name_mode_error :: (fn(name : &String, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))(
   match(
     find_variable_in_env(env, name.clone()),
     .Some(v) => cond(
@@ -279,7 +279,7 @@ _reborrow_mode_error :: (
 /// place of a module-level binding. Returns the error, or `.None`. Whether the
 /// place's storage outlives the call, and whether the result's origin names it,
 /// is for the loan-facts pass (E0912, E0923).
-_projection_mode_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(String))({
+_projection_mode_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   // `f(x).*` on a projection call reads as the call itself
   // (`note_rewritten_node_as`, a node of its own id): its place is the
   // call's, rooted at the call's borrowed arguments.
@@ -343,7 +343,7 @@ _is_parameter_name :: (fn(e : &AstExpr, env : &Environment, ensures(!is_one || a
 );
 /// `_projection_mode_error` through the local borrow `name` (`r := &b.v`,
 /// `local_borrow_info_of_variable`): every place it freezes.
-_local_borrow_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(String))({
+_local_borrow_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   info := match(local_borrow_info_of_variable(v), .Some(i) => i, .None => return(Option(String).None));
   if(is_mut && !info.is_mut, {
     return(Option(String).Some(_shared_borrow_error(name)));
@@ -365,7 +365,7 @@ _local_borrow_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
 /// payload (decision 43 step 3, `note_ref_payload_source`): the reference came
 /// out of the scrutinee's value, which a call computed from its borrowed
 /// arguments (`projection_call_root_args`).
-_ref_payload_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(String))({
+_ref_payload_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   if(is_mut && v.*.*.is_imm_borrow(), {
     return(Option(String).Some(_shared_borrow_error(name)));
   });
@@ -383,7 +383,7 @@ _ref_payload_mode_error :: (fn(name : &String, v : &Variable, is_mut : bool, env
 /// `&mut` result needs a `&mut` inner projection, and the inner call's place is
 /// rooted at its borrowed arguments (`projection_call_root_args`), a `&mut` one's
 /// at its `&mut` arguments alone.
-_projection_call_mode_error :: (fn(call : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext) -> Option(String))({
+_projection_call_mode_error :: (fn(call : &AstExpr, is_mut : bool, env : &Environment, ctx : &EvalContext, ensures(match(&r, .Some(why) => !why.is_empty(), .None => true))) -> (r : Option(String)))({
   inner_mut := match(projection_call_mode_of(call, ctx), .Some(m) => m, .None => false);
   if(is_mut && !inner_mut, {
     return(Option(String).Some(`A \`&mut\` projection yields a place it may write, and \`${ast_expr_to_string(call)}\` is the result of a read projection (\`-> &T\`).`));
