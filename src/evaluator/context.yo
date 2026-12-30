@@ -2281,6 +2281,13 @@ call_closure_capture_marker :: (fn(capture_ty : &TypeValue, marker : &String) ->
 in_untaken_match_arm :: (fn(ctx : &EvalContext, ensures(!r || (ctx.is_evaluating_function_body_or_async_block.is_some() || !ctx.is_executing))) -> (r : bool))(
   match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => fc.in_untaken_match_arm, .None => !ctx.is_executing)
 );
+/// Is that arm one of code that runs while compiling? A call in it does not
+/// run either: its value is unknown and still a compile-time one, which a
+/// `comptime` parameter takes. At module level the arm can be a run-time
+/// variable's: the C holds it, with the values of its calls.
+in_untaken_compile_time_arm :: (fn(ctx : &EvalContext, ensures(!r || in_untaken_match_arm(ctx))) -> (r : bool))(
+  in_untaken_match_arm(ctx) && (ctx.force_compile_time_bindings || ((ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx)))
+);
 set_in_untaken_match_arm :: (fn(ctx : &mut EvalContext, inside : bool, ensures(match(&ctx.is_evaluating_function_body_or_async_block, .Some(fc) => (fc.in_untaken_match_arm == inside), .None => true))) -> unit)(
   match(
     &mut ctx.is_evaluating_function_body_or_async_block,
@@ -5273,6 +5280,7 @@ export(
   call_closure_capture_marker,
   copy_eval_context,
   in_untaken_match_arm,
+  in_untaken_compile_time_arm,
   set_in_untaken_match_arm,
   enclosing_instance,
   enter_default_copy,

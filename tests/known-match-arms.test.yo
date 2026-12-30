@@ -377,3 +377,72 @@ test("a known `if`, `cond`, `&&` and `||` evaluate what they take", {
   comptime_assert(_operands(i32(1)) == i32(101), "&& goes on, || stops");
   comptime_assert(_operands(i32(2)) == i32(10), "&& stops, || goes on");
 });
+_same :: (fn(comptime(x) : i32) -> comptime(i32))(x);
+_same_bool :: (fn(comptime(x) : bool) -> comptime(bool))(x);
+_same_size :: (fn(comptime(x) : usize) -> comptime(usize))(x);
+// Each arm hands a value that it computes from a call to a `comptime` parameter.
+_computed_arguments :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(v) :: i32(3);
+  mut(b) :: true;
+  mut(u) :: usize(0);
+  mut(p) :: _Pair(a : i32(1), b : i32(2));
+  match(
+    k,
+    i32(1) => {
+      p.b = ((_same(v) + i32(9)) % i32(10));
+      v = _same(p.b % i32(10));
+    },
+    i32(2) => {
+      b = _same_bool(!(_same(v) == i32(3)) || (_same(v) > i32(5)));
+      v = _same(if(_same(v) == i32(3), i32(20), i32(30)));
+    },
+    i32(3) => {
+      u = _same_size(usize(_same(v)) + usize(1));
+      w :: (_same(v) + i32(1));
+      t :: (w, _same(w) * i32(2));
+      v = _same(-(t.0 + t.1));
+    },
+    _ => {
+      v = i32(7);
+    }
+  );
+  (v * i32(100)) + (p.b + (if(b, i32(10), i32(0)) + i32(u)))
+});
+_computed_arguments_if :: (fn(comptime(k) : i32) -> comptime(i32))({
+  mut(v) :: i32(3);
+  if(k == i32(1), {
+    v = _same((_same(v) + i32(9)) % i32(10));
+  }, {
+    v = i32(7);
+  });
+  cond(
+    (k == i32(2)) => {
+      v = _same(_same(v) + i32(1));
+    },
+    true => {
+      v = _same(v * i32(2));
+    }
+  );
+  v
+});
+_runs :: (fn(x : i32) -> i32)(x + i32(1));
+_ONE :: i32(1);
+(g_of_the_taken_arm : i64) = match(_ONE, i32(2) => i64(_runs(_same(_ONE) + i32(1))), _ => i64(_runs(i32(4))));
+test("an arm that is not taken computes compile-time arguments", {
+  comptime_assert(_computed_arguments(i32(0)) == i32(712));
+  comptime_assert(_computed_arguments(i32(1)) == i32(212));
+  comptime_assert(_computed_arguments(i32(2)) == i32(2002));
+  comptime_assert(_computed_arguments(i32(3)) == i32(-1184));
+  comptime_assert(_computed_arguments_if(i32(0)) == i32(14));
+  comptime_assert(_computed_arguments_if(i32(1)) == i32(4));
+  comptime_assert(_computed_arguments_if(i32(2)) == i32(8));
+  // A variable of the module: the C holds each arm.
+  assert(g_of_the_taken_arm == i64(5), "module level");
+  // A value of the run time is none, in an arm that is taken or not.
+  n := _runs(i32(1));
+  comptime_expect_error(_same(n + i32(1)), "requires a compile-time argument");
+  comptime_expect_error(match(_ONE, i32(1) => _same(n + i32(1)), _ => i32(0)), "requires a compile-time argument");
+  comptime_expect_error(match(_ONE, i32(2) => _same(n + i32(1)), _ => i32(0)), "requires a compile-time argument");
+  comptime_expect_error(if(_ONE == i32(1), _same(n + i32(1)), i32(0)), "requires a compile-time argument");
+  comptime_expect_error(cond((_ONE == i32(1)) => _same(n + i32(1)), true => i32(0)), "requires a compile-time argument");
+});

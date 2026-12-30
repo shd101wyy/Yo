@@ -40,11 +40,12 @@
   is_enum_type
 } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, in_untaken_compile_time_arm } :: import("../context.yo");
 {
   EvalValue,
   EvalValueNode,
   create_unknown_val,
+  stands_for_compile_time_value,
   is_int_lit,
   is_float_lit,
   is_enum_val
@@ -520,6 +521,14 @@ try_to_convert_to_numeric_type :: (
         return(.Ok(.Some(Rc.clone(expr.*))));
       }
     );
+  });
+  // An arm that compile-time code does not take: the conversion is not computed,
+  // and what it gives is a compile-time value like its argument.
+  if(in_untaken_compile_time_arm(ctx) && (stands_for_compile_time_value(&arg_val) && !is_c_compatible_type(target_type)), {
+    out_info := new_expr_info(&env, target_type);
+    out_info.set_value(.Some(create_unknown_val(target_type)));
+    expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
+    return(.Ok(.Some(Rc.clone(expr.*))));
   });
   // -----------------------------------------------------------------------
   // Case 3: Runtime conversion → __yo_as(arg, TargetType) call
