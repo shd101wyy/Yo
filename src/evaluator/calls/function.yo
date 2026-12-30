@@ -118,7 +118,6 @@
 
 {
   EvalContext,
-  in_untaken_compile_time_arm,
   ExpectedTypeCtx,
   CallerSelf,
   FuncOrAsyncBlockCtx,
@@ -210,7 +209,7 @@
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { specialized_base_of, check_spec_context_call, record_call_default_arg, register_bound_member_call } :: import("../builtins/contracts.yo");
 { instantiate_param_default } :: import("../../expr.yo");
-{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, stands_for_compile_time_value, value_to_string, extern_function_name } :: import("../../value.yo");
+{ create_unknown_val, create_unknown_val_with_name, is_runtime_only_unknown_val, value_to_string, extern_function_name } :: import("../../value.yo");
 /// Named call-result unknown: promotes a Type-universe result to
 /// `TypeVal(SomeT)`. The name is REQUIRED for Type-typed slots
 /// (an unnamed unknown cannot fill one — value.yo's
@@ -16139,13 +16138,7 @@ _evaluate_function_call_unanchored :: (
           )
         );
         Option(EvalValue).Some(Rc.clone(op_ctfe.value))
-      }, {
-        // In an arm that compile-time code does not take, an operator on
-        // compile-time values gives one, though it is not computed
-        // (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
-        op_of_compile_time := (op_is_comptime && (in_untaken_compile_time_arm(ctx) && call_result_op.arg_values.args.iter().all(ae => stands_for_compile_time_value(&ae.value))));
-        Option(EvalValue).Some(if(op_of_compile_time, create_unknown_val(&resolved_ret), _call_result_unknown(&resolved_ret, env)))
-      });
+      }, Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
       out_op := new_expr_info(&call_result_op.caller_env, &resolved_ret);
       out_op.set_value(op_result_val.clone());
       op_result_is_runtime := match(op_result_val, .Some(orv) => is_unknown_val(&orv), .None => false);
