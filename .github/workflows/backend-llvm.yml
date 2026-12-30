@@ -263,9 +263,10 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh scripts/musl-compile.sh cross/yo-linux-x64-musl.c yo-musl fast
           mkdir -p logs; r=0
-          docker run --rm -v "$PWD:/w" -w /w -e YO_MAIN_STACK_MB -e YO_BACKEND=${{ inputs.backend }} -e YO_EMIT_REPORT=1 -e YO_STD=/w/std \
-            alpine:3.22 sh -euc '
-              apk add --no-cache build-base clang lld bash coreutils linux-headers openssl-dev openssl-libs-static pkgconf git
+          # As on the other legs: io_uring, which docker's default profile forbids, and a user who is not root.
+          printf 'FROM alpine:3.22\nRUN apk add --no-cache build-base clang lld bash coreutils linux-headers openssl-dev openssl-libs-static pkgconf git && adduser -D -u %s runner\nUSER runner\n' "$(id -u)" | docker build -t yo-suite -
+          docker run --rm --security-opt seccomp=unconfined -v "$PWD:/w" -w /w -e YO_MAIN_STACK_MB -e YO_BACKEND=${{ inputs.backend }} -e YO_EMIT_REPORT=1 -e YO_STD=/w/std \
+            yo-suite sh -euc '
               clang --version | head -1
               r=0
               bash scripts/test-groups.sh ./yo-musl 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard ${{ matrix.shard }}/4 \
@@ -451,6 +452,8 @@ jobs:
           for i in 1 2 3; do sudo timeout 300 apt-get $APT_OPTS update && break; done
           sudo apt-get $APT_OPTS install -y libssl-dev pkg-config
           chmod +x yo-stage1; ./yo-stage1 install --locked
+          # A runner that runs out of memory dies with no word: the log says how much was left.
+          (while sleep 20; do free -m | awk 'NR==2 {a=$7} NR==3 {print "memory: " a " MB available, " $3 " MB of swap used"}'; done) &
           bash scripts/backend-twins.sh ./yo-stage1 logs
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -463,7 +466,8 @@ jobs:
     name: std and a quarter of the suite (${{ matrix.cc }})
     needs: [plan, stage1]
     if: ${{ !cancelled() && contains(inputs.parts, 'clangs') }}
-    runs-on: ubuntu-latest
+    # The newest Ubuntu for which apt.llvm.org has clang 18, 19 and 20.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -563,6 +567,7 @@ jobs:
           pattern: logs-*
           path: got
       - run: |
+          ls -d got/logs-* > /dev/null 2>&1 || { echo 'No job of this run leaves a log to count.'; exit 0; }
           mkdir -p logs
           for d in got/logs-*; do n=$(basename "$d"); n=${n#logs-}; mkdir -p "logs/${n%-*}"; cp -r "$d" "logs/${n%-*}/${n##*-}"; done
           r=0; python3 -I scripts/llvm-ledger.py logs --none-left > ledger.txt || r=1
