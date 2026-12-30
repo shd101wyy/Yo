@@ -788,24 +788,32 @@ test("§5.4 N5 a closure bound to a name first is read by its own type, as a fun
 test("§5.4 a literal written as the argument gives what the slot says, and not the place that the call lends", {
   _same(_applied(false, true), "s0 _1.0 -> s0?0\ns0 _1.1 -> s0?1\ns0 s0?1 -> s0?0\ns0 s0?1 -> _3.0\ns0 s0?3 -> s0?4\ns0 s0?1 -> s0?5\ns0 s0?5 -> s0?4\ns0 _2.0 = s0?2\nlent s0 s0?3\n", "apply(&h, x => …)");
 });
-test("§4.6 a call gives back an opaque value: one with a local's hidden cells, and a flow out of an origin of the body", {
-  // `over : (fn(f : &mut Impl(FnMut() -> unit)) -> Impl(FnMut() -> unit))`, and `h := over(x)`.
+/// `h := over(x)` with `over : (fn(f : &mut Impl(FnMut() -> unit)) -> Impl(FnMut() -> unit))`,
+/// and `x = y` before it or after it, where `y` is a parameter when `is_param`.
+_given_back :: (fn(is_param : bool, before : bool) -> String)({
   held := _impl(&_fn_trait("FnMut", "", _none(), &t_unit()));
   over := _func("", "f", "", _one(&_mut_ty(&held)), &held);
-  call := (fn(is_param : bool, over : &TypeValue, held : &TypeValue) -> String)({
-    mut(b) := _new(&t_unit());
-    x := _local(&mut b, &_mut_ty(held));
-    if(is_param, {
-      p := b.add_origin(String.from("p"), OriginKind.Param);
-      b.add_position_origin(x, u32(1), p);
-    });
-    h := _local(&mut b, held);
-    f := _direct(&mut b, over, _none());
-    _call(&mut b, h, f, &_l1(x));
-    _facts_of(b)
+  mut(b) := _new(&t_unit());
+  y := _local(&mut b, &_mut_ty(&held));
+  if(is_param, {
+    p := b.add_origin(String.from("p"), OriginKind.Param);
+    b.add_position_origin(y, u32(1), p);
   });
-  _same(call(false, &over, &held), "?", "x is a local's");
-  _same(call(true, &over, &held), "?", "x is a parameter, whose hidden cell gets nothing new");
+  x := _local(&mut b, &_mut_ty(&held));
+  h := _local(&mut b, &held);
+  f := _direct(&mut b, &over, _none());
+  if(before, _use(&mut b, x, y));
+  _call(&mut b, h, f, &_l1(x));
+  if(!before, _use(&mut b, x, y));
+  _facts_of(b)
+});
+test("§4.6 a call gives back an opaque value: one with a local's hidden cells", {
+  _same(_given_back(false, true), "?", "x = y before");
+  _same(_given_back(false, false), "?", "x = y after");
+});
+test("§4.6 a call gives back an opaque value: a flow out of what is one with an origin of the body, wherever that is said", {
+  _same(_given_back(true, true), "?", "x = y before");
+  _same(_given_back(true, false), "?", "x = y after");
 });
 test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
   // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
