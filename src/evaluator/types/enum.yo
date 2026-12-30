@@ -33,6 +33,7 @@ import("std/fmt");
   make_err_expr,
   BK_ENUM,
   BK_ASSIGN,
+  BK_INIT_ASSIGN,
   BK_CONST,
   BF_RECUR
 } :: import("../../expr.yo");
@@ -53,7 +54,7 @@ import("std/fmt");
   mark_enum_recursive,
 } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair, with_code } :: import("../../error.yo");
 { E_ENUM_UNDERSCORE_NAME } :: import("../../diagnostics.yo");
 { Token } :: import("../../token.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -541,6 +542,24 @@ evaluate_enum_type :: (
         variant_field_labels.push(no_labels());
         variant_discriminants.push(disc);
         next_discriminant = (disc + i64(1));
+      },
+      // `B := 3` — a discriminant is written with `=`.
+      (ast_expr_is_fn_call(&enum_arg) && ast_expr_is_fn_call_of(&enum_arg, BK_INIT_ASSIGN, Option(usize).Some(usize(2)))) => {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message_with_repair(
+                  ast_expr_token(&enum_arg),
+                  String.from("The discriminant of a variant is written `B = 3`: `:=` makes a run-time binding."),
+                  Option(String).None,
+                  String.from("="),
+                  String.from("write `=`")
+                )
+              )
+            )
+          )
+        );
       },
       // ---------------------------------------------------------------
       // `::` or `?=` — comptime-field syntax not allowed in enum.
