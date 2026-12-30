@@ -18,7 +18,7 @@
 { OriginParamsFn, PositionPair, StoresAsked, LiteralStores } :: import("../../src/evaluator/loans/relate.yo");
 { facts_text } :: import("../../src/evaluator/loans/facts.yo");
 { Given, derive_facts, derive_error_text } :: import("../../src/evaluator/loans/derive.yo");
-{ stores_asked } :: import("../../src/evaluator/loans/report.yo");
+{ stores_asked, judge, pass_half, switches_without } :: import("../../src/evaluator/loans/report.yo");
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -814,6 +814,38 @@ test("§4.6 a call gives back an opaque value: one with a local's hidden cells",
 test("§4.6 a call gives back an opaque value: a flow out of what is one with an origin of the body, wherever that is said", {
   _same(_given_back(true, true), "?", "x = y before");
   _same(_given_back(true, false), "?", "x = y after");
+});
+/// `h := over(x)` and then `feed(&mut h, y)`, where the hidden value of the parameter `x` is a
+/// `Sink(&(i32, q))` and `y : &(i32, q)`: `feed` may put `y` into what `x` leads to, by way of `h`.
+_fed_through_a_result :: (fn() -> Body)({
+  held := _impl(&_sink(&_ref_in(&t_i32(), "q")));
+  over := _func("", "f", "q", _one(&_mut_ty(&held)), &held);
+  feed := _func("", "s r", "q", _two(&_mut_ty(&held), &_ref_in(&t_i32(), "q")), &t_unit());
+  mut(b) := _new(&t_unit());
+  q := b.add_origin(String.from("q"), OriginKind.Declared);
+  p := b.add_origin(String.from("p"), OriginKind.Param);
+  x := _local(&mut b, &_mut_ty(&held));
+  b.add_position_origin(x, u32(1), p);
+  y := _local(&mut b, &_ref_in(&t_i32(), "q"));
+  b.add_position_origin(y, u32(0), q);
+  h := _local(&mut b, &held);
+  m := _local(&mut b, &_mut_ty(&held));
+  r := _local(&mut b, &t_unit());
+  over_ := _direct(&mut b, &over, _none());
+  _call(&mut b, h, over_, &_l1(x));
+  mp := b.place_of(m);
+  hp := b.place_of(h);
+  _s := b.assign(mp, Rvalue.Ref(is_mut : true, place : hp, activation : .None), _why());
+  feed_ := _direct(&mut b, &feed, _none());
+  _call(&mut b, r, feed_, &_l2(m, y));
+  b.finish()
+});
+test("§4.6 what a call writes into an opaque result goes back into the parameter that it shares a cell with", {
+  body := _fed_through_a_result();
+  match(derive_facts(&body, &_given(ArrayList(LiteralStores).new())), .Ok(f) => _same(facts_text(&body, &f), "?", "feed(&mut over(x), y)"), .Err(e) => panic(derive_error_text(&e)));
+  switches := switches_without(&String.new()).unwrap();
+  half := pass_half(&judge(&body, &_given(ArrayList(LiteralStores).new()), switches, false));
+  assert(half.rejects, "nothing says that `q` is in what `x` holds");
 });
 test("§4.6 a function value in a parameter: its call is read by the slot as the definition writes it", {
   // `f(t)` in `apply` at `T := Option(&i32)`: the result is at `T`, not at `t`.
