@@ -228,7 +228,6 @@ def main():
         what = "Code of others inside LLVM and libc++ that is linked into bin/yo-cc, with its licence.\n"
         (notices / "llvm-third-party.txt").write_text(third_party(sources, LLVM_THIRD_PARTY, what), encoding="utf-8")
         (notices / "yo-cc.txt").write_text(linked_into(pins, host), encoding="utf-8")
-
     else:
         what = "Code of others in mingw-w64's libraries that mingw-w64-runtime.txt does not name, with its licence.\n"
         (notices / "mingw-w64-third-party.txt").write_text(third_party(sources, MINGW_THIRD_PARTY, what), encoding="utf-8")
