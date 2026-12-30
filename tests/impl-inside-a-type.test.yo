@@ -45,6 +45,21 @@ test("a closure inside a result", {
     f :: (fn(a : i64) -> Option(Tuple(i32, Impl(Fn() -> i64))))(.Some((i32(1), { a }() => a)));
   }, "holds an `Impl(...)` inside another type");
 });
+// A parameter may be a reference to an `Impl(...)`, and a result may not
+// (issues/fixed/2026-12-30-a-function-that-returns-a-reference-to-an-impl-passes-the-check-and-does-not-compile.md).
+_same_num :: (fn(generic(T : Type), v : &T, where(T <: Num)) -> &T)(v);
+_get_of_same :: (fn(v : &Impl(Num)) -> i64)(_same_num(v).get());
+test("a reference to a value of a trait as the result", {
+  comptime_expect_error({
+    f :: (fn(v : &Impl(Num)) -> &Impl(Num))(v);
+  }, "The result is a reference to `Impl(Num)`");
+  comptime_expect_error({
+    f :: (fn(generic(p : Origin), v : &mut (Impl(Num), p)) -> &mut (Impl(Num), p))(v);
+  }, "The result is a reference to `Impl(Num)`");
+  n := N(k : i64(3));
+  assert(_get_of_same(&n) == i64(3), "the type has a name");
+  assert(_same_num(&n).get() == i64(3), "and the caller gives it");
+});
 test("an iterator, a value of a trait and a future inside a result", {
   comptime_expect_error({
     f :: (fn(n : i32) -> Option(Impl(Iterator(Item := i32))))(

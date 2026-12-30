@@ -12,8 +12,8 @@
 //!
 //! `YO_BORROW_FACTS` compares the two while both are here. `off`: the checker
 //! alone, every rejection is raised and the pass does not run. `errors`: as
-//! with the knob unset. `pass`: the pass alone. The checker refuses nothing, so a
-//! body that the pass has no verdict on is accepted. Any other value: neither
+//! with the knob unset. `pass`: the pass alone. The checker refuses nothing, and a
+//! body that the pass has no verdict on is an error where the evaluation ends. Any other value: neither
 //! decides, and each body that one of them refuses has a `[loan-facts]` line with
 //! both verdicts.
 //!
@@ -27,11 +27,12 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 { env } :: import("std/env");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
-{ AstExpr, ExprId, ast_expr_id, ast_transparent_node } :: import("../../expr.yo");
-{ YoError, primary_diagnostic_code } :: import("../../error.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_token, ast_transparent_node } :: import("../../expr.yo");
+{ YoError, primary_diagnostic_code, format_error_message_with_help } :: import("../../error.yo");
 { display_module_path, line_of_row } :: import("../../utils.yo");
 { body_key } :: import("../../yir/body.yo");
 { Span, E_BORROW_CONFLICT, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_ORIGIN_MISMATCH, E_LIVE_ACROSS_YIELD } :: import("../../diagnostics.yo");
@@ -81,6 +82,31 @@ loan_errors_past :: (fn(kept : usize, ensures((g_loan_errors.with(xs => xs.len()
     past
   })
 );
+// The faults of the bodies without a verdict where the pass decides alone, in the
+// order they were evaluated.
+(g_without_verdict : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
+/// The pass decides alone and has no verdict on the body rooted at `root` of the
+/// function `name`, empty when it has none, for the reason `why`: a fault of the
+/// compiler.
+note_no_verdict :: (fn(root : &AstExpr, name : &String, why : &String, ensures(no_verdict_mark() == (old(no_verdict_mark()) + usize(1)))) -> unit)({
+  of := if(name.is_empty(), String.from("this function"), `\`${name.*}\``);
+  fault := format_error_message_with_help(
+    ast_expr_token(root),
+    &`internal compiler error: the borrow checker has no verdict on ${of} (${why.*})`,
+    &Option(String).Some(String.from("this is a bug in the Yo compiler, not in your program: please report it with the function's text, https://github.com/shd101wyy/Yo/issues"))
+  );
+  g_without_verdict.with_mut({ fault }(xs) => xs.push(fault));
+});
+/// How many faults are kept.
+no_verdict_mark :: (fn(ensures(n == g_without_verdict.with(xs => xs.len()))) -> (n : usize))(g_without_verdict.with(xs => xs.len()));
+/// The bodies since `mark` are no part of the program: the argument of a
+/// `comptime_expect_error` that failed, or the trial of a test's body.
+drop_no_verdict_since :: (fn(mark : usize, ensures(no_verdict_mark() <= mark)) -> unit)(g_without_verdict.with_mut({ mark }(xs) => xs.truncate(mark)));
+/// The first fault, where the evaluation of a program ends without an error.
+no_verdict_error :: (fn(ensures((no_verdict_mark() == usize(0)) && (err.is_some() == (old(no_verdict_mark()) > usize(0))))) -> (err : Option(YoError)))({
+  faults := g_without_verdict.with_mut(xs => replace(xs, ArrayList(YoError).new()));
+  faults.get(usize(0)).cloned()
+});
 /// Whether a rejection with `code` is the loan-facts pass's to judge
 /// (LOAN_FACTS_PASS.md §6.6).
 _pass_owns_code :: (fn(code : &String, ensures(!owned || code.starts_with("E09"))) -> (owned : bool))(
@@ -514,4 +540,4 @@ _report_raised :: (fn(where_raised : &str, r : &LoanRejection) -> unit)(
 _in_recorded_body :: (fn(ensures(!inside || (g_open_bodies.with(xs => xs.len()) > usize(0)))) -> (inside : bool))(
   g_open_bodies.with(xs => match(xs.last(), .Some(body) => match(body.kind, .Executed => false, _ => true), .None => false))
 );
-export(loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
+export(note_no_verdict, no_verdict_mark, drop_no_verdict_since, no_verdict_error, loan_errors_swallowed, borrow_facts_on, pass_decides, checker_decides_too, loan_errors_add, loan_errors_take, loan_errors_kept, loan_errors_past, loan_body_checker_error, loan_body_settled, loan_body_is_swallowed, loan_bodies_unsettled, LoanMark, loan_argument_begin, loan_argument_end, note_dropped_rejection, LoanBodyKind, loan_body_begin, loan_body_reopen, loan_body_end, loan_body_set_pass, loan_bodies_report, rejection_goes_on, unowned_rejection_goes_on, note_signature_rejection);
