@@ -160,6 +160,7 @@
   EvalValueNode,
   FuncValData,
   eval_value_eq,
+  eval_value_marks,
   value_to_string,
   extern_function_name,
   create_type_value,
@@ -238,7 +239,9 @@
 { subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 {
   are_types_compatible,
-  are_types_compatible_exact
+  are_types_compatible_exact,
+  TypeMark,
+  type_marks_differ
 } :: import("../../types/compatibility.yo");
 { clause_message_of } :: import("../clause-message.yo");
 { note_open_instance, register_specialized_base, record_call_default_arg, own_spec_context_of, requires_is_runtime_checkable, requires_names_runtime_value, requires_runtime_names } :: import("../builtins/contracts.yo");
@@ -3256,13 +3259,25 @@ _record_prebound_binder :: (fn(bound : &Option(Variable), some_id : &String) -> 
   )
 );
 /// Whether a cached specialization was made for these compile-time arguments.
-_compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &ArrayList(EvalValue), ensures(!r || (cached.len() == current.len()))) -> (r : bool))({
-  if(cached.len() != current.len(), {
+/// Their marks are asked first: they tell most entries apart.
+_compile_time_args_equal :: (
+  fn(cached : &SpecializedFunctionCache, current : &ArrayList(EvalValue), marks : &ArrayList(TypeMark), ensures(!r || (cached.compile_time_arg_values.len() == current.len()))) -> (r : bool)
+)({
+  if((cached.compile_time_arg_marks.len() != marks.len()) || (cached.compile_time_arg_values.len() != current.len()), {
     return(false);
   });
   (i : usize) = usize(0);
-  while(i < cached.len(), i = (i + usize(1)), {
-    if(!eval_value_eq(&cached(i), &current(i)), {
+  while(i < marks.len(), i = (i + usize(1)), {
+    if(type_marks_differ(&cached.compile_time_arg_marks(i), &marks(i)), {
+      if(type_key_memo_check_enabled() && eval_value_eq(&cached.compile_time_arg_values(i), &current(i)), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: the marks tell ${value_to_string(&current(i))} from an equal argument`);
+      });
+      return(false);
+    });
+  });
+  i = usize(0);
+  while(i < current.len(), i = (i + usize(1)), {
+    if(!eval_value_eq(&cached.compile_time_arg_values(i), &current(i)), {
       return(false);
     });
   });
@@ -3272,11 +3287,11 @@ _compile_time_args_equal :: (fn(cached : &ArrayList(EvalValue), current : &Array
 /// made for these compile-time arguments; the number of its specializations
 /// when none was. The table is borrowed once for the search, not once for each
 /// specialization.
-_next_specialization_for :: (fn(ei : usize, from : usize, compile_time_arg_values : &ArrayList(EvalValue), ensures(r >= from)) -> (r : usize))(
-  g_specialized_fn_caches.with({ compile_time_arg_values, ei, from }(xs) => {
+_next_specialization_for :: (fn(ei : usize, from : usize, compile_time_arg_values : &ArrayList(EvalValue), marks : &ArrayList(TypeMark), ensures(r >= from)) -> (r : usize))(
+  g_specialized_fn_caches.with({ compile_time_arg_values, marks, ei, from }(xs) => {
     entry := xs.index(ei);
     (ci : usize) = from;
-    while((ci < entry.caches.len()) && !_compile_time_args_equal(&entry.caches(ci).compile_time_arg_values, compile_time_arg_values), {
+    while((ci < entry.caches.len()) && !_compile_time_args_equal(&entry.caches(ci), compile_time_arg_values, marks), {
       ci = (ci + usize(1));
     });
     ci
@@ -3296,7 +3311,8 @@ _find_specialization_cache :: (
     // specialization that matches them is copied: copying the entry copies
     // every specialization of the function, for each lookup.
     n_caches := g_specialized_fn_caches.with({ ei }(xs) => xs(ei).caches.len());
-    (ci : usize) = _next_specialization_for(ei, usize(0), compile_time_arg_values);
+    marks := eval_value_marks(compile_time_arg_values);
+    (ci : usize) = _next_specialization_for(ei, usize(0), compile_time_arg_values, &marks);
     while(ci < n_caches, {
       cache := g_specialized_fn_caches.with({ ei, ci }(xs) => xs(ei).caches(ci).clone());
       if(debug_knob(`YO_DEBUG_CLFID`).is_some(), {
@@ -3434,7 +3450,7 @@ _find_specialization_cache :: (
       if(rt_match, {
         return(Option(EvalValue).Some(Rc.clone(cache.specialized_func_value)));
       });
-      ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values);
+      ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values, &marks);
     });
   };
   Option(EvalValue).None
@@ -3475,6 +3491,7 @@ _store_specialization_cache :: (
   );
   new_cache := SpecializedFunctionCache(
     compile_time_arg_values : compile_time_arg_values.clone(),
+    compile_time_arg_marks : eval_value_marks(compile_time_arg_values),
     runtime_parameter_types : runtime_parameter_types.clone(),
     specialized_func_value : Rc.clone(specialized_func_val.*),
     body_result : body_result,
