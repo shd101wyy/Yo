@@ -231,6 +231,20 @@ bring_toolchain_of :: (fn(exe : &String, io : Io) -> unit)({
     .None => ()
   );
 });
+/// The rest of `gc_toolchains`, for the one process that holds the lock: takes away each directory in `stores` that `wanted`
+/// does not name, and says how many.
+_remove_unwanted :: (fn(stores : &ArrayList(String), wanted : &String, io : Io, ensures(!stores.is_empty() || match(&r, .Ok(n) => (n.* == usize(0)), .Err(_) => false))) -> (r : Result(usize, AnyError)))({
+  (mut(removed) : usize) = usize(0);
+  for(stores, store => {
+    for(io.await(read_dir(Path.new(store.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), kept => {
+      if(!wanted.contains(&kept.file_name), {
+        try(io.await(remove_dir_all(Path.new(`${store}/${kept.file_name}`.as_str()), io)));
+        removed = (removed + usize(1));
+      });
+    });
+  });
+  .Ok(removed)
+});
 /// Remove the toolchains that no installed `yo` works with, in the cache and beside the installed versions. How many
 /// went. Nothing goes when an installed version cannot be asked.
 gc_toolchains :: (fn(io : Io) -> Result(usize, AnyError))({
@@ -254,16 +268,13 @@ gc_toolchains :: (fn(io : Io) -> Result(usize, AnyError))({
       });
     });
   });
-  (mut(removed) : usize) = usize(0);
-  for(&stores, store => {
-    for(io.await(read_dir(Path.new(store.as_str()), io)).unwrap_or(ArrayList(DirEntry).new()), kept => {
-      if(!wanted.contains(&kept.file_name), {
-        try(io.await(remove_dir_all(Path.new(`${store}/${kept.file_name}`.as_str()), io)));
-        removed = (removed + usize(1));
-      });
-    });
-  });
-  .Ok(removed)
+  // A `yo` that fetches a toolchain unpacks it beside the others, under this lock.
+  cache := get_global_cache_dir();
+  try(io.await(make_dir(cache.clone(), io)));
+  lock := try(io.await(acquire_lock_file(&`${cache}/toolchain.lock`, io)));
+  removed := _remove_unwanted(&stores, &wanted, io);
+  try(io.await(release_store_lock(&lock, io)));
+  removed
 });
 /// Is the bundled toolchain the C compiler of this machine when no `--cc` is given? On the hosts whose gate it has
 /// passed (plans/backlog/BUNDLED_TOOLCHAIN.md §10): Linux.
