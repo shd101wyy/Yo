@@ -36,7 +36,8 @@ for arch in x86_64 aarch64; do
   mkdir -p "$OUT/$target"
   cp -R "$root/$target/lib" "$OUT/$target/"
   # What `-pg` links, for gprof. It is Cygwin's, whose exception from the GPL is for open-source programs alone.
-  rm "$OUT/$target/lib/libgmon.a" "$OUT/$target"/lib/gcrt[0-2].o
+  # The build makes it for x86_64 alone.
+  rm -f "$OUT/$target/lib/libgmon.a" "$OUT/$target"/lib/gcrt[0-2].o
 done
 
 diff -r "$BUILD/root-x86_64/x86_64-w64-mingw32/include" "$BUILD/root-aarch64/aarch64-w64-mingw32/include"
