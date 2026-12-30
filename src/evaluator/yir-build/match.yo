@@ -240,6 +240,19 @@ _binding_ors :: (fn(p : &Pattern, ensures((n == usize(0)) || !pattern_is_wild(p)
     }
   )
 );
+/// Whether an or-pattern is inside `p`.
+_has_or :: (fn(p : &Pattern, ensures(!has || !pattern_is_wild(p))) -> (has : bool))(
+  match(
+    p,
+    .Or(_) => true,
+    .At(_, _, _, Box(sub)) => _has_or(&sub.*),
+    .ThroughBox(_, _, Box(sub)) => _has_or(&sub.*),
+    _ => {
+      for(_subs_of(p), sub => if(_has_or(&sub), return(true)));
+      false
+    }
+  )
+);
 // ---------------------------------------------------------------------------
 // One arm being tried
 // ---------------------------------------------------------------------------
@@ -433,7 +446,8 @@ _sub_tests :: (
 /// left past its end by the first that matches, and for the next arm of the
 /// match when none does. An or-pattern that binds notes the alternative in
 /// its selector, which starts at 0, the first. While an alternative is tested,
-/// `t.fail` is the next one: an or-pattern inside it that fails goes on there.
+/// `t.fail` is the next one: an or-pattern inside it that fails goes on there,
+/// and the alternative is a region of its own, which that jump leaves.
 _or_tests :: (
   fn(lx : &mut Lower, t : &mut _Try, p : &Pattern, alts : &ArrayList(Pattern), place : PlaceId, tested : bool, requires(lx.scopes.len() > usize(0)), ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(unit, Stop)
 )({
@@ -456,6 +470,10 @@ _or_tests :: (
     following := lx.forward_target();
     outer_fail := replace(&mut t.fail, following);
     outer_depth := replace(&mut t.depth, lx.depth());
+    nests := _has_or(&alts(i));
+    if(nests, {
+      _alternative := lx.open_region(RegionKind.Block, &at_node);
+    });
     try(_tests(lx, t, &alts(i), place, !is_final));
     t.fail = outer_fail;
     t.depth = outer_depth;
@@ -470,6 +488,9 @@ _or_tests :: (
     to_matched := lx.node_prov(&at_node);
     _j := lx.jump(matched, to_matched);
     _unwind(lx, t, opened);
+    if(nests, {
+      _c := lx.close_region();
+    });
     lx.patch(following);
   });
   lx.leave_scopes(t.depth);

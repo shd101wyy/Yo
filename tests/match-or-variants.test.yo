@@ -194,3 +194,23 @@ test("a scrutinee with a drop is dropped once whichever alternative takes it", {
   assert(_or_owned(.One(_OrTok(n : i32(4)), u8(2), false)) == i32(-1), "none");
   assert(drops() == usize(4), "dropped after none");
 });
+_or_first_in_an_alternative :: (fn(e : Tuple(u8, u8)) -> i32)(match(e, ((u8(1) | (u8(3) .. u8(5)), b) | (u8(9), (b := (u8(6) | u8(7)))) | (b, _)) => i32(b)));
+test("an or-pattern before a name that takes any part", {
+  assert(_or_first_in_an_alternative((u8(4), u8(7))) == i32(7), "the first");
+  assert(_or_first_in_an_alternative((u8(9), u8(7))) == i32(7), "the second");
+  assert(_or_first_in_an_alternative((u8(9), u8(8))) == i32(9), "the third, the second failed inside");
+  assert(_or_first_in_an_alternative((u8(2), u8(7))) == i32(2), "the third, the first failed inside");
+});
+// The scrutinee is known when the program is compiled: a name has the part of
+// the alternative that takes the value, not the first one's
+// (issues/fixed/2026-12-31-a-name-of-an-or-pattern-over-a-known-value-has-the-first-alternatives-part.md).
+test("names of an or-pattern over a known value", {
+  second := match((u8(5), u8(0)), ((u8(1), b) | (b, _)) => b);
+  assert(second == u8(5), "the second alternative's part");
+  first := match((u8(1), u8(7)), ((u8(1), b) | (b, _)) => b);
+  assert(first == u8(7), "the first alternative's part");
+  inner := match((u8(3), u8(4)), ((u8(1), b) | (u8(3), b := (u8(2) ..= u8(5))) | (b, _)) => b);
+  assert(inner == u8(4), "the part of an alternative of an inner one");
+  after := match((u8(3), u8(9)), ((u8(1), b) | (u8(3), b := (u8(2) ..= u8(5))) | (b, _)) => b);
+  assert(after == u8(3), "the part after an inner one failed");
+});

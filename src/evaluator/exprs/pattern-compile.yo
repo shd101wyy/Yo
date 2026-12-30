@@ -925,6 +925,18 @@ _bind_names_sorted :: (fn(binds : &ArrayList(BindInfo)) -> ArrayList(String))({
   });
   sorted
 });
+/// Give each of `names` the value it has in `from`, none when it is not there.
+_take_values :: (fn(names : &mut ArrayList(BindInfo), from : &ArrayList(BindInfo), ensures(names.len() == old(names.len()))) -> unit)(
+  for(names.indices(), i => {
+    (value : Option(EvalValue)) = Option(EvalValue).None;
+    for(from, b => {
+      if(b.name == names(i).name, {
+        value = b.value.clone();
+      });
+    });
+    names(i).value = value;
+  })
+);
 _same_names :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> bool)({
   if(a.len() != b.len(), {
     return(false);
@@ -2047,6 +2059,9 @@ compile_pattern :: (
     outer_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
     (first_binds : Option(ArrayList(BindInfo))) = Option(ArrayList(BindInfo)).None;
     (first_names : ArrayList(String)) = ArrayList(String).new();
+    // Whether an alternative before takes the value, as far as it is known: then
+    // the names have their values from that one (`_take_values`).
+    (taken : Option(bool)) = Option(bool).Some(false);
     (ai : usize) = usize(0);
     while(ai < alts_ast.len(), {
       alt_ast := match(alts_ast.get(ai).cloned(), .Some(a) => a, .None => make_err_expr());
@@ -2054,6 +2069,12 @@ compile_pattern :: (
       alt := try(compile_pattern(&alt_ast, position_ty, value_opt, pc, env, ctx));
       alt_binds := replace(&mut pc.binds, ArrayList(BindInfo).new());
       alt_names := _bind_names_sorted(&alt_binds);
+      takes := if((taken == Option(bool).Some(false)) && value_opt.is_some(), match_value(&alt, value_opt, ctx), taken);
+      here := ((taken == Option(bool).Some(false)) && (takes == Option(bool).Some(true)));
+      taken = takes;
+      if(here && first_binds.is_some(), {
+        match(&mut first_binds, .Some(fb) => _take_values(fb, &alt_binds), .None => ());
+      });
       match(
         &first_binds,
         .None => {
@@ -2084,7 +2105,11 @@ compile_pattern :: (
     match(
       first_binds,
       .Some(fb) => {
-        for(fb, b => {
+        mut(named) := fb;
+        // An alternative that cannot be decided may take the value: the names
+        // have none that is known.
+        if(taken.is_none(), _take_values(&mut named, &ArrayList(BindInfo).new()));
+        for(named, b => {
           pc.binds.push(b);
         });
       },
