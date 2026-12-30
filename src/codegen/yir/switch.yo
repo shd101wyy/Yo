@@ -562,7 +562,6 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
     .Err(why) => why,
     .Ok(lowered) => {
       mut(body) := lowered;
-      _note_named(&body);
       mut(names_of_context) := ContextNames.over(&mut context.*);
       _settle_futures(dyn(&mut names_of_context), &mut body);
       result := match(emitted_return_type_string(func_id, &mut context.base), .Some(text) => text, .None => String.from("void"));
@@ -571,6 +570,7 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
       match(
         print_as_ir(dyn(&mut names_of_context), &body, &symbol, _site_path),
         .Ok(_) => {
+          _note_named(&body);
           for(&body.file_asms, file => record_global_asm(&file.at, &file.text));
           g_llvm_report.with_mut(r => {
             r.functions = (r.functions + usize(1));
@@ -582,6 +582,8 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
           return(true);
         },
         .Err(why) => {
+          // What a function names that nothing may call is asked at the end.
+          if(!_never_closed(&why), _note_named(&body));
           g_left_body.with_mut({ body, at : ast_expr_id(root) }(b) => {
             b.* = .Some((at, body));
           });
@@ -596,7 +598,8 @@ print_function_via_llvm :: (fn(root : &AstExpr, func_id : &FuncId, function_type
 /// The lines of the function, or why it is left.
 _print :: (fn(root : &AstExpr, func_id : &FuncId, function_type : &TypeValue, context : &mut FunctionGenerationContext, ensures(match(&r, .Ok(_) => true, .Err(missing) => (missing.len() > usize(0))))) -> (r : Result(ArrayList(CLine), ArrayList(Unprinted))))({
   mut(body) := match(_body_for(root, func_id), .Ok(found) => found, .Err(why) => return(.Err(ArrayList(Unprinted).from([why,]))));
-  _note_named(&body);
+  // The LLVM printer may have left it, and wait to see whether anything calls it.
+  if(!g_left.with(l => l.iter().any(left => left.never_closed)), _note_named(&body));
   mut(names_of_context) := ContextNames.over(&mut context.*);
   _settle_futures(dyn(&mut names_of_context), &mut body);
   labels := match(function_type, Rc(.Func({ meta : m })) => Rc.clone(m.*.*.param_labels), _ => return(.Err(ArrayList(Unprinted).from([unprinted(Why.Form, String.from("no function type")),]))));
