@@ -22,8 +22,8 @@
 { type_to_string_for_message } :: import("../../types/string.yo");
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
-{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
-{ impl_bounds, ImplsFn, named_stores, own_ties, ties_of } :: import("./ties.yo");
+{ TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
+{ impl_bounds, ImplsFn, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -272,18 +272,6 @@ _pair_all :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, equal : bool, s
     });
   });
 });
-/// `_pair_all` for the pair `p` of `relate`. What is new in a hidden cell after the
-/// move cannot be in an origin of the body's signature, or in `static`: those are a flow.
-_pair_of :: (fn(d : &mut _Derive, from : &_Vars, into : &_Vars, p : PositionPair, stmt : StmtId, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> unit)({
-  (mut(a) : usize) = usize(0);
-  while(a < from.len(), a = (a + usize(1)), {
-    mut(one) := _Vars.new();
-    one.push(from(a));
-    _pair_all(d, &one, into, p.invariant && !(p.by_cell && _is_fixed(d, from(a))), stmt);
-  });
-});
-/// Whether `v` is an origin of the body's signature, or `static`.
-_is_fixed :: (fn(d : &_Derive, v : VarId, ensures(match(d.facts.vars.get(usize(v)), .Some(x) => (fixed || (x.*.owner != VarOwner.Static)), .None => true))) -> (fixed : bool))(match(d.facts.vars(usize(v)).owner, .Static => true, .Named(_) => true, _ => false));
 /// A value of `from` goes to a place of `into`: a flow for each covariant pair
 /// of positions and an equality for each invariant one. A type with no position
 /// has nothing to carry, whatever it is read as (a `*T` in a `&T` slot), and a
@@ -296,7 +284,7 @@ _carry :: (fn(d : &mut _Derive, from : &_Value, into : &_Value, stmt : StmtId, e
   (mut(i) : usize) = usize(0);
   while(i < pairs.len(), i = (i + usize(1)), {
     p := pairs(i);
-    _pair_of(d, &from.at(p.a), &into.at(p.b), p, stmt);
+    _pair_all(d, &from.at(p.a), &into.at(p.b), p.invariant, stmt);
   });
   _behind_impl(d, from, into, stmt)
 });
@@ -834,41 +822,6 @@ _names_of :: (fn(c : &_Call, p : &Position, is_result : bool, ensures(names.is_s
   });
   spelled
 });
-/// An opaque result may hide the cells of an opaque argument that it holds, so what comes
-/// to be in one later is in the other: `vars`, the variables of the result's position `p`, are
-/// one with the argument's. An origin of the body's own signature gets nothing new.
-_same_cells :: (fn(d : &mut _Derive, c : &_Call, p : &Position, vars : &_Vars, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
-  if((p.kind != PositionKind.Opaque) || p.per_call || p.variable.is_some() || is_static_origin(&p.origin), {
-    return(.Ok(()));
-  });
-  names := _names_of(c, p, true);
-  (mut(i) : usize) = usize(0);
-  while(i < c.tables.len(), i = (i + usize(1)), {
-    (mut(k) : usize) = usize(0);
-    while(k < c.tables(i).positions.len(), k = (k + usize(1)), {
-      q := c.tables(i).positions(k).clone();
-      held := match(
-        &names,
-        .None => true,
-        .Some(ns) => (
-          ns.*.*.items.iter().any(n => (_label_at(&c.labels, n) == Option(usize).Some(i))) || match(t_origin_spelled_names(&q.origin), .Some(own) => own.*.items.iter().any(o => ns.*.*.items.contains(o)), .None => false)
-        )
-      );
-      if(held && !q.per_call && match(may_hide_a_cell(&mut d.walk, &q, &c.bindings), .Ok(yes) => yes, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e))))), {
-        theirs := c.params(i)(k).clone();
-        for(
-          &theirs,
-          v => if(!_is_fixed(d, v.*), {
-            mut(one) := _Vars.new();
-            one.push(v.*);
-            _pair_all(d, &one, vars, true, c.stmt);
-          })
-        );
-      });
-    });
-  });
-  .Ok(())
-});
 /// A slot of the signature, with the variables this call has for its positions.
 _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is_result : bool, ensures(d.facts.vars.len() >= old(d.facts.vars.len()))) -> Result(_Value, DeriveError))({
   view := TypeView(ty : Rc.clone(ty), bindings : c.bindings.clone());
@@ -922,10 +875,7 @@ _slot :: (fn(d : &mut _Derive, body : &Body, c : &mut _Call, ty : &TypeValue, is
     );
     at.push(vars);
   });
-  if(is_result, {
-    (mut(k) : usize) = usize(0);
-    while(k < at.len(), k = (k + usize(1)), try(_same_cells(d, c, &table.positions(k), &at(k))));
-  }, {
+  if(!is_result, {
     c.tables.push(table);
     c.params.push(at.clone());
   });
@@ -980,26 +930,6 @@ _bound_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
       .None => ()
     );
   });
-  .Ok(())
-});
-/// What the callee may store of an origin that its signature `sig` declares, for what the
-/// bounds name (`named_stores`).
-_named_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
-  if(c.declared.len() == usize(0), {
-    return(.Ok(()));
-  });
-  stores := match(named_stores(&mut d.walk, &_slots_of(sig), &c.bindings, &c.tables), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
-  for(
-    &stores,
-    s => match(
-      _label_at(&c.declared, &s.*.name),
-      .Some(k) => {
-        held := c.params(s.*.param)(s.*.position).clone();
-        for(&held, into => _one_into(d, c.declared_vars(k), into.*, c.stmt));
-      },
-      .None => ()
-    )
-  );
   .Ok(())
 });
 /// Make true, for each type that the call gives a bounded variable of `sig`, what
@@ -1151,7 +1081,6 @@ _call_by :: (
   });
   _cell_stores(d, &c, &params);
   try(_bound_stores(d, &c, sig));
-  try(_named_stores(d, &c, sig));
   try(_impl_ties(d, &c, sig, &of_trait));
   match(
     into,

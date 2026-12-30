@@ -81,7 +81,7 @@
 { TypeValue, TypeValueNode, t_slot_pointee, FuncMeta, SharedList, t_reference_with_origin, t_static_str_ref, shared_list, no_types, no_labels, is_static_origin, t_origin_static, is_origin_kind, t_origin_named, t_origin_spelled_names, origins_in_order, with_origins_in_order, type_has_origin_position, t_reference, t_refine_inner, fn_param_slots, fn_result_slot } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
 { TypeWalk, TypePositions, TypeBinding, BoundFlow, AssociatedOrigin, associated_origins, TypeView, Position, PositionKind, ResultUnion, VariableSlot, VariableFlow, variables_of_signature, variables_in, one_with, bind_by_name, bound_flows, bound_stores, holds_only_static, result_unions, capture_stores, inside_pairs, PositionPair, type_walk_take, type_view, positions, ShapeError, shape_error_text } :: import("../loans/relate.yo");
-{ impl_bounds, named_stores, own_ties, member_ties, ties_of } :: import("../loans/ties.yo");
+{ impl_bounds, own_ties, member_ties, ties_of } :: import("../loans/ties.yo");
 { t_unit, t_i32, t_f64 } :: import("../../types/creators.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_unit_type, is_never_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_some_type, is_unsized_str_type } :: import("../../types/guards.yo");
@@ -121,7 +121,7 @@
   token_position,
   TypeArg
 } :: import("../../yir/body.yo");
-{ place_type, sig_params, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
+{ place_type, sig_result, step_base, step_type } :: import("../../yir/place-type.yo");
 { AggregateForm, YirKind, runs_when_known, yir_kind_of_head } :: import("./kinds.yo");
 // ---------------------------------------------------------------------------
 // What a lowering is asked and what it answers
@@ -2000,32 +2000,12 @@ impl(
       );
     });
   }),
-  /// What the bounds let the body put of an origin of its own signature into a parameter
-  /// (`named_stores`): each call of the function makes that true.
-  _enter_named_stores : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.signature.known.len() >= old(self.b.body.signature.known.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
-    slots := sig_params(&self.spec.def_fn_ty.clone().unwrap_or(Rc.clone(self.spec.fn_ty)));
-    stores := match(
-      named_stores(&mut self.types, &slots, &self.bindings, &self.param_tables),
-      .Ok(found) => found,
-      .Err(e) => return(.Err(Stop.Fault(rule : String.from("type-shape"), what : shape_error_text(&e), at : ast_expr_token(&self.spec.root))))
-    );
-    for(
-      &stores,
-      s => match(
-        (self.origin_ids.get(&s.*.name).copied(), self._row_of(self.param_locals(s.*.param), s.*.position)),
-        (.Some(sub), .Some(.Named(sup))) => if((sub != sup) && (self.b.body.signature.origins(usize(sup)).kind != OriginKind.Static), self._know(sub, sup, false)),
-        _ => ()
-      )
-    );
-    .Ok(())
-  }),
   /// The parameters are declared: enter the result's origin positions,
   /// read from the function type's result slot as a parameter's are from
   /// its own (`enter_param_origins`); what the signature names nowhere is
   /// `_enter_union`'s.
   signature_done : (fn(self : &mut Self, ensures(match(&r, .Ok(_) => (self.b.body.positions.len() >= old(self.b.body.positions.len())), .Err(_) => true))) -> (r : Result(unit, Stop)))({
     self._enter_bound_stores();
-    try(self._enter_named_stores());
     result := self.b.body.signature.result;
     match(
       &self.spec.fn_ty,
