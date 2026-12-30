@@ -75,7 +75,6 @@ yo doc -o docs                      # output directory (default: yo-out/doc)
 yo doc --title "My Project"         # site title
 yo doc --format html|markdown|json  # default: html
 yo doc --version v1.0.0             # release version (default: from git)
-yo doc --document-private           # include non-exported items
 yo doc --logo <path> --favicon <path>
 yo doc ./std --std-path ./std       # document THIS tree's std
 ```
@@ -116,5 +115,5 @@ Source → lexer → `src/doc/extractor.yo` (doc comments) → `src/doc/builder.
 
 ### What the docs include
 
-- Filtered out: `__yo_*` symbols (compiler builtins), `___`-prefixed symbols, non-exported items (unless `--document-private`).
+- Filtered out: `__yo_*` symbols (compiler builtins), `___`-prefixed symbols, non-exported items.
 - Functions returning `comptime(Trait)` and direct module values are listed under **Traits / Modules**; functions returning `comptime(Type)` with type parameters are **type-functions**.
