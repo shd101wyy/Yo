@@ -133,6 +133,17 @@ the exact version of each Alpine package are pinned, and the content of every pa
 that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
 moved on purpose.
 
+**The next Linux build has nothing of Alpine in it** (decided 2026-12-31, for the next LLVM version). Our own published `yo-cc`
+builds it, as it builds the Windows one, against the musl of §5.1 with our patches and LLVM's libc++, zlib and zstd from pinned
+sources; Alpine gives tools alone. The reasons:
+
+- Alpine takes a replaced package out of its index at once and deletes the file later. On 2026-12-31 `musl-dev` 1.2.6-r7, which
+  this build pins, had left the index one day after its successor came, and no build from the pins worked; r6, replaced on
+  2026-11-30, was deleted. A copy of our own would have to hold GCC's packages as well.
+- GCC's libstdc++ and libgcc leave the executable. With them go the one GPL part of it (under GCC's exception) and the
+  source of GCC, 100 MB, that has to be published beside every archive today.
+- musl's security fixes reach `yo-cc` and the programs it builds at the same time, from one place.
+
 **How the libraries are built** (one job on Linux x86_64, since they do not depend on the host). Alpine gives this job tools
 alone, none of whose files are in the output, so their versions are not pinned: they are in the log. Before an archive is
 published, its `manifest.tsv` is compared with that of the last one, and every file whose hash changed needs a reason:
