@@ -154,8 +154,8 @@ packed (M).
 
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
-headers beside them. Output is static. MIT. musl 1.2.6 has three known security faults with a fix and no release: the
-fixes are in `scripts/toolchain/musl/`, as Alpine carries them, and leave with the next musl.
+headers beside them. Output is static. MIT. musl 1.2.6 has four known security faults with a fix and no release: the
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl.
 
 ### 5.2 Linux, glibc
 
