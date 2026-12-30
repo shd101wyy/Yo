@@ -56,6 +56,12 @@ to count what it runs, runs 21 programs with it, and builds the same C with the 
 - To release without it, dispatch with `profile=false`. A legacy `musl_recipe` needs that.
 - A program added to the training must not be one that the gain is measured on (the list is in the script).
 
+## Notices of the work by others
+
+Every archive holds `THIRD-PARTY-NOTICES.txt`, and the portable C has it as a comment on top. `scripts/assemble-bundle.sh` stops the
+bundle job when it is missing or does not fit the versions in use. A change of what is linked into `bin/yo`, or of the version of
+markdown-yo, Alpine, Lean, Unicode or mimalloc, updates the file and `plans/reference/THIRD_PARTY_LICENCES.md` in the same PR.
+
 ## Publishing the bundled toolchain
 
 The toolchain has its own version (`toolchain-id` in `toolchain.lock`) and its own release tag, `toolchain-<id>`. A Yo
