@@ -53,7 +53,7 @@
 { variable_slot_type } :: import("../../env.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_lowered_to, expr_info_capture_field_inits, expr_info_converted_runtime_type, lookup_lowering, has_any_control_flow, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { EvalValue, c_function_known_as, is_unknown_val, value_contains_unknown, is_func_val, is_struct_val, is_enum_val } :: import("../../value.yo");
-{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin } :: import("../../types/definitions.yo");
+{ TypeValue, fn_result_slot, fn_result_pointee, fn_result_is_ref, fn_param_slots, is_static_origin, t_slot_pointee } :: import("../../types/definitions.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { t_unit, t_with_resolution } :: import("../../types/creators.yo");
 { is_unit_type, is_never_type, is_void_type, is_type_hierarchy_type, is_some_type, is_str_type, is_function_type, is_function_type_and_returns_comptime_value } :: import("../../types/guards.yo");
@@ -935,14 +935,15 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
-/// The closed type that the type variable `variable` is bound to where the body
-/// rooted at `root` stands. `.None` in the trial of a generic body.
+/// The type that the type variable `variable` is bound to where the body rooted
+/// at `root` stands, closed but for the futures that a function type of it
+/// returns (`_open_by_erased_futures`). `.None` in the trial of a generic body.
 _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(bound.is_none() || is_some_type(variable))) -> (bound : Option(TypeValue)))({
   name := match(variable, Rc(.SomeT({ name })) => name.clone(), _ => return(.None));
   info := match(expr_info_table_get(infos, ast_expr_id(root)), .Some(i) => i, .None => return(.None));
   match(
     scope_variables(ast_expr_id(root), &info.env(), &name).last().cloned().and_then(v => v.*.value().get(usize(0))),
-    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)), .Some(Rc.clone(ty)), .None),
+    .Some(Rc(.TypeVal(ty))) => if(none_is_open(kept_some_types(&ty)) || (is_function_type(&ty) && !_hides_unknown(&ty)), .Some(Rc.clone(ty)), .None),
     _ => .None
   )
 });
@@ -1295,7 +1296,7 @@ _open_by_erased_futures :: (fn(body : &Body, ensures(!only || !body.closed)) -> 
   while(l < body.locals.len(), l = (l + usize(1)), {
     ty := Rc.clone(body.locals(l).ty);
     ends := _open_ends(&ty);
-    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !is_function_type(&step_base(&ty)), {
+    if(!ends.is_empty() && (body.locals(l).kind == LocalKind.Param) && !is_function_type(&step_base(&t_slot_pointee(&step_base(&ty)))), {
       return(false);
     });
     for(&ends, end => {
