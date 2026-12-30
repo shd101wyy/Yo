@@ -80,8 +80,7 @@ $ yo test tests/parser.test.yo tests/lexer.test.yo tests/fmt --together
 `--optimize 0|1|2|3|s` 设置测试程序的 C 代码的优化级别，默认为 `0`。级别越高，耗时长的测试运行得越快，编译则越慢。
 地址检查器始终开启；高于 `0` 时，如果读取已释放内存得到的值没有被使用，可能不会报告。
 
-`--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试。AddressSanitizer 尚不能检查 LLVM IR
-中的函数，因此这样的运行不带它，并会说明这一点。
+`--backend llvm` 通过 [LLVM 后端](./INSTALL.md#c-还是-llvm-ir--backend)编译测试，同样带有地址清理器。
 
 ## 时间限制
 

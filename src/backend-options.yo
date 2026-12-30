@@ -121,10 +121,6 @@ check_backend_target :: (fn(target : &TargetInfo) -> Result(unit, AnyError))(
     .Ok(())
   )
 );
-/// Whether a build through the LLVM backend would leave the functions in IR out
-/// of what `--sanitize <kind>` checks. The leak check reads the heap at the end
-/// of the program and is in no function.
-sanitizer_not_in_ir :: (fn(kind : &String, ensures(left_out == !(kind.is_empty() || (kind.* == "leak")))) -> (left_out : bool))(!kind.is_empty() && (kind.* != "leak"));
 /// The options of one compile that only one of the backends has a meaning for.
 BackendOptions :: struct(
   /// `--emit-llvm <path>`, empty when absent.
@@ -157,9 +153,10 @@ check_backend_options :: (fn(o : &BackendOptions, target : &TargetInfo) -> Resul
   if(o.line_directives && backend_is_an_option(), {
     return(_refuse(E_BACKEND_OPTION, &String.from("`--line-directives` maps C back to Yo, and this build makes LLVM IR of its functions"), &through_c));
   });
-  if(sanitizer_not_in_ir(&o.sanitize) && backend_is_an_option(), {
-    return(_refuse(E_BACKEND_OPTION, &`\`--sanitize ${o.sanitize}\` would not check the functions that are LLVM IR`, &through_c));
+  // LLVM has no pass for it: the C half alone would be checked, and pass.
+  if((o.sanitize == "undefined") && backend_is_an_option(), {
+    return(_refuse(E_BACKEND_OPTION, &String.from("`--sanitize undefined` checks C, and this build makes LLVM IR of its functions"), &through_c));
   });
   .Ok(())
 });
-export(APPLE_CLANG_FLOOR, BackendOptions, CompilerSays, check_backend_options, check_backend_target, clang_version_of, compiler_says, ir_compiler, parse_backend, sanitizer_not_in_ir);
+export(APPLE_CLANG_FLOOR, BackendOptions, CompilerSays, check_backend_options, check_backend_target, clang_version_of, compiler_says, ir_compiler, parse_backend);

@@ -252,7 +252,7 @@
 { type_to_string, type_display_name } :: import("./types/string.yo");
 { compile_module } :: import("./codegen/codegen-c.yo");
 { Backend, backend_for, backend_asked, set_backend_option } :: import("./backend.yo");
-{ BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend, sanitizer_not_in_ir } :: import("./backend-options.yo");
+{ BackendOptions, check_backend_options, check_backend_target, ir_compiler, parse_backend } :: import("./backend-options.yo");
 { take_ir_module } :: import("./codegen/llvm/driver.yo");
 { CProbe } :: import("./codegen/llvm/probe.yo");
 { get_needs_intel_asm_syntax, get_uses_parallelism, get_ffi_check_errors, fresh_local_counts_reset } :: import("./codegen/utils/index.yo");
@@ -9861,17 +9861,12 @@ run_test :: (
       test_cc = String.from(BUNDLED_CC);
     });
   });
-  // The functions in LLVM IR are not checked by a sanitizer yet, and a run
-  // that looks checked and is not would be worse than one without.
+  // A compiler that reads the IR is found once, for all batches.
   if(!list_only && (test_backend == .Some(Backend.Llvm)), {
     set_backend_option(test_backend);
     try(check_backend_target(&match(parse_target(&if(test_cc == "emcc", String.from("wasm32-unknown-emscripten"), test_target.clone())), .Ok(t) => t, .Err(_) => host_target())));
     test_cc = try(ir_compiler(&test_cc, io));
     batch_cc = test_cc.clone();
-    if(!no_sanitize && proc_env.var("YO_TEST_SANITIZE").is_err(), {
-      no_sanitize = true;
-      if(human, println("Running without AddressSanitizer: it does not check functions that the LLVM backend compiled"));
-    });
   });
   // Here, and not in each batch's compile.
   if(!list_only, warn_of_gcc_fault(&batch_cc, io));
@@ -14115,8 +14110,7 @@ Options:
   --compile-timeout-ms <ms> Limit on each batch's compile (default 600000)
   --test-batch-size <n>     Tests per generated C batch (default 100)
   --optimize <level>        C optimization level of the test binaries (default 0)
-  --backend <c|llvm>        Backend for test binaries (default c). With llvm they run
-                            without AddressSanitizer
+  --backend <c|llvm>        Backend for test binaries (default c)
   --cc, --c-compiler <cc>   C compiler for test binaries
   --target <triple>         Run tests for a cross target (e.g. wasm32-wasip1)
   --allocator debug         Check every test binary's heap: a double free aborts,
@@ -14171,8 +14165,7 @@ Examples:
   --compile-timeout-ms <ms> 每批编译的时间上限（默认 600000）
   --test-batch-size <n>     每批生成的 C 批次包含的测试数（默认 100）
   --optimize <level>        测试二进制的 C 优化级别（默认 0）
-  --backend <c|llvm>        测试二进制的后端（默认 c）。使用 llvm 时不带
-                            AddressSanitizer 运行
+  --backend <c|llvm>        测试二进制的后端（默认 c）
   --cc, --c-compiler <cc>   测试二进制使用的 C 编译器
   --target <triple>         为交叉目标运行测试（如 wasm32-wasip1）
   --allocator debug         检查每个测试二进制的堆：重复释放会中止，

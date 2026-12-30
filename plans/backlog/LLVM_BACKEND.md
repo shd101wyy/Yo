@@ -469,10 +469,9 @@ One flag, one build field, one emit flag, the error of §3.9. No syntax, no type
   for every step.
 - `--static-library` is refused for now
   ([issue](../../issues/2026-12-30-a-static-library-is-not-built-through-the-llvm-backend.md)).
-- `--sanitize address|thread` is refused until the printer writes the attributes (§3.8), and `yo test --backend llvm`
-  runs without ASan and says so: a check that passes without checking is worse than a refusal. `--sanitize undefined`
-  stays refused, since IR has no UBSan; `YO_BACKEND=auto` makes C of the whole program for it. `--sanitize leak` works:
-  it reads the heap at the end.
+- `--sanitize undefined` is refused, since LLVM has no such pass for IR: a check that passes without checking is worse
+  than a refusal. `YO_BACKEND=auto` makes C of the whole program for it. The other sanitizers work (§3.8), so
+  `yo test --backend llvm` has ASan as with C.
 
 ## 4. What YIR gains, while its lanes are open
 

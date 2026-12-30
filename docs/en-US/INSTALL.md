@@ -122,11 +122,11 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # also names
   compile a function yet, the build stops and names it (E1510); `--backend c`
   compiles the same program.
 - `--emit-llvm <path>` writes the IR to `<path>` and the C that belongs to it
-  beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to` and
-  `--line-directives` are for `--backend c`.
-- Not there yet: `--static-library`, `--sanitize address|thread|undefined`, and the
-  line numbers of Yo functions in a debugger. The first two are errors (E1509), and
-  `yo test --backend llvm` runs without AddressSanitizer and says so.
+  beside it (`out/app_chunk000.c`, ...). `--emit-c`, `--emit-c-to`,
+  `--line-directives` and `--sanitize undefined` are for `--backend c`; the other
+  sanitizers work with both.
+- Not there yet: `--static-library` (E1509), and the line numbers of Yo functions in
+  a debugger.
 
 ### macOS
 

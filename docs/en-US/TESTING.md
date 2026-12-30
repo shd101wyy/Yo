@@ -84,8 +84,8 @@ Use it for files that import the same large program.
 level makes long tests run faster and the compile slower. The address sanitizer stays on; a read of freed memory whose
 value nothing uses can go unreported above `0`.
 
-`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend). AddressSanitizer
-does not check the functions in LLVM IR yet, so the run goes without it and says so.
+`--backend llvm` compiles the tests through [the LLVM backend](./INSTALL.md#c-or-llvm-ir---backend), with the
+address sanitizer as well.
 
 ## Time Limit
 

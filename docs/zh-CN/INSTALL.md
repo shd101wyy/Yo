@@ -105,9 +105,8 @@ $ yo compile main.yo --backend llvm --emit-llvm out/app.ll -o app   # 同时指�
 - `yo` 从不自行改用另一个后端。LLVM 后端尚不能编译某个函数时，构建会停止并指出该函数（E1510）；`--backend c`
   可以编译同一个程序。
 - `--emit-llvm <path>` 把 IR 写到 `<path>`，属于它的 C 写在旁边（`out/app_chunk000.c` 等）。`--emit-c`、
-  `--emit-c-to` 和 `--line-directives` 用于 `--backend c`。
-- 尚未支持：`--static-library`、`--sanitize address|thread|undefined`，以及调试器中 Yo 函数的行号。前两项会报错
-  （E1509）；`yo test --backend llvm` 不带 AddressSanitizer 运行，并会说明这一点。
+  `--emit-c-to`、`--line-directives` 和 `--sanitize undefined` 用于 `--backend c`；其他清理器两者都可用。
+- 尚未支持：`--static-library`（E1509），以及调试器中 Yo 函数的行号。
 
 ### macOS
 
