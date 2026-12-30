@@ -635,15 +635,56 @@ A chunked build is 32 units, by module, linked with lld and ThinLTO:
 So two things are lost, and both can be had back. Chunked emission takes `static` off every function, and clang inlines
 a function with one caller far more readily when nothing else can call it. And ThinLTO imports only small functions.
 
+So an optimized `--emit-chunks` build has the repair since 2026-12-28 (`_ca_function_homes` in `src/codegen/chunk-assembly.yo`): a
+function named in one chunk only keeps `static`, with its prototype in that chunk alone, and the ThinLTO link inlines up to 325. `check
+src/token.yo` then cost 39.2 G, and the link 1,578 G where it cost 1,614 G. The import limit stays at its default: 1,000 brought the
+check to 37.0 G and the link to 2,290 G. Finding the functions costs an emission in chunks 61.5 G, 1.2% of it.
+
+**On many cores the units win** (M, 2026-12-29; `src/main.yo` of v0.2.97 in 32 units by module with the declarations of §5.6; clang and
+lld 21, 8 jobs; Ryzen with 32 threads at a load of 20 to 45, one run each; the last column is `check src/token.yo` with that compiler):
+
+| The C of the compiler | clang and link | Wall time | The compiler |
+| --- | ---: | ---: | ---: |
+| One file, `-O2` | 1,993 G | 1,500 s | 30.9 G |
+| 32 units, `-O2`, ThinLTO | 2,540 G | 286 s | 31.6 G |
+| 32 units, `-O2`, no LTO | 1,304 G | 154 s | 63.4 G |
+| 32 units, `-O0` | 240 G | 30 s | 284.6 G |
+
+- One file is one thread.
+- Without LTO the compiler does twice the work: one `check ./src` with it loses more than the build saved.
+- Memory at 32 units: the 8 compiles together peak at 2.4 GB, the link with 8 threads at 1.6 GB. The link of 512 units peaks at 1.2 GB
+  with 8 threads (202 s) and 2.4 GB with 32 (139 s).
+- The Mac mini (M4, 10 cores, Apple's clang and `ld`, 8 jobs, 2026-12-30): one file 262 s; 512 units 24 s and the link 83 s, after a
+  string in `src/cli.yo` 1.4 s and 10 s. The compiler from units runs 3.4% more instructions (`check src/token.yo`: 32.5 G and
+  31.5 G). The build never held more than 4.0 GB, in the emission; with one file 5.1 GB.
+- A real `yo build -Dunits=512` on Linux at a load of 25: 1,628 s, of them about 90 s for the compiles and 185 s for the link.
+- **An edit makes the link work again** for each unit that takes a function from the edited one: LLVM keys the result of a unit by the
+  whole content of every unit it takes from. Nearly all of 32 units take from each other. So more units help, although the
+  declarations that each carries grow the C from 161 to 184 MB (another emission of nearly the same source; the seconds are compile +
+  link):
+
+| Units | A clean build | The compiler | A string in `src/cli.yo` | A body in `src/utils.yo` |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 70 + 195 s, 2,542 G | 31.7 G | 26 + 182 s, 31 units linked again | 5 + 179 s, 32 units |
+| 128 | 63 + 190 s, 2,725 G | 32.0 G | 10 + 158 s, 65 units | 2 + 189 s, 104 units |
+| 512 | 66 + 169 s, 2,998 G | 32.0 G | 9 + 52 s, 7 units | 2 + 117 s, 169 units |
+
+- On `check ./src` the compiler from 512 units runs 3.8% more instructions than the one from one file: 4,083 G and 3,933 G (M,
+  2026-12-30).
+- It emits the same C as the one from one file (M: 32 units, `src/main.yo`, 182,729,558 bytes).
+- Taking less does not help: in 32 units with `-import-instr-limit` at 30, 10 and 5 the link after a string still costs 98%, 91% and
+  77% of a clean one, and the compiler 35.7 G, 45.0 G and 46.6 G.
+
 What follows from it:
 
-- **The self-build stays one file.** With both repairs the ThinLTO link takes 129 s on the M4 beside two other jobs, and one file takes 145 to 190 s.
-  That is no gain worth a second kind of compiler.
-- **For a user's `yo build`** (chunks, debug) nothing changes: it does not optimize.
-- **An optimized `--emit-chunks` build** has the repair since 2026-12-28 (`_ca_function_homes` in `src/codegen/chunk-assembly.yo`): a function
-  named in one chunk only keeps `static`, with its prototype in that chunk and not in the shared header, and the ThinLTO link inlines up to 325.
-  `check src/token.yo` then costs 39.2 G, and the link 1,578 G where it cost 1,614 G. The import limit stays at its default: 1,000 brings the
-  check to 37.0 G and the link to 2,290 G. Finding the functions costs an emission in chunks 61.5 G, 1.2% of it.
+- **`yo build -Dunits=512`** builds the compiler that way (`build.yo`). `yo build` passes `--chunk-by module --chunk-fallback` for an
+  optimized artifact with `emit_chunks`: with gcc, or where no linker of clang reads bitcode, it is one file, and a line says why. The
+  link runs on `lld` where clang finds one and keeps its results among the shared objects. It becomes the default with the next seed
+  ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)). What is released and what CI measures stays one file.
+- **For a user's `yo build`** nothing changes: a debug build has units and no LTO, an optimized one is one file unless its build file says
+  otherwise. For clang and the link on
+  the same machine: 140 KB of C (`println`) take 1.8 s as one file and 2.4 s in 8 units, 3.7 MB (a program that reads `src/parser.yo`)
+  27 s and 13.5 s, in 32 units 19 s. So it pays from about 1 MB of C, with few units for a small program.
 
 ### 7.4 A compiler built with a profile (proposal for the release build)
 

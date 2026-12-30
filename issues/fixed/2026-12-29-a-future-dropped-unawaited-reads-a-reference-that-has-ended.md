@@ -71,7 +71,9 @@ value whose `Drop` reads the reference, "plain" captures the reference itself.
 | `io.spawn(f)` | E0909 | E0909 | E0909 |
 | `h := io.spawn_scoped(f)`, not joined | E0938 | E0938 | E0938 |
 
-A future awaited in one branch and dropped in the other is right, and the loan-facts pass accepts
-it. The tree checker, which has to accept too until it is deleted, now refuses it, as it does any
-holder with such a `Drop` that moves in one branch
-(`future-drop-reads-one-branch-pos` in `tests/origins/BOTH-REFUSE.tsv`).
+A future with such a capture that is awaited inside a branch is right, whether the other branch drops
+it or awaits it too, and the loan-facts pass accepts it. The tree checker, which has to accept too
+until it is deleted, now refuses a later write of `s` (E0911), as it does for any holder with such a
+`Drop` that moves in a branch (`future-drop-reads-one-branch-pos` in `tests/origins/BOTH-REFUSE.tsv`).
+v0.2.96 accepted both. Until it is repaired, make and await the future in a block of its own, which
+ends before the write.

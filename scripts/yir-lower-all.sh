@@ -18,8 +18,9 @@
 # This script runs the legs under YO_YIR=survey, where a fault is printed and
 # the run goes on, adds the counts up, prints them by reason and by head, and
 # fails when a body was refused or not lowered, when a reason is not one of
-# §2's, when the validator found something, or when a leg printed no count
-# (the knob reached no builder).
+# §2's, when the validator found something that tests/yir/V8-KNOWN.tsv does not
+# list (or no longer finds what it lists), or when a leg printed no count (the
+# knob reached no builder).
 #
 # Usage (from the repository root):
 #   YO=<yo binary> bash scripts/yir-lower-all.sh [options]
@@ -51,6 +52,7 @@ logs=()
 report=0
 pass=0
 baseline=tests/origins/facts/NO-VERDICT.tsv
+v8_known=tests/yir/V8-KNOWN.tsv
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) legs+=("${2:-}"); shift 2 ;;
@@ -72,7 +74,7 @@ done
 # print the report of the leg $1. Exit status: 0 clean, 1 a finding.
 sum_logs() { # <name> <list file>
   local name=$1 list=$2
-  tr '\n' '\0' <"$list" | xargs -0 cat -- | LC_ALL=C awk -v name="$name" '
+  tr '\n' '\0' <"$list" | xargs -0 cat -- | LC_ALL=C awk -v name="$name" -v v8_known="$v8_known" '
     /^\[yir\] fault / {
       rule = $0
       sub(/^\[yir\] fault /, "", rule)
@@ -80,6 +82,14 @@ sum_logs() { # <name> <list file>
       faults[rule]++
       nfault++
       if (nfault <= 20) first[nfault] = $0
+      next
+    }
+    /^\[yir\] V8 [a-z-]+: body / {
+      class = $3
+      sub(/:$/, "", class)
+      file = $5
+      sub(/:[0-9]+:[0-9]+#.*/, "", file)
+      found[class "\t" file]++
       next
     }
     /^\[yir\] .*: [0-9]+$/ {
@@ -130,13 +140,28 @@ sum_logs() { # <name> <list file>
         close(cmd)
         bad = 1
       }
-      for (r in count) if (r ~ /^V8 / && count[r] > 0) {
-        # An exhaustive match with nested patterns never states the variant on
-        # the path that its last arm rules out, so that class is no fault
-        # (`_validated`, src/evaluator/yir-build/build.yo).
-        if (r == "V8 variant-not-stated") { printf "  note %s: %s: %d\n", name, r, count[r]; continue }
-        printf "  FAIL %s: %s: %d\n", name, r, count[r]
+      # What the report of V8 finds is what the list has for the leg, by class and file.
+      while ((getline row < v8_known) > 0) if (split(row, f, "\t") == 4 && f[1] == name) known[f[2] "\t" f[3]] = f[4]
+      close(v8_known)
+      for (k in found) {
+        split(k, f, "\t")
+        named["V8 " f[1]] += found[k]
+        if (found[k] != known[k] + 0) {
+          printf "  FAIL %s: V8 %s: %d in %s, and %s has %d\n", name, f[1], found[k], f[2], v8_known, known[k]
+          bad = 1
+        }
+      }
+      for (k in known) if (!(k in found)) {
+        split(k, f, "\t")
+        printf "  FAIL %s: V8 %s: none in %s now: take its row out of %s\n", name, f[1], f[2], v8_known
         bad = 1
+      }
+      for (r in count) if (r ~ /^V8 /) {
+        printf "  %-52s %9d\n", r, count[r]
+        if (count[r] != named[r] + 0) {
+          printf "  FAIL %s: %s: %d, and the log names %d of them\n", name, r, count[r], named[r]
+          bad = 1
+        }
       }
       if (count["holds opaque"] > 0) {
         printf "  FAIL %s: %d bodies that do not suspend hold an `opaque`\n", name, count["holds opaque"]

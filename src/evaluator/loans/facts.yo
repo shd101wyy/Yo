@@ -59,8 +59,10 @@ derive(Equality, Copy, Clone, Eq(Equality));
 /// A place lent for one call (§5.4, N5): at statement `stmt` the variable
 /// `var`, which that statement made, holds a place that ends when the call
 /// returns. It is what a slot `Fn(x : &T) -> T` promises whatever fills it of
-/// `x`: a reference of its own, good for that call alone.
-Lent :: struct(stmt : StmtId, var : VarId);
+/// `x`: a reference of its own, good for that call alone. `by_bound`: it is what a
+/// bound `Sink(&T)` lets any caller of a member give it, which the impl that meets the
+/// bound there may keep.
+Lent :: struct(stmt : StmtId, var : VarId, by_bound : bool);
 derive(Lent, Copy, Clone, Eq(Lent));
 /// The `drop` that is statement `stmt` does not follow the reference that `loan`
 /// was taken through (§5.3): no type on the way to it has a destructor that may
@@ -265,11 +267,12 @@ impl(
       self : &mut Self,
       stmt : StmtId,
       var : VarId,
+      by_bound : bool,
       requires((usize(var) < self.vars.len()) && (self.lents.is_empty() || (self.lents(self.lents.len() - usize(1)).stmt <= stmt))),
       ensures(self.lents.len() == (old(self.lents.len()) + usize(1)))
     ) -> unit
   )(
-    self.lents.push(Lent(stmt : stmt, var : var))
+    self.lents.push(Lent(stmt : stmt, var : var, by_bound : by_bound))
   )
 );
 // ---------------------------------------------------------------------------
@@ -466,7 +469,7 @@ Cause :: enum(
   Conflict(loan : LoanId, access : Option(Access), holders : ArrayList(LocalId), named : ArrayList(OriginId)),
   Refused(what : Atom, by : Fixed),
   Joined(a : Fixed, b : Fixed),
-  Lent(v : VarId),
+  Lent(v : VarId, by_bound : bool),
   Carried(origin : OriginId, holders : ArrayList(LocalId))
 );
 derive(Cause, Clone);

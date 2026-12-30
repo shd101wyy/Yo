@@ -1,0 +1,15 @@
+$ ! mkdir -p fakebin; printf '#!/bin/sh\ncase "$*" in *-flto=thin*) echo "ld: file format not recognized" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v clang)" > fakebin/clang; chmod +x fakebin/clang
+rc=0
+$ ! PATH="$PWD/fakebin:$PATH" YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" compile src/main.yo --cc clang --optimize 1 --emit-chunks 2 --chunk-fallback -o app > log.txt 2>&1 || cat log.txt; ./app; grep '^One C file' log.txt; ls app_chunk*.c 2>/dev/null | wc -l | tr -d ' '
+42
+One C file and no units: no linker of clang reads LLVM bitcode
+0
+rc=0
+$ ! PATH="$PWD/fakebin:$PATH" YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" build --cc clang > log.txt 2>&1 || cat log.txt; ./yo-out/*/bin/app; grep -c '^One C file' log.txt
+42
+1
+rc=0
+$ ! YO_STD="$REPO_ROOT/std" "$YO_SELF_BIN" compile src/main.yo --cc clang --optimize 1 --emit-chunks 2 --chunk-by module --chunk-fallback -o app3 > log.txt 2>&1 || cat log.txt; ./app3; grep -c '^One C file\|^chunks: 2 unit' log.txt
+42
+1
+rc=0

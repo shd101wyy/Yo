@@ -230,14 +230,13 @@ by construction. Everything recorded up to the point where inputs are added is
 the compile flag set; it is replayed verbatim for each `cc -c`, and the link
 runs from the same recorded argv with `.o` paths substituted for the `.c`.
 
-Parallelism does NOT use `io.spawn`: spawning in a loop hangs
-(`issues/fixed/io-spawn-in-loop-or-recursion-hangs.md`). The driver instead generates
-a POSIX `sh` script — one backgrounded `cc` per chunk in waves of `--jobs`
-(default 8), collecting each job's status individually with `wait $pid`,
-because bare `wait` always reports success. That is one child process and no
-async machinery. On a WINDOWS host there is no `sh`, so the compiles run
-sequentially (the `.o` cache still applies). Flag values reach the script
-single-quoted (`_sh_quote`), since `-D`/`-I`/`--cflags` carry user text.
+`--jobs` C compilers run at a time on every host, each unit a task of one worker
+of that many (`_compile_units`), the largest unit first. Until v0.2.97 a generated
+`sh` script ran them in waves, one after another on Windows. A wave waits for its
+slowest unit: by the sizes of the compiler's 512 units, waves of 8 take four times
+as long as the workers. On `windows-latest` (4 threads, clang 20) 32 units of 3.7 MB
+take 7.7 s with one job and 2.0 s with four; in one of three CI runs four jobs brought
+nothing (4.8 s and 4.7 s).
 
 `.o` cache: key is `sha256(chunk text hash ‖ compile flags ‖ compiler
 version)`, where the text hash is taken AT WRITE TIME so the ~140 MB of chunk

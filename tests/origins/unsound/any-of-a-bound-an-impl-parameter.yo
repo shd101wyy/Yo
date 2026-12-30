@@ -1,0 +1,28 @@
+// expect: E0923
+// No `Dyn`: the parameter is an `&Impl(Sink2(Option(&str)))`
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+ss :: (fn(a : &str) -> String)(String.from(a));
+{ Cell } :: import("std/sync/cell");
+Sink2 :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &Self, v : T) -> unit)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Cell(Option(T))));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  K(T),
+  Sink2(T)(
+    put : (fn(self : &Self, v : T) -> unit)({
+      self.c.set(.Some(v));
+    })
+  )
+);
+feed :: (fn(d : &Impl(Sink2(Option(&str))), v : &str) -> unit)(d.put(.Some(v)));
+main :: (fn() -> unit)({
+  k := K(Option(&str))(c : Cell(Option(Option(&str))).new(.None));
+  {
+    b := ss("hello heap string");
+    feed(&k, b.as_str());
+  };
+  match(k.c.get(), .Some(.Some(s)) => println(s), _ => ());
+});
+export(main);

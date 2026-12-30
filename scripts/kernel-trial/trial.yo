@@ -1,0 +1,279 @@
+//! A measuring tool, not a gate: checks a Lean export as `yo kernel check` does and
+//! goes on after a declaration that fails (plans/backlog/KERNEL_LEAN_CORE_TRIAL.md).
+//!
+//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--quiet]
+//!
+//! It prints a line for each declaration, with tabs: `d`, the line in the file, the
+//! kind, the verdict, judgements, terms built, microseconds of CPU, the name and
+//! the error. A constant that fails is added without a check, so that the ones that
+//! use it are still judged. `--shard I --of N` judges each N-th definition, theorem and
+//! opaque constant and adds the others without a check, and `--read-only` judges
+//! none of them. A line with a `-` ends an export: the lines after it are another one,
+//! numbered from the start and without a header, over the constants of the first (the
+//! theorems of `yo check --report --proofs-to`, after std's slice of Lean core). With
+//! `--preload` only the terms of the first of them are read, which shows what a larger
+//! store costs. An inductive type is always judged, because its data is needed.
+//! The judge is `src/kernel/driver.yo`'s `_declare`, written again: that one is private.
+//! It leaves out two things: the rule that universe parameters differ, and `unsafe`
+//! declarations, which it judges like the others. The verdict on a file is `yo kernel check`'s.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+{ panic } :: import("std/assert");
+{ args } :: import("std/env");
+{ clock_gettime } :: import("std/sys/clock");
+{ Mimalloc } :: import("std/heap/mimalloc");
+fcntl :: import("std/libc/fcntl");
+unistd :: import("std/libc/unistd");
+{ KernelError, Verdict } :: import("../../src/kernel/error.yo");
+{ NONE } :: import("../../src/kernel/tables.yo");
+{ Store } :: import("../../src/kernel/store.yo");
+{
+  Const,
+  Decl,
+  Header,
+  C_AXIOM,
+  C_DEF,
+  C_THEOREM,
+  C_OPAQUE,
+  C_QUOT,
+  HINT_OPAQUE
+} :: import("../../src/kernel/env.yo");
+{ level_is_zero } :: import("../../src/kernel/level.yo");
+{ Checker } :: import("../../src/kernel/check.yo");
+{ Reader } :: import("../../src/kernel/reader.yo");
+{ declare_block, block_names, block_is_unsafe } :: import("../../src/kernel/block.yo");
+{ check_quot } :: import("../../src/kernel/quot.yo");
+{ Native } :: import("../../src/kernel/native.yo");
+{ name_text } :: import("../../src/kernel/driver.yo");
+global_allocator :: Mimalloc;
+/// The CPU time of this process in microseconds (Linux's `CLOCK_PROCESS_CPUTIME_ID`).
+_cpu :: (fn() -> u64)({
+  (mut(s) : i64) = i64(0);
+  (mut(n) : i64) = i64(0);
+  unsafe(clock_gettime(i32(2), addr_of(s), addr_of(n)));
+  u64((s * i64(1000000)) + (n / i64(1000)))
+});
+/// The file `path`, read in blocks of 64 MB, so that memory holds it once.
+_read :: (fn(path : &String) -> ArrayList(u8))({
+  path_c := path.to_cstr();
+  fd := unsafe(fcntl.open((*char)(path_c.ptr().unwrap()), int(fcntl.O_RDONLY)));
+  if(fd < int(0), panic(`cannot open ${path}`));
+  size := usize(unsafe(unistd.lseek(fd, i64(0), int(2))));
+  unsafe(unistd.lseek(fd, i64(0), int(0)));
+  mut(out) := ArrayList(u8).with_capacity(size);
+  out.resize_with_byte(size, int(0));
+  (mut(at) : usize) = usize(0);
+  while(at < size, {
+    n := i64(unsafe(unistd.read(fd, (*void)(out.ptr().unwrap().add(at)), u32((size - at).min(usize(67108864))))));
+    if(n <= i64(0), panic(`cannot read ${path}`));
+    at = (at + usize(n));
+  });
+  unsafe(unistd.close(fd));
+  out
+});
+_const :: (fn(kind : u8, h : Header, value : u32, hint : u32, data : u32) -> Const)(
+  Const(kind : kind, name : h.name, params : h.params, ty : h.ty, value : value, hint : hint, data : data)
+);
+_header :: (fn(ck : &mut Checker, h : Header) -> Result(u32, KernelError))({
+  if(ck.env.taken(h.name), {
+    return(.Err(.AlreadyDeclared));
+  });
+  ck.start(h.params);
+  ck.universe(h.ty)
+});
+_value :: (fn(ck : &mut Checker, h : Header, value : u32) -> Result(unit, KernelError))({
+  ty := try(ck.check(value));
+  if(try(ck.def_eq(ty, h.ty)), .Ok(()), .Err(.DeclTypeMismatch))
+});
+/// The constant `d` states, or `.None` for a block.
+_stated :: (fn(d : &Decl) -> Option(Const))(
+  match(
+    d,
+    .Axiom(h, _) => .Some(_const(C_AXIOM, h.*, NONE, HINT_OPAQUE, NONE)),
+    .Def(h, v, hint, _) => .Some(_const(C_DEF, h.*, v.*, hint.*, NONE)),
+    .Theorem(h, v) => .Some(_const(C_THEOREM, h.*, v.*, HINT_OPAQUE, NONE)),
+    .Opaque(h, _, _) => .Some(_const(C_OPAQUE, h.*, NONE, HINT_OPAQUE, NONE)),
+    .Quot(h, kind) => .Some(_const(C_QUOT, h.*, NONE, HINT_OPAQUE, kind.*)),
+    .Inductives(_) => .None
+  )
+);
+/// Judges what `d` states, and adds an inductive block when it passes.
+_judge :: (fn(ck : &mut Checker, nat : &Native, d : &Decl) -> Result(unit, KernelError))(
+  match(
+    d,
+    .Axiom(h, _) => {
+      try(_header(ck, h.*));
+      .Ok(())
+    },
+    (.Def(h, v, _, _) | .Opaque(h, v, _)) => {
+      try(_header(ck, h.*));
+      _value(ck, h.*, v.*)
+    },
+    .Theorem(h, v) => {
+      l := try(_header(ck, h.*));
+      if(!level_is_zero(&ck.st, l), {
+        return(.Err(.TheoremNotProp));
+      });
+      _value(ck, h.*, v.*)
+    },
+    .Quot(h, kind) => {
+      try(_header(ck, h.*));
+      check_quot(ck, h.*, kind.*)
+    },
+    .Inductives(b) => {
+      for(&b.types, t => {
+        try(_header(ck, t.head));
+      });
+      try(declare_block(ck, b));
+      for(&b.types, t => {
+        try(nat.settle(ck, t.head.name));
+      });
+      .Ok(())
+    }
+  )
+);
+_kind_and_name :: (fn(d : &Decl) -> struct(kind : String, name : u32))(
+  match(
+    d,
+    .Axiom(h, _) => .{ kind : `axiom`, name : h.name },
+    .Def(h, _, _, _) => .{ kind : `def`, name : h.name },
+    .Theorem(h, _) => .{ kind : `thm`, name : h.name },
+    .Opaque(h, _, _) => .{ kind : `opaque`, name : h.name },
+    .Quot(h, _) => .{ kind : `quot`, name : h.name },
+    .Inductives(b) => .{ kind : `ind`, name : b.types(usize(0)).head.name }
+  )
+);
+_number :: (fn(s : &String) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(s.bytes(), c => {
+    n = ((n * usize(10)) + usize(c - u8(48)));
+  });
+  n
+});
+main :: (fn(io : Io) -> unit)({
+  argv := args();
+  (mut(last) : usize) = usize(0);
+  (mut(shard) : usize) = usize(0);
+  (mut(shards) : usize) = usize(1);
+  (mut(read_only) : bool) = false;
+  (mut(quiet) : bool) = false;
+  // Whether declarations are passed over, up to the next `-`.
+  (mut(preload) : bool) = false;
+  (mut(a) : usize) = usize(2);
+  while(a < argv.len(), a = (a + usize(1)), {
+    o := argv(a).clone();
+    cond(
+      (o == "--lines") => {
+        a = (a + usize(1));
+        last = _number(&argv(a));
+      },
+      (o == "--shard") => {
+        a = (a + usize(1));
+        shard = _number(&argv(a));
+      },
+      (o == "--of") => {
+        a = (a + usize(1));
+        shards = _number(&argv(a));
+      },
+      (o == "--read-only") => {
+        read_only = true;
+      },
+      (o == "--preload") => {
+        preload = true;
+      },
+      (o == "--quiet") => {
+        quiet = true;
+      },
+      true => panic(`unknown option ${o}`)
+    );
+  });
+  src := _read(&argv(usize(1)));
+  mut(ck) := Checker.new(Store.new());
+  nat := Native.new(&mut ck);
+  mut(rd) := Reader.new();
+  (mut(from) : usize) = usize(0);
+  (mut(line) : usize) = usize(0);
+  (mut(count) : usize) = usize(0);
+  (mut(good) : usize) = usize(0);
+  (mut(taken_on) : usize) = usize(0);
+  (mut(bad) : usize) = usize(0);
+  (mut(judge_us) : u64) = u64(0);
+  (mut(head_) : usize) = usize(0);
+  while((head_ < src.len()) && (src(head_) != u8(10)), head_ = (head_ + usize(1)), ());
+  (mut(begun) : u64) = _cpu();
+  while((from < src.len()) && ((last == usize(0)) || (line < last)), {
+    (mut(stop) : usize) = from;
+    while((stop < src.len()) && (src(stop) != u8(10)), stop = (stop + usize(1)), ());
+    line = (line + usize(1));
+    // A `-`: another export follows, with its own numbering and no header.
+    if((from < stop) && (src(from) == u8(45)), {
+      rd = Reader.new();
+      if(preload, {
+        preload = false;
+        begun = _cpu();
+      });
+      _ := rd.line(&mut ck.st, &src, usize(0), head_);
+      from = (stop + usize(1));
+      continue;
+    });
+    match(
+      rd.line(&mut ck.st, &src, from, stop),
+      .Err(e) => {
+        println(`stopped\t${line}\t${e}`);
+        break;
+      },
+      .Ok(.None) => (),
+      .Ok(.Some(d)) => if(!preload, {
+        count = (count + usize(1));
+        m := ck.st.mark();
+        em := ck.env.mark();
+        { kind, name } := _kind_and_name(&d);
+        is_block := (kind == "ind");
+        judged := (is_block || (!read_only && ((count % shards) == shard)));
+        t0 := _cpu();
+        (r : Result(unit, KernelError)) = if(judged, _judge(&mut ck, &nat, &d), .Ok(()));
+        spent := (_cpu() - t0);
+        judge_us = (judge_us + spent);
+        built := (ck.st.term_count() - m.terms);
+        steps := ck.steps();
+        verdict := match(
+          &r,
+          .Ok(_) => if(judged, `ok`, `assumed`),
+          .Err(e) => if(e.verdict() == Verdict.Refused, `refused`, `not-judged`)
+        );
+        cond(
+          r.is_err() => {
+            bad = (bad + usize(1));
+          },
+          judged => {
+            good = (good + usize(1));
+          },
+          true => {
+            taken_on = (taken_on + usize(1));
+          }
+        );
+        if((judged && !quiet) || r.is_err(), {
+          why := match(&r, .Err(e) => `${e}`, .Ok(_) => String.new());
+          println(`d\t${line}\t${kind}\t${verdict}\t${steps}\t${built}\t${spent}\t${name_text(&ck.st, name)}\t${why}`);
+        });
+        if(r.is_err(), ck.env.release(em));
+        match(
+          _stated(&d),
+          .Some(c) => if(!ck.env.taken(c.name), {
+            ck.env.add(c);
+            if(c.kind == C_DEF, {
+              match(nat.settle(&mut ck, c.name), .Ok(_) => (), .Err(e) => println(`settle\t${line}\t${e}`));
+            });
+          }),
+          .None => ()
+        );
+        ck.st.release(m);
+      })
+    );
+    from = (stop + usize(1));
+  });
+  all := (_cpu() - begun);
+  println(`end\tlines ${line}\tbytes ${from}\tdeclarations ${count}\tok ${good}\tassumed ${taken_on}\tfailed ${bad}\tterms ${ck.st.term_count()}\tcpu_us ${all}\tjudging_us ${judge_us}`);
+});
+export(main);

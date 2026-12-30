@@ -1,0 +1,28 @@
+// expect: E0911
+// The arm owns the payload and drops it at its end.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+D :: struct(r : &str, n : i32);
+impl(D, Drop(drop : (fn(self : &mut Self) -> unit)(println(self.r))));
+opt :: (fn(v : &str) -> Option(D))(.Some(D(r : v, n : i32(3))));
+grow :: (fn(s : &mut String) -> i32)({
+  s.push_str(" and a text that is much longer than the buffer it had before, so that it moves to another place");
+  i32(5)
+});
+go :: (fn() -> Result(unit, String))({
+  mut(s) := String.from("hello heap string");
+  match(
+    opt(s.as_str()),
+    .Some(d) => {
+      println(&d.n);
+      _k := grow(&mut s);
+    },
+    .None => ()
+  );
+  println(&s);
+  .Ok(())
+});
+main :: (fn() -> unit)({
+  _r := go();
+});
+export(main);

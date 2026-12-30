@@ -1,0 +1,27 @@
+// expect: E0908
+// Refused for its receiver today (issues/2026-12-09-a-box-dyn-iterator-over-a-generic-iterator-that-owns-data-is-e0908.md);
+// when that ends, the item that the sink keeps is E0923, as behind a `&Dyn`.
+// A `Dyn(Sink(&String))` takes a reference of any origin, and the type it hides keeps one origin
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, v : T) -> unit)));
+H :: (fn(comptime(T) : Type) -> comptime(Type))(struct(r : Option(T)));
+impl(
+  generic(T : Type),
+  H(T),
+  Sink(T)(
+    put : (fn(self : &mut Self, v : T) -> unit)({
+      self.r = .Some(v);
+    })
+  )
+);
+feed :: (fn(s : &mut Dyn(Sink(&String)), v : &String) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  mut(h) := H(&String)(r : .None);
+  {
+    b := String.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    feed(dyn(&mut h), &b);
+  };
+  match(h.r, .Some(r) => println(r), .None => ());
+});
+export(main);
