@@ -913,6 +913,7 @@ jobs:
           if [ -f hello.exe ]; then OUT=$(./hello.exe); else OUT=$(./hello); fi
           echo "smoke output: $OUT"
           test "$OUT" = "hello from the yo seed"
+          bash "$GITHUB_WORKSPACE/scripts/bundle-std-image.sh" smoke "$BUNDLE_DIR"
           # The pack lookup walks up from the binary: $BUNDLE_DIR/pack must
           # answer `yo context` from OUTSIDE the checkout, like YO_STD.
           CTX=$(YO_STD="$BUNDLE_DIR/std" "$YO" context | head -1)
@@ -1193,6 +1194,16 @@ jobs:
               if [ -f hello.exe ]; then OUT=$(./hello.exe); else OUT=$(./hello); fi
               echo "smoke output: $OUT"
               test "$OUT" = "hello from the yo seed"
+              YO_STD=/w/$BUNDLE/std YO_IMAGE_VERBOSE=1 $YO check hello.yo > image.log 2>&1 || { cat image.log; exit 1; }
+              # The image is written on the glibc host, whose target is another
+              # one than Alpine: here a run evaluates std and says why.
+              if grep -qx "image: used" image.log; then
+                echo "std image smoke: used"
+              elif [ -f /w/$BUNDLE/std.img ]; then
+                echo "std image smoke: in the bundle, for the glibc target only"
+              else
+                echo "std image smoke: NO IMAGE OF STD in the bundle, every run evaluates std"
+              fi
               # The pack lookup walks up from the binary: /w/$BUNDLE/pack must
               # answer `yo context` from OUTSIDE the checkout.
               CTX=$(YO_STD=/w/$BUNDLE/std $YO context | head -1)
@@ -1224,6 +1235,7 @@ jobs:
           OUT=$(./hello)
           echo "smoke output: $OUT"
           test "$OUT" = "hello from the yo seed"
+          bash "$GITHUB_WORKSPACE/scripts/bundle-std-image.sh" smoke "$BUNDLE_DIR"
           # The pack lookup walks up from the binary: $BUNDLE_DIR/pack must
           # answer `yo context` from OUTSIDE the checkout, like YO_STD.
           CTX=$(YO_STD="$BUNDLE_DIR/std" "$BUNDLE_DIR/bin/yo" context | head -1)

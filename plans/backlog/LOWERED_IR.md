@@ -372,6 +372,7 @@ tree can be freed once the body is lowered (§8.5).
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
   write `check` from L3. `diverge` is a `panic` or a call of type `never`: no drop runs, the process ends.
+  Past the tests of the last arm of an exhaustive `match` it says that no run comes there.
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
@@ -1672,7 +1673,7 @@ Note for O1: a block or arm that ends in an exit still prints its scope-end drop
 | MA9 | The subject's temporaries die right after the subject, or after the whole construct | :2592, :2673, :2520 | `type_carries_origin` of the subject's type, MA8's answer, `held_drop_carriers` | derived (walk) | the region the builder gives these temporaries: the subject's, or the match's |
 | MA10 | The parts that a consuming match leaves unbound are dropped at the arm's entry | :2436 | `lookup_arm_entry_drops` | recorded | after the guard, before the body |
 | MA11 | A guard's temporaries die on both paths, before the test's jump | :2422 | the guard node's list | recorded | |
-| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
+| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither. In YIR a match that owns a scrutinee with something to drop tests the variants of the last of its arms, and a `diverge` stands past them, so that the body says which variant is left (rule V8) | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
 | MA13 | A place `trap` follows a match whose arms all leave | :2535 | `ExprInfo.control_flow` | recorded | `unreachable` in YIR |
 | MA14 | The result temporary counts as declared (and in scope after the construct) for later drops | :2574, :2543 | writes `declared_c_var_names` and `declared_scopes` by hand | emitter-only **S** | the writer's side of DD3, DD8 and BE4: the result is a local of the enclosing region, assigned on the arms that reach the end |
 | MA15 | A match binding's name means the arm's C local, the frame slot, or an outer variable | `_bind_pattern_name`, `_shadow_add`/`_shadow_remove`, `shadow_binding_decl_name`, `_place_add` | sets keyed by **name**, filled at the arm's entry and emptied at its end | derived (walk) | by declaration site. The capture case is a bug (S2, probed) |

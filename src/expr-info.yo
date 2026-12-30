@@ -434,10 +434,6 @@ ExprInfoRare :: (
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)),
     /// Trait values for `dyn()` dynamic dispatch (used by codegen vtable emit).
     dyn_call_trait_values : Option(ArrayList(EvalValue)),
-    /// For cond/match: true when this branch was executed.
-    case_executed : Option(bool),
-    /// True when this match expression dispatches on primitive types (int/bool).
-    is_primitive_match : Option(bool),
     /// Compile-time pattern values for primitive match (used by codegen C switch).
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))),
     /// C struct name for the async state machine (used by codegen).
@@ -452,9 +448,6 @@ ExprInfoRare :: (
     index_trait_ptr_type : Option(TypeValue),
     index_method_type : Option(TypeValue),
     index_method_value : Option(EvalValue),
-    is_index_trait_address_of : Option(bool),
-    is_compile_time_only_assignment : Option(bool),
-    is_anonymous_function_definition : Option(bool),
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)),
     /// The step evaluated after each of `comptime_unrolled_bodies`, by index:
     /// the k-th runs when the k-th copy of the body is left by its end or by
@@ -481,24 +474,32 @@ ExprInfoRare :: (
   )
 );
 derive(ExprInfoRare, Clone);
+/// A field of `ExprInfoData` that most nodes leave empty takes one word there.
+_boxed :: (fn(generic(T : Type), v : Option(T), ensures(r.is_some() == old(v.is_some()))) -> (r : Option(Box(T))))(match(v, .Some(x) => .Some(Box.new(x)), .None => .None));
+_boxed_path :: (fn(v : ArrayList(ArrayList(String)), ensures(r.is_none() == old(v.is_empty()))) -> (r : Option(Box(ArrayList(ArrayList(String))))))(
+  _boxed(if(v.is_empty(), Option(ArrayList(ArrayList(String))).None, Option(ArrayList(ArrayList(String))).Some(v)))
+);
 ExprInfoData :: struct(
   // --- Required ---
   env : Environment,
   ty : TypeValue,
-  path_collection : ArrayList(ArrayList(String)),
+  /// `.None` for no path: two of three.
+  path_collection : Option(Box(ArrayList(ArrayList(String)))),
   // --- Optional ---
   /// Compile-time value; `.None` for runtime expressions.
   value : Option(EvalValue),
   /// Name of the temporary variable holding the value in `env`.
-  variable_name : Option(String),
+  variable_name : Option(Box(String)),
   /// True when this expression is a property-access dereference (`p.*`).
   is_accessing_property : Option(bool),
-  /// Runtime arguments in call order (used by codegen).
-  runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
+  /// Yes, no or nothing for each `_MARK_*`, in two bits: most records have none.
+  marks : u16,
   /// Control-flow flags (return, break, continue).
   control_flow : Option(ControlFlowFlags),
+  /// Runtime arguments in call order (used by codegen).
+  runtime_arg_exprs_in_order : Option(Box(ArrayList(AstExpr))),
   /// `__yo_drop` call expressions for variables needing cleanup at scope exit.
-  deferred_drop_expressions : Option(ArrayList(AstExpr)),
+  deferred_drop_expressions : Option(Box(ArrayList(AstExpr))),
   /// Root object type in a property-access chain (used for mutability analysis).
   // INLINE ON PURPOSE, and it must stay that way: a measured self-emit calls
   // `expr_info_set_origin_type` 3,073,159 times out of 3,339,110 total
@@ -513,6 +514,13 @@ ExprInfoData :: struct(
   source_variable : Option(Variable)
 );
 ExprInfo :: Rc(RefCell(ExprInfoData));
+// A third of the types that records hold are the unit type or the universe, and
+// a type node takes 160 bytes: every record holds these two.
+(g_unit_type : TypeValue) = Rc.new(TypeValueNode.Unit);
+(g_type_universe : TypeValue) = Rc.new(TypeValueNode.TypeUni(level : usize(0)));
+_one_node :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Unit) => match(&r, Rc(.Unit) => true, _ => false), _ => true))) -> (r : TypeValue))(
+  match(ty, Rc(.Unit) => Rc.clone(g_unit_type), Rc(.TypeUni(level : usize(0))) => Rc.clone(g_type_universe), _ => Rc.clone(ty))
+);
 make_expr_info :: (
   fn(
     env : Environment,
@@ -521,6 +529,7 @@ make_expr_info :: (
     value : Option(EvalValue),
     variable_name : Option(String),
     is_accessing_property : Option(bool),
+    marks : u16,
     runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
     control_flow : Option(ControlFlowFlags),
     deferred_drop_expressions : Option(ArrayList(AstExpr)),
@@ -533,14 +542,15 @@ make_expr_info :: (
     RefCell(ExprInfoData).new(
       ExprInfoData(
         env : env,
-        ty : ty,
-        path_collection : path_collection,
+        ty : _one_node(&ty),
+        path_collection : _boxed_path(path_collection),
         value : value,
-        variable_name : variable_name,
+        variable_name : _boxed(variable_name),
         is_accessing_property : is_accessing_property,
-        runtime_arg_exprs_in_order : runtime_arg_exprs_in_order,
+        marks : marks,
         control_flow : control_flow,
-        deferred_drop_expressions : deferred_drop_expressions,
+        runtime_arg_exprs_in_order : _boxed(runtime_arg_exprs_in_order),
+        deferred_drop_expressions : _boxed(deferred_drop_expressions),
         origin_type : origin_type,
         rare : rare,
         source_variable : source_variable
@@ -554,15 +564,16 @@ make_expr_info :: (
 /// literals back once `SEED_VERSION` carries the fix
 /// (issues/fixed/2026-11-06-a-closure-literal-at-a-generic-fnmut-ref-slot-spills-void.md).
 _vh_ei_env :: (fn(d : &ExprInfoData) -> Environment)(Rc.clone(d.env));
+_vh_ei_marks :: (fn(d : &ExprInfoData, ensures(m == d.marks)) -> (m : u16))(d.marks);
 _vh_ei_rare_is_none :: (fn(d : &ExprInfoData) -> bool)(d.rare.is_none());
 _vh_ei_ty :: (fn(d : &ExprInfoData) -> TypeValue)(Rc.clone(d.ty));
-_vh_ei_path_collection :: (fn(d : &ExprInfoData) -> ArrayList(ArrayList(String)))(d.path_collection.clone());
+_vh_ei_path_collection :: (fn(d : &ExprInfoData) -> ArrayList(ArrayList(String)))(match(&d.path_collection, .Some(b) => b.*.*.clone(), .None => ArrayList(ArrayList(String)).new()));
 _vh_ei_value :: (fn(d : &ExprInfoData) -> Option(EvalValue))(d.value.clone());
-_vh_ei_variable_name :: (fn(d : &ExprInfoData) -> Option(String))(d.variable_name.clone());
+_vh_ei_variable_name :: (fn(d : &ExprInfoData) -> Option(String))(match(&d.variable_name, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_is_accessing_property :: (fn(d : &ExprInfoData) -> Option(bool))(d.is_accessing_property);
-_vh_ei_runtime_arg_exprs_in_order :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(d.runtime_arg_exprs_in_order.clone());
+_vh_ei_runtime_arg_exprs_in_order :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(match(&d.runtime_arg_exprs_in_order, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_control_flow :: (fn(d : &ExprInfoData) -> Option(ControlFlowFlags))(d.control_flow.clone());
-_vh_ei_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(d.deferred_drop_expressions.clone());
+_vh_ei_deferred_drop_expressions :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(match(&d.deferred_drop_expressions, .Some(b) => .Some(b.*.*.clone()), .None => .None));
 _vh_ei_origin_type :: (fn(d : &ExprInfoData) -> Option(TypeValue))(d.origin_type.clone());
 _vh_ei_rare :: (fn(d : &ExprInfoData) -> Option(Box(ExprInfoRare)))(d.rare.clone());
 _vh_ei_source_variable :: (fn(d : &ExprInfoData) -> Option(Variable))(d.source_variable.clone());
@@ -578,13 +589,13 @@ impl(
   ),
   ty : (fn(self : &Self) -> TypeValue)(self.*.*.with(_vh_ei_ty)),
   set_ty : (fn(self : &Self, v : TypeValue) -> unit)(
-    self.*.*.with_mut({ v : Rc.clone(v) }(d) => {
+    self.*.*.with_mut({ v : _one_node(&v) }(d) => {
       d.ty = v;
     })
   ),
   path_collection : (fn(self : &Self) -> ArrayList(ArrayList(String)))(self.*.*.with(_vh_ei_path_collection)),
   set_path_collection : (fn(self : &Self, v : ArrayList(ArrayList(String))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed_path(v) }(d) => {
       d.path_collection = v;
     })
   ),
@@ -596,7 +607,7 @@ impl(
   ),
   variable_name : (fn(self : &Self) -> Option(String))(self.*.*.with(_vh_ei_variable_name)),
   set_variable_name : (fn(self : &Self, v : Option(String)) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.variable_name = v;
     })
   ),
@@ -608,7 +619,7 @@ impl(
   ),
   runtime_arg_exprs_in_order : (fn(self : &Self) -> Option(ArrayList(AstExpr)))(self.*.*.with(_vh_ei_runtime_arg_exprs_in_order)),
   set_runtime_arg_exprs_in_order : (fn(self : &Self, v : Option(ArrayList(AstExpr))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.runtime_arg_exprs_in_order = v;
     })
   ),
@@ -620,7 +631,7 @@ impl(
   ),
   deferred_drop_expressions : (fn(self : &Self) -> Option(ArrayList(AstExpr)))(self.*.*.with(_vh_ei_deferred_drop_expressions)),
   set_deferred_drop_expressions : (fn(self : &Self, v : Option(ArrayList(AstExpr))) -> unit)(
-    self.*.*.with_mut({ v }(d) => {
+    self.*.*.with_mut({ v : _boxed(v) }(d) => {
       d.deferred_drop_expressions = v;
     })
   ),
@@ -673,6 +684,7 @@ new_expr_info :: (fn(env : &Environment, ty : &TypeValue) -> ExprInfo)(
     value : Option(EvalValue).None,
     variable_name : Option(String).None,
     is_accessing_property : Option(bool).None,
+    marks : u16(0),
     runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)).None,
     control_flow : Option(ControlFlowFlags).None,
     deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
@@ -706,6 +718,7 @@ clone_expr_info_for_shared_begin_result :: (fn(src : &ExprInfo, env : &Environme
     value : src.value(),
     variable_name : src.variable_name(),
     is_accessing_property : src.is_accessing_property(),
+    marks : src.*.*.with(_vh_ei_marks),
     runtime_arg_exprs_in_order : src.runtime_arg_exprs_in_order(),
     control_flow : src.control_flow(),
     deferred_drop_expressions : src.deferred_drop_expressions(),
@@ -715,7 +728,22 @@ clone_expr_info_for_shared_begin_result :: (fn(src : &ExprInfo, env : &Environme
   )
 );
 // ---------------------------------------------------------------------------
-// ExprInfoRare accessors
+// ExprInfoRare accessors, and those of the marks
+_MARK_CASE_EXECUTED :: u16(0);
+_MARK_IS_PRIMITIVE_MATCH :: u16(2);
+_MARK_IS_INDEX_TRAIT_ADDRESS_OF :: u16(4);
+_MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT :: u16(6);
+_MARK_IS_ANONYMOUS_FUNCTION_DEFINITION :: u16(8);
+_mark :: (fn(info : &ExprInfo, at : u16, requires(at < u16(16)), ensures(r.is_none() || (info.*.*.with(_vh_ei_marks) != u16(0)))) -> (r : Option(bool)))({
+  bits := ((info.*.*.with(_vh_ei_marks) >> at) & u16(3));
+  if(bits == u16(0), .None, .Some(bits == u16(3)))
+});
+_set_mark :: (fn(info : &ExprInfo, at : u16, v : Option(bool), requires(at < u16(16)), ensures(_mark(info, at) == v)) -> unit)({
+  bits := match(v, .None => u16(0), .Some(true) => u16(3), .Some(false) => u16(1));
+  info.*.*.with_mut({ at, bits }(d) => {
+    d.marks = ((d.marks & ~(u16(3) << at)) | (bits << at));
+  });
+});
 _vh_expr_info_doc_comment :: (fn(d : &ExprInfoData) -> Option(String))(
   match(
     &d.rare,
@@ -886,66 +914,12 @@ expr_info_set_index_method_value :: (fn(info : &ExprInfo, v : &Option(EvalValue)
   _expr_info_rare_put(info, r);
   ()
 });
-_vh_expr_info_is_index_trait_address_of :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_index_trait_address_of,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_index_trait_address_of :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_index_trait_address_of)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_index_trait_address_of :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_index_trait_address_of = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
-_vh_expr_info_is_compile_time_only_assignment :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_compile_time_only_assignment,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_compile_time_only_assignment :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_compile_time_only_assignment)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_compile_time_only_assignment :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_compile_time_only_assignment = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
-_vh_expr_info_is_anonymous_function_definition :: (fn(d : &ExprInfoData) -> Option(bool))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.is_anonymous_function_definition,
-    .None => Option(bool).None
-  )
-);
-expr_info_is_anonymous_function_definition :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_anonymous_function_definition)
-);
-/// Skip-None setter: writing `.None` into an absent rare group is a no-op.
-expr_info_set_is_anonymous_function_definition :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  if(v.is_none() && info.*.*.with(_vh_ei_rare_is_none), {
-    return(());
-  });
-  mut(r) := _expr_info_rare_take(info);
-  r.is_anonymous_function_definition = v;
-  _expr_info_rare_put(info, r);
-  ()
-});
+expr_info_is_index_trait_address_of :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF));
+expr_info_set_is_index_trait_address_of :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_INDEX_TRAIT_ADDRESS_OF, v));
+expr_info_is_compile_time_only_assignment :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT));
+expr_info_set_is_compile_time_only_assignment :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_COMPILE_TIME_ONLY_ASSIGNMENT, v));
+expr_info_is_anonymous_function_definition :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_ANONYMOUS_FUNCTION_DEFINITION));
+expr_info_set_is_anonymous_function_definition :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_ANONYMOUS_FUNCTION_DEFINITION, v));
 _vh_expr_info_comptime_unrolled_bodies :: (fn(d : &ExprInfoData) -> Option(ArrayList(AstExpr)))(
   match(
     &d.rare,
@@ -1006,8 +980,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     converted_runtime_type : Option(TypeValue).None,
     runtime_destructurings : Option(ArrayList(RuntimeDestructuring)).None,
     dyn_call_trait_values : Option(ArrayList(EvalValue)).None,
-    case_executed : Option(bool).None,
-    is_primitive_match : Option(bool).None,
     primitive_pattern_values : Option(ArrayList(Option(EvalValue))).None,
     async_state_machine_struct_name : Option(String).None,
     closure_function_value : Option(EvalValue).None,
@@ -1019,9 +991,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     index_trait_ptr_type : Option(TypeValue).None,
     index_method_type : Option(TypeValue).None,
     index_method_value : Option(EvalValue).None,
-    is_index_trait_address_of : Option(bool).None,
-    is_compile_time_only_assignment : Option(bool).None,
-    is_anonymous_function_definition : Option(bool).None,
     comptime_unrolled_bodies : Option(ArrayList(AstExpr)).None,
     comptime_unrolled_steps : Option(ArrayList(AstExpr)).None,
     early_return_only_deferred_drop_expressions : Option(ArrayList(AstExpr)).None,
@@ -1117,24 +1086,12 @@ expr_info_set_dyn_call_trait_values :: (
   r.dyn_call_trait_values = v.clone();
   _expr_info_rare_put(info, r);
 });
-_vh_expr_info_case_executed :: (fn(d : &ExprInfoData) -> Option(bool))(match(&d.rare, .Some(r) => r.*.*.case_executed, .None => Option(bool).None));
-expr_info_case_executed :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_case_executed)
-);
-expr_info_set_case_executed :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  mut(r) := _expr_info_rare_take(info);
-  r.case_executed = v;
-  _expr_info_rare_put(info, r);
-});
-_vh_expr_info_is_primitive_match :: (fn(d : &ExprInfoData) -> Option(bool))(match(&d.rare, .Some(r) => r.*.*.is_primitive_match, .None => Option(bool).None));
-expr_info_is_primitive_match :: (fn(info : &ExprInfo) -> Option(bool))(
-  info.*.*.with(_vh_expr_info_is_primitive_match)
-);
-expr_info_set_is_primitive_match :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)({
-  mut(r) := _expr_info_rare_take(info);
-  r.is_primitive_match = v;
-  _expr_info_rare_put(info, r);
-});
+/// For cond/match: true when this branch was executed.
+expr_info_case_executed :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_CASE_EXECUTED));
+expr_info_set_case_executed :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_CASE_EXECUTED, v));
+/// True when a match dispatches on a primitive type (an integer or a bool).
+expr_info_is_primitive_match :: (fn(info : &ExprInfo) -> Option(bool))(_mark(info, _MARK_IS_PRIMITIVE_MATCH));
+expr_info_set_is_primitive_match :: (fn(info : &ExprInfo, v : Option(bool)) -> unit)(_set_mark(info, _MARK_IS_PRIMITIVE_MATCH, v));
 _vh_expr_info_primitive_pattern_values :: (fn(d : &ExprInfoData) -> Option(ArrayList(Option(EvalValue))))(
   match(
     &d.rare,
@@ -3620,6 +3577,17 @@ record_module_level_init_expr :: (fn(e : &AstExpr) -> unit)({
 get_module_level_init_exprs :: (fn() -> ArrayList(AstExpr))(
   g_module_level_init_exprs.with(_c_clone_exprs)
 );
+/// Take every init expression recorded so far out of the list: the modules they
+/// are of are evaluated, and no program of this process imports them yet.
+take_module_level_init_exprs :: (fn(ensures((r.len() == old(g_module_level_init_exprs.with(_c_clone_exprs).len())) && g_module_level_init_exprs.with(_c_clone_exprs).is_empty())) -> (r : ArrayList(AstExpr)))({
+  taken := get_module_level_init_exprs();
+  g_module_level_init_exprs.with_mut(xs => xs.clear());
+  taken
+});
+/// Put `exprs`, taken before, at the end of the list.
+restore_module_level_init_exprs :: (fn(exprs : ArrayList(AstExpr), ensures(g_module_level_init_exprs.with(_c_clone_exprs).len() >= old(exprs.len()))) -> unit)(
+  g_module_level_init_exprs.with_mut({ exprs }(xs) => xs.extend(exprs))
+);
 // `expr_contains_loop_terminator` was relocated to `./expr-traversal.yo`
 /// The Variables named `name` that node `key`'s recorded scope sees, innermost
 /// last: what codegen asks of a recorded env. Every codegen lookup through a
@@ -4167,7 +4135,7 @@ purge_executed_clone_metadata :: (fn(table : &ExprInfoTable, root : &AstExpr, lo
 expr_side_table_entry_count :: (fn() -> usize)(
   g_method_callee_types.with(_c_len_8) + g_type_qualified_calls.with(_c_len_15) + g_generic_callee_types.with(_c_len_8) + g_io_builtin_calls.with(_c_len_16) + g_method_callee_values.with(_c_len_13) + g_lowerings.with(_c_len_14) + g_immediate_old_value_drops.with(_c_len_14) + g_skipped_operand_drops.with(_c_len_17) + g_consume_releases.with(_c_len_15)
 );
-export(record_module_level_init_expr, get_module_level_init_exprs);
+export(record_module_level_init_expr, get_module_level_init_exprs, take_module_level_init_exprs, restore_module_level_init_exprs);
 /// The `global_asm(...)` texts of the program, in the order they were met, each
 /// with the place it is written at. The evaluator records the calls at the top
 /// level of a module and codegen those in the functions that it emits; one call
