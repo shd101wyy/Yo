@@ -1,6 +1,6 @@
 # Instances by substitution
 
-**Status: PROPOSED 2026-12-30. Nothing is built. For v0.2.99 at the earliest: the emission half needs the tree emitter
+**Status: PROPOSED 2026-12-30, not adopted. Nothing is built. For v0.2.99 at the earliest: the emission half needs the tree emitter
 gone ([`LOWERED_IR`](LOWERED_IR.md)).**
 
 Touches: LOWERED_IR.L-D2, EVALUATOR_PERFORMANCE.D3
