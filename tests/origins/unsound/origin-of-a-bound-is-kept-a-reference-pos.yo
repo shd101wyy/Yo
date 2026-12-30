@@ -1,0 +1,25 @@
+// expect: accept
+// The same with `Sink(&(str, q))`: what is kept lives as long
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+Sink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(put : (fn(self : &mut Self, v : T) -> unit)));
+K :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(struct(c : Option(T)));
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  K(T),
+  Sink(T)(
+    put : (fn(self : &mut Self, v : T) -> unit)({
+      self.c = .Some(v);
+    })
+  )
+);
+go :: (fn(generic(S : Type, q : Origin), s : &mut S, v : &(str, q), where(S <: Sink(&(str, q)))) -> unit)(s.put(v));
+main :: (fn() -> unit)({
+  b := String.from("hello heap string");
+  r := b.as_str();
+  mut(k) := K(&str)(c : .None);
+  go(&mut k, r);
+  match(k.c, .Some(s) => println(s), _ => ());
+});
+export(main);

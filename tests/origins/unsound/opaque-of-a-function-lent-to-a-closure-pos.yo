@@ -1,0 +1,21 @@
+// expect: accept
+// A plain function in an `Impl(Fn(...))` parameter, lent to a closure literal: the function holds nothing, and the
+// literal holds the loan of the parameter beside it
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ println } :: import("std/fmt");
+_scan :: (fn(own : &ArrayList(i32), wanted : &Impl(Fn(v : &i32) -> bool)) -> usize)({
+  (mut(i) : usize) = usize(0);
+  while((i < own.len()) && !wanted(&own(i)), i = (i + usize(1)), ());
+  i
+});
+first_where :: (fn(cell : &RefCell(ArrayList(i32)), wanted : Impl(Fn(v : &i32) -> bool)) -> usize)(
+  cell.with({ wanted : &wanted }(own) => _scan(own, wanted))
+);
+main :: (fn() -> unit)({
+  c := RefCell(ArrayList(i32)).new(ArrayList(i32).new());
+  big := (fn(v : &i32) -> bool)(v.* > i32(3));
+  println(first_where(&c, big));
+  println(first_where(&c, v => !big(v)));
+});
+export(main);
