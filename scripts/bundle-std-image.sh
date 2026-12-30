@@ -7,6 +7,7 @@
 # a warning named in the job's summary, not the end of the release.
 set -uo pipefail
 B=$(cd "$2" && pwd) || exit 1
+command -v cygpath > /dev/null && B=$(cygpath -m "$B")
 NAME=$(basename "$B")
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 W=$(mktemp -d) && trap 'rm -rf "$W"' EXIT && cd "$W" || exit 1
@@ -21,7 +22,7 @@ case $1 in
     ;;
   smoke)
     YO_IMAGE_VERBOSE=1 "$B/bin/yo" check image.yo > image.log 2>&1 || { cat image.log; exit 1; }
-    if grep -qx "image: used" image.log; then
+    if grep -q "^image: used" image.log; then
       echo "std image smoke: used"
     else
       grep "^image: " image.log || true
