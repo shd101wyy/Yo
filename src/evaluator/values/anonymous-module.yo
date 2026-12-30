@@ -14,6 +14,7 @@
 { scope_release_depth, scope_release_set_depth } :: import("../../expr-info.yo");
 { reject_idle_tests } :: import("../test-body.yo");
 { loan_errors_swallowed } :: import("../loans/rejections.yo");
+{ unanswered_error } :: import("../loans/expected.yo");
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
@@ -1325,6 +1326,11 @@ evaluate_anonymous_module_begin_exprs :: (
   if(defer_definitions, {
     match(judge_module_end(), .Some(e0612) => return(.Err(e0612)), .None => ());
     match(judge_pending_unsafe_wraps(), .Some(e1002) => return(.Err(e1002)), .None => ());
+    // The outermost walk is the program's: whatever calls a function has been
+    // evaluated.
+    if(prev_mod_exprs.is_none(), {
+      match(unanswered_error(), .Some(waiting) => return(.Err(dyn(Box.new(waiting)))), .None => ());
+    });
   });
   .Ok(result)
 });

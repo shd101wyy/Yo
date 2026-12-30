@@ -1552,17 +1552,22 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
   g_keep = keeps;
   mut(texts) := ArrayList(String).new();
   for(&loan_errors_past(kept), err => texts.push(error_message_text(&dyn(Box.new(err.clone())))));
-  if(texts.is_empty(), {
-    for(&inner, call => {
-      if(!calls.contains(call), {
-        mut(both) := calls.clone();
-        both.push(call.*);
-        match(
-          expected_error_at(call.*),
-          .Some(expected) => match(unexpected(&expected, &_refused_with(spec, infos, both)), .Some(err) => texts.push(error_message_text(&dyn(Box.new(err)))), .None => ()),
-          .None => ()
-        );
-      });
+  // An argument inside of this one has its answer with it.
+  for(&inner, call => {
+    if(!calls.contains(call), {
+      mut(both) := calls.clone();
+      both.push(call.*);
+      match(
+        expected_error_at(call.*),
+        .Some(expected) => {
+          raised := if(texts.is_empty(), _refused_with(spec, infos, both), ArrayList(String).new());
+          wrong := unexpected(&expected, &raised);
+          if(texts.is_empty(), {
+            match(wrong, .Some(err) => texts.push(error_message_text(&dyn(Box.new(err)))), .None => ());
+          });
+        },
+        .None => ()
+      );
     });
   });
   texts
@@ -1593,9 +1598,11 @@ _judge_arguments :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : &Array
 /// error. The pass answers when the body around it is judged, and its errors are
 /// that body's; an argument that stands in no body is judged at once. What is
 /// wrong with the call now is the result: where nothing judges, that nothing
-/// refused the argument.
+/// refused the argument. An answer that never comes is an error where the
+/// evaluation ends (`unanswered_error`).
 yir_expected_error :: (fn(call : ExprId, expected : ExpectedError, ctx : &EvalContext, ensures(err.is_some() || pass_decides())) -> (err : Option(YoError)))({
-  if(!yir_on() || !pass_decides() || (ctx.ctfe_depth > usize(0)), {
+  at_compile_time := match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => match(&fb.func_type, .Some(t) => is_function_type_and_returns_comptime_value(t), .None => false), .None => false);
+  if(!yir_on() || !pass_decides() || (ctx.ctfe_depth > usize(0)) || at_compile_time, {
     return(.Some(expected.otherwise.clone()));
   });
   if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
