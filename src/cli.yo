@@ -77,7 +77,7 @@
   debug_knob
 } :: import("./utils.yo");
 { Command, ExitStatus, Output, Stdio } :: import("std/process/command");
-{ kill } :: import("std/sys/process");
+{ kill, waitpid : await_process } :: import("std/sys/process");
 { on_signal, off_signal, SignalHandler } :: import("std/sys/signal");
 { IoError } :: import("std/sys/errors");
 { close_sync } :: import("std/sys/file");
@@ -150,7 +150,7 @@
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
 { YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_emit_c, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
-{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
+{ stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { run_kernel } :: import("./kernel-command.yo");
@@ -185,6 +185,8 @@
   mm_reset,
   mm_resolve_entry_abs,
   mm_set_project_root,
+  mm_evaluate_std_module,
+  mm_has_prelude_env,
   mm_register_manifest_import_roots,
   mm_invalidate_document,
   mm_eval_entry_exprs,
@@ -225,11 +227,13 @@
 { register_evaluate_expression, set_evaluator_deadline, evaluator_deadline_tripped, evaluator_deadline_message } :: import("./evaluator/exprs/dispatch.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./evaluator/values/anonymous-module.yo");
 { decode_str_lit_escapes } :: import("./evaluator/values/string.yo");
-{ clear_module_cache, module_cache_keys } :: import("./evaluator/module-loader.yo");
+{ clear_module_cache, module_cache_keys, module_cache_has } :: import("./evaluator/module-loader.yo");
 { print_await_graph_if_requested } :: import("./evaluator/async/await-analysis.yo");
 { resolve_module_path_ex, lookup_import_root, module_name_offends, module_name_kebab, renamed_module_candidates } :: import("./evaluator/exprs/import.yo");
 { reset_trait_type_args, lookup_trait_ctor_fid, lookup_trait_type_args } :: import("./expr-info.yo");
-{ run_check_watch, run_watch_once, watch_snapshot, wait_for_change } :: import("./check-watch.yo");
+{ run_check_watch, run_watch_once, watch_snapshot, changed_since, wait_for_change } :: import("./check-watch.yo");
+{ ROUND_NOTES_VARIABLE, begin_round, starts_with_std } :: import("./build-copies.yo");
+{ fork_supported, fork_process, wait_for_child, end_child } :: import("./fork.yo");
 {
   lookup_explain,
   registry_entries,
@@ -995,15 +999,11 @@ _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
   yir_keep_bodies(true);
   yir_set_mode(YirMode.All);
 });
-/// What was printed on stdout is there for a reader at once.
-_flush_stdout :: (fn() -> unit)({
-  unsafe(fflush(.Some(stdout)));
-});
 /// A part of a report on stdout, not kept back until the run ends.
 _print_part :: (fn(text : &String) -> unit)(
   if(!text.is_empty(), {
     println(text);
-    _flush_stdout();
+    flush_stdout();
   })
 );
 /// Prove what can be proved of the checks written in the modules the command
@@ -7291,14 +7291,17 @@ run_compile :: (
     // EMISSION names (temps, labels) are per-artifact: reset on EVERY
     // compile, warm included, so the same site mints the same C name in
     // every compile of one process (the identity counters below are a
-    // different namespace and stay cold-only).
-    emission_occurrence_reset();
+    // different namespace and stay cold-only). What this process evaluated
+    // before a round of `build --watch` has its names already, and the emitter
+    // numbers the temporaries of a site by their counts: a second temporary
+    // with the count of one of those would be taken for it.
+    if(!starts_with_std(), emission_occurrence_reset());
     // They are made from positions, and a clean build has the rows of the text.
     assert(!parses_have_rows(), "rows of a watch in a compile");
     fresh_local_counts_reset();
     ref_spill_counter_reset();
     closure_capture_counter_reset();
-    if(!warm_reuse && !watch_mode, {
+    if(!warm_reuse && !watch_mode && !starts_with_std(), {
       // Ids are mint-ordinal-shaped, so a COLD compile resets the counters
       // (fresh-process no-op; hygiene for multi-compile processes). A WARM
       // pass must NOT reset: its cached modules skip their mints, so the
@@ -7331,8 +7334,8 @@ run_compile :: (
     // depfile naming a previous compile's inputs would over-invalidate.
     reset_input_files();
     (shared_info_table : ExprInfoTable) = expr_info_table_new();
-    if(warm_reuse || watch_mode, {
-      // watch_mode: the artifact compile REUSES the resident universe (see
+    if(warm_reuse || watch_mode || starts_with_std(), {
+      // watch_mode, and a round of `build --watch`: the artifact compile REUSES the resident universe (see
       // the reset gating above), so it must also reuse mm's shared
       // ExprInfoTable — a fresh table would orphan the cached modules' node
       // infos (their bodies are not re-evaluated on a cache hit) and codegen
@@ -8766,14 +8769,7 @@ _exec_argv :: (fn(exec_cstrs : &ArrayList(ArrayList(u8))) -> unit)({
 // its pages go back to the system. Each worker's stdout and stderr go to files
 // the runner replays in file order, so the stream, the totals and the exit
 // code are the sequential runner's. POSIX only (Linux, macOS).
-//
-// `reset_io_backend` is the async runtime's per-thread backend teardown
-// (std/sys/process); `last_errno` reads errno (std/libc/errno).
-{ reset_io_backend } :: import("std/sys/process");
 { last_errno } :: import("std/libc/errno");
-/// A `YO_TEST_FORK` worker that exited: its pid (-1 when no child is left)
-/// and its raw wait status.
-_TestForkExit :: struct(pid : i32, status : i32);
 /// The verdict a worker hands back in `<base>.res`.
 _TestForkVerdict :: struct(passed : usize, failed : usize, bailed : bool);
 /// The runner's forked workers, one entry per file in file order.
@@ -8794,43 +8790,6 @@ _TestForkPool :: struct(
   /// would never have run their files.
   bailed : bool
 );
-/// Whether this host runs `YO_TEST_FORK` workers.
-_test_fork_supported :: (fn() -> bool)(
-  cond(
-    (platform == Platform.Linux) => true,
-    (platform == Platform.Macos) => true,
-    true => false
-  )
-);
-/// fork(2) for one worker, or -1 on a host without fork (the runner then keeps
-/// its in-process path).
-_test_fork :: (fn() -> i32)(
-  cond(
-    (platform == Platform.Linux) => _test_fork_posix(),
-    (platform == Platform.Macos) => _test_fork_posix(),
-    true => i32(-1)
-  )
-);
-/// Two things happen before the fork:
-/// - stdio is flushed, or a buffered line would print twice, once from each
-///   process;
-/// - this thread's event loop is torn down. An io_uring ring is a shared
-///   mapping plus a descriptor, so a child that kept it would submit into, and
-///   reap from, the parent's ring (a kqueue is not inherited at all). Each
-///   process creates a fresh backend at its next submission.
-///
-/// The runner forks only between files, where no operation is in flight, and
-/// from the only thread that runs: the compiler starts no thread, and the
-/// process's first thread only waits in pthread_join for the big-stack thread
-/// `main` runs on, which is this one. The child has this thread alone, so it
-/// inherits no lock another thread held.
-_test_fork_posix :: (fn() -> i32)({
-  { fork } :: import("std/libc/unistd");
-  unsafe(fflush(.Some(stdout)));
-  unsafe(fflush(.Some(stderr)));
-  reset_io_backend();
-  i32(unsafe(fork()))
-});
 /// In a worker: send stdout and stderr to `<base>.out` and `<base>.err`, the
 /// files the runner replays. A worker that cannot open them exits at once, and
 /// the runner reports the file as ending without a verdict.
@@ -8854,7 +8813,6 @@ _test_fork_redirect :: (fn(base : &String) -> unit)({
 /// exit. `_exit`, not `exit`: the runner's exit-time work belongs to the
 /// runner.
 _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
-  { _exit } :: import("std/libc/unistd");
   { open_sync, write_sync } :: import("std/sys/file");
   { O_WRONLY, O_CREAT, O_TRUNC, DEFAULT_FILE_MODE } :: import("std/sys/constants");
   text := `${v.passed.to_string()} ${v.failed.to_string()} ${if(v.bailed, String.from("1"), String.from("0"))}\n`;
@@ -8864,29 +8822,7 @@ _test_fork_finish :: (fn(base : &String, v : _TestForkVerdict) -> unit)({
     _w := unsafe(write_sync(fd, text.ptr().unwrap(), u32(text.len()), u64(0)));
     close_sync(fd);
   });
-  unsafe(fflush(.Some(stdout)));
-  unsafe(fflush(.Some(stderr)));
-  unsafe(_exit(int(0)));
-});
-/// Block until one worker exits.
-_test_fork_wait_any :: (fn() -> _TestForkExit)(
-  cond(
-    (platform == Platform.Linux) => _test_fork_wait_any_posix(),
-    (platform == Platform.Macos) => _test_fork_wait_any_posix(),
-    true => _TestForkExit(pid : i32(-1), status : i32(0))
-  )
-);
-/// `waitpid(-1)`: while the pool runs, the workers are the runner's only
-/// children (every batch compile and test binary is a worker's own child).
-_test_fork_wait_any_posix :: (fn() -> _TestForkExit)({
-  { waitpid } :: c_include("<sys/wait.h>", waitpid : (fn(pid : int, status : *int, options : int) -> int));
-  { EINTR } :: import("std/libc/errno");
-  (st : int) = int(0);
-  (r : int) = unsafe(waitpid(int(-1), addr_of(st), int(0)));
-  while((r < int(0)) && (last_errno() == i32(EINTR)), {
-    r = unsafe(waitpid(int(-1), addr_of(st), int(0)));
-  });
-  _TestForkExit(pid : i32(r), status : i32(st))
+  end_child(i32(0));
 });
 /// A whole file's bytes as text, or "" when it cannot be read.
 _test_fork_slurp :: (fn(path : &String) -> String)({
@@ -8975,7 +8911,9 @@ _test_fork_replay_ready :: (fn(pool : &mut _TestForkPool, bail : bool) -> unit)(
 _test_fork_settle :: (fn(pool : &mut _TestForkPool, max_running : usize, bail : bool) -> unit)({
   _test_fork_replay_ready(pool, bail);
   while(pool.running > max_running, {
-    ex := _test_fork_wait_any();
+    // While the pool runs, the workers are the runner's only children (every batch compile and
+    // test binary is a worker's own child).
+    ex := wait_for_child(i32(-1));
     (wi : usize) = usize(0);
     while(wi < pool.pids.len(), {
       wpid := match(pool.pids.get(wi).copied(), .Some(p) => p, .None => i32(0));
@@ -9764,7 +9702,7 @@ run_test :: (
     ),
     .Err(_) => ()
   );
-  if((fork_workers > usize(0)) && !_test_fork_supported(), {
+  if((fork_workers > usize(0)) && !fork_supported(), {
     if(human, {
       eprintln(String.from("test: YO_TEST_FORK needs fork(2) (Linux, macOS); running the files without workers"));
     });
@@ -10165,7 +10103,7 @@ run_test :: (
         break;
       });
       wbase := `${fork_dir}/yo-test-fork-${runner_pid}-${fi.to_string()}`;
-      wpid := _test_fork();
+      wpid := fork_process();
       cond(
         (wpid > i32(0)) => {
           fork_pool.pids.push(wpid);
@@ -12393,6 +12331,8 @@ _watch_round_args :: (fn(argv : &ArrayList(String), ensures(r.len() <= argv.len(
 /// while it ran, or 0.
 (mut(g_watch_round_pid) : i32) = i32(0);
 (mut(g_watch_signal) : i32) = i32(0);
+/// The signals that `_catch_watch_signals` has a handler for now.
+(g_watch_caught : RefCell(ArrayList(i32))) = RefCell(ArrayList(i32)).new(ArrayList(i32).new());
 /// In a signal handler: pass `signum` on to the round's process.
 _end_watch_round :: (fn(signum : i32) -> unit)({
   g_watch_signal = signum;
@@ -12403,69 +12343,166 @@ _end_watch_round :: (fn(signum : i32) -> unit)({
 _on_watch_sighup :: (fn(data : *u8) -> unit)(_end_watch_round(i32(1)));
 _on_watch_sigint :: (fn(data : *u8) -> unit)(_end_watch_round(i32(2)));
 _on_watch_sigterm :: (fn(data : *u8) -> unit)(_end_watch_round(i32(15)));
-/// One round of `yo build --watch`: a `yo build` of its own with the arguments
-/// `round_args`, so that a round is a clean build and nothing of an earlier one
-/// is left in it. It shares the watch's terminal, streams and process group. A
-/// failed build does not end the watch.
-///
-/// A signal that ends the watch ends the round's process first. Ctrl-C reaches
-/// both by itself; a `kill` of the watch does not, so it is passed on. Windows
-/// has only Ctrl-C.
-_run_watch_round :: (fn(round_args : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
-  self_exe := args().get(usize(0)).cloned().unwrap_or(String.from("yo"));
+/// From here to `_release_watch_signals` a signal that ends the watch ends the round's process
+/// first. Ctrl-C reaches both by itself; a `kill` of the watch does not, so it is passed on.
+/// Windows has only Ctrl-C.
+_catch_watch_signals :: (fn() -> unit)({
   g_watch_round_pid = i32(0);
   g_watch_signal = i32(0);
-  mut(caught) := ArrayList(i32).new();
   if(platform != Platform.Windows, {
+    mut(caught) := ArrayList(i32).new();
     if(_test_catch_signal(i32(1), _on_watch_sighup), caught.push(i32(1)));
     if(_test_catch_signal(i32(2), _on_watch_sigint), caught.push(i32(2)));
     if(_test_catch_signal(i32(15), _on_watch_sigterm), caught.push(i32(15)));
+    _none := g_watch_caught.replace(caught);
   });
-  _flush_stdout();
-  child := try(io.await(Command.new(self_exe.as_str()).args(round_args).spawn(io)));
-  g_watch_round_pid = child.id();
+});
+/// `pid` is the round's process.
+_round_started :: (fn(pid : i32) -> unit)({
+  g_watch_round_pid = pid;
   // One that came before the process was there.
   if(g_watch_signal != i32(0), _end_watch_round(g_watch_signal));
-  ended := io.await(child.wait(io));
+});
+_release_watch_signals :: (fn() -> unit)({
   g_watch_round_pid = i32(0);
+  caught := g_watch_caught.replace(ArrayList(i32).new());
   for(&caught, signum => {
     _rc := off_signal(signum.*);
   });
   if(g_watch_signal != i32(0), {
     _rc := kill(i32(process_id()), g_watch_signal);
   });
-  status := try(ended);
-  if(status.signal() != i32(0), {
-    eprintln(`build: FAILED — the build was ended by signal ${status.signal().to_string()}`);
+});
+/// One round of `yo build --watch`: a `yo build` with the arguments `round_args` in a process of
+/// its own, so that nothing of an earlier round is left in it. That is a copy of this one, which
+/// has evaluated nothing but std; without fork(2), it is a new process. What the round read is left
+/// in `notes_path` (`build-copies.yo`). It shares the watch's terminal,
+/// streams and process group. A failed build does not end the watch.
+_run_watch_round :: (fn(round_args : &ArrayList(String), notes_path : &String, holds_std : bool, io : Io) -> Result(unit, AnyError))({
+  program := args().get(usize(0)).cloned().unwrap_or(String.from("yo"));
+  mut(command) := ArrayList(String).new();
+  command.push(program.clone());
+  command.extend(round_args.clone());
+  flush_stdout();
+  _catch_watch_signals();
+  pid := if(_rounds_are_copies(), fork_process(), i32(-1));
+  if(pid == i32(0), {
+    // A signal that came before the fork is the watch's.
+    g_watch_signal = i32(0);
+    _release_watch_signals();
+    begin_round(notes_path, holds_std, _run_command);
+    _run_command(command, io);
+    end_child(i32(0));
+  });
+  ended := if(pid > i32(0), {
+    _round_started(pid);
+    io.await(await_process(pid, i32(0), io))
+  }, {
+    _set := proc_env.set_var(ROUND_NOTES_VARIABLE, notes_path.as_str());
+    child := try(io.await(Command.new(program.as_str()).args(round_args).spawn(io)));
+    _round_started(child.id());
+    match(io.await(child.wait(io)), .Ok(status) => status.signal(), .Err(_) => i32(0))
+  });
+  _release_watch_signals();
+  if((ended > i32(0)) && ((ended & i32(127)) != i32(0)), {
+    eprintln(`build: FAILED — the build was ended by signal ${(ended & i32(127)).to_string()}`);
   });
   .Ok(())
 });
-/// `yo build --watch`: a round, then one more after every change of a `.yo` file
-/// below the current directory. The files are listed and their state is read
-/// before a round starts, so an edit made while it runs starts the next one,
-/// and a new file is watched from the next round on.
+/// Whether a round is a copy of the watch. `YO_DEBUG_WATCH_PROCESSES=1` makes each a new process,
+/// as on a host without fork(2).
+_rounds_are_copies :: (fn(ensures(!r || fork_supported())) -> (r : bool))(fork_supported() && debug_knob(`YO_DEBUG_WATCH_PROCESSES`).is_none());
+/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first,
+/// until one of `files` changes; what changed. None of the project's modules is named or
+/// evaluated here.
+_hold_std :: (
+  fn(
+    keys : &ArrayList(String),
+    files : &ArrayList(String),
+    stats : &mut HashMap(String, String),
+    io : Io,
+    ensures(match(&r, .Ok(changed) => (changed.len() <= files.len()), .Err(_) => true))
+  ) -> (r : Result(ArrayList(String), AnyError))
+)({
+  std_path := resolve_std_path();
+  // A compile that starts from here lists what std's modules read, with the hash of each.
+  set_input_hashing(true);
+  if(!mm_has_prelude_env(), {
+    table := expr_info_table_new();
+    mm_set_shared_expr_info_table(&table);
+    if(!try(mm_preload_prelude(&std_path, false, io)), return(.Ok(ArrayList(String).new())));
+    try(_index_std_exports(&std_path, io));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < keys.len(), i = (i + usize(1)), {
+    key := keys(i).clone();
+    if((key != PRELUDE_MODULE_KEY) && key.ends_with(".yo") && !module_cache_has(&key), {
+      changed := changed_since(files, &mut stats.*, io);
+      if(!changed.is_empty(), return(.Ok(changed)));
+      _ok := mm_evaluate_std_module(&key, &std_path);
+    });
+  });
+  .Ok(ArrayList(String).new())
+});
+/// `yo build --watch`: a round, then one more after every change of a `.yo` file below the
+/// current directory, of the manifest there, or of a file that a round read. The files are
+/// listed and their state is read before a round starts, so an edit made while it runs starts
+/// the next one, and a new file is watched from the next round on. Between two rounds the watch
+/// evaluates what they used of std; when a file of that changes, it starts anew.
 _run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, AnyError))({
   round_args := _watch_round_args(&args());
+  notes_path := `${temp_dir()}/yo-build-watch-${process_id().to_string()}`;
+  set_std_module_root(&resolve_std_path());
   (mut(round_no) : usize) = usize(0);
+  // The paths of what the rounds so far read, and the keys of those of std.
+  mut(files_read) := HashSet(String).new();
+  mut(std_used) := ArrayList(String).new();
+  mut(stats) := HashMap(String, String).new();
   while(true, {
-    files := try(collect_check_files(String.from("."), ArrayList(String).new(), io));
-    stats := HashMap(String, String).new();
-    watch_snapshot(&files, &mut stats, io);
+    listed := try(collect_check_files(String.from("."), ArrayList(String).new(), io));
+    mut(files) := listed.clone();
+    files.push(String.from(MANIFEST_FILENAME));
+    files.push(String.from("yo.lock"));
+    known := files.iter().map(f => canonical_module_file(f)).collect(HashSet(String));
+    for(&files_read, f => if(!known.contains(f), files.push(f.clone())));
+    // What changed since the wait ended.
+    if(changed_since(&files, &mut stats, io).iter().any(f => _is_held(f)), _restart());
     round_t0 := Instant.now();
-    try(_run_watch_round(&round_args, io));
+    try(_run_watch_round(&round_args, &notes_path, mm_has_prelude_env(), io));
     round_no = (round_no + usize(1));
     if(profile, {
       eprintln(`profile: watch round ${round_no.to_string()} ${_fmt_profile_ms(round_t0.elapsed().as_nanos())}`);
     });
     if(round_no == usize(1), {
-      println(`build: watching ${files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
-      _flush_stdout();
+      println(`build: watching ${listed.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
+      flush_stdout();
     });
-    changed := wait_for_change(&files, &mut stats, poll_ms, io);
+    if(io.await(exists(Path.new(notes_path.as_str()), io)), {
+      notes := try(io.await(read_to_string(Path.new(notes_path.as_str()), io)));
+      mut(elsewhere) := ArrayList(String).new();
+      for(notes.split("\n"), name => {
+        entry := name.to_string();
+        path := module_fs_path(&entry);
+        if(files_read.insert(path.clone()), {
+          if(!known.contains(&path), elsewhere.push(path));
+          if(is_std_module_key(&entry), std_used.push(entry));
+        });
+      });
+      try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+      watch_snapshot(&elsewhere, &mut stats, io);
+      files.extend(elsewhere);
+    });
+    mut(changed) := if(_rounds_are_copies() && !std_used.is_empty(), try(_hold_std(&std_used, &files, &mut stats, io)), ArrayList(String).new());
+    if(changed.is_empty(), {
+      changed = wait_for_change(&files, &mut stats, poll_ms, io);
+    });
     println(`build: ${changed.len().to_string()} file(s) changed — rebuilding`);
+    if(changed.iter().any(f => _is_held(f)), _restart());
   });
   .Ok(())
 });
+/// Whether this process may have evaluated what is in the file `path`.
+_is_held :: (fn(path : &String) -> bool)(mm_has_prelude_env() && is_std_module_key(&canonical_module_path(path)));
 /// `-j N` — nodes per DAG level (§4.8). Zero, a non-number or a negative
 /// value is an error rather than a silent 1: a mistyped `-j` should not look
 /// like a sequential build.
@@ -12644,6 +12681,15 @@ run_build_cmd :: (
     );
     ai = (ai + usize(1));
   });
+  match(
+    proc_env.var(ROUND_NOTES_VARIABLE),
+    .Ok(notes_path) => {
+      // Not for a build that this one's program starts.
+      _gone := proc_env.remove_var(ROUND_NOTES_VARIABLE);
+      begin_round(&notes_path, false, _run_command);
+    },
+    .Err(_) => ()
+  );
   if(watch, {
     return(_run_build_watch(poll_ms, profile, io));
   });
@@ -14783,11 +14829,12 @@ Result 的即时值：函数用不到没有交给它的东西。
     "kernel" => Option(String).Some(
       tr(
         `Usage: yo kernel check <export> [options]
+       yo kernel check - [options]
 
 Judge a file that Lean's exporter wrote (lean4export, NDJSON format 3.2.0):
 every declaration in it is checked against the rules of Lean 4's type theory,
 in the environment of the declarations before it. No Lean is needed, and no
-Yo source is read.
+Yo source is read. The file is read as a stream; '-' reads standard input.
 
 Exit codes:
   0                         Accepted: every declaration was checked and holds
@@ -14798,20 +14845,23 @@ Exit codes:
                             partial declarations were not looked at
 
 Options:
-  --axioms <name,...>       Refuse an export that states any other axiom
-                            (default: every axiom is allowed, and listed).
+  --axioms <name,...>       Refuse a declaration that uses any other axiom
+                            (default: every axiom is allowed, and listed). One
+                            that nothing uses is listed apart, and allowed.
                             propext, Classical.choice and Quot.sound must also
                             state what they state in Lean; for any other name the
                             list bounds the name and not the statement
 
 Examples:
   $ yo kernel check proofs.ndjson
-  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`,
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound
+  $ lean4export Init | yo kernel check -`,
         `用法：yo kernel check <export> [options]
+      yo kernel check - [options]
 
 检查 Lean 导出器写出的文件（lean4export，NDJSON 格式 3.2.0）：其中每个
 声明都在它之前的声明构成的环境中，按 Lean 4 类型论的规则检查。不需要
-Lean，也不读取 Yo 源码。
+Lean，也不读取 Yo 源码。文件以流的方式读取；'-' 表示读取标准输入。
 
 退出码：
   0                         已接受：每个声明都已检查并且成立
@@ -14821,15 +14871,17 @@ Lean，也不读取 Yo 源码。
                             声明未被检查
 
 选项：
-  --axioms <name,...>       拒绝声明了其他公理的导出文件
+  --axioms <name,...>       拒绝使用了其他公理的声明
                             （默认：允许所有公理，并列出它们）。
+                            没有声明使用的公理单独列出，并且允许。
                             propext、Classical.choice 和 Quot.sound 还必须与它们
                             在 Lean 中的陈述一致；对其他名字，列表只限定名字，
                             不限定它陈述什么
 
 示例：
   $ yo kernel check proofs.ndjson
-  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound`
+  $ yo kernel check proofs.ndjson --axioms propext,Classical.choice,Quot.sound
+  $ lean4export Init | yo kernel check -`
       )
     ),
     "explain" => Option(String).Some(
@@ -15073,7 +15125,7 @@ _exit_on_error :: (fn(err : AnyError) -> unit)({
   unsafe(exit(code));
 });
 /// The `yo` command line; its error is reported by `main`.
-_run_main :: (fn(io : Io) -> Result(unit, AnyError))({
+_run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError))({
   // The error-rendering format: `--error-format human|short|json` (global,
   // stripped before subcommand dispatch, like --std-path) or the
   // YO_ERROR_FORMAT env var (lower precedence). Set BEFORE anything can
@@ -15083,7 +15135,7 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
   if(env_fmt.is_ok(), {
     err_format = env_fmt.unwrap_or(String.from(""));
   });
-  raw_argv0 := args();
+  raw_argv0 := command;
   argv0 := ArrayList(String).new();
   ai0 := usize(0);
   while(ai0 < raw_argv0.len(), {
@@ -15435,7 +15487,12 @@ _run_main :: (fn(io : Io) -> Result(unit, AnyError))({
 /// (plans/verdicts/VERDICTS-113-c0-genb-roots.md Q2).
 cli_main :: (fn(io : Io) -> unit)({
   set_verifier_walks(false);
-  ran := _run_main(io);
+  _run_command(args(), io);
+});
+/// Runs the command line `command`, its first element the program's name, to its end. A command
+/// that fails ends the process.
+_run_command :: (fn(command : ArrayList(String), io : Io) -> unit)({
+  ran := _run_main(command, io);
   // The YIR builder's counts of the run, when its knob is on.
   _print_yir_counts();
   match(ran, .Ok(_) => (), .Err(err) => _exit_on_error(err))

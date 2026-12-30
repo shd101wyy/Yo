@@ -33,7 +33,7 @@ json :: import("std/encoding/json");
 { parse_from_row } :: import("../parser.yo");
 { package_root } :: import("../manifest.yo");
 { source_display_path } :: import("../source-display.yo");
-{ Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, body_obligations } :: import("./yir/gen.yo");
+{ Bodies, BodyObligations, CheckAnswer, CheckObligation, HeadEdge, Question, body_obligations, held_guesses } :: import("./yir/gen.yo");
 { Graph } :: import("./lean/graph.yo");
 { slice_file, SLICE_SHA256 } :: import("./lean/slice.yo");
 { Prover, Outcome, Reason, Limits, default_limits } :: import("./lean/prove.yo");
@@ -250,6 +250,8 @@ _names_of :: (fn(bodies : &Bodies, which : &ArrayList(usize), ensures(r.len() ==
 FUNCTION_WORK :: usize(2000000000);
 NODE_WORK :: usize(100);
 FIRST_WORK :: usize(2000000);
+/// The proofs of a function's guesses may take one part in so many of its steps.
+_GUESS_SHARE :: usize(16);
 _first_limits :: (fn(ensures(r.work == FIRST_WORK)) -> (r : Limits))({
   mut(few) := default_limits();
   few.work = FIRST_WORK;
@@ -319,6 +321,9 @@ _Judge :: struct(
   left : usize,
   /// Whether a check is tried with all steps now.
   again : bool,
+  /// Which guesses of the function at hand are proved (`held_guesses`), once
+  /// a check was not proved without them.
+  held : Option(ArrayList(bool)),
   /// The accepted theorems as records for another checker (net N5), when they
   /// are asked for.
   records : Option(Writer)
@@ -330,9 +335,9 @@ impl(
       Prover.shipped(&slice_file(std_path.as_str()), io),
       .Ok(p) => {
         records := if(record, Option(Writer).Some(Writer.new(p.session.ck.st.mark())), Option(Writer).None);
-        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, records : records)
+        Self(prover : .Some(p), closed : String.new(), known : _read_verdicts(known), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, held : .None, records : records)
       },
-      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, records : .None)
+      .Err(why) => Self(prover : .None, closed : why, known : HashMap(String, _Verdict).new(), fresh : ArrayList(String).new(), failed : ArrayList(String).new(), failed_seen : HashSet(String).new(), left : FUNCTION_WORK, again : false, held : .None, records : .None)
     )
   ),
   /// The verdict on `g`, whose text has the sha256 `key`: of its first try, or,
@@ -502,22 +507,74 @@ _ask_one :: (fn(judge : &mut _Judge, found : &BodyObligations, nth : usize, requ
       if(judge.left == usize(0), {
         return(_unasked(`not tried: the checks of this function that were tried before it took all the steps it may use`));
       });
-      posed := found.pose(q);
-      match(
-        Graph.of(&posed.query),
-        .Err(why) => _unasked(`the prover does not read it: ${why}`),
-        .Ok(g) => {
-          written := (g.nodes.len() * NODE_WORK);
-          key := sha256_hex(&g.bytes());
-          v := judge.ask(g, &key);
-          judge.left = judge.left.saturating_sub(v.work + written);
-          unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
-          _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
-        }
-      )
+      guesses := found.guesses_in(q);
+      // Until a check needs them no guess is tried. From then on each check is
+      // asked once, with those that hold.
+      if(judge.held.is_none() || guesses.is_empty(), {
+        first := _ask_question(judge, found, q, &ArrayList(bool).new());
+        if(first.verdict.proved || guesses.is_empty(), {
+          return(first);
+        });
+        now := _held(judge, found);
+        if(!guesses.iter().any({ &now }(g) => now(g.*)), {
+          return(first);
+        });
+      });
+      held := _held(judge, found);
+      mut(second) := _ask_question(judge, found, q, &held);
+      // A guess that is proved through a body stands on that body.
+      if(
+        second.verdict.proved,
+        for(
+          &guesses,
+          g => if(held(g.*), {
+            guess := found.guesses.index(g.*);
+            for(&guess.asks, a => _add_new(&mut second.through, &a.through));
+          })
+        )
+      );
+      second
     }
   )
 );
+/// What comes of `q` with the guesses that `held` has for facts.
+_ask_question :: (fn(judge : &mut _Judge, found : &BodyObligations, q : &Question, held : &ArrayList(bool), ensures(r.verdict.proved || !r.verdict.why.is_empty())) -> (r : _Asked))({
+  posed := found.pose_with(q, held);
+  match(
+    Graph.of(&posed.query),
+    .Err(why) => _unasked(`the prover does not read it: ${why}`),
+    .Ok(g) => {
+      written := (g.nodes.len() * NODE_WORK);
+      key := sha256_hex(&g.bytes());
+      v := judge.ask(g, &key);
+      judge.left = judge.left.saturating_sub(v.work + written);
+      unknown := if(v.proved, ArrayList(String).new(), _gaps_text(&posed.lost));
+      _Asked(verdict : v, key : key, unknown : unknown, through : q.through.clone())
+    }
+  )
+});
+/// Which guesses of `found`, the function at hand, are proved. Their proofs may
+/// take a share of the function's steps and leave the others to its checks. A
+/// guess that ran out of steps is not tried again: most of those are false.
+_held :: (fn(judge : &mut _Judge, found : &BodyObligations, ensures(held.len() == found.guesses.len())) -> (held : ArrayList(bool)))({
+  match(
+    &judge.held,
+    .Some(h) => {
+      return(h.clone());
+    },
+    .None => ()
+  );
+  whole := judge.left;
+  share := (whole / _GUESS_SHARE);
+  judge.left = share;
+  held := held_guesses(
+    found,
+    &mut ({ judge : &mut judge.* }(of, q, so_far) => ((judge.left > usize(0)) && _ask_question(judge, of, q, so_far).verdict.proved))
+  );
+  judge.left = (whole - (share - judge.left.min(share)));
+  judge.held = .Some(held.clone());
+  held
+});
 /// Adds to `into` what of `more` it does not have.
 _add_new :: (fn(into : &mut ArrayList(String), more : &ArrayList(String), ensures(into.len() >= old(into.len()))) -> unit)(
   for(more, m => if(!into.contains(m), into.push(m.clone())))
@@ -653,6 +710,7 @@ prove_checks :: (fn(bodies : &Bodies, which : &ArrayList(usize), std_path : &Str
     found := body_obligations(bodies, order(k));
     judge.left = FUNCTION_WORK;
     judge.again = false;
+    judge.held = .None;
     mut(later) := ArrayList(_Again).new();
     mut(rows) := ArrayList(CheckRow).new();
     // How many `requires` of its own, and of the call at statement `at`, came before.
