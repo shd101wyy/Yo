@@ -846,13 +846,18 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
   if(!ast_expr_is_atom(arg) || node_is_preevaluated(ast_expr_id(arg)), {
     return(.Ok(()));
   });
-  (arg_ty, declared) := match(
+  (arg_ty, bound) := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(arg)),
     .Some(info) => match(info.source_variable(), .Some(v) => (info.ty(), variable_slot_type(&v)), .None => return(.Ok(()))),
     .None => return(.Ok(()))
   );
   if(!(t_slot_is_borrow(&arg_ty) && (type_key(&t_slot_pointee(&arg_ty)) == type_key(pointee))), {
     return(.Ok(()));
+  });
+  (mut(declared) : TypeValue) = bound.clone();
+  // A parameter whose pointee is a reference takes one level more.
+  if(t_slot_is_borrow(pointee), {
+    declared = t_slot_pointee(&declared);
   });
   if(!(t_slot_is_borrow(&declared) && t_slot_is_borrow(&t_slot_pointee(&declared))), {
     return(.Ok(()));
@@ -868,7 +873,7 @@ reject_reference_to_a_reference :: (fn(arg : &AstExpr, pointee : &TypeValue, tak
   name := ast_expr_token(arg).*.value.*.clone();
   written := if(deref_site, `${name}.*`, name.clone());
   sig := if(takes_mut, "&mut ", "&");
-  message := if(lent, `\`${sig}${written}\` lends the reference \`${written}\` itself, and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces a reference to a reference into a reference to its referent.`, `\`${written}\` is a reference to a reference (\`${name}\` is a \`${type_to_string(&declared)}\`), and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces it into a reference to the referent.`);
+  message := if(lent, `\`${sig}${written}\` lends the reference \`${written}\` itself, and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces a reference to a reference into a reference to its referent.`, `\`${written}\` is a reference to a reference (\`${name}\` is a \`${type_to_string(&bound)}\`), and the parameter takes \`${sig}${type_to_string(pointee)}\`: nothing coerces it into a reference to the referent.`);
   help := cond(
     lent => `lend \`${sig}${written}.*\``,
     takes_mut => `lend \`&mut ${written}.*.*\``,
