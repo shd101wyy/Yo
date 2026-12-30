@@ -85,7 +85,7 @@ hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
 
 ```bash
-$ yo toolchain install                  # fetch it (about 33 MB)
+$ yo toolchain install                  # fetch it (about 45 MB)
 $ yo toolchain install <file>           # or take it from a file, with no network
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
