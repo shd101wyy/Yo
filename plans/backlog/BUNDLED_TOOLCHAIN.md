@@ -133,7 +133,9 @@ the exact version of each Alpine package are pinned, and the content of every pa
 that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
 moved on purpose.
 
-**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
+**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host). Alpine gives this job tools
+alone, none of whose files are in the output, so their versions are not pinned: they are in the log. Before an archive is
+published, its `manifest.tsv` is compared with that of the last one, and every file whose hash changed needs a reason:
 
 - `scripts/toolchain/build-glibc.sh`, in a Debian 11 image with the packages of one day of Debian's archive: glibc with
   gcc, for both architectures, and the kernel's user headers. gcc makes the start files and `libc_nonshared.a` alone.
@@ -154,8 +156,8 @@ packed (M).
 
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
-headers beside them. Output is static. MIT. musl 1.2.6 has three known security faults with a fix and no release: the
-fixes are in `scripts/toolchain/musl/`, as Alpine carries them, and leave with the next musl.
+headers beside them. Output is static. MIT. musl 1.2.6 has four known security faults with a fix and no release: the
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl.
 
 ### 5.2 Linux, glibc
 
