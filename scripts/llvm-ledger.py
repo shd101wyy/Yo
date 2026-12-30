@@ -32,7 +32,7 @@ def ledger(logs):
         for line in open(log, errors='replace'):
             if m := re.search(r'\[emit\] llvm: printed (\d+) of (\d+)$', line):
                 printed, total, programs = printed + int(m[1]), total + int(m[2]), programs + 1
-            elif m := re.search(r'\[emit\] llvm: left (\S+): \S+: (\w+: .*)', line):
+            elif m := re.search(r'\[emit\] llvm: left (\S+): .*?: (\w+: .*)', line):
                 row = next((name for pattern, name in ROWS if re.search(pattern, m[2])), 'another reason')
                 why[row] += 1
                 detail[row][re.sub(r'yo_id_\w+|__yo_fs_\w+', '<function>', m[2])[:100] + ', first at ' + m[1]] += 1

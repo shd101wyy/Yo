@@ -69,7 +69,7 @@ $ sudo pacman -S pkgconf
 `yo toolchain path` 会说明它在哪里，或者说明该版本没有。
 
 ```bash
-$ yo toolchain install                  # 下载（约 33 MB）
+$ yo toolchain install                  # 下载（约 45 MB）
 $ yo toolchain install <file>           # 或者取自文件，不需要网络
 $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
@@ -82,7 +82,8 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   没有任何已安装版本使用的工具链。
 - 它为 Linux x86_64 和 aarch64 构建，各有 `-gnu` 和 `-musl`，在任何 Linux 机器和 Mac 上都可以构建。
   `-gnu` 程序运行时需要 glibc 2.31 或更新；`-musl` 程序是静态的，包含 musl 的代码
-  （MIT 许可证）。
+  （MIT 许可证），其声明要随程序一起分发
+  （[程序所含的内容](./BUILD_SYSTEM.md#程序所含内容的许可证)）。
 - 只有为本机自己的目标构建时，才会查找本机的库，包括 `std/crypto/tls` 使用的 OpenSSL。
   在 musl 机器上需要它们的静态形式（Alpine：`openssl-libs-static`）。
 - `--sanitize address|leak|thread|undefined` 可用于本机自己的 `-gnu` 目标；`-musl` 只支持

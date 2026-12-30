@@ -174,6 +174,25 @@ mimalloc：每个发布包都附带它，源码检出中它是一个 git 子模�
 链接 Yo 库（`exe.link(lib)`）的程序使用 `System`：库的块来自 C 库的堆，所以声明了其他堆
 的根模块会构建失败，并指出该库（E0966）。
 
+### 程序所含内容的许可证
+
+编译出的程序含有 Yo 自己的一部分代码：运行时，以及程序用到的那部分 `std`。这些代码对你没有任何要求：
+Yo 的许可证（`LICENSE.md`）中的 LLVM 例外为它免除了附带声明的义务。
+
+程序里也可能有他人的作品，它们的许可证要求你把声明随程序一起分发。全部文本都在 Yo 下载包中
+`LICENSE.md` 旁边的 `THIRD-PARTY-NOTICES.txt` 里，可以直接复制：
+
+| 程序中的内容 | 何时 | 许可证 |
+| --- | --- | --- |
+| mimalloc | 根模块声明了 `Mimalloc` | MIT |
+| musl | 静态 musl 构建：`--target *-unknown-linux-musl`，或在 musl 机器上静态链接 | MIT |
+| Unicode 数据 | 自己或通过 `std` 调用了字符串的 `to_lowercase` 或 `to_uppercase` | Unicode License v3 |
+| WHATWG 的字符名称 | 使用了 `std/encoding/html` | BSD-3-Clause |
+
+你自己链接的库（包括 `std/crypto/tls` 用到的 OpenSSL）有它自己的许可证；静态链接会把它的代码放进程序。
+WebAssembly 构建含有 Emscripten 或 WASI SDK 的 C 库的一部分，其许可证文本在这些工具里。以上是我们对许可证的
+理解，不是法律意见。
+
 ### 检测器
 
 | 值                 | 描述                               |
@@ -1372,7 +1391,6 @@ yo doc --format json        # 机器可读的 JSON
 # 其他选项
 yo doc -o docs/api          # 自定义输出目录
 yo doc --title "My Library" # 站点标题
-yo doc --document-private   # 包含非导出项
 yo doc --version v1.0.0     # 设置版本号（未指定时自动从 git 检测）
 yo doc --allow-token-only   # 对求值器无法加载的模块接受仅词法（token-only）文档
 ```
@@ -1443,8 +1461,6 @@ DocConfig :: struct(
   // 输出目录
   (format : DocFormat) ?= DocFormat.Html,
   // 输出格式
-  (include_private : bool) ?= false,
-  // 文档化非导出项
   (title : comptime_str) ?= "",
   // 自定义站点标题
   (version : comptime_str) ?= "",
@@ -1490,7 +1506,6 @@ yo doc [path]
   --version <v>          发布版本（省略时从 git 检测）
   --logo <path>          侧边栏顶部显示的图片
   --favicon <path>       站点图标
-  --document-private     包含非导出声明
   --allow-token-only     求值器无法加载的模块只按词法记号生成文档
   --std-path <dir>       指定 std 库目录
   -v, --verbose          详细输出
