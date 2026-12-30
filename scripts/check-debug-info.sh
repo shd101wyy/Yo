@@ -3,8 +3,9 @@
 #
 # What a debugger and a sanitizer say of a program whose functions are LLVM IR (plans/backlog/LLVM_BACKEND.md §7.2,
 # item 4): a breakpoint on a Yo line, the callers with their Yo names and lines, named locals with their values, in a
-# plain function, a closure, a generator and a task; and a report of AddressSanitizer with Yo positions. gdb where
-# there is one, else lldb. YO_BACKEND_ASKED=c shows how the C backend does, which is not expected to pass.
+# plain function, a closure, a generator and a task; and a report of AddressSanitizer with Yo positions (the names in
+# it are the object file's symbols, as with C). gdb where there is one, else lldb. YO_BACKEND_ASKED=c shows how the C
+# backend does, which is not expected to pass.
 set -uo pipefail
 YO=$(realpath "${1:?usage: check-debug-info.sh <yo> [compiler]}")
 CC=${2:-clang}
@@ -40,7 +41,7 @@ fi
 if [ "$CC" != zig ]; then
   YO_BACKEND=${YO_BACKEND_ASKED:-llvm} "$YO" compile freed.yo --std-path "$STD" --cc "$CC" -g --sanitize address -o freed > c.log 2>&1 || { cat c.log; exit 1; }
   ./freed > a.log 2>&1
-  want "a use after free" a.log "heap-use-after-free" "in read_at" "freed.yo:5" "freed.yo:15" "freed.yo:14" "in main"
+  want "a use after free" a.log "heap-use-after-free" "freed.yo:5" "freed.yo:15" "freed.yo:14"
   [ $red = 0 ] || cat a.log
 fi
 exit $red
