@@ -3447,7 +3447,7 @@ _find_specialization_cache :: (
           rti = (rti + usize(1));
         });
       });
-      if(rt_match, {
+      if(rt_match && (!cache.body_waits || in_def_time_trial()), {
         return(Option(EvalValue).Some(Rc.clone(cache.specialized_func_value)));
       });
       ci = _next_specialization_for(ei, ci + usize(1), compile_time_arg_values, &marks);
@@ -3464,7 +3464,8 @@ _store_specialization_cache :: (
     func_id : &FuncId,
     compile_time_arg_values : &ArrayList(EvalValue),
     runtime_parameter_types : &ArrayList(TypeValue),
-    specialized_func_val : &EvalValue
+    specialized_func_val : &EvalValue,
+    body_waits : bool
   ) -> unit
 )({
   // The evaluated body's type, one `SomeT`-with-resolution level unwrapped, as
@@ -3495,6 +3496,7 @@ _store_specialization_cache :: (
     runtime_parameter_types : runtime_parameter_types.clone(),
     specialized_func_value : Rc.clone(specialized_func_val.*),
     body_result : body_result,
+    body_waits : body_waits,
     owner : registration_owner()
   );
   // Push into the existing entry for this func_id, or add one, in place: an
@@ -4434,6 +4436,33 @@ _somes_are_closure_forall_args :: (fn(somes : &ArrayList(TypeValue), forall_args
     si = (si + usize(1));
   });
   true
+});
+/// Whether an instance is made without its body's evaluation: a definition-time
+/// trial asks for it at a type variable that is still open. No C is made of
+/// such an instance, and the trial drops or keeps what its body would raise.
+/// The generic function has a trial of its own, which says what no type
+/// argument can mend. An instance is evaluated all the same when the call reads
+/// its result's type off the body (an `Impl(...)`), when a compile-time value is
+/// among its arguments, and when it yields a type.
+_waits_for_its_types :: (fn(compile_time_args : &ArrayList(EvalValue), func_type : &TypeValue, ensures(!waits || in_def_time_trial())) -> (waits : bool))({
+  if(!in_def_time_trial(), {
+    return(false);
+  });
+  (mut(open) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < compile_time_args.len(), i = (i + usize(1)), {
+    match(
+      &compile_time_args(i),
+      Rc(.TypeVal(t)) => if(!type_has_no_open_some(t), {
+        open = true;
+      }),
+      _ => {
+        return(false);
+      }
+    );
+  });
+  result := fn_result_pointee(func_type);
+  open && (opaque_types_text(&result).len() == usize(0)) && !is_type_hierarchy_type(&result)
 });
 /// The specialized body's evaluation plus its result-type checks (E0604),
 /// run under a TRAP: any error is returned from THIS fn carrying the error
@@ -6287,15 +6316,20 @@ create_specialized_function_inline :: (
           if(!spec_is_closure, {
             ctx.spec_context = own_spec_context_of(&func_id);
           });
-          sb_err := _eval_and_check_specialized_body(
-            &cloned_body,
-            callee_env,
-            ctx,
-            &spec_ret_ty,
-            func_type,
-            forall_names,
-            &arg_values.forall_args,
-            &mut sb_out
+          body_waits := (!spec_is_closure && _waits_for_its_types(&compile_time_args, func_type));
+          sb_err := if(
+            body_waits,
+            Option(AnyError).None,
+            _eval_and_check_specialized_body(
+              &cloned_body,
+              callee_env,
+              ctx,
+              &spec_ret_ty,
+              func_type,
+              forall_names,
+              &arg_values.forall_args,
+              &mut sb_out
+            )
           );
           pop_active_where_trait_ids();
           specialized_body := match(
@@ -7210,7 +7244,8 @@ create_specialized_function_inline :: (
             &func_id,
             &compile_time_args,
             &runtime_param_tys,
-            &specialized_func_val
+            &specialized_func_val,
+            body_waits
           );
           specialized_func_val
         }
