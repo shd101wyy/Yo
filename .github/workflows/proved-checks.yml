@@ -10,6 +10,9 @@ name: Proved checks, a second kernel and generated programs
 #
 #   gh workflow run proved-checks.yml --ref <branch> [-f parts=generated] [-f programs=10] [-f seed=20000]
 #
+# `erased`, by hand only, is net N8 for the compiler: a compiler that is built without its proved checks prints the same C
+# of the compiler as one that has them, and passes the language suite, std's tests and the CLI cases. The proofs of src/ take hours.
+#
 # SCHEDULED + dispatchable, like kernel-arena.yml, and NOT a `merge-gate` need. A refused theorem means that Yo's kernel
 # accepted what Lean's does not, or that the slice states something else than Lean's core: an S1, to be filed.
 #
@@ -22,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: "The jobs to run, of: second-kernel generated"
+        description: "The jobs to run, of: second-kernel generated erased"
         type: string
         default: "second-kernel generated"
       programs:
@@ -98,8 +101,8 @@ jobs:
           retention-days: 30
 
   stage1:
-    name: The compiler for the generated programs
-    if: github.event_name == 'schedule' || contains(inputs.parts, 'generated')
+    name: The compiler, for the generated programs and to erase with
+    if: github.event_name == 'schedule' || contains(inputs.parts, 'generated') || contains(inputs.parts, 'erased')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -140,6 +143,7 @@ jobs:
   generated:
     name: Generated programs (${{ matrix.shard }}/10)
     needs: [stage1]
+    if: github.event_name == 'schedule' || contains(inputs.parts, 'generated')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -171,3 +175,101 @@ jobs:
           path: generated/*.yo
           if-no-files-found: ignore
           retention-days: 30
+
+  erased-compiler:
+    name: The compiler without its proved checks
+    needs: [stage1]
+    if: contains(inputs.parts, 'erased')
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      YO_MAIN_STACK_MB: "4096"
+      YO_EMIT_VIA: yir
+    steps:
+      - name: Checkout develop, or the branch of a run by hand
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - name: Install OpenSSL dev (for std/http in the compiler closure) and zstd
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: yo-stage1
+      - name: Prove the checks of src/ and build without those that may go
+        env:
+          YO_ERASE_PROVED_CHECKS: "1"
+        run: |
+          chmod +x yo-stage1
+          set -o pipefail
+          /usr/bin/time -v ./yo-stage1 build --std-path ./std --proved-checks erase --verbose 2>&1 | tee /tmp/erased.txt
+          grep -E 'erased [1-9][0-9]* proved checks' /tmp/erased.txt
+          cp yo-out/x86_64-unknown-linux-gnu/bin/yo yo-erased
+      - name: Both compilers print the same C of the compiler
+        run: |
+          ./yo-stage1 compile src/main.yo --std-path ./std --skip-c-compiler --emit-c-to /tmp/kept.c
+          ./yo-erased compile src/main.yo --std-path ./std --skip-c-compiler --emit-c-to /tmp/erased.c
+          cmp /tmp/kept.c /tmp/erased.c
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: yo-erased
+          path: |
+            yo-erased
+          retention-days: 7
+          if-no-files-found: error
+
+  erased-tests:
+    name: Tests by the compiler without its proved checks (${{ matrix.part }})
+    needs: [erased-compiler]
+    if: ${{ !cancelled() && contains(inputs.parts, 'erased') && needs.erased-compiler.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [suite-0, suite-1, suite-2, suite-3, std, cli-0, cli-1, cli-2]
+    env:
+      YO_MAIN_STACK_MB: "4096"
+      YO_TEST_LEAK_VERDICT: "0"
+    steps:
+      - name: Checkout develop, or the branch of a run by hand
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+          submodules: recursive
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+      - name: Install OpenSSL dev (for std/http in the compiler closure) and zstd
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*google*.list /etc/apt/sources.list.d/*google*.sources /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
+          { sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update || sudo timeout 300 apt-get $APT_OPTS update; }
+          sudo apt-get $APT_OPTS install -y libssl-dev pkg-config zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: yo-erased
+      - name: Run ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          chmod +x yo-erased
+          export YO_STD="$PWD/std"
+          ./yo-erased install
+          case "$PART" in
+            suite-*) bash scripts/test-groups.sh "$PWD/yo-erased" 16 ./tests --exclude tests/internal --exclude tests/cli-cases --shard "${PART#suite-}/4" -- --verbose --c-compiler clang ;;
+            std) ./yo-erased test ./std --verbose --c-compiler clang ;;
+            cli-*) YO_SELF_BIN="$PWD/yo-erased" bash scripts/cli-diff-test.sh --shard "${PART#cli-}/3" ;;
+          esac
