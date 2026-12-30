@@ -65,6 +65,8 @@ LLVM_THIRD_PARTY = [
     "llvm/llvm/lib/Support/MD5.cpp",
     "llvm/libcxx/src/ryu/d2s.cpp",
 ]
+# Of mingw-w64's libraries, whose own list of licences (mingw-w64-runtime.txt) leaves it out.
+MINGW_THIRD_PARTY = ["mingw-w64/mingw-w64-crt/stdio/strtok_r.c"]
 LLVM = "Apache-2.0 WITH LLVM-exception"
 
 
@@ -121,7 +123,7 @@ def origin(path, host):
     if parts[1] == "windows-gnullvm":
         if parts[2] == "include":
             return "mingw-w64, some of them by way of Wine", "ZPL-2.1, public domain, LGPL-2.1-or-later, MIT, BSD (each names its own)"
-        return "mingw-w64", "ZPL-2.1, public domain, MIT, BSD (NOTICES/mingw-w64-runtime.txt)"
+        return "mingw-w64", "ZPL-2.1, public domain, MIT, BSD (NOTICES/mingw-w64-*.txt)"
     raise SystemExit(f"no origin for {path}")
 
 
@@ -148,10 +150,9 @@ def entries(tree, host):
         yield path, what, where, licence
 
 
-def third_party(sources):
-    """The licence texts of LLVM_THIRD_PARTY, one after the other."""
-    out = "Code of others inside LLVM and libc++ that is linked into bin/yo-cc, with its licence.\n"
-    for name in LLVM_THIRD_PARTY:
+def third_party(sources, names, out):
+    """The licence texts of `names`, one after the other, under the line `out`."""
+    for name in names:
         text = (sources / name).read_text(encoding="utf-8")
         if name.endswith((".c", ".cpp", ".h")):
             text = re.split(r"^(?:#|namespace|static|extern)", text, maxsplit=1, flags=re.M)[0].strip() + "\n"
@@ -224,8 +225,13 @@ def main():
     for to, source in (LIBCXX_NOTICES if host != "linux" else NOTICES).items():
         shutil.copyfile(sources / source, notices / to)
     if host != "linux":
-        (notices / "llvm-third-party.txt").write_text(third_party(sources), encoding="utf-8")
+        what = "Code of others inside LLVM and libc++ that is linked into bin/yo-cc, with its licence.\n"
+        (notices / "llvm-third-party.txt").write_text(third_party(sources, LLVM_THIRD_PARTY, what), encoding="utf-8")
         (notices / "yo-cc.txt").write_text(linked_into(pins, host), encoding="utf-8")
+
+    else:
+        what = "Code of others in mingw-w64's libraries that mingw-w64-runtime.txt does not name, with its licence.\n"
+        (notices / "mingw-w64-third-party.txt").write_text(third_party(sources, MINGW_THIRD_PARTY, what), encoding="utf-8")
 
     if host != "linux":
         # A disk of a Mac or of Windows keeps one of two names that differ in case alone. Linux's netfilter headers have such pairs, and
