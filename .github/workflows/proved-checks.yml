@@ -8,7 +8,7 @@ name: Proved checks, a second kernel and generated programs
 # `generated` is the other half of net N4: programs with random bodies and random claims, whose proved checks run
 # (scripts/proved-checks-fuzz.py). A proved check that fails there is an S1 too, and its program is uploaded.
 #
-#   gh workflow run proved-checks.yml --ref <branch> [-f parts=generated] [-f programs=10] [-f seed=20000]
+#   gh workflow run proved-checks.yml --ref <branch> [-f parts=generated] [-f programs=50] [-f seed=20000]
 #
 # `planted` shows that the generator still finds what it is there for: a compiler whose prover has a fault on purpose
 # (scripts/planted-faults/) must be caught by it. The patch is applied in that job alone.
@@ -32,13 +32,13 @@ on:
         type: string
         default: "second-kernel generated planted"
       programs:
-        description: "How many programs each job of `generated` writes"
+        description: "How many programs each job of `generated` writes (ten take about a minute)"
         type: string
-        default: "10"
+        default: "50"
       shards:
-        description: "The jobs of `generated`, a list of numbers from 0 to 9"
+        description: "The jobs of `generated`, a list of numbers from 0"
         type: string
-        default: "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]"
+        default: "[0, 1]"
       seed:
         description: "The seed of the first program, a multiple of 1000 (default: the run's number times 1000)"
         type: string
@@ -156,7 +156,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.shards || '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]') }}
+        shard: ${{ fromJSON(inputs.shards || '[0, 1]') }}
     steps:
       - name: Checkout develop, or the branch of a run by hand
         uses: actions/checkout@v4
@@ -169,7 +169,7 @@ jobs:
       - name: Write, prove and run the programs
         env:
           SEED: ${{ inputs.seed }}
-          PROGRAMS: ${{ inputs.programs || '10' }}
+          PROGRAMS: ${{ inputs.programs || '50' }}
         run: |
           chmod +x yo-stage1
           # A claim that fails aborts its program, some hundred times a program: no core dumps, and no handler that asks for one.
