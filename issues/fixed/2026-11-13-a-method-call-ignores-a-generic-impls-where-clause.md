@@ -54,3 +54,7 @@ With the fix: the reproducer as an `E0610` case beside the generic-impl tests, a
 The fix also moves `tests/origins/unsound/maybe-uninit-clone.yo` from E0901 to E0610: `std/prelude.yo` writes
 `MaybeUninit(T)`'s `Clone` as the bitwise copy under `where(T <: Copy)`, and today a `MaybeUninit(Box(i64))` reaches
 that body, whose `self.*` raises E0901.
+
+## Fixed (v0.2.98)
+
+The scan for the methods of a receiver without type variables matches a generic impl with its `where` judged (`enforce_all_where`), as the trait predicate does; a receiver that names a type variable is judged at the instance. The miss is E0610 and names the impl and the bound that the receiver fails. Tests: `tests/type-soundness.test.yo`, `tests/origins/unsound/maybe-uninit-clone.yo`.

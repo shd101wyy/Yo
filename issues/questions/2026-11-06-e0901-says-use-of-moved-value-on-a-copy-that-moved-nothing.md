@@ -18,9 +18,9 @@ compiler rejects before any move happens. A reader who sees "use of moved value"
 earlier move, and there is none. Rust gives this class its own message, E0507 "cannot move out
 of `*r` which is behind a shared reference", separate from E0382 "use of moved value".
 
-Six CLI goldens pin the prefix (`check-handle-element-get-is-e0901`, the three
-`check-accessor-copy-*` cases, `inout-interior-borrow-growth-panics`,
-`inout-for-alias-push-panics`). No language test pins it: the tests pin the clause after it
+Two CLI goldens pin the prefix (`inout-interior-borrow-growth-e0901`,
+`inout-for-alias-push-panics`; until v0.2.98 the cases of `.copied()` on a list element did too,
+which are E0610 now). No language test pins it: the tests pin the clause after it
 ("the value it refers to stays with its owner", "the closure captures `f`").
 
 ## Options
