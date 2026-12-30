@@ -191,7 +191,7 @@ test("my test", {
 `Allocator` 是一个分配器那样。
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` 接收调用线程的原生 `Io`。`Thread` 或线程池任务拿到的是其工作线程的
@@ -388,7 +388,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`Io` 本身就是一个普通的 struct，两个字（`ctx` 和 `vtable`，见
+`Io` 本身就是一个普通的 struct，两个字（`_ctx` 和 `_vtable`，见
 “`Io` 是一个值”）。`io.async`、`io.await` 和 `io.spawn` 是它的方法，
 绑定到编译器自己的操作：
 

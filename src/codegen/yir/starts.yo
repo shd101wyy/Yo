@@ -28,14 +28,13 @@ starts_or_waits :: (fn(name : &String, ensures(!r || name.starts_with("__yo_")))
 // ---------------------------------------------------------------------------
 // The allocator
 // ---------------------------------------------------------------------------
-/// The word `word` (`ctx` or `vtable`) of an `Allocator`, whose fields std
-/// names with or without a leading `_`.
-_word_label :: (fn(ty : &TypeValue, word : &str, ensures(match(&label, .Some(found) => found.ends_with(word), .None => true))) -> (label : Option(String)))(
+/// The word `word` (`_ctx` or `_vtable`) of an `Allocator`.
+_word_label :: (fn(ty : &TypeValue, word : &str, ensures(match(&label, .Some(found) => (found == word), .None => true))) -> (label : Option(String)))(
   match(
     step_base(ty),
     Rc(.Struct({ field_labels })) => {
       for(usize(0) .. field_labels.len(), i => {
-        match(field_labels.get_cloned(i), .Some(name) => if(name.ends_with(word) && (name.len() <= (word.len() + usize(1))), return(.Some(name))), .None => ());
+        match(field_labels.get_cloned(i), .Some(name) => if(name == word, return(.Some(name))), .None => ());
       });
       .None
     },
@@ -67,8 +66,8 @@ alloc_scope_text :: (fn(n : &mut Dyn(CNames), option : &TypeValue, code : &Strin
     _ => .None
   );
   allocator := match(some, .Some(found) => found, .None => return(.Err(refused)));
-  ctx := match(_word_label(&allocator, "ctx"), .Some(label) => label, .None => return(.Err(refused)));
-  vtable := match(_word_label(&allocator, "vtable"), .Some(label) => label, .None => return(.Err(refused)));
+  ctx := match(_word_label(&allocator, "_ctx"), .Some(label) => label, .None => return(.Err(refused)));
+  vtable := match(_word_label(&allocator, "_vtable"), .Some(label) => label, .None => return(.Err(refused)));
   variant := String.from("Some");
   held := `${code}.data.${n.member(&ty, &MemberName.Yo(label : variant.clone()))}.${n.member(&ty, &MemberName.Yo(label : String.from("value")))}`;
   ctx_c := n.member(&allocator, &MemberName.Yo(label : ctx));

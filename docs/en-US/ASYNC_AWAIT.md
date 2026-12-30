@@ -191,7 +191,7 @@ test("my test", {
 of operations, the way `Allocator` is an allocator.
 
 ```yo ignore
-Io :: struct(ctx : ?*void, vtable : *IoVTable);
+Io :: struct(_ctx : ?*void, _vtable : *IoVTable);
 ```
 
 `main` receives the calling thread's native `Io`. A `Thread` or pool task is
@@ -402,8 +402,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-The `Io` is itself a plain struct, two words (`ctx` and
-`vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
+The `Io` is itself a plain struct, two words (`_ctx` and
+`_vtable`, see "An `Io` is a value"). `io.async`, `io.await` and `io.spawn` are
 its methods, bound to the compiler's own operations:
 
 ```yo ignore
