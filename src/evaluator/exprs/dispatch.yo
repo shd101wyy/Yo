@@ -1388,20 +1388,27 @@ _bridge_expr_info :: (fn(orig : &AstExpr, result : &AstExpr, ctx : &EvalContext)
 /// expression there gives is a compile-time value all the same: one that has no
 /// value has an unknown one, which a `comptime` parameter and a `::` take
 /// (issues/fixed/2026-12-31-a-match-on-a-known-value-runs-the-compile-time-writes-of-the-arms-it-does-not-take.md).
-_keep_untaken_value_compile_time :: (fn(result : &AstExpr, ctx : &EvalContext) -> unit)(
+_keep_untaken_value_compile_time :: (fn(expr : &AstExpr, result : &AstExpr, ctx : &EvalContext) -> unit)(
   if(in_untaken_compile_time_arm(ctx), {
-    match(
-      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(result)),
-      .Some(info) => {
-        ty := info.ty();
-        has_no_value := (is_unit_type(&ty) || is_never_type(&ty) || is_function_type(&ty) || is_module_type(&ty) || is_type_hierarchy_type(&ty));
-        if(!has_no_value && !stands_for_compile_time_value(&info.value()), {
-          info.set_value(Option(EvalValue).Some(create_unknown_val(&ty)));
-        });
-      },
-      .None => ()
-    );
+    _give_unknown_value(ast_expr_id(result), ctx);
+    // `a || b` is evaluated as another node, and a call reads its argument's own.
+    if(ast_expr_id(expr) != ast_expr_id(result), {
+      _give_unknown_value(ast_expr_id(expr), ctx);
+    });
   })
+);
+_give_unknown_value :: (fn(id : usize, ctx : &EvalContext) -> unit)(
+  match(
+    expr_info_table_get(&ctx.expr_info_table, id),
+    .Some(info) => {
+      ty := info.ty();
+      has_no_value := (is_unit_type(&ty) || is_never_type(&ty) || is_function_type(&ty) || is_module_type(&ty) || is_type_hierarchy_type(&ty));
+      if(!has_no_value && !stands_for_compile_time_value(&info.value()), {
+        info.set_value(Option(EvalValue).Some(create_unknown_val(&ty)));
+      });
+    },
+    .None => ()
+  )
 );
 _evaluate_expression_wrapper :: (
   fn(
@@ -1448,7 +1455,7 @@ _evaluate_expression_wrapper :: (
       )
     );
   });
-  _keep_untaken_value_compile_time(&result, ctx);
+  _keep_untaken_value_compile_time(expr, &result, ctx);
   result
 });
 /// Concrete-signature wrapper for set_evaluate_expression_raw_fn.
@@ -1568,7 +1575,7 @@ _evaluate_expression_raw_wrapper :: (
     .Some(slot_et) => try(adopt_comptime_slot_type(&result, &slot_et.ty, ctx)),
     .None => ()
   );
-  _keep_untaken_value_compile_time(&result, ctx);
+  _keep_untaken_value_compile_time(expr, &result, ctx);
   .Ok(result)
 });
 /// Register the expression evaluator. Call once during evaluator initialization.
