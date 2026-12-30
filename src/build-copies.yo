@@ -1,0 +1,126 @@
+//! The rounds of `yo build --watch` begin with std evaluated.
+//!
+//! A round leaves the names of what it read for the watch, which looks at those files too. The
+//! watch evaluates the modules of std among them, and nothing of the project. A
+//! round is a copy of it (`fork.yo`), so it finds them evaluated, and it ends with everything
+//! that it evaluated itself: no round sees anything of the one before. The round evaluates
+//! `build.yo` and gives each compile to a copy of itself, made before the first step starts,
+//! where the build without `--watch` starts a `yo compile`.
+//!
+//! What a compile writes is the same in both: std's modules do not depend on who imports them or
+//! when. `scripts/bootstrap/rebuild_gate.py` compares the C, the messages and the input lists.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ RefCell } :: import("std/sync/refcell");
+{ forget_warnings } :: import("./diagnostics.yo");
+{ Path } :: import("std/path");
+{ write_string } :: import("std/fs/file");
+{ canonical_module_path, module_fs_path, is_std_module_key } :: import("./utils.yo");
+{ fork_process, end_child, open_pipe, close_end, send_text, receive_text } :: import("./fork.yo");
+{ waitpid } :: import("std/sys/process");
+/// Runs a command line of this compiler, whose first element is the program's name.
+RunCommand :: (fn(argv : ArrayList(String), io : Io) -> unit);
+/// Whether this process started with modules of std evaluated.
+(mut(g_starts_with_std) : bool) = false;
+/// How a copy runs its compile. Set in a round.
+(mut(g_run_command) : Option(RunCommand)) = Option(RunCommand).None;
+/// A copy that waits for the arguments of its compile, and where they are written.
+_Copy :: struct(pid : i32, input : i32);
+derive(_Copy, Copy, Clone);
+(g_copies : RefCell(ArrayList(_Copy))) = RefCell(ArrayList(_Copy)).new(ArrayList(_Copy).new());
+/// The file a round leaves the names of what it read in, empty outside of a round, and the names
+/// so far: the key of a module of std, else the path.
+(mut(g_notes_path) : String) = String.new();
+(g_files_read : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The environment variable that names a round's notes to a round that is a new process.
+ROUND_NOTES_VARIABLE :: "YO_BUILD_ROUND_NOTES";
+/// This process is a round of a watch: it leaves its notes in `notes_path`, and when the watch
+/// `holds_std`, its compiles run in copies, by `run`.
+begin_round :: (fn(notes_path : &String, holds_std : bool, run : RunCommand, ensures(g_starts_with_std == holds_std)) -> unit)({
+  g_notes_path = notes_path.clone();
+  g_starts_with_std = holds_std;
+  g_run_command = .Some(run);
+});
+/// Whether this process started with modules of std evaluated, which stay for what it compiles.
+starts_with_std :: (fn() -> bool)(g_starts_with_std);
+/// The modules or files `names` are what the round read: they go into its notes.
+note_read :: (fn(names : &ArrayList(String), io : Io) -> Impl(Future(unit)))({
+  (mut(more) : bool) = false;
+  notes_path := g_notes_path.clone();
+  if(
+    !notes_path.is_empty(),
+    for(names, name => {
+      key := canonical_module_path(name);
+      entry := if(is_std_module_key(&key), key, module_fs_path(&key));
+      if(!g_files_read.with({ entry : &entry }(xs) => xs.contains(entry)), {
+        g_files_read.with_mut({ entry }(xs) => xs.push(entry));
+        more = true;
+      });
+    })
+  );
+  text := g_files_read.with(xs => xs.join("\n"));
+  io.async((e : Io) => {
+    if(more, {
+      // Without notes the next round evaluates what the watch does not hold.
+      _written := e.await(write_string(Path.new(notes_path.as_str()), text.as_str(), e));
+    });
+  })
+});
+/// Whether a compile with the arguments `args` can start from what this process has evaluated:
+/// that was for the host, and nothing was kept of it to be proved.
+fits_a_copy :: (fn(args : &ArrayList(String), ensures(!r || g_starts_with_std)) -> (r : bool))(
+  starts_with_std() && !args.iter().any(a => ((a.* == "--target") || a.starts_with("--report")))
+);
+/// Makes `count` copies of this process, which wait for a compile each. Called before a step of
+/// the build has started: no operation is in flight.
+make_copies :: (fn(count : usize, io : Io) -> unit)(
+  match(
+    g_run_command,
+    .Some(run) => {
+      (mut(i) : usize) = if(g_starts_with_std, usize(0), count);
+      while(i < count, i = (i + usize(1)), {
+        ends := match(open_pipe(), .Some(ends) => ends, .None => return(()));
+        pid := fork_process();
+        if(pid == i32(0), {
+          close_end(ends.1);
+          _run_and_end(ends.0, run, io);
+        });
+        close_end(ends.0);
+        if(pid < i32(0), {
+          close_end(ends.1);
+          return(());
+        });
+        copy := _Copy(pid : pid, input : ends.1);
+        g_copies.with_mut({ copy }(xs) => xs.push(copy));
+      });
+    },
+    .None => ()
+  )
+);
+/// What a copy does: it reads the arguments of its compile and ends as that does. It ends too when
+/// there are none, for the round needed no compile or is gone.
+_run_and_end :: (fn(input : i32, run : RunCommand, io : Io) -> unit)({
+  mut(text) := String.new();
+  receive_text(input, &mut text);
+  close_end(input);
+  if(!text.is_empty(), {
+    // The round prints its warnings itself.
+    forget_warnings();
+    run(text.split("\0").map(a => a.to_string()).collect(ArrayList(String)), io);
+  });
+  end_child(i32(0));
+});
+/// Runs the compile with the arguments `args`, from `compile` on, in a copy: its exit code, -1 when
+/// a signal ended it. `.None` when no copy is left.
+compile_in_a_copy :: (fn(args : &ArrayList(String), io : Io) -> Impl(Future(Option(i32))))({
+  copy := g_copies.with_mut(xs => xs.pop());
+  text := `yo\0${args.join("\0")}`;
+  io.async((e : Io) => {
+    c := match(copy, .Some(c) => c, .None => return(Option(i32).None));
+    send_text(c.input, &text);
+    close_end(c.input);
+    status := e.await(waitpid(c.pid, i32(0), e));
+    .Some(if((status >= i32(0)) && ((status & i32(127)) == i32(0)), (status >> i32(8)) & i32(255), i32(-1)))
+  })
+});
+export(RunCommand, ROUND_NOTES_VARIABLE, begin_round, starts_with_std, note_read, fits_a_copy, make_copies, compile_in_a_copy);

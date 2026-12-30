@@ -6,6 +6,7 @@
 { HashSet } :: import("std/collections/hash-set");
 { assert } :: import("std/assert");
 { split_declarations, unit_text } :: import("../../src/codegen/unit-declarations.yo");
+{ NO_POINTS_TO_ANALYSIS_IN_GCC } :: import("../../src/codegen/constants.yo");
 { note_counted_names, number_locals } :: import("../../src/codegen/unit-locals.yo");
 _unit :: (fn(declarations : &str, body : &str) -> String)(
   unit_text(&split_declarations(String.from(declarations)), &String.from(body), false)
@@ -28,6 +29,13 @@ test("the order of a unit's declarations is its own", {
 test("a pragma keeps the order of the text", {
   decls := "#pragma pack(push, 1)\nstruct Z { char c; int x; };\n#pragma pack(pop)\nstruct A { struct Z z; };\n";
   assert(_unit(decls, "struct A a;\n") == "#pragma pack(push, 1)\n\nstruct Z { char c; int x; };\n#pragma pack(pop)\n\nstruct A { struct Z z; };\nstruct A a;\n", "the layout is the one the pragma gives");
+});
+test("the head that every C file has does not keep the order of the text", {
+  head := `${NO_POINTS_TO_ANALYSIS_IN_GCC}\n`;
+  one := _unit(`${head}int b(void);\nint a(void);\n`.as_str(), "int c = 0; int g(void) { return a() + b(); }\n");
+  two := _unit(`${head}int a(void);\nint b(void);\n`.as_str(), "int c = 0; int g(void) { return a() + b(); }\n");
+  assert(one == two, "another order in the text moves nothing");
+  assert(one.starts_with(head.as_str()), "and the head comes first");
 });
 test("each kind of declaration is found by its name", {
   decls := "typedef void (*callback)(int a, void (*b)(int));\ntypedef enum { RED, GREEN = 4, BLUE } Color;\nstruct Node { struct Inner { int i; } in; enum { DEEP } e; };\nextern _Thread_local int counter;\nstatic const char* const table[2] = { \"a;\", \"b\" };\nstatic int first = 1, second;\nint (*handler)(void);\n_Alignas(16) char buffer[8];\nvoid* __attribute__((noinline)) alloc(unsigned long n);\nint old_name(void) __asm__(\"new_name\");\n";

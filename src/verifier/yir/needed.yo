@@ -1,0 +1,207 @@
+//! Which facts of a path bear on a goal (plans/backlog/PROOF_KERNEL.md §11.3).
+//!
+//! NOT trusted: a fact that is left out can lose a proof and never make one,
+//! because a goal that follows from some of the facts follows from all.
+//!
+//! Most facts of a long path say what a fresh name stands for: the value of an
+//! operation, or of a local where paths meet, one for each path. Such a fact
+//! says nothing unless its name is used. The others, a test that was taken or
+//! a check that was passed, bear on the goal if they speak of what it speaks of,
+//! through any chain of facts. That two facts are of one path is no such link:
+//! the name of a path (`is_path_name`) joins nothing, or all of a function would
+//! hang together. But when a fact that is kept depends on a path, so does the
+//! goal: then a test that tells which path the run took bears on it too, and what
+//! that test speaks of. In `match(o, .Some(i) => list(i), …)` under a
+//! `requires` that says `i < list.len()` for `.Some` alone, that is the test of
+//! the tag, which says nothing of `i`.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ VcOp, VcTerm, VcTermNode } :: import("../terms.yo");
+/// A name for "the run came this way", which `Walk.join` makes.
+is_path_name :: (fn(name : &String, ensures(!is || !name.is_empty())) -> (is : bool))(name.starts_with("g"));
+/// The names in a list of facts, each with a number.
+_Names :: struct(ids : HashMap(String, usize), path : ArrayList(bool));
+impl(
+  _Names,
+  id : (fn(self : &mut Self, name : &String, ensures(id < self.path.len())) -> (id : usize))({
+    match(
+      self.ids.get(name).copied(),
+      .Some(id) => {
+        return(id);
+      },
+      .None => ()
+    );
+    id := self.path.len();
+    self.path.push(is_path_name(name));
+    _new := self.ids.insert(name.clone(), id);
+    id
+  }),
+  /// Adds the numbers of the names in `t` to `out`.
+  of : (fn(self : &mut Self, t : &VcTerm, out : &mut ArrayList(usize), ensures(out.len() >= old(out.len()))) -> unit)(
+    match(
+      t,
+      Rc(.Var(name, _)) => out.push(self.id(name)),
+      Rc(.App(_, args)) => for(args.indices(), i => recur(&mut self.*, &args(i), &mut out.*)),
+      _ => ()
+    )
+  )
+);
+/// The name that `t` gives a value, when it is `x == value`, on some path or
+/// on every one.
+_given :: (fn(t : &VcTerm, ensures(match(&x, .Some(n) => !n.is_empty(), .None => true))) -> (x : Option(String)))(
+  match(
+    t,
+    Rc(.App(op, args)) => cond(
+      (args.len() != usize(2)) => .None,
+      (op.* == VcOp.ImpOp) => recur(&args(usize(1))),
+      (op.* == VcOp.EqOp) => match(&args(usize(0)), Rc(.Var(name, _)) => if(name.is_empty(), .None, .Some(name.clone())), _ => .None),
+      true => .None
+    ),
+    _ => .None
+  )
+);
+/// The groups of names that some chain of facts links.
+_Groups :: struct(up : ArrayList(usize));
+impl(
+  _Groups,
+  root : (fn(self : &mut Self, of : usize, requires(of < self.up.len()), ensures(self.up.len() == old(self.up.len()))) -> (r : usize))({
+    mut(at) := of;
+    while(self.up(at) != at, {
+      self.up(at) = self.up(self.up(at));
+      at = self.up(at);
+    });
+    at
+  }),
+  /// Makes one group of the names in `all` that are no path's.
+  link : (fn(self : &mut Self, all : &ArrayList(usize), names : &_Names, ensures(self.up.len() == old(self.up.len()))) -> unit)({
+    (mut(first) : Option(usize)) = .None;
+    for(
+      all,
+      n => if(!names.path(n.*), {
+        r := self.root(n.*);
+        match(
+          first,
+          .Some(f) => {
+            self.up(r) = f;
+          },
+          .None => {
+            first = .Some(r);
+          }
+        );
+      })
+    );
+  })
+);
+/// Marks every name in `from` as used, and those that say what a used one
+/// stands for.
+_use_all :: (fn(from : &ArrayList(usize), said : &ArrayList(ArrayList(usize)), gives : &ArrayList(ArrayList(usize)), used : &mut ArrayList(bool), ensures(used.len() == old(used.len()))) -> unit)({
+  mut(todo) := from.clone();
+  while(true, {
+    n := match(todo.pop(), .Some(n) => n, .None => break);
+    if(!used(n), {
+      used(n) = true;
+      for(gives.index(n).iter(), f => for(said.index(f.*).iter(), m => if(!used(m.*), todo.push(m.*))));
+    });
+  });
+});
+/// Which names tell something of a used path: the path itself, a name that is
+/// given its value on one, and one whose value is made of such a name (`t == !x`).
+/// A fact comes after those that its value is made of.
+_telling :: (fn(said : &ArrayList(ArrayList(usize)), given : &ArrayList(Option(usize)), names : &_Names, used : &ArrayList(bool), requires((said.len() == given.len()) && (names.path.len() == used.len())), ensures(tells.len() == used.len())) -> (tells : ArrayList(bool)))({
+  mut(tells) := ArrayList(bool).with_capacity(used.len());
+  for(used.indices(), m => tells.push(names.path(m) && used(m)));
+  for(
+    given.indices(),
+    i => match(
+      given(i),
+      .Some(x) => if(!tells(x) && said.index(i).iter().any({ &tells }(m) => tells(m.*)), {
+        tells(x) = true;
+      }),
+      .None => ()
+    )
+  );
+  tells
+});
+/// Which of `facts` bear on `goal`. `gives` has an entry for each: that it only
+/// gives a fresh name its value.
+needed :: (fn(facts : &ArrayList(VcTerm), gives : &ArrayList(bool), goal : &VcTerm, requires(facts.len() == gives.len()), ensures(keep.len() == facts.len())) -> (keep : ArrayList(bool)))({
+  mut(names) := _Names(ids : HashMap(String, usize).new(), path : ArrayList(bool).new());
+  mut(wanted) := ArrayList(usize).new();
+  names.of(goal, &mut wanted);
+  mut(said) := ArrayList(ArrayList(usize)).with_capacity(facts.len());
+  mut(given) := ArrayList(Option(usize)).with_capacity(facts.len());
+  for(facts.indices(), i => {
+    mut(all) := ArrayList(usize).new();
+    names.of(&facts(i), &mut all);
+    said.push(all);
+    given.push(if(gives(i), match(_given(&facts(i)), .Some(x) => Option(usize).Some(names.id(&x)), .None => Option(usize).None), Option(usize).None));
+  });
+  mut(keep) := ArrayList(bool).with_capacity(facts.len());
+  // A goal with no name follows from what is said of anything.
+  all := !wanted.iter().any({ &names }(n) => !names.path(n.*));
+  for(facts.indices(), i => keep.push(all));
+  if(all, {
+    return(keep);
+  });
+  n := names.path.len();
+  mut(of) := ArrayList(ArrayList(usize)).with_capacity(n);
+  mut(groups) := _Groups(up : ArrayList(usize).with_capacity(n));
+  mut(used) := ArrayList(bool).with_capacity(n);
+  for(usize(0) .. n, k => {
+    of.push(ArrayList(usize).new());
+    groups.up.push(k);
+    used.push(false);
+  });
+  for(facts.indices(), i => match(given(i), .Some(x) => of(x).push(i), .None => ()));
+  // The names that anything but the value of an unused one speaks of.
+  _use_all(&wanted, &said, &of, &mut used);
+  for(facts.indices(), i => if(given(i).is_none(), _use_all(&said(i), &said, &of, &mut used)));
+  for(facts.indices(), i => if(match(given(i), .Some(x) => used(x), .None => true), groups.link(&said(i), &names)));
+  groups.link(&wanted, &names);
+  // The groups that bear on the goal: its own, and that of each test kept.
+  mut(home) := ArrayList(usize).with_capacity(n);
+  mut(near) := ArrayList(bool).with_capacity(n);
+  for(usize(0) .. n, k => {
+    home.push(groups.root(k));
+    near.push(false);
+    used(k) = false;
+  });
+  for(&wanted, w => {
+    near(home(w.*)) = !names.path(w.*);
+  });
+  _use_all(&wanted, &said, &of, &mut used);
+  mut(more) := true;
+  while(more, {
+    more = false;
+    tells := _telling(&said, &given, &names, &used);
+    for(
+      facts.indices(),
+      i => if(given(i).is_none() && !keep(i) && (
+        said(i).is_empty() || said.index(i).iter().any({ &tells, &near, &home }(m) => (tells(m.*) || near(home(m.*))))
+      ), {
+        keep(i) = true;
+        more = true;
+        _use_all(&said(i), &said, &of, &mut used);
+        for(
+          said.index(i).iter(),
+          m => if(!names.path(m.*), {
+            near(home(m.*)) = true;
+          })
+        );
+      })
+    );
+  });
+  for(
+    facts.indices(),
+    i => match(
+      given(i),
+      .Some(x) => {
+        keep(i) = used(x);
+      },
+      .None => ()
+    )
+  );
+  keep
+});
+export(is_path_name, needed);

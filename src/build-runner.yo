@@ -33,7 +33,9 @@ _(env : warm_dbg_env) :: import("std/env");
 { Command } :: import("std/process/command");
 { error_format, emit_rendered_text } :: import("./diagnostics.yo");
 { join_all } :: import("std/async");
-{ mm_load_yo_file, mm_reset, mm_set_project_root, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
+{ starts_with_std, note_read, fits_a_copy, make_copies, compile_in_a_copy } :: import("./build-copies.yo");
+{ module_cache_keys } :: import("./evaluator/module-loader.yo");
+{ mm_load_yo_file, mm_reset, mm_set_project_root, mm_is_of_this_project, get_std_path_override, resolve_std_path, _take_load_error } :: import("./module-manager.yo");
 { exit } :: import("std/libc/stdlib");
 { Instant } :: import("std/time/instant");
 {
@@ -68,6 +70,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
 { parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm } :: import("./target.yo");
 { default_cc } :: import("./toolchain.yo");
+{ warn_of_gcc_fault } :: import("./gcc-fault.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1441,6 +1444,10 @@ _split_dep_entry :: (fn(line : &String) -> _DepEntry)({
   });
   _DepEntry(hash : h, path : p)
 });
+/// The files that the lines of a depfile name.
+_listed_files :: (fn(lines : &ArrayList(String), ensures(r.len() == lines.len())) -> (r : ArrayList(String)))(
+  lines.iter().map(l => _split_dep_entry(l).path.clone()).collect(ArrayList(String))
+);
 /// Files the child compile reads that no depfile names, as stamp entries
 /// (`<path> <sha256>`), skipping a file that is absent — an absent input's
 /// later appearance changes the entry list, which is what invalidates.
@@ -2281,6 +2288,7 @@ compile_artifact :: (
     prev_stamp := e.await(_read_stamp(stamp_path.clone(), e));
     stamp_matches := match(prev_stamp, .Some(prev) => (prev == stamp), .None => false);
     use_cache := (cache_enabled && (stamp.len() > usize(0)) && out_exists && stamp_matches);
+    e.await(note_read(&_listed_files(&e.await(_read_depfile(depfile_path.clone(), e))), e));
     if(use_cache, {
       println(`  (cached: inputs unchanged, skipping compile)`);
       _collect_contracts_notice(&contracts_notice_path);
@@ -2292,11 +2300,24 @@ compile_artifact :: (
     if(e.await(exists(Path.new(contracts_notice_path.as_str()), e)), {
       try(e.await(remove_file(Path.new(contracts_notice_path.as_str()), e)));
     });
-    st := try(e.await(cmd.status(e)));
-    compile_ok = st.success();
-    if(!compile_ok, {
-      fail_code = st.code().unwrap_or(i32(-1));
+    // Before the compile, which then says nothing.
+    warn_of_gcc_fault(&if(is_target_wasm(&eff_ti_cc), String.from("emcc"), ctx.*.c_compiler.clone()), e);
+    // A round of the watch has a copy for it that has evaluated std (build-copies.yo).
+    (in_a_copy : Option(i32)) = Option(i32).None;
+    if(fits_a_copy(&cmd_args) && mm_is_of_this_project(&source_path.to_string()), {
+      in_a_copy = e.await(compile_in_a_copy(&cmd_args, e));
     });
+    match(
+      in_a_copy,
+      .Some(code) => {
+        fail_code = code;
+      },
+      .None => {
+        st := try(e.await(cmd.status(e)));
+        fail_code = if(st.success(), i32(0), st.code().unwrap_or(i32(-1)));
+      }
+    );
+    compile_ok = (fail_code == i32(0));
     _collect_contracts_notice(&contracts_notice_path);
     // RV-1 (VERDICTS-112): a compile whose package or std modules hold more
     // unsafe functions than the unsafe baseline allows fails, and records no
@@ -2304,6 +2325,7 @@ compile_artifact :: (
     (rv1_failure : String) = String.new();
     if(compile_ok, {
       rv1_listed := e.await(_read_depfile(depfile_path.clone(), e));
+      e.await(note_read(&_listed_files(&rv1_listed), e));
       rv1_failure = _unsafe_baseline_failure(&rv1_listed, &ctx.*.project_dir);
       if(rv1_failure.len() > usize(0), {
         eprintln(&rv1_failure);
@@ -3132,6 +3154,7 @@ execute_step :: (
       _print_plan(owned_step_name.clone(), &dag);
       return(.Ok(()));
     });
+    make_copies(dag.iter().filter(node => match(node.*.kind, .Artifact => true, _ => false)).count(), e);
     results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e)));
     if(ctx.*.summary, print_build_summary(&results, &dag, &owned_step_name));
     // A failed step must fail the build. execute_node folds per-step errors
@@ -3420,8 +3443,10 @@ run_build :: (
       .None => registry
     );
     project_name := match(manifest_opt, .Some(m) => m.name.clone(), .None => String.new());
-    // Once per build: the build files' evaluation leaves nothing behind.
-    mm_reset();
+    e.await(note_read(&module_cache_keys(), e));
+    // Once per build: the build files' evaluation leaves nothing behind. In a round of the watch
+    // the compiles start from it.
+    if(!starts_with_std(), mm_reset());
     // Resolve system libraries per-artifact via pkg-config
     //. Each artifact only gets flags for libraries
     // it explicitly linked; wasm targets skip host pkg-config/vcpkg (paths

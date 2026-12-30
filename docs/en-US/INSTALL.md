@@ -57,6 +57,17 @@ $ sudo pacman -S clang pkgconf
 
 You can also use `gcc` or `zig` instead of `clang` by passing `--cc gcc` or `--cc zig`.
 
+With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
+these versions (the points-to analysis) can make wrong code of a correct program
+([#2977](https://github.com/shd101wyy/Yo/issues/2977)). The C that Yo writes
+switches it off in its first lines, so your program is right and may run slower.
+The worst case that we measured is a loop that pushes to an `ArrayList`: three
+times the cycles. C sources of your own (`add_c_source`) are compiled as your
+flags say.
+Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
+only on a machine without it: install `clang`, or use
+[Yo's own toolchain](#yos-own-c-toolchain-linux).
+
 #### Yo's own C toolchain (Linux)
 
 A release can bring its own C toolchain: clang and lld in one program, with the

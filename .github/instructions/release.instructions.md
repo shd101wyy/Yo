@@ -41,6 +41,21 @@ description: "Use when cutting, resuming or publishing a Yo release: the green-b
   - One bullet per user-visible change: what a user observes first, the mechanism after a dash, then `(#NNN)`. Omit plans-only and CI-only PRs; a research PR appears only through what it made observable.
   - No `*` commit bullets, no `Co-Authored-By` trailers, no AI attribution.
 
+## The profile of the shipped compilers
+
+The Linux, macOS and windows-x64 compilers are compiled twice in their own job: `scripts/release-profile.sh` builds the C
+to count what it runs, runs 21 programs with it, and builds the same C with the counts
+(`plans/backlog/COMPILE_TIME.md` §7.4). windows-arm64 is compiled plain: LLVM has no counting runtime for it.
+
+- **Train on the C that ships, with the clang that compiles it.** A profile finds a function by its C name and by the shape
+  of its code, and clang is silent about a function without counts. A profile of another stage, release or architecture
+  is not used, and none is kept in the repository.
+- The script fails the job when more than 1% of the functions have no counts that fit, when a training program writes no
+  counts, and when the compiler emits other C for the training programs than the counting build. Do not raise the limit:
+  find out why the two builds saw different C.
+- To release without it, dispatch with `profile=false`. A legacy `musl_recipe` needs that.
+- A program added to the training must not be one that the gain is measured on (the list is in the script).
+
 ## Publishing the bundled toolchain
 
 The toolchain has its own version (`toolchain-id` in `toolchain.lock`) and its own release tag, `toolchain-<id>`. A Yo
