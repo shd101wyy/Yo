@@ -938,6 +938,15 @@ _declare_params :: (fn(lx : &mut Lower, ensures(lx.b.body.signature.params.len()
 });
 /// A body, the literal bodies its walk reached and the events it noted.
 _Built :: struct(body : Body, literals : ArrayList(BodySpec), events : ArrayList(String));
+/// What `_build` found.
+_Found :: enum(
+  Whole(built : _Built),
+  /// A compile-time parameter of its signature has no value: each call gives one, and the
+  /// body is judged there.
+  OpenSignature,
+  /// It stopped in a body with an open type variable or a constant without a value.
+  Open
+);
 /// The closed type that the type variable `variable` is bound to where the body
 /// rooted at `root` stands. `.None` in the trial of a generic body.
 _bound_in_scope :: (fn(variable : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, ensures(bound.is_none() || is_some_type(variable))) -> (bound : Option(TypeValue)))({
@@ -1007,9 +1016,9 @@ _opened :: (fn(declared : &TypeValue, root : &AstExpr, infos : &ExprInfoTable, e
 /// the storage ends, `return`. The root of a module-level initializer is a
 /// statement and its result is `()` (`lower_init`).
 ///
-/// `.Ok(.None)` is a definition-time trial that is not walked: a body with a
+/// `OpenSignature` is a definition-time trial that is not walked: a body with a
 /// `comptime(n)` parameter that has no value yet (the prelude's
-/// `from_int_literal`; it is evaluated again at each call), or a generic
+/// `from_int_literal`; it is evaluated again at each call). `Open` is a generic
 /// body that could not be walked, which is a fault met while a local
 /// declared so far names an open type variable, or the read of a
 /// compile-time binding that has no value (the fault `open-constant`:
@@ -1021,8 +1030,8 @@ _build :: (
   fn(
     spec : &BodySpec,
     infos : &ExprInfoTable,
-    ensures(match(&r, .Ok(found) => match(found, .Some(built) => (built.body.provenance.len() == built.body.stmts.len()), .None => true), .Err(_) => true))
-  ) -> (r : Result(Option(_Built), Stop))
+    ensures(match(&r, .Ok(found) => match(found, .Whole(built) => (built.body.provenance.len() == built.body.stmts.len()), _ => true), .Err(_) => true))
+  ) -> (r : Result(_Found, Stop))
 )({
   _register();
   result_ty := cond(
@@ -1042,7 +1051,7 @@ _build :: (
   match(
     walked,
     .Ok(whole) => if(!whole, {
-      return(.Ok(.None));
+      return(.Ok(.OpenSignature));
     }),
     .Err(stop) => {
       // A fault met while a local names an open type variable, or the read
@@ -1050,7 +1059,7 @@ _build :: (
       // no local's type shows): the trial of a generic body.
       if((stop_is_fault(&stop) && !body_is_closed(&lx.b.body)) || match(&stop, .Fault(rule, _, _) => (rule.* == "open-constant"), .Unlowered(_) => false), {
         match(&stop, .Fault(rule, what, at) => if(g_survey, eprintln(`[yir] open and ${rule.*}, ${what.*}, at ${token_position(at)}: body ${_key_text(&spec.root)}`)), .Unlowered(_) => ());
-        return(.Ok(.None));
+        return(.Ok(.Open));
       });
       return(.Err(stop));
     }
@@ -1060,7 +1069,7 @@ _build :: (
   // Every extern callee has its linkage (`function_ref`, `extern_ref`) and
   // every C object its row (`local_of_variable`): the body says so.
   lx.b.name_externs();
-  .Ok(.Some(_Built(body : lx.finish(), literals : literals, events : events)))
+  .Ok(.Whole(_Built(body : lx.finish(), literals : literals, events : events)))
 });
 /// The walk of `_build`: the signature's locals, the root into the result,
 /// the body's own drops, the storage ends and the `return`. `false` when
@@ -1113,8 +1122,8 @@ build_body :: (
     _build(spec, infos),
     .Ok(found) => match(
       found,
-      .Some(built) => match(built, { body : done, literals : _, events : _ } => .Ok(done)),
-      .None => .Err(Stop.Fault(rule : String.from("abstract-trial"), what : String.from("a body that names an open type variable was asked for"), at : ast_expr_token(&spec.root)))
+      .Whole(built) => match(built, { body : done, literals : _, events : _ } => .Ok(done)),
+      _ => .Err(Stop.Fault(rule : String.from("abstract-trial"), what : String.from("a body that names an open type variable was asked for"), at : ast_expr_token(&spec.root)))
     ),
     .Err(stop) => .Err(stop)
   )
@@ -1516,7 +1525,7 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
   inner := met_arguments();
   match(
     found,
-    .Ok(.Some(built)) => {
+    .Ok(.Whole(built)) => {
       mut(literals) := ArrayList(LiteralStores).new();
       for(&built.literals, literal => {
         asked := _lower_and_count(literal, infos, false);
@@ -1528,7 +1537,7 @@ _refused_with :: (fn(spec : &BodySpec, infos : &ExprInfoTable, calls : ArrayList
         .Err(why) => _no_verdict(spec, &why)
       );
     },
-    .Ok(.None) => _no_verdict(spec, &String.from("open with the argument of a comptime_expect_error")),
+    .Ok(_) => _no_verdict(spec, &String.from("open with the argument of a comptime_expect_error")),
     .Err(stop) => _no_verdict(spec, &match(stop, .Unlowered(head) => `unlowered with the argument of a comptime_expect_error: ${head}`, .Fault(rule, what, _) => `fault with the argument of a comptime_expect_error: ${rule}, ${what}`))
   );
   g_keep = keeps;
@@ -1620,14 +1629,15 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, abstract : boo
     .Ok(found) => {
       built := match(
         found,
-        .Some(b) => b,
-        .None => {
+        .Whole(b) => b,
+        why => {
+          by_signature := match(why, .OpenSignature => true, _ => false);
           if(g_survey, {
             eprintln(`[yir] open by its signature or a fault: body ${_key_text(&spec.root)}`);
           });
           _count_none(spec, String.from("skipped: abstract trial"));
           _log_body(spec, "trial", abstract);
-          if(!abstract, _no_verdict(spec, &String.from("open by its signature or a fault")));
+          if(!abstract && !by_signature, _no_verdict(spec, &String.from("a constant or a type variable in it has no value")));
           return(.None);
         }
       );
