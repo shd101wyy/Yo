@@ -47,7 +47,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { replace } :: import("std/mem");
 { eprint, eprintln } :: import("std/fmt");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_computed_object, BF_COMPTIME_EXPECT_ERROR, BF_GLOBAL_ASM, BK_CONST, BK_YO_CELL, BK_YO_ATOMIC_CELL } :: import("../../expr.yo");
 { debug_knob, fnv1a64 } :: import("../../utils.yo");
 { get_func_type, is_closure_fn } :: import("../../function-value.yo");
 { variable_slot_type } :: import("../../env.yo");
@@ -78,7 +78,7 @@
 { Lower, Lowered, Reach, Stop, Want, BodySpec, head_of, lower_into, lower_effect, set_lower_fn, set_build_fn, stop_is_fault, unlowered_at_take, site_token } :: import("./walk.yo");
 { lower_const, static_place, lower_identifier, lower_path, lower_ref } :: import("./places.yo");
 { lower_block, scope_end_drops } :: import("./drops.yo");
-{ lower_bind } :: import("./bindings.yo");
+{ lower_bind, binds_what_c_knows, lower_what_c_knows } :: import("./bindings.yo");
 { lower_control, lower_beside } :: import("./control.yo");
 { lower_match } :: import("./match.yo");
 { lower_call, extern_ref } :: import("./calls.yo");
@@ -520,6 +520,9 @@ _route :: (fn(lx : &mut Lower, node : &AstExpr, kind : YirKind, want : Want, req
   match(
     kind,
     .NoStep(_) => {
+      if(ast_expr_is_fn_call_of(node, BK_CONST, .Some(usize(2))) && binds_what_c_knows(lx, node), {
+        return(lower_what_c_knows(lx, node, want));
+      });
       note_citation(lx, node);
       if(ast_expr_is_fn_call_of(node, BF_GLOBAL_ASM, Option(usize).None), {
         try(note_file_asm(lx, node));

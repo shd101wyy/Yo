@@ -692,7 +692,7 @@ _lower_assignment :: (
 /// evaluator has not (`n :: size_of(int)`): a number, a `bool` or a pointer
 /// whose reads name `n`, so it is a local. The trial of a generic body has no
 /// value for `size_of(T)` either; there `e` names an open type.
-_binds_what_c_knows :: (fn(lx : &Lower, node : &AstExpr, ensures(!r || !ast_expr_is_atom(node))) -> (r : bool))({
+binds_what_c_knows :: (fn(lx : &Lower, node : &AstExpr, ensures(!r || !ast_expr_is_atom(node))) -> (r : bool))({
   args := match(node, Rc(.FnCall(_, _, Rc(given), _, _)) => given.clone(), Rc(.Atom(..)) => return(false));
   if((args.len() != usize(2)) || !ast_expr_is_atom(&args(usize(0))), {
     return(false);
@@ -728,6 +728,17 @@ _names_open_type :: (fn(lx : &Lower, e : &AstExpr, ensures(!open || !ast_expr_is
     )
   )
 });
+/// `n :: e` with such a value (`binds_what_c_knows`): a local that holds it.
+lower_what_c_knows :: (
+  fn(lx : &mut Lower, node : &AstExpr, want : Want, ensures(lx.b.body.stmts.len() >= old(lx.b.body.stmts.len()))) -> Result(Lowered, Stop)
+)({
+  name := try(_arg(lx, node, usize(0)));
+  v := try(_bound_variable(lx, node, &name));
+  l := try(lx.declare(&v, LocalKind.Named));
+  dest := lx.b.place_of(l);
+  try(lower_into(lx, dest, &try(_arg(lx, node, usize(1)))));
+  .Ok(_bound(lx, node, want))
+});
 // ---------------------------------------------------------------------------
 // The entry
 // ---------------------------------------------------------------------------
@@ -746,13 +757,8 @@ lower_bind :: (
   info := try(lx.info(node));
   // A binding or a write of a compile-time value ran in the evaluator.
   if(match(expr_info_is_compile_time_only_assignment(&info), .Some(only) => only, .None => false), {
-    if(_binds_what_c_knows(lx, node), {
-      name := try(_arg(lx, node, usize(0)));
-      v := try(_bound_variable(lx, node, &name));
-      l := try(lx.declare(&v, LocalKind.Named));
-      dest := lx.b.place_of(l);
-      try(lower_into(lx, dest, &try(_arg(lx, node, usize(1)))));
-      return(.Ok(_bound(lx, node, want)));
+    if(binds_what_c_knows(lx, node), {
+      return(lower_what_c_knows(lx, node, want));
     });
     known := match(info.value(), .Some(v) => (!is_unknown_val(&v) && !is_unit_type(&info.ty())), .None => false);
     return(if(known && (want != Want.Effect), lower_const(lx, node), .Ok(lx.deliver_unit(node, want))));
@@ -783,4 +789,4 @@ lower_bind :: (
     _ => .Err(lx.unlowered(node))
   )
 });
-export(lower_bind);
+export(lower_bind, binds_what_c_knows, lower_what_c_knows);
