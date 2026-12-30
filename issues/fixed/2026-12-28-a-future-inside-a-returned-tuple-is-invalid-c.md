@@ -38,3 +38,7 @@ resolved to the concrete type; one that contains it is not.
 Resolve the `Impl(...)` parts of a composite result as a bare one is resolved, or refuse the signature. Compare
 `issues/2026-12-15-a-call-of-a-function-returning-an-option-of-an-impl-iterator-is-an-internal-compiler-error.md`, the same
 position in an `Option`.
+
+## Fixed (2026-12-30, v0.2.97)
+
+The signature is refused with E0644, whose help names `BoxFuture(T)` and `JoinHandle(T)`. Test: `tests/impl-inside-a-type.test.yo`.

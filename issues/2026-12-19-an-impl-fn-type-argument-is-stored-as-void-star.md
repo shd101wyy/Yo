@@ -65,6 +65,11 @@ Read from the emitted C. The storage a nominal gives a field typed by a type par
 
 Not fixed here. The surface is the closures plan's P4-1 and P5 (by-value `Impl(FnOnce(...))` and `Impl(Fn(...))` slots; `Option`/`Result` callback slots by value), which either makes the two representations one or has the evaluator refuse an `Impl(Fn(...))` type argument of a nominal that stores it by value, with the field-type diagnostic. Either way the two reproducers compile and print `7`, and are the regression tests.
 
-Related, filed apart: `issues/2026-12-19-an-option-of-impl-fn-over-a-type-parameter-does-not-unify.md` — the generic parameter that names the same shape does not unify.
+Related, filed apart: `issues/fixed/2026-12-19-an-option-of-impl-fn-over-a-type-parameter-does-not-unify.md` — the generic parameter that names the same shape does not unify.
 
-It does not always fail closed (2026-12-30): when a function returns such an enum, the C compiles and the program calls a captured value as code. That case is an S1 and has its own document, `issues/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`.
+## Status (2026-12-30)
+
+A result or a parameter of such a type is refused now (E0644), the first reproducer included. Its case that did not fail closed, a function that returns
+`Option(Impl(Fn(...)))`, was an S1: `issues/fixed/2026-12-30-a-function-that-returns-an-option-of-an-impl-fn-calls-its-captured-value-as-code.md`. A local with
+a value of a known type runs, `(o : Option(Impl(Fn() -> i64))) = Option(type_of(f)).Some(f)`. Left are locals whose annotation gives the
+type and whose value is a literal: `.Some(f)`, `(f, i32(1))` and the list of the second reproducer are invalid C.
