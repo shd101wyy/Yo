@@ -1285,15 +1285,12 @@ The switch and the deletion are separate commits, so the switch can be reverted 
    - the table of the paths by which a call's result gets its loans (§6.3) has a program in every cell;
    - each place where the pass answers "nothing" for a type it does not know has been read, with a verdict beside it;
    - no test, and no body of `src/` and `std/`, falls back to the tree checker because the pass has no verdict;
-   - a function with an `Impl(...)` parameter is judged at its definition. Measured on 2026-12-31: the tree checker
-     judges the definition-time trial of such a function (`pick(s : &i32, t : &i32, f : &Impl(Fn() -> i32)) -> &(i32, s)`
-     that returns `t` is E0923 though nothing calls it), and the pass alone accepts it until it is called. For a function with
-     `generic(T : Type)`, or a method of a generic `impl`, neither says anything before a call, so nothing is lost there
-     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`). The body of such a trial
-     is lowered already and only its judgement is left out (`_open_reason`, `yir-build/build.yo`): std has 27 of
-     them among 2,242 trials. Not solved: the literals of a trial wait for an instance, and codegen keeps what is
-     lowered of them. Two programs were changed so that they call the function:
-     `tests/origins/unsound/definition-over-an-impl-parameter.yo` and one expectation of `tests/borrow-spelling.test.yo`.
+   - *done in v0.2.99:* a function with an `Impl(...)` parameter is judged at its definition, as the tree checker does
+     (`_open_reason`, `yir-build/build.yo`; `tests/impl-parameter-at-its-definition.test.yo`). What the parameter hides is
+     not known there, so it is taken to have no cell and to borrow no place that ends: each call is judged again with the type it gives
+     (`TypeWalk.judged_per_call`). The literals in such a body wait for an instance. For a function with
+     `generic(T : Type)`, or a method of a generic `impl`, neither checker says anything before a call
+     (`issues/questions/2026-11-17-uninstantiated-std-generic-bodies-escape-every-std-gate.md`).
 3. **The rest of the second table of §6.6**, one commit a row, each with the row's tests.
 4. **The raises and what only they use**: the checks of `check_call_loans`, `check_literal_element_loans`,
    `check_tuple_element_lends`, `require_capture_borrow_exclusivity`, `_check_awaited_future`, `_check_coro_body`,
