@@ -316,3 +316,39 @@ test("a type argument that is a future, in a type with a `Drop` impl", {
   assert(io.await(task) == i64(8), "the future's value");
   assert(g_seen == i64(1), "`drop` ran");
 });
+// Two literals are two types: the value at the end of the body and the
+// returned one are both behind the one `Impl(...)`.
+comptime_expect_error(
+  _two_closures :: (fn(s : &i32, n : i32) -> Impl(Fn() -> i32))({
+    if(n > i32(0), {
+      return({ s }() => (s.* + i32(1)));
+    });
+    { s }() => s.*
+  }),
+  "All return statements must return the same concrete type for Impl"
+);
+_one_closure :: (fn(s : &i32, n : i32) -> Impl(Fn() -> i32))({
+  (f : Impl(Fn() -> i32)) = ({ s, n }() => (s.* + n));
+  if(n > i32(0), {
+    return(f);
+  });
+  f
+});
+test("a returned closure and the one at the end of the body are one", {
+  k := i32(4);
+  assert(_one_closure(&k, i32(1))() == i32(5), "returned");
+  assert(_one_closure(&k, i32(0))() == i32(4), "at the end");
+});
+_closure_in_two_arms :: (fn(s : &i32, n : i32) -> Impl(Fn() -> i32))({
+  (f : Impl(Fn() -> i32)) = ({ s, n }() => (s.* + n));
+  if(n > i32(9), {
+    return(f);
+  });
+  cond((n > i32(0)) => f, true => f)
+});
+test("one closure in two arms of a `cond` after a `return` of it", {
+  k := i32(4);
+  assert(_closure_in_two_arms(&k, i32(10))() == i32(14), "returned");
+  assert(_closure_in_two_arms(&k, i32(1))() == i32(5), "the first arm");
+  assert(_closure_in_two_arms(&k, i32(0))() == i32(4), "the second arm");
+});
