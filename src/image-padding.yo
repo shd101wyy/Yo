@@ -1,0 +1,258 @@
+//! Clears what is no data in a stored image of the compiler's state: the padding
+//! of every value, the bytes that a variant leaves unused, and the part of a
+//! buffer past what its container holds.
+//!
+//! It starts at the module variables and follows what a value owns, by the
+//! table that codegen makes of their types (`src/layout/padding.yo`): the counted
+//! blocks of `Rc` and `Arc`, `Box`, and the buffers of `ArrayList` and `HashMap`.
+//! It reads no more of a buffer than the container's own count says, since an
+//! element that was removed still lies there and may point to a block that has
+//! another type by now. It follows no other pointer, and takes a buffer's address
+//! as the start of its block: the compiler gives none of its containers an
+//! allocator of its own, whose blocks begin with their owner.
+//!
+//! So a byte is cleared only where the type of a live value says that it is no
+//! data. What two writers disagree on after that is refused (`src/std-image.yo`).
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ IMAGE_BASE, image_block_size, _at, _word } :: import("./image-region.yo");
+/// A type of the table, a row of `PaddingRows.words`: its size, its form, and
+/// - for `ROW_RECORD` the number of its steps, then the steps;
+/// - for `ROW_ENUM` where the tag lies, the tag's size, the number of the
+///   variants, and for each its discriminant, the number of its steps and the
+///   steps;
+/// - for `ROW_OPAQUE` nothing: the compiler does not lay the type out.
+ROW_RECORD :: i64(0);
+ROW_ENUM :: i64(1);
+ROW_OPAQUE :: i64(2);
+/// A step is `STEP_WORDS` words: what it is, the offset in the value it is
+/// about, and up to three more. A type is named by its row's number.
+STEP_WORDS :: usize(5);
+/// The bytes from the offset on, as many as the third word says, are no data.
+STEP_GAP :: i64(0);
+/// An enum of that type lies there.
+STEP_ENUM :: i64(1);
+/// Values of that type lie there, one after another, as many as the fourth word
+/// says.
+STEP_ARRAY :: i64(2);
+/// The counted block of an `Rc` or an `Arc`: what it points to is of that type.
+STEP_CELL :: i64(3);
+/// The block of a `Box`, which holds one value of that type.
+STEP_BOX :: i64(4);
+/// The buffer of an `ArrayList` of that type, whose length lies at the fourth
+/// word.
+STEP_LIST :: i64(5);
+/// The buckets of a `HashMap`, of that type. The pointer to their control bytes
+/// lies at the fourth word, their number at the fifth.
+STEP_MAP :: i64(6);
+/// What codegen points `g_module_padding_table` at: the words of the rows, where
+/// each row starts, its type's name, and the row of each module variable.
+PaddingRows :: struct(words : *i64, starts : *i64, names : *?*u8, roots : *i64, n_words : usize, n_rows : usize, n_roots : usize);
+derive(PaddingRows, Copy, Clone);
+/// A buffer to walk: `count` values of the type `row` from `at` on. With `control`,
+/// only those whose control byte says that a bucket is full.
+_Work :: struct(at : usize, row : usize, count : usize, control : usize);
+derive(_Work, Copy, Clone);
+PaddingWalk :: struct(
+  words : ArrayList(i64),
+  starts : ArrayList(i64),
+  names : ArrayList(String),
+  /// The row of each module variable.
+  roots : ArrayList(i64),
+  /// The bytes of the heap, which is mapped at `IMAGE_BASE`.
+  heap : usize,
+  /// For each 8 bytes of the heap one more than the row of the block that starts
+  /// there, 0 for a place where no owner's block starts.
+  owned : ArrayList(u32),
+  work : ArrayList(_Work),
+  /// Why the walk is no good, empty while it is.
+  fault : String
+);
+/// A bucket of `std/collections/hash-map` is full when its control byte has no
+/// top bit.
+_FULL_BELOW :: u8(128);
+/// Clear `len` bytes from `at` on. It writes only where something is, so that a
+/// page of zeros stays a hole of the file.
+clear_bytes :: (fn(at : usize, len : usize) -> unit)({
+  (mut(i) : usize) = at;
+  while(i < (at + len), {
+    if(((i % usize(8)) == usize(0)) && ((i + usize(8)) <= (at + len)), {
+      if(_word(i) != usize(0), {
+        unsafe((*usize)(_at(i)).* = usize(0));
+      });
+      i = (i + usize(8));
+    }, {
+      if(unsafe(_at(i).*) != u8(0), {
+        unsafe(_at(i).* = u8(0));
+      });
+      i = (i + usize(1));
+    });
+  });
+});
+_copied :: (fn(from : *i64, n : usize, ensures(r.len() == n)) -> (r : ArrayList(i64)))({
+  mut(out) := ArrayList(i64).with_capacity(n);
+  (mut(i) : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), out.push(unsafe(from.add(i).*)));
+  out
+});
+impl(
+  PaddingWalk,
+  /// A walk over a heap of `heap` bytes that is mapped at `IMAGE_BASE`.
+  new : (fn(rows : PaddingRows, heap : usize, ensures(w.fault.is_empty())) -> (w : Self))({
+    mut(owned) := ArrayList(u32).new();
+    owned.resize((heap / usize(8)) + usize(1), u32(0));
+    mut(names) := ArrayList(String).with_capacity(rows.n_rows);
+    (mut(i) : usize) = usize(0);
+    while(i < rows.n_rows, i = (i + usize(1)), {
+      name := unsafe(rows.names.add(i).*);
+      names.push(match(name, .Some(p) => unsafe(String.from_cstr(p)).unwrap_or(String.new()), .None => String.new()));
+    });
+    PaddingWalk(words : unsafe(_copied(rows.words, rows.n_words)), starts : unsafe(_copied(rows.starts, rows.n_rows)), names : names, roots : unsafe(_copied(rows.roots, rows.n_roots)), heap : heap, owned : owned, work : ArrayList(_Work).new(), fault : String.new())
+  }),
+  _w : (fn(self : &Self, i : usize) -> i64)(self.words(i)),
+  _start : (fn(self : &Self, row : usize) -> usize)(usize(self.starts(row))),
+  /// The bytes of a value of the type `row`, 0 when the table does not say it.
+  size_of_row : (fn(self : &Self, row : usize) -> usize)(usize(self._w(self._start(row)))),
+  name : (fn(self : &Self, row : usize) -> String)(self.names(row).clone()),
+  /// Whether the block at `p`, which a value just walked owns, is one to walk now.
+  /// A counted block (`shared`) has many owners, all of the same type.
+  _claims : (fn(self : &mut Self, p : usize, row : usize, shared : bool, ensures(!r || (image_block_size(p, self.heap) > usize(0)))) -> (r : bool))({
+    size := image_block_size(p, self.heap);
+    if(size == usize(0), {
+      return(false);
+    });
+    if(size > (self.heap - (p - IMAGE_BASE)), {
+      if(self.fault.is_empty(), {
+        self.fault = `the block at heap+${p - IMAGE_BASE}, of ${self.name(row)}, ends outside of the heap`;
+      });
+      return(false);
+    });
+    place := ((p - IMAGE_BASE) / usize(8));
+    held := self.owned(place);
+    if(held == u32(0), {
+      self.owned(place) = u32(row + usize(1));
+      return(true);
+    });
+    if((!shared || (usize(held) != (row + usize(1)))) && self.fault.is_empty(), {
+      self.fault = `the block at heap+${p - IMAGE_BASE} has two owners: ${self.name(usize(held) - usize(1))} and ${self.name(row)}`;
+    });
+    false
+  }),
+  _step : (fn(self : &mut Self, value : usize, step : usize, ensures(self.work.len() >= old(self.work.len()))) -> unit)({
+    (what, at) := (self._w(step), value + usize(self._w(step + usize(1))));
+    (a, b, c) := (usize(self._w(step + usize(2))), usize(self._w(step + usize(3))), usize(self._w(step + usize(4))));
+    cond(
+      (what == STEP_GAP) => clear_bytes(at, a),
+      (what == STEP_ENUM) => self.value(at, a),
+      (what == STEP_ARRAY) => {
+        size := self.size_of_row(a);
+        (mut(i) : usize) = usize(0);
+        while(i < b, i = (i + usize(1)), self.value(at + (i * size), a));
+      },
+      (what == STEP_CELL) => if(self._claims(_word(at), a, true), self.work.push(_Work(at : _word(at), row : a, count : usize(1), control : usize(0)))),
+      (what == STEP_BOX) => if(self._claims(_word(at), a, false), self.work.push(_Work(at : _word(at), row : a, count : usize(1), control : usize(0)))),
+      (what == STEP_LIST) => if(self._claims(_word(at), a, false), self.work.push(_Work(at : _word(at), row : a, count : _word(value + b), control : usize(0)))),
+      (what == STEP_MAP) => if(self._claims(_word(at), a, false), self.work.push(_Work(at : _word(at), row : a, count : _word(value + c), control : _word(value + b)))),
+      true => ()
+    );
+  }),
+  /// Clear what is no data in the value of the type `row` at `at`, and note the
+  /// blocks that it owns.
+  value : (fn(self : &mut Self, at : usize, row : usize, ensures(self.work.len() >= old(self.work.len()))) -> unit)({
+    start := self._start(row);
+    form := self._w(start + usize(1));
+    cond(
+      (form == ROW_RECORD) => self._steps(at, start + usize(3), usize(self._w(start + usize(2)))),
+      (form == ROW_ENUM) => {
+        tag_at := (at + usize(self._w(start + usize(2))));
+        tag := if(self._w(start + usize(3)) == i64(8), unsafe((*i64)(_at(tag_at)).*), i64(unsafe((*i32)(_at(tag_at)).*)));
+        (mut(i) : usize) = (start + usize(5));
+        (mut(v) : i64) = i64(0);
+        while(v < self._w(start + usize(4)), v = (v + i64(1)), {
+          n := usize(self._w(i + usize(1)));
+          if(self._w(i) == tag, {
+            self._steps(at, i + usize(2), n);
+            return(());
+          });
+          i = (i + usize(2) + (n * STEP_WORDS));
+        });
+        if(self.fault.is_empty(), {
+          self.fault = `a value of ${self.name(row)} has the tag ${tag}, which no variant has`;
+        });
+      },
+      true => ()
+    );
+  }),
+  _steps : (fn(self : &mut Self, value : usize, first : usize, n : usize, ensures(self.work.len() >= old(self.work.len()))) -> unit)({
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), self._step(value, first + (i * STEP_WORDS)));
+  }),
+  /// Walk every block noted so far, and those that they lead to.
+  finish : (fn(self : &mut Self, ensures(self.work.is_empty())) -> unit)({
+    while(!self.work.is_empty(), {
+      { at, row, count, control } := self.work.pop().unwrap();
+      size := self.size_of_row(row);
+      block := image_block_size(at, self.heap);
+      if((count * size) > block, {
+        if(self.fault.is_empty(), {
+          self.fault = `${count} values of ${self.name(row)} do not fit their block of ${block} bytes at heap+${at - IMAGE_BASE}`;
+        });
+        self.work.clear();
+        break;
+      });
+      (mut(i) : usize) = usize(0);
+      while(
+        i < count,
+        i = (i + usize(1)),
+        cond(
+          ((control == usize(0)) || (unsafe(_at(control + i).*) < _FULL_BELOW)) => self.value(at + (i * size), row),
+          true => clear_bytes(at + (i * size), size)
+        )
+      );
+      // An opaque type has no size here, and its block stays as it is.
+      if(size > usize(0), clear_bytes(at + (count * size), block - (count * size)));
+    });
+  }),
+  /// How much of the heap the blocks of each type take, the largest first: the
+  /// bytes, the number of the blocks and the type's name. What no typed value
+  /// owns, the free blocks too, is one line without blocks.
+  shares : (fn(self : &Self, ensures(!r.is_empty())) -> (r : ArrayList(Tuple(usize, usize, String))))({
+    mut(bytes) := ArrayList(usize).new();
+    mut(blocks) := ArrayList(usize).new();
+    bytes.resize(self.names.len(), usize(0));
+    blocks.resize(self.names.len(), usize(0));
+    (mut(rest) : usize) = self.heap;
+    for(
+      self.owned.indices(),
+      place => if(self.owned(place) != u32(0), {
+        row := (usize(self.owned(place)) - usize(1));
+        size := image_block_size(IMAGE_BASE + (place * usize(8)), self.heap);
+        bytes(row) = (bytes(row) + size);
+        blocks(row) = (blocks(row) + usize(1));
+        rest = rest.saturating_sub(size);
+      })
+    );
+    mut(r) := ArrayList(Tuple(usize, usize, String)).new();
+    r.push((rest, usize(0), String.from("no typed value")));
+    for(bytes.indices(), row => if(blocks(row) > usize(0), r.push((bytes(row), blocks(row), self.name(row)))));
+    r.sort_by(&mut ((a, b) => b.0.cmp(&a.0)));
+    r
+  }),
+  /// What lies at `offset` of the heap, for a message.
+  what_is_at : (fn(self : &Self, offset : usize, ensures(!r.is_empty())) -> (r : String))({
+    (mut(place) : usize) = (offset / usize(8));
+    while((place > usize(0)) && (self.owned(place) == u32(0)), place = (place - usize(1)), ());
+    held := self.owned(place);
+    start := (place * usize(8));
+    cond(
+      (held == u32(0)) => String.from("no typed value owns it"),
+      (offset >= (start + image_block_size(IMAGE_BASE + start, self.heap))) => String.from("no typed value owns it"),
+      true => {
+        row := (usize(held) - usize(1));
+        size := self.size_of_row(row);
+        `byte ${if(size == usize(0), offset - start, (offset - start) % size)} of a value of ${self.name(row)}`
+      }
+    )
+  })
+);
+export(PaddingRows, PaddingWalk, clear_bytes, ROW_RECORD, ROW_ENUM, ROW_OPAQUE, STEP_WORDS, STEP_GAP, STEP_ENUM, STEP_ARRAY, STEP_CELL, STEP_BOX, STEP_LIST, STEP_MAP);

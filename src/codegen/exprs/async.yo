@@ -4,6 +4,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
+{ OrderedMap } :: import("std/collections/ordered-map");
 { RefCell } :: import("std/sync/refcell");
 {
   AstExpr,
@@ -1034,16 +1035,16 @@ _dep_type_string :: (fn(t : &TypeValue, context : &mut FunctionGenerationContext
 /// Record that `dep_struct_name` must be emitted before `b_struct_name`: add the
 /// reverse edge `dep -> b` and bump b's indegree (idempotent).
 _add_deferred_dep :: (
-  fn(dependents : &mut HashMap(String, HashSet(String)), indegree : &mut HashMap(String, usize), dep_struct_name : &String, b_struct_name : &String) -> unit
+  fn(dependents : &mut HashMap(String, ArrayList(String)), indegree : &mut OrderedMap(String, usize), dep_struct_name : &String, b_struct_name : &String) -> unit
 )({
   match(
     dependents.get(dep_struct_name.clone()).cloned(),
     .Some(ds0) => {
-      if(ds0.contains(b_struct_name.clone()), return());
+      if(ds0.contains(b_struct_name), return());
       // A local of the set, written and stored back: the binding is a copy
       // once collections are values.
-      ds := ds0;
-      ds.insert(b_struct_name.clone());
+      mut(ds) := ds0;
+      ds.push(b_struct_name.clone());
       dependents.insert(dep_struct_name.clone(), ds);
       cur := match(indegree.get(b_struct_name.clone()).copied(), .Some(n) => n, .None => usize(0));
       indegree.insert(b_struct_name.clone(), cur + usize(1));
@@ -1055,7 +1056,7 @@ _add_deferred_dep :: (
 /// or an `await_future_X` field whose type C-string matches another block's
 /// struct name introduces an edge.
 _build_deferred_deps :: (
-  fn(b : &DeferredAsyncBlock, by_struct_name : &HashMap(String, DeferredAsyncBlock), dependents : &mut HashMap(String, HashSet(String)), indegree : &mut HashMap(String, usize), context : &mut FunctionGenerationContext) -> unit
+  fn(b : &DeferredAsyncBlock, by_struct_name : &HashMap(String, DeferredAsyncBlock), dependents : &mut HashMap(String, ArrayList(String)), indegree : &mut OrderedMap(String, usize), context : &mut FunctionGenerationContext) -> unit
 )({
   // Local variable fields.
   cvs := &b.*.*.analysis.captured_variables;
@@ -1139,14 +1140,17 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
     i = (i + usize(1));
   });
   // dependents (reverse edges B -> {A...}) + indegree, both seeded per block.
-  dependents := HashMap(String, HashSet(String)).new();
-  indegree := HashMap(String, usize).new();
+  // Walked in the order of the blocks: a block's name before it is emitted
+  // starts with the module that was evaluated first, so the order of a hash
+  // map would change with a module the program does not use.
+  dependents := HashMap(String, ArrayList(String)).new();
+  mut(indegree) := OrderedMap(String, usize).new();
   (mut(i2) : usize) = usize(0);
   while(i2 < blocks.len(), {
     match(
       blocks.get(i2).cloned(),
       .Some(b) => {
-        dependents.insert(b.*.struct_name.clone(), HashSet(String).new());
+        dependents.insert(b.*.struct_name.clone(), ArrayList(String).new());
         indegree.insert(b.*.struct_name.clone(), usize(0));
       },
       .None => ()

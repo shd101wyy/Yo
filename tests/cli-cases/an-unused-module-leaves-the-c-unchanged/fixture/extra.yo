@@ -3,6 +3,11 @@
 //! instances of a generic type with.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ Thread } :: import("std/thread");
+{ timeout } :: import("std/async");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
 count :: (fn(x : i32, ensures(r == (old(x) + i32(1)))) -> (r : i32))(x + i32(1));
 text :: (fn(x : Result(i32, String)) -> Result(String, String))({
   v := try(x);
@@ -18,6 +23,16 @@ boxes :: (fn(a : u8, b : i64) -> usize)({
   ys.push(Boxed(i64)(value : .Some(b), also : .Ok(b)));
   cond((first(&xs).is_some() && first(&ys).is_some()) => usize(2), true => usize(0))
 });
+/// The instance of `Thread` that `main.yo` uses, asked for here first.
+far :: (fn() -> String)(Thread(String).spawn(_io => String.from("far")).join());
+/// Instances of `HashMap` ahead of the program's.
+maps :: (fn() -> usize)({
+  mut(a) := HashMap(u8, u16).new();
+  _a := a.insert(u8(1), u16(2));
+  mut(b) := HashMap(u16, u8).new();
+  _b := b.insert(u16(1), u8(2));
+  a.keys().cloned().collect(ArrayList(u8)).len() + b.len()
+});
 /// A generator nobody calls: its frame has no place in the C.
 evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
   gen({ n }() => {
@@ -28,4 +43,20 @@ evens :: (fn(n : i32) -> Impl(Iterator(Item := i32)))(
     });
   })
 );
-export(count, text, boxes, evens);
+/// The futures of `std/async` that `used.yo` makes, asked for here first.
+in_time :: (fn(io : Io) -> Impl(Future(bool)))(
+  io.async(io => {
+    r := io.await(
+      timeout(
+        io.async((io : Io) => {
+          io.await(sleep(Duration.from_millis(i64(1)), io));
+          i32(1)
+        }),
+        Duration.from_millis(i64(9)),
+        io
+      )
+    );
+    r.is_ok()
+  })
+);
+export(in_time, count, text, boxes, far, maps, evens);
