@@ -1,6 +1,6 @@
 # A prefix operator over an operator on a compile-time call has no compile-time value
 
-**Severity:** S3 — A right program is refused; nothing wrong is compiled.
+**Severity:** S2 — A right program is refused, or passes `yo check` and gives C that does not compile.
 
 **Status:** OPEN. Found 2026-12-31 by a generated program. v0.2.97 has it too.
 
@@ -23,7 +23,8 @@ comptime_assert(c(i32(3)) == i32(-7));
 error[E1101]: Parameter `x` is `comptime` and requires a compile-time argument, but the argument is a runtime value of type bool
 ```
 
-`b` is "Function body is not evaluated correctly", and the value of `c` is unknown. In an `if` or a loop the form can also
+`b` is "Function body is not evaluated correctly", and the value of `c` is unknown: `k :: c(i32(3));`
+passes `yo check`, and a use of `k` in code that runs gives C with an undeclared identifier. In an `if` or a loop the form can also
 be E0610, "No matching call found". Without the call (`!(n == i32(4))`), or with the inner value bound to a name first
 (`e :: (same(n) == i32(4)); !(e)`), the program is right.
 
