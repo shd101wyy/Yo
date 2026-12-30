@@ -1130,6 +1130,10 @@ them:
 >
 >   Instructions are those of the certificate alone; CPU and memory are of the whole command, which first checks the soundness proof (2.2 G), on
 >   a loaded machine. Ten certificates with one numeral altered were all refused.
+> - **What is trusted: nothing new.** `check` is a definition and `check_sound` a theorem: if `check` gives `true`, no values satisfy the
+>   given clauses. The kernel checks the proof of the theorem and evaluates `check` itself. The SAT solver and the code that writes the
+>   certificate are not trusted: a wrong certificate evaluates to `false`, and the theorem says nothing then. In the slice that std ships
+>   the theorem would be taken as a statement, by K-D15, as the 32 of `Yo/Lia.lean` are: its definitions are checked in every process and its proof in CI.
 > - **What it does not measure:** that the given clauses say what the obligation says. That is a second function in Lean with its own proof, over
 >   the nodes of `Yo/Lia.lean`. *Estimate:* its evaluation costs less than the hints, because it looks at each given clause once.
 > - **What it means for §8's question 2:** the first answer holds. No trusted checker in Yo is needed, and the limit is the SAT solver and the
