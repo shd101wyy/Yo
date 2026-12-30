@@ -1,7 +1,7 @@
 name: "Stage 1 (seed `yo build`, cached on the compiler's inputs)"
 description: >-
   Build the self-hosted compiler from this checkout with the bootstrap seed
-  (`yo build --std-path ./std`, the canonical builder: build.yo's ReleaseSafe +
+  (`yo build --std-path ./std -Dunits=1`, the canonical builder: build.yo's ReleaseSafe +
   mimalloc flags) into ./yo-stage1, unless the build cache already holds the
   binary for exactly these inputs (.github/actions/compiler-cache-key). Shared
   by test.yml's `stage1` job and native.yml's two stage-1 builds, so a hit in
@@ -56,9 +56,10 @@ runs:
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        # --offline: never fetch deps (install-deps ran first), nor Z3, which a
-        # seed before v0.2.92 fetches on a build with no solver.
-        YO_MAIN_STACK_MB=4096 nice -n 10 yo build --std-path ./std --offline
+        # --offline: never fetch deps (install-deps ran first).
+        # -Dunits=1: every job measures or compares what this binary does, and
+        # one C file is what is released (build.yo's default is 512 units).
+        YO_MAIN_STACK_MB=4096 nice -n 10 yo build --std-path ./std -Dunits=1 --offline
         cp "$(ls yo-out/*/bin/yo | head -1)" yo-stage1
 
     - name: Save stage 1 to the build cache

@@ -141,6 +141,7 @@ json :: import("std/encoding/json");
   E_LINK_BUNDLED,
   E_GLOBAL_ALLOCATOR_LINKS_YO_LIBRARY,
   E_ASM_FORM,
+  E_REFERENCE_TO_BIT_FIELD,
   E_RAW_OPERATION_OUTSIDE_UNSAFE,
   E_EMPTY_UNSAFE,
   E_UNSAFE_IN_POINTER_TRAIT_IMPL,
@@ -1535,6 +1536,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_REFERENCE_TO_BIT_FIELD,
+      "a reference to a bit-field of a C struct",
+      "指向 C 结构体位域的引用",
+      "The program takes `&mut x.f`, or keeps `&x.f`, of a field that the C header declares as a bit-field.",
+      "程序对某个字段取 `&mut x.f`，或保留了 `&x.f`，而 C 头文件把该字段声明为位域。",
+      "A reference is an address, and C has none for a bit-field. The field of the Yo struct has an ordinary type, so only the C compiler, which reads the header, can tell. Reading `x.f` and writing `x.f = v` work, and so does `&x.f` as the argument of a call whose result keeps no reference: the call is lent a copy. For a `&mut`, or a reference that lives on, use a variable of your own. `compile`, `build` and `test` report this error; `check` does not run the C compiler and cannot.",
+      "引用就是地址，而 C 中位域没有地址。Yo 结构体的字段是普通类型，因此只有读取头文件的 C 编译器才能判断。读取 `x.f` 和写入 `x.f = v` 都可以；把 `&x.f` 作为实参传给结果不保留引用的调用也可以：该调用借到的是一份副本。需要 `&mut` 或继续存活的引用时，请使用自己的变量。`compile`、`build` 和 `test` 会报告此错误；`check` 不运行 C 编译器，因此无法报告。",
+      "// flags.h: typedef struct { unsigned int low : 3; unsigned int high : 5; } Flags;\nFlags :: struct(low : uint, high : uint);\nc_include(\"\\\"flags.h\\\"\", Flags : Type);\nbump :: (fn(x : &mut uint) -> unit)({\n  x.* = (x.* + uint(1));\n});\nf :: (fn(flags : &mut Flags) -> unit)({\n  bump(&mut flags.high);\n});\nexport(f);\n",
+      "// flags.h: typedef struct { unsigned int low : 3; unsigned int high : 5; } Flags;\nFlags :: struct(low : uint, high : uint);\nc_include(\"\\\"flags.h\\\"\", Flags : Type);\nbump :: (fn(x : &mut uint) -> unit)({\n  x.* = (x.* + uint(1));\n});\nf :: (fn(flags : &mut Flags) -> unit)({\n  mut(high) := flags.high;\n  bump(&mut high);\n  flags.high = high;\n});\nexport(f);\n",
+      "The second program changes a variable and writes it back into the bit-field.",
+      "第二个程序修改一个变量，再把它写回位域。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_RAW_OPERATION_OUTSIDE_UNSAFE,
       "a raw operation outside `unsafe(...)`",
       "在 `unsafe(...)` 之外的原始操作",
@@ -2061,12 +2077,12 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_IMPL_FUTURE_FIELD,
-      "`Impl(Future)` or `Impl(Iterator)` struct field",
-      "`Impl(Future)` 或 `Impl(Iterator)` 结构体字段",
-      "A struct field is typed `Impl(Future(T))` or `Impl(Iterator(Item := T))`, a future or an iterator whose own type cannot be written.",
-      "结构体字段的类型写成了 `Impl(Future(T))` 或 `Impl(Iterator(Item := T))`，而这个 future 或迭代器自身的类型无法写出。",
-      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type. A generator's type is its body's and cannot be written either, so a field typed `Impl(Iterator(Item := T))` is rejected the same way: store `Box(Dyn(Iterator(Item := T)))`, or make the struct generic over the iterator.",
-      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。生成器的类型属于它的体，同样无法写出，因此类型为 `Impl(Iterator(Item := T))` 的字段也以同样方式被拒绝：请存储 `Box(Dyn(Iterator(Item := T)))`，或者让结构体对迭代器类型泛型化。",
+      "field typed with an `Impl(...)`",
+      "字段的类型写成了 `Impl(...)`",
+      "A field of a struct, an enum or a union is typed with an `Impl(...)` (`Impl(Future(T))`, `Impl(Iterator(Item := T))`, `Impl(Num)`), which names no type.",
+      "结构体、枚举或联合体的字段类型写成了 `Impl(...)`（`Impl(Future(T))`、`Impl(Iterator(Item := T))`、`Impl(Num)`），而它没有写出任何类型。",
+      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type. A generator's type is its body's and cannot be written either, so a field typed `Impl(Iterator(Item := T))` is rejected the same way: store `Box(Dyn(Iterator(Item := T)))`, or make the struct generic over the iterator. `Impl(Tr)` of any other trait stands for the one type of an argument or of a function's result, and a field has neither: store `Box(Dyn(Tr))` (`dyn(Box.new(v))`), or give the struct a type parameter.",
+      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。生成器的类型属于它的体，同样无法写出，因此类型为 `Impl(Iterator(Item := T))` 的字段也以同样方式被拒绝：请存储 `Box(Dyn(Iterator(Item := T)))`，或者让结构体对迭代器类型泛型化。其他 trait 的 `Impl(Tr)` 代表某个实参或某个函数结果的那一种类型，而字段两者都不是：请存储 `Box(Dyn(Tr))`（`dyn(Box.new(v))`），或者给结构体加一个类型参数。",
       "Job :: struct(fut : Impl(Future(i32)));\n",
       "Job :: struct(fut : BoxFuture(i32));\n",
       "A boxed future has one type, `BoxFuture(i32)`, whatever its body is.",

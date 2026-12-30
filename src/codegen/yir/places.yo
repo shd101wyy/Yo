@@ -14,7 +14,7 @@
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { CNames } :: import("./names.yo");
-{ CPlace, CLocal, Printer, has_no_bytes, c_type_with_bytes, pointer_c_type } :: import("./core.yo");
+{ CPlace, CLocal, Printer, has_no_bytes, c_type_of, c_type_with_bytes, pointer_c_type } :: import("./core.yo");
 _step :: (fn(detail : String, ensures(u.why == Why.Place)) -> (u : Unprinted))(unprinted(Why.Place, detail));
 /// A value of `base` is in C the value of its one part: a newtype, and an enum
 /// kept as a nullable pointer.
@@ -156,6 +156,21 @@ _erased_type :: (fn(body : &Body, id : PlaceId, requires(usize(id) < body.places
   });
   .Ok(if(has_no_bytes(&ty), .Some(ty), .None))
 });
+/// The C local that the step has read the capture of place `id` into.
+_kept_at :: (fn(p : &Printer, body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(name.is_none() || (p.kept.len() > usize(0)))) -> (name : Option(String)))({
+  row := body.places(usize(id));
+  in_record := match(body.signature.captures, .Some(c) => (c == row.local), .None => false);
+  if((row.step_count == u32(0)) || !in_record, {
+    return(.None);
+  });
+  field := match(body.steps(usize(row.first_step)), .Field(i) => i, _ => return(.None));
+  for(&p.kept, k => {
+    if(k.field == field, {
+      return(.Some(k.name.clone()));
+    });
+  });
+  .None
+});
 /// The place `id`, `.None` when its type has no bytes (then nothing is read or
 /// written there).
 place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(.Some(answer)) => (answer.code.len() > usize(0)), _ => true))) -> (r : Result(Option(CPlace), Unprinted)))({
@@ -164,6 +179,7 @@ place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, req
   });
   row := body.places(usize(id));
   local := body.locals.index(usize(row.local));
+  kept := _kept_at(p, body, id);
   code := match(
     &p.locals(usize(row.local)),
     .Var(name) => name.clone(),
@@ -175,29 +191,61 @@ place :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, req
   for(row.first_step .. (row.first_step + row.step_count), s => {
     step := body.steps(usize(s));
     next := match(step_type(body, &at.ty, step), .Ok(t) => t, .Err(message) => return(.Err(unprinted(Why.Form, message))));
-    at = try(_stepped(p, n, &at, step, &next));
+    at = match(
+      if(s == row.first_step, kept.clone(), Option(String).None),
+      .Some(name) => CPlace(code : name, ty : next, fat : false),
+      .None => try(_stepped(p, n, &at, step, &next))
+    );
   });
   .Ok(.Some(at))
 });
+/// The place `id` is a whole local that the function declares.
+is_whole_local :: (fn(p : &Printer, body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(!whole || (body.places(usize(id)).step_count == u32(0)))) -> (whole : bool))({
+  row := body.places(usize(id));
+  (row.step_count == u32(0)) && match(&p.locals(usize(row.local)), .Var(_) => true, _ => false)
+});
 /// The pointer to `at`. The cast drops the `const` a shared reference on the
-/// way gave the lvalue: a raw pointer and a `&mut` have none in C.
-address_of :: (fn(n : &mut Dyn(CNames), at : &CPlace, ensures(match(&r, .Ok(code) => (code.len() >= at.code.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
+/// way gave the lvalue: a raw pointer and a `&mut` have none in C. A `whole`
+/// local (`is_whole_local`) is declared with its own type and needs none.
+address_of :: (fn(n : &mut Dyn(CNames), at : &CPlace, whole : bool, ensures(match(&r, .Ok(code) => (code.len() >= at.code.len()), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
   if(at.fat, .Ok(at.code.clone()), {
     if(at.code.starts_with("(&"), {
       return(.Err(_step(String.from("the address of a reference to a lent capture"))));
     });
     c_type := try(pointer_c_type(n, &at.ty));
-    .Ok(`((${c_type})&${at.code})`)
+    declared := if(whole, try(c_type_of(n, &at.ty)), Option(String).None);
+    .Ok(if(match(declared, .Some(own) => (`${own}*` == c_type), .None => false), `&${at.code}`, `((${c_type})&${at.code})`))
   })
 );
 /// The address of the place `id`: `ref` and `addr_of`. Nothing reads through
 /// the address of a value without bytes; it is no null, which an
 /// `Option(&unit)` keeps for `.None`.
-address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))(
-  match(
-    try(place(p, n, body, id)),
-    .Some(at) => address_of(n, &at),
-    .None => .Ok(String.from("((void*)1)"))
-  )
-);
-export(is_its_part, field_member, payload_members, refat, place, address_of, address);
+address :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, id : PlaceId, requires(usize(id) < body.places.len()), ensures(match(&r, .Ok(code) => (code.len() > usize(0)), .Err(_) => true))) -> (r : Result(String, Unprinted)))({
+  at := match(try(place(p, n, body, id)), .Some(found) => found, .None => return(.Ok(String.from("((void*)1)"))));
+  row := body.places(usize(id));
+  if((row.step_count > u32(0)) && p.at.is_some(), {
+    last := ((row.first_step + row.step_count) - u32(1));
+    match(
+      body.steps(usize(last)),
+      .Field(i) => {
+        (mut(owner) : TypeValue) = Rc.clone(body.locals.index(usize(row.local)).ty);
+        for(row.first_step .. last, s => {
+          owner = match(step_type(body, &owner, body.steps(usize(s))), .Ok(next) => next, .Err(message) => return(.Err(unprinted(Why.Form, message))));
+        });
+        base := step_base(&owner);
+        if(!is_its_part(&base), {
+          match(
+            &p.at,
+            .Some(token) => {
+              _asked := n.takes_address(token, &base, &try(field_member(&base, usize(i))), &step_base(&at.ty));
+            },
+            .None => ()
+          );
+        });
+      },
+      _ => ()
+    );
+  });
+  address_of(n, &at, is_whole_local(p, body, id))
+});
+export(is_its_part, field_member, payload_members, refat, place, is_whole_local, address_of, address);
