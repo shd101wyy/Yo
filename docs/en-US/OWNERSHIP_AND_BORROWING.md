@@ -356,7 +356,8 @@ refresh_locked :: (fn(m : &Lock) -> unit)({
   copied from, and an `if`, `while` or `cond` condition, are dropped once they
   have been read, a `while` condition's on each iteration.
 - A block's last expression is its last statement: its temporaries are dropped
-  once the block's value has been computed.
+  once the block's value has been computed, before the block's locals, so a
+  temporary that borrows a local still sees it when it is dropped.
 - No borrow of a temporary outlives its statement (E0911): bind the temporary to
   a local first.
 

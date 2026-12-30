@@ -103,3 +103,65 @@ test("a temporary in a template string ends with the statement", {
   assert(s == "a4b5c", "the text");
   assert(log.*.get() == i64(54), "both, the later one first");
 });
+
+// A temporary of a block's last expression that borrows a local of the block
+// ends before the local does, so its drop reads a live value.
+_Local :: struct(log : Rc(Cell(i64)), id : i64, text : String);
+impl(
+  _Local,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.log.*.set((self.log.*.get() * i64(10)) + i64(1));
+    })
+  )
+);
+_Peek :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(l : &(_Local, p)));
+impl(
+  generic(p : Origin),
+  _Peek(p),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      self.l.log.*.set((self.l.log.*.get() * i64(10)) + self.l.id);
+    })
+  )
+);
+_peek :: (fn(generic(p : Origin), l : &(_Local, p)) -> _Peek(p))(_Peek(p)(l : l));
+_local :: (fn(log : &Rc(Cell(i64))) -> _Local)(_Local(log : Rc.clone(log), id : i64(2), text : String.from("payload")));
+_from_body :: (fn(log : &Rc(Cell(i64))) -> usize)({
+  a := _local(log);
+  _peek(&a).l.text.len()
+});
+_from_return :: (fn(log : &Rc(Cell(i64))) -> usize)({
+  a := _local(log);
+  return(_peek(&a).l.text.len());
+});
+_from_async :: (fn(log : Rc(Cell(i64)), io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    a := _local(&log);
+    io.await(yield_now(io));
+    _peek(&a).l.text.len()
+  })
+);
+test("a temporary of the last expression ends before the block's locals", {
+  log := _new_log();
+  n := {
+    a := _local(&log);
+    _peek(&a).l.text.len()
+  };
+  assert((n == usize(7)) && (log.*.get() == i64(21)), "a block");
+  log.*.set(i64(0));
+  assert((_from_body(&log) == usize(7)) && (log.*.get() == i64(21)), "a function body");
+  log.*.set(i64(0));
+  assert((_from_return(&log) == usize(7)) && (log.*.get() == i64(21)), "a `return`");
+  log.*.set(i64(0));
+  captured := Rc.clone(&log);
+  (f : Impl(Fn() -> usize)) = (
+    () => {
+      a := _local(&captured);
+      _peek(&a).l.text.len()
+    }
+  );
+  assert((f() == usize(7)) && (log.*.get() == i64(21)), "a closure body");
+  log.*.set(i64(0));
+  assert((io.await(_from_async(Rc.clone(&log), io)) == usize(7)) && (log.*.get() == i64(21)), "an async block");
+});
