@@ -1067,7 +1067,7 @@ every `.yo` file you create or modify; `yo fmt --check <file>` verifies. Gate wi
   instructions per iteration (perf, else callgrind) for a two-await await chain, `select`, `timeout`,
   spawn + join and a channel round trip (`scripts/bench/async-chain.yo`, `BENCH_MODE`/`BENCH_COUNT`). A
   count, so it is stable on a shared box; the plan's baseline table is `plans/reference/ALLOCATION_FREE_ASYNC.md` §5.
-- Nothing in the Linux pipeline links liburing (the ring layer is vendored).
+- Nothing in the Linux pipeline links liburing (the ring layer is Yo's own).
 
 ## macOS async-runtime testing and prototyping
 

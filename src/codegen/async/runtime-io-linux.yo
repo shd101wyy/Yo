@@ -1259,12 +1259,12 @@ static void __yo_io_init(void) {
   }
 
   if (forced != 2) {
-    // Try modern kernel flags for lower overhead (requires Linux 6.0+):
+    // Try modern kernel flags for lower overhead (requires Linux 6.1+):
     //   __YO_KRING_SETUP_COOP_TASKRUN — avoids inter-processor interrupts on task wakeup
     //     since we know our thread will reap completions.
     //   __YO_KRING_SETUP_SINGLE_ISSUER — we only submit from the owner thread.
-    //   __YO_KRING_SETUP_DEFER_TASKRUN — completions run only when we call wait_cqe,
-    //     avoiding random overhead on timer interrupts.
+    //   __YO_KRING_SETUP_DEFER_TASKRUN — completions run only when we enter with
+    //     GETEVENTS, avoiding random overhead on timer interrupts.
     __yo_kring_setup_t setup;
     memset(&setup, 0, sizeof(setup));
     setup.flags |= __YO_KRING_SETUP_SINGLE_ISSUER;
@@ -1338,7 +1338,7 @@ static void __yo_io_init(void) {
 // needs one: __yo_io_wait blocks on the eventfd with poll(). The kernel charges
 // a ring's memory to RLIMIT_MEMLOCK and returns it only when its deferred
 // teardown runs, so a ring per short-lived thread ran the limit out within a
-// hundred threads: io_uring_queue_init failed with ENOMEM
+// hundred threads: io_uring_setup failed with ENOMEM
 // (issues/fixed/every-thread-creates-an-io-uring-ring-and-thread-churn-runs-out-of-memory.md).
 static void __yo_io_loop_start(void) {}
 
