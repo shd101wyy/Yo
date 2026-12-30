@@ -10,7 +10,7 @@
 { write, write_string, read_to_string } :: import("std/fs/file");
 { env } :: import("std/env");
 base64 :: import("std/encoding/base64");
-{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
+{ TOOLCHAIN_ID, ToolchainPin, install_toolchain_file, macos_sdk, toolchain_pins, bundled_cc, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, elf_loader, find_toolchain, mimalloc_source_hash, toolchain_program } :: import("../../src/toolchain.yo");
 { TargetInfo, Os, host_target, is_target_musl, parse_target, zig_triple } :: import("../../src/target.yo");
 _target :: (fn(triple : &(str, static)) -> TargetInfo)(parse_target(String.from(triple)).unwrap());
 _write :: (fn(path : String, text : &(str, static), io : Io) -> unit)({
@@ -86,6 +86,29 @@ test("the macOS SDK is the one SDKROOT names, and nobody else has one", {
   found := macos_sdk(io);
   _unset := env.set_var("SDKROOT", "");
   assert(found == if(host_target().os == Os.Macos, .Some(sdk.clone()), .None), "SDKROOT comes first on a Mac");
+});
+/// An ELF header of 64 bits with one program header of the kind `kind`, and the text `loader` after it.
+_elf :: (fn(kind : u8, loader : &(str, static)) -> ArrayList(u8))({
+  mut(file) := (usize(0) .. usize(120)).map(_ => u8(0)).collect(ArrayList(u8));
+  for(&ArrayList(Tuple(usize, u8)).from([(usize(0), u8(0x7F)), (usize(1), u8(69)), (usize(2), u8(76)), (usize(3), u8(70)), (usize(4), u8(2)), (usize(5), u8(1)), (usize(32), u8(64)), (usize(54), u8(56)), (usize(56), u8(1)), (usize(64), kind), (usize(72), u8(120))]), byte => {
+    file(byte.0) = byte.1;
+  });
+  file(usize(96)) = u8(loader.len() + usize(1));
+  file.extend(String.from(loader).to_bytes());
+  file.push(u8(0));
+  file
+});
+test("the loader of this machine's programs is read from an ELF file", {
+  tmp := io.await(TempDir.new(io)).expect("a directory");
+  path := `${tmp.path().to_string()}/program`;
+  nix := "/nix/store/abc-glibc/lib/ld-linux-x86-64.so.2";
+  io.await(write(Path.new(path.as_str()), &_elf(u8(3), nix), io)).expect("the program");
+  assert(elf_loader(&path) == .Some(String.from(nix)), "PT_INTERP");
+  io.await(write(Path.new(path.as_str()), &_elf(u8(1), nix), io)).expect("the program");
+  assert(elf_loader(&path).is_none(), "a static program names none");
+  _write(path.clone(), "#!/bin/sh", io);
+  assert(elf_loader(&path).is_none(), "a script is no ELF file");
+  assert(elf_loader(&`${path}.none`).is_none(), "no file");
 });
 test("the shipped mimalloc serves a plain optimized build of the same source", {
   tmp := io.await(TempDir.new(io)).expect("a directory");

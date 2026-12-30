@@ -16,9 +16,9 @@ irm https://shd101wyy.github.io/Yo/install.ps1 | iex
 ```
 
 The script installs a prebuilt compiler (under `~/.local`, or
-`%LOCALAPPDATA%\Yo` on Windows), plus clang and git if they are missing (on
-Linux, [Yo's own C toolchain](#yos-own-c-toolchain-linux) instead of clang when
-the release has one). A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
+`%LOCALAPPDATA%\Yo` on Windows). On Linux it also fetches
+[Yo's own C toolchain](#yos-own-c-toolchain), and git and pkg-config if they are
+missing; on macOS and Windows, clang and git if they are missing. A release lives in `<prefix>/lib/yo/<tag>` with its standard library, the
 manuals and the context pack beside it, and `<prefix>/bin/yo` links to it.
 `curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh -s -- --help` lists
 its options:
@@ -29,7 +29,7 @@ its options:
 | `--prefix=<dir>`           | Install prefix (default `$HOME/.local`)                   |
 | `--from-source`            | Build from the published single-file `yo.c` (see below)   |
 | `--no-deps`, `--no-verify` | Skip the system packages, skip the hello-world check      |
-| `--no-toolchain`           | Do not fetch Yo's own C toolchain                         |
+| `--no-toolchain`           | Do not fetch Yo's own C toolchain (Linux)                 |
 | `-f`, `--force`            | Reinstall a release that is already installed             |
 | `-u`, `--uninstall`        | Remove the install                                        |
 | `--dry-run`                | Show what would happen, change nothing                    |
@@ -41,21 +41,25 @@ diagnosing a failed install.
 
 ### Linux
 
-Install **Clang** (recommended) and **pkg-config** (for system library discovery). Async I/O needs no extra library: the runtime speaks io_uring directly through a ring layer vendored into the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over):
+Nothing needs to be installed: `yo` compiles with [its own C toolchain](#yos-own-c-toolchain),
+whether or not the machine has a C compiler. **pkg-config** finds system
+libraries, and `yo` asks it for OpenSSL:
 
 ```bash
 # Ubuntu/Debian
-$ sudo apt-get update
-$ sudo apt-get install clang pkg-config
+$ sudo apt-get install pkg-config
 
 # Fedora/RHEL
-$ sudo dnf install clang pkgconf-pkg-config
+$ sudo dnf install pkgconf-pkg-config
 
 # Arch Linux
-$ sudo pacman -S clang pkgconf
+$ sudo pacman -S pkgconf
 ```
 
-You can also use `gcc` or `zig` instead of `clang` by passing `--cc gcc` or `--cc zig`.
+Async I/O needs no extra library: the runtime speaks io_uring directly through a ring layer vendored into the emitted C, and needs a Linux kernel of 5.6 or newer (5.15 or newer for every filesystem operation to run on io_uring — the per-operation floors are in [STD_SYS_MODULE.md](./STD_SYS_MODULE.md); where io_uring is unavailable, the epoll fallback takes over).
+
+To compile with a C compiler of the system, with its own headers and libraries,
+name it: `--cc clang`, `--cc gcc` or `--cc zig`.
 
 With `gcc` before 14.4, 15 and 16, `yo` prints a warning. An optimization of
 these versions (the points-to analysis) can make wrong code of a correct program
@@ -64,14 +68,12 @@ switches it off in its first lines, so your program is right and may run slower.
 The worst case that we measured is a loop that pushes to an `ArrayList`: three
 times the cycles. C sources of your own (`add_c_source`) are compiled as your
 flags say.
-Without `--cc`, `yo` takes `clang` where it is installed, so you see the warning
-only on a machine without it: install `clang`, or use
-[Yo's own toolchain](#yos-own-c-toolchain-linux).
+The warning appears only with `--cc gcc` or `--cc cc`.
 
-#### Yo's own C toolchain (Linux)
+#### Yo's own C toolchain
 
-A release can bring its own C toolchain: clang and lld in one program, with the
-C libraries of the Linux targets. It is a separate download that is shared by
+A release can bring its own C toolchain for Linux and macOS: clang and lld in one
+program, with the C libraries of the Linux targets. It is a separate download that is shared by
 every installed version of `yo` that works with it, and `yo` checks it against a
 hash of its own. `yo toolchain path` says where it is, or that this release has
 none.
@@ -83,11 +85,15 @@ $ yo compile main.yo --cc bundled -o app
 $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
 ```
 
-- Without `--cc`, `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
-  `PATH`, and the bundled toolchain when there is none.
-- `--cc bundled` fetches the toolchain when the machine does not have it, except
-  under `YO_OFFLINE=1`.
-- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from either.
+- On Linux it is what `yo` uses without `--cc`, and `--cc bundled` names it. On
+  macOS and Windows `yo` uses the first of `clang`, `cc`, `gcc` and `zig` on
+  `PATH` without `--cc`, and the bundled toolchain when there is none.
+- The first build fetches it when the machine does not have it. Under
+  `YO_OFFLINE=1` that is an error, which names the file to bring.
+- `yo version install` and `yo upgrade` fetch it with a version that needs
+  another one, and `yo cache gc` removes the ones that no installed version uses.
+- It builds for Linux x86_64 and aarch64, each `-gnu` and `-musl`, from every
+  Linux machine and every Mac.
   A `-gnu` program needs glibc 2.31 or newer where it runs. A `-musl` program is
   static and contains musl's code (MIT licence).
 - The machine's own libraries, OpenSSL for `std/crypto/tls` among them, are found
@@ -97,11 +103,21 @@ $ yo compile main.yo --cc bundled --target aarch64-unknown-linux-musl -o app
   target, and `undefined` alone for `-musl`. For readable stack traces, run the
   program with `ASAN_SYMBOLIZER_PATH="$(yo toolchain path)/bin/llvm-symbolizer"`;
   `yo test` does so by itself.
+- On a Mac it builds for macOS too, arm64 and x86_64, with Apple's SDK. The SDK is
+  not part of the download, because Apple does not allow that: it comes with the
+  Command Line Tools (`xcode-select --install`) or Xcode, or `SDKROOT` names it.
+  Programs for Linux need neither. `--sanitize address|thread|undefined` works for
+  the Mac's own target; for leaks, use `address` and run the program with
+  `ASAN_OPTIONS=detect_leaks=1`.
+- On NixOS and in a Nix shell a program for the machine is linked with Nix's
+  loader and with the libraries of the shell.
+- On Alpine and other musl machines a program for the machine is static, so a
+  library that is only there as a `.so` needs `--cc gcc` or `--cc clang`.
 - `YO_TOOLCHAIN_DIR` names a toolchain that is unpacked somewhere else.
 
 ### macOS
 
-Clang is included with Xcode Command Line Tools:
+Clang and Apple's SDK are included with Xcode Command Line Tools:
 
 ```bash
 $ xcode-select --install
@@ -109,6 +125,9 @@ $ xcode-select --install
 # Also install pkgconf for system library discovery
 $ brew install pkgconf
 ```
+
+`--cc bundled` compiles with [Yo's own toolchain](#yos-own-c-toolchain) instead of
+Apple's clang. It needs the same installation for its SDK.
 
 Or install LLVM via Homebrew:
 
