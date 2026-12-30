@@ -913,6 +913,21 @@ _lower_as :: (
       .None => ()
     );
   });
+  // A pointer read as an owning handle in place (`unsafe.cast(&p, Rc(T)).*`):
+  // the evaluator drops nothing there, so the handle is a place behind a raw
+  // pointer to `p`'s bits, and no value of the body.
+  if((want == Want.Place) && type_requires_explicit_copy(&to) && (_cast_kind(&through, &to) == Option(CastKind).Some(CastKind.Transparent)), {
+    written := try(lower_place(lx, &arg));
+    if(!lx.reachable, {
+      return(.Ok(Lowered.Never));
+    });
+    bits := try(_through_references(lx, node, written));
+    bits_ty := Rc.new(TypeValueNode.Pointer(try(_place_ty(lx, bits, node))));
+    at := _store(lx, node, &bits_ty, Rvalue.AddrOf(place : bits));
+    handle_ty := Rc.new(TypeValueNode.Pointer(Rc.clone(to)));
+    handle := _store(lx, node, &handle_ty, Rvalue.Cast(kind : CastKind.PtrToPtr, operand : Operand.Copy(place : at), ty : Rc.clone(handle_ty)));
+    return(.Ok(Lowered.At(place : lx.b.project(handle, Step.DerefRaw))));
+  });
   operand := try(lower_value(lx, &arg));
   if(!lx.reachable, {
     return(.Ok(Lowered.Never));
