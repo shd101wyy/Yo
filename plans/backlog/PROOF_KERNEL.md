@@ -638,7 +638,7 @@ this section is the later one; the rows it amends say so.
 | --- | --- | --- | --- |
 | **KY** | Nothing. `src/verifier/yir/` turns each complete YIR body into obligations, one per `check`. Reached by internal tests only | Under Z3 (`YO_TEST_Z3=1`): no negative fixture of `tests/spec` has every check proved, and every valid fixture `vc.yo` proves is proved, or is listed with the fact KY lacks. The count over std's lowered bodies is published per kind of check and per reason for "not attempted" | done 2026-12-25, internal: under Z3, 2,146 of the 3,566 checks in std's lowered bodies are proved, 1,513 of them through no contracted callee's body |
 | **KR** | **The builds report.** `yo check`, `yo compile` and `yo build` end with one line, for example `contracts: 1,840 checks, 412 proved, 1,428 checked at run time; 57 clauses unchecked`. `yo check --report` (with `--format json` and `--explain <fn>`, K-D7's names) lists every check of the package with one status: `proved`, `runs`, `cannot run`. The binary is the same as without it. `yo test` proves nothing and keeps every check. A check whose obligation has a counter-example is not an error: the generator over-approximates, so `--explain` shows it as a counter-example of the obligation | Nets N1 to N6 of §11.6 hold; the proved set of `./std` and of `./src` has the same hash on the Linux box, the Mac and CI, cold and warm; cost published (cold, warm, memory), not a gate | v0.2.98; v0.2.97 if KY and KS both land by about 2027-01-10 |
-| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); KR's gate has held on ten consecutive develop batteries with no proved check failing, counted from that repair on; nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
+| **KE** | **Erased on request.** `--proved-checks erase` on `yo compile` and `yo build`, and `proved_checks` in `build.yo` (D14's names; the default is `keep`). A pass over YIR in its `checked` phase deletes each proved `check` with the statements that computed its operand, and the validator runs after it. Erased: `ensures`, `assert` and the guards (bounds, overflow, division, shift). Kept: every `requires` at its entry; every check of a `yo test` build. The summary says `erased 2,913 proved checks (set 9f3a12c4)` | The repair of the false "proved" of 2026-12-29 is on develop (a callee writes through a raw pointer of its own, and the caller kept its facts about that place); one complete run on one commit, after that repair, in which every proved check still runs and none fails (the suites, the examples, the corpora, generated inputs); nets N7 and N8; the compiler built with `erase` passes the fixpoint and `gates_fast.sh` | v0.2.99; v0.3.1 if the gate is not met (v0.3.0 is not held for it) |
 | **KE2** | **A proved `requires` is skipped by the call.** A function with a running `requires` is printed with a checked and an unchecked entry. A direct call whose `requires` are all proved under §11.5 calls the unchecked one. A function value, a `dyn` table, a closure, an exported symbol and every C caller name the checked one | KE's, and twin fixtures for each kind of indirect call | v0.3.1 |
 | **S6b** | **Erased by default**: `proved_checks` defaults to `erase` outside `yo test` (DEFAULT_ON_VERIFICATION S6b) | G1a, G1b and G2 as restated there: KE in two releases, and `yo test --props` (v0.3.1) run against kept twins with no proved check failing | not before v0.3.2 |
 | **K6**, then **S7** | Parity; a clause nothing runs must be proved, and `unchecked` ends; Z3 leaves CI. Then proved by default (PROVED_BY_DEFAULT S7) | §5's K6 row; PROVED_BY_DEFAULT's | K6 v0.3.4, S7 v0.3.8 ([`SERIES_0_3`](SERIES_0_3.md) §5) |
@@ -722,8 +722,8 @@ in §11.8's order. Both go on beside KR and KE and raise the count.
 >    ([`LOWERED_IR`](LOWERED_IR.md) §14: behind a knob in v0.2.96, the default in v0.2.98). The bodies are proved after the
 >    evaluation and given up then; with `erase` they go on to the printer.
 > 6. **The setting**: `--proved-checks erase`, `proved_checks` in `build.yo`, and the line that names the erased set.
-> 7. **The evidence.** Ten develop batteries one after the other in which no proved check fails (`proved-checks`, net N4), counted
->    from the repair of the false "proved" of 2026-12-29 (KE's row above) and not from #2797, and the twin fixtures of N8.
+> 7. **The evidence.** One complete run on one commit in which every proved check still runs and none fails (`proved-checks`, net
+>    N4), after the repair of the false "proved" of 2026-12-29 (KE's row above), and the twin fixtures of N8.
 > 8. **The compiler itself.** KE's gate builds the compiler with `erase`, so all of `src` has to be proved in a time and a
 >    memory that CI has. The memory is there: 9 GB. The first run over all of `src` that came to its end (2026-12-30) took 4 h 32 min of
 >    CPU time, for 32,542 checks in 16,692 functions (each instance counted), and proved 12,383. It had half of today's budget for a function, and a few files
@@ -799,18 +799,43 @@ The mode is partial correctness, as before: a fact about a call is a fact about 
 > names what a `&mut` names. For code with `unsafe(...)` nothing enforces either, so nothing here assumes them. A raw pointer,
 > and so a reference made of one, may name any place whose address was ever available: a place that some reference or address
 > was made of, what a reference points at, and memory that a value owns (a `Box`, a counted handle), whose address stays when
-> the value moves. It names no local that owns no memory and of which no reference and no address was made: nobody was given
+> the value moves. It names no local that owns no memory and whose address never left the body (the table below): nobody was given
 > that address. A reference that the function is handed names no local of the function: the local was not there yet.
+>
+> **Who has the address of a local** is read off the lowered body, statement kind by statement kind (`_note_lends`), and there is no arm for
+> "the rest": a new kind does not compile until it is decided there. What cannot be told counts as lent.
+>
+> | What the body does | Whose address leaves |
+> | --- | --- |
+> | `ref`, `addr_of` | the place's |
+> | `drop` with glue | the dropped place's: a destructor is handed a `&mut` that no statement makes. Not when only drops lie between it and the end of the local's storage (`_is_last_drop`): nothing is read there again |
+> | a call of a closure or through a `Dyn` | the receiver's |
+> | a call of the run time that is handed a frame, a future or a variable list | its operands' |
+> | `suspend` | every local's |
+> | `asm` | its operands': one may be in memory |
+> | `opaque` | its operands' |
+> | a copy or a move of a value, a call's arguments, an operator, a conversion | nobody's: the value has a new place |
+>
+> A **global** and a **capture record** count as lent from the start: any function can take a global's address, and the record lies where the
+> closure was made. For the same reason a parameter may name them, so a write to a `mut` global by its name changes what any reference
+> points at, as rule 1 says, and a callee that writes one is a writer in rule 4. (`addr_of` of a `mut` global is the one way to such a
+> reference; safe code cannot lend one, E0916.)
+>
+> A write through an address whose local has ended is a write to dead memory, and no rule here speaks of it: a new turn of a loop or a
+> new call has a new local, although C may put it in the same place. Nor does one speak of the caller's old place of a value that
+> was moved into a call: the parameter is a place of the callee's.
+> [The S1](../../issues/fixed/2026-12-30-a-check-is-proved-over-a-destructor-that-keeps-the-address-of-a-local.md),
+> [the globals'](../../issues/fixed/2026-12-30-a-check-is-proved-over-a-global-that-is-written-through-its-address.md),
+> `tests/prove-yir/destructors.yo`, `escapes.yo` (81 programs) and `globals.yo`.
 >
 > 1. **A write through a reference** changes the place it names, and it may change what any other reference points at and what
 >    a local owns: these may be one place. All but the first become unknown (`_forget_others`). A write into memory that a
 >    local owns is the same, and so is a call that is given such memory by value, because safe code may write it.
 > 2. **A write to a local that was lent** may change what a reference that a callee returned points at (`_forget_made`). A
 >    reference that the function was handed cannot name the local.
-> 3. **A write through a raw pointer** may change all of these and every local that a reference or an address was made of
->    (`forget_raw`).
+> 3. **A write through a raw pointer** may change all of these and every local whose address left (`forget_raw`).
 > 4. **A call that is not followed is a write as in 3 when it may make one.** It may, unless every body it can enter is at
->    hand and none of them writes through a raw pointer, makes a `&mut` of what one points at, drops a value with glue,
+>    hand and none of them writes through a raw pointer or to a `mut` global, makes a `&mut` of what one points at, drops a value with glue,
 >    calls through a function value, a closure or a `Dyn`, calls an `extern` function, holds `asm` or suspends
 >    (`_may_write_raw`). A `drop` with glue may too. Which value holds the pointer does not matter: it may lie in a private
 >    field, in a `mut` global or in a capture.

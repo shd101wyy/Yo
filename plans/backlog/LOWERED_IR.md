@@ -372,6 +372,7 @@ tree can be freed once the body is lowered (§8.5).
   prove or remove it, and so that it carries its clause. A contract clause that runs is recorded today as
   `cond({ P } => (), true => panic)` (`builtins/contracts.yo`); the builder may lower it that way in L1 and must
   write `check` from L3. `diverge` is a `panic` or a call of type `never`: no drop runs, the process ends.
+  Past the tests of the last arm of an exhaustive `match` it says that no run comes there.
 - **`opaque` is L1's allowance.** The loans pass needs which places a computation reads and in what order, not
   which operator it is. So L1 may leave the operator in the tree (`node`) and list the operands. A `complete` body
   has none (rule V11), and no emitter reads an incomplete body.
@@ -1129,16 +1130,19 @@ and moves the shared leaf functions (gate G-c). Each is one commit, so each can 
 "Needed" is the maintainer's decision of 2026-12-23. "Faithful" was to be read from 14 nights. Nights stood for
 two things: enough different inputs, and time for a rare failure to show. Develop takes 15 to 40 merges a day, and
 every battery can compile the compiler twice and compare about 126 MB of C, so different inputs arrive by the
-battery, not by the night. The time for a rare failure is kept, and most of it is spent with the fallback still in
-the tree.
+battery, not by the night.
+
+**No gate waits for time to pass** (maintainer, 2026-12-30; `AGENTS.no-soak-time`). A gate is a state of one commit: every
+check it names is green in one complete run. The counts of batteries and days that stood here until then are gone. What
+they stood for, a rare failure, is looked for by running the parts that can be flaky many times side by side.
 
 | Gate | Before | What must hold |
 | --- | --- | --- |
 | **G-a** | the printer's CI leg (`auto`) turns on | CK1's items 1 to 3 on one develop commit. A state, with no waiting period |
-| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on **20 consecutive develop batteries that span at least 4 days**; a fix on the YIR side that changes the C of a function already printed, for correctness, starts the count again. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
-| **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published and is the seed; develop has built with it for at least 3 days and 15 batteries; nobody had to set `YO_EMIT_VIA=tree` to get work done (the `mirror` lane logs each use, and one use for a miscompile starts the 3 days again); the example projects are pinned on it |
+| **G-b** | the default flips (v0.2.98) | (1) `YO_EMIT_VIA=yir`, no fallback, on the language suite, `yo test ./std`, every `tests/internal` file, the CLI cases and the example projects: the same verdict per test as the tree emitter, or the difference is a filed fault of the tree emitter (O2, §8.2). (2) O4 and O5 under `yir` on Linux x86-64, macOS, Windows and Linux arm64, and the wasm tests. (3) The address, undefined-behaviour and thread sanitizer batteries under `yir`. (4) O3 with what exists: every accepted program of `tests/origins/unsound` (461 today) and of the two corpora, and one full run of the generator G-D (`scripts/origins-gen.py`), compiled under both emitters with the address sanitizer, with the same output and exit code. (5) `tests/yir/known-failing.tsv` is empty. (6) All of it green on one commit. (7) `compile src/main.yo` under `yir` fits the smallest machine that builds the compiler (the 16 GB Mac mini, a GitHub runner); its time and peak are published. (8) Each gcc cell of `scripts/bench-generators.sh` that is more than 15 % over at `-O2` (W5 and W8 hand-written, the generator W6; §14.4, "How the bar of 3 % is read") has its cause in one paragraph: which pass of gcc gives up, and whether another spelling of the same body avoids it. gcc is a compiler that users have |
+| **G-c** | the tree emitter is deleted (v0.2.99) | v0.2.98 is published, so one release has the fallback. The deletion is green in one complete run: the suites, the fixpoint, the example projects and the native legs, with no function on any target left without a lowered form. No miscompile that made somebody set `YO_EMIT_VIA=tree` is open |
 
-The loans pass has the same shape of gate (§14.6): a state for B2, a count of batteries for B4.
+The loans pass has the same shape of gate (§14.6): a state, for B2 and for B4.
 
 **What G-b still misses** (2026-12-30, with F7 of §14.4; edit the row when it changes):
 
@@ -1149,7 +1153,7 @@ The loans pass has the same shape of gate (§14.6): a state for B2, a count of b
 | 3 | the address sanitizer, in the runs of item 1 | the undefined-behaviour and thread sanitizers |
 | 4 | | all of it |
 | 5 | | `tests/yir/known-failing.tsv` does not exist yet |
-| 6 | | the count has not started: it starts with the CI leg in `test.yml`, which waits for the last kinds of functions that the printer leaves |
+| 6 | | items 1 to 5 on one commit |
 | 7 | | the time and the peak of `compile src/main.yo` under `yir` with the frames of F1 to F7 |
 | 8 | W5 and W8: gcc's inliner refuses `ArrayList.push` in the loop (§14.4) | which spelling avoids it; W6 has no trace |
 
@@ -1168,8 +1172,7 @@ and `e1` of VERDICTS-130 become legal and the open holes become errors. v0.3.0 s
 lanes on the tree checker are writing code that B4 deletes, at several S1s found a day.
 
 **B4's gate.** B2's gate and ablation; no open row of kind `hole`, `pass-bug`, `facts-wrong` or `design` in
-`DISAGREEMENTS.tsv`, and `code` and `site` empty; G-A to G-D green; held on 20 consecutive develop batteries over
-at least 4 days; VERDICTS-130's cost rule (above 10% of `check ./src` the pass stays a CI job). If B2 fails for a
+`DISAGREEMENTS.tsv`, and `code` and `site` empty; G-A to G-D green, all on one commit; VERDICTS-130's cost rule (above 10% of `check ./src` the pass stays a CI job). If B2 fails for a
 structural reason, the pass stays a second opinion and the flip goes on without B4.
 
 **Until B4: what happens to an S1.** From the v0.2.93 tag. This is the rule of
@@ -1344,7 +1347,7 @@ away; and the oracles are the strongest the project will ever have for this, bec
 - **After B4**, the probing lanes find holes in the pass at the rate they found them in the tree checker, for a
   week. Then the missing part is in the rules and not in where they run, claim (S) is not made at v0.3.0, and the
   flip is not affected.
-- **After 4a**, a miscompile reaches a published seed and no oracle saw it. The count of G-c starts again and the
+- **After 4a**, a miscompile reaches a published seed and no oracle saw it. G-c is open again and the
   missing oracle is added first. A second one stops the deletion until the adviser has read both.
 
 ### 14.12 What this changes in the design
@@ -1409,7 +1412,8 @@ away; and the oracles are the strongest the project will ever have for this, bec
 
 1. **v0.3.0 moves by one to two months.** §14.1's table has the two other choices.
 2. **B4 before v0.3.0**, and with it v0.2.94 and v0.2.95 ship with S1s that wait for the pass (§14.6).
-3. **20 batteries over 4 days in place of 14 nights**, twice, and the deletion one release after the default.
+3. **The deletion one release after the default.** (The 20 batteries over 4 days in place of 14 nights were overturned on
+   2026-12-30: no gate waits for time to pass.)
 4. **The 10% bound on the compile under `yir` is published and does not gate** (§8.5), by the rule that no
    performance gate delays a release.
 5. **Nothing else of the emitter or the drop elaboration changes for the length of the campaign** (§14.7, §14.8),
@@ -1669,7 +1673,7 @@ Note for O1: a block or arm that ends in an exit still prints its scope-end drop
 | MA9 | The subject's temporaries die right after the subject, or after the whole construct | :2592, :2673, :2520 | `type_carries_origin` of the subject's type, MA8's answer, `held_drop_carriers` | derived (walk) | the region the builder gives these temporaries: the subject's, or the match's |
 | MA10 | The parts that a consuming match leaves unbound are dropped at the arm's entry | :2436 | `lookup_arm_entry_drops` | recorded | after the guard, before the body |
 | MA11 | A guard's temporaries die on both paths, before the test's jump | :2422 | the guard node's list | recorded | |
-| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
+| MA12 | The last arm of an exhaustive match has no tests; an or-pattern's last alternative neither. In YIR a match that owns a scrutinee with something to drop tests the variants of the last of its arms, and a `diverge` stands past them, so that the body says which variant is left (rule V8) | :2407, :2152 | arm position, guard, exhaustiveness (the evaluator accepted the match) | derived | |
 | MA13 | A place `trap` follows a match whose arms all leave | :2535 | `ExprInfo.control_flow` | recorded | `unreachable` in YIR |
 | MA14 | The result temporary counts as declared (and in scope after the construct) for later drops | :2574, :2543 | writes `declared_c_var_names` and `declared_scopes` by hand | emitter-only **S** | the writer's side of DD3, DD8 and BE4: the result is a local of the enclosing region, assigned on the arms that reach the end |
 | MA15 | A match binding's name means the arm's C local, the frame slot, or an outer variable | `_bind_pattern_name`, `_shadow_add`/`_shadow_remove`, `shadow_binding_decl_name`, `_place_add` | sets keyed by **name**, filled at the arm's entry and emptied at its end | derived (walk) | by declaration site. The capture case is a bug (S2, probed) |

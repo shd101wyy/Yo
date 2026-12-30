@@ -1,8 +1,8 @@
 # The bundled toolchain: Yo compiles with no C compiler installed
 
 **Status: DECIDED 2026-12-25; stage S0 is done, and S1 (Linux hosts) works and is opt-in.** The archives of the two
-Linux hosts are published (release `toolchain-22.1.8-2`) and pinned in `yo`. G-T passed on them. What is left
-of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
+Linux hosts are published (release `toolchain-22.1.8-3`, 2026-12-31) and pinned in `yo`. G-T passed on
+those of 22.1.8-1, which have the same `yo-cc`. What is left of S1 is the change of the default (§10). The maintainer decided the goal and the shape; the
 design adviser wrote this plan and the ruling
 [`VERDICTS-138`](../verdicts/VERDICTS-138-the-bundled-toolchain.md), whose sizes are the estimates from before S0.
 Registry rows: `BUNDLED_TOOLCHAIN.BT-D1` to `BT-D8`, and `LLVM_BACKEND.LB-D9` as amended. §12 lists what the
@@ -133,7 +133,20 @@ the exact version of each Alpine package are pinned, and the content of every pa
 that came as a dependency too (`apk-set` in `toolchain.lock`): when Alpine replaces one, the build fails and the pin is
 moved on purpose.
 
-**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host):
+**The next Linux build has nothing of Alpine in it** (decided 2026-12-31, for the next LLVM version). Our own published `yo-cc`
+builds it, as it builds the Windows one, against the musl of §5.1 with our patches and LLVM's libc++, zlib and zstd from pinned
+sources; Alpine gives tools alone. The reasons:
+
+- Alpine takes a replaced package out of its index at once and deletes the file later. On 2026-12-31 `musl-dev` 1.2.6-r7, which
+  this build pins, had left the index one day after its successor came, and no build from the pins worked; r6, replaced on
+  2026-11-30, was deleted. A copy of our own would have to hold GCC's packages as well.
+- GCC's libstdc++ and libgcc leave the executable. With them go the one GPL part of it (under GCC's exception) and the
+  source of GCC, 100 MB, that has to be published beside every archive today.
+- musl's security fixes reach `yo-cc` and the programs it builds at the same time, from one place.
+
+**How the libraries are built** (one job on Linux x86_64, since they do not depend on the host). Alpine gives this job tools
+alone, none of whose files are in the output, so their versions are not pinned: they are in the log. Before an archive is
+published, its `manifest.tsv` is compared with that of the last one, and every file whose hash changed needs a reason:
 
 - `scripts/toolchain/build-glibc.sh`, in a Debian 11 image with the packages of one day of Debian's archive: glibc with
   gcc, for both architectures, and the kernel's user headers. gcc makes the start files and `libc_nonshared.a` alone.
@@ -154,8 +167,9 @@ packed (M).
 
 Zig ships musl's sources (2.8 MB) and builds `libc.a` on demand. We build musl with our clang for x86_64 and aarch64
 and ship the headers, `crt1.o`, `crti.o`, `crtn.o`, `rcrt1.o`, `Scrt1.o` and `libc.a`, and the Linux kernel's user
-headers beside them. Output is static. MIT. musl 1.2.6 has three known security faults with a fix and no release: the
-fixes are in `scripts/toolchain/musl/`, as Alpine carries them, and leave with the next musl.
+headers beside them. Output is static. MIT. musl 1.2.6 has four known security faults with a fix and no release: the
+fixes are in `scripts/toolchain/musl/`, as Alpine carries them (one of them in two parts), and leave with the next musl. **Open:** nothing
+tells of the next fix. The nightly job could compare the patches with those in Alpine's recipe.
 
 ### 5.2 Linux, glibc
 
@@ -273,7 +287,7 @@ glibc's is a later addition with its own row.
 | musl | MIT | headers, start files, `libc.a` |
 | glibc | LGPL-2.1-or-later; start files with the linking exception | headers, start files, `libc_nonshared.a`; stubs hold no code |
 | Linux user headers | GPL-2.0 with the syscall note | headers |
-| mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
+| mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and so is a part of `bthdef.h`; no compiled file is (M, v14.0.0). `stdarg.h`, `dxcapi.h` and the objects for gprof are left out ([`mingw-w64-licences`](../../scripts/toolchain/mingw-w64-licences)) | headers, CRT, import libraries |
 | Apple's SDK, and Zig's darwin set made from it | Apple's agreement forbids giving it away | **nothing** (maintainer, 2026-12-30) |
 | libc++, libc++abi | Apache-2.0 with the LLVM exception | inside the macOS executable |
 | Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones, beside GPL-3.0's text |
@@ -315,7 +329,8 @@ compiler-rt's runtimes are built by the same workflow and shipped for the host's
 | The sysroots of all bundled targets, built | 15 to 25 | E; 9.6 as sources (M) |
 | Sanitizer runtimes | 0.6 to 4.8 | M |
 | `llvm-symbolizer` and `dsymutil` inside `yo-cc` | 1.0 raw | S0. The symbolizer is in from S1: without it a sanitizer's stack trace has no function names or lines. `dsymutil` is S2's |
-| **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57; macOS and Windows add their targets' libraries |
+| **One Linux host's toolchain** | **32.4 (x86_64), 29.7 (arm64)** | S1, `.tar.xz`, 187 and 181 MB unpacked, 6,047 files, with five targets and mimalloc's objects. The estimate was 43 to 57 |
+| **the same with mingw-w64 for Windows x86_64 and arm64** | **44.7 (x86_64), 42.0 (arm64)** | id 22.1.8-3, 351 and 346 MB unpacked, 9,153 files |
 | Zig's download, for scale | 53 to 60, Windows 96 to 100 | M |
 
 - **The archive is `.tar.xz`.** gzip, which Yo's own archives use, makes it half as large again (S0). `yo` decodes it
@@ -406,7 +421,7 @@ what is not ready at v0.3.0 lands in the first 0.3.x release that has it.
 | Stage | What | Size (*judgment*) | Target |
 | --- | --- | --- | --- |
 | S0, **done** | `toolchain.yml` builds `yo-cc` for Linux x86_64 from the pinned source. It records the build time, the size raw and packed, and what the executable needs from its host. No change to `yo` | done 2026-12-25 | v0.2.95 |
-| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T has held for ten develop batteries | one lane-week | v0.2.96 |
+| S1, **opt-in done 2026-12-28** | **Linux hosts.** The sysroots of §5.1, §5.2 and §5.6, mimalloc's objects, `--cc bundled`, `yo toolchain`, the installer, the musl-host detection, the fix of `--cc zig` with a target. Opt-in first; the default on Linux when G-T is green there on one commit | one lane-week | v0.2.96 |
 | S2 | **macOS hosts**, both architectures: the SDK of the machine (§5.5), signing, the gate | 4 to 6 days | v0.2.98 |
 | S3 | **Windows hosts**, both architectures: mingw-w64, the two `-gnullvm` triples, the default target of a Windows host, `-msvc` through `lld-link`, the test suite on `-gnullvm` | one to one and a half lane-weeks | v0.2.99 |
 | S4 | Emscripten fetched on first use; the cross matrix (every host builds for every bundled target); the smaller Emscripten of §5.6 if it passes | 3 to 5 days | v0.2.100 |
@@ -461,8 +476,8 @@ On it, in this order:
 6. `yo.c` built by the bundled toolchain, and that `yo` checks `./src`.
 7. The sizes and times, written to the job's summary.
 
-G-T runs on every `toolchain.lock` change and on every release. A host's default flips after ten develop batteries
-with G-T green there.
+G-T runs on every `toolchain.lock` change and on every release. A host's default flips when one
+complete run of G-T is green there on the commit that flips it; no count of days or batteries (maintainer, 2026-12-30).
 
 **What runs today (S1).** `scripts/toolchain/gate.sh`, started by hand through `toolchain.yml` with `gate=true`, on both
 architectures, in `debian:stable-slim` and Alpine, in six parts: `smoke` (steps 1, 2, 4 and 5), `self` (step 6, with the

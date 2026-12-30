@@ -110,6 +110,18 @@ if [ "${1:-}" = --inside ]; then
   grep -q 'ubsan: ' fault-minimal.log || { cat fault-minimal.log; fail "the minimal UBSan said nothing"; }
   ran "the minimal UBSan of musl"
 
+  # The security fixes of scripts/toolchain/musl/ that a program can show without harm to anything but itself.
+  $T clang $F -static -O2 /p/musl-regcomp.c -o musl-regcomp
+  ./musl-regcomp || fail "musl lacks the second fix of CVE-2026-107891 (rc $?)"
+  ran "regcomp refuses the pattern of CVE-2026-107891"
+  $T clang $F -static -O2 /p/musl-netlink.c -o musl-netlink
+  rc=0; ./musl-netlink || rc=$?
+  case $rc in
+    0) ran "musl ignores a forged netlink packet (OVE-20261229-0001)" ;;
+    77) echo "fact: the netlink fix of musl was not tried on this machine" ;;
+    *) fail "musl lacks the fix of OVE-20261229-0001 (rc $rc)" ;;
+  esac
+
   # 7. The other object formats, with no C library: what lld and the two other targets can do before their sysroots.
   $T clang --target=wasm32-unknown-unknown -O2 -ffreestanding -c /p/free.c -o free-wasm.o
   $T wasm-ld --no-entry --export=entry -o free.wasm free-wasm.o

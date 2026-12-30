@@ -10,6 +10,7 @@
 # <part>               smoke        install, compile, `yo init`, `yo build`, the sanitizers, every target
 #                      self         `yo` compiled by itself with the toolchain, and that `yo` checks ./src
 #                      suite <I/N>  one part of the language suite and of std's tests
+#                      again <N>    the tests with threads, tasks, sockets, processes and clocks, N times
 #
 # YO_TAG=<tag> with `smoke`: install that release with the install script, over the network, and use its own pin. Without
 # it both files are copied in and the network is off.
@@ -138,6 +139,19 @@ YO
       rc=0
       yo test ./tests --exclude tests/internal --exclude tests/cli-cases --std-path ./std --shard "$3" || rc=1
       yo test ./std --std-path ./std --shard "$3" || rc=1
+      exit $rc
+      ;;
+    again)
+      cp -R /w/tests /w/src /w/std /w/vendor /w/pack /w/scripts /w/yo.toml /w/yo.lock /w/spec-baseline.tsv /w/toolchain.lock /o/
+      cd /o
+      i=0 rc=0
+      while [ $i -lt "$3" ]; do
+        i=$((i + 1))
+        echo "fact: round $i of $3"
+        for d in async http io net os process sync sys time; do
+          yo test "./tests/$d" --std-path ./std || rc=1
+        done
+      done
       exit $rc
       ;;
   esac

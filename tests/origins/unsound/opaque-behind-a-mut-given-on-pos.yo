@@ -1,0 +1,24 @@
+// expect: accept
+// A view hands on the closure that it is lent, and the result keeps it: the closure captures nothing, or a borrow
+{ println } :: import("std/fmt");
+over :: (fn(x : &i32, f : &mut Impl(FnMut() -> i32)) -> Impl(FnMut() -> i32))({ x, f : &mut f.* }() => (f() + x.*));
+view :: (fn(x : &i32, f : &mut Impl(FnMut() -> i32)) -> Impl(FnMut() -> i32))(over(x, f));
+_later :: (fn(x : &i32, f : &mut Impl(FnMut() -> i32), io : Io) -> Impl(Future(i32)))(io.async({ x, f : &mut f.* }(_io : Io) => (f() + x.*)));
+_view_later :: (fn(x : &i32, f : &mut Impl(FnMut() -> i32), io : Io) -> Impl(Future(i32)))(_later(x, f, io));
+main :: (fn(io : Io) -> unit)({
+  k := i32(3);
+  one := i32(1);
+  (mut(none) : Impl(FnMut() -> i32)) = (() => i32(1));
+  (mut(some) : Impl(FnMut() -> i32)) = ({ &one }() => one.*);
+  {
+    mut(a) := view(&k, &mut none);
+    println(`${a()}`);
+  };
+  {
+    mut(b) := view(&k, &mut some);
+    println(`${b()}`);
+  };
+  println(`${io.await(_view_later(&k, &mut none, io))}`);
+  println(`${io.await(_view_later(&k, &mut some, io))}`);
+});
+export(main);

@@ -1,7 +1,7 @@
 //! A measuring tool, not a gate: checks a Lean export as `yo kernel check` does and
 //! goes on after a declaration that fails (plans/backlog/KERNEL_LEAN_CORE_TRIAL.md).
 //!
-//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--quiet]
+//!   trial <export> [--lines N] [--shard I --of N] [--read-only] [--preload] [--keep] [--quiet]
 //!
 //! It prints a line for each declaration, with tabs: `d`, the line in the file, the
 //! kind, the verdict, judgements, terms built, microseconds of CPU, the name and
@@ -12,7 +12,8 @@
 //! numbered from the start and without a header, over the constants of the first (the
 //! theorems of `yo check --report --proofs-to`, after std's slice of Lean core). With
 //! `--preload` only the terms of the first of them are read, which shows what a larger
-//! store costs. An inductive type is always judged, because its data is needed.
+//! store costs. With `--keep` what is known of a theorem after a `-` is kept for the ones
+//! after it, as the prover does. An inductive type is always judged, because its data is needed.
 //! The judge is `src/kernel/driver.yo`'s `_declare`, written again: that one is private.
 //! It leaves out two things: the rule that universe parameters differ, and `unsafe`
 //! declarations, which it judges like the others. The verdict on a file is `yo kernel check`'s.
@@ -27,7 +28,7 @@ fcntl :: import("std/libc/fcntl");
 unistd :: import("std/libc/unistd");
 { KernelError, Verdict } :: import("../../src/kernel/error.yo");
 { NONE } :: import("../../src/kernel/tables.yo");
-{ Store } :: import("../../src/kernel/store.yo");
+{ Mark, Store } :: import("../../src/kernel/store.yo");
 {
   Const,
   Decl,
@@ -158,6 +159,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(shards) : usize) = usize(1);
   (mut(read_only) : bool) = false;
   (mut(quiet) : bool) = false;
+  (mut(keep) : bool) = false;
   // Whether declarations are passed over, up to the next `-`.
   (mut(preload) : bool) = false;
   (mut(a) : usize) = usize(2);
@@ -182,6 +184,9 @@ main :: (fn(io : Io) -> unit)({
       (o == "--preload") => {
         preload = true;
       },
+      (o == "--keep") => {
+        keep = true;
+      },
       (o == "--quiet") => {
         quiet = true;
       },
@@ -192,6 +197,7 @@ main :: (fn(io : Io) -> unit)({
   mut(ck) := Checker.new(Store.new());
   nat := Native.new(&mut ck);
   mut(rd) := Reader.new();
+  (mut(base) : Mark) = ck.st.mark();
   (mut(from) : usize) = usize(0);
   (mut(line) : usize) = usize(0);
   (mut(count) : usize) = usize(0);
@@ -209,6 +215,15 @@ main :: (fn(io : Io) -> unit)({
     // A `-`: another export follows, with its own numbering and no header.
     if((from < stop) && (src(from) == u8(45)), {
       rd = Reader.new();
+      cond(
+        (keep && !ck.keep) => {
+          base = ck.st.mark();
+          ck.keep = true;
+          ck.forget(base);
+        },
+        (keep && ck.full(usize(1048576))) => ck.forget(base),
+        true => ()
+      );
       if(preload, {
         preload = false;
         begun = _cpu();
@@ -268,7 +283,7 @@ main :: (fn(io : Io) -> unit)({
           }),
           .None => ()
         );
-        ck.st.release(m);
+        if(!ck.keep, ck.st.release(m));
       })
     );
     from = (stop + usize(1));

@@ -13,6 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 { rune, String } :: import("std/string");
 { AnyError, Error } :: import("std/error");
+{ replace } :: import("std/mem");
 { println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -41,7 +42,7 @@
 { Regex } :: import("std/regex");
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
-{ File, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ File, read, read_to_string, write_string, exists, copy } :: import("std/fs/file");
 { rewrite_file } :: import("./rewrite-file.yo");
 { sha256_hex } :: import("std/crypto/sha256");
 { metadata, symlink_metadata } :: import("std/fs/metadata");
@@ -149,7 +150,7 @@
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
-{ YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies, yir_take_bodies, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
+{ Kept, YirMode, yir_on, yir_set_mode, yir_reset_mode, yir_keep_bodies_to_prove, yir_give_back, yir_take_kept, yir_take_faults, yir_print_report } :: import("./evaluator/yir-build/build.yo");
 { stable_occurrence_reset, emission_occurrence_reset, set_owner_logs_enabled, set_codegen_tables_enabled, set_match_arms_table_enabled, canonical_module_path, canonical_module_file, module_fs_path, module_names_beside, set_std_module_root, is_std_module_key, PRELUDE_MODULE_KEY, name_entry_module, module_names_state, restore_module_names, module_key_directories } :: import("./utils.yo");
 { MANIFEST_FILENAME, find_manifest, load_manifest, package_root, read_file_sync } :: import("./manifest.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
@@ -163,7 +164,7 @@
 { remove_store_tree, gc_store } :: import("./fetch.yo");
 { unchecked_clause_ids, unchecked_clauses_report, judge_written_specs, spec_baseline_lines, read_spec_baseline, spec_baseline_reason, SPEC_BASELINE_FILENAME } :: import("./verifier/driver.yo");
 { Bodies } :: import("./verifier/yir/gen.yo");
-{ BodyKind } :: import("./yir/body.yo");
+{ Body, BodyKind } :: import("./yir/body.yo");
 { Proofs, prove_checks, proofs_summary, report_text, proofs_lines, read_proofs_line, no_proofs, proved_places, proved_check_that_failed, CheckRow, ReportParts, rows_text, kept_failures, failures_name } :: import("./verifier/prove.yo");
 { set_verifier_walks, set_verify_package, set_verify_target_paths, take_verify_tasks, take_spec_only_fns, verify_task_def_eval_failure, _is_verify_target, _is_erased_fn_or_base, VerifyTask } :: import("./evaluator/builtins/contracts.yo");
 { Environment, new_environment } :: import("./env.yo");
@@ -193,6 +194,8 @@
   module_load_outcome_ctx,
   mm_load_file,
   mm_preload_prelude,
+  mm_take_std_image,
+  mm_std_image_files,
   mm_prelude_env,
   _take_load_error
 } :: import("./module-manager.yo");
@@ -216,6 +219,7 @@
   flush_user_warnings,
   rendered_user_warnings,
   emit_rendered_text,
+  with_std_directory,
   emit_chatter,
   register_std_export,
   flush_stdout
@@ -243,6 +247,7 @@
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_generic_bounds, _GB_NONE, _GbTok, _gb_lex, gb_tokens, _gb_arg_end, _gb_canon, _gb_is_opener, _gb_is_closer } :: import("./fix-generic-bounds.yo");
 { sanitizer_of, set_sanitizer } :: import("./sanitizer.yo");
+{ join_std_images } :: import("./std-image.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, is_target_musl, zig_triple } :: import("./target.yo");
 { BUNDLED_CC, BundledCc, bundled_cc, bundled_links_openssl, bundled_mimalloc_object, bundled_sanitizer_problem, cc_subcommand, default_cc, bring_toolchain_of, fetch_missing_toolchain, find_toolchain, gc_toolchains, macos_sdk, nix_store_rpaths, run_toolchain_cmd } :: import("./toolchain.yo");
 { warn_of_gcc_fault } :: import("./gcc-fault.yo");
@@ -925,7 +930,7 @@ _run_contract_verification :: (fn(printed : &String) -> bool)({
   g_unchecked_clause_ids = ids;
   g_unchecked_clause_seen = seen;
   if(load_error_lines.len() > usize(0), {
-    for(&load_error_lines, l => eprintln(l.as_str()));
+    for(&load_error_lines, l => eprintln(&with_std_directory(l)));
     return(false);
   });
   specs_ok
@@ -997,7 +1002,7 @@ _print_yir_counts :: (fn(ensures(g_lowered_to_prove == old(g_lowered_to_prove)))
 /// explain is left out and does not end the command.
 _keep_bodies_to_prove :: (fn(ensures(yir_on())) -> unit)({
   g_lowered_to_prove = !yir_on();
-  yir_keep_bodies(true);
+  yir_keep_bodies_to_prove();
   yir_set_mode(YirMode.All);
 });
 /// A part of a report on stdout, not kept back until the run ends.
@@ -1013,8 +1018,9 @@ _print_part :: (fn(text : &String) -> unit)(
 /// test file declares are run, not proved. With `every` the checks of all
 /// bodies are proved, tests and std included (net N4), and with `record` the
 /// theorems are written down (net N5). `known` has the verdicts of earlier
-/// compiles of one `yo test --prove-checks`. The bodies are dropped, and a
-/// further one is lowered for the loans pass alone.
+/// compiles of one `yo test --prove-checks`. The bodies go on to codegen where it
+/// prints from them. Otherwise they are dropped, and a further one is lowered
+/// for the loans pass alone.
 ///
 /// A `logic` function and a `lemma` never run, so what their bodies hold is no
 /// check of the program: they have no row. They are kept, for the clause that
@@ -1024,11 +1030,25 @@ _print_part :: (fn(text : &String) -> unit)(
 /// unchecked clauses.
 _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known : &String, print : bool, io : Io, ensures(record || r.records.is_empty())) -> (r : Proofs))({
   yir_reset_mode();
-  yir_keep_bodies(false);
   _faults := yir_take_faults();
   mut(bodies) := Bodies.new();
+  // For each of `bodies` whether rule V8 found something in it, and the
+  // entries that have no body.
+  mut(leaks) := ArrayList(bool).new();
+  mut(back) := ArrayList(Kept).new();
   mut(which) := ArrayList(usize).new();
-  for(yir_take_bodies(), body => {
+  for(yir_take_kept(), entry => {
+    body := match(
+      entry,
+      .Lowered(b, l) => {
+        leaks.push(l);
+        b
+      },
+      .Not(key, name, kind, why) => {
+        back.push(Kept.Not(key : key, name : name, kind : kind, why : why));
+        continue;
+      }
+    );
     file := body.key.at.*.module_path.*.clone();
     own := ((body.kind != BodyKind.Test) && _is_verify_target(&file) && !file.ends_with(".test.yo"));
     // A definition whose body a `comptime_expect_error` rejects is no part of
@@ -1048,6 +1068,12 @@ _prove_kept_bodies :: (fn(std_path : &String, every : bool, record : bool, known
     io
   );
   if(print, _print_part(&rows_text(&parts.waiting)));
+  mut(n) := usize(0);
+  for(replace(&mut bodies.all, ArrayList(Body).new()), body => {
+    back.push(Kept.Lowered(body : body, leaks : leaks(n)));
+    n = (n + usize(1));
+  });
+  yir_give_back(back);
   proofs
 });
 /// `_prove_kept_bodies`, which does not ask again what an earlier report over
@@ -1616,7 +1642,7 @@ _run_fix_unsafe_wraps :: (
       mm_load_file(f, &std_path, false, io),
       .Ok(outcome) => outcome.ok,
       .Err(err) => {
-        eprintln(`error: ${err.*.to_string()}`);
+        eprintln(&with_std_directory(&`error: ${err.*.to_string()}`));
         false
       }
     );
@@ -3922,6 +3948,7 @@ run_check :: (
   // Same rule as the compile path: a broken prelude makes every per-file
   // result below a restatement of one fault, so stop at the root cause
   // (issues/fixed/failed-prelude-load-prints-twice-and-continues.md).
+  _from_image := mm_take_std_image(&std_path, true);
   if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
     unsafe(exit(int(1)));
   });
@@ -7381,6 +7408,16 @@ run_compile :: (
     // The prelude load is a phase of its own: every child compile, every test
     // batch and every artifact re-pays it (Phase 0's first question).
     prof_prelude_t0 := Instant.now();
+    if(mm_take_std_image(&std_path, false), {
+      // It brings the table that std's modules were recorded in.
+      match(
+        mm_shared_expr_info_table(),
+        .Some(t) => {
+          shared_info_table = t;
+        },
+        .None => ()
+      );
+    });
     if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
       _compile_fail(watch_mode, int(1));
       return(.Ok(()));
@@ -12439,7 +12476,8 @@ _run_watch_round :: (fn(round_args : &ArrayList(String), notes_path : &String, h
 /// Whether a round is a copy of the watch. `YO_DEBUG_WATCH_PROCESSES=1` makes each a new process,
 /// as on a host without fork(2).
 _rounds_are_copies :: (fn(ensures(!r || fork_supported())) -> (r : bool))(fork_supported() && debug_knob(`YO_DEBUG_WATCH_PROCESSES`).is_none());
-/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first,
+/// Evaluates the modules of std in `keys` that this process does not hold, and the prelude first
+/// (both from the image of std, where there is one),
 /// until one of `files` changes; what changed. None of the project's modules is named or
 /// evaluated here.
 _hold_std :: (
@@ -12455,8 +12493,11 @@ _hold_std :: (
   // A compile that starts from here lists what std's modules read, with the hash of each.
   set_input_hashing(true);
   if(!mm_has_prelude_env(), {
+    // As for a `yo compile`: nothing invalidates a module here or in a round.
+    set_owner_logs_enabled(false);
     table := expr_info_table_new();
     mm_set_shared_expr_info_table(&table);
+    _from_image := mm_take_std_image(&std_path, false);
     if(!try(mm_preload_prelude(&std_path, false, io)), return(.Ok(ArrayList(String).new())));
     try(_index_std_exports(&std_path, io));
   });
@@ -12516,6 +12557,12 @@ _run_build_watch :: (fn(poll_ms : u64, profile : bool, io : Io) -> Result(unit, 
         });
       });
       try(io.await(remove_file(Path.new(notes_path.as_str()), io)));
+      if(_rounds_are_copies() && !mm_has_prelude_env(), {
+        // `_hold_std` may take them all, used by a round or not.
+        for(&mm_std_image_files(&resolve_std_path()), path => {
+          if(files_read.insert(path.clone()) && !known.contains(path), elsewhere.push(path.clone()));
+        });
+      });
       watch_snapshot(&elsewhere, &mut stats, io);
       files.extend(elsewhere);
     });
@@ -12773,7 +12820,7 @@ _unsafe_baseline_nested :: (
 /// Parse `yo doc [path] [options]` argv and run the doc command. Flag
 /// surface ("doc [path]"):
 /// positional path (default "."), -o/--output (default "yo-out/doc"),
-/// --title, --document-private, -v/--verbose, -f/--format
+/// --title, -v/--verbose, -f/--format
 /// (html|markdown|json, default html), --version, --logo, --favicon,
 /// --allow-token-only.
 /// `yo unsafe-report [path] [--json] [--write-baseline]` — the unsafe-surface
@@ -12912,7 +12959,6 @@ run_doc_cmd :: (
   (input : String) = String.from(".");
   (output_dir : String) = String.from("yo-out/doc");
   (title : String) = String.new();
-  (include_private : bool) = false;
   (verbose : bool) = false;
   (format : String) = String.from("html");
   (version : String) = String.new();
@@ -12947,9 +12993,6 @@ run_doc_cmd :: (
       },
       arg.starts_with(String.from("--title=")) => {
         title = arg.substring(usize(8), arg.len());
-      },
-      (arg == "--document-private") => {
-        include_private = true;
       },
       ((arg == "-v") || (arg == "--verbose")) => {
         verbose = true;
@@ -12998,7 +13041,7 @@ run_doc_cmd :: (
         allow_token_only = true;
       },
       arg.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`doc: unknown option '${arg}'. Usage: yo doc [path] [-o <dir>] [--title <t>] [--document-private] [-v] [-f html|markdown|json] [--version <v>] [--logo <path>] [--favicon <path>] [--allow-token-only]`))));
+        return(.Err(dyn(Box.new(`doc: unknown option '${arg}'. Usage: yo doc [path] [-o <dir>] [--title <t>] [-v] [-f html|markdown|json] [--version <v>] [--logo <path>] [--favicon <path>] [--allow-token-only]`))));
       },
       true => {
         if(saw_input, {
@@ -13018,7 +13061,6 @@ run_doc_cmd :: (
       DocCommandOptions(
         input : input,
         output_dir : output_dir,
-        include_private : include_private,
         verbose : verbose,
         title : title,
         format : format,
@@ -13304,6 +13346,66 @@ run_update_check_refresh :: (fn(io : Io) -> unit)({
   match(io.await(write_latest_release(&stamped, io)), .Ok(v) => v, .Err(_e) => return(()));
   latest := match(io.await(fetch_latest_release(i64(10), io)), .Ok(v) => v, .Err(_e) => return(()));
   match(io.await(write_latest_release(&latest, io)), .Ok(v) => v, .Err(_e) => return(()));
+});
+/// `yo __std-image <out> <command> [<argument>...]`: write the image of std that
+/// `yo <command> <argument>...` can use (`src/std-image.yo`). The command runs
+/// twice, each time up to the point where std is evaluated; both runs get the
+/// same environment, because its bytes are in the memory they store.
+run_std_image :: (fn(argv : &ArrayList(String), io : Io, ensures(!result.is_ok() || (argv.len() >= usize(4)))) -> (result : Result(unit, AnyError)))({
+  if(argv.len() < usize(4), {
+    return(.Err(dyn(Box.new(`Usage: yo __std-image <out> <command> [<argument>...]`))));
+  });
+  out := argv(usize(2)).clone();
+  exe := try(current_exe()).to_string();
+  // Two of these at one time write two images; the last one stays.
+  mine := `${out}.${process_id()}`;
+  written := `${mine}.writing`;
+  mut(kept) := ArrayList(String).new();
+  for(usize(1) ..= usize(2), n => {
+    half := `${mine}.${n}`;
+    // Windows puts an executable at one address until the next start of the
+    // machine, and a new copy of it at another one. The words that move show only
+    // when the two runs have two addresses. Both copies get one name, because the
+    // run that writes holds it in its memory.
+    (program : String) = cond((platform == Platform.Windows) => `${mine}.exe`, true => exe.clone());
+    if(program != exe, {
+      _n := try(io.await(copy(&Path.new(exe.as_str()), &Path.new(program.as_str()), io)));
+    });
+    mut(cmd) := Command.new(program.as_str());
+    cmd = cmd.args(&argv.iter().skip(usize(3)).cloned().collect(ArrayList(String)));
+    // Global flags: `argv` no longer holds them.
+    match(
+      get_std_path_override(),
+      .Some(std_path) => {
+        cmd = cmd.arg("--std-path").arg(std_path.as_str());
+      },
+      .None => ()
+    );
+    cmd = cmd.env("YO_IMAGE_WRITE", written.as_str());
+    status := try(io.await(cmd.status(io)));
+    if(program != exe, {
+      try(io.await(remove_file(Path.new(program.as_str()), io)));
+    });
+    if(!status.success(), {
+      return(.Err(dyn(Box.new(`the run that writes the image failed`))));
+    });
+    try(io.await(rename(&Path.new(written.as_str()), &Path.new(half.as_str()), io)));
+    kept.push(half);
+  });
+  joined := join_std_images(&kept(usize(0)), &kept(usize(1)));
+  try(io.await(remove_file(Path.new(kept(usize(1)).as_str()), io)));
+  match(
+    joined,
+    .Ok(words) => {
+      try(io.await(rename(&Path.new(kept(usize(0)).as_str()), &Path.new(out.as_str()), io)));
+      println(`${out}: ${words} words point into the executable`);
+      .Ok(())
+    },
+    .Err(why) => {
+      try(io.await(remove_file(Path.new(kept(usize(0)).as_str()), io)));
+      .Err(dyn(Box.new(why)))
+    }
+  )
 });
 /// The line about a project pin that differs from `latest`, if any.
 _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
@@ -14372,7 +14474,6 @@ Options:
   --version <v>             Release version (auto-detects from git if omitted)
   --logo <path>             Image shown in the sidebar header
   --favicon <path>          Site icon
-  --document-private        Include underscore-private items
   -v, --verbose             Verbose output
   --std-path <dir>          Override the std library directory
   --allow-token-only        Document modules the evaluator cannot load from
@@ -14393,7 +14494,6 @@ Examples:
   --version <v>             发布版本（省略时从 git 自动检测）
   --logo <path>             侧边栏顶部显示的图片
   --favicon <path>          站点图标
-  --document-private        包含下划线私有的条目
   -v, --verbose             详细输出
   --std-path <dir>          覆盖标准库目录
   --allow-token-only        求值器无法加载的模块仅按词法生成文档（无签名）；
@@ -15148,7 +15248,7 @@ _exit_on_error :: (fn(err : AnyError) -> unit)({
         if(text.starts_with(String.from("error: ")), {
           emit_rendered_text(&text);
         }, {
-          eprintln(`yo: error: ${text}`);
+          eprintln(&with_std_directory(&`yo: error: ${text}`));
         });
       }
     )
@@ -15353,7 +15453,7 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
   // The update notice (`_update_notice`) runs at the same point, so it knows
   // the pin, and only in the undispatched process: a dispatched child of a
   // pinned project must not repeat it.
-  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
+  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && (subcmd != "__std-image") && match(proc_env.var("YO_VERSION_DISPATCHED"), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
       proc_env.var("YO_ORIGINAL_CWD"),
       .Ok(oc) => oc,
@@ -15501,11 +15601,13 @@ _run_main :: (fn(command : ArrayList(String), io : Io) -> Result(unit, AnyError)
     try(run_version_cmd(&argv, io));
   }, if(subcmd == "upgrade", {
     try(run_upgrade_cmd(&argv, io));
+  }, if(subcmd == "__std-image", {
+    try(run_std_image(&argv, io));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {
     return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
-  })))))))))))))))))))))))));
+  }))))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();
