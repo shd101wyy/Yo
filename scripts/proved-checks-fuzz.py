@@ -80,10 +80,6 @@ poke :: (fn(v : u32) -> unit)(match(kept_at, .Some(p) => unsafe({ p.* = v; }), .
 call_it :: (fn(f : &mut Impl(FnMut(w : u32) -> unit), v : u32) -> unit)(f(v));
 poke_kept :: (fn(k : &Keeper, v : u32) -> unit)(unsafe({ k._p.* = v; }));
 // Functions that a proof does not walk into, since each takes an address: what is known of a call is their `ensures`.
-_far :: (fn(v : u32) -> unit)({
-  mut(x) := v;
-  consume(unsafe(addr_of(x)));
-});
 // A drop runs after the `ensures` were checked, and writes what they speak of.
 Late :: struct(_at : *u32);
 impl(
@@ -93,7 +89,8 @@ impl(
   )
 );
 grow :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by)), ensures(r == old(p.*))) -> (r : u32))({
-  _far(by);
+  mut(far) := by;
+  consume(unsafe(addr_of(far)));
   was := p.*;
   p.* = was.wrapping_add(by);
   was
@@ -103,7 +100,8 @@ grow_late :: (fn(p : &mut u32, by : u32, ensures(p.* == old(p.*).wrapping_add(by
   p.* = p.*.wrapping_add(by);
 });
 set_total :: (fn(v : u32, ensures(total == v)) -> unit)({
-  _far(v);
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
   total = v;
 });
 set_total_late :: (fn(v : u32, ensures(total == v)) -> unit)({
@@ -112,7 +110,8 @@ set_total_late :: (fn(v : u32, ensures(total == v)) -> unit)({
 });
 // Several returns: what holds at one of them is not said by the others.
 low :: (fn(p : &mut u32, v : u32, requires(v < u32(100)), ensures(r <= v), ensures((p.* == v) || (r == u32(0)))) -> (r : u32))({
-  _far(v);
+  mut(far) := v;
+  consume(unsafe(addr_of(far)));
   if((v & u32(1)) == u32(1), {
     return(u32(0));
   });
