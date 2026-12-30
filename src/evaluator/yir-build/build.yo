@@ -1158,7 +1158,16 @@ _key_text :: (fn(root : &AstExpr, ensures(r.len() >= usize(2))) -> (r : String))
 /// `YO_YIR`, under `survey` and under `dump` the run goes on
 /// (`g_past_faults`). The line is printed when a knob is set: the output of a
 /// command, and the stream of `yo lsp`, hold nothing of the builder's.
-_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults)) -> unit)({
+///
+/// None of this for a body in the argument of a `comptime_expect_error`, which can
+/// be wrong in a way that is told only after the body has ended (`(fn(p : &mut P) ->
+/// &mut i32)(p.x)`): it is counted, and when no error comes the argument fails as one
+/// that nothing refused.
+_fault :: (fn(rule : &String, root : &AstExpr, what : &String, at : &String, ensures(g_keep || g_past_faults || propagate_def_time_errors())) -> unit)({
+  if(propagate_def_time_errors() && !g_keep && !g_emits, {
+    _count(String.from("a fault in an expected error"));
+    return(());
+  });
   line := `[yir] fault ${rule}: body ${_key_text(root)}: ${what} at ${at}`;
   if(!g_keep, {
     if(g_counts_asked, {
@@ -1194,7 +1203,7 @@ _lines_clone :: (fn(lines : &ArrayList(String), ensures(copy.len() == lines.len(
 /// arm rules out. A finding about a local whose type hides an `Impl(...)` that is not
 /// known yet is left out (`_hides_unknown`): the body is counted
 /// "skipped: unresolved Impl".
-_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults)) -> (found : Option(bool)))({
+_validated :: (fn(body : &Body, root : &AstExpr, ensures(found.is_some() || g_keep || g_past_faults || propagate_def_time_errors())) -> (found : Option(bool)))({
   { violations, findings } := validate_and_report_v8(body, Phase.Built);
   (mut(i) : usize) = usize(0);
   while(i < violations.len(), i = (i + usize(1)), {
