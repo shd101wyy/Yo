@@ -394,7 +394,7 @@ _entries_of :: (fn(bodies : &mut _Bodies, root : &AstExpr, func_id : &FuncId, en
   bodies.by_root.remove(&roots(usize(0)))
 });
 /// The types that `wanted` takes of the locals and the constants of all lowered
-/// bodies that are still to be written.
+/// bodies that are still to be written, those of a `size_of` included.
 types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_empty() || wanted(found.index(usize(0))))) -> (found : ArrayList(TypeValue)))({
   mut(found) := ArrayList(TypeValue).new();
   fresh := yir_take_kept();
@@ -408,7 +408,14 @@ types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_
           entry,
           .Lowered(body, _) => {
             for(&body.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
-            for(&body.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+            for(&body.consts, row => {
+              if(wanted(&row.ty), found.push(Rc.clone(row.ty)));
+              match(
+                &row.kind,
+                (.SizeOf(of) | .AlignOf(of)) => if(wanted(of), found.push(Rc.clone(of.*))),
+                _ => ()
+              );
+            });
           },
           .Not(..) => ()
         )
