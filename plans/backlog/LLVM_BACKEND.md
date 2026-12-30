@@ -699,9 +699,22 @@ count of G-L starts again and the missing oracle is added first; a second one ho
   - *Stack probes*: LLVM calls `__chkstk` where a frame needs it, with nothing in the IR.
   - *Thread-local storage*: a function of the C unit gives the address, so the IR has none.
 
-  *The language suite and std* ran on 2026-12-29 with `YO_BACKEND=auto` at `-O0` and no sanitizer, with the printer of
-  `ll-async`. On x64 (all of it), 110,187 of 110,236 functions came from IR and 8,468 tests passed. On arm64 (one shard of
-  four, and std), 29,663 of 29,679, and 1,896 tests passed, with the same file not compiling. The 49 that x64 left to C: 41 with no lowered body (31 of them
+  *The language suite and std* ran with `YO_BACKEND=auto` at `-O0` and no sanitizer, on x64 on 2026-12-29 and on arm64 on
+  2026-12-30, there on Linux too (the first run of the suite through LLVM on that target):
+
+  | Target | Functions from IR | Tests passed | Tests failed |
+  | --- | --- | --- | --- |
+  | Windows x64 | 110,187 of 110,236 | 8,468 | 49 |
+  | Windows arm64 | 110,550 of 110,616 | 8,495 | 54 |
+  | Linux arm64 | 114,259 of 114,301 | 8,535 | 54 |
+
+  The 54 are one file, `tests/async/sm-ownership.test.yo`, which the front end refuses (E0644) with every backend; no other
+  test failed on arm64. Of the
+  66 that Windows arm64 left to C, 24 take or return a struct of a zero-length array by value: Microsoft's C gives it four
+  bytes, which x64 passes and arm64 does not. They are printed since. 41 of the other 42 are left on Linux as well: trials of
+  a generic definition, mostly.
+
+  The 49 that x64 left to C: 41 with no lowered body (31 of them
   abstract trials), 4 calls of `BCryptGenRandom` (printed since), 2 with an open type variable, 1 call of a variadic C
   function value, and 1 enum whose tag Microsoft's `int` cannot hold, which C keeps by design. 49 tests did not pass on
   x64, 48 of them in one file that did not compile. Both causes are in the printer for every platform and reproduce on Linux.
