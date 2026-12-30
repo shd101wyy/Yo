@@ -459,7 +459,6 @@ named_stores :: (
 /// The origins that the bounds `bounds` name in what a member is given.
 _names_taken :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!bounds.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
   names := ArrayList(String).new();
-  given := ArrayList(TypeValue).new();
   for(
     bounds,
     b => match(
@@ -468,19 +467,40 @@ _names_taken :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(m
         // The first is the receiver, or a member without one, which keeps nothing.
         for(&body.field_types(), member => {
           params := sig_params(member);
+          given := ArrayList(TypeValue).new();
           (k : usize) = usize(1);
           while(k < params.len(), k = (k + usize(1)), given.push(Rc.clone(params(k))));
+          _add_names(&mut names, &try(_names_of_member(w, member, &given)));
         });
-        for(&try(taken_associated(b)), t => given.push(Rc.clone(t)));
+        _add_names(&mut names, &try(_names_in(w, &try(taken_associated(b)))));
       },
-      Rc(.FnTraitT({ base_name : _ })) => for(&sig_params(b), t => given.push(Rc.clone(t))),
+      Rc(.FnTraitT({ base_name : _ })) => _add_names(&mut names, &try(_names_in(w, &sig_params(b)))),
       _ => ()
     )
   );
-  names_in(w, &given)
+  .Ok(names)
+});
+_add_names :: (fn(all : &mut ArrayList(String), more : &ArrayList(String), ensures(all.len() >= old(all.len()))) -> unit)(for(more, n => if(!all.contains(n), all.push(n.clone()))));
+/// The origins that `types`, slots of the member `member` of a trait, spell and the
+/// member does not declare itself: those of the trait's arguments. An origin parameter
+/// of its own, or a parameter, is another one at every call.
+_names_of_member :: (fn(w : &mut TypeWalk, member : &TypeValue, types : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!types.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
+  own := match(
+    member,
+    Rc(.Func({ meta })) => {
+      mut(all) := meta.*.*.forall_labels.*.items.clone();
+      _add_names(&mut all, &meta.*.*.param_labels.*.items);
+      match(&meta.*.*.origin_labels, .Some(ls) => _add_names(&mut all, &ls.*.*.items), .None => ());
+      all
+    },
+    _ => ArrayList(String).new()
+  );
+  names := ArrayList(String).new();
+  for(&try(_names_in(w, types)), n => if(!own.contains(n), names.push(n.clone())));
+  .Ok(names)
 });
 /// The origins that the types `types` spell.
-names_in :: (fn(w : &mut TypeWalk, types : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!types.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
+_names_in :: (fn(w : &mut TypeWalk, types : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!types.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
   names := ArrayList(String).new();
   for(types, t => {
     table := try(positions(w, &type_view(t)));
@@ -492,22 +512,22 @@ names_in :: (fn(w : &mut TypeWalk, types : &ArrayList(TypeValue), ensures(match(
 /// it writes through a parameter, what it calls a parameter with, and an associated
 /// type. What a function trait gives is what the function's own type says.
 _names_given :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!bounds.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
-  given := ArrayList(TypeValue).new();
+  names := ArrayList(String).new();
   for(
     bounds,
     b => match(
       b,
       Rc(.TraitT({ body, assoc_constraint_types })) => {
-        for(&body.field_types(), member => for(&types_given_by(member), t => given.push(Rc.clone(t))));
-        for(&assoc_constraint_types.*.*.items, t => given.push(Rc.clone(t)));
+        for(&body.field_types(), member => _add_names(&mut names, &try(names_given_by(w, member))));
+        _add_names(&mut names, &try(_names_in(w, &assoc_constraint_types.*.*.items)));
       },
       _ => ()
     )
   );
-  names_in(w, &given)
+  .Ok(names)
 });
-/// The types of what the member `member` gives its caller.
-types_given_by :: (fn(member : &TypeValue, ensures(given.is_empty() || !_all_slots(member).is_empty())) -> (given : ArrayList(TypeValue)))({
+/// `_names_given` of the one member `member`.
+names_given_by :: (fn(w : &mut TypeWalk, member : &TypeValue, ensures(match(&r, .Ok(names) => (names.is_empty() || !_all_slots(member).is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
   given := ArrayList(TypeValue).new();
   match(sig_result(member), .Some(r) => given.push(r), .None => ());
   params := sig_params(member);
@@ -517,7 +537,7 @@ types_given_by :: (fn(member : &TypeValue, ensures(given.is_empty() || !_all_slo
     if((k > usize(0)) && is_mut, given.push(Rc.clone(params(k))));
     for(&impl_bounds(&slot), f => if(match(f, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), for(&sig_params(f), t => given.push(Rc.clone(t)))));
   });
-  given
+  _names_of_member(w, member, &given)
 });
 /// The traits that an `Impl(...)` says of what it hides; none for another type. The type
 /// that the evaluator found behind it is no answer here.
@@ -757,4 +777,4 @@ _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, types_given_by, names_in, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
+export(NamedStore, named_stores, names_given_by, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);

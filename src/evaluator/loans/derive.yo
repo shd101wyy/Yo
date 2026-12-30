@@ -23,7 +23,7 @@
 { Body, TypeArg, LocalId, LocalKind, Place, PlaceId, StmtId, Step, Operand, OperandList, AggregateKind, CastKind, RuntimeFn, Callee, Rvalue, SuspendKind, Stmt, OriginKind, Phase, FnRefId, DynMember, LocalRole, local_role, call_operands, judged_by_slot } :: import("../../yir/body.yo");
 { operand_type, step_base, step_type, sig_params, sig_result, sig_is_variadic } :: import("../../yir/place-type.yo");
 { TypeWalk, TypeView, TypeBinding, TypeStep, TypePositions, Position, PositionKind, ResultUnion, VariableSlot, OriginParamsFn, OverVariablesFn, AssociatedTypeFn, AssociatedOrigin, ShapeError, type_walk_take, type_walk_give, type_view, bind_by_name, bind_from_instance, bindings_by_instance, associated_origins, said_of, variables_of_signature, bound_flows, bound_calls, bound_stores, is_elided_reference, BoundCall, may_hide_a_cell, PositionPair, open_variables, positions, points_at_values, inside_pairs, slot_lends, result_unions, LiteralStores, literal_stores, is_exclusive_capture, relate, part, shape_error_text } :: import("./relate.yo");
-{ impl_bounds, ImplsFn, named_stores, names_in, types_given_by, own_ties, ties_of } :: import("./ties.yo");
+{ impl_bounds, ImplsFn, named_stores, names_given_by, own_ties, ties_of } :: import("./ties.yo");
 { ExprId } :: import("../../expr.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 { is_box_future_type, is_some_type } :: import("../../types/guards.yo");
@@ -1008,13 +1008,12 @@ _named_stores :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.f
 /// that declares `q`. `sig` is the trait's own signature of the member, whose `Self` is
 /// a variable. An origin that the member declares itself is another one at every call. The signature that an impl writes says it of its own type.
 _named_gives :: (fn(d : &mut _Derive, c : &_Call, sig : &TypeValue, ensures(d.facts.vars.len() == old(d.facts.vars.len()))) -> Result(unit, DeriveError))({
-  (own, generic_) := match(sig, Rc(.Func({ meta })) => (match(&meta.*.*.origin_labels, .Some(ls) => Rc.clone(ls), .None => no_labels()), Rc.clone(meta.*.*.forall_labels)), _ => (no_labels(), no_labels()));
-  names := match(names_in(&mut d.walk, &types_given_by(sig)), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
+  names := match(names_given_by(&mut d.walk, sig), .Ok(found) => found, .Err(e) => return(.Err(_fault(c.stmt, .Shape(e)))));
   for(
     &names,
     n => match(
       _label_at(&c.declared, n),
-      .Some(k) => if(_label_at(&own, n).is_none() && _label_at(&generic_, n).is_none(), for(&c.variables, v => if(v.*.slot.name == "Self", _one_into(d, v.*.is_, c.declared_vars(k), c.stmt)))),
+      .Some(k) => for(&c.variables, v => if(v.*.slot.name == "Self", _one_into(d, v.*.is_, c.declared_vars(k), c.stmt))),
       .None => ()
     )
   );
