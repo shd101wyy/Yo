@@ -55,7 +55,18 @@ tagged :: (fn(a : i32) -> i32)({
 });
 /// A body its author left out.
 left_out :: (fn() -> unit)({ ... });
-main :: (fn() -> unit)({
+/// An async function as the argument of a type variable, which is the result
+/// too: only the future that its type returns is not known.
+doubling :: (fn(x : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (x * i32(2))));
+/// Such a function lent to a closure's parameter.
+called :: (fn(f : &Impl(Fn(x : i32, io : Io) -> Impl(Future(i32))), io : Io) -> i32)({
+  task := f(i32(4), io);
+  io.await(task)
+});
+/// A lent closure with a result that is a future only in the instance: the
+/// call passes the closure as the definition takes it.
+answered :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
+main :: (fn(io : Io) -> unit)({
   println(`c ${apply(unsafe(C.tolower), i32(65))}`);
   two(());
   println(`unit ${two(runtime(i32(1)))}`);
@@ -82,5 +93,8 @@ main :: (fn() -> unit)({
   is_odd = _(cond((n == 0) => false, true => is_even(n - 1)));
   println(`even ${is_even(10)} ${is_odd(10)}`);
   println(`bounded ${check_bounded(&i32(50), i32(0), i32(100)).is_some()}`);
+  double := id(doubling);
+  println(`async ${io.await(double(n, io))} ${called(doubling, io)}`);
+  println(`answered ${io.await(answered({ io, n }() => io.async({ n }(io : Io) => (n + i32(1)))))}`);
 });
 export(main);
