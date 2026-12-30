@@ -130,7 +130,7 @@ Share of the samples, by the part of `src/kernel/` that ran (`perf record`, on t
 - **String literals.** Checking that a literal has its bytes costs 120 judgements and 0.25 ms for each byte. That is about 5% of the
   judging of `Init`, 6% of `Std` and a third of `Lean`, which has 646 KB of them, most of it documentation. It is the reason
   that `Lean`'s ratio in §3 is higher than the other two (*Estimate:* 1.3 without them). Filed as
-  [an issue](../../issues/2026-12-30-a-string-literal-costs-the-kernel-120-judgements-for-each-byte.md).
+  [an issue](../../issues/fixed/2026-12-30-a-string-literal-costs-the-kernel-120-judgements-for-each-byte.md).
 
 ## 5. An estimate for Mathlib
 

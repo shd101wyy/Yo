@@ -953,6 +953,31 @@ test("a string literal over a forged `String.ofList` has no first field", {
   b := _lit(&mut w.k, "", false);
   ck(_equal(&mut w.k, first, b), "the empty text");
 });
+/// Whether the second field of the string literal `text` proves `p` of its bytes.
+_says :: (fn(k : &mut Checker, text : &str, string : u32, p : u32) -> Result(bool, KernelError))({
+  l := _lit(k, text, true);
+  b := _lit(k, text, false);
+  pb := k.st.app(p, b);
+  k.start(EMPTY);
+  try(k.check(l));
+  try(k.check(pb));
+  second := k.st.proj(string, u32(1), l);
+  k.has_type(second, pb)
+});
+test("a forged `String.ofList` does not carry a fact from one text to another", {
+  mut(w) := _bytes(_BYTE_ARRAY);
+  empty := "(ByteArray.mk (Array.mk{0} UInt8 (List.nil{0} UInt8)))";
+  _def(&mut w.k, &w.nat, "P", "(-> ByteArray Prop)", "");
+  _def(&mut w.k, &w.nat, "p", `(P ${empty})`.as_str(), "");
+  _type(&mut w.k, &w.nat, "Char", "Type", "Char.ofNat : (-> Nat Char)");
+  // The second field says `P` of the first one, and every text is the empty one.
+  _type(&mut w.k, &w.nat, "String", "Type", "String.mk : (all d ByteArray (-> (P d) String))");
+  _def(&mut w.k, &w.nat, "String.ofList", "(-> (List{0} Char) String)", `(fun l (List{0} Char) (String.mk ${empty} p))`.as_str());
+  string := dotted(&mut w.k.st, "String");
+  p := read_term(&mut w.k, "P");
+  ck(match(_says(&mut w.k, "", string, p), .Ok(b) => b, .Err(_) => false), "`P` of the empty text");
+  ck(match(_says(&mut w.k, "b", string, p), .Ok(b) => !b, .Err(_) => true), "`P` of another text");
+});
 test("a string literal over constants of other types has no type", {
   mut(v) := _bytes(_BYTE_ARRAY);
   _no_string(&mut v.k, "a");
