@@ -154,16 +154,12 @@ _direct :: (fn(p : &Printer, n : &mut Dyn(CNames), body : &Body, f : &FnRef, arg
     return(.Err(unprinted(Why.Closure, `the closure ${f.name}`)));
   });
   // The definition's prologue read its own type: the two must pass alike.
-  // What a result may point into decides how the parameters pass, and a call
-  // may know more of a future than the definition, whose result is a `T`: both
-  // are read with the future that the function's body says.
+  // What a result may point into decides how the parameters pass, and the call
+  // may know more of it than the definition, whose result is a `T` that stands
+  // for a future: the definition's is the one that counts.
   params := c_params(&symbol.sig, false);
-  same := match(
-    &symbol.future,
-    .Some(future) => _same_params(&c_params(&t_with_func_result(&symbol.sig, future), false), &c_params(&t_with_func_result(&f.sig, future), false)),
-    .None => _same_params(&params, &c_params(&f.sig, false))
-  );
-  if(!same, {
+  seen := match(sig_result(&symbol.sig), .Some(slot) => if(t_slot_is_borrow(&slot), Rc.clone(f.sig), t_with_func_result(&f.sig, &t_slot_pointee(&slot))), .None => Rc.clone(f.sig));
+  if(!_same_params(&params, &c_params(&seen, false)), {
     return(.Err(unprinted(Why.Abi, `the call and the definition of ${f.name} pass differently`)));
   });
   code := `${symbol.name}${try(_arguments(p, n, body, &params, .None, args, &f.name))}`;
