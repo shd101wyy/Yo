@@ -952,18 +952,6 @@ _build_new_artifact :: (
     package_name : String.new()
   )
 );
-/// The argument position an artifact builtin kept for `proved_checks`, which
-/// PROOF_KERNEL K0 deleted (K-D7): the seed's builtins still take it, so
-/// std/build.yo passes `"keep"` there until SEED_VERSION carries K0
-/// (plans/backlog/SEED_VERSION_AUTOMATION.md). Absent or `"keep"`; anything
-/// else is an error, since no build erases a check.
-_build_check_kept_position :: (fn(args : &ArrayList(AstExpr), idx : usize, expr : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
-  v := try(_build_extract_string_or(args, idx, "proved_checks", String.from("keep"), expr, ctx));
-  if(v != "keep", {
-    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `Build function: argument ${(idx + usize(1)).to_string()} is held for the seed and takes only "keep", got "${v}"`)))));
-  });
-  .Ok(())
-});
 /// Attach `library_name` to `artifact_name`'s system-library list, if the
 /// artifact exists and does not already link it. Shared by `__yo_build_link`
 /// (system-library branch) and `__yo_build_link_system_library`.
@@ -1163,9 +1151,9 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(2), String.from("__yo_build_executable expects at least 2 arguments (name, root)"), expr));
     // The heap is the root module's `global_allocator`, not a build setting
     // (plans/backlog/ZIG_STYLE_ALLOCATORS.md §7.1), so there is no allocator
-    // argument. The eighth position is held for the seed (`_build_check_kept_position`).
-    if(args.len() > usize(8), {
-      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 8 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks, "keep"), got ${args.len()}`)))));
+    // argument.
+    if(args.len() > usize(7), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_executable takes at most 7 arguments (name, root, target, optimize, sanitize, emit_c_to, emit_chunks), got ${args.len()}`)))));
     });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
@@ -1176,13 +1164,15 @@ evaluate_yo_build_functions :: (
       try(_build_extract_string_or(&args, usize(5), "emit_c_to", String.new(), expr, ctx)),
       try(_build_extract_usize_or(&args, usize(6), "emit_chunks", usize(0), expr, ctx))
     );
-    try(_build_check_kept_position(&args, usize(7), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_executable(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_STATIC_LIBRARY, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_static_library expects at least 2 arguments (name, root)"), expr));
+    if(args.len() > usize(4), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_static_library takes at most 4 arguments (name, root, target, optimize), got ${args.len()}`)))));
+    });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
@@ -1192,13 +1182,15 @@ evaluate_yo_build_functions :: (
       String.new(),
       usize(0)
     );
-    try(_build_check_kept_position(&args, usize(4), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_static_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_SHARED_LIBRARY, Option(usize).None), {
     try(_build_require_args(&args, usize(2), String.from("__yo_build_shared_library expects at least 2 arguments (name, root)"), expr));
+    if(args.len() > usize(4), {
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), `__yo_build_shared_library takes at most 4 arguments (name, root, target, optimize), got ${args.len()}`)))));
+    });
     new_artifact := _build_new_artifact(
       try(_build_extract_string(&args, usize(0), "name", expr, ctx)),
       try(_build_extract_string(&args, usize(1), "root", expr, ctx)),
@@ -1208,7 +1200,6 @@ evaluate_yo_build_functions :: (
       String.new(),
       usize(0)
     );
-    try(_build_check_kept_position(&args, usize(4), expr, ctx));
     reg_err := g_build_registry.with_mut({ new_artifact }(reg) => reg.register_shared_library(&new_artifact));
     match(reg_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
     return(.Ok(_build_unit_result(expr, env, ctx)));
