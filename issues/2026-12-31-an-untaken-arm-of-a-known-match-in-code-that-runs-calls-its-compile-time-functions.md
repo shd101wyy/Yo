@@ -36,6 +36,8 @@ note: in `f`, instantiated here
 With `if(k == i32(3), i32(1), half(k))` in place of the `match` the program prints 1. In a function that returns a
 compile-time value the `match` is right too.
 
+A `match` that initialises a variable of the module is the same case: the C holds each arm of it.
+
 A call in such an arm also costs its time, and can reach a limit of the compile-time evaluation.
 
 **Cause:** the C of a function that runs holds every arm of the `match`, so an arm that is not taken is evaluated, and

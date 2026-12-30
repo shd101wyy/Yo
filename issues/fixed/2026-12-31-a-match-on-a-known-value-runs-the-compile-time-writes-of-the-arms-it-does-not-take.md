@@ -100,6 +100,6 @@ An `if`, a `cond`, `&&` and `||` on known values are right: they evaluate only w
 
 ## Repair
 
-An arm that the known scrutinee does not take is evaluated for its types alone: what it writes at compile time is undone at its end, it does not execute, an assertion in it does not fail, a compile-time function that it calls in compile-time code is not run, and a `break` or `continue` in it is no way out of the loop. When the arm that is taken leaves with a `break` or a `continue`, or with a `return` in code that runs while compiling, so does the `match`.
+An arm that the known scrutinee does not take is evaluated for its types alone: what it writes at compile time is undone at its end, it does not execute, an assertion in it does not fail, a compile-time function that it calls in compile-time code is not run (the value is unknown, and so is what is computed from it, but it stays a compile-time value, which a `comptime` parameter and a `::` take), and a `break` or `continue` in it is no way out of the loop. When the arm that is taken leaves with a `break` or a `continue`, or with a `return` in code that runs while compiling, so does the `match`.
 
 Test: `tests/known-match-arms.test.yo`.
