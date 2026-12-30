@@ -149,6 +149,9 @@ _variable_edges :: (
     // A member may keep in the bounded one what has an origin that the bound names.
     names := try(_names_taken(w, &bounds));
     for(&names, n => for(&own, o => match(o, .Some(x) => _flow(&mut e, &_origin_slot(n), x), .None => ())));
+    // And one may hand out what the bounded one has as what has such an origin.
+    gives := try(_names_given(w, &bounds));
+    for(&gives, n => for(&own, o => match(o, .Some(x) => _flow(&mut e, x, &_origin_slot(n)), .None => ())));
     ty := _type_at(&as_, bindings);
     callee := match(&ty, .Some(is_) => function_of(is_), .None => Option(TypeValue).None);
     (t : usize) = usize(0);
@@ -407,11 +410,12 @@ member_ties :: (
   .Ok(flows)
 });
 /// The origin `name` that a signature declares goes to position `position` of its
-/// parameter `param`.
-NamedStore :: struct(name : String, param : usize, position : usize);
+/// parameter `param`; with `is_given`, what that position holds goes to the origin.
+NamedStore :: struct(name : String, param : usize, position : usize, is_given : bool);
 /// Where a bound lets a body put what has an origin of its signature: with
 /// `S <: Sink(Option(&(str, q)))` a member takes a `q`, and may keep it in the `S` that the body is
-/// lent. The same for a parameter written `Impl(Sink(...))`. `tables` are the positions of
+/// lent. With `S <: Give(Option(&(str, q)))` a member gives what the `S` holds as a `q`.
+/// The same for a parameter written `Impl(Sink(...))`. `tables` are the positions of
 /// the parameters, and `slots` the slots that say the bounds. A name that the signature
 /// does not declare is the member's own, and the reader leaves it out.
 named_stores :: (
@@ -422,25 +426,32 @@ named_stores :: (
   none := ArrayList(TypeValue).new();
   mut(read) := ArrayList(String).new();
   taken := ArrayList(ArrayList(String)).new();
+  given := ArrayList(ArrayList(String)).new();
   for(&met, v => {
     as_ := match(one_with(v, &met, bindings), .Some(a) => a, .None => continue);
     if(read.contains(&as_), {
       continue;
     });
     read.push(as_);
-    taken.push(try(_names_taken(w, &_bounds_of(v, &none, &none))));
+    bounds := _bounds_of(v, &none, &none);
+    taken.push(try(_names_taken(w, &bounds)));
+    given.push(try(_names_given(w, &bounds)));
   });
   (i : usize) = usize(0);
   while(i < tables.len(), i = (i + usize(1)), {
     (k : usize) = usize(0);
     while(k < tables(i).positions.len(), k = (k + usize(1)), {
       p := tables(i).positions(k).clone();
-      names := match(
+      (puts, gives) := match(
         &p.variable,
-        .Some(x) => match(read.index_of(&x.id), .Some(at) => if(p.invariant, taken(at).clone(), ArrayList(String).new()), .None => ArrayList(String).new()),
-        .None => if(p.kind == PositionKind.Opaque, try(_names_taken(w, &impl_bounds(&p.of))), ArrayList(String).new())
+        .Some(x) => match(read.index_of(&x.id), .Some(at) => (if(p.invariant, taken(at).clone(), ArrayList(String).new()), given(at).clone()), .None => (ArrayList(String).new(), ArrayList(String).new())),
+        .None => if(p.kind == PositionKind.Opaque, {
+          bounds := impl_bounds(&p.of);
+          (try(_names_taken(w, &bounds)), try(_names_given(w, &bounds)))
+        }, (ArrayList(String).new(), ArrayList(String).new()))
       );
-      for(&names, n => stores.push(NamedStore(name : n.clone(), param : i, position : k)));
+      for(&puts, n => stores.push(NamedStore(name : n.clone(), param : i, position : k, is_given : false)));
+      if(!p.per_call, for(&gives, n => stores.push(NamedStore(name : n.clone(), param : i, position : k, is_given : true))));
     });
   });
   .Ok(stores)
@@ -466,11 +477,47 @@ _names_taken :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(m
       _ => ()
     )
   );
-  for(&given, t => {
+  names_in(w, &given)
+});
+/// The origins that the types `types` spell.
+names_in :: (fn(w : &mut TypeWalk, types : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!types.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
+  names := ArrayList(String).new();
+  for(types, t => {
     table := try(positions(w, &type_view(t)));
     for(&table.positions, p => match(_names_at(p), .Some(ns) => for(&ns, n => if(!names.contains(n), names.push(n.clone()))), .None => ()));
   });
   .Ok(names)
+});
+/// The origins that the bounds `bounds` name in what a member gives: its result, what
+/// it writes through a parameter, what it calls a parameter with, and an associated
+/// type. What a function trait gives is what the function's own type says.
+_names_given :: (fn(w : &mut TypeWalk, bounds : &ArrayList(TypeValue), ensures(match(&r, .Ok(names) => (!bounds.is_empty() || names.is_empty()), .Err(_) => true))) -> (r : Result(ArrayList(String), ShapeError)))({
+  given := ArrayList(TypeValue).new();
+  for(
+    bounds,
+    b => match(
+      b,
+      Rc(.TraitT({ body, assoc_constraint_types })) => {
+        for(&body.field_types(), member => for(&types_given_by(member), t => given.push(Rc.clone(t))));
+        for(&assoc_constraint_types.*.*.items, t => given.push(Rc.clone(t)));
+      },
+      _ => ()
+    )
+  );
+  names_in(w, &given)
+});
+/// The types of what the member `member` gives its caller.
+types_given_by :: (fn(member : &TypeValue, ensures(given.is_empty() || !_all_slots(member).is_empty())) -> (given : ArrayList(TypeValue)))({
+  given := ArrayList(TypeValue).new();
+  match(sig_result(member), .Some(r) => given.push(r), .None => ());
+  params := sig_params(member);
+  (k : usize) = usize(0);
+  while(k < params.len(), k = (k + usize(1)), {
+    (slot, is_mut) := match(&params(k), Rc(.Reference(to, mutable, _)) => (Rc.clone(to), mutable.*), _ => (Rc.clone(params(k)), false));
+    if((k > usize(0)) && is_mut, given.push(Rc.clone(params(k))));
+    for(&impl_bounds(&slot), f => if(match(f, Rc(.FnTraitT({ base_name : _ })) => true, _ => false), for(&sig_params(f), t => given.push(Rc.clone(t)))));
+  });
+  given
 });
 /// The traits that an `Impl(...)` says of what it hides; none for another type. The type
 /// that the evaluator found behind it is no answer here.
@@ -710,4 +757,4 @@ _all_slots :: (fn(f : &TypeValue, ensures(slots.len() >= sig_params(f).len())) -
   match(sig_result(f), .Some(r) => slots.push(r), .None => ());
   slots
 });
-export(NamedStore, named_stores, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
+export(NamedStore, named_stores, types_given_by, names_in, impl_bounds, ImplWritten, ImplsFn, VariableEdges, own_ties, member_ties, ties_of);
