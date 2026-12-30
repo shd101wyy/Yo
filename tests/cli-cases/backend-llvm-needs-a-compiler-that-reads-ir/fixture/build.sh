@@ -24,4 +24,5 @@ for tool in cat sh; do ln -s "$(command -v $tool)" bin/$tool; done
 command=(compile main.yo --backend llvm -o app)
 if [ "${options[0]}" = --as-a-build ]; then command=(build --backend llvm); options=(); fi
 YO_STD="$REPO_ROOT/std" YO_OFFLINE=1 YO_TOOLCHAIN_DIR="$PWD/nowhere" PATH="$PWD/bin" "$YO_SELF_BIN" "${command[@]}" "${options[@]}" > log.txt 2>&1
-if [ -e taken ]; then echo "taken: $(cat taken)"; else cat log.txt; fi
+# The id of the bundled toolchain changes with each release of it.
+if [ -e taken ]; then echo "taken: $(cat taken)"; else sed -E "s/[0-9]+\.[0-9]+\.[0-9]+-[0-9]+/<TOOLCHAIN_ID>/g" log.txt; fi
