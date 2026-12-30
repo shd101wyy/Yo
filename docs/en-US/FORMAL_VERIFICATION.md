@@ -1134,7 +1134,14 @@ it.
 ```bash
 yo kernel check Nat.ndjson
 yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+lean4export Init | yo kernel check -
 ```
+
+The file is read as a stream, one line after the other, and its text is not kept in
+memory. For `-` it is read from standard input, so an export can be checked while it is
+written. A file that ends inside a line is refused. One that ends between two lines is a
+shorter export, and the kernel cannot see that something is missing: in a script, set
+`pipefail`, so that an exporter that fails is an error too.
 
 The exit code is the verdict:
 

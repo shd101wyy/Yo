@@ -969,7 +969,12 @@ Lean v4.38 起）。它从不读取 Yo 源码，也没有任何 Yo 契约由它�
 ```bash
 yo kernel check Nat.ndjson
 yo kernel check Nat.ndjson --axioms propext,Classical.choice,Quot.sound
+lean4export Init | yo kernel check -
 ```
+
+文件以流的方式逐行读取，其文本不会保留在内存中。文件名为 `-` 时从标准输入读取，因此可以在
+导出的同时进行检查。在一行中间结束的文件会被拒绝。在两行之间结束的文件是一个较短的导出，
+内核看不出缺少了内容：请在脚本中设置 `pipefail`，使导出器失败时也算作错误。
 
 退出码就是判定：
 
