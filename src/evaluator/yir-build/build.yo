@@ -185,8 +185,10 @@ derive(CountRow, Clone);
 /// A body that the hook does not judge has no entry: a compile-time execution,
 /// a body in the argument of a `comptime_expect_error` when codegen does not
 /// print from the entries, a literal no walk has reached.
-/// So a body with no entry has no lowered form either.
-Kept :: enum(Lowered(body : Body, leaks : bool), Not(key : BodyKey, name : String, kind : BodyKind, why : String));
+/// So a body with no entry has no lowered form either. A body is boxed: a
+/// quarter of the entries and more have none, and a row that had room for one
+/// would be ten times as large.
+Kept :: enum(Lowered(body : Box(Body), leaks : bool), Not(key : BodyKey, name : String, kind : BodyKind, why : String));
 derive(Kept, Clone);
 /// The entries kept, in the order their bodies were first met.
 (g_kept : RefCell(ArrayList(Kept))) = RefCell(ArrayList(Kept)).new(ArrayList(Kept).new());
@@ -272,13 +274,13 @@ yir_take_kept :: (fn(ensures((g_kept_n == usize(0)) && (entries.len() == old(g_k
 yir_take_bodies :: (fn(ensures((g_kept_n == usize(0)) && (bodies.len() <= old(g_kept_n)))) -> (bodies : ArrayList(Body)))({
   mut(bodies) := ArrayList(Body).new();
   for(yir_take_kept(), entry => {
-    match(entry, .Lowered(body, _) => bodies.push(body), .Not(..) => ());
+    match(entry, .Lowered(body, _) => bodies.push(body.into_inner()), .Not(..) => ());
   });
   bodies
 });
 /// The key of `entry`.
-kept_key :: (fn(entry : &Kept, ensures(match(entry, .Lowered(body, _) => (key.root == body.key.root), .Not(k, _, _, _) => (key.root == k.root)))) -> (key : BodyKey))(
-  match(entry, .Lowered(body, _) => body.key.clone(), .Not(key, _, _, _) => key.clone())
+kept_key :: (fn(entry : &Kept, ensures(match(entry, .Lowered(body, _) => (key.root == body.*.*.key.root), .Not(k, _, _, _) => (key.root == k.root)))) -> (key : BodyKey))(
+  match(entry, .Lowered(body, _) => body.*.*.key.clone(), .Not(key, _, _, _) => key.clone())
 );
 /// Whether the entries of `a` and `b` are of one body, evaluated twice: the
 /// same root, instance and, without an instance, function. A literal written
@@ -315,7 +317,7 @@ _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
 _keep_lowered :: (fn(body : Body, leaks : bool, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
   mut(kept) := body;
   if(!g_whole, for_printing(&mut kept));
-  _keep(Kept.Lowered(body : kept, leaks : leaks));
+  _keep(Kept.Lowered(body : Box.new(kept), leaks : leaks));
 });
 /// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
 /// asks of it only whether two are one, so a hash stands for it there. A reader

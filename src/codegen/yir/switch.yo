@@ -402,8 +402,8 @@ types_in_bodies :: (fn(wanted : (fn(ty : &TypeValue) -> bool), ensures(found.is_
         entry => match(
           entry,
           .Lowered(body, _) => {
-            for(&body.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
-            for(&body.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
+            for(&body.*.*.locals, local => if(wanted(&local.ty), found.push(Rc.clone(local.ty))));
+            for(&body.*.*.consts, row => if(wanted(&row.ty), found.push(Rc.clone(row.ty))));
           },
           .Not(..) => ()
         )
@@ -426,7 +426,7 @@ _own_entry :: (fn(found : &ArrayList(Kept), func_id : &FuncId, ensures(match(at,
     key := kept_key(entry);
     if(match(&key.function, .Some(id) => (id.* == func_id.*), .None => false), {
       own.push(i);
-      kind := match(entry, .Lowered(body, _) => body.kind, .Not(_, _, kept, _) => kept.*);
+      kind := match(entry, .Lowered(body, _) => body.*.*.kind, .Not(_, _, kept, _) => kept.*);
       if((kind != BodyKind.Async) && (kind != BodyKind.Generator) && (kind != BodyKind.Coroutine), {
         functions.push(i);
       });
@@ -463,7 +463,7 @@ _body_of :: (fn(root : &AstExpr, func_id : &FuncId, ensures(match(&r, .Ok(_) => 
   });
   match(
     mine,
-    .Lowered(body, leaks) => if(leaks, .Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))), .Ok(body)),
+    .Lowered(body, leaks) => if(leaks, .Err(unprinted(Why.Unlowered, String.from("a finding of rule V8"))), .Ok(body.into_inner())),
     .Not(_, _, kind, why) => .Err(unprinted(if((kind == BodyKind.Async) || (kind == BodyKind.Generator) || (kind == BodyKind.Coroutine), Why.Suspend, Why.Unlowered), why))
   )
 });
