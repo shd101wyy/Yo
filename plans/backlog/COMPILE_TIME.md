@@ -703,8 +703,8 @@ What follows from it:
 
 - **`yo build -Dunits=512`** builds the compiler that way (`build.yo`). `yo build` passes `--chunk-by module --chunk-fallback` for an
   optimized artifact with `emit_chunks`: with gcc, or where no linker of clang reads bitcode, it is one file, and a line says why. The
-  link runs on `lld` where clang finds one and keeps its results among the shared objects. It becomes the default with the next seed
-  ([`SEED_VERSION_AUTOMATION`](SEED_VERSION_AUTOMATION.md)). What is released and what CI measures stays one file.
+  link runs on `lld` where clang finds one and keeps its results among the shared objects. Since the seed v0.2.97 it is the
+  default on Linux and macOS, where it was measured. What is released and what CI measures stays one file (`-Dunits=1`).
 - **For a user's `yo build`** nothing changes: a debug build has units and no LTO, an optimized one is one file unless its build file says
   otherwise. For clang and the link on
   the same machine: 140 KB of C (`println`) take 1.8 s as one file and 2.4 s in 8 units, 3.7 MB (a program that reads `src/parser.yo`)
