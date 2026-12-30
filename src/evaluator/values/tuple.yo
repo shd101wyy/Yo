@@ -41,8 +41,8 @@ import("std/fmt");
   note_mut_lend_value
 } :: import("../../expr-info.yo");
 { Environment, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ EvalValue, EvalValueNode, is_type_value, value_contains_unknown, value_cell_new } :: import("../../value.yo");
+{ EvalContext, ExpectedTypeCtx, in_untaken_compile_time_arm } :: import("../context.yo");
+{ EvalValue, EvalValueNode, is_type_value, value_contains_unknown, value_cell_new, create_unknown_val, stands_for_compile_time_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, shared_list } :: import("../../types/definitions.yo");
 {
   is_tuple_type,
@@ -442,6 +442,12 @@ evaluate_tuple_value :: (
       m = (m + usize(1));
     });
     tuple_value_opt = Option(EvalValue).Some(Rc.new(EvalValueNode.TupleVal(value_cell_new(val_list))));
+  }, {
+    // An arm that compile-time code does not take computes nothing, and a tuple
+    // of its compile-time values is one.
+    if(in_untaken_compile_time_arm(ctx) && result.values.iter().all(v => stands_for_compile_time_value(v)), {
+      tuple_value_opt = Option(EvalValue).Some(create_unknown_val(&tuple_ty));
+    });
   });
   info := new_expr_info(&result.env, &tuple_ty);
   info.set_value(tuple_value_opt);
