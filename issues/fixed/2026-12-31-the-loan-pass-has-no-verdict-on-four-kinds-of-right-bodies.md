@@ -1,4 +1,4 @@
-# The loan-facts pass has no verdict on three kinds of right bodies
+# The loan-facts pass has no verdict on four kinds of right bodies
 
 **Severity:** S3 (nobody saw it: the tree checker judged the bodies)
 
@@ -30,4 +30,9 @@ passing over it.
 3. `tests/impl-fn-field-rejection.test.yo:82`, a closure written with its type, `ClosureType({ … })`:
    [`2026-12-31-a-closure-written-with-its-type-leaks-its-arguments`](2026-12-31-a-closure-written-with-its-type-leaks-its-arguments.md).
 
-The three test files pass with the pass alone.
+4. `tests/recursive-enum.test.yo:410`, a generic function over an origin whose instance calls itself (`_rec_end(next)`): the call named
+   the definition, the body belongs to an instance, and the two were not seen as one function, so the origins of the
+   callee's signature had no names here ("the origin a is not in scope"). An instance that calls itself is now one of its
+   definition's (`_enter_function` and `_call_self`, `src/evaluator/yir-build/calls.yo`).
+
+The four test files pass with the pass alone.

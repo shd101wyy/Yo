@@ -3,7 +3,7 @@
 **Severity:** S2 (a wrong program passes `yo check`)
 
 **Found:** 2026-12-31, next to
-[the bodies without a verdict](2026-12-31-the-loan-pass-has-no-verdict-on-three-kinds-of-right-bodies.md).
+[the bodies without a verdict](2026-12-31-the-loan-pass-has-no-verdict-on-four-kinds-of-right-bodies.md).
 **Fixed:** in the pull request that adds this file.
 
 ## Reproducer
