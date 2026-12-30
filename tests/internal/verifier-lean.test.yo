@@ -25,6 +25,7 @@
 { CORE_NAMES, state, prove_term } :: import("../../src/verifier/lean/emit.yo");
 { Prover, Outcome, only_named } :: import("../../src/verifier/lean/prove.yo");
 { slice_file } :: import("../../src/verifier/lean/slice.yo");
+{ Env } :: import("../../src/kernel/env.yo");
 
 _var :: (fn(name : &str, width : usize) -> VcTerm)(
   Rc.new(VcTermNode.Var(name : name.to_string(), sort : Rc.new(VcSortNode.BvS(width : width))))
@@ -412,4 +413,20 @@ test("a proof that is one step too long is not proved because of what an earlier
   assert(_proves(&mut p, cases.index(short), cost - u64(1)), "the short one is within the limit");
   assert(!_proves(&mut p, cases.index(long), cost - u64(1)), `the long one, which takes ${cost} steps, after the short one`);
   assert(_proves(&mut p, cases.index(long), cost), "it is proved within what it takes");
+});
+test("a proof that is refused is judged again with nothing known", {
+  mut(p) := Prover.shipped(&slice_file("./std"), io).expect("std ships the slice");
+  cases := _cases();
+  p.forget();
+  assert(_proves(&mut p, cases.index(usize(0)), default_limits().steps), "the first one is proved");
+  had := p.session.ck.forgets;
+  // The kernel finds no constant any more, and that is far from each limit.
+  p.session.ck.env = Env.new();
+  short := _at(&cases, "-7 in 128 bits");
+  match(
+    p.prove(&cases.index(short).query, default_limits()),
+    .NotProved(.Refused(_), _) => (),
+    _ => assert(false, "the kernel should refuse a proof without the constants")
+  );
+  assert(p.session.ck.forgets > had, "it was judged once");
 });

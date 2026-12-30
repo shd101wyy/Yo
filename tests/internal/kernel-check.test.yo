@@ -595,3 +595,48 @@ test("a term deeper than the check may recurse is not judged", {
   });
   match(w.ck.check(t), .Ok(_) => ck(false, "accepted"), .Err(e) => ck(e.verdict() == Verdict.NotJudged, e.message()));
 });
+/// How many of the lines of `src` start with `head`.
+_starting :: (fn(src : &String, head : &str) -> usize)({
+  (mut(n) : usize) = usize(0);
+  for(src.split("\n"), l => {
+    if(l.starts_with(&head.*), {
+      n = (n + usize(1));
+    });
+  });
+  n
+});
+test("nothing is kept over a block, a quotient or an operation on naturals", {
+  for([("lift-ok", usize(0)), ("shift-left-ok", usize(3))], t => {
+    path := `tests/cli-cases/kernel-check-forged-constants/fixture/${t.0}.ndjson`;
+    src := match(read_file_sync(&path), .Ok(b) => b, .Err(_) => ArrayList(u8).new());
+    text := String.from_utf8(src.clone()).expect("an export is text");
+    alone := (_starting(&text, "{\"inductive") + _starting(&text, "{\"quot") + t.1);
+    ck(alone > usize(4), alone);
+    match(
+      Session.open(&src, &(.None)),
+      // Before the first declaration and after the last, and after each of these.
+      .Ok(s) => ck(s.ck.forgets == (alone + usize(2)), `${path}: ${s.ck.forgets}, and ${alone} such declarations`),
+      .Err(r) => ck(false, _said(&r))
+    );
+  });
+});
+test("a yes is taken over from full tables when it is far from each limit", {
+  mut(w) := _world();
+  w.ck.keep = true;
+  m := w.ck.st.mark();
+  w.ck.forget(m);
+  floor := w.ck.st.size();
+  w.ck.start(EMPTY);
+  fa := w.ck.st.app(w.f, w.a);
+  ffa := w.ck.st.app(w.f, fa);
+  ck(w.ck.check(ffa).is_ok(), "a term with a type");
+  w.ck.start(EMPTY);
+  ck(w.ck.check(ffa).is_ok() && w.ck.warm() && w.ck.settled(), "far from each limit");
+  // Exactly half of what a declaration may build, and one term less.
+  built := (w.ck.st.size() - floor);
+  ck(built > usize(0), built);
+  w.ck.max_terms = (floor + (built * usize(2)));
+  ck(w.ck.settled(), "half of the terms");
+  w.ck.max_terms = (w.ck.max_terms - usize(1));
+  ck(!w.ck.settled(), "more than half of the terms");
+});

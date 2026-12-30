@@ -175,6 +175,8 @@ Checker :: struct(
   /// taken back out of the environment, and when a constant starts to reduce in
   /// another way.
   keep : bool,
+  /// How often `forget` was called.
+  forgets : usize,
   /// How many variables of a type are open.
   _open : Memo,
   /// The variables that have been made, by their type and by how many others of
@@ -229,6 +231,7 @@ impl(
       max_steps : MAX_STEPS,
       max_terms : MAX_TERMS,
       keep : false,
+      forgets : usize(0),
       _open : Memo.new(),
       _vars : Memo.new(),
       _warm : false,
@@ -265,13 +268,18 @@ impl(
     self._steps = u64(0);
   }),
   /// Releases the terms since `m`, and with them everything that is known.
-  forget : (fn(self : &mut Self, m : Mark, ensures(!self._warm)) -> unit)({
+  forget : (fn(self : &mut Self, m : Mark, ensures(!self._warm && (self.known_facts() == usize(0)))) -> unit)({
+    self.forgets = (self.forgets + usize(1));
     self.st.release(m);
     self._empty();
     self._steps = u64(0);
     self._deepest = u32(0);
     self._floor = self.st.size();
   }),
+  /// How many entries the tables hold that `forget` empties.
+  known_facts : (fn(self : &Self, ensures(r >= self._checked.len())) -> (r : usize))(
+    self._vars.len() + self._types.len() + self._checked.len() + self._core.len() + self._whnf.len() + self._equal.len() + self._different.len() + self._unequal.len() + self._unit.len() + self._values.len() + self._rules.len() + self._proof_major.len()
+  ),
   /// Whether something is known from an earlier declaration.
   warm : (fn(self : &Self, ensures(r == (self._warm || (self._steps > u64(0))))) -> (r : bool))(self._warm || (self._steps > u64(0))),
   /// Whether the "yes" that the declaration just got is also what empty tables give.
