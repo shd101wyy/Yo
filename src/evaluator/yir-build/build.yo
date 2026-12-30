@@ -63,7 +63,7 @@
 { EvalContext, current_forcing_def, in_ghost_context, enclosing_instance } :: import("../context.yo");
 { OriginParamsFn, StoresAsked, LiteralStores, AssociatedTypeFn, positions, type_view, open_variables, type_walk_new, type_walk_give } :: import("../loans/relate.yo");
 { is_io_async_call, is_io_await_call, is_join_handle_await_call, is_scoped_join_handle_await_call, await_graph_instance_of } :: import("../async/await-analysis.yo");
-{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, token_position } :: import("../../yir/body.yo");
+{ Body, BodyKey, BodyKind, LocalKind, Phase, Step, Operand, body_is_closed, for_printing, token_position } :: import("../../yir/body.yo");
 { step_base, step_type } :: import("../../yir/place-type.yo");
 { validate_and_report_v8, rule_name } :: import("../../yir/validate.yo");
 { dump_body } :: import("../../yir/dump.yo");
@@ -161,6 +161,9 @@ _counts_asked_at_start :: (fn(ensures(asked == (debug_knob(`YO_YIR`).is_some() |
 (g_drop_lines : bool) = debug_knob(`YO_DROP_TRACE`).is_some();
 /// Whether what became of each body is kept for `yir_take_kept`.
 (mut(g_keep) : bool) = _emit_via_yir();
+/// Whether a reader asked for the bodies (`yir_keep_bodies`). For codegen alone
+/// a body is kept without its provenance (`for_printing`).
+(mut(g_whole) : bool) = false;
 /// Whether codegen prints functions from what is kept.
 (mut(g_emits) : bool) = _emit_via_yir();
 (mut(g_registered) : bool) = false;
@@ -234,6 +237,7 @@ yir_mode :: (fn(ensures(mode == YirMode.Off == (g_level == u8(0)))) -> (mode : Y
 /// (`yir_take_faults`), and the body is counted "refused".
 yir_keep_bodies :: (fn(keep : bool, ensures(g_keep == (keep || g_emits))) -> unit)({
   g_keep = (keep || g_emits);
+  g_whole = (g_whole || keep);
 });
 /// What became of each body since the last call, one entry for each body
 /// (`same_body`): the evaluation that came last is the one codegen reads. The list
@@ -293,6 +297,12 @@ _keep :: (fn(entry : Kept, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
       g_kept_n = (g_kept_n + usize(1));
     }
   );
+});
+/// Keep the lowered `body` (`Kept.Lowered`).
+_keep_lowered :: (fn(body : Body, leaks : bool, ensures(g_kept_n >= old(g_kept_n))) -> unit)({
+  mut(kept) := body;
+  if(!g_whole, for_printing(&mut kept));
+  _keep(Kept.Lowered(body : kept, leaks : leaks));
 });
 /// `instance` as the key of an entry holds it. It is 5 KB on average, and codegen
 /// asks of it only whether two are one, so a hash stands for it there. A test
@@ -1348,7 +1358,7 @@ _closed_over_futures :: (fn(body : &Body, ensures(own.closed == body_is_closed(&
 _count_open :: (fn(spec : &BodySpec, body : &Body, why : String, ensures(g_counted >= (old(g_counted) + usize(1)))) -> unit)({
   if(g_emits && _open_by_erased_futures(body), {
     own := _closed_over_futures(body);
-    match(_validated(&own, &spec.root), .Some(leaks) => _keep(Kept.Lowered(body : own, leaks : leaks)), .None => _keep_none(spec, why.clone()));
+    match(_validated(&own, &spec.root), .Some(leaks) => _keep_lowered(own, leaks), .None => _keep_none(spec, why.clone()));
   }, _keep_none(spec, why.clone()));
   _count(why);
 });
@@ -1666,7 +1676,7 @@ _lower_and_count :: (fn(spec : &BodySpec, infos : &ExprInfoTable, loans : &Optio
             { body : done } := built;
             mut(body) := done;
             body.key.instance = _kept_instance(replace(&mut body.key.instance, String.new()));
-            _keep(Kept.Lowered(body : body, leaks : leaks));
+            _keep_lowered(body, leaks);
           });
         }
       );

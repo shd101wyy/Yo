@@ -891,7 +891,9 @@ Stmt :: enum(
   Read(place : PlaceId),
   Drop(place : PlaceId, why : DropWhy, uses_origins : bool),
   StorageDead(local : LocalId),
-  Check(kind : CheckKind, operand : Operand, fail : CheckFail),
+  /// What it reports is in a cell of its own: it would be the largest payload of a
+  /// statement, and few statements are a check.
+  Check(kind : CheckKind, operand : Operand, fail : Box(CheckFail)),
   Suspend(kind : SuspendKind, state : Option(u32), value : Option(Operand), dest : Option(PlaceId)),
   Asm(template : ConstId, ins : OperandList, outs : PlaceList, noreturn : bool),
   Branch(operand : Operand, targets : TargetList),
@@ -1117,7 +1119,10 @@ Body :: struct(
   (externs_named : bool) ?= false,
   (consts_valued : bool) ?= false,
   /// The frame, once the frames pass has laid it out.
-  (frame : Option(Frame)) ?= .None
+  (frame : Option(Frame)) ?= .None,
+  /// The position of each statement, in a body that is kept for a printer
+  /// alone (`for_printing`): it has no `provenance`.
+  (tokens : ArrayList(Token)) ?= ArrayList(Token).new()
 );
 /// Whether local `l` holds the record of a literal that is judged by the
 /// slot it is given to (`Body.slot_literals`).
@@ -1131,6 +1136,19 @@ judged_by_slot :: (fn(body : &Body, l : LocalId, ensures(!judged || (body.slot_l
   false
 });
 derive(Body, Clone);
+/// Where statement `s` came from in the program's text.
+stmt_token :: (fn(body : &Body, s : StmtId, requires(usize(s) < body.stmts.len()), ensures(!body.tokens.is_empty() || Rc.ptr_eq(&token, &body.provenance.index(usize(s)).token))) -> (token : Token))(
+  if(body.tokens.is_empty(), Rc.clone(body.provenance.index(usize(s)).token), Rc.clone(body.tokens.index(usize(s))))
+);
+/// Leave `body` with what a printer reads: of the provenance the positions.
+/// Codegen holds the bodies of the whole program at once, and a provenance row
+/// is six times a position.
+for_printing :: (fn(body : &mut Body, ensures((body.provenance.len() == usize(0)) && (body.tokens.len() == old(body.provenance.len())))) -> unit)({
+  mut(tokens) := ArrayList(Token).with_capacity(body.provenance.len());
+  for(&body.provenance, p => tokens.push(Rc.clone(p.token)));
+  body.tokens = tokens;
+  body.provenance = ArrayList(Provenance).new();
+});
 /// The row of `Body.asms` of the `asm` statement whose template constant is
 /// `template`: its index, `.None` when the body has none for it.
 asm_of :: (fn(body : &Body, template : ConstId, ensures(match(found, .Some(at) => (at < body.asms.len()), .None => true))) -> (found : Option(usize)))({
@@ -1336,10 +1354,10 @@ stmt_accesses :: (
     .StorageDead(local) => out.push(Access(place : body.locals(usize(local.*)).place, kind : AccessKind.StorageDead)),
     .Check(_, operand, fail) => {
       _push_operand_access(body, operand.*, out);
-      match(fail.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
-      match(fail.detail, .Some(said) => _push_operand_access(body, said, out), .None => ());
+      match(fail.*.*.location, .Some(site) => _push_operand_access(body, site, out), .None => ());
+      match(fail.*.*.detail, .Some(said) => _push_operand_access(body, said, out), .None => ());
       match(
-        fail.shown,
+        fail.*.*.shown,
         .Some(shown) => {
           _push_operand_access(body, shown.found, out);
           _push_operand_access(body, shown.limit, out);
@@ -1430,7 +1448,7 @@ clause_checks :: (fn(body : &Body, clause : ClauseId, ensures(stmts.len() <= bod
       .Read(_) => Option(ClauseId).None,
       .Drop(..) => Option(ClauseId).None,
       .StorageDead(_) => Option(ClauseId).None,
-      .Check(_, _, fail) => fail.id,
+      .Check(_, _, fail) => fail.*.*.id,
       .Suspend(..) => Option(ClauseId).None,
       .Asm(..) => Option(ClauseId).None,
       .Branch(..) => Option(ClauseId).None,
@@ -2366,7 +2384,7 @@ export(AsmDirection, AsmWhere, AsmOperand, AsmPiece, AsmClobber, AsmOptions, Asm
 export(AggregateKind, PrimOp, CastKind, Rvalue);
 export(DropWhy, CheckKind, CheckShown, CheckFail, SuspendKind, Stmt, Reason, Provenance, RegionKind, Region);
 export(FrameState, Frame);
-export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, LocalRole, local_role, region_of_stmt);
+export(OriginKind, NamedOrigin, Known, PositionOrigin, PositionRow, Signature, Rejection, Body, stmt_token, for_printing, LocalRole, local_role, region_of_stmt);
 export(call_operands, rvalue_operands, AccessKind, Access, stmt_accesses);
 export(ClauseId, ClauseKind, Clause, LoopRow, owner_clauses, loop_row, clause_checks);
 export(prov, prov_lowered, prov_synth, BodyBuilder, body_is_closed, body_is_complete);

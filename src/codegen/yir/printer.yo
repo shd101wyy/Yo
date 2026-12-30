@@ -20,7 +20,7 @@
 { replace } :: import("std/mem");
 { TypeValue, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
-{ Body, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, Region, RegionId, RegionKind, region_of_stmt, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
+{ Body, stmt_token, BodyKind, LocalId, Local, Linkage, LocalRole, local_role, c_object_of, Region, RegionId, RegionKind, StmtId, Stmt, Rvalue, Operand, PrimOp, PlaceId, AggregateKind, TargetList } :: import("../../yir/body.yo");
 { step_base, operand_type } :: import("../../yir/place-type.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { some_t_requires_future } :: import("../../layout/shape.yo");
@@ -122,48 +122,61 @@ _declarator :: (fn(c_type : &String, ensures(match(&parts, .Some((base, _)) => (
     match(c_type.find("*"), .Some(at) => .Some((String.from(c_type.substring(usize(0), at).trim()), c_type.substring(at, c_type.len()))), .None => .Some((c_type.clone(), String.new())))
   })
 );
+/// The C variables of a body by the region that owns their storage, in the
+/// order of the locals: a body of a thousand regions is written in one pass.
+/// The number of locals ends a list.
+_Owned :: struct(
+  /// Per region: its first variable.
+  first : ArrayList(usize),
+  /// Per local: the next variable of its region.
+  next : ArrayList(usize)
+);
+_owned :: (fn(p : &Printer, body : &Body, requires(p.locals.len() == body.locals.len()), ensures((owned.first.len() == body.regions.len()) && (owned.next.len() == body.locals.len()))) -> (owned : _Owned))({
+  end := body.locals.len();
+  mut(first) := ArrayList(usize).with_capacity(body.regions.len());
+  for(body.regions.indices(), _r => first.push(end));
+  mut(next) := ArrayList(usize).with_capacity(end);
+  for(body.locals.indices(), _l => next.push(end));
+  (mut(l) : usize) = end;
+  while(l > usize(0), {
+    l = (l - usize(1));
+    if(match(&p.locals(l), .Var(_) => true, _ => false), {
+      r := usize(body.locals.index(l).storage);
+      next(l) = first(r);
+      first(r) = l;
+    });
+  });
+  _Owned(first : first, next : next)
+});
 /// Declare the locals whose storage region `r` owns: those of one type in one
 /// line.
-_declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, r : RegionId, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
+_declare :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, owned : &_Owned, r : RegionId, requires(usize(r) < owned.first.len()), ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
   mut(bases) := ArrayList(String).new();
   mut(lists) := ArrayList(String).new();
-  for(body.locals.indices(), l => {
-    if(body.locals.index(l).storage == r, {
-      name := match(&p.locals(l), .Var(name) => Option(String).Some(name.clone()), .Nothing => .None, .At(_) => .None, .Outside => .None);
-      match(
-        (name, try(c_type_of(n, &body.locals.index(l).ty))),
-        (.Some(c_name), .Some(c_type)) => match(
-          _declarator(&c_type),
-          .Some((base, stars)) => {
-            match(
-              bases.index_of(&base),
-              .Some(i) => lists(i).push_str(`, ${stars}${c_name}`.as_str()),
-              .None => {
-                bases.push(base);
-                lists.push(`${stars}${c_name}`);
-              }
-            );
-          },
-          .None => p.line(`${c_type} ${c_name};`.as_str())
-        ),
-        _ => ()
-      );
-    });
+  (mut(l) : usize) = owned.first(usize(r));
+  while(l < body.locals.len(), l = owned.next(l), {
+    name := match(&p.locals(l), .Var(name) => Option(String).Some(name.clone()), .Nothing => .None, .At(_) => .None, .Outside => .None);
+    match(
+      (name, try(c_type_of(n, &body.locals.index(l).ty))),
+      (.Some(c_name), .Some(c_type)) => match(
+        _declarator(&c_type),
+        .Some((base, stars)) => {
+          match(
+            bases.index_of(&base),
+            .Some(i) => lists(i).push_str(`, ${stars}${c_name}`.as_str()),
+            .None => {
+              bases.push(base);
+              lists.push(`${stars}${c_name}`);
+            }
+          );
+        },
+        .None => p.line(`${c_type} ${c_name};`.as_str())
+      ),
+      _ => ()
+    );
   });
   for(bases.indices(), i => p.line(`${bases.index(i)} ${lists.index(i)};`.as_str()));
   .Ok(())
-});
-/// Which regions of `body` own the storage of a C variable: the others need no
-/// block of their own.
-_declaring :: (fn(p : &Printer, body : &Body, requires(p.locals.len() == body.locals.len()), ensures(declares.len() == body.regions.len())) -> (declares : ArrayList(bool)))({
-  mut(declares) := ArrayList(bool).new();
-  for(body.regions.indices(), _r => declares.push(false));
-  for(body.locals.indices(), l => {
-    if(match(&p.locals(l), .Var(_) => true, _ => false), {
-      declares(usize(body.locals.index(l).storage)) = true;
-    });
-  });
-  declares
 });
 /// Store each C parameter in the local of the Yo parameter it carries.
 _prologue :: (fn(p : &mut Printer, body : &Body, frame : &CFrame, ensures(p.depth == old(p.depth))) -> Result(unit, Unprinted))({
@@ -243,11 +256,41 @@ _Arms :: struct(
   /// The `else` arm begins here.
   others : ArrayList(bool)
 );
+/// Where the statements of a body stand among its regions, which are in the
+/// order of their first statements.
+_Nest :: struct(
+  /// Per statement: the innermost region around it.
+  inside : ArrayList(RegionId),
+  /// Per statement: the first region that begins at it or after it.
+  begins : ArrayList(usize)
+);
+_nest :: (fn(body : &Body, ensures((nest.inside.len() == body.stmts.len()) && (nest.begins.len() == body.stmts.len()))) -> (nest : _Nest))({
+  mut(inside) := ArrayList(RegionId).with_capacity(body.stmts.len());
+  mut(begins) := ArrayList(usize).with_capacity(body.stmts.len());
+  mut(open) := ArrayList(RegionId).new();
+  (mut(next) : usize) = usize(0);
+  for(body.stmts.indices(), s => {
+    while((open.len() > usize(0)) && (usize(body.regions(usize(open(open.len() - usize(1)))).end) <= s), {
+      open.pop();
+    });
+    begins.push(next);
+    while((next < body.regions.len()) && (usize(body.regions(next).first) <= s), next = (next + usize(1)), {
+      if(usize(body.regions(next).end) > s, open.push(u32(next)));
+    });
+    inside.push(if(open.is_empty(), u32(0), open(open.len() - usize(1))));
+  });
+  _Nest(inside : inside, begins : begins)
+});
 /// The arm that begins at statement `s`, a region right inside `parent`.
-_arm_at :: (fn(body : &Body, s : StmtId, parent : RegionId, ensures(match(&r, .Some(arm) => (arm.first == s), .None => true))) -> (r : Option(Region)))({
-  for(&body.regions, r => {
-    if((r.kind == RegionKind.Arm) && (r.first == s) && (r.end > s) && (r.parent == Option(RegionId).Some(parent)), {
-      return(.Some(r.*));
+_arm_at :: (fn(body : &Body, nest : &_Nest, s : StmtId, parent : RegionId, requires(nest.begins.len() == body.stmts.len()), ensures(match(&r, .Some(arm) => (arm.first == s), .None => true))) -> (r : Option(Region)))({
+  if(usize(s) >= body.stmts.len(), {
+    return(.None);
+  });
+  (mut(i) : usize) = nest.begins(usize(s));
+  while((i < body.regions.len()) && (body.regions(i).first == s), i = (i + usize(1)), {
+    r := body.regions(i);
+    if((r.kind == RegionKind.Arm) && (r.end > s) && (r.parent == Option(RegionId).Some(parent)), {
+      return(.Some(r));
     });
   });
   .None
@@ -258,6 +301,7 @@ _arms :: (fn(body : &Body, g : &Graph, uses : &mut ArrayList(usize), requires(us
   mut(tests) := ArrayList(bool).new();
   mut(ends) := ArrayList(bool).new();
   mut(others) := ArrayList(bool).new();
+  nest := _nest(body);
   for(body.stmts.indices(), _i => {
     tests.push(false);
     ends.push(false);
@@ -276,8 +320,8 @@ _arms :: (fn(body : &Body, g : &Graph, uses : &mut ArrayList(usize), requires(us
       }, Option(StmtId).None),
       _ => Option(StmtId).None
     );
-    parent := if(away.is_some(), region_of_stmt(body, s), u32(0));
-    arm := match(away, .Some(_) => _arm_at(body, next, parent), .None => Option(Region).None);
+    parent := nest.inside(i);
+    arm := match(away, .Some(_) => _arm_at(body, &nest, next, parent), .None => Option(Region).None);
     match(
       (away, arm),
       (.Some(to), .Some(first)) => if(first.end == to, {
@@ -285,7 +329,7 @@ _arms :: (fn(body : &Body, g : &Graph, uses : &mut ArrayList(usize), requires(us
         uses(usize(to)) = (uses(usize(to)) - usize(1));
         last := usize(first.end - u32(1));
         after := match(&body.stmts(last), .Jump(t) => if(g.reachable.get(last), Option(StmtId).Some(t.*), Option(StmtId).None), _ => Option(StmtId).None);
-        other := if(usize(to) < body.stmts.len(), _arm_at(body, to, parent), Option(Region).None);
+        other := _arm_at(body, &nest, to, parent);
         match(
           (after, other),
           (.Some(t), .Some(second)) => if((second.end == t) && (t != to) && (uses(usize(to)) == usize(0)), {
@@ -427,7 +471,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, s : Stmt
     .Read(_) => .Ok(()),
     .Drop(at, _, _) => drop_place(p, n, body, at.*),
     .StorageDead(_) => .Ok(()),
-    .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, fail, &body.provenance.index(usize(s)).token),
+    .Check(kind, tested, fail) => check(p, n, body, kind.*, tested.*, &fail.*.*, &stmt_token(body, s)),
     .Suspend(kind, state, value, dest) => match(
       kind.*,
       .Yield => suspend_yield(p, n, body, state.*, value.*, dest.*),
@@ -510,7 +554,7 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
     });
   });
   arms := _arms(body, g, &mut uses);
-  declares := _declaring(p, body);
+  owned := _owned(p, body);
   // The blocks open, innermost last. Region 0 is the function's block.
   mut(open) := ArrayList(RegionId).new();
   (mut(next_region) : usize) = usize(1);
@@ -538,11 +582,11 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
       if(labelled && (i == label_at), p.line(`__yo_s${s}: ;`.as_str()));
       if(i < opening.len(), {
         r := opening(i);
-        if(declares(usize(r)) || (is_arm && (i == usize(0))), {
+        if((owned.first(usize(r)) < body.locals.len()) || (is_arm && (i == usize(0))), {
           p.line("{");
           p.depth = (p.depth + usize(1));
           open.push(r);
-          match(_declare(p, n, body, r), .Ok(_) => (), .Err(why) => missing.push(why));
+          match(_declare(p, n, body, &owned, r), .Ok(_) => (), .Err(why) => missing.push(why));
         });
       });
     });
@@ -552,7 +596,7 @@ _statements :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, g : &Gr
       p.sum = .None;
     });
     if(g.reachable.get(s), {
-      p.at = .Some(Rc.clone(body.provenance.index(s).token));
+      p.at = .Some(stmt_token(body, u32(s)));
       match(_statement(p, n, body, u32(s), &arms), .Ok(_) => (), .Err(why) => missing.push(why));
     });
   });
@@ -593,7 +637,8 @@ print_body :: (fn(n : &mut Dyn(CNames), body : &Body, frame : &CFrame, ensures(m
     },
     .Err(why) => missing.push(why)
   );
-  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  own := _owned(&p, body);
+  match(_declare(&mut p, n, body, &own, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
   match(_prologue(&mut p, body, frame), .Ok(_) => (), .Err(why) => missing.push(why));
   _statements(&mut p, n, body, &g, &mut missing);
   if(missing.len() > usize(0), {
@@ -653,7 +698,8 @@ print_step :: (fn(n : &mut Dyn(CNames), body : &Body, ensures(match(&r, .Ok(_) =
   // The statements say which states the step comes back in.
   statements := replace(&mut p.lines, ArrayList(CLine).new());
   p.at = .None;
-  match(_declare(&mut p, n, body, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
+  own := _owned(&p, body);
+  match(_declare(&mut p, n, body, &own, u32(0)), .Ok(_) => (), .Err(why) => missing.push(why));
   for(&loads, l => p.line(l.as_str()));
   dispatch(&mut p, body);
   p.lines.extend(statements);

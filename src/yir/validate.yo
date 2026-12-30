@@ -679,19 +679,19 @@ _v1_stmt :: (fn(body : &Body, s : usize, requires(s < body.stmts.len()), ensures
       if(!_operand_in_range(body, operand.*), {
         return(.Some(String.from("its operand names an id the body does not have")));
       });
-      if(usize(fail.message) >= body.consts.len(), {
+      if(usize(fail.*.*.message) >= body.consts.len(), {
         return(.Some(String.from("its message is a constant the body does not have")));
       });
-      if(match(fail.location, .Some(site) => !_operand_in_range(body, site), .None => false), {
+      if(match(fail.*.*.location, .Some(site) => !_operand_in_range(body, site), .None => false), {
         return(.Some(String.from("its location names an id the body does not have")));
       });
-      if(match(fail.detail, .Some(said) => !_operand_in_range(body, said), .None => false), {
+      if(match(fail.*.*.detail, .Some(said) => !_operand_in_range(body, said), .None => false), {
         return(.Some(String.from("its detail names an id the body does not have")));
       });
-      if(match(fail.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
+      if(match(fail.*.*.shown, .Some(shown) => (!_operand_in_range(body, shown.found) || !_operand_in_range(body, shown.limit)), .None => false), {
         return(.Some(String.from("what it shows names an id the body does not have")));
       });
-      if(match(fail.id, .Some(clause) => (usize(clause) >= body.signature.clauses.len()), .None => false), {
+      if(match(fail.*.*.id, .Some(clause) => (usize(clause) >= body.signature.clauses.len()), .None => false), {
         return(.Some(String.from("it names a clause the signature does not have")));
       });
     },
@@ -1872,14 +1872,14 @@ _v4_stmt :: (
         }
       );
       // The panic's message is a string constant with a value.
-      message := body.consts.index(usize(fail.message));
+      message := body.consts.index(usize(fail.*.*.message));
       if(!_is_string(&message.ty) || !match(&message.kind, .Value => true, .Made => true, .SizeOf(_) => false, .AlignOf(_) => false, .TypeId(_) => false), {
         return(.Some(`a check's message is a constant of type ${type_to_string_for_message(&message.ty)}, not a string`));
       });
       // What it shows: the index and the length of a bounds check, the count
       // and the width of a shift check, two integers of one type.
       match(
-        fail.shown,
+        fail.*.*.shown,
         .Some(shown) => {
           if(!((kind.* == CheckKind.Bounds) || (kind.* == CheckKind.Shift)), {
             return(.Some(`a ${check_kind_name(kind.*)} check shows a value and a limit, which only a bounds or a shift check has`));
@@ -1906,7 +1906,7 @@ _v4_stmt :: (
       );
       // The clause it tests is one of its kind, and one that runs.
       match(
-        fail.id,
+        fail.*.*.id,
         .Some(id) => {
           clause := body.signature.clauses.index(usize(id));
           kind_ok := match(
@@ -1929,7 +1929,7 @@ _v4_stmt :: (
       );
       // The words it adds are a string.
       match(
-        fail.detail,
+        fail.*.*.detail,
         .Some(said) => match(
           operand_type(body, said),
           .Ok(t) => if(match(&step_base(&t), Rc(.Reference(pointee, _, _)) => !is_str_type(&step_base(pointee)), other => !is_comptime_string_type(other)), {
@@ -1941,7 +1941,7 @@ _v4_stmt :: (
       );
       // The site it reports is a value: an operand with a type that has one.
       match(
-        fail.location,
+        fail.*.*.location,
         .Some(site) => match(
           operand_type(body, site),
           .Ok(t) => cond(
