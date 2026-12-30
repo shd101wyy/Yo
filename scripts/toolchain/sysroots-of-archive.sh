@@ -16,6 +16,6 @@ rm -r common/lib/clang/*/include common/lib/clang/*/share
 # A sanitizer's runtime is for programs of the machine it is brought to.
 find common/lib/clang -name 'libclang_rt.*' ! -name 'libclang_rt.builtins.a' -exec rm {} +
 mv archive/NOTICES NOTICES
-# In the Linux executable alone.
-rm NOTICES/gcc-runtime-exception.txt
+# In the Linux executable alone: GCC's C++ library.
+rm -f NOTICES/gcc-runtime-exception.txt NOTICES/gpl-3.0.txt NOTICES/llvm-third-party-licences.txt
 rm -r archive

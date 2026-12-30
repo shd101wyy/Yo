@@ -44,16 +44,22 @@ MACOS_NOTICES = {
     "libcxx.txt": "llvm/libcxx/LICENSE.TXT",
     "libcxxabi.txt": "llvm/libcxxabi/LICENSE.TXT",
 }
-# Code of others inside LLVM that is linked into yo-cc: a licence file, or a source file whose first comments are one.
+# The published archives of this id lack two texts of scripts/toolchain/notices/. The release carries them as files of its
+# own, and the archives keep their hash: from the next id on the texts are inside.
+WITHOUT = {"22.1.8-1": ("gpl-3.0", "llvm-third-party-licences")}
+# Code of others inside LLVM that is linked into yo-cc on macOS: a licence file, or a source file whose first comments are
+# one. The Linux executable has GCC's C++ library too, and its text is scripts/toolchain/notices/llvm-third-party-licences.
+# MSVCSetupApi.h (MIT) is compiled by MSVC alone: an executable that is built with it needs that text as well.
 LLVM_THIRD_PARTY = [
     "llvm/llvm/lib/Support/xxhash.cpp",
+    "llvm/llvm/include/llvm/Support/xxhash.h",
     "llvm/llvm/lib/Support/BLAKE3/LICENSE",
     "llvm/llvm/lib/Support/COPYRIGHT.regex",
     "llvm/llvm/lib/Support/regcomp.c",
+    "llvm/llvm/lib/Support/regstrlcpy.c",
     "llvm/llvm/lib/Support/ConvertUTF.cpp",
     "llvm/llvm/lib/Support/UnicodeNameToCodepointGenerated.cpp",
     "llvm/llvm/lib/Support/MD5.cpp",
-    "llvm/llvm/include/llvm/WindowsDriver/MSVCSetupApi.h",
     "llvm/libcxx/src/ryu/d2s.cpp",
 ]
 LLVM = "Apache-2.0 WITH LLVM-exception"
@@ -183,7 +189,14 @@ def main():
     else:
         shutil.copyfile("vendor/mimalloc/LICENSE", notices / "mimalloc.txt")
         for text in Path("scripts/toolchain/notices").iterdir():
-            shutil.copyfile(text, notices / f"{text.name}.txt")
+            if text.name not in WITHOUT.get(ident, ()):
+                shutil.copyfile(text, notices / f"{text.name}.txt")
+        # That text names the versions it was written for.
+        llvm = next(p[1] for p in pins if p[0] == "llvm")
+        gcc = next(p[2].split("-")[0] for p in pins if p[:2] == ["apk", "gcc"])
+        listed = Path("scripts/toolchain/notices/llvm-third-party-licences").read_text(encoding="utf-8")
+        if f"LLVM {llvm} " not in listed or f"GCC {gcc}" not in listed:
+            raise SystemExit(f"notices/llvm-third-party-licences is not the list for LLVM {llvm} and GCC {gcc}")
     for to, source in (MACOS_NOTICES if macos else NOTICES).items():
         shutil.copyfile(sources / source, notices / to)
     if macos:

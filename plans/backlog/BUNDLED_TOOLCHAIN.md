@@ -276,7 +276,7 @@ glibc's is a later addition with its own row.
 | mingw-w64 | ZPL-2.1, with public-domain and BSD parts; 91 headers from Wine are LGPL-2.1-or-later, and `stdarg.h` is GCC's with its exception; no compiled file is under either (M, v14.0.0) | headers, CRT, import libraries |
 | Apple's SDK, and Zig's darwin set made from it | Apple's agreement forbids giving it away | **nothing** (maintainer, 2026-12-30) |
 | libc++, libc++abi | Apache-2.0 with the LLVM exception | inside the macOS executable |
-| Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Microsoft's setup header, Ryu | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, Unicode, public domain, MIT, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives, and are missing in the Linux archives of 22.1.8-1 |
+| Code of others inside LLVM and libc++: xxHash, BLAKE3, Henry Spencer's regex, Unicode's tables, MD5, Ryu; with GCC's C++ library HP's and SGI's STL | BSD-2-Clause, CC0 or Apache-2.0, BSD-3-Clause, ISC, Unicode, public domain, Boost | inside the executable; the texts are `NOTICES/llvm-third-party.txt` in the macOS archives and `llvm-third-party-licences.txt` in the Linux ones from the next id on; beside the archives of 22.1.8-1 the release has them, and GPL-3.0's text, as files |
 | wasi-libc | Apache-2.0 with the LLVM exception, MIT, BSD | sysroot |
 | mimalloc | MIT | objects |
 | Emscripten | MIT and NCSA | not in the download; fetched from its own servers |
@@ -426,7 +426,7 @@ architectures' libraries are 9.5 MB packed, and 16.7 MB with two.
 
 | | Question | Recommendation |
 | --- | --- | --- |
-| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. Not tried; the Windows runner is the way back |
+| W1 | Who builds `yo-cc.exe`: Visual Studio's compiler on a Windows runner, or a cross build on Linux by our own `yo-cc` against mingw-w64 and LLVM's libc++ | The cross build. One Linux runner makes both hosts, every input is pinned, and nothing of Microsoft's is linked in. It is the way llvm-mingw takes. Not tried; the Windows runner is the way back, and an executable that MSVC compiles needs the MIT text of LLVM's `MSVCSetupApi.h` in its notices |
 | W2 | When the default target of a Windows host changes (BT-D5) | In the PR that changes the default compiler there, and not before: a system clang has no mingw-w64, so `-gnullvm` with it cannot link. Until then `--cc bundled` needs `--target <arch>-pc-windows-gnullvm`, and without one the error names it |
 | W3 | Links: the archive holds `ld.lld` and four others as symbolic links, which Windows makes for an administrator or in developer mode only | The Windows archive holds `yo-cc.exe` alone, and `yo` makes hard links after unpacking (NTFS). A disk without them gets copies of 100 MB each, so there `yo` stops with an error |
 | W4 | Header names that differ in case alone: 32 pairs, all in Linux's netfilter headers | Left out of both names, as in the macOS archive (`assemble.py` does it) |
