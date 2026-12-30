@@ -8,7 +8,7 @@
 #
 # The profile is made from the C that ships, by the clang that compiles it, and is stored nowhere. A profile finds a function
 # by its C name and by the shape of its code. Both change with the compiler that wrote the C, and clang says nothing about a
-# function whose counts it does not find: a profile of the stage before gained 1% where its own gained 22%. So the script fails
+# function whose counts it does not find: a profile of the stage before gained 2% where its own gained 24%. So the script fails
 # when the profile does not fit the C, and when the output emits other C than the counting build, which has no profile.
 set -eu
 
