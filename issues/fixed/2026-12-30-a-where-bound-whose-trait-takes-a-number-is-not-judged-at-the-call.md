@@ -1,8 +1,9 @@
 # A `where` bound whose trait takes a number is not judged at the call
 
-**Severity:** S3 — a wrong program compiles: a method is called on an instance that its `impl`'s `where` excludes. The body runs another instance's method.
+**Severity:** S2 (raised from S3 on 2026-12-30) — a wrong program compiles: a method is called on an instance that its `impl`'s `where` excludes. The body runs another instance's method.
 
 - Filed: 2026-12-30, left over from `issues/fixed/2026-11-13-a-method-call-ignores-a-generic-impls-where-clause.md`.
+- Status: fixed 2026-12-30 (v0.2.99). The trait query had the fault too: a bound met by such an `impl` held.
 
 ## Reproducer
 
@@ -28,6 +29,10 @@ It passes `yo check`. Expected: E0610 that names the `impl` and the bound, as fo
 
 `try_match_generic_impl` (`src/evaluator/values/impl.yo`) binds a value parameter `N` to its type (`usize`) and keeps the number beside it (`g_last_match_binding_vals`). `_param_clause_holds` substitutes types only, so it cannot tell `Cap(2)` from `Cap(3)`. A clause whose trait has an open value argument (`OPEN_VALUE_ARGUMENT`) is therefore not judged.
 
-## Fix direction
+## Repair
 
-Give `_param_clause_holds` the matched values too and compare `trait_instance_key`s, as `_entry_is_of_instance` does.
+The match reads the values of the `impl`'s binders before it judges its clauses (`_matched_value`). A clause over a number is judged with the number written in (`_trait_values_under`, `_param_clause_holds`), where the receiver fixes it. The error of a refused call says the same (`first_failed_impl_where`).
+
+## Tests
+
+`tests/type-soundness.test.yo`, "soundness: a bound over a number is judged at the number".
