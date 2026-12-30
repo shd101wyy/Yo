@@ -165,6 +165,7 @@
   extern_function_name,
   create_type_value,
   create_unknown_val,
+  is_runtime_only_unknown_val,
   is_unknown_val,
   is_type_val,
   is_func_val,
@@ -8841,7 +8842,17 @@ evaluate_written_type_args :: (
               )
             );
           });
-          match(info.value(), .Some(v) => out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : v, ty : info.ty())), .None => ());
+          match(
+            info.value(),
+            .Some(v) => {
+              // `generic(N + usize(1))` in the definition-time trial, where `N`
+              // has no value: the sum is an unknown of run time, and a binder
+              // holds one of compile time, as `N` itself does there.
+              held := if(is_runtime_only_unknown_val(&v), create_unknown_val(&info.ty()), v);
+              out.push(WrittenTypeArg(index : i, expr : Rc.clone(args(i)), value : held, ty : info.ty()));
+            },
+            .None => ()
+          );
         },
         .None => ()
       );
