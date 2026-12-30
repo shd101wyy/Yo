@@ -43,6 +43,11 @@ closed_signature :: (fn(context : &FunctionGenerationContext, sig : &TypeValue, 
   hidden := match(context.base.get_expr_info(root), .Some(info) => resolution_chain_end(&info.ty()), .None => return(Rc.clone(sig.*)));
   if(is_never_type(&hidden), Rc.clone(sig.*), t_with_func_result(sig, &t_with_resolution(&result, &hidden)))
 });
+/// The future that the function `instance` returns, whose prototype returns
+/// `result` (`CSymbol.future`).
+returned_future :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, result : &String, ensures(match(&future, .Some(ty) => !is_function_type(ty), .None => true))) -> (future : Option(TypeValue)))(
+  match(emitted_future_type(instance, &mut context.base), .Some(ty) => if(get_type_string(&ty, &mut context.base) == result.*, .Some(ty), .None), .None => .None)
+);
 /// The function a call of `instance` names, when a definition of it is
 /// printed.
 _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, ensures(match(&r, .Some(s) => (s.name.len() > usize(0)), .None => true))) -> (r : Option(CSymbol)))({
@@ -52,8 +57,8 @@ _fn_symbol :: (fn(context : &mut FunctionGenerationContext, instance : &FuncId, 
   });
   result := match(emitted_return_type_string(instance, &mut context.base), .Some(text) => text, .None => return(.None));
   note_step_call(instance);
-  future := match(emitted_future_type(instance, &mut context.base), .Some(ty) => if(get_type_string(&ty, &mut context.base) == result, Option(TypeValue).Some(ty), Option(TypeValue).None), .None => Option(TypeValue).None);
   sig := match(&entry.value, Rc(.FuncVal(f, _)) => closed_signature(context, &get_func_type(instance), &f.*.*.body), _ => get_func_type(instance));
+  future := returned_future(context, instance, &result);
   .Some(CSymbol(name : entry.c_name.clone(), sig : sig, result : result, takes_captures : is_closure_fn(instance), future : future))
 });
 /// The function that the member `def` is, `<type id>.<name>` (`FnRef`): the
@@ -291,4 +296,4 @@ impl(
     task_wait : ((self : &mut Self, future : &String) -> task_wait_of(self._context(), future))
   )
 );
-export(closed_signature);
+export(closed_signature, returned_future);

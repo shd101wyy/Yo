@@ -267,6 +267,51 @@ _image_of :: (fn(p : &mut Printer, body : &Body, value : DataId, size : usize, e
   try(_datum(p, body, value, &mut image, usize(0)));
   .Ok(image)
 });
+/// Whether a linker can fill every address in `image`. C is asked for the one of
+/// a thunk or of a header's name when the program runs.
+_is_linked :: (fn(p : &Printer, image : &_Image, ensures(linked || !image.links.is_empty())) -> (linked : bool))(
+  image.links.iter().all(l => p.w.is_link_address(l.of))
+);
+/// The object of the module that starts as `image` and that nothing writes. Two
+/// constants that start alike share one.
+_constant_object :: (fn(p : &mut Printer, image : &_Image, align : usize, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  key := _image_key(image, align);
+  match(
+    p.constants.get(&key).copied(),
+    .Some(at) => at,
+    .None => {
+      parts := image.parts(usize(p.target.pointer_size_bits / u32(8)));
+      at := p.w.object_data(&parts, align, false);
+      p.constants.insert(key, at);
+      at
+    }
+  )
+});
+/// A copy of `image` in the frame, with the addresses that no linker knows
+/// stored in it now.
+_filled_now :: (fn(p : &mut Printer, image : &_Image, align : usize, ensures(p.w.type_of_value(at) == IrType.Ptr)) -> (at : IrValue))({
+  wide := usize(p.target.pointer_size_bits / u32(8));
+  mut(known) := _Image(bytes : image.bytes.clone(), links : ArrayList(_Link).new());
+  for(
+    &image.links,
+    l => if(p.w.is_link_address(l.of), {
+      known.links.push(l.*);
+    })
+  );
+  from := _constant_object(p, &known, align);
+  at := p.w.emit_alloca(image.bytes.len(), align);
+  len := p.size(image.bytes.len());
+  p.w.emit_memcpy(at, align, from, align, len);
+  for(
+    &image.links,
+    l => if(!p.w.is_link_address(l.of), {
+      slot := offset_from(p, at, l.at);
+      value := offset_from(p, l.of, l.offset);
+      p.w.emit_store(value, slot, if((align >= wide) && ((l.at % wide) == usize(0)), wide, usize(1)));
+    })
+  );
+  at
+});
 /// The object of the static `id`, which holds the known value `value` of
 /// `body`. One id is one object, whichever bodies name it, and two ids are two
 /// although they start alike. A program may write it through `addr_of`, so it is
@@ -287,6 +332,9 @@ _static_object :: (fn(p : &mut Printer, body : &Body, value : DataId, id : &Stri
     .Some(held) => return(if(held.starts_as == key, .Ok(held.at), .Err(_form(`two bodies say the static ${id.*} holds two values`)))),
     .None => ()
   );
+  if(!_is_linked(p, &image), {
+    return(.Err(unprinted(Why.Object, `the static ${id.*} with an address that only C knows`)));
+  });
   parts := image.parts(usize(p.target.pointer_size_bits / u32(8)));
   at := p.w.object_data(&parts, l.align, true);
   p.objects.insert(id.clone(), StaticObject(at : at, starts_as : key));
@@ -339,17 +387,7 @@ known_constant :: (fn(p : &mut Printer, body : &Body, value : DataId, ensures(p.
     _ => {
       kept := try(kept_of(p, &row.ty));
       image := try(_image_of(p, body, value, kept.size));
-      key := _image_key(&image, kept.align);
-      at := match(
-        p.constants.get(&key).copied(),
-        .Some(at) => at,
-        .None => {
-          parts := image.parts(usize(p.target.pointer_size_bits / u32(8)));
-          at := p.w.object_data(&parts, kept.align, false);
-          p.constants.insert(key, at);
-          at
-        }
-      );
+      at := if(_is_linked(p, &image), _constant_object(p, &image, kept.align), _filled_now(p, &image, kept.align));
       .Ok(load(p, &kept, at))
     }
   )
