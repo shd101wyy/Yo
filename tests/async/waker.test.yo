@@ -17,24 +17,35 @@ test("Test yield_now runs every turn it is asked for", {
   // Every turn runs, and a turn costs no millisecond: 400 turns of the 1 ms
   // timer `yield` take about 600 ms, 400 turns of `yield_now` take 0 ms
   // (issues/fixed/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md).
-  // The limit is wide so that a slow or loaded runner stays under it.
-  n := Rc(i32).new(i32(400));
-  started := Instant.now();
-  h := io.spawn(
-    io.async((io : Io) => {
-      (mut(i) : i32) = i32(0);
-      while(i < n.*, i = (i + i32(1)), {
-        io.await(yield_now(io));
-      });
-      return(i);
-    })
-  );
-  r := h.await();
-  elapsed_ms := started.elapsed().as_millis();
-  assert(match(r, .Some(v) => (v == i32(400)), .None => false), "all 400 turns ran");
+  // The fastest of up to five rounds is what is measured: the fault cost about
+  // 600 ms in every round, a pause of the machine or of a sanitizer does not.
+  (mut(fastest_ms) : i64) = i64(20000);
+  (mut(round) : i32) = i32(0);
+  while((round < i32(5)) && (fastest_ms >= i64(100)), round = (round + i32(1)), {
+    n := Rc(i32).new(i32(400));
+    started := Instant.now();
+    h := io.spawn(
+      io.async((io : Io) => {
+        (mut(i) : i32) = i32(0);
+        while(i < n.*, i = (i + i32(1)), {
+          io.await(yield_now(io));
+        });
+        return(i);
+      })
+    );
+    r := h.await();
+    elapsed_ms := started.elapsed().as_millis();
+    assert(match(r, .Some(v) => (v == i32(400)), .None => false), "all 400 turns ran");
+    cond(
+      (elapsed_ms < fastest_ms) => {
+        fastest_ms = elapsed_ms;
+      },
+      true => ()
+    );
+  });
   assert(
-    elapsed_ms < i64(100),
-    `400 yield_now turns took ${elapsed_ms} ms — a turn of yield_now waits on a timer or on a blocked loop`
+    fastest_ms < i64(100),
+    `400 yield_now turns took ${fastest_ms} ms at best — a turn of yield_now waits on a timer or on a blocked loop`
   );
 });
 // ---------------------------------------------------------------------------
