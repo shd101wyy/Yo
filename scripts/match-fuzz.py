@@ -32,8 +32,9 @@ ENUMS = {
     "Word": [("Quiet", []), ("Said", [STR]), ("Count", [STR, U8])],
 }
 STRUCTS = {"Point": [("x", U8), ("on", BOOL)]}
+# The last value of each of the two is in no constant and no range: it stands for all the others.
 U8_VALUES = [0, 1, 2, 3, 4, 5, 6, 200]
-STR_VALUES = ["", "a", "bc"]
+STR_VALUES = ["", "a", "bc", "other"]
 
 
 def parts_of(t):
@@ -179,7 +180,7 @@ class Maker:
             if t == U8 and r.random() < 0.4:
                 lo = r.randrange(0, 5)
                 return ("range", lo, lo + r.randrange(1, 4), r.random() < 0.5)
-            return ("lit", r.choice(U8_VALUES[:7] if t == U8 else values(t)), t)
+            return ("lit", r.choice(values(t) if t == BOOL else values(t)[:-1]), t)
         if t in ENUMS:
             for _ in range(6):
                 v, ts = r.choice(ENUMS[t])
