@@ -23,3 +23,7 @@ check of `check_argument_for_parameter` (`src/evaluator/calls/helper.yo`).
 
 Add `comptime_expect_error(u_num(BIG), "does not fit in i32");` to
 `tests/argument-at-a-solved-parameter-type.test.yo` with the fix.
+
+## Fixed (v0.2.98)
+
+The binder inside `Array(A, usize(2))` was solved as `comptime_int`, the constant's own element type, so no number was ever compared with a run-time type. `_funcval_bind_foralls` reads the constant arrays and tuples last: such a binder takes the type another argument gives it, and `i32` where none does. Every number is then judged at that type (E1102). Tests: `tests/argument-at-a-solved-parameter-type.test.yo`.

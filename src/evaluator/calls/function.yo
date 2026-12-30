@@ -158,7 +158,7 @@
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { pointee_is_function, is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_is_sized, pointer_operand_pointee, pointee_has_size, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_captures, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle, type_holds_unsafe_cell, unsafe_cell_payload_types, resolution_chain_end, is_opaque_impl_type, is_type_variable, somes_all_opaque_values } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_exposes_raw_pointer, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, has_free_type_variable, value_parameter_names, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
+{ type_exposes_raw_pointer, type_requires_comptime_modifier, trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, has_free_type_variable, value_parameter_names, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_member_erasure_reason, dyn_member_unbound_assoc_types, and_list_text, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit, comptime_int_literal_text, adopt_comptime_slot_type } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, is_label_read_by_trait_clause, MethodEntry, bound_method_site, note_bound_member_sig } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
@@ -9136,6 +9136,14 @@ _fv_closure_arg_synth_type :: (fn(info : &ExprInfo) -> TypeValue)({
     .None => Rc.clone(info.ty())
   )
 });
+/// The run-time type of an array or a tuple of compile-time numbers or strings
+/// (`[1, 2]` as `Array(comptime_int, 2)`) at a run-time parameter, `.None` for
+/// any other argument. Like a literal it takes the type its slot has, so it
+/// gives a binder a type only where no other argument does.
+_fv_constant_aggregate_type :: (fn(param_is_ct : bool, info : &ExprInfo, env : &Environment, ensures(!param_is_ct || r.is_none())) -> (r : Option(TypeValue)))({
+  ty := info.ty();
+  if(!param_is_ct && ((is_array_type(&ty) || is_tuple_type(&ty)) && type_requires_comptime_modifier(&ty)), Option(TypeValue).Some(run_time_aggregate_type(&ty, env)), Option(TypeValue).None)
+});
 /// Synthesize one declared parameter type against its argument into a
 /// structural-inference scratch env. A closure argument goes through
 /// `_fv_closure_arg_synth_type`; when the parameter is an `Fn`-bounded binder
@@ -10126,15 +10134,32 @@ _funcval_bind_foralls :: (
           se_seen_args := ArrayList(usize).new();
           // A value binder's length per seen entry ("" for a type binder).
           se_seen_lens := ArrayList(String).new();
-          (sp_i : usize) = usize(0);
-          while(sp_i < n_dp, {
+          // The constant arrays and tuples come last
+          // (`_fv_constant_aggregate_type`).
+          sp_order := ArrayList(usize).new();
+          sp_constants := ArrayList(usize).new();
+          (so_i : usize) = usize(0);
+          while(so_i < n_dp, so_i = (so_i + usize(1)), {
+            so_constant := match(evaled_arg_infos.get(so_i), .Some(i) => _fv_constant_aggregate_type(match(param_ct_flags.get(so_i).copied(), .Some(f) => f, .None => false), i, env).is_some(), .None => false);
+            if(so_constant, sp_constants.push(so_i), sp_order.push(so_i));
+          });
+          n_typed := sp_order.len();
+          for(&sp_constants, c => sp_order.push(c.*));
+          (sp_k : usize) = usize(0);
+          while(sp_k < sp_order.len(), {
+            sp_i := sp_order(sp_k);
             dpt := match(slot_pointee_at(&declared_param_types.*, sp_i), .Some(t) => t, .None => t_unit());
             sp_info := match(
               evaled_arg_infos.get(sp_i).cloned(),
               .Some(i) => i,
               .None => new_expr_info(env, t_unit())
             );
-            _fv_synthesize_arg_into(&dpt, &se_new, &sp_info, env);
+            sp_constant := if(sp_k >= n_typed, _fv_constant_aggregate_type(false, &sp_info, env), Option(TypeValue).None);
+            match(
+              &sp_constant,
+              .Some(ct) => _funcval_try_synthesize_param(&dpt, &se_new, ct, env),
+              .None => _fv_synthesize_arg_into(&dpt, &se_new, &sp_info, env)
+            );
             (sn_i : usize) = usize(0);
             while(sn_i < forall_names.len(), {
               sn_name := match(forall_names.get(sn_i).cloned(), .Some(n) => n, .None => String.new());
@@ -10158,7 +10183,22 @@ _funcval_bind_foralls :: (
                     fa_conflicts.push(_forall_len_conflict_message(sn_name.clone(), &sn_prev_len, _forall_arg_phrase(sn_prev_arg), sn_len.clone(), sp_i));
                     fa_conflict_args.push(sp_i);
                   });
-                  if((sn_len.len() == usize(0)) && (sn_prev_len.len() == usize(0)) && bound_types_conflict(&sn_prev, &sn_now), {
+                  // A constant takes the type another argument gave the binder.
+                  sn_typed := (sp_constant.is_some() && !sp_constants.contains(&sn_prev_arg));
+                  if(sn_typed && (sn_len.len() == usize(0)) && (sn_prev_len.len() == usize(0)), {
+                    _add_typed := add_variable_to_env(
+                      &se_new,
+                      &sn_name,
+                      Rc.new(TypeValueNode.TypeUni(usize(0))),
+                      Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(Rc.clone(sn_prev)))),
+                      true,
+                      false,
+                      false,
+                      false,
+                      synthetic_token(&sn_name, &env.module_path().*)
+                    );
+                  });
+                  if(!sn_typed && (sn_len.len() == usize(0)) && (sn_prev_len.len() == usize(0)) && bound_types_conflict(&sn_prev, &sn_now), {
                     fa_conflict_names.push(sn_name.clone());
                     fa_conflicts.push(_forall_conflict_message(sn_name.clone(), &sn_prev, _forall_arg_phrase(sn_prev_arg), &sn_now, sp_i));
                     fa_conflict_args.push(sp_i);
@@ -10173,7 +10213,7 @@ _funcval_bind_foralls :: (
                 se_seen_lens.push(sn_len);
               });
             });
-            sp_i = (sp_i + usize(1));
+            sp_k = (sp_k + usize(1));
           });
           fa_synth_env = Option(Environment).Some(Rc.clone(se_new));
           se_new
