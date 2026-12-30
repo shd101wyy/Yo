@@ -23,7 +23,9 @@ longer (two lists walked together, a queue in a list, a text with a fixed form).
 - *lenient*: the file compiles, and the hidden test prints what it should.
 - *proved*: the same, and `yo check --report` says `proved` or `nothing to prove` for every check, but for the function's own `requires`, which always runs.
 
-In both the given signature must stay as it is, and `unsafe`, `assumed()`, `extern`, `c_include` and `asm` are not allowed.
+- *hinted*: judged as *proved*; its last page also says what the prover knows. It was added after the first run, whose sessions spent most of their thought on that.
+
+In all the given signature must stay as it is, and `unsafe`, `assumed()`, `extern`, `c_include` and `asm` are not allowed.
 
 **A sample** is one `opencode` session without tools. It answers with the file. When that does not pass its arm, the same session gets what the tools say (the
 compiler's errors, or the test that failed with the first wrong line; in *proved* also each line that is not proved, with its source line) and answers again, at most three times.

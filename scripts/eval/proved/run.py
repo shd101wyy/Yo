@@ -132,9 +132,13 @@ def grade(code, task):
     return g
 
 
+def passed(g, arm):
+    return g["lenient" if arm == "lenient" else "proved"]
+
+
 def feedback(g, arm):
     parts = [g["text"]] if g["text"] else []
-    if arm == "proved" and g.get("rows_text"):
+    if arm != "lenient" and g.get("rows_text"):
         parts.append(g["rows_text"])
     return "\n\n".join(parts)
 
@@ -231,11 +235,11 @@ def job(out, key, task, arm, n):
             g = {"task": task, "check": False, "signature": False, "output": False, "rows": 0, "unproved": [], "codes": ["NO-ANSWER"], "panics": 0, "lenient": False, "proved": False,
                  "text": "Your answer holds no ```yo block with the file."}
         (d / f"grade-{k}.json").write_text(json.dumps(g))
-        if g[arm]:
+        if passed(g, arm):
             break
         text = REPAIR.format(feedback(g, arm))
     (d / "done").write_text("")
-    print(f"{name}: {'pass' if g[arm] else 'FAIL ' + ','.join(g['codes'] or ['UNPROVED'])} in round {k}; {spent(out):.3f} USD so far", flush=True)
+    print(f"{name}: {'pass' if passed(g, arm) else 'FAIL ' + ','.join(g['codes'] or ['UNPROVED'])} in round {k}; {spent(out):.3f} USD so far", flush=True)
 
 
 def cmd_run():
