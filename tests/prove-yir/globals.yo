@@ -156,6 +156,25 @@ captured_wrong :: (
   _a := f();
   f()
 });
+// The callee is not walked. Its `requires` held before the call, and its other
+// clause is about the global after it.
+lost :: (fn(k : u32, requires(fixed == u32(5)), ensures(r == (fixed == u32(5))), decreases(k)) -> (r : bool))(
+  if(k == u32(0), {
+    poke();
+    fixed == u32(5)
+  }, {
+    recur(k - u32(1)) // open
+  })
+);
+by_contract_wrong :: (
+  fn(
+    ensures(r) // wrong
+  ) -> (r : bool)
+)(
+  if(fixed == u32(5), {
+    lost(u32(3)) // open
+  }, true)
+);
 main :: (fn() -> unit)({
   which := args().get(usize(1)).cloned().unwrap_or(String.from("none"));
   at := unsafe(addr_of(counter));
@@ -183,6 +202,10 @@ main :: (fn() -> unit)({
     (which == "8") => println(`${unsafe(by_far_callee_in_a_loop_wrong(&mut at.*))}`),
     (which == "9") => println(`${unsafe(written_wrong(&mut at.*))}`),
     (which == "10") => println(`${captured_wrong(u32(3))}`),
+    (which == "11") => {
+      unsafe(keep(addr_of(fixed)));
+      println(`${by_contract_wrong()}`);
+    },
     true => ()
   );
 });
