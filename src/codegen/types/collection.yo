@@ -15,6 +15,7 @@
 { FuncId } :: import("../../func-id.yo");
 { String } :: import("std/string");
 { eprintln } :: import("std/fmt");
+{ panic } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
@@ -40,10 +41,11 @@
   is_unit_type,
   get_adopted_extern_c_type
 } :: import("../../types/guards.yo");
-{ is_opaque_value_type, opaque_types_text, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only } :: import("../../types/utils.yo");
+{ is_opaque_value_type, opaque_types_text, resolution_chain_end, type_contains_some_type, origin_beyond_n2b, type_is_comptime_only, type_identity_slot, type_identity_slot_holds } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { lookup_recursive_type_ref } :: import("../../evaluator/calls/comptime-fn.yo");
-{ stable_type_identity, nominal_instance_node_id } :: import("../../types/type-key.yo");
+{ stable_type_identity, nominal_instance_node_id, type_key_memo_check_enabled, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
+{ type_answers_epoch, type_walk_epoch, type_to_string } :: import("../../types/string.yo");
 {
   CodeGenContext,
   type_key,
@@ -345,7 +347,7 @@ _has_comptime_only_runtime_field :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit)({
+_collect_type_walk :: (fn(type_in : &TypeValue, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
   // Resolve a leaked recursive-enum SELF-SHELL to its final BEFORE collecting, so
   // recursion descends into the FINAL's variant fields (the shell has none) and
   // the empty shell type is never registered/emitted — regardless of whether the
@@ -394,7 +396,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   if(is_some_type(&type), {
     // An opaque value type is laid out as its hidden type.
     if(is_opaque_value_type(&type), {
-      recur(&resolution_chain_end(&type), context);
+      collect_type(&resolution_chain_end(&type), context);
     });
     return(());
   });
@@ -420,7 +422,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   // collection, so the typedef is emitted before any reference; also collect
   // the element type.
   if(is_array_type(&type), {
-    match(&type, Rc(.Array({ element })) => recur(&element.*, context), _ => ());
+    match(&type, Rc(.Array({ element })) => collect_type(&element.*, context), _ => ());
     _gs := get_type_string(&type, context);
     return(());
   });
@@ -429,7 +431,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
   match(
     &type,
     Rc(.SliceT(sl_elem)) => {
-      recur(&sl_elem.*, context);
+      collect_type(&sl_elem.*, context);
       return(());
     },
     _ => ()
@@ -497,7 +499,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
     match(
       &type,
       Rc(.FutureTraitT({ output : ftc_out })) => if(!is_some_type(&ftc_out.*), {
-        recur(&ftc_out.*, context);
+        collect_type(&ftc_out.*, context);
       }),
       _ => ()
     );
@@ -512,7 +514,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
           match(
             runtime_fields.get(i).cloned(),
             .Some(rf) => if(!is_function_type(&rf.ty), {
-              recur(&rf.ty, context);
+              collect_type(&rf.ty, context);
             }),
             .None => ()
           );
@@ -535,7 +537,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
             match(
               fields.get(fi),
               .Some(ft) => if(!is_function_type(&ft), {
-                recur(&ft, context);
+                collect_type(&ft, context);
               }),
               .None => ()
             );
@@ -553,7 +555,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       Rc(.Tuple({ field_types : tuple_fts })) => {
         (mut(ti) : usize) = usize(0);
         while(ti < tuple_fts.len(), ti = (ti + usize(1)), {
-          match(tuple_fts.get(ti), .Some(tft) => if(!is_function_type(&tft), recur(&tft, context)), .None => ());
+          match(tuple_fts.get(ti), .Some(tft) => if(!is_function_type(&tft), collect_type(&tft, context)), .None => ());
         });
       },
       _ => ()
@@ -565,7 +567,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         n := field_types.len();
         (mut(i) : usize) = usize(0);
         while(i < n, {
-          match(field_types.get(i), .Some(ft) => recur(&ft, context), .None => ());
+          match(field_types.get(i), .Some(ft) => collect_type(&ft, context), .None => ());
           i = (i + usize(1));
         });
       },
@@ -578,7 +580,7 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
         n := required_trait_types.len();
         (mut(i) : usize) = usize(0);
         while(i < n, {
-          match(required_trait_types.get(i), .Some(tt) => recur(&tt, context), .None => ());
+          match(required_trait_types.get(i), .Some(tt) => collect_type(&tt, context), .None => ());
           i = (i + usize(1));
         });
       },
@@ -609,12 +611,12 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
               Rc(.Func({ param_types : __mpt, result : __mres })) => {
                 (__mpi : usize) = usize(0);
                 while(__mpi < __mpt.len(), {
-                  match(slot_pointee_at(&__mpt.*, __mpi), .Some(__pt) => recur(&__pt, context), .None => ());
+                  match(slot_pointee_at(&__mpt.*, __mpi), .Some(__pt) => collect_type(&__pt, context), .None => ());
                   __mpi = (__mpi + usize(1));
                 });
-                recur(&t_slot_pointee(&__mres.*), context);
+                collect_type(&t_slot_pointee(&__mres.*), context);
               },
-              _ => recur(&ft, context)
+              _ => collect_type(&ft, context)
             ),
             .None => ()
           );
@@ -624,6 +626,44 @@ collect_type :: (fn(type_in : &TypeValue, context : &mut CodeGenContext) -> unit
       _ => ()
     );
   });
+});
+/// What the collection of a type reads: its key, its shape, the facts beside it,
+/// and whether a reference stands in it.
+_collection_epoch :: (fn(ensures(e >= type_walk_epoch())) -> (e : u64))(type_answers_epoch() + type_walk_epoch());
+/// Has `collect_type` been through this very type object? The expressions of a
+/// program share few of them, and each asks.
+_is_collected :: (fn(type : &TypeValue, context : &CodeGenContext, ensures(!r || (context.collected_epoch == _collection_epoch()))) -> (r : bool))(
+  (context.collected_epoch == _collection_epoch()) && type_identity_slot_holds(&context.collected_types, type_identity_slot(&context.collected_types, type), type)
+);
+_note_collected :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensures(!context.collected_types.is_empty())) -> unit)({
+  if((context.collected_epoch != _collection_epoch()) || (context.collected_types.len() >= TYPE_IDENTITY_CACHE_CAP), {
+    context.collected_types.clear();
+    context.collected_epoch = _collection_epoch();
+  });
+  slot := type_identity_slot(&context.collected_types, type);
+  if(!type_identity_slot_holds(&context.collected_types, slot, type), context.collected_types.insert(slot, Rc.clone(type)));
+});
+/// Collect `type` and what it is made of, once for each type object: a second time
+/// adds nothing while nothing recorded about types moves (`_collection_epoch`).
+/// `YO_DEBUG_TYPE_KEY_MEMO_CHECK=1` walks again on each hit.
+collect_type :: (fn(type : &TypeValue, context : &mut CodeGenContext, ensures(context.types.len() >= old(context.types.len()))) -> unit)({
+  // What emitted code names is declared even when it is open: another answer.
+  if(g_collect_open_types, {
+    return(_collect_type_walk(type, context));
+  });
+  if(_is_collected(type, context), {
+    if(type_key_memo_check_enabled(), {
+      (types, arrays) := (context.types.len(), context.array_struct_types.len());
+      _collect_type_walk(type, context);
+      if((types != context.types.len()) || (arrays != context.array_struct_types.len()), {
+        panic(`YO_DEBUG_TYPE_KEY_MEMO_CHECK: collect_type(${type_to_string(type)}) adds a type the second time`);
+      });
+    });
+    return(());
+  });
+  epoch := _collection_epoch();
+  _collect_type_walk(type, context);
+  if(epoch == _collection_epoch(), _note_collected(type, context));
 });
 /// Collect any pointer POINTEE found directly in `ft` or one level inside an
 /// enum variant of `ft`. Covers `*(T)` and the nullable-pointer `?(*(T))` (=

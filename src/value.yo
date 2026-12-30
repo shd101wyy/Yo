@@ -12,7 +12,7 @@
 { t_unit, t_bool, t_comptime_int, t_comptime_float, t_comptime_string, t_type, t_some_t_of_kind } :: import("./types/creators.yo");
 { is_type_kind } :: import("./types/guards.yo");
 { AstExpr } :: import("./expr.yo");
-{ are_types_compatible, are_types_identical } :: import("./types/compatibility.yo");
+{ are_types_compatible, are_types_identical, TypeMark, type_mark, text_mark, no_mark } :: import("./types/compatibility.yo");
 { RefCell } :: import("std/sync/refcell");
 /// Non-`Self`-referencing fields of `EvalValue.FuncVal`, factored out and stored
 /// behind an `Rc` (P2 memory). These reference only `String`/`AstExpr`/`TypeValue`
@@ -703,6 +703,18 @@ impl(
 /// Element-wise equality of two `EvalValue` handles: their nodes compare (`Rc`'s
 /// `Eq` is the prelude's blanket impl over the node's).
 eval_value_eq :: (fn(a : &EvalValue, b : &EvalValue) -> bool)(eval_value_node_eq(a.as_ref(), b.as_ref()));
+/// What every value equal to `v` has too (`TypeMark`), so that a cache keyed by
+/// values compares a word before it asks `eval_value_eq`.
+eval_value_mark :: (fn(v : &EvalValue, ensures((r.payloads == u64(0)) || is_type_val(v))) -> (r : TypeMark))(
+  match(v, Rc(.TypeVal(t)) => type_mark(t), Rc(.IntLit(raw)) => text_mark(raw), Rc(.StrLit(raw)) => text_mark(raw), _ => no_mark())
+);
+eval_value_marks :: (fn(vs : &ArrayList(EvalValue), ensures(r.len() == vs.len())) -> (r : ArrayList(TypeMark)))({
+  mut(marks) := ArrayList(TypeMark).with_capacity(vs.len());
+  for(vs, v => {
+    marks.push(eval_value_mark(v));
+  });
+  marks
+});
 // ---------------------------------------------------------------------------
 // value_to_string
 // ---------------------------------------------------------------------------
@@ -1142,6 +1154,7 @@ export(
   is_runtime_only_unknown_val
 );
 export(eval_value_eq);
+export(eval_value_marks);
 // ---------------------------------------------------------------------------
 // Enum constructor-func-id side-table. `TypeValue.EnumT` has no
 // `constructor_func_id` field (only `Struct` does), so two instantiations of

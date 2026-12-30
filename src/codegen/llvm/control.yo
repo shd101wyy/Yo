@@ -2,26 +2,27 @@
 //! (plans/backlog/LLVM_BACKEND.md §5, lane `ll-body`).
 //!
 //! `print_body` writes a whole function or nothing. A body with a statement
-//! this printer does not have (an `await`) comes back as `Unprinted`, and the
+//! this printer does not have comes back as `Unprinted`, and the
 //! module is as if the function had not been started.
 //!
 //! `print_step` does the same for the body of a generator or a coroutine, which
-//! becomes the step of its frame (`suspend.yo`).
+//! becomes the step of its frame (`suspend.yo`), and `print_task_step` for the
+//! body of an `io.async` that waits.
 //!
 //! The signature is the C function's (`calls.yo`), so C calls it and it calls C.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ Body, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
+{ Body, BodyKind, StmtId, Operand, Rvalue, TargetList } :: import("../../yir/body.yo");
 { Graph, build_graph } :: import("../../yir/graph.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
 { I1, IrBlock, IrFn, SwitchCase, NO_FN } :: import("./writer.yo");
 { CNames, CSymbol } :: import("../yir/names.yo");
 { Printer, kept_of, store, slot_of, spot_of } :: import("./places.yo");
 { operand_word, rvalue, check } :: import("./ops.yo");
-{ Convention, convention, declare, name_functions, take_params, give_result, call, convert_in_c, type_id_in_c, drop_place } :: import("./calls.yo");
+{ Convention, convention, emitted_sig, declare, name_functions, take_params, give_result, give_cell, cell_of_result, call, convert_in_c, type_id_in_c, future_of_value, drop_place } :: import("./calls.yo");
 { name_objects } :: import("./boundary.yo");
 { asm_statement } :: import("./asm.yo");
-{ FrameType, start_frame, step_fn, enter_step, suspend_yield, finish } :: import("./suspend.yo");
+{ FrameType, start_frame, step_fn, enter_step, suspend_yield, task_step_fn, enter_task, suspend_await, finish } :: import("./suspend.yo");
 // ---------------------------------------------------------------------------
 // Statements
 // ---------------------------------------------------------------------------
@@ -82,7 +83,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
   match(
     &body.stmts(usize(s)),
     .Assign(dest, rv) => {
-      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &body.provenance.index(usize(s)).token), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
+      v := try(match(rv, .Call(callee, args) => call(p, n, body, callee, args.*, &body.provenance.index(usize(s)).token), .Cast(kind, operand, ty) => match(kind.*, (.Foreign | .DynErase | .DynUpcast | .DynDowncast) => convert_in_c(p, n, body, kind.*, operand.*, ty), _ => rvalue(p, body, rv)), .Prim(.DynTypeId, ty, list) => type_id_in_c(p, n, body, body.operands(usize(list.first)), ty), .Aggregate(.FutureOf, ty, list) => future_of_value(p, n, body, body.operands(usize(list.first)), ty), _ => rvalue(p, body, rv)));
       match(
         dest,
         .Some(place) => {
@@ -110,7 +111,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
     .Suspend(kind, state, value, dest) => match(
       kind.*,
       .Yield => suspend_yield(p, body, state.*, value.*, dest.*),
-      .Await(_) => .Err(unprinted(Why.Suspend, String.from("an await in an async body")))
+      .Await(io) => suspend_await(p, n, body, state.*, io, value.*, dest.*)
     ),
     .Asm(template, ins, outs, noreturn) => {
       try(asm_statement(p, body, template.*, ins.*, outs.*));
@@ -133,7 +134,7 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
         slot := try(slot_of(p, body, l));
         finish(p, &step, &body.locals.index(usize(l)).ty, slot)
       },
-      .None => give_result(p, body, way)
+      .None => match(p.makes_cell.clone(), .Some(made_by) => give_cell(p, body, &made_by), .None => give_result(p, body, way))
     ),
     // It follows a call that does not return.
     .Diverge => {
@@ -142,12 +143,18 @@ _statement :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &C
     }
   )
 );
-/// Write the function of `body`, or its step when it has the frame of `of`.
-_write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, g : &Graph, of : &Option(FrameType), ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
+/// What a body becomes: a function, the step of a generator or a coroutine, or
+/// the step of the task whose frame has that name in C.
+_Shape :: enum(Fn(symbol : CSymbol), Step(of : FrameType), Task(frame : String));
+derive(_Shape, Clone);
+/// Write the statements of `body` as `shape`.
+_write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Convention, g : &Graph, shape : &_Shape, ensures(p.w.current == old(p.w.current))) -> Result(unit, Unprinted))({
   match(
-    of,
-    .Some(frame) => try(enter_step(p, n, body, frame, way, g)),
-    .None => {
+    shape,
+    .Step(frame) => try(enter_step(p, n, body, frame, way, g)),
+    .Task(frame) => try(enter_task(p, n, body, frame, g)),
+    .Fn(symbol) => {
+      p.makes_cell = try(cell_of_result(p, n, body, symbol, way));
       try(take_params(p, body, way));
       try(name_functions(p, n, body));
     }
@@ -170,6 +177,13 @@ _write :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, way : &Conve
   });
   .Ok(())
 });
+/// Some statement of `body` is a `suspend`.
+_suspends :: (fn(body : &Body, ensures(!found || !body.stmts.is_empty())) -> (found : bool))({
+  for(&body.stmts, stmt => {
+    if(match(stmt, .Suspend(..) => true, _ => false), return(true));
+  });
+  false
+});
 /// Print `body` as the function `symbol`, or say why this printer cannot. The
 /// symbol is then declared and has no body, as the caller of a C function
 /// wants it.
@@ -182,7 +196,10 @@ print_body :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol :
     .Closure => if(!symbol.takes_captures, {
       return(.Err(unprinted(Why.Closure, String.from("a closure's body in a function that is none"))));
     }),
-    .Async => return(.Err(unprinted(Why.Suspend, String.from("an async body")))),
+    // One without an `await` is the C function that its future's step calls.
+    .Async => if(!symbol.takes_captures || _suspends(body), {
+      return(.Err(unprinted(Why.Suspend, String.from("an async body with an await"))));
+    }),
     .Generator => return(.Err(unprinted(Why.Suspend, String.from("a gen body")))),
     .Coroutine => return(.Err(unprinted(Why.Suspend, String.from("a coro body"))))
   );
@@ -190,21 +207,26 @@ print_body :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, symbol :
   if((body.stmts.len() == usize(0)) || (g.falls_off.len() > usize(0)), {
     return(.Err(unprinted(Why.Form, String.from("the body falls off its end"))));
   });
-  way := try(convention(p, &symbol.sig, symbol.takes_captures));
+  way := try(convention(p, &emitted_sig(symbol), symbol.takes_captures));
   passed := (body.signature.params.len() + if(symbol.takes_captures, usize(1), usize(0)));
   if(way.types.len() != passed, {
     return(.Err(unprinted(Why.Abi, `the prototype has ${way.types.len()} parameters and the body ${passed}`)));
   });
   f := try(declare(p, n, symbol, &way));
-  _define(p, n, body, f, &way, &g, &Option(FrameType).None).map(_done => f)
+  _define(p, n, body, f, &way, &g, &_Shape.Fn(symbol : symbol.clone())).map(_done => f)
 });
 /// Give `f` the statements of `body`, or leave it as if it had not been begun.
-_define :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : IrFn, way : &Convention, g : &Graph, of : &Option(FrameType), ensures(p.w.current == NO_FN)) -> Result(unit, Unprinted))({
+_define :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : IrFn, way : &Convention, g : &Graph, shape : &_Shape, ensures(p.w.current == NO_FN)) -> Result(unit, Unprinted))({
   p.start_body(body);
   name_objects(p, n, body);
+  from := p.c_functions.len();
+  p.own_bridges.clear();
   p.w.begin_fn(f);
-  r := _write(p, n, body, way, g, of);
-  if(r.is_ok(), p.w.end_fn(), p.w.abandon_fn());
+  r := _write(p, n, body, way, g, shape);
+  if(r.is_ok(), p.w.end_fn(), {
+    p.w.abandon_fn();
+    p.drop_own_bridges(from);
+  });
   r
 });
 /// Print the step of `body`, whose frame is laid out, for the type `of`.
@@ -214,6 +236,16 @@ print_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, of : &Fr
   });
   g := build_graph(body);
   (f, way) := try(step_fn(p, of));
-  _define(p, n, body, f, &way, &g, &Option(FrameType).Some(of.clone()))
+  _define(p, n, body, f, &way, &g, &_Shape.Step(of : of.clone()))
 });
-export(print_body, print_step);
+/// Print the step of the task `body`, whose frame is laid out and has the name
+/// `frame` in C.
+print_task_step :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, frame : &String, ensures(p.w.current == NO_FN)) -> Result(unit, Unprinted))({
+  if(body.kind != BodyKind.Async, {
+    return(.Err(unprinted(Why.Form, String.from("a task's step of a body that is no async"))));
+  });
+  g := build_graph(body);
+  (f, way) := try(task_step_fn(p, frame));
+  _define(p, n, body, f, &way, &g, &_Shape.Task(frame : frame.clone()))
+});
+export(print_body, print_step, print_task_step);
