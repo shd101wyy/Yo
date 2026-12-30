@@ -44,7 +44,8 @@ PKGS="build-base linux-headers openssl-dev openssl-libs-static"
 if [ "$MODE" = fast ]; then PKGS="$PKGS clang"; fi
 case "$PROFILE:$MODE" in
   :*) ;;
-  profile:fast) PKGS="$PKGS compiler-rt llvm" ;;
+  # findutils: busybox's xargs cannot run several programs at once
+  profile:fast) PKGS="$PKGS compiler-rt llvm findutils" ;;
   *)
     echo "::error::musl-compile.sh: no '$PROFILE' with recipe '$RECIPE'"
     exit 1
