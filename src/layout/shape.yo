@@ -436,6 +436,10 @@ future_value_shape :: (fn(capture_type : &Option(TypeValue), lent_labels : &Arra
 some_t_requires_future :: (fn(t : &TypeValue) -> bool)(
   match(t, Rc(.SomeT({ bounds })) => bounds.required().iter().any(b => is_future_trait_type(b)), _ => false)
 );
+/// `ty` is the future of an `io.async` literal whose value is laid out. The one
+/// of a literal that borrows its captures says which record it hides, and its
+/// value has more than the record: it is read before it is resolved.
+is_laid_out_future :: (fn(ty : &TypeValue, ensures(!r || is_some_type(ty))) -> (r : bool))(some_t_requires_future(ty) && named_shape(&type_key(ty)).is_some());
 /// The extern type a future type variable stands for (`IoFuture` over
 /// `__yo_io_future_t`): it is heap-backed, so its value is a pointer.
 _is_extern_future :: (fn(t : &TypeValue, ensures(!r || is_some_type(t))) -> (r : bool))(
@@ -518,6 +522,10 @@ _union_shape :: (fn(field_labels : &SharedList(String), field_types : &SharedLis
 type_shape :: (fn(ty : &TypeValue, ensures(!is_unit_type(ty) || match(&r, .Erased => true, _ => false))) -> (r : TypeShape))({
   if(_is_extern_future(&t_refine_inner(ty)), {
     return(_scalar(.Pointer));
+  });
+  own := t_refine_inner(ty);
+  if(is_laid_out_future(&own), {
+    return(named_shape(&type_key(&own)).unwrap());
   });
   t := _representation_of(ty);
   match(
@@ -617,6 +625,7 @@ export(
   dyn_box_shape,
   future_value_shape,
   some_t_requires_future,
+  is_laid_out_future,
   is_erased_type,
   declared_shape,
   type_shape

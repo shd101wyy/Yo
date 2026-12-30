@@ -488,7 +488,7 @@ are lines of Yo, *judgment*; the anchor is the campaign's own (its C printer 6,0
 | `ll-body` (two or three lanes by family, as the C printer has) | places as offsets, operands, `prim`, `cast`, `check`, aggregates, calls, control flow from `graph.yo`, `drop` as a call of the glue. **Family 1 landed** for v0.2.95: places, operands, constants, `prim`, the numeric and pointer casts, aggregates, `check`, and `print_body`, which prints a whole function or gives back an `Unprinted` with a `Why` to count. **Family 2 landed** for v0.2.95: the object of a static and of a constant of an aggregate type, written from the form's data (`Static.value`, `Const.value`; `data.yo`), and a program (`tests/llvm/values.yo`) whose functions both backends answer. The object of a static is private to its module and writable; `ll-driver` gives modules that name one `Static.id` one object. Not in it: a function's address in a static. **Family 3** for v0.2.96: calls of every kind (`calls.yo`), a value of any type crossing one by §3.4, drops as calls of the glue, the address of a function, a closure's body, its record and its call. Left to C, each counted with its reason: suspending bodies | `src/codegen/llvm/{places,data,ops,calls,control}.yo` | the writer. Its tests build bodies with the `BodyBuilder` constructors, so they run on the seed with no stage 1; these files keep the import rule of `src/yir/` | 4,500 to 6,500 |
 | `ll-driver` | **Written** for v0.2.96 behind `YO_BACKEND=c\|auto\|llvm`: one module per program, beside the chunked C (`driver.yo`). Not yet: more than one IR unit, and its cache. The whole lane: chunk 0's `__yo_ll_check_failed`, which a failed `check` calls (its C prototype is the comment of `check_failed` in `ops.yo`), IR chunks in the chunked layout, the header's helpers made external in chunk 0, the clang command, the third entry of the switch, the fallback count | `src/codegen/llvm/driver.yo`; lines in `chunk-assembly.yo` and in the driver part of `src/cli.yo` | `p-reach` and the switch of the campaign (R4) | 1,000 to 2,000 |
 | `ll-boundary` | **Begun** for v0.2.96: a function of the C unit for each use of a header's function, of a C object, of the run time, of a vtable and of a `Foreign` cast (`boundary.yo`). For v0.2.97: the facts probe and its cache (§3.3, `probe.yo`), so a body may hold a type that only a header lays out. The whole lane: the `c_include` functions, C objects, `Foreign`, the facts probe and its cache | `src/codegen/llvm/boundary.yo`, `probe.yo` | A1 | 1,000 to 1,800 |
-| `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame. **Written** for v0.2.97: `gen` and `coro`, that is the step, `next` or `resume`, `drop`, and the literal that makes a frame. Not yet: the step of an `io.async` body, the start of a future and a wait for one | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
+| `ll-frames` | a step function: frame locals by offset, the resume `switch`, an embedded child frame. **Written** for v0.2.97: `gen` and `coro`, that is the step, `next` or `resume`, `drop`, and the literal that makes a frame. The tasks of `io.async` too: the literal, a body that never waits, the step of one that does, the starts and the blocking waits. A wait, a start and the address of a field of a task's frame are functions of the C unit, which are inlined at the link; the run time's protocol is written once, by the C printer | `src/codegen/llvm/suspend.yo` | L6 and A3 | 1,000 to 2,000 |
 | `ll-debug` | rungs 1 and 2, then 3 | `src/codegen/llvm/debug.yo` | the writer | 2,000 to 3,000 |
 | `ll-checks` | the sanitizer attributes, lifetime markers under ASan, `YO_IR_CHECK`, `YO_ABI_CHECK` | `src/codegen/llvm/selfcheck.yo` | `ll-body` | 300 to 600 |
 | `ll-asm` | the translation to LLVM's inline assembly. **Written** for v0.2.97: every operand kind, both x86 dialects, x86-64 and arm64. Left to C, counted: a `raw` constraint with a letter the table does not have, and a clobber LLVM would pass over without a word | `src/codegen/llvm/asm.yo` | A2, or the node until then | 400 to 700 |
@@ -599,25 +599,29 @@ every file of the language suite and of std (Linux x86-64; the files are emitted
 counts once in each program that has it). A row that grows is a regression, and a PR that takes a reason away writes
 its column here.
 
-| What is left, of 55,385 functions in 32 programs (55,641 in the last column) | v0.2.96 | v0.2.97: types of a header, panics, `asm` | v0.2.97: `gen` and `coro` |
-| --- | --- | --- | --- |
-| It suspends, or starts or returns what suspends | 3,283 | 3,287 | 2,543 |
-| A type that a C header or the run time lays out | 1,414 | 0 | 0 |
-| A trait object: its count, its payload, its size | 192 | 0 | 0 |
-| A type variable is open | 93 | 94 | 2 |
-| A panic whose message is a `*(u8)` | 63 | 0 | 0 |
-| Its body was not lowered | 42 | 42 | 42 |
-| Another reason (35 of 40: the address of a function in a static) | 40 | 0 | 0 |
-| An `asm` | 11 | 1 | 1 |
-| Its C result is not what its signature says: a closure's record | 9 | 9 | 0 |
-| **Left to C** | **5,147** | **3,433** | **2,588** |
-| Without the first row | 1,864 | 146 | 45 |
+| What is left, of 55,385 functions in 32 programs (55,641 and 57,845 in the last two columns) | v0.2.96 | v0.2.97: types of a header, panics, `asm` | v0.2.97: `gen` and `coro` | v0.2.97: `io.async` |
+| --- | --- | --- | --- | --- |
+| It suspends, or starts or returns what suspends | 3,283 | 3,287 | 2,543 | 0 |
+| A type that a C header or the run time lays out | 1,414 | 0 | 0 | 0 |
+| A trait object: its count, its payload, its size | 192 | 0 | 0 | 0 |
+| A type variable is open | 93 | 94 | 2 | 2 |
+| A panic whose message is a `*(u8)` | 63 | 0 | 0 | 0 |
+| Its body was not lowered | 42 | 42 | 42 | 44 |
+| Another reason (35 of 40: the address of a function in a static) | 40 | 0 | 0 | 1 |
+| An `asm` | 11 | 1 | 1 | 1 |
+| Its C result is not what its signature says: a closure's record | 9 | 9 | 0 | 0 |
+| **Left to C** | **5,147** | **3,433** | **2,588** | **48** |
+| Without the first row | 1,864 | 146 | 45 | 48 |
 
 A function that left with one reason may stay with another: the first and the fourth row grew by functions that have a
-type of a header too. The last column counts the step of a generator and of a coroutine as a function; the two before
-it did not. What still suspends is `io.async`: 1,975 literals, 323 bodies, 245 starts, waits and futures of a function
-value (`ll-frames`). A type variable was open, and a closure's record no result, only in the signature the printers were
-handed: an instance's result is the type of its body. A body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)).
+type of a header too. The third column counts the step of a generator and of a coroutine as a function, and the last
+one the step of a task too. A type variable was open, and a closure's record no result, only in the signature the
+printers were handed: an instance's result is the type of its body.
+
+What is left to C: a body that was not lowered waits for the campaign ([the bodies the YIR printer leaves](../../issues/2026-12-28-bodies-that-do-not-suspend-and-the-yir-printer-leaves-to-the-old-emitter.md)),
+and 35 of the 44 are trials of a generic definition. The two with an open type variable are trials too,
+`MemoryPool(T)._slot_align` and `_slot_size`, which only other trials call. One is a call of a variadic C function
+through its value, which goes through C since the count, and one an `asm` that names a symbol of a header.
 
 ## 8. The schedule
 

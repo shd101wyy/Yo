@@ -7,28 +7,38 @@
 //! Only a module that is linked with C chunks (`Printer.mixed`) has a C unit.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ TypeValue, fn_param_slots, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
-{ is_never_type, is_str_type, is_source_location_type, is_unit_type } :: import("../../types/guards.yo");
+{ TypeValue, TypeValueNode, shared_list, fn_param_slots, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
+{ is_function_type, is_never_type, is_str_type, is_source_location_type, is_unit_type } :: import("../../types/guards.yo");
+{ t_func_simple } :: import("../../types/creators.yo");
 { type_to_string_for_message } :: import("../../types/string.yo");
-{ integer_layout } :: import("../../types/utils.yo");
+{ integer_layout, resolution_chain_end } :: import("../../types/utils.yo");
 { is_target_windows } :: import("../../target.yo");
-{ Body, ConstId, LocalKind, Operand, CastKind, RuntimeFn } :: import("../../yir/body.yo");
+{ AggregateKind, Body, BodyBuilder, BodyKind, Callee, ConstId, FnRef, LocalKind, Operand, OperandList, CastKind, Provenance, RuntimeFn, Rvalue, Stmt, TypeArg } :: import("../../yir/body.yo");
 { runtime_fn_name, cast_kind_name } :: import("../../yir/dump.yo");
 { step_base, sig_is_variadic } :: import("../../yir/place-type.yo");
 { CNames } :: import("../yir/names.yo");
 { starts_a_thread } :: import("../yir/calls.yo");
-{ starts_or_waits, alloc_scope_text } :: import("../yir/starts.yo");
+{ alloc_scope_text } :: import("../yir/starts.yo");
 { _held_by } :: import("../yir/casts.yo");
 { constant } :: import("../yir/constants.yo");
+{ CFrame, print_body : print_c_body } :: import("../yir/printer.yo");
 { CParam, Carries } :: import("../shared/prototype.yo");
 { Why, Unprinted, unprinted } :: import("../shared/unprinted.yo");
-{ is_erased_type } :: import("../../layout/shape.yo");
+{ is_erased_type, some_t_requires_future } :: import("../../layout/shape.yo");
 { Prototype, c_prototype, c_slot_prototype, prototype_of } :: import("./abi.yo");
-{ Printer, COutside } :: import("./places.yo");
+{ IrValue } :: import("./writer.yo");
+{ Printer, COutside, value_base } :: import("./places.yo");
 { type_of_operand } :: import("./ops.yo");
 /// A call IR makes for one that C spells: the function of the C unit, its
 /// prototype, and the operands that are left to pass, one per parameter.
-Bridge :: struct(name : String, proto : Prototype, args : ArrayList(Operand));
+Bridge :: struct(
+  name : String,
+  proto : Prototype,
+  args : ArrayList(Operand),
+  /// The address (`TaskAt.both`) that comes before the arguments and is not in
+  /// `proto`: the function is a part of a task's step.
+  (step : Option(IrValue)) ?= .None
+);
 _extern :: (fn(detail : String, ensures(u.why == Why.Extern)) -> (u : Unprinted))(unprinted(Why.Extern, detail));
 /// Learn what each local that stands for an object outside the body is, before
 /// the body is written: a C object (`Body.c_objects`) or a runtime binding of a
@@ -193,9 +203,6 @@ _returned :: (fn(p : &Printer, sig : &TypeValue) -> Result(TypeValue, Unprinted)
 );
 /// The call of `spelling`, a C function of the Yo type `sig`, with `operands`.
 c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &String, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
-  if(starts_or_waits(spelling), {
-    return(.Err(unprinted(Why.Suspend, `the call of ${spelling.*}`)));
-  });
   mut(passed) := try(_passed(p, body, sig, false, usize(0), operands));
   result := try(_returned(p, sig));
   name := spelling.clone();
@@ -221,6 +228,23 @@ c_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, spelling : &
     );
   });
   _bridge(p, n, body, &passed.carries, &passed.types, operands, &result, { name }(args) => _listed(&name, args))
+});
+/// The call of the function value `target` of type `sig`, whose parameters end
+/// in `...`: C promotes the arguments beyond the declared ones.
+variadic_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, target : Operand, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  passed := try(_passed(p, body, sig, false, usize(0), operands));
+  result := try(_returned(p, sig));
+  mut(carries) := ArrayList(CParam).from([CParam(yo : .None, carries : Carries.Value, by_ref : false),]);
+  mut(types) := ArrayList(TypeValue).new();
+  types.push(Rc.clone(sig.*));
+  mut(all) := ArrayList(Operand).from([target,]);
+  for(operands.indices(), i => {
+    carries.push(passed.carries(i));
+    types.push(Rc.clone(passed.types(i)));
+    all.push(operands(i));
+  });
+  pointer := n.fn_pointer_type(sig);
+  _bridge(p, n, body, &carries, &types, &all, &result, { pointer }(args) => `((${pointer})${args(usize(0))})(${args.iter().skip(usize(1)).cloned().collect(ArrayList(String)).join(", ")})`)
 });
 /// The call of the member `label` of the vtable of the `Dyn` that `recv` points
 /// at. `takes_self`: the receiver is the first parameter of `sig`. `is_method`:
@@ -320,8 +344,7 @@ runtime_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Ru
       return(_bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { windows }(args) => if(windows, `Sleep(${args(usize(0))})`, `usleep((${args(usize(0))}) * 1000)`)));
     },
     (.CellNew | .AtomicCellNew) => return(_new_cell(p, n, body, &proto, operands)),
-    // The cell of a future is C's.
-    .FutureStart => return(.Err(unprinted(Why.Suspend, `the run time's ${runtime_fn_name(f)}`))),
+    .FutureStart => return(outlined_call(p, n, body, &Callee.Runtime(f : f, sig : Rc.clone(sig)), sig, operands)),
     _ => return(.Err(unprinted(Why.Call, `the run time's ${runtime_fn_name(f)}`)))
   );
   _bridge(p, n, body, &proto.carries, &proto.types, operands, &proto.result, { code }(args) => _listed(&code, args))
@@ -355,6 +378,121 @@ _new_cell :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, proto : &
   code := `__yo_new_${c_type.trim_end_matches("*")}(${scope}${if(first == usize(0), ", a0", "")})`;
   _bridge(p, n, body, &proto.carries.iter().skip(first).copied().collect(ArrayList(CParam)), &proto.types.iter().skip(first).cloned().collect(ArrayList(TypeValue)), &operands.iter().skip(first).copied().collect(ArrayList(Operand)), &proto.result, { code }(_args) => code.clone())
 });
+/// Whether `o` is the `.None` of an allocator the call leaves out.
+_is_left_out :: (fn(body : &Body, o : Operand, ensures(!r || match(o, .Const(_) => true, _ => false))) -> (r : bool))(
+  match(o, .Const(id) => (body.consts.index(usize(id)).text == ".None"), _ => false)
+);
+/// The numbers of temporaries that a function of the C unit has for itself.
+_TEMPS_EACH :: usize(100);
+/// The function type `sig` whose parameters are values of `types`, and no
+/// references to them.
+_by_value :: (fn(sig : &TypeValue, types : &ArrayList(TypeValue), ensures(is_function_type(&own) == is_function_type(sig))) -> (own : TypeValue))(
+  match(
+    sig,
+    Rc(.Func(generics, _, implicits, wheres, result, meta, variadic)) => Rc.new(TypeValueNode.Func(Rc.clone(generics), shared_list(types.clone()), Rc.clone(implicits), Rc.clone(wheres), Rc.clone(result), Rc.clone(meta), Rc.clone(variadic))),
+    _ => Rc.clone(sig)
+  )
+);
+/// The value of type `result` that `made` computes from `operands`, as the C
+/// printer writes it, in a function of the C unit: a body of its own with this
+/// one statement, whose parameters are the operands. For what takes statements
+/// in C, as the start of a future and a wait for one do. `made` builds the
+/// rvalue in that body.
+_outlined :: (
+  fn(
+    p : &mut Printer,
+    n : &mut Dyn(CNames),
+    body : &Body,
+    operands : &ArrayList(Operand),
+    result : &TypeValue,
+    made : Impl(Fn(b : &mut BodyBuilder, args : OperandList) -> Rvalue),
+    ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))
+  ) -> (r : Result(Bridge, Unprinted))
+)({
+  if(!p.mixed, {
+    return(.Err(_extern(String.from("a module alone has no C unit"))));
+  });
+  at := Rc.clone(body.key.at);
+  mut(b) := BodyBuilder.new(body.key.clone(), String.from("outlined"), BodyKind.Function, result, &at);
+  for(&body.future_instances, id => b.name_future_instance(id.clone()));
+  mut(carries) := ArrayList(CParam).new();
+  mut(types) := ArrayList(TypeValue).new();
+  mut(c_types) := ArrayList(String).new();
+  mut(names) := ArrayList(String).new();
+  mut(args) := ArrayList(Operand).new();
+  mut(given) := ArrayList(Operand).new();
+  task := match(&p.step, .Some(step) => step.task.clone(), .None => .None);
+  first := if(task.is_some(), usize(1), usize(0));
+  if(task.is_some(), c_types.push(String.from("void*")));
+  for(operands, o => {
+    if(!_is_left_out(body, o.*), {
+      ty := value_base(&try(type_of_operand(body, o.*)));
+      if(t_slot_is_borrow(&ty) || is_erased_type(&ty), {
+        return(.Err(unprinted(Why.Abi, `a start or a wait takes a ${type_to_string_for_message(&ty)}`)));
+      });
+      // A call gave this future after the body was lowered: it is a type of its
+      // own here as well.
+      if(some_t_requires_future(&ty), match(resolution_chain_end(&ty), Rc(.SomeT({ id })) => b.name_future_instance(id.clone()), _ => ()));
+      l := b.add_local(LocalKind.Param, &ty, .None, &at);
+      given.push(Operand.Move(place : b.place_of(l)));
+      names.push(`a${args.len() + first}`);
+      c_types.push(n.type_c_name(&ty));
+      carries.push(CParam(yo : .Some(args.len()), carries : Carries.Value, by_ref : false));
+      types.push(ty);
+      args.push(o.*);
+    });
+  });
+  list := b.operand_list(&given);
+  value := made(&mut b, list);
+  prov := Provenance(node : .None, written : .None, token : Rc.clone(at), reason : .None);
+  c_result := n.type_c_name(result);
+  if(c_result == "void", {
+    b.eval(value, prov.clone());
+  }, {
+    to := b.place_of(b.body.signature.result);
+    b.assign(to, value, prov.clone());
+  });
+  b.push(Stmt.Return, prov);
+  whole := b.finish();
+  frame := CFrame(sig : _by_value(&t_func_simple(names.clone(), types.clone(), result), &types), param_names : names, result : c_result.clone(), takes_captures : false, first_temp : if(task.is_some(), p.bridges_made * _TEMPS_EACH, usize(0)));
+  lines := match(
+    print_c_body(n, &whole, &frame),
+    .Ok(found) => found,
+    .Err(missing) => return(.Err(missing(usize(0)).clone()))
+  );
+  mut(shown) := ArrayList(String).new();
+  for(&lines, l => shown.push(l.text.trim().to_owned()));
+  // An operation and a scoped task have a place in the frame of the task.
+  text := match(
+    &task,
+    .Some(at) => `${at.c_type}* sm = ((void**)a0)[0]; __yo_future_header_t* __yo_task = ((void**)a0)[1]; (void)sm; (void)__yo_task;\n  ${shown.join("\n  ")}`,
+    .None => shown.join("\n  ")
+  );
+  name := p.c_function(&c_result, &c_types, &text);
+  target := p.target.clone();
+  .Ok(Bridge(name : name, proto : prototype_of(carries, types, Rc.clone(result.*), &target), args : args, step : task.map(at => at.both)))
+});
+/// The call of `callee`, of the type `sig`, written by the C printer.
+outlined_call :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, callee : &Callee, sig : &TypeValue, operands : &ArrayList(Operand), ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  result := try(_returned(p, sig));
+  known := match(callee, .Direct(f) => Option(FnRef).Some(body.fns.index(usize(f.*)).clone()), _ => .None);
+  own := callee.clone();
+  _outlined(p, n, body, operands, &result, { known, own }(b, args) => match(
+    &known,
+    .Some(row) => {
+      id := b.add_fn(row.name.clone(), row.def.clone(), &row.def_sig, &row.sig, &ArrayList(TypeArg).new(), row.instance.clone());
+      b.set_fn_linkage(id, row.linkage.clone());
+      Rvalue.Call(callee : Callee.Direct(f : id), args : args)
+    },
+    .None => Rvalue.Call(callee : own.clone(), args : args)
+  ))
+});
+/// The future of type `ty` of `io.async` over the function value `f`, written
+/// by the C printer.
+future_of :: (fn(p : &mut Printer, n : &mut Dyn(CNames), body : &Body, f : Operand, ty : &TypeValue, ensures(match(&r, .Ok(b) => (b.args.len() == b.proto.types.len()), .Err(_) => true))) -> (r : Result(Bridge, Unprinted)))({
+  own := Rc.clone(ty.*);
+  _outlined(p, n, body, &ArrayList(Operand).from([f,]), ty, { own }(_b, args) => Rvalue.Aggregate(kind : AggregateKind.FutureOf, ty : Rc.clone(own), operands : args))
+});
 /// The parts a panic prints: the message, the source location and the detail
 /// among the operands of `runtime(panic)`, by their types.
 PanicParts :: struct(message : Option(Operand), location : Option(Operand), detail : Option(Operand));
@@ -385,4 +523,4 @@ panic_parts :: (fn(body : &Body, operands : &ArrayList(Operand), ensures(match(&
   });
   .Ok(parts)
 });
-export(Bridge, name_objects, c_call, dyn_call, dyn_clone, runtime_call, spelled_cast, vtable_type_id, PanicParts, panic_parts);
+export(Bridge, name_objects, outlined_call, future_of, c_call, variadic_call, dyn_call, dyn_clone, runtime_call, spelled_cast, vtable_type_id, PanicParts, panic_parts);
