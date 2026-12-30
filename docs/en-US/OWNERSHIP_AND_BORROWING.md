@@ -1403,6 +1403,10 @@ are safe:
   that handle: with `n : &mut Box(Node)`, `cur = &mut n.*.*.next` freezes
   `n.*.*.value` too while `cur` is live. Use the value before the re-point.
 
+A generic function, and one with an `Impl(...)` parameter, is checked by the
+borrow rules at each call, with the types the call gives it: in one that nothing
+calls, a borrow error is not reported.
+
 The checker also has known holes: safe programs it accepts that misuse
 memory. They are compiler bugs, tracked as open issues with the highest
 severity ([MEMORY_SAFETY.md](./MEMORY_SAFETY.md#what-this-doesnt-guarantee)).
