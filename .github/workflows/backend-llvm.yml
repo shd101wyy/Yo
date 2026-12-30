@@ -686,12 +686,8 @@ jobs:
         with:
           name: suite-c-${{ matrix.platform }}
           path: cross
-      # lldb.exe of LLVM's installer loads this Python.
-      - uses: actions/setup-python@v5
-        if: ${{ !matrix.none }}
-        with:
-          python-version: "3.11"
-      - name: Install LLVM, compile the compiler natively
+      - id: llvm
+        name: Install LLVM, compile the compiler natively
         if: ${{ !matrix.none }}
         run: |
           for i in 1 2 3; do choco install llvm -y --no-progress | tail -15; [ "${PIPESTATUS[0]}" = 0 ] && break; sleep 60; done
@@ -701,6 +697,14 @@ jobs:
           cygpath -w "$(clang --print-resource-dir)/lib/windows" >> "$GITHUB_PATH"
           clang -std=c11 -fno-strict-aliasing -fwrapv -ffp-contract=off -w -O2 --target=${{ matrix.target }} "cross/yo-${{ matrix.platform }}.c" \
             -lws2_32 -lbcrypt -ladvapi32 -lsecur32 -lcrypt32 -o yo-suite.exe
+          python=$(llvm-readobj --coff-imports "/c/Program Files/LLVM/bin/liblldb.dll" | grep -io -m1 'python3[0-9]*' | tr -dc 0-9)
+          echo "liblldb.dll loads Python 3.${python#3}"; echo "python=3.${python#3}" >> "$GITHUB_OUTPUT"
+      # LLVM's lldb loads the Python it was built with. Chocolatey has the x64 build on both chips.
+      - uses: actions/setup-python@v5
+        if: ${{ !matrix.none }}
+        with:
+          python-version: ${{ steps.llvm.outputs.python }}
+          architecture: x64
       - name: Generated programs
         if: ${{ !cancelled() && !matrix.none && contains(inputs.parts, 'programs') }}
         run: |
