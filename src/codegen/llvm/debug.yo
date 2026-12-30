@@ -155,21 +155,25 @@ describe_type :: (fn(p : &mut Printer, d : &mut DebugState, ty : &TypeValue, ens
 // ---------------------------------------------------------------------------
 // A body
 // ---------------------------------------------------------------------------
-/// What a debugger calls the function of `body`. The body of a literal has no
-/// name of its own.
-_function_name :: (fn(body : &Body, ensures(name.len() > usize(0))) -> (name : String))(
-  if(
-    !body.name.is_empty() && !body.name.contains(":"),
-    body.name.clone(),
-    match(
-      body.kind,
-      .Async => String.from("async block"),
-      .Generator => String.from("gen block"),
-      .Coroutine => String.from("coro block"),
-      _ => String.from("closure")
-    )
+/// What a debugger calls the function of `body`: the name that its definition
+/// gives it. An instance of a generic one has only its position as a name
+/// (`_body_name` in `build.yo`), whose directories say nothing here.
+_function_name :: (fn(body : &Body, ensures(name.len() > usize(0))) -> (name : String))({
+  if(!body.name.is_empty() && !body.name.contains(":"), {
+    return(body.name.clone());
+  });
+  match(
+    body.kind,
+    .Async => String.from("async block"),
+    .Generator => String.from("gen block"),
+    .Coroutine => String.from("coro block"),
+    .Closure => String.from("closure"),
+    _ => {
+      mut(parts) := body.name.rsplit("/");
+      match(parts.next(), .Some(last) => if(last.is_empty(), String.from("function"), String.from(last)), .None => String.from("function"))
+    }
   )
-);
+});
 /// Whether a debugger shows the local `l`: one that the source names, in the
 /// frame of the function or of a task.
 _is_shown :: (fn(body : &Body, l : LocalId, requires(usize(l) < body.locals.len()), ensures(!r || body.locals(usize(l)).name.is_some())) -> (r : bool))({

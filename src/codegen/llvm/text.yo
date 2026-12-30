@@ -445,16 +445,14 @@ _string :: (fn(text : &String, ensures(quoted.len() >= (text.len() + usize(2))))
 /// The node of `row`. A size is in bits there. DWARF has no name for Yo among
 /// its languages: what a debugger reads of the unit, how it shows a value and
 /// parses an expression, is C's.
-_meta_text :: (fn(w : &Writer, row : &MetaRow, ensures(!text.is_empty())) -> (text : String))(
+_meta_text :: (fn(row : &MetaRow, ensures(!text.is_empty())) -> (text : String))(
   match(
     row,
     .File(path) => `!DIFile(filename: ${_string(path)}, directory: "")`,
     .Unit(file) => `distinct !DICompileUnit(language: DW_LANG_C11, file: !${file.id}, producer: "yo", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, splitDebugInlining: false, nameTableKind: None)`,
-    .Function(f, name, file, line, cu) => {
-      symbol := w.fns.index(usize(f.id)).name.clone();
-      linked := if(symbol == name.*, String.new(), `, linkageName: ${_string(&symbol)}`);
-      `distinct !DISubprogram(name: ${_string(name)}${linked}, scope: !${file.id}, file: !${file.id}, line: ${line}, type: !DISubroutineType(types: !{null}), scopeLine: ${line}, spFlags: DISPFlagDefinition, unit: !${cu.id})`
-    },
+    // No `linkageName`: gdb and the reports of the sanitizers would show the
+    // symbol in place of the name.
+    .Function(_, name, file, line, cu) => `distinct !DISubprogram(name: ${_string(name)}, scope: !${file.id}, file: !${file.id}, line: ${line}, type: !DISubroutineType(types: !{null}), scopeLine: ${line}, spFlags: DISPFlagDefinition, unit: !${cu.id})`,
     .Block(parent, file, line, column) => `distinct !DILexicalBlock(scope: !${parent.id}, file: !${file.id}, line: ${line}, column: ${column})`,
     .Elsewhere(parent, file) => `!DILexicalBlockFile(scope: !${parent.id}, file: !${file.id}, discriminator: 0)`,
     .Location(line, column, scope) => `!DILocation(line: ${line}, column: ${column}, scope: !${scope.id})`,
@@ -492,7 +490,7 @@ _write_metas :: (fn(w : &Writer, text : &mut String, ensures(text.len() >= old(t
       .Unit(_) => text.push_str(`!llvm.dbg.cu = !{!${i}}\n`.as_str()),
       _ => ()
     );
-    text.push_str(`!${i} = ${_meta_text(w, row)}\n`.as_str());
+    text.push_str(`!${i} = ${_meta_text(row)}\n`.as_str());
   });
   n := w.metas.len();
   form := if(w.codeview, "!{i32 2, !\"CodeView\", i32 1}", "!{i32 7, !\"Dwarf Version\", i32 4}");
