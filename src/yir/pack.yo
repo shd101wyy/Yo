@@ -11,10 +11,13 @@
 //! large as it is, and never lost.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
 { replace } :: import("std/mem");
 { FuncId } :: import("../func-id.yo");
 { Token } :: import("../token.yo");
-{ TypeValue } :: import("../types/definitions.yo");
+{ TypeValue, TypeValueNode, FuncMeta, SharedList } :: import("../types/definitions.yo");
+{ type_identity_slot, type_identity_slot_holds } :: import("../types/utils.yo");
 { empty_body, fit, AggregateKind, Body, BodyKey, BodyKind, Callee, CastKind, CheckFail, CheckKind, Const, ConstKind, Data, DataId, DataKind, DataList, DropWhy, FnRef, Local, LocalId, LocalKind, Operand, OperandList, OwnKind, Phase, Place, PlaceId, PrimOp, Region, RegionKind, Rvalue, Signature, Static, Step, Stmt, StmtId, TargetList } :: import("./body.yo");
 /// A body that waits for the printer (`for_printing`). `bytes` has everything
 /// that has a short form, in the order in which `pack` writes it; a type, a
@@ -137,6 +140,113 @@ _way_back :: (fn(generic(T : Type), list : &ArrayList(Rc(T)), x : &Rc(T), ensure
   });
   usize(0)
 });
+/// The type objects that the waiting bodies share. Each borrow and each call of a
+/// function gets a type object of its own when it is evaluated, and once the
+/// body is lowered nothing but the body holds it: those objects took more room
+/// than the bodies. No printer reads what tells them apart, the origins.
+_Shared :: struct(
+  /// What the references below point to, sorted by address.
+  pointees : ArrayList(TypeValue),
+  /// `&T` and `&mut T` of the pointee at the same place.
+  refs : ArrayList(_References),
+  /// The signatures of the calls of each function.
+  signatures : HashMap(FuncId, ArrayList(TypeValue))
+);
+_References :: struct(shared : Option(TypeValue), exclusive : Option(TypeValue));
+_nothing_shared :: (fn(ensures(s.pointees.is_empty())) -> (s : _Shared))(
+  _Shared(pointees : ArrayList(TypeValue).new(), refs : ArrayList(_References).new(), signatures : HashMap(FuncId, ArrayList(TypeValue)).new())
+);
+(g_shared : RefCell(_Shared)) = RefCell(_Shared).new(_nothing_shared());
+/// The bodies packed so far are taken: those packed from here on share types
+/// with each other only.
+forget_shared_types :: (fn() -> unit)({
+  _before := g_shared.with_mut(s => replace(s, _nothing_shared()));
+});
+/// `ty`, or the reference to the same object that an earlier body has.
+_shared_type :: (fn(ty : &TypeValue, ensures(match(ty, Rc(.Reference({ mutable : asked })) => match(&t, Rc(.Reference({ mutable : got })) => (got.* == asked.*), _ => false), _ => Rc.ptr_eq(&t, ty)))) -> (t : TypeValue))(
+  match(
+    ty,
+    Rc(.Reference({ pointee, mutable })) => g_shared.with_mut({ ty, pointee, mutable }(s) => {
+      at := type_identity_slot(&s.pointees, pointee);
+      if(!type_identity_slot_holds(&s.pointees, at, pointee), {
+        s.pointees.insert(at, Rc.clone(pointee.*));
+        s.refs.insert(at, _References(shared : .None, exclusive : .None));
+      });
+      row := s.refs.index_mut(at);
+      known := if(mutable.*, row.exclusive.clone(), row.shared.clone());
+      match(
+        known,
+        .Some(kept) => kept,
+        .None => {
+          if(mutable.*, {
+            row.exclusive = .Some(Rc.clone(ty));
+          }, {
+            row.shared = .Some(Rc.clone(ty));
+          });
+          Rc.clone(ty)
+        }
+      )
+    }),
+    _ => Rc.clone(ty)
+  )
+);
+/// Whether `a` and `b` are one type to a printer: one object, or references or
+/// pointers to one.
+_same_type :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || match(
+    a,
+    Rc(.Reference({ pointee : p, mutable : m })) => match(b, Rc(.Reference({ pointee : q, mutable : n })) => ((m.* == n.*) && _same_type(p, q)), _ => false),
+    Rc(.Pointer(p)) => match(b, Rc(.Pointer(q)) => _same_type(p, q), _ => false),
+    Rc(.ValueSlot(p)) => match(b, Rc(.ValueSlot(q)) => _same_type(p, q), _ => false),
+    _ => false
+  )
+);
+_same_types :: (fn(a : &SharedList(TypeValue), b : &SharedList(TypeValue), ensures(!same || (a.len() == b.len()))) -> (same : bool))(
+  (a.len() == b.len()) && (usize(0) .. a.len()).all(i => _same_type(a.index(i), b.index(i)))
+);
+_same_labels :: (fn(a : &SharedList(String), b : &SharedList(String), ensures(!same || (a.len() == b.len()))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || ((a.len() == b.len()) && (usize(0) .. a.len()).all(i => (a.index(i).* == b.index(i).*)))
+);
+/// Whether `a` and `b` say the same of a function but for the origins.
+_same_meta :: (fn(a : &Rc(FuncMeta), b : &Rc(FuncMeta), ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || (_same_labels(&a.*.*.forall_labels, &b.*.*.forall_labels) && _same_labels(&a.*.*.param_labels, &b.*.*.param_labels) && _same_labels(&a.*.*.implicit_labels, &b.*.*.implicit_labels) && (a.*.*.result_is_comptime_only == b.*.*.result_is_comptime_only) && (a.*.*.has_variadic == b.*.*.has_variadic) && (a.*.*.is_extern == b.*.*.is_extern) && (a.*.*.extern_name == b.*.*.extern_name) && (a.*.*.variadic_label == b.*.*.variadic_label) && (a.*.*.variadic_comptime == b.*.*.variadic_comptime) && (a.*.*.extern_is_held == b.*.*.extern_is_held))
+);
+_same_signature :: (fn(a : &TypeValue, b : &TypeValue, ensures(same || !Rc.ptr_eq(a, b))) -> (same : bool))(
+  Rc.ptr_eq(a, b) || match(
+    a,
+    Rc(.Func({ forall_types : f, param_types : p, implicit_types : i, where_types : w, result : r, meta : m, variadic_types : v })) => match(
+      b,
+      Rc(.Func({ forall_types : g, param_types : q, implicit_types : j, where_types : x, result : s, meta : n, variadic_types : u })) =>
+        (_same_types(p, q) && _same_type(r, s) && _same_types(f, g) && _same_types(i, j) && _same_types(w, x) && _same_types(v, u) && _same_meta(m, n)),
+      _ => false
+    ),
+    _ => false
+  )
+);
+/// How many signatures of one function are looked through. An instance has one,
+/// unless the types it names are objects of their own too.
+_SIGNATURES :: usize(8);
+/// `sig`, the signature with which a body calls `function`, or the equal one
+/// (`_same_signature`) that an earlier body has.
+_shared_signature :: (fn(function : &FuncId, sig : &TypeValue, ensures(Rc.ptr_eq(&t, sig) || _same_signature(&t, sig))) -> (t : TypeValue))(
+  g_shared.with_mut({ function, sig }(s) => {
+    if(s.signatures.get(function).is_none(), {
+      _none := s.signatures.insert(function.clone(), ArrayList(TypeValue).with_capacity(usize(1)));
+    });
+    match(
+      s.signatures.get_mut(function),
+      .Some(known) => match(
+        known.iter().find(k => _same_signature(k.*, sig)),
+        .Some(kept) => Rc.clone(kept.*),
+        .None => {
+          if(known.len() < _SIGNATURES, known.push(Rc.clone(sig)));
+          Rc.clone(sig)
+        }
+      ),
+      .None => Rc.clone(sig)
+    )
+  })
+);
 impl(
   Packed,
   _byte : (fn(self : &mut Self, b : u8, ensures(self.bytes.len() == (old(self.bytes.len()) + usize(1)))) -> unit)(self.bytes.push(b)),
@@ -178,9 +288,10 @@ impl(
   }),
   /// A type: how far back it stands in `types`, or 0 and it is the next one.
   _type : (fn(self : &mut Self, ty : &TypeValue, ensures(self.types.len() > usize(0))) -> unit)({
-    way := _way_back(&self.types, ty);
+    kept := _shared_type(ty);
+    way := _way_back(&self.types, &kept);
     self._byte(u8(way));
-    if(way == usize(0), self.types.push(Rc.clone(ty)));
+    if(way == usize(0), self.types.push(kept));
   }),
   /// A position, as `_type`.
   _token : (fn(self : &mut Self, token : &Token, ensures(self.tokens.len() > usize(0))) -> unit)({
@@ -239,8 +350,8 @@ impl(
     });
     self._byte(match(&f.instance, .None => _NO_INSTANCE, .Some(id) => if(id.* == f.def, _ITSELF, _INSTANCE)));
     self._text(&f.name);
-    self._type(&f.def_sig);
-    self._type(&f.sig);
+    sig := match(&f.instance, .Some(id) => _shared_signature(id, &f.sig), .None => _shared_signature(&f.def, &f.sig));
+    self._type(&sig);
     match(&f.instance, .Some(id) => if(id.* != f.def, self.ids.push(id.clone())), .None => ());
     self.ids.push(f.def.clone());
   }),
@@ -524,12 +635,11 @@ impl(
       return(f);
     });
     name := self._text(p);
-    def_sig := self._type(p);
     sig := self._type(p);
     other := if(tag == _INSTANCE, Option(FuncId).Some(self._func_id(p)), Option(FuncId).None);
     def := self._func_id(p);
     instance := if(tag == _ITSELF, Option(FuncId).Some(def.clone()), other);
-    FnRef(name : name, def : def, def_sig : def_sig, sig : sig, first_type_arg : u32(0), type_arg_count : u32(0), instance : instance)
+    FnRef(name : name, def : def, def_sig : Rc.clone(sig), sig : sig, first_type_arg : u32(0), type_arg_count : u32(0), instance : instance)
   }),
   _datum : (fn(self : &mut Self, p : &Packed, requires(self.at < p.bytes.len()), ensures(self.at > old(self.at))) -> (d : Data))({
     tag := self._byte(p);
@@ -795,4 +905,4 @@ unpack :: (fn(packed : Packed, ensures(body.tokens.len() == body.stmts.len())) -
   for(usize(0) .. stmts, _ => body.stmts.push(r._stmt(&p)));
   body
 });
-export(Packed, pack, unpack);
+export(forget_shared_types, Packed, pack, unpack);
