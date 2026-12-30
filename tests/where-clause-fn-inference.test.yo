@@ -439,3 +439,72 @@ test("a generic body over a map's key type calls its K-keyed lookups", {
   assert(_wc_hasb(&b, &i64(7)), "BTreeMap(i64, i32) holds 7");
   assert(!_wc_hasb(&b, &i64(8)), "BTreeMap(i64, i32) lacks 8");
 });
+// `A` is stated by the bound of `I` alone, `I` and `S` by an argument each: the order in
+// which a signature declares the three says nothing.
+_WcSink :: (fn(comptime(T) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, v : T) -> unit)));
+_WcLast :: (fn(comptime(T) : Type) -> comptime(Type))(struct(c : Option(T)));
+impl(
+  generic(T : Type),
+  _WcLast(T),
+  _WcSink(T)(
+    take : (fn(self : &mut Self, v : T) -> unit)({
+      self.c = .Some(v);
+    })
+  )
+);
+_wc_feed_ias :: (fn(generic(I : Type, A : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+_wc_feed_isa :: (fn(generic(I : Type, S : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+_wc_feed_ais :: (fn(generic(A : Type, I : Type, S : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+_wc_feed_asi :: (fn(generic(A : Type, S : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+_wc_feed_sia :: (fn(generic(S : Type, I : Type, A : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+_wc_feed_sai :: (fn(generic(S : Type, A : Type, I : Type), it : I, s : &mut S, where(I <: Iterator(Item := A)), where(S <: _WcSink(A))) -> unit)({
+  mut(i) := it;
+  match(i.next(), .Some(a) => s.take(a), .None => ());
+});
+test("a type variable that only a bound states is declared at any place", {
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_ias(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "I, A, S");
+  };
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_isa(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "I, S, A");
+  };
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_ais(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "A, I, S");
+  };
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_asi(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "A, S, I");
+  };
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_sia(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "S, I, A");
+  };
+  {
+    mut(last) := _WcLast(i32)(c : .None);
+    _wc_feed_sai(ArrayList(i32).from([i32(7),]).into_iter(), &mut last);
+    assert(last.c == Option(i32).Some(i32(7)), "S, A, I");
+  };
+});
